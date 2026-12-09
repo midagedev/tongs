@@ -28,7 +28,7 @@ const DIRECTIVES: [&str; 5] = [
     "resume",
 ];
 
-const EVENT_KINDS: [&str; 21] = [
+const EVENT_KINDS: [&str; 23] = [
     "session",
     "run_started",
     "turn_started",
@@ -49,6 +49,8 @@ const EVENT_KINDS: [&str; 21] = [
     "run_ended",
     "run_failed",
     "journal_repaired",
+    "branched",
+    "head_switched",
     "lagged",
 ];
 

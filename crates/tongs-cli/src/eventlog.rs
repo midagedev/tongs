@@ -5,15 +5,18 @@
 //! prints, so the documentation and the code that names the kinds cannot part.
 
 use serde_json::{Value, json};
+use tongs_core::engine::{CallId, ToolName};
+use tongs_core::entry::HeadName;
 use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, RunStart, Wait};
-use tongs_core::ids::SessionId;
+use tongs_core::ids::{EntryId, SessionId};
+use tongs_core::run::Price;
 use tongs_core::tools::{Allowance, Effect, Millis};
 use tongs_core::units::Tokens;
 
 use crate::lines;
 
 /// Every `event` value a line can have, with the fields it carries: the schema `--help` prints.
-pub(crate) const EVENTS: [(&str, &str); 21] = [
+pub(crate) const EVENTS: [(&str, &str); 23] = [
     (
         "session",
         "session (the id), journal (the directory its journal is in); the command's own first line",
@@ -61,6 +64,14 @@ pub(crate) const EVENTS: [(&str, &str); 21] = [
     ("run_ended", "stop, turns"),
     ("run_failed", "refusal (the text after `tongs: `), name"),
     ("journal_repaired", "cut_bytes, calls: [{call, result}]"),
+    (
+        "branched",
+        "head, at (the entry it names), entry (the head entry that made it), price: {kind: floor, prompt, floor, reread, time_ms} or {kind: no_floor, prompt, time_ms} or {kind: not_reported} or {kind: unknown, missing}",
+    ),
+    (
+        "head_switched",
+        "from (the head that was active), head, to (the entry it names), entry (the head entry that moved it), price (as in branched)",
+    ),
     ("lagged", "dropped (events this reader missed)"),
 ];
 
@@ -86,6 +97,8 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
         Event::RunEnded { .. } => "run_ended",
         Event::RunFailed { .. } => "run_failed",
         Event::JournalRepaired { .. } => "journal_repaired",
+        Event::Branched { .. } => "branched",
+        Event::HeadSwitched { .. } => "head_switched",
         Event::Lagged { .. } => "lagged",
     }
 }
@@ -162,6 +175,31 @@ fn answer_json(answer: &ApprovalAnswer) -> Value {
     }
 }
 
+/// What the next request on a head reads again, in the verdict's words; a time or a count that is not known is `null`.
+fn price_json(price: &Price) -> Value {
+    match price {
+        Price::Floor {
+            prompt,
+            floor,
+            reread,
+            time,
+        } => json!({
+            "kind": "floor",
+            "prompt": prompt.get(),
+            "floor": floor.get(),
+            "reread": reread.get(),
+            "time_ms": time.map(Millis::get),
+        }),
+        Price::NoFloor { prompt, time } => json!({
+            "kind": "no_floor",
+            "prompt": prompt.get(),
+            "time_ms": time.map(Millis::get),
+        }),
+        Price::NotReported => json!({"kind": "not_reported"}),
+        Price::Unknown { missing } => json!({"kind": "unknown", "missing": value_of(missing)}),
+    }
+}
+
 fn outcome_json(outcome: &CallOutcome) -> Value {
     match outcome {
         CallOutcome::Output {
@@ -195,6 +233,56 @@ fn outcome_json(outcome: &CallOutcome) -> Value {
         }
         CallOutcome::NotRun => json!({"kind": "not_run"}),
     }
+}
+
+fn branched_json(
+    name: &str,
+    head: &HeadName,
+    at: &EntryId,
+    entry: &EntryId,
+    price: &Price,
+) -> Value {
+    json!({
+        "event": name,
+        "head": head.as_str(),
+        "at": at.to_string(),
+        "entry": entry.to_string(),
+        "price": price_json(price),
+    })
+}
+
+fn switched_json(
+    name: &str,
+    from: &HeadName,
+    head: &HeadName,
+    to: &EntryId,
+    entry: &EntryId,
+    price: &Price,
+) -> Value {
+    json!({
+        "event": name,
+        "from": from.as_str(),
+        "head": head.as_str(),
+        "to": to.to_string(),
+        "entry": entry.to_string(),
+        "price": price_json(price),
+    })
+}
+
+fn finished_json(
+    name: &str,
+    call: &CallId,
+    tool: &ToolName,
+    entry: &EntryId,
+    outcome: &CallOutcome,
+) -> Value {
+    json!({
+        "event": name,
+        "call": call.as_str(),
+        "tool": tool.as_str(),
+        "entry": entry.to_string(),
+        "outcome": outcome_json(outcome),
+    })
 }
 
 /// The JSON of an event.
@@ -282,13 +370,7 @@ pub(crate) fn json(event: &Event) -> Value {
             tool,
             entry,
             outcome,
-        } => json!({
-            "event": name,
-            "call": call.as_str(),
-            "tool": tool.as_str(),
-            "entry": entry.to_string(),
-            "outcome": outcome_json(outcome),
-        }),
+        } => finished_json(name, call, tool, entry, outcome),
         Event::RepeatBlocked { call, tool } => {
             json!({"event": name, "call": call.as_str(), "tool": tool.as_str()})
         }
@@ -306,6 +388,19 @@ pub(crate) fn json(event: &Event) -> Value {
                 .map(|repaired| json!({"call": repaired.call.as_str(), "result": value_of(&repaired.result)}))
                 .collect::<Vec<_>>(),
         }),
+        Event::Branched {
+            head,
+            at,
+            entry,
+            price,
+        } => branched_json(name, head, at, entry, price),
+        Event::HeadSwitched {
+            from,
+            head,
+            to,
+            entry,
+            price,
+        } => switched_json(name, from, head, to, entry, price),
         Event::Lagged { dropped } => json!({"event": name, "dropped": dropped}),
     }
 }

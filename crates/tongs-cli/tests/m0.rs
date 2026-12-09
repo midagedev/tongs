@@ -323,6 +323,8 @@ async fn show_puts_each_answer_before_its_line_and_events_are_json_lines_on_stde
         "run_ended",
         "run_failed",
         "journal_repaired",
+        "branched",
+        "head_switched",
         "lagged",
     ];
     let events: Vec<serde_json::Value> = played

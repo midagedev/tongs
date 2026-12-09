@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use serde_json::{Value, json as literal};
 use tongs_core::engine::{CallId, EngineId, ModelName, ToolName};
-use tongs_core::entry::{Ended, ErrorName, ToolResult};
+use tongs_core::entry::{Capability, Ended, ErrorName, HeadName, ToolResult};
 use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, Refusal, RunStart, TurnEnd, Wait};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::journal::RepairedCall;
 use tongs_core::outcome::{Reused, Usage, Verdict};
-use tongs_core::run::Stop;
+use tongs_core::run::{Price, Stop};
 use tongs_core::tools::{
     AllowAll, Allowance, ApprovalGate, ApprovalPolicy, ApprovalRequest, Effect, Judgment, Millis,
     Plan,
@@ -41,6 +41,27 @@ fn request() -> Arc<ApprovalRequest> {
         panic!("a write asks under the default policy");
     };
     Arc::new(request)
+}
+
+/// A head made at entry 5 by head entry 6.
+fn branched(price: Price) -> Event {
+    Event::Branched {
+        head: HeadName::new("try-1").unwrap(),
+        at: EntryId::from_bytes([5; 16]),
+        entry: EntryId::from_bytes([6; 16]),
+        price,
+    }
+}
+
+/// The move from `main` to that head, by head entry 7.
+fn switched(price: Price) -> Event {
+    Event::HeadSwitched {
+        from: HeadName::new("main").unwrap(),
+        head: HeadName::new("try-1").unwrap(),
+        to: EntryId::from_bytes([5; 16]),
+        entry: EntryId::from_bytes([7; 16]),
+        price,
+    }
 }
 
 /// One event of every variant of the core's [`Event`].
@@ -148,6 +169,11 @@ fn one_of_each() -> Vec<Event> {
                 result: ToolResult::NotRun,
             }],
         },
+        branched(Price::NotReported),
+        switched(Price::NoFloor {
+            prompt: Tokens::new(40),
+            time: None,
+        }),
         Event::Lagged { dropped: 3 },
     ]
 }
@@ -207,7 +233,7 @@ fn keys_are_sorted_so_a_line_is_the_same_bytes_each_time() {
 #[test]
 fn the_documented_fields_are_the_fields_a_line_has() {
     // The schema in `EVENTS` is prose; this pins the keys of the lines a reader parses.
-    let expect: [(&str, &[&str]); 20] = [
+    let expect: [(&str, &[&str]); 22] = [
         ("run_started", &["engine", "event", "how"]),
         ("turn_started", &["event", "turn"]),
         ("waiting", &["event", "since", "wait"]),
@@ -238,6 +264,11 @@ fn the_documented_fields_are_the_fields_a_line_has() {
         ("run_ended", &["event", "stop", "turns"]),
         ("run_failed", &["event", "name", "refusal"]),
         ("journal_repaired", &["calls", "cut_bytes", "event"]),
+        ("branched", &["at", "entry", "event", "head", "price"]),
+        (
+            "head_switched",
+            &["entry", "event", "from", "head", "price", "to"],
+        ),
         ("lagged", &["dropped", "event"]),
     ];
     for event in one_of_each() {
@@ -289,6 +320,61 @@ fn values_are_the_events_values() {
     assert_eq!(by("lagged")["dropped"], 3);
     assert_eq!(by("journal_repaired")["cut_bytes"], 12);
     assert_eq!(by("journal_repaired")["calls"][0]["result"], "not_run");
+}
+
+#[test]
+fn a_head_event_names_its_heads_and_entries() {
+    let branched = json(&branched(Price::NotReported));
+    assert_eq!(branched["head"], "try-1");
+    assert_eq!(branched["at"], EntryId::from_bytes([5; 16]).to_string());
+    assert_eq!(branched["entry"], EntryId::from_bytes([6; 16]).to_string());
+    let switched = json(&switched(Price::NotReported));
+    assert_eq!(switched["from"], "main");
+    assert_eq!(switched["head"], "try-1");
+    assert_eq!(switched["to"], EntryId::from_bytes([5; 16]).to_string());
+    assert_eq!(switched["entry"], EntryId::from_bytes([7; 16]).to_string());
+}
+
+#[test]
+fn every_price_has_its_own_kind_and_an_unknown_figure_is_null_never_zero() {
+    let prices = [
+        (
+            Price::Floor {
+                prompt: Tokens::new(80),
+                floor: Tokens::new(70),
+                reread: Tokens::new(10),
+                time: Some(Millis::new(25)),
+            },
+            literal!({"kind": "floor", "prompt": 80, "floor": 70, "reread": 10, "time_ms": 25}),
+        ),
+        (
+            Price::Floor {
+                prompt: Tokens::new(80),
+                floor: Tokens::new(70),
+                reread: Tokens::new(10),
+                time: None,
+            },
+            literal!({"kind": "floor", "prompt": 80, "floor": 70, "reread": 10, "time_ms": null}),
+        ),
+        (
+            Price::NoFloor {
+                prompt: Tokens::new(40),
+                time: Some(Millis::new(9)),
+            },
+            literal!({"kind": "no_floor", "prompt": 40, "time_ms": 9}),
+        ),
+        (Price::NotReported, literal!({"kind": "not_reported"})),
+        (
+            Price::Unknown {
+                missing: Capability::Reuse,
+            },
+            literal!({"kind": "unknown", "missing": "reuse"}),
+        ),
+    ];
+    for (price, want) in prices {
+        let value = json(&branched(price));
+        assert_eq!(value["price"], want, "{value}");
+    }
 }
 
 #[test]

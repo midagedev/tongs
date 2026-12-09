@@ -7,9 +7,9 @@ use tongs_core::engine::openai::{
     ConnectError, Endpoint, Millis as WireMillis, ServerError as WireError, SetupError,
 };
 use tongs_core::engine::{EngineError, ServerError};
-use tongs_core::entry::{Kind, NameError};
+use tongs_core::entry::{HeadName, Kind, NameError};
 use tongs_core::facts::ReuseModel;
-use tongs_core::ids::{IdsError, SessionId};
+use tongs_core::ids::{EntryId, IdsError, SessionId};
 use tongs_core::run::{ConfigError, RunError, SessionError};
 use tongs_core::tools::ToolError;
 use tongs_core::units::Millis;
@@ -182,14 +182,44 @@ fn connect_failures() -> Vec<(Failure, Exit)> {
     ]
 }
 
-/// The failures of the harness and of a run, and of the output.
-fn run_failures() -> Vec<(Failure, Exit)> {
+/// The ways the session cannot be made or moved, with the exit code each must give.
+fn session_failures() -> Vec<(Failure, Exit)> {
     vec![
-        (Failure::Ids(IdsError::NoRandomness), Exit::Internal),
-        (Failure::Config(ConfigError::NoEngine), Exit::Internal),
         (
             Failure::Session(SessionError::Locked { session: session() }),
             Exit::Internal,
+        ),
+        (
+            Failure::Session(SessionError::Busy { session: session() }),
+            Exit::Internal,
+        ),
+        (
+            Failure::Session(SessionError::NotABranchPoint {
+                entry: EntryId::from_bytes([1; 16]),
+                kind: Kind::Assistant,
+            }),
+            Exit::BadScript,
+        ),
+        (
+            Failure::Session(SessionError::UnknownEntry {
+                session: session(),
+                entry: EntryId::from_bytes([1; 16]),
+            }),
+            Exit::BadScript,
+        ),
+        (
+            Failure::Session(SessionError::UnknownHead {
+                session: session(),
+                head: HeadName::new("try-1").unwrap(),
+            }),
+            Exit::BadScript,
+        ),
+        (
+            Failure::Session(SessionError::HeadExists {
+                head: HeadName::new("try-1").unwrap(),
+                at: EntryId::from_bytes([1; 16]),
+            }),
+            Exit::BadScript,
         ),
         (
             Failure::Session(SessionError::Tools(ToolError::UnknownTool {
@@ -197,6 +227,14 @@ fn run_failures() -> Vec<(Failure, Exit)> {
             })),
             Exit::Internal,
         ),
+    ]
+}
+
+/// The failures of the harness and of a run, and of the output.
+fn run_failures() -> Vec<(Failure, Exit)> {
+    vec![
+        (Failure::Ids(IdsError::NoRandomness), Exit::Internal),
+        (Failure::Config(ConfigError::NoEngine), Exit::Internal),
         (
             play(PlayError::Run {
                 line: 2,
@@ -284,6 +322,7 @@ fn run_failures() -> Vec<(Failure, Exit)> {
 fn table() -> Vec<(Failure, Exit)> {
     let mut all = setup_failures();
     all.extend(connect_failures());
+    all.extend(session_failures());
     all.extend(run_failures());
     all
 }

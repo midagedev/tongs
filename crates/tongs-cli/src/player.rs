@@ -161,7 +161,10 @@ impl<'a> Printer<'a> {
             | Event::ApprovalDecided { .. }
             | Event::CallStarted { .. }
             | Event::CallFinished { .. }
-            | Event::RepeatBlocked { .. } => {}
+            | Event::RepeatBlocked { .. }
+            // Heads move between runs, and `tongs run` has no step that branches or switches; `--events` has them.
+            | Event::Branched { .. }
+            | Event::HeadSwitched { .. } => {}
         }
         Ok(())
     }

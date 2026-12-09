@@ -156,17 +156,28 @@ impl Failure {
             Self::Args(_) | Self::Reuse(_) => Exit::Usage,
             Self::StateDir(_) | Self::Key(_) => Exit::Config,
             Self::ScriptRead { .. } => Exit::NoScript,
-            Self::ScriptNotUtf8 { .. } | Self::Script { .. } => Exit::BadScript,
+            // A step that names a place the tree lacks cannot run where it stands, as `NothingToResume` cannot;
+            // `tongs run` has no branch or switch step, so none comes today.
+            Self::ScriptNotUtf8 { .. }
+            | Self::Script { .. }
+            | Self::Session(
+                SessionError::NotABranchPoint { .. }
+                | SessionError::UnknownEntry { .. }
+                | SessionError::UnknownHead { .. }
+                | SessionError::HeadExists { .. },
+            ) => Exit::BadScript,
             Self::Endpoint(error) => of_setup(error),
             Self::Connect(error) => of_connect(error),
-            // The spec `tongs run` builds lists no tools, so a tool list that cannot be made is a defect in tongs.
+            // The spec `tongs run` builds lists no tools, so a tool list that cannot be made is a defect in tongs; it
+            // runs one run on a session it just made, so a busy one is the same.
             Self::Ids(_)
             | Self::Config(_)
             | Self::Runtime(_)
             | Self::Session(
                 SessionError::Locked { .. }
                 | SessionError::UnknownEngine { .. }
-                | SessionError::Tools(_),
+                | SessionError::Tools(_)
+                | SessionError::Busy { .. },
             ) => Exit::Internal,
             Self::Session(SessionError::Journal(_)) => Exit::CantCreate,
             Self::Play { error, .. } => match &**error {
