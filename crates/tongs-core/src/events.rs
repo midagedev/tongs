@@ -257,9 +257,13 @@ pub enum RunStart {
 pub enum Wait {
     /// The request is sent; its first token has not come (design §12, `request_sent`).
     RequestSent {
-        /// The tokens the engine is predicted to re-read; `None` until a prediction is backed (M2a).
+        /// At most the tokens the engine reads again, while it holds what the journal says it last held: the
+        /// request's price ([`crate::run::Price::reread`]), `Some` only when reported counts and the reuse fact back
+        /// one (an exact repeat, such as a retry); `None` otherwise, never a guess.
         reread_estimate: Option<Tokens>,
-        /// When the run gives up on the first token; `None` while the adapter's own timeout is the only limit (M2a).
+        /// When the run gives up on the first token (design §6.3): 30 s plus the whole request read cold at the
+        /// engine's slowest recorded prefill rate, its bytes standing for its tokens (a derived bound that errs
+        /// long); `None` without a rate, where the adapter's own timeout is the only limit.
         first_token_limit: Option<Millis>,
     },
     /// A refused attempt is sent again after `after` (design §6.3, `retry`).

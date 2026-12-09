@@ -4,6 +4,9 @@
 //! Two stores ship: [`DirStore`], one directory a session under a root the host gives (`journal.jsonl` and `lock`),
 //! and [`MemStore`], in memory, for tests and hosts that keep nothing.
 //!
+//! Both also keep engines' facts ([`FactStore`], design §4.2, M1): one fact file per [`EngineId`], shared by every
+//! session and by `tongs probe`. `DirStore` keeps them under the root's `facts` directory, which no session id names.
+//!
 //! # Writes and drops
 //!
 //! Each method's future, dropped before it completes, may have done its write whole, torn (a crash mid-write) or not
@@ -22,6 +25,8 @@ pub use dir::DirStore;
 pub use mem::MemStore;
 
 use crate::BoxFuture;
+use crate::engine::EngineId;
+use crate::facts::{EngineFacts, FactFileError};
 use crate::ids::SessionId;
 use crate::units::Bytes;
 
@@ -71,6 +76,10 @@ pub enum StoreOp {
     Lock,
     /// Listing sessions.
     List,
+    /// Reading an engine's fact file.
+    ReadFacts,
+    /// Writing an engine's fact file.
+    WriteFacts,
 }
 
 impl fmt::Display for StoreOp {
@@ -82,6 +91,8 @@ impl fmt::Display for StoreOp {
             Self::Truncate => "truncate",
             Self::Lock => "lock",
             Self::List => "list",
+            Self::ReadFacts => "read the fact file",
+            Self::WriteFacts => "write the fact file",
         })
     }
 }
@@ -131,6 +142,17 @@ pub enum StoreError {
         /// The operating system's error.
         #[source]
         source: io::Error,
+    },
+    /// An engine's fact file does not read as that engine's facts; nothing reads it as defaults.
+    #[error(
+        "bad_facts: the fact file at {place} does not read ({why}) — probe the engine again, or delete the file"
+    )]
+    BadFacts {
+        /// The file (or `memory`).
+        place: String,
+        /// Why.
+        #[source]
+        why: FactFileError,
     },
     /// File work runs on tokio's blocking pool, and the future was polled outside a tokio runtime.
     #[error(
@@ -211,4 +233,34 @@ pub trait Store: Send + Sync {
     ///
     /// [`StoreError::Io`].
     fn list(&self) -> BoxFuture<'_, Result<Vec<SessionId>, StoreError>>;
+}
+
+/// Where engines' facts live (design §4.2, M1): one fact file per [`EngineId`] ([`EngineFacts::to_file`]). A sibling of
+/// [`Store`], so a host's own journal store need not keep facts.
+///
+/// # Cancel safety
+///
+/// Dropped, a write has replaced the file whole or not at all (written under a temporary name, synced, renamed). A read
+/// changes nothing.
+pub trait FactStore: Send + Sync {
+    /// `engine`'s facts, or `None` when none were written.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::BadFacts`] for a file that does not read as `engine`'s facts; [`StoreError::Io`].
+    fn read_facts<'a>(
+        &'a self,
+        engine: &'a EngineId,
+    ) -> BoxFuture<'a, Result<Option<EngineFacts>, StoreError>>;
+
+    /// Replaces `engine`'s facts with `facts`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Io`].
+    fn write_facts<'a>(
+        &'a self,
+        engine: &'a EngineId,
+        facts: &'a EngineFacts,
+    ) -> BoxFuture<'a, Result<(), StoreError>>;
 }

@@ -28,7 +28,7 @@ use tongs_core::run::{
     FixedTimer, Harness, HarnessConfig, Limits, Session, SessionSpec, Stop, Timer, Toolset,
     UserInput,
 };
-use tongs_core::store::{Durability, MemStore, Store, StoreError, StoreLock};
+use tongs_core::store::{Durability, FactStore, MemStore, Store, StoreError, StoreLock};
 use tongs_core::tools::{
     ApprovalError, ApprovalRequest, Approver, Decision, LocalExecutor, SchemaSubset, ShellConfig,
     ShellEnv, Toolbox,
@@ -578,6 +578,7 @@ pub(crate) struct Rig {
 pub(crate) struct RigBuilder {
     store: Arc<dyn Store>,
     facts: Option<EngineFacts>,
+    fact_store: Option<Arc<dyn FactStore>>,
     limits: Limits,
     timer: Option<Arc<dyn Timer>>,
     tools: Option<Toolset>,
@@ -592,6 +593,12 @@ impl RigBuilder {
     /// The engine's facts.
     pub(crate) fn facts(mut self, facts: EngineFacts) -> Self {
         self.facts = Some(facts);
+        self
+    }
+
+    /// Where the engine's stored facts are kept.
+    pub(crate) fn fact_store(mut self, store: Arc<dyn FactStore>) -> Self {
+        self.fact_store = Some(store);
         self
     }
 
@@ -641,6 +648,9 @@ impl RigBuilder {
         if let Some(tools) = self.tools {
             config = config.tools(tools);
         }
+        if let Some(store) = self.fact_store {
+            config = config.fact_store(store);
+        }
         Rig {
             store: self.store,
             clock,
@@ -655,6 +665,7 @@ pub(crate) fn rig() -> RigBuilder {
     RigBuilder {
         store: Arc::new(MemStore::new()),
         facts: None,
+        fact_store: None,
         limits: Limits::default(),
         timer: None,
         tools: None,

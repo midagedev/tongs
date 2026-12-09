@@ -13,7 +13,7 @@ use crate::entry::{ApproverKind, EnvName, HeaderEntry, PolicyEvent, Why};
 use crate::facts::{EngineFacts, Facts};
 use crate::ids::{Ids, SessionId};
 use crate::journal::{Journal, JournalError};
-use crate::store::Store;
+use crate::store::{FactStore, Store};
 use crate::tools::{
     ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, Registry, ShellConfig, ToolCx,
     Toolbox,
@@ -116,6 +116,8 @@ pub struct HarnessConfig {
     engines: Vec<Arc<dyn Engine>>,
     /// The configured facts, per engine.
     facts: Facts,
+    /// Where engines' facts are kept, when anywhere.
+    fact_store: Option<Arc<dyn FactStore>>,
     /// The run's limits.
     limits: Limits,
     /// The tools sessions may list, and how their calls are approved and run.
@@ -254,6 +256,7 @@ impl HarnessConfig {
             timer: Arc::new(TokioTimer),
             engines: Vec::new(),
             facts: Facts::new(),
+            fact_store: None,
             limits: Limits::default(),
             tools: None,
         }
@@ -292,6 +295,14 @@ impl HarnessConfig {
     #[must_use]
     pub fn facts(mut self, engine: EngineId, facts: EngineFacts) -> Self {
         self.facts.set(engine, facts);
+        self
+    }
+
+    /// Sets where engines' facts are kept (design §4.2, M1): every session reads its engine's stored facts there, under
+    /// the configured ones ([`EngineFacts::over`]). With none, a session has the configured facts only.
+    #[must_use]
+    pub fn fact_store(mut self, store: Arc<dyn FactStore>) -> Self {
+        self.fact_store = Some(store);
         self
     }
 
@@ -443,6 +454,7 @@ impl Harness {
                 first,
                 engines: config.engines,
                 facts: config.facts,
+                fact_store: config.fact_store,
                 limits: config.limits,
                 tools,
             }),
@@ -572,15 +584,59 @@ impl Harness {
         Ok(listed)
     }
 
-    /// `engine`'s facts as this harness holds them: the configured ones, or the defaults (no reuse fact) for an
-    /// engine without its own. A host prices a viewed tree with them ([`crate::run::price`]).
-    #[must_use]
-    pub fn facts(&self, engine: &EngineId) -> &EngineFacts {
-        self.seats.facts.get(engine)
+    /// `engine`'s facts as a session on it reads them: the configured ones over the fact store's
+    /// ([`EngineFacts::over`]); the defaults (no reuse fact) where neither has one. A host prices a viewed tree with
+    /// them ([`crate::run::price`]).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Journal`] with the store's `bad_facts` for a fact file that does not read, or its `io`.
+    ///
+    /// # Cancel safety
+    ///
+    /// It writes nothing; dropped, nothing happened.
+    pub async fn facts(&self, engine: &EngineId) -> Result<EngineFacts, SessionError> {
+        Ok(self.seats.facts_of(engine).await?)
+    }
+
+    /// Replaces `engine`'s stored facts with `facts` (what `tongs probe` measured). Sessions opened after read them;
+    /// one open now keeps the facts it read.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::NoFactStore`] when the harness has no fact store; [`SessionError::Journal`] when the store
+    /// refuses.
+    ///
+    /// # Cancel safety
+    ///
+    /// Dropped, the file was replaced whole or not at all.
+    pub async fn record_facts(
+        &self,
+        engine: &EngineId,
+        facts: &EngineFacts,
+    ) -> Result<(), SessionError> {
+        let Some(store) = &self.seats.fact_store else {
+            return Err(SessionError::NoFactStore);
+        };
+        store
+            .write_facts(engine, facts)
+            .await
+            .map_err(JournalError::from)?;
+        Ok(())
     }
 }
 
 impl Seats {
+    /// `engine`'s facts: the configured ones over the fact store's, when the harness has one.
+    pub(crate) async fn facts_of(&self, engine: &EngineId) -> Result<EngineFacts, JournalError> {
+        let configured = self.facts.get(engine);
+        let stored = match &self.fact_store {
+            Some(store) => store.read_facts(engine).await?,
+            None => None,
+        };
+        Ok(stored.map_or_else(|| configured.clone(), |stored| configured.over(&stored)))
+    }
+
     /// The engine serving `id`.
     pub(crate) fn engine(&self, id: &EngineId) -> Option<Arc<dyn Engine>> {
         self.engines

@@ -1,14 +1,17 @@
 //! The turns of one run (design §6.2): render, send with retries, decide, answer the calls, and again.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::calls::Halt;
 use super::error::RunError;
 use super::input::{RunEnd, Stop, UserInput};
+use super::price;
 use super::repeats::Repeats;
 use super::requests::{ThisRequest, reported};
 use super::retry::{self, Next};
 use super::session::{Seats, State};
+use crate::BoxFuture;
 use crate::clock::Clock;
 use crate::engine::{
     Answer, Call, CallId, CancellationToken, Completion, Delta, EngineError, ServerError, Sink,
@@ -19,12 +22,13 @@ use crate::entry::{
     RefusedEntry, Sent, UserEntry,
 };
 use crate::events::{Channel, Event, Refusal, TurnEnd, Wait};
+use crate::facts::EngineFacts;
 use crate::ids::{EntryId, SessionId};
 use crate::journal::JournalError;
 use crate::outcome::{Prior, Reused, Usage, Verdict};
 use crate::projection::ProjectionError;
 use crate::store::Durability;
-use crate::units::{Millis, UnixMillis};
+use crate::units::{Millis, Tokens, UnixMillis};
 use crate::wire::{ChatRequest, ToolChoice};
 
 /// What a run reads besides its state.
@@ -317,6 +321,21 @@ impl Run<'_, '_> {
         Ok(())
     }
 
+    /// The tokens the engine is predicted to read again for the request the active path sends now: the price's
+    /// upper bound (design §4.3), when counts and the reuse fact back one; `None` otherwise, never a guess.
+    fn reread_estimate(&self) -> Option<Tokens> {
+        let state = &self.state;
+        price::projected(
+            state.journal.tree(),
+            &state.projection,
+            state.requests.tip(),
+            &state.requests.cached(state.engine.id()),
+            &state.facts,
+            price::LastPath::Project,
+        )
+        .reread()
+    }
+
     /// What the journal records of `request`.
     fn sent(&self, request: &ChatRequest) -> Sent {
         Sent {
@@ -332,22 +351,33 @@ impl Run<'_, '_> {
         let seats = self.ctx.seats;
         let engine = Arc::clone(&self.state.engine);
         let mut retried: usize = 0;
+        let reread_estimate = self.reread_estimate();
+        let limit = first_token_limit(request, &self.state.facts);
         loop {
             let since = seats.clock.now();
             self.ctx.events.send(Event::Waiting {
                 wait: Wait::RequestSent {
-                    reread_estimate: None,
-                    first_token_limit: None,
+                    reread_estimate,
+                    first_token_limit: limit,
                 },
                 since,
             });
+            let arrived = AtomicBool::new(false);
             let mut sink = Events {
                 channel: self.ctx.events,
                 clock: seats.clock.as_ref(),
                 since,
                 first: true,
+                arrived: &arrived,
             };
-            let error = match engine.complete(request, &mut sink, cancel).await {
+            let call = engine.complete(request, &mut sink, cancel);
+            let answered = match limit {
+                None => call.await,
+                Some(limit) => {
+                    first_token_within(call, &arrived, seats.timer.sleep(limit), limit).await
+                }
+            };
+            let error = match answered {
                 Ok(completion) => return Sending::Answered(Box::new(completion)),
                 Err(error) => error,
             };
@@ -561,12 +591,15 @@ struct Events<'a> {
     since: UnixMillis,
     /// Whether no delta has come yet.
     first: bool,
+    /// Set by the first delta, for the first-token limit, which reads it while the engine holds this sink.
+    arrived: &'a AtomicBool,
 }
 
 impl Sink for Events<'_> {
     fn delta(&mut self, delta: Delta<'_>) {
         if self.first {
             self.first = false;
+            self.arrived.store(true, Ordering::Release);
             let waited = self.clock.now().get().saturating_sub(self.since.get());
             self.channel.send(Event::FirstToken {
                 waited: Millis::new(waited),
@@ -585,5 +618,50 @@ impl Sink for Events<'_> {
                 piece: piece.into(),
             },
         });
+    }
+}
+
+/// The base of design §6.3's first-token limit, before the time to read the prompt is added.
+// PIN(2026-12-09): design §6.3's 30 s.
+const FIRST_TOKEN_BASE: Millis = Millis::new(30_000);
+
+/// Design §6.3's first-token limit, when the engine's slowest prefill rate is known: [`FIRST_TOKEN_BASE`] plus the time
+/// to read the whole request cold at that rate. A give-up limit may err long, never short, so it does not assume the
+/// engine still holds anything, and the request's bytes (header and messages) stand for its tokens: a derived bound,
+/// since a byte-level vocabulary never has more tokens than bytes and the template's markup is shorter than the JSON
+/// around each message.
+fn first_token_limit(request: &ChatRequest, facts: &EngineFacts) -> Option<Millis> {
+    let rate = facts.prefill.as_ref()?.value;
+    let bytes = request
+        .messages()
+        .iter()
+        .fold(request.header().as_bytes().len(), |sum, message| {
+            sum.saturating_add(message.as_bytes().len())
+        });
+    let read = rate.time(Tokens::new(u64::try_from(bytes).unwrap_or(u64::MAX)));
+    Some(Millis::new(
+        FIRST_TOKEN_BASE.get().saturating_add(read.get()),
+    ))
+}
+
+/// `call`'s answer, or [`EngineError::FirstTokenTimeout`] when `timer` (`limit` long) ends before its first delta set
+/// `arrived`. The limit bounds only the wait for the first delta; after it the answer streams as long as it takes.
+/// Cancel safety: dropped, `call` is dropped with it, as the run drops an engine call.
+async fn first_token_within(
+    call: BoxFuture<'_, Result<Completion, EngineError>>,
+    arrived: &AtomicBool,
+    timer: BoxFuture<'_, ()>,
+    limit: Millis,
+) -> Result<Completion, EngineError> {
+    let mut call = call;
+    tokio::select! {
+        biased;
+        answered = &mut call => return answered,
+        () = timer => {}
+    }
+    if arrived.load(Ordering::Acquire) {
+        call.await
+    } else {
+        Err(EngineError::FirstTokenTimeout { waited: limit })
     }
 }

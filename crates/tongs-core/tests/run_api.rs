@@ -13,6 +13,8 @@ mod cancel;
 mod dropped;
 #[path = "run_api/events.rs"]
 mod events;
+#[path = "run_api/facts.rs"]
+mod facts;
 #[path = "run_api/floors.rs"]
 mod floors;
 #[path = "run_api/m0.rs"]

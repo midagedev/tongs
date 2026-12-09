@@ -3,18 +3,22 @@
 //! from the head now active; the refusals; busy; a head move dropped while it writes; the view of an open session.
 
 use std::pin::pin;
+use std::sync::Arc;
 use std::task::{Context, Waker};
 
+use serde_json::json;
 use tongs_core::engine::CancellationToken;
-use tongs_core::entry::{EntryBody, HeadName, Kind};
-use tongs_core::events::Event;
+use tongs_core::entry::{EntryBody, HeadName, Kind, ToolResult};
+use tongs_core::events::{Event, Wait};
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::Verdict;
 use tongs_core::run::{Price, SessionError, SessionSpec, UserInput};
 use tongs_core::store::Durability;
+use tongs_core::tools::{Decision, Scripted};
 use tongs_core::units::{Bytes, Tokens};
+use tongs_core::workfolder::WorkFolder;
 
-use super::support::{Step, Tearing, drain, kinds, rig, within};
+use super::support::{Step, Tearing, TempDir, drain, kinds, result_of, rig, tool_spec, within};
 
 fn typed(text: &str) -> UserInput {
     UserInput::typed(text)
@@ -98,6 +102,27 @@ async fn a_retry_branches_at_the_question_and_sends_the_same_list_again() {
     assert_eq!(
         seen[1].digest, seen[0].digest,
         "the retry sends the first request's list again, byte for byte"
+    );
+    let estimates: Vec<Option<Tokens>> = drain(&mut events)
+        .iter()
+        .filter_map(|event| {
+            if let Event::Waiting {
+                wait: Wait::RequestSent {
+                    reread_estimate, ..
+                },
+                ..
+            } = event
+            {
+                Some(*reread_estimate)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        estimates,
+        [Some(Tokens::new(1))],
+        "the retry's request announces its price as the predicted re-read"
     );
     let view = session.tree().unwrap();
     let heads: Vec<(&str, bool)> = view
@@ -184,6 +209,38 @@ async fn an_edit_branches_before_the_prompt_and_a_switch_goes_back_to_main() {
         seen[3].messages, 6,
         "back on main the run goes on from A2: [system, q1, A1, q2, A2, q3]"
     );
+    // Pricing the whole tree in one walk agrees with pricing each place alone. The edited question's list is the
+    // edit's request again; it does not hold the last request's list (main's, six messages), so the walk reads that
+    // list from the one projection of main's path it made: the first request's [system, q1] is shared by both, and
+    // live-append:1 backs its 30 tokens.
+    let edited = rig.entries(session.id()).await.iter().find_map(|entry| {
+        let EntryBody::User(user) = &entry.body else {
+            return None;
+        };
+        (user.text == "q2, edited").then_some(entry.id)
+    });
+    let all = session.prices().unwrap();
+    for (id, each) in &all {
+        assert_eq!(
+            session.price(*id).unwrap(),
+            Some(*each),
+            "the walk prices {id} as pricing it alone does"
+        );
+    }
+    let edited = edited.unwrap();
+    assert_eq!(
+        all.iter()
+            .find(|(id, _)| *id == edited)
+            .map(|(_, price)| *price),
+        Some(Price::Floor {
+            prompt: Tokens::new(48),
+            floor: Tokens::new(30),
+            reread: Tokens::new(18),
+            time: None,
+        }),
+        "the edit's list again: its prompt, the shared first request as the floor"
+    );
+
     let events = drain(&mut events);
     let switched: Vec<_> = events
         .iter()
@@ -418,12 +475,31 @@ async fn a_viewer_reads_an_open_session_without_its_lock_and_counts_a_line_in_fl
         "labels are first lines; the question carries its request's prompt; the answer has no completion count"
     );
 
+    let damaged = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    rig.store
+        .append(
+            &damaged.id(),
+            b"{\"v\":1,\"kind\":\"nonsense\"}\n",
+            Durability::Written,
+        )
+        .await
+        .unwrap();
     let listed = rig.harness.sessions().await.unwrap();
-    assert_eq!(listed.len(), 1, "one session in the store");
+    let sessions: Vec<_> = listed.iter().map(|listed| listed.session).collect();
+    assert_eq!(
+        sessions,
+        [session.id(), damaged.id()],
+        "both sessions, in the order they were made"
+    );
     assert_eq!(
         listed[0].card.as_ref().unwrap(),
         card,
         "the listing reads the same card"
+    );
+    let error = listed[1].card.as_ref().unwrap_err().to_string();
+    assert!(
+        error.contains(" — "),
+        "a journal that does not read is listed with its named error, hiding no other session: {error}"
     );
     assert!(
         matches!(
@@ -446,4 +522,75 @@ async fn a_viewer_reads_an_open_session_without_its_lock_and_counts_a_line_in_fl
     let EntryBody::Header(_) = &view.tree().entries()[0].body else {
         panic!("the root is the header");
     };
+}
+
+#[tokio::test]
+async fn an_always_grant_holds_on_the_branch_it_was_given_on() {
+    let dir = TempDir::new("branch-grant");
+    let approver = Arc::new(Scripted::new(vec![
+        Ok(Decision::AllowAlways),
+        Ok(Decision::RejectOnce {
+            why: "not here".into(),
+        }),
+    ]));
+    let echo = || json!({"command": "echo one"});
+    let rig = rig().tools(Arc::clone(&approver) as _).build(vec![
+        Step::reply(&["Hi."]),
+        Step::reply(&[]).call("c1", "shell", &echo()),
+        Step::reply(&["Ran."]),
+        Step::reply(&[]).call("c2", "shell", &echo()),
+        Step::reply(&["Not run."]),
+        Step::reply(&[]).call("c3", "shell", &echo()),
+        Step::reply(&["Ran again."]),
+        Step::reply(&[]).call("c4", "shell", &echo()),
+        Step::reply(&["Ran once more."]),
+    ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    session.prompt(typed("Hello."), token()).await.unwrap();
+    let hello = session.tree().unwrap().tree().active_entry();
+    let b1 = head("b1");
+    session.branch(hello, b1.clone()).await.unwrap();
+    session.prompt(typed("Run it."), token()).await.unwrap();
+    assert_eq!(approver.asked().len(), 1, "b1 asked and was granted always");
+
+    session.switch(&HeadName::main()).await.unwrap();
+    session
+        .prompt(typed("Run it here."), token())
+        .await
+        .unwrap();
+    assert_eq!(
+        approver.asked().len(),
+        2,
+        "main's path holds no grant: the same command asks again"
+    );
+    let entries = rig.entries(session.id()).await;
+    assert!(
+        matches!(result_of(&entries, "c2"), ToolResult::Rejected { .. }),
+        "and the host's answer there holds"
+    );
+
+    session.switch(&b1).await.unwrap();
+    session.prompt(typed("Again."), token()).await.unwrap();
+    assert_eq!(approver.asked().len(), 2, "back on b1 the grant holds");
+
+    let id = session.id();
+    drop(session);
+    let session = rig
+        .harness
+        .open_session_with(&id, WorkFolder::new([dir.path()]).unwrap())
+        .await
+        .unwrap();
+    session.prompt(typed("Once more."), token()).await.unwrap();
+    assert_eq!(
+        approver.asked().len(),
+        2,
+        "a reopened session on b1 restores b1's grant"
+    );
+    let entries = rig.entries(id).await;
+    for call in ["c3", "c4"] {
+        assert!(
+            matches!(result_of(&entries, call), ToolResult::Output { .. }),
+            "{call} ran"
+        );
+    }
 }

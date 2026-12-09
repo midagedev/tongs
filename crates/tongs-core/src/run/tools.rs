@@ -1,10 +1,12 @@
 //! A session's tools (design §7, §7.6): the list fixed when the session starts and kept in its header as the bytes
 //! sent, the toolbox that plans, approves and runs their calls, and the "always" answers its journal holds.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::harness::ToolSeat;
 use crate::entry::{EntryBody, PolicyEvent};
+use crate::ids::EntryId;
 use crate::tools::{KeyPart, Registry, ToolError, Toolbox};
 use crate::tree::Tree;
 use crate::wire::{ToolSpecs, write_json_str};
@@ -52,7 +54,8 @@ impl SessionTools {
 
     /// The tools of a session read from its journal: the names the active path's last header lists, each the
     /// harness has, in that order (a name it lacks stays listed in the bytes sent, and its calls are answered
-    /// `unknown_tool`), with the "always" answers of the journal's `policy` entries given back to the gate. The
+    /// `unknown_tool`), with the "always" answers of the `policy` entries written on the active path given back to the
+    /// gate: a grant on another branch does not hold here. The
     /// header's bytes are sent as written; nothing is rendered again.
     pub(crate) fn opened(seat: Option<&ToolSeat>, tree: &Tree, work: WorkFolder) -> Self {
         let names = header_names(tree);
@@ -73,9 +76,13 @@ impl SessionTools {
             registry.register(Arc::clone(tool)).unwrap_or_default();
         }
         let toolbox = seat.set.toolbox(registry, work.clone());
+        // A grant holds on the branch it was given on (design §3.3, §7.3): a `policy` entry hangs off the entry that
+        // was the active head's when it was written, so the grants of the active path are those whose parent is on it.
+        let path: HashSet<EntryId> = tree.path().iter().map(|entry| entry.id).collect();
         for entry in tree.entries() {
             if let EntryBody::Policy(policy) = &entry.body
                 && let PolicyEvent::Always { key, .. } = &policy.event
+                && entry.parent.is_some_and(|parent| path.contains(&parent))
                 && let Some(part) = KeyPart::parse(key)
             {
                 toolbox.gate().restore(part);

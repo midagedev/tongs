@@ -5,6 +5,11 @@
 //! [`crate::events::EventStream`], and runs [`Session::prompt`] or [`Session::resume_run`]. A session is a cloneable
 //! handle: a call made while a run is on is [`RunError::Busy`], never queued.
 //!
+//! Between runs a session moves on its tree (design §3.3, §6.1): [`Session::branch`] makes a head at a branch point,
+//! [`Session::switch`] makes another head active, and the next prompt or resume runs on the head now active.
+//! [`Session::tree`] is the tree for a person, and [`price`] / [`prices`] say what a request on a place of it would
+//! read again ([`Price`]), in the verdict's words.
+//!
 //! A session lists its tools when it is made ([`SessionSpec::tools`], in the order given, taken from the harness's
 //! [`Toolset`]) and the folders they may touch ([`SessionSpec::work`]). The list is written into the header and is
 //! fixed for the session's life (design §7.6, D6): a reopened session sends the header's bytes again, and a tool the

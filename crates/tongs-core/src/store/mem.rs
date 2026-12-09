@@ -4,8 +4,10 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::{Durability, Store, StoreError, StoreLock};
+use super::{Durability, FactStore, Store, StoreError, StoreLock};
 use crate::BoxFuture;
+use crate::engine::EngineId;
+use crate::facts::EngineFacts;
 use crate::ids::SessionId;
 use crate::units::Bytes;
 
@@ -14,6 +16,8 @@ use crate::units::Bytes;
 pub struct MemStore {
     /// Each session's journal and whether its lock is held; shared by clones, so a mutex (R9: a shared handle).
     sessions: Arc<Mutex<BTreeMap<SessionId, MemJournal>>>,
+    /// Each engine's fact file, as written: the bytes `DirStore` would hold, so a read checks them as it does.
+    facts: Arc<Mutex<BTreeMap<EngineId, Vec<u8>>>>,
 }
 
 /// One session in memory.
@@ -148,5 +152,46 @@ impl Store for MemStore {
 
     fn list(&self) -> BoxFuture<'_, Result<Vec<SessionId>, StoreError>> {
         Box::pin(async move { Ok(self.sessions().keys().copied().collect()) })
+    }
+}
+
+impl MemStore {
+    /// Writes `bytes` as `engine`'s fact file, as they are: a host's or a test's own file, read as `DirStore` reads one.
+    pub fn plant_facts(&self, engine: &EngineId, bytes: &[u8]) {
+        self.facts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(engine.clone(), bytes.to_vec());
+    }
+}
+
+impl FactStore for MemStore {
+    fn read_facts<'a>(
+        &'a self,
+        engine: &'a EngineId,
+    ) -> BoxFuture<'a, Result<Option<EngineFacts>, StoreError>> {
+        let bytes = self
+            .facts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(engine)
+            .cloned();
+        Box::pin(std::future::ready(bytes.map_or(Ok(None), |bytes| {
+            EngineFacts::from_file(&bytes, engine)
+                .map(Some)
+                .map_err(|why| StoreError::BadFacts {
+                    place: "memory".to_owned(),
+                    why,
+                })
+        })))
+    }
+
+    fn write_facts<'a>(
+        &'a self,
+        engine: &'a EngineId,
+        facts: &'a EngineFacts,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.plant_facts(engine, &facts.to_file(engine));
+        Box::pin(std::future::ready(Ok(())))
     }
 }

@@ -14,8 +14,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex as Gate;
 
-use super::{Durability, Store, StoreError, StoreLock, StoreOp};
+use ring::digest::{SHA256, digest};
+
+use super::{Durability, FactStore, Store, StoreError, StoreLock, StoreOp};
 use crate::BoxFuture;
+use crate::engine::EngineId;
+use crate::facts::EngineFacts;
+use crate::hex;
 use crate::ids::SessionId;
 use crate::units::Bytes;
 
@@ -25,6 +30,8 @@ const JOURNAL: &str = "journal.jsonl";
 const LOCK: &str = "lock";
 /// The prefix of a session directory being made; the rename into place drops it.
 const TEMPORARY: &str = ".tmp-";
+/// The directory of fact files under the root: not a session id, so `list` passes it by.
+const FACTS: &str = "facts";
 
 /// Sessions as directories under a root the host gives. The root is made on the first `create`; a missing root
 /// lists no sessions.
@@ -251,4 +258,74 @@ fn list_sessions(root: &Path) -> Result<Vec<SessionId>, StoreError> {
     }
     sessions.sort_unstable();
     Ok(sessions)
+}
+
+impl DirStore {
+    /// `engine`'s fact file: `<root>/facts/<SHA-256 of the id's JSON, hex>.json`. The id is in the file too, and a read
+    /// checks it, so two ids that hashed alike would be refused, never mixed.
+    fn facts_path(&self, engine: &EngineId) -> PathBuf {
+        // An id of three strings always serializes.
+        let id = serde_json::to_vec(engine).unwrap_or_default();
+        let mut name = [0_u8; 64];
+        hex::encode_into(digest(&SHA256, &id).as_ref(), &mut name);
+        let name = std::str::from_utf8(&name).unwrap_or_default();
+        self.root.join(FACTS).join(format!("{name}.json"))
+    }
+}
+
+/// The error for fact-file work `op` on `path`.
+fn facts_error(op: StoreOp, path: &Path) -> impl FnOnce(io::Error) -> StoreError + use<> {
+    let path = path.to_path_buf();
+    move |source| StoreError::Io { op, path, source }
+}
+
+/// Replaces the file at `path` with `bytes`: written under a temporary name in the same directory, synced, renamed
+/// over it, the directory synced.
+fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let at = |path: &Path| facts_error(StoreOp::WriteFacts, path);
+    let dir = path.parent().unwrap_or(path);
+    fs::create_dir_all(dir).map_err(at(dir))?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let temporary = dir.join(format!("{TEMPORARY}{}-{name}", std::process::id()));
+    let mut file = File::create(&temporary).map_err(at(&temporary))?;
+    file.write_all(bytes).map_err(at(&temporary))?;
+    file.sync_all().map_err(at(&temporary))?;
+    fs::rename(&temporary, path).map_err(at(path))?;
+    sync_dir(dir).map_err(at(dir))
+}
+
+impl FactStore for DirStore {
+    fn read_facts<'a>(
+        &'a self,
+        engine: &'a EngineId,
+    ) -> BoxFuture<'a, Result<Option<EngineFacts>, StoreError>> {
+        let (path, engine) = (self.facts_path(engine), engine.clone());
+        Box::pin(self.blocking(None, StoreOp::ReadFacts, move || {
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(source) => return Err(facts_error(StoreOp::ReadFacts, &path)(source)),
+            };
+            EngineFacts::from_file(&bytes, &engine)
+                .map(Some)
+                .map_err(|why| StoreError::BadFacts {
+                    place: path.display().to_string(),
+                    why,
+                })
+        }))
+    }
+
+    fn write_facts<'a>(
+        &'a self,
+        engine: &'a EngineId,
+        facts: &'a EngineFacts,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        let (path, bytes) = (self.facts_path(engine), facts.to_file(engine));
+        Box::pin(self.blocking(None, StoreOp::WriteFacts, move || {
+            replace_file(&path, &bytes)
+        }))
+    }
 }

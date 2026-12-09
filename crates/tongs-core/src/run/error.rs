@@ -64,6 +64,12 @@ pub enum SessionError {
     /// listed twice ([`ToolError::DuplicateTool`]).
     #[error(transparent)]
     Tools(#[from] ToolError),
+    /// [`crate::run::Harness::record_facts`] on a harness with no fact store.
+    #[error(
+        "no_fact_store: this harness keeps no facts — configure one with HarnessConfig::fact_store (the CLI uses its \
+         session store)"
+    )]
+    NoFactStore,
     /// A run is on in this session; the call was refused, not queued.
     #[error("busy: a run is on in session {session} — wait for run_ended, or cancel the run")]
     Busy {

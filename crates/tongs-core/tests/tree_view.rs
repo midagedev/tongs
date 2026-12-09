@@ -295,3 +295,34 @@ async fn a_price_names_what_is_missing_and_never_makes_up_a_number() {
         "an answer another engine counted prices nothing on this one"
     );
 }
+
+#[tokio::test]
+async fn a_run_of_user_entries_is_one_turn_and_an_edit_starts_before_it() {
+    let mut p = PathBuilder::new();
+    let h = p.path(header("s"));
+    let first = p.path(user("Look at this."));
+    let second = p.path(user("And this."));
+    let answer = p.path(assistant("Both seen.", &[]));
+    let again = p.path(user("Next."));
+    let ids = [h.id, first.id, second.id, answer.id, again.id];
+    let tree = tree_of(vec![h, first, second, answer, again]).await;
+    let view = TreeView::new(session(), tree, Bytes::new(0));
+    let turns: Vec<u32> = view.nodes().iter().map(|node| node.turn).collect();
+    assert_eq!(
+        turns,
+        [0, 1, 1, 1, 2],
+        "a user entry after a user entry goes on the same turn (one message, design D12)"
+    );
+    assert_eq!(view.card().turns, 2);
+    assert_eq!(
+        view.tree().edit_point(ids[2]),
+        Some(ids[0]),
+        "an edit of the run's second entry branches before the run, where the turn began"
+    );
+    assert_eq!(view.tree().edit_point(ids[4]), Some(ids[3]));
+    assert_eq!(
+        view.tree().edit_point(ids[3]),
+        None,
+        "only a user entry is edited"
+    );
+}

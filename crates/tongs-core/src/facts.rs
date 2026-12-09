@@ -1,7 +1,8 @@
 //! Facts (design §4.2, §4.3): what tongs knows about an engine, each with its source, keyed by [`EngineId`] and never
 //! by a URL. M0 has configured facts only: a host passes them in its configuration ([`Facts`]), and the CLI's
-//! `--reuse` and `--exclusive` make them through [`EngineFacts::from_flags`]. M1 adds declared and probed facts, kept
-//! per `EngineId` in the store.
+//! `--reuse` and `--exclusive` make them through [`EngineFacts::from_flags`]. M1 keeps them per `EngineId` in the store
+//! (a fact file, [`EngineFacts::to_file`], through [`crate::store::FactStore`]); a session reads the configured facts
+//! over the stored ones ([`EngineFacts::over`]).
 //!
 //! Three facts back a floor ([`crate::outcome::verdict`]):
 //!
@@ -11,6 +12,8 @@
 //!
 //! With no `reuse` fact there is no floor: tongs predicts nothing it cannot back (design §4.3).
 
+mod file;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU64;
@@ -19,6 +22,8 @@ use std::str::FromStr;
 use crate::engine::EngineId;
 use crate::entry::FactSource;
 use crate::units::{Millis, Tokens};
+
+pub use file::{FACT_FILE_VERSION, FactFileError};
 
 /// A token count of at least one: a slack, a checkpoint grid's first size, a hosted cache's step. Zero would make a
 /// floor claim the whole prompt, loop forever or divide by zero, so the type refuses it.

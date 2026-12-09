@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::error::{RunError, SessionError};
 use super::harness::{Limits, ToolSeat};
 use super::input::{RunEnd, UserInput};
-use super::price::{self, Price};
+use super::price::{self, Cached, Price};
 use super::requests::Requests;
 use super::timer::Timer;
 use super::tools::SessionTools;
@@ -21,8 +21,8 @@ use crate::facts::{EngineFacts, Facts};
 use crate::ids::{EntryId, Ids, SessionId};
 use crate::journal::{Journal, JournalError, Repair};
 use crate::projection::Projection;
-use crate::store::{Durability, Store};
-use crate::tree::TreeView;
+use crate::store::{Durability, FactStore, Store};
+use crate::tree::{Tree, TreeView};
 use crate::units::{Bytes, Tokens};
 use crate::wire::{RequestFields, Temperature};
 use crate::workfolder::WorkFolder;
@@ -43,6 +43,8 @@ pub(crate) struct Seats {
     pub(crate) engines: Vec<Arc<dyn Engine>>,
     /// The configured facts.
     pub(crate) facts: Facts,
+    /// Where engines' facts are kept, when anywhere.
+    pub(crate) fact_store: Option<Arc<dyn FactStore>>,
     /// The run's limits.
     pub(crate) limits: Limits,
     /// The tools sessions may list.
@@ -73,17 +75,17 @@ impl State {
         journal: Journal,
         engine: Arc<dyn Engine>,
         fields: RequestFields,
-        facts: &Facts,
+        facts: EngineFacts,
         tools: SessionTools,
     ) -> Result<Self, JournalError> {
         let projection = Projection::new(journal.tree().path())?;
         let requests = Requests::from_tree(journal.tree());
         Ok(Self {
-            facts: facts.get(engine.id()).clone(),
             journal,
             projection,
             requests,
             engine,
+            facts,
             fields,
             tools,
         })
@@ -213,7 +215,8 @@ impl Session {
             body: EntryBody::Header(header),
         };
         let journal = Journal::create(Arc::clone(&seats.store), id, root).await?;
-        let state = State::new(journal, engine, fields, &seats.facts, tools)?;
+        let facts = seats.facts_of(engine.id()).await?;
+        let state = State::new(journal, engine, fields, facts, tools)?;
         Ok(Self::with(seats, id, state))
     }
 
@@ -257,7 +260,8 @@ impl Session {
             last_fields.and_then(|last| last.temperature),
         );
         let tools = SessionTools::opened(seats.tools.as_ref(), journal.tree(), work);
-        let state = State::new(journal, engine, fields, &seats.facts, tools)?;
+        let facts = seats.facts_of(engine.id()).await?;
+        let state = State::new(journal, engine, fields, facts, tools)?;
         let session = Self::with(seats, id, state);
         if !repair.is_clean() {
             session.inner.events.send(repaired(repair));
@@ -431,63 +435,59 @@ impl Session {
     }
 
     /// The session's tree now, with each node's values and the resume card's facts (design §6.1); a copy, so it
-    /// stays as read while the session goes on. O(entries).
+    /// stays as read while the session goes on. The state is held only to copy the tree (O(entries) pointers); the
+    /// view is built after, so a prompt from another task meanwhile is not refused. O(entries).
     ///
     /// # Errors
     ///
     /// [`SessionError::Busy`] while a run is on: the run holds the tree. [`crate::run::Harness::view_session`] reads
     /// the journal meanwhile.
     pub fn tree(&self) -> Result<TreeView, SessionError> {
-        let taken = Taken::take(&self.inner.slot);
-        let Some(state) = taken.state.as_ref() else {
-            return Err(SessionError::Busy {
-                session: self.inner.id,
-            });
-        };
-        Ok(TreeView::new(
-            self.inner.id,
-            state.journal.tree().clone(),
-            Bytes::new(0),
-        ))
+        let (tree, _, _) = self.snapshot()?;
+        Ok(TreeView::new(self.inner.id, tree, Bytes::new(0)))
     }
 
     /// The price of a request on `target` against what the session's engine holds, under its facts
-    /// ([`crate::run::price`]); `None` when `target` is not a branch point. O(the target's path).
+    /// ([`crate::run::price`]); `None` when `target` is not a branch point. O(the target's path), after the state is
+    /// held only to copy what the price reads, as [`Session::tree`] does.
     ///
     /// # Errors
     ///
     /// [`SessionError::Busy`] while a run is on.
     pub fn price(&self, target: EntryId) -> Result<Option<Price>, SessionError> {
-        let taken = Taken::take(&self.inner.slot);
-        let Some(state) = taken.state.as_ref() else {
-            return Err(SessionError::Busy {
-                session: self.inner.id,
-            });
-        };
-        let cached = state.requests.cached(state.engine.id());
-        Ok(price::price(
-            state.journal.tree(),
-            target,
-            &cached,
-            &state.facts,
-        ))
+        let (tree, cached, facts) = self.snapshot()?;
+        Ok(price::price(&tree, target, &cached, &facts))
     }
 
-    /// The price of every branch point of the session's tree ([`crate::run::prices`]), in journal order. Each projects
-    /// its own path: O(entries × depth).
+    /// The price of every branch point of the session's tree ([`crate::run::prices`]), in journal order, after the
+    /// state is held only to copy what the prices read, as [`Session::tree`] does.
     ///
     /// # Errors
     ///
     /// [`SessionError::Busy`] while a run is on.
     pub fn prices(&self) -> Result<Vec<(EntryId, Price)>, SessionError> {
-        let taken = Taken::take(&self.inner.slot);
-        let Some(state) = taken.state.as_ref() else {
+        let (tree, cached, facts) = self.snapshot()?;
+        Ok(price::prices(&tree, &cached, &facts))
+    }
+
+    /// Copies of what a read of the state needs: the tree, what the session's engine holds and its facts. The slot
+    /// is locked for the copies only and the state stays in it.
+    fn snapshot(&self) -> Result<(Tree, Cached, EngineFacts), SessionError> {
+        let slot = self
+            .inner
+            .slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(state) = slot.as_ref() else {
             return Err(SessionError::Busy {
                 session: self.inner.id,
             });
         };
-        let cached = state.requests.cached(state.engine.id());
-        Ok(price::prices(state.journal.tree(), &cached, &state.facts))
+        Ok((
+            state.journal.tree().clone(),
+            state.requests.cached(state.engine.id()),
+            state.facts.clone(),
+        ))
     }
 
     /// Repairs the journal when the last call did not finish: a run future dropped inside a write, or while a call
