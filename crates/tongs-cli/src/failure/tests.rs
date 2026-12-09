@@ -193,6 +193,7 @@ fn session_failures() -> Vec<(Failure, Exit)> {
             Failure::Session(SessionError::Busy { session: session() }),
             Exit::Internal,
         ),
+        (Failure::Session(SessionError::NoFactStore), Exit::Internal),
         (
             Failure::Session(SessionError::NotABranchPoint {
                 entry: EntryId::from_bytes([1; 16]),

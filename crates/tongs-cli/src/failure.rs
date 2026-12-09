@@ -169,7 +169,8 @@ impl Failure {
             Self::Endpoint(error) => of_setup(error),
             Self::Connect(error) => of_connect(error),
             // The spec `tongs run` builds lists no tools, so a tool list that cannot be made is a defect in tongs; it
-            // runs one run on a session it just made, so a busy one is the same.
+            // runs one run on a session it just made, so a busy one is the same; and it records no facts, so a
+            // missing fact store is too.
             Self::Ids(_)
             | Self::Config(_)
             | Self::Runtime(_)
@@ -177,7 +178,8 @@ impl Failure {
                 SessionError::Locked { .. }
                 | SessionError::UnknownEngine { .. }
                 | SessionError::Tools(_)
-                | SessionError::Busy { .. },
+                | SessionError::Busy { .. }
+                | SessionError::NoFactStore,
             ) => Exit::Internal,
             Self::Session(SessionError::Journal(_)) => Exit::CantCreate,
             Self::Play { error, .. } => match &**error {
