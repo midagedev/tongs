@@ -237,7 +237,15 @@ const fn of_open(error: &SessionError) -> Exit {
         SessionError::Locked { .. } => Exit::TryAgain,
         SessionError::Journal(JournalError::Store(StoreError::NotFound { .. })) => Exit::Usage,
         SessionError::Journal(_) => Exit::CantCreate,
-        SessionError::UnknownEngine { .. } | SessionError::Tools(_) => Exit::Internal,
+        // Opening runs nothing, branches nothing and records no facts, so these are defects in tongs.
+        SessionError::UnknownEngine { .. }
+        | SessionError::Tools(_)
+        | SessionError::NoFactStore
+        | SessionError::Busy { .. }
+        | SessionError::NotABranchPoint { .. }
+        | SessionError::UnknownEntry { .. }
+        | SessionError::UnknownHead { .. }
+        | SessionError::HeadExists { .. } => Exit::Internal,
     }
 }
 

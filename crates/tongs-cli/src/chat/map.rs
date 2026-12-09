@@ -168,13 +168,16 @@ impl Mapper {
                 next_step: "the journal holds every entry: reopen the session with --session ID to read it whole"
                     .to_owned(),
             }),
+            // A branch or a switch changes the tree, which the mapper does not hold.
             Event::RunStarted { .. }
             | Event::CallStart { .. }
             | Event::CallArgs { .. }
             | Event::Slip { .. }
             | Event::ApprovalDecided { .. }
             | Event::RepeatBlocked { .. }
-            | Event::JournalRepaired { .. } => {}
+            | Event::JournalRepaired { .. }
+            | Event::Branched { .. }
+            | Event::HeadSwitched { .. } => {}
         }
     }
 
