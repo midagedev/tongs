@@ -228,27 +228,26 @@ impl Stream {
     }
 }
 
-/// The reference rendering of a whole message: every block rendered on its own, a blank row between blocks.
-#[cfg(test)]
-pub(crate) fn render_message(src: &str, layout: Layout) -> Vec<Line> {
-    let (closed, open) = split_chunks(src, None);
-    let mut out: Vec<Line> = Vec::new();
-    for chunk in closed.into_iter().chain(std::iter::once(open)) {
-        let rows = render(chunk, layout.width, layout.palette, None);
-        if rows.is_empty() {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push(Line::new());
-        }
-        out.extend(rows.into_iter().map(|row| row.line));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reference rendering of a whole message: every block rendered on its own, a blank row between blocks.
+    fn render_message(src: &str, layout: Layout) -> Vec<Line> {
+        let (closed, open) = split_chunks(src, None);
+        let mut out: Vec<Line> = Vec::new();
+        for chunk in closed.into_iter().chain(std::iter::once(open)) {
+            let rows = render(chunk, layout.width, layout.palette, None);
+            if rows.is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push(Line::new());
+            }
+            out.extend(rows.into_iter().map(|row| row.line));
+        }
+        out
+    }
     use crate::style::{Depth, Theme};
     use crate::testutil::Lcg;
 

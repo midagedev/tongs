@@ -66,11 +66,6 @@ fn normalise(text: &str) -> String {
 }
 
 impl Composer {
-    #[cfg(test)]
-    pub(crate) fn text(&self) -> &str {
-        &self.text
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
@@ -347,11 +342,6 @@ impl Composer {
     pub(crate) fn row_text(&self, row: &VisualRow) -> &str {
         self.text.get(row.start..row.end).unwrap_or("")
     }
-
-    #[cfg(test)]
-    pub(crate) fn cursor(&self) -> usize {
-        self.cursor
-    }
 }
 
 #[cfg(test)]
@@ -370,8 +360,7 @@ mod tests {
         typed(&mut c, "한글 e");
         c.on_key(Key::char('\u{301}'), 40);
         assert_eq!(
-            c.text(),
-            "한글 é",
+            c.text, "한글 é",
             "a combining accent typed after its base composes into one character"
         );
         assert_eq!(
@@ -381,8 +370,7 @@ mod tests {
         );
         c.on_key(Key::plain(KeyCode::Backspace), 40);
         assert_eq!(
-            c.text(),
-            "한글 ",
+            c.text, "한글 ",
             "backspace removes the whole composed character"
         );
     }
@@ -392,13 +380,12 @@ mod tests {
         let mut c = Composer::default();
         c.insert("a\r\nb\tc\u{1b}[31m\u{1112}\u{1161}\u{11ab}");
         assert_eq!(
-            c.text(),
-            "a\nb    c[31m한",
+            c.text, "a\nb    c[31m한",
             "CRLF is a newline, a tab is spaces, ESC is dropped, NFD Hangul composes"
         );
         assert_eq!(
-            c.cursor(),
-            c.text().len(),
+            c.cursor,
+            c.text.len(),
             "the caret ends after the pasted text"
         );
     }
@@ -410,13 +397,13 @@ mod tests {
         c.on_key(Key::plain(KeyCode::Left), 40);
         c.on_key(Key::plain(KeyCode::Left), 40);
         assert_eq!(
-            &c.text()[c.cursor()..],
+            &c.text[c.cursor..],
             "éb",
             "two lefts skip 'b' and the accented e as one unit"
         );
         c.on_key(Key::plain(KeyCode::Right), 40);
         assert_eq!(
-            &c.text()[c.cursor()..],
+            &c.text[c.cursor..],
             "b",
             "right steps over the accented e whole"
         );
@@ -430,13 +417,13 @@ mod tests {
         c.on_key(Key::plain(KeyCode::Left), 40);
         c.on_key(Key::plain(KeyCode::Left), 40);
         assert_eq!(
-            &c.text()[c.cursor()..],
+            &c.text[c.cursor..],
             "q\u{301}b",
             "left steps over the whole cluster, not into it"
         );
         c.on_key(Key::plain(KeyCode::Right), 40);
         c.on_key(Key::plain(KeyCode::Backspace), 40);
-        assert_eq!(c.text(), "ab", "backspace removes the cluster whole");
+        assert_eq!(c.text, "ab", "backspace removes the cluster whole");
     }
 
     #[test]
@@ -487,17 +474,15 @@ mod tests {
         c.insert("dra");
         c.on_key(Key::plain(KeyCode::Up), 40);
         assert_eq!(
-            c.text(),
-            "two",
+            c.text, "two",
             "up on the first row recalls the newest entry"
         );
         c.on_key(Key::plain(KeyCode::Up), 40);
-        assert_eq!(c.text(), "one", "and then the older one");
+        assert_eq!(c.text, "one", "and then the older one");
         c.on_key(Key::plain(KeyCode::Down), 40);
         c.on_key(Key::plain(KeyCode::Down), 40);
         assert_eq!(
-            c.text(),
-            "dra",
+            c.text, "dra",
             "walking past the newest restores what was being typed"
         );
     }
@@ -520,7 +505,7 @@ mod tests {
             },
         };
         assert_eq!(c.on_key(shifted, 40), Outcome::Edited, "shift-enter edits");
-        assert_eq!(c.text(), "a\n", "and adds a line break");
+        assert_eq!(c.text, "a\n", "and adds a line break");
         assert_eq!(
             c.take_submit().as_deref(),
             Some("a\n"),
@@ -548,6 +533,6 @@ mod tests {
             Outcome::Edited,
             "so does ctrl-j"
         );
-        assert_eq!(c.text(), "a\nb\n", "each adds one line break");
+        assert_eq!(c.text, "a\nb\n", "each adds one line break");
     }
 }

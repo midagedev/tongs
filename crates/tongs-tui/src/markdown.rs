@@ -740,15 +740,14 @@ impl Wrap {
     }
 }
 
-/// The plain text of rows, for tests and logs.
-#[cfg(test)]
-pub(crate) fn plain(rows: &[Row]) -> Vec<String> {
-    rows.iter().map(|row| row.line.plain()).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The plain text of rows.
+    fn plain(rows: &[Row]) -> Vec<String> {
+        rows.iter().map(|row| row.line.plain()).collect()
+    }
     use crate::style::{Depth, Theme};
     use crate::text::Span;
 
