@@ -1,0 +1,1 @@
+{"error":{"code":501,"type":"cache_unsupported","message":"this engine (Inkling-2-Mini) has no cache file attached: it writes no state bytes a file can hold. docs/support.tsv, column cache_file, says which seats do"}}

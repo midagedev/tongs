@@ -1,0 +1,5 @@
+server	bloomery-serve 0.4.6 (9572620802ce)
+model_file	Inkling-2-Mini-UD-Q4_K_XL.gguf
+n_ctx	16384
+steps	35
+lever	BLOOMERY_DRAFT=off

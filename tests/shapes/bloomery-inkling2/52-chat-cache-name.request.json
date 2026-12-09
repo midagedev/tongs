@@ -1,0 +1,1 @@
+{"model":"Inkling-2-Mini","messages":[{"role":"user","content":"Now name two secondary colors."}],"max_tokens":48,"temperature":0,"chat_template_kwargs":{"enable_thinking":false},"cache":"tongs-fork"}

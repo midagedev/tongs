@@ -1,0 +1,4 @@
+server	b13129-79fb30779
+model_file	Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+n_ctx	16384
+steps	16

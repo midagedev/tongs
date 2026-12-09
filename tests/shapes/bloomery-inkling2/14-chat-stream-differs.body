@@ -1,0 +1,38 @@
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"role":"assistant","content":null}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":"The"}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" three"}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" primary"}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" colors"}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" be"}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" red"}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":","}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" blue"}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":","}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" and"}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" yellow"}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":","}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" mate"}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":"y"}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":"!"}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":"stop","index":0,"delta":{}}],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk"}
+
+data: {"choices":[],"created":1796809684,"id":"chatcmpl-4676582143b590bc5661ea2b94d54525","model":"Inkling-2-Mini","object":"chat.completion.chunk","usage":{"completion_tokens":17,"prompt_tokens":36,"total_tokens":53,"prompt_tokens_details":{"cached_tokens":0}},"timings":{"prompt_n":36,"prompt_ms":253.203169,"prompt_per_token_ms":7.033421361111111,"prompt_per_second":142.17831531168554,"predicted_n":17,"predicted_ms":342.97117,"predicted_per_token_ms":20.174774705882353,"predicted_per_second":49.56684843218747,"n_ctx":16384,"n_past":52,"cache_n":0,"cache_ms":0.18534399999999998}}
+
+data: [DONE]
+

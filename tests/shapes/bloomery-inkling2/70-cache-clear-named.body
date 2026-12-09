@@ -1,0 +1,1 @@
+{"error":{"code":404,"message":"no cache is named \"tongs-slot\": it was never made or has been cleared since; nothing was cleared. GET /cache lists what is held","type":"not_found_error","param":"names"}}

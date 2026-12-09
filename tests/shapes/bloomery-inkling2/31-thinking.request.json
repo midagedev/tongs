@@ -1,0 +1,1 @@
+{"model":"Inkling-2-Mini","messages":[{"role":"user","content":"What is 17 plus 25? Answer with the number only."}],"max_tokens":512,"temperature":0,"chat_template_kwargs":{"enable_thinking":true}}

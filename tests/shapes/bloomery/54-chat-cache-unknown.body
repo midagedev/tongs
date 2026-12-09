@@ -1,0 +1,1 @@
+{"error":{"code":404,"message":"no cache is named \"no-such-cache\": it was never made or has been cleared since; GET /cache lists what is held","type":"cache_not_found","param":"cache"}}

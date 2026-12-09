@@ -1,0 +1,1 @@
+{"models":[{"name":"Qwen4-35B-A3B","model":"Qwen4-35B-A3B"}],"object":"list","data":[{"id":"Qwen4-35B-A3B","object":"model","created":1796809665,"owned_by":"bloomery","meta":{"n_vocab":248320,"n_ctx_train":16384},"max_model_len":16384}]}

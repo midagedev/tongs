@@ -1,0 +1,5 @@
+server	bloomery-serve 0.4.6 (9572620802ce)
+model_file	Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+n_ctx	16384
+steps	35
+lever	BLOOMERY_DRAFT=off

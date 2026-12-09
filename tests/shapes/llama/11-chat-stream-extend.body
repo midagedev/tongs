@@ -1,0 +1,16 @@
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"role":"assistant","content":null}}],"created":1796809048,"id":"chatcmpl-la3dsQaKQubRxF0TYAPXfCm58QMy2fB9","model":"<model-path>","system_fingerprint":"b13129-79fb30779","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":"Green"}}],"created":1796809048,"id":"chatcmpl-la3dsQaKQubRxF0TYAPXfCm58QMy2fB9","model":"<model-path>","system_fingerprint":"b13129-79fb30779","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" and"}}],"created":1796809048,"id":"chatcmpl-la3dsQaKQubRxF0TYAPXfCm58QMy2fB9","model":"<model-path>","system_fingerprint":"b13129-79fb30779","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" orange"}}],"created":1796809048,"id":"chatcmpl-la3dsQaKQubRxF0TYAPXfCm58QMy2fB9","model":"<model-path>","system_fingerprint":"b13129-79fb30779","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":"."}}],"created":1796809048,"id":"chatcmpl-la3dsQaKQubRxF0TYAPXfCm58QMy2fB9","model":"<model-path>","system_fingerprint":"b13129-79fb30779","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":"stop","index":0,"delta":{}}],"created":1796809048,"id":"chatcmpl-la3dsQaKQubRxF0TYAPXfCm58QMy2fB9","model":"<model-path>","system_fingerprint":"b13129-79fb30779","object":"chat.completion.chunk"}
+
+data: {"choices":[],"created":1796809048,"id":"chatcmpl-la3dsQaKQubRxF0TYAPXfCm58QMy2fB9","model":"<model-path>","system_fingerprint":"b13129-79fb30779","object":"chat.completion.chunk","usage":{"completion_tokens":5,"prompt_tokens":70,"total_tokens":75,"prompt_tokens_details":{"cached_tokens":52}},"timings":{"cache_n":52,"prompt_n":18,"prompt_ms":120.119,"prompt_per_token_ms":6.673277777777778,"prompt_per_second":149.85139736428044,"predicted_n":5,"predicted_ms":76.323,"predicted_per_token_ms":19.08075,"predicted_per_second":52.40884137153938}}
+
+data: [DONE]
+

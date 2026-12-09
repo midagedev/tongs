@@ -1,0 +1,1 @@
+{"file":"tongs-live","file_name":"tongs-live.bcache","entries":[{"name":"tongs-slot","tokens":53,"bytes":259822850,"kind":"slot"}],"bytes":259824131,"dir_synced":true,"unnamed_left_out":0,"timings":{"gather_ms":13.164321999999999,"engine_ms":12.926514000000001,"copy_wait_ms":7.5936520000000005,"write_ms":101.178711,"fsync_ms":13.882324}}

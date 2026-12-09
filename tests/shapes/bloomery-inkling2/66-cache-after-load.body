@@ -1,0 +1,1 @@
+{"object":"cache","ram":{"limit_bytes":0,"used_bytes":0,"pinned_bytes":0},"ttl_s":null,"gave_back":0,"entries":[{"id":"s0","kind":"slot","slot":0,"tokens":0,"bytes":null,"state":"idle","age_s":null,"ttl_left_s":null}]}

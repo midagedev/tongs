@@ -1,0 +1,8 @@
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+Server: bloomery-serve
+Access-Control-Allow-Origin: *
+Cache-Control: no-cache
+Transfer-Encoding: chunked
+Connection: keep-alive
+

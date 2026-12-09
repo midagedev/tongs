@@ -1,0 +1,1 @@
+{"models":[{"name":"Inkling-2-Mini","model":"Inkling-2-Mini"}],"object":"list","data":[{"id":"Inkling-2-Mini","object":"model","created":1796809682,"owned_by":"bloomery","meta":{"n_vocab":200058,"n_ctx_train":16384},"max_model_len":16384}]}

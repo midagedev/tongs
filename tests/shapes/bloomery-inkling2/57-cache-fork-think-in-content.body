@@ -1,0 +1,1 @@
+{"error":{"code":501,"message":"this server holds no prompt cache: the Inkling-2-Mini seat runs no prompt_cache (docs/support.tsv: prompt_cache missing), or --cache-ram is 0","type":"cache_unsupported"}}

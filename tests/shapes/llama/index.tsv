@@ -1,0 +1,17 @@
+step	method	path	http	wall_ms	ttfb_ms	bytes
+01-health	GET	/health	200	0	0	15
+02-models	GET	/v1/models	200	0	0	961
+03-props	GET	/props	200	0	0	13656
+04-slots	GET	/slots	200	0	0	66
+10-chat-cold	POST	/v1/chat/completions	200	545	545	707
+11-chat-stream-extend	POST	/v1/chat/completions	200	199	1	2543
+12-chat-stream-repeat	POST	/v1/chat/completions	200	127	6	2530
+13-chat-extend	POST	/v1/chat/completions	200	426	426	753
+14-chat-stream-differs	POST	/v1/chat/completions	200	546	13	7924
+20-tool-call	POST	/v1/chat/completions	200	696	696	839
+21-tool-call-stream	POST	/v1/chat/completions	200	516	6	3150
+22-tool-result-stream	POST	/v1/chat/completions	200	350	2	5398
+30-thinking-stream	POST	/v1/chat/completions	200	575	14	8426
+31-thinking	POST	/v1/chat/completions	200	477	477	760
+40-bad-messages	POST	/v1/chat/completions	400	1	1	100
+41-bad-json	POST	/v1/chat/completions	400	1	0	223

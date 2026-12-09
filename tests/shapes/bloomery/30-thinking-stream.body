@@ -1,0 +1,38 @@
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"role":"assistant","content":null}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":"The"}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" user"}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" asks"}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" a"}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" simple"}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" arithmetic"}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" question"}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" and"}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" wants"}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" only"}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" the"}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" number"}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":"."}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":"4"}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":"2"}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":"stop","index":0,"delta":{}}],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk"}
+
+data: {"choices":[],"created":1796809669,"id":"chatcmpl-e38a270f6418ffd025d72af64922d2cc","model":"Qwen4-35B-A3B","object":"chat.completion.chunk","usage":{"completion_tokens":17,"prompt_tokens":38,"total_tokens":55,"prompt_tokens_details":{"cached_tokens":0}},"timings":{"prompt_n":38,"prompt_ms":132.963115,"prompt_per_token_ms":3.499029342105263,"prompt_per_second":285.7935450745119,"predicted_n":17,"predicted_ms":271.766549,"predicted_per_token_ms":15.986267588235293,"predicted_per_second":62.55368831283205,"n_ctx":16384,"n_past":54,"cache_n":0,"cache_ms":1.134451}}
+
+data: [DONE]
+

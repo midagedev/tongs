@@ -1,0 +1,1 @@
+{"model":"Qwen4-35B-A3B","messages":[{"role":"system","content":"You are a concise assistant. Answer in one short sentence."},{"role":"user","content":"Name three primary colors."}],"max_tokens":48,"temperature":0,"chat_template_kwargs":{"enable_thinking":false}}
