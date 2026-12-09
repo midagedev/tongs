@@ -1,0 +1,33 @@
+[package]
+name = "tongs-tui"
+description = "The terminal UI of tongs: a pure function of the harness's events, drawn inline with the terminal's own scrollback."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+# pulldown-cmark: MIT. The CommonMark parser behind the transcript's markdown-lite renderer (our own renderer, no HTML).
+pulldown-cmark = { version = "0.13", default-features = false }
+# serde: MIT OR Apache-2.0. `Msg` and `UiEvent` are the replay log's records, one JSON object per line.
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+# serde_json: MIT OR Apache-2.0. Reads and writes that log.
+serde_json = { version = "1", default-features = false, features = ["std"] }
+# unicode-normalization: (MIT OR Apache-2.0) AND Unicode-3.0. Input and text are normalised to NFC (macOS sends NFD).
+unicode-normalization = { version = "0.1", default-features = false, features = ["std"] }
+# unicode-segmentation: MIT OR Apache-2.0. Grapheme clusters: the unit of the cursor, of a cell and of a wrap.
+unicode-segmentation = "1"
+# unicode-width: MIT OR Apache-2.0. Display width of a grapheme (Hangul and other wide characters take two cells).
+unicode-width = { version = "0.2", default-features = false }
+
+[dev-dependencies]
+# crossterm: MIT. Raw mode, input events and the size query for `examples/demo.rs`, the one place with terminal I/O.
+crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste"] }
+# insta: Apache-2.0. Snapshot files for every screen at four sizes in two palettes (design §11.4).
+insta = "1"
+# vt100: MIT. A terminal emulator the tests feed the presenter's bytes to: the screen, scrollback, cursor and modes it
+# ends in are what a user would see.
+vt100 = "0.18"
+
+[lints]
+workspace = true

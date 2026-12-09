@@ -1,0 +1,53 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+› why does the parser test fail?
+
+The parser fails on the empty input
+case.
+
+• parse("") returns Err before the loop
+  starts
+• the test expects Ok(vec![])
+
+Here is the fix:
+
+▏ fn parse(src: &str) -> Result<Vec<Item
+▏ >, Error> {
+▏     if src.is_empty() {
+▏         return Ok(Vec::new());
+▏     }
+▏     scan(src)
+▏ }
+● working (2s)
+›
+--
+cursor (2, 11)
+
+== styles, dark ==
+TrueColor: accent=Rgb(255, 159, 67) hot=Rgb(255, 214, 140) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Rgb(126, 200, 227) link=Rgb(126, 200, 227)
+Ansi256: accent=Indexed(214) hot=Indexed(222) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Indexed(117) link=Indexed(117)
+Ansi16: accent=Ansi(11) hot=Ansi(11) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 3: [0..2) dim [2..40) code
+ 4: [0..2) dim [2..13) code
+ 5: [0..2) dim [2..25) code
+ 6: [0..2) dim [2..32) code
+ 7: [0..2) dim [2..7) code
+ 8: [0..2) dim [2..15) code
+ 9: [0..2) dim [2..3) code
+10: [0..1) accent [10..14) dim
+11: [0..2) accent
+
+== styles, light ==
+TrueColor: accent=Rgb(176, 86, 0) hot=Rgb(204, 51, 0) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Rgb(0, 106, 140) link=Rgb(0, 106, 140)
+Ansi256: accent=Indexed(130) hot=Indexed(166) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Indexed(31) link=Indexed(31)
+Ansi16: accent=Ansi(3) hot=Ansi(1) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 3: [0..2) dim [2..40) code
+ 4: [0..2) dim [2..13) code
+ 5: [0..2) dim [2..25) code
+ 6: [0..2) dim [2..32) code
+ 7: [0..2) dim [2..7) code
+ 8: [0..2) dim [2..15) code
+ 9: [0..2) dim [2..3) code
+10: [0..1) accent [10..14) dim
+11: [0..2) accent

@@ -1,0 +1,39 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+tree  ↑↓ move · ⏎ switch · esc close
+  ○ start                           warm
+  ├─ ○ fix parser                   warm
+  │  └─ ● add test                  here
+› └─ ○ try nom         re-read 14k ≈ 3 s
+
+
+
+
+
+
+switching to turn 2 re-reads 14k tokens…
+--
+cursor (40, 11) hidden
+
+== styles, dark ==
+TrueColor: accent=Rgb(255, 159, 67) hot=Rgb(255, 214, 140) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Rgb(126, 200, 227) link=Rgb(126, 200, 227)
+Ansi256: accent=Indexed(214) hot=Indexed(222) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Indexed(117) link=Indexed(117)
+Ansi16: accent=Ansi(11) hot=Ansi(11) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 0: [0..4) accent+bold [4..36) dim
+ 1: [0..4) accent [36..40) ok
+ 2: [0..2) accent [2..5) dim [5..7) accent [36..40) ok
+ 3: [0..2) accent [2..8) dim [8..10) accent [36..40) accent
+ 4: [0..2) accent [2..14) dim [23..40) warn
+11: [0..40) dim
+
+== styles, light ==
+TrueColor: accent=Rgb(176, 86, 0) hot=Rgb(204, 51, 0) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Rgb(0, 106, 140) link=Rgb(0, 106, 140)
+Ansi256: accent=Indexed(130) hot=Indexed(166) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Indexed(31) link=Indexed(31)
+Ansi16: accent=Ansi(3) hot=Ansi(1) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 0: [0..4) accent+bold [4..36) dim
+ 1: [0..4) accent [36..40) ok
+ 2: [0..2) accent [2..5) dim [5..7) accent [36..40) ok
+ 3: [0..2) accent [2..8) dim [8..10) accent [36..40) accent
+ 4: [0..2) accent [2..14) dim [23..40) warn
+11: [0..40) dim

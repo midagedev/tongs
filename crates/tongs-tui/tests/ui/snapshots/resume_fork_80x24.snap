@@ -1,0 +1,31 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+↺ resumed · 12 turns
+  engine cold · will re-read 14k tokens (≈ 6 s)
+
+──┬── forked from turn 2 (kept 12k tokens warm) ────────────────────────
+⏎ send · ⇧⏎ newline · ^T tree                      start › fix parser › add test
+› try a different approach
+--
+cursor (26, 5)
+
+== styles, dark ==
+TrueColor: accent=Rgb(255, 159, 67) hot=Rgb(255, 214, 140) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Rgb(126, 200, 227) link=Rgb(126, 200, 227)
+Ansi256: accent=Indexed(214) hot=Indexed(222) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Indexed(117) link=Indexed(117)
+Ansi16: accent=Ansi(11) hot=Ansi(11) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 0: [0..2) accent
+ 1: [2..13) warn [13..47) dim
+ 3: [0..48) accent [48..72) dim
+ 4: [0..29) dim [51..72) dim [72..80) accent
+ 5: [0..2) accent
+
+== styles, light ==
+TrueColor: accent=Rgb(176, 86, 0) hot=Rgb(204, 51, 0) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Rgb(0, 106, 140) link=Rgb(0, 106, 140)
+Ansi256: accent=Indexed(130) hot=Indexed(166) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Indexed(31) link=Indexed(31)
+Ansi16: accent=Ansi(3) hot=Ansi(1) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 0: [0..2) accent
+ 1: [2..13) warn [13..47) dim
+ 3: [0..48) accent [48..72) dim
+ 4: [0..29) dim [51..72) dim [72..80) accent
+ 5: [0..2) accent

@@ -1,0 +1,252 @@
+//! Every screen at four sizes in both palettes. A snapshot has three parts: the text a person would read (scrollback
+//! and screen, one plane for both palettes because the palette must not change a single character), and for each
+//! palette the styles of the visible screen as runs. The text plane is asserted equal across palettes; the style
+//! planes are what differ.
+
+use super::scenes;
+use super::support::Term;
+use std::fmt::Write as _;
+use tongs_tui::{Color, Config, Depth, Motion, Msg, Palette, Role, Theme, Ui};
+
+pub(crate) const SIZES: [(u16, u16); 4] = [(100, 30), (80, 24), (40, 12), (20, 3)];
+
+pub(crate) struct Played {
+    pub(crate) term: Term,
+    pub(crate) bytes: Vec<u8>,
+}
+
+pub(crate) fn play(msgs: &[Msg], cols: u16, rows: u16, theme: Theme, depth: Depth) -> Played {
+    let mut ui = Ui::new(Config {
+        cols,
+        rows,
+        theme,
+        depth,
+        motion: Motion::Full,
+    });
+    let mut term = Term::new(cols, rows);
+    let mut bytes = tongs_tui::setup();
+    term.feed(&bytes);
+    for msg in msgs {
+        ui.apply(msg.clone());
+        let frame = ui.render();
+        term.feed(&frame);
+        bytes.extend(frame);
+    }
+    Played { term, bytes }
+}
+
+fn text_plane(term: &mut Term) -> String {
+    let (x, y) = term.cursor();
+    let mut out = term.all_lines().join("\n");
+    write!(
+        out,
+        "\n--\ncursor ({x}, {y}){}",
+        if term.cursor_hidden() { " hidden" } else { "" }
+    )
+    .unwrap_or_default();
+    out
+}
+
+fn role_of(palette: Palette, fg: Color) -> Option<&'static str> {
+    let roles = [
+        (Role::Accent, "accent"),
+        (Role::Hot, "hot"),
+        (Role::Ok, "ok"),
+        (Role::Warn, "warn"),
+        (Role::Error, "error"),
+        (Role::Code, "code"),
+        (Role::Link, "link"),
+    ];
+    roles
+        .iter()
+        .find(|(role, _)| palette.style(*role).fg == fg)
+        .map(|(_, name)| *name)
+}
+
+/// What each role looks like in a palette at each colour depth: the one place the two themes and the fallbacks differ.
+fn legend(theme: Theme) -> String {
+    let mut out = String::new();
+    for depth in [Depth::TrueColor, Depth::Ansi256, Depth::Ansi16] {
+        let palette = Palette::new(theme, depth);
+        write!(out, "{depth:?}:").unwrap_or_default();
+        for (role, name) in [
+            (Role::Accent, "accent"),
+            (Role::Hot, "hot"),
+            (Role::Ok, "ok"),
+            (Role::Warn, "warn"),
+            (Role::Error, "error"),
+            (Role::Code, "code"),
+            (Role::Link, "link"),
+        ] {
+            write!(out, " {name}={:?}", palette.style(role).fg).unwrap_or_default();
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn from_vt(color: vt100::Color) -> Color {
+    match color {
+        vt100::Color::Default => Color::Default,
+        vt100::Color::Idx(i) if i < 16 => Color::Ansi(i),
+        vt100::Color::Idx(i) => Color::Indexed(i),
+        vt100::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
+    }
+}
+
+fn style_plane(term: &Term, palette: Palette, cols: u16, rows: u16) -> String {
+    let mut out = String::new();
+    for y in 0..rows {
+        let mut runs: Vec<(u16, u16, String)> = Vec::new();
+        for x in 0..cols {
+            let Some(cell) = term.screen().cell(y, x) else {
+                continue;
+            };
+            assert_eq!(
+                from_vt_bg(cell.bgcolor()),
+                Color::Default,
+                "no cell may have a painted background (row {y}, column {x})"
+            );
+            let fg = from_vt(cell.fgcolor());
+            let mut parts: Vec<String> = Vec::new();
+            if fg != Color::Default {
+                parts.push(role_of(palette, fg).map_or_else(|| format!("{fg:?}"), str::to_owned));
+            }
+            for (on, name) in [
+                (cell.bold(), "bold"),
+                (cell.dim(), "dim"),
+                (cell.italic(), "italic"),
+                (cell.underline(), "underline"),
+                (cell.inverse(), "inverse"),
+            ] {
+                if on {
+                    parts.push(name.to_owned());
+                }
+            }
+            if parts.is_empty() || !cell.has_contents() && !cell.is_wide_continuation() {
+                continue;
+            }
+            let desc = parts.join("+");
+            match runs.last_mut() {
+                Some((_, end, last)) if *end == x && *last == desc => *end = x + 1,
+                _ => runs.push((x, x + 1, desc)),
+            }
+        }
+        if !runs.is_empty() {
+            write!(out, "{y:>2}:").unwrap_or_default();
+            for (a, b, desc) in runs {
+                write!(out, " [{a}..{b}) {desc}").unwrap_or_default();
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn from_vt_bg(color: vt100::Color) -> Color {
+    from_vt(color)
+}
+
+#[test]
+fn every_screen_at_every_size_in_both_palettes() {
+    for (name, msgs) in scenes::all() {
+        for (cols, rows) in SIZES {
+            let mut dark = play(&msgs, cols, rows, Theme::Dark, Depth::TrueColor);
+            let mut light = play(&msgs, cols, rows, Theme::Light, Depth::TrueColor);
+            let text = text_plane(&mut dark.term);
+            assert_eq!(
+                text,
+                text_plane(&mut light.term),
+                "{name} {cols}x{rows}: the palette must not change a character or the cursor"
+            );
+            let snapshot = format!(
+                "{text}\n\n== styles, dark ==\n{}{}\n== styles, light ==\n{}{}",
+                legend(Theme::Dark),
+                style_plane(
+                    &dark.term,
+                    Palette::new(Theme::Dark, Depth::TrueColor),
+                    cols,
+                    rows
+                ),
+                legend(Theme::Light),
+                style_plane(
+                    &light.term,
+                    Palette::new(Theme::Light, Depth::TrueColor),
+                    cols,
+                    rows
+                )
+            );
+            insta::with_settings!({ snapshot_path => "snapshots", prepend_module_to_snapshot => false, omit_expression => true }, {
+                insta::assert_snapshot!(format!("{name}_{cols}x{rows}"), snapshot);
+            });
+        }
+    }
+}
+
+fn sgr_params(bytes: &[u8]) -> Vec<Vec<u32>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes.get(i) == Some(&0x1b) && bytes.get(i + 1) == Some(&b'[') {
+            let mut j = i + 2;
+            while bytes
+                .get(j)
+                .is_some_and(|b| b.is_ascii_digit() || *b == b';' || *b == b'?')
+            {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'm') {
+                let body = std::str::from_utf8(bytes.get(i + 2..j).unwrap_or(&[])).unwrap_or("");
+                out.push(body.split(';').map(|p| p.parse().unwrap_or(0)).collect());
+            }
+            i = j;
+        }
+        i += 1;
+    }
+    out
+}
+
+#[test]
+fn no_screen_paints_a_background_and_each_depth_uses_only_its_colours() {
+    for (name, msgs) in scenes::all() {
+        for (depth, allowed_extended) in [
+            (Depth::TrueColor, Some(2u32)),
+            (Depth::Ansi256, Some(5)),
+            (Depth::Ansi16, None),
+        ] {
+            let played = play(&msgs, 80, 24, Theme::Dark, depth);
+            for params in sgr_params(&played.bytes) {
+                let mut it = params.iter().copied().peekable();
+                while let Some(p) = it.next() {
+                    assert!(
+                        !(40..=49).contains(&p) && !(100..=107).contains(&p),
+                        "{name} {depth:?}: SGR {params:?} sets a background"
+                    );
+                    if p == 38 {
+                        let mode = it.next();
+                        assert_eq!(
+                            mode, allowed_extended,
+                            "{name} {depth:?}: SGR {params:?} uses an extended colour the depth does not allow"
+                        );
+                        for _ in 0..if mode == Some(2) { 3 } else { 1 } {
+                            it.next();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_text_is_the_same_at_every_colour_depth() {
+    for (name, msgs) in scenes::all() {
+        let mut full = play(&msgs, 80, 24, Theme::Dark, Depth::TrueColor);
+        let mut low = play(&msgs, 80, 24, Theme::Light, Depth::Ansi16);
+        assert_eq!(
+            text_plane(&mut full.term),
+            text_plane(&mut low.term),
+            "{name}: colour depth must not change the text"
+        );
+    }
+}

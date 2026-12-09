@@ -1,0 +1,509 @@
+{"msg":"event","event":"resumed","turns":12,"warm":0,"will_reread":14000,"seconds":6}
+{"msg":"event","event":"tree_changed","tree":{"nodes":[{"id":1,"parent":null,"label":"start","turn":1,"price":{"reread":0,"seconds":null}},{"id":2,"parent":1,"label":"fix parser","turn":2,"price":{"reread":0,"seconds":null}},{"id":3,"parent":2,"label":"add test","turn":3,"price":{"reread":0,"seconds":null}},{"id":4,"parent":1,"label":"try nom","turn":2,"price":{"reread":14000,"seconds":6}}],"active":3}}
+{"msg":"tick","at":80}
+{"msg":"tick","at":160}
+{"msg":"tick","at":240}
+{"msg":"tick","at":320}
+{"msg":"tick","at":400}
+{"msg":"tick","at":480}
+{"msg":"tick","at":560}
+{"msg":"tick","at":640}
+{"msg":"tick","at":720}
+{"msg":"tick","at":800}
+{"msg":"tick","at":880}
+{"msg":"tick","at":960}
+{"msg":"tick","at":1040}
+{"msg":"tick","at":1120}
+{"msg":"tick","at":1200}
+{"msg":"key","code":{"char":"파"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1245}
+{"msg":"key","code":{"char":"서"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1290}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1335}
+{"msg":"key","code":{"char":"테"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1380}
+{"msg":"key","code":{"char":"스"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1425}
+{"msg":"key","code":{"char":"트"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1470}
+{"msg":"key","code":{"char":"가"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1515}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1560}
+{"msg":"key","code":{"char":"왜"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1605}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1650}
+{"msg":"key","code":{"char":"실"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1695}
+{"msg":"key","code":{"char":"패"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1740}
+{"msg":"key","code":{"char":"하"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1785}
+{"msg":"key","code":{"char":"나"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1830}
+{"msg":"key","code":{"char":"요"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1875}
+{"msg":"key","code":{"char":"?"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1920}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1965}
+{"msg":"key","code":{"char":"w"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2010}
+{"msg":"key","code":{"char":"h"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2055}
+{"msg":"key","code":{"char":"y"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2100}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2145}
+{"msg":"key","code":{"char":"d"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2190}
+{"msg":"key","code":{"char":"o"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2235}
+{"msg":"key","code":{"char":"e"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2280}
+{"msg":"key","code":{"char":"s"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2325}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2370}
+{"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2415}
+{"msg":"key","code":{"char":"h"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2460}
+{"msg":"key","code":{"char":"e"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2505}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2550}
+{"msg":"key","code":{"char":"p"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2595}
+{"msg":"key","code":{"char":"a"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2640}
+{"msg":"key","code":{"char":"r"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2685}
+{"msg":"key","code":{"char":"s"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2730}
+{"msg":"key","code":{"char":"e"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2775}
+{"msg":"key","code":{"char":"r"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2820}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2865}
+{"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2910}
+{"msg":"key","code":{"char":"e"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2955}
+{"msg":"key","code":{"char":"s"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":3000}
+{"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":3045}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":3090}
+{"msg":"key","code":{"char":"f"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":3135}
+{"msg":"key","code":{"char":"a"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":3180}
+{"msg":"key","code":{"char":"i"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":3225}
+{"msg":"key","code":{"char":"l"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":3270}
+{"msg":"key","code":{"char":"?"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":3315}
+{"msg":"tick","at":3395}
+{"msg":"tick","at":3475}
+{"msg":"tick","at":3555}
+{"msg":"tick","at":3615}
+{"msg":"key","code":"enter","mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":3695}
+{"msg":"tick","at":3775}
+{"msg":"tick","at":3855}
+{"msg":"event","event":"turn_started"}
+{"msg":"event","event":"wait","kind":{"for":"engine","reread":14000},"since":3855}
+{"msg":"tick","at":3935}
+{"msg":"tick","at":4015}
+{"msg":"tick","at":4095}
+{"msg":"tick","at":4175}
+{"msg":"tick","at":4255}
+{"msg":"tick","at":4335}
+{"msg":"tick","at":4415}
+{"msg":"tick","at":4495}
+{"msg":"tick","at":4575}
+{"msg":"tick","at":4655}
+{"msg":"tick","at":4735}
+{"msg":"tick","at":4815}
+{"msg":"tick","at":4895}
+{"msg":"tick","at":4975}
+{"msg":"tick","at":5055}
+{"msg":"tick","at":5135}
+{"msg":"tick","at":5215}
+{"msg":"tick","at":5295}
+{"msg":"tick","at":5375}
+{"msg":"tick","at":5455}
+{"msg":"tick","at":5535}
+{"msg":"tick","at":5615}
+{"msg":"tick","at":5695}
+{"msg":"tick","at":5775}
+{"msg":"tick","at":5855}
+{"msg":"tick","at":5935}
+{"msg":"tick","at":6015}
+{"msg":"tick","at":6095}
+{"msg":"tick","at":6175}
+{"msg":"tick","at":6255}
+{"msg":"event","event":"reasoning_delta","text":"The failing test is in the parser module.\n"}
+{"msg":"tick","at":6335}
+{"msg":"tick","at":6345}
+{"msg":"event","event":"reasoning_delta","text":"It passes an empty string to parse.\n"}
+{"msg":"tick","at":6425}
+{"msg":"tick","at":6435}
+{"msg":"event","event":"reasoning_delta","text":"I should run the test to see the exact error.\n"}
+{"msg":"tick","at":6515}
+{"msg":"tick","at":6525}
+{"msg":"tick","at":6605}
+{"msg":"tick","at":6685}
+{"msg":"tick","at":6765}
+{"msg":"tick","at":6825}
+{"msg":"event","event":"text_delta","text":"Let "}
+{"msg":"tick","at":6865}
+{"msg":"event","event":"text_delta","text":"me "}
+{"msg":"tick","at":6905}
+{"msg":"event","event":"text_delta","text":"run "}
+{"msg":"tick","at":6945}
+{"msg":"event","event":"text_delta","text":"the "}
+{"msg":"tick","at":6985}
+{"msg":"event","event":"text_delta","text":"parser "}
+{"msg":"tick","at":7025}
+{"msg":"event","event":"text_delta","text":"tests "}
+{"msg":"tick","at":7065}
+{"msg":"event","event":"text_delta","text":"to "}
+{"msg":"tick","at":7105}
+{"msg":"event","event":"text_delta","text":"see "}
+{"msg":"tick","at":7145}
+{"msg":"event","event":"text_delta","text":"the "}
+{"msg":"tick","at":7185}
+{"msg":"event","event":"text_delta","text":"failure."}
+{"msg":"tick","at":7225}
+{"msg":"tick","at":7305}
+{"msg":"tick","at":7385}
+{"msg":"tick","at":7425}
+{"msg":"event","event":"approval_requested","id":1,"tool":"shell","summary":"cargo test parser"}
+{"msg":"event","event":"wait","kind":{"for":"approval","what":"shell cargo test parser"},"since":7425}
+{"msg":"tick","at":7505}
+{"msg":"tick","at":7585}
+{"msg":"tick","at":7665}
+{"msg":"tick","at":7745}
+{"msg":"tick","at":7825}
+{"msg":"tick","at":7905}
+{"msg":"tick","at":7985}
+{"msg":"tick","at":8065}
+{"msg":"tick","at":8145}
+{"msg":"tick","at":8225}
+{"msg":"tick","at":8305}
+{"msg":"tick","at":8385}
+{"msg":"tick","at":8465}
+{"msg":"tick","at":8545}
+{"msg":"tick","at":8625}
+{"msg":"tick","at":8705}
+{"msg":"tick","at":8785}
+{"msg":"tick","at":8865}
+{"msg":"tick","at":8945}
+{"msg":"tick","at":9025}
+{"msg":"tick","at":9105}
+{"msg":"tick","at":9185}
+{"msg":"tick","at":9265}
+{"msg":"tick","at":9345}
+{"msg":"tick","at":9425}
+{"msg":"tick","at":9505}
+{"msg":"tick","at":9585}
+{"msg":"tick","at":9665}
+{"msg":"tick","at":9745}
+{"msg":"tick","at":9825}
+{"msg":"tick","at":9905}
+{"msg":"tick","at":9985}
+{"msg":"tick","at":10025}
+{"msg":"key","code":{"char":"y"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":10105}
+{"msg":"tick","at":10185}
+{"msg":"event","event":"tool_started","id":1,"name":"shell","command":"cargo test parser"}
+{"msg":"event","event":"wait","kind":{"for":"tool","name":"shell"},"since":10185}
+{"msg":"tick","at":10265}
+{"msg":"tick","at":10345}
+{"msg":"tick","at":10425}
+{"msg":"tick","at":10505}
+{"msg":"tick","at":10585}
+{"msg":"tick","at":10665}
+{"msg":"tick","at":10745}
+{"msg":"tick","at":10825}
+{"msg":"tick","at":10905}
+{"msg":"tick","at":10985}
+{"msg":"tick","at":11065}
+{"msg":"tick","at":11145}
+{"msg":"tick","at":11225}
+{"msg":"tick","at":11305}
+{"msg":"tick","at":11385}
+{"msg":"tick","at":11465}
+{"msg":"tick","at":11545}
+{"msg":"tick","at":11625}
+{"msg":"tick","at":11705}
+{"msg":"tick","at":11785}
+{"msg":"tick","at":11865}
+{"msg":"tick","at":11945}
+{"msg":"tick","at":12025}
+{"msg":"tick","at":12105}
+{"msg":"tick","at":12185}
+{"msg":"tick","at":12265}
+{"msg":"tick","at":12345}
+{"msg":"tick","at":12425}
+{"msg":"tick","at":12505}
+{"msg":"tick","at":12585}
+{"msg":"event","event":"tool_finished","id":1,"exit":101}
+{"msg":"tick","at":12665}
+{"msg":"tick","at":12745}
+{"msg":"tick","at":12825}
+{"msg":"event","event":"text_delta","text":"The "}
+{"msg":"tick","at":12865}
+{"msg":"event","event":"text_delta","text":"parser "}
+{"msg":"tick","at":12905}
+{"msg":"event","event":"text_delta","text":"fails "}
+{"msg":"tick","at":12945}
+{"msg":"event","event":"text_delta","text":"on "}
+{"msg":"tick","at":12985}
+{"msg":"event","event":"text_delta","text":"the "}
+{"msg":"tick","at":13025}
+{"msg":"event","event":"text_delta","text":"**empty "}
+{"msg":"tick","at":13065}
+{"msg":"event","event":"text_delta","text":"input** "}
+{"msg":"tick","at":13105}
+{"msg":"event","event":"text_delta","text":"case.\n\n- "}
+{"msg":"tick","at":13145}
+{"msg":"event","event":"text_delta","text":"`parse(\"\")` "}
+{"msg":"tick","at":13185}
+{"msg":"event","event":"text_delta","text":"returns "}
+{"msg":"tick","at":13225}
+{"msg":"event","event":"text_delta","text":"`Err` "}
+{"msg":"tick","at":13265}
+{"msg":"event","event":"text_delta","text":"before "}
+{"msg":"tick","at":13305}
+{"msg":"event","event":"text_delta","text":"the "}
+{"msg":"tick","at":13345}
+{"msg":"event","event":"text_delta","text":"loop "}
+{"msg":"tick","at":13385}
+{"msg":"event","event":"text_delta","text":"starts\n- "}
+{"msg":"tick","at":13425}
+{"msg":"event","event":"text_delta","text":"the "}
+{"msg":"tick","at":13465}
+{"msg":"event","event":"text_delta","text":"test "}
+{"msg":"tick","at":13505}
+{"msg":"event","event":"text_delta","text":"expects "}
+{"msg":"tick","at":13545}
+{"msg":"event","event":"text_delta","text":"`Ok(vec![])`\n\nHere "}
+{"msg":"tick","at":13585}
+{"msg":"event","event":"text_delta","text":"is "}
+{"msg":"tick","at":13625}
+{"msg":"event","event":"text_delta","text":"the "}
+{"msg":"tick","at":13665}
+{"msg":"event","event":"text_delta","text":"fix:\n\n```rust\nfn "}
+{"msg":"tick","at":13705}
+{"msg":"event","event":"text_delta","text":"parse(src: "}
+{"msg":"tick","at":13745}
+{"msg":"event","event":"text_delta","text":"&str) "}
+{"msg":"tick","at":13785}
+{"msg":"event","event":"text_delta","text":"-> "}
+{"msg":"tick","at":13825}
+{"msg":"event","event":"text_delta","text":"Result<Vec<Item>, "}
+{"msg":"tick","at":13865}
+{"msg":"event","event":"text_delta","text":"Error> "}
+{"msg":"tick","at":13905}
+{"msg":"event","event":"text_delta","text":"{\n "}
+{"msg":"tick","at":13945}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":13985}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14025}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14065}
+{"msg":"event","event":"text_delta","text":"if "}
+{"msg":"tick","at":14105}
+{"msg":"event","event":"text_delta","text":"src.is_empty() "}
+{"msg":"tick","at":14145}
+{"msg":"event","event":"text_delta","text":"{\n "}
+{"msg":"tick","at":14185}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14225}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14265}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14305}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14345}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14385}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14425}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14465}
+{"msg":"event","event":"text_delta","text":"return "}
+{"msg":"tick","at":14505}
+{"msg":"event","event":"text_delta","text":"Ok(Vec::new());\n "}
+{"msg":"tick","at":14545}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14585}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14625}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14665}
+{"msg":"event","event":"text_delta","text":"}\n "}
+{"msg":"tick","at":14705}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14745}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14785}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":14825}
+{"msg":"event","event":"text_delta","text":"scan(src)\n}\n```\n\n그래서 "}
+{"msg":"tick","at":14865}
+{"msg":"event","event":"text_delta","text":"빈 "}
+{"msg":"tick","at":14905}
+{"msg":"event","event":"text_delta","text":"입력은 "}
+{"msg":"tick","at":14945}
+{"msg":"event","event":"text_delta","text":"이제 "}
+{"msg":"tick","at":14985}
+{"msg":"event","event":"text_delta","text":"에러 "}
+{"msg":"tick","at":15025}
+{"msg":"event","event":"text_delta","text":"대신 "}
+{"msg":"tick","at":15065}
+{"msg":"event","event":"text_delta","text":"빈 "}
+{"msg":"tick","at":15105}
+{"msg":"event","event":"text_delta","text":"목록을 "}
+{"msg":"tick","at":15145}
+{"msg":"event","event":"text_delta","text":"돌려줍니다. "}
+{"msg":"tick","at":15185}
+{"msg":"event","event":"text_delta","text":"테스트를 "}
+{"msg":"tick","at":15225}
+{"msg":"event","event":"text_delta","text":"다시 "}
+{"msg":"tick","at":15265}
+{"msg":"event","event":"text_delta","text":"돌리면 "}
+{"msg":"tick","at":15305}
+{"msg":"event","event":"text_delta","text":"통과해야 "}
+{"msg":"tick","at":15345}
+{"msg":"event","event":"text_delta","text":"합니다."}
+{"msg":"tick","at":15385}
+{"msg":"event","event":"usage","reused":8800,"reread":1200,"verdict":{"verdict":"displaced","why":"branch switch"}}
+{"msg":"event","event":"turn_ended"}
+{"msg":"tick","at":15465}
+{"msg":"tick","at":15545}
+{"msg":"tick","at":15625}
+{"msg":"tick","at":15705}
+{"msg":"tick","at":15785}
+{"msg":"tick","at":15865}
+{"msg":"tick","at":15945}
+{"msg":"tick","at":16025}
+{"msg":"tick","at":16105}
+{"msg":"tick","at":16185}
+{"msg":"tick","at":16265}
+{"msg":"tick","at":16345}
+{"msg":"tick","at":16425}
+{"msg":"tick","at":16505}
+{"msg":"tick","at":16585}
+{"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":true,"alt":false}}
+{"msg":"tick","at":16665}
+{"msg":"tick","at":16745}
+{"msg":"tick","at":16825}
+{"msg":"tick","at":16905}
+{"msg":"tick","at":16985}
+{"msg":"tick","at":17065}
+{"msg":"tick","at":17145}
+{"msg":"tick","at":17225}
+{"msg":"tick","at":17305}
+{"msg":"tick","at":17385}
+{"msg":"tick","at":17465}
+{"msg":"tick","at":17485}
+{"msg":"key","code":"down","mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":17565}
+{"msg":"tick","at":17645}
+{"msg":"tick","at":17725}
+{"msg":"tick","at":17805}
+{"msg":"tick","at":17885}
+{"msg":"tick","at":17965}
+{"msg":"tick","at":18045}
+{"msg":"tick","at":18125}
+{"msg":"tick","at":18185}
+{"msg":"key","code":"down","mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":18265}
+{"msg":"tick","at":18345}
+{"msg":"tick","at":18425}
+{"msg":"tick","at":18505}
+{"msg":"tick","at":18585}
+{"msg":"tick","at":18665}
+{"msg":"tick","at":18745}
+{"msg":"tick","at":18825}
+{"msg":"tick","at":18905}
+{"msg":"tick","at":18985}
+{"msg":"tick","at":19065}
+{"msg":"tick","at":19085}
+{"msg":"key","code":"enter","mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":19165}
+{"msg":"tick","at":19245}
+{"msg":"tick","at":19325}
+{"msg":"event","event":"forked","from_turn":2,"kept_tokens":12400}
+{"msg":"event","event":"tree_changed","tree":{"nodes":[{"id":1,"parent":null,"label":"start","turn":1,"price":{"reread":0,"seconds":null}},{"id":2,"parent":1,"label":"fix parser","turn":2,"price":{"reread":0,"seconds":null}},{"id":3,"parent":2,"label":"add test","turn":3,"price":{"reread":6200,"seconds":3}},{"id":4,"parent":1,"label":"try nom","turn":2,"price":{"reread":14000,"seconds":6}}],"active":4}}
+{"msg":"tick","at":19405}
+{"msg":"tick","at":19485}
+{"msg":"tick","at":19565}
+{"msg":"tick","at":19645}
+{"msg":"tick","at":19725}
+{"msg":"tick","at":19805}
+{"msg":"tick","at":19885}
+{"msg":"tick","at":19965}
+{"msg":"tick","at":20045}
+{"msg":"tick","at":20125}
+{"msg":"tick","at":20205}
+{"msg":"tick","at":20285}
+{"msg":"tick","at":20365}
+{"msg":"tick","at":20445}
+{"msg":"tick","at":20525}
+{"msg":"key","code":{"char":"그"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":20580}
+{"msg":"key","code":{"char":"럼"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":20635}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":20690}
+{"msg":"key","code":{"char":"n"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":20745}
+{"msg":"key","code":{"char":"o"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":20800}
+{"msg":"key","code":{"char":"m"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":20855}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":20910}
+{"msg":"key","code":{"char":"으"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":20965}
+{"msg":"key","code":{"char":"로"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":21020}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":21075}
+{"msg":"key","code":{"char":"다"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":21130}
+{"msg":"key","code":{"char":"시"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":21185}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":21240}
+{"msg":"key","code":{"char":"해"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":21295}
+{"msg":"key","code":{"char":"볼"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":21350}
+{"msg":"key","code":{"char":"까"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":21405}
+{"msg":"key","code":{"char":"요"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":21460}
+{"msg":"key","code":{"char":"?"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":21515}
+{"msg":"tick","at":21595}
+{"msg":"tick","at":21675}
+{"msg":"tick","at":21755}
+{"msg":"tick","at":21835}
+{"msg":"tick","at":21915}
+{"msg":"tick","at":21995}
+{"msg":"tick","at":22075}
+{"msg":"tick","at":22155}
+{"msg":"tick","at":22235}
+{"msg":"tick","at":22315}

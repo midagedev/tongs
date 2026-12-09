@@ -1,0 +1,57 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+› why does the parser test fail?
+
+· thought: It calls parse with an empty…
+✗ shell cargo test parser  exit 101  1s
+The parser fails on the empty input
+case.
+
+• parse("") returns Err before the loop
+  starts
+• the test expects Ok(vec![])
+
+Here is the fix:
+
+▏ fn parse(src: &str) -> Result<Vec<Item
+▏ >, Error> {
+▏     if src.is_empty() {
+▏         return Ok(Vec::new());
+▏     }
+▏     scan(src)
+▏ }
+
+그래서 빈 입력은 이제 빈 목록을
+돌려줍니다.
+
+█████░ 8.8k reused · 1.2k re-read
+
+⏎ send · ⇧⏎ newline · ^T tree
+›
+--
+cursor (2, 11)
+
+== styles, dark ==
+TrueColor: accent=Rgb(255, 159, 67) hot=Rgb(255, 214, 140) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Rgb(126, 200, 227) link=Rgb(126, 200, 227)
+Ansi256: accent=Indexed(214) hot=Indexed(222) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Indexed(117) link=Indexed(117)
+Ansi16: accent=Ansi(11) hot=Ansi(11) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 0: [0..2) dim [2..32) code
+ 1: [0..2) dim [2..7) code
+ 2: [0..2) dim [2..15) code
+ 3: [0..2) dim [2..3) code
+ 8: [0..5) accent [5..6) dim [11..21) dim [25..33) dim
+10: [0..29) dim
+11: [0..2) accent
+
+== styles, light ==
+TrueColor: accent=Rgb(176, 86, 0) hot=Rgb(204, 51, 0) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Rgb(0, 106, 140) link=Rgb(0, 106, 140)
+Ansi256: accent=Indexed(130) hot=Indexed(166) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Indexed(31) link=Indexed(31)
+Ansi16: accent=Ansi(3) hot=Ansi(1) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 0: [0..2) dim [2..32) code
+ 1: [0..2) dim [2..7) code
+ 2: [0..2) dim [2..15) code
+ 3: [0..2) dim [2..3) code
+ 8: [0..5) accent [5..6) dim [11..21) dim [25..33) dim
+10: [0..29) dim
+11: [0..2) accent

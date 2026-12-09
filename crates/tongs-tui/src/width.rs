@@ -1,0 +1,228 @@
+//! Text hygiene and display width: the one place that decides what a character costs on screen.
+//!
+//! Everything the UI draws passes through [`clean`] once, when a [`crate::Span`] is made, so layout code downstream
+//! can trust that a string holds no control character, is in NFC and has widths that agree with the cell grid.
+
+use unicode_normalization::UnicodeNormalization;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+/// The width in cells of one grapheme cluster: 0 for a cluster that draws nothing, 1 or 2 otherwise.
+pub(crate) fn grapheme_width(grapheme: &str) -> u16 {
+    let mut chars = grapheme.chars();
+    let width = match (chars.next(), chars.next()) {
+        (Some(only), None) => only.width().unwrap_or(0),
+        (Some(_), Some(_)) => grapheme.width(),
+        (None, _) => 0,
+    };
+    u16::try_from(width.min(2)).unwrap_or(2)
+}
+
+/// The width in cells of a string, saturating at `u16::MAX`.
+pub(crate) fn display_width(text: &str) -> u16 {
+    text.graphemes(true).fold(0u16, |sum, grapheme| {
+        sum.saturating_add(grapheme_width(grapheme))
+    })
+}
+
+/// Replaces what must never reach a terminal as itself and puts the text in NFC.
+///
+/// Model output, tool output and labels can hold escape sequences (an OSC 52 would write the clipboard), so every
+/// control character is shown as its visible symbol (U+2400 block), C1 controls and bidirectional overrides as
+/// U+FFFD, and a tab as four spaces. A newline is a control character here: callers split lines first.
+pub(crate) fn clean(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\t' => out.push_str("    "),
+            '\u{0}'..='\u{1f}' => {
+                out.push(char::from_u32(0x2400 + u32::from(c)).unwrap_or('\u{fffd}'));
+            }
+            '\u{7f}' => out.push('\u{2421}'),
+            '\u{80}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                out.push('\u{fffd}');
+            }
+            other => out.push(other),
+        }
+    }
+    if unicode_normalization::is_nfc(&out) {
+        out
+    } else {
+        out.nfc().collect()
+    }
+}
+
+/// The longest prefix of `text` that fits in `max` cells without splitting a grapheme.
+pub(crate) fn prefix_within(text: &str, max: u16) -> &str {
+    let mut used = 0u16;
+    let mut end = 0usize;
+    for (start, grapheme) in text.grapheme_indices(true) {
+        let next = used.saturating_add(grapheme_width(grapheme));
+        if next > max {
+            return text.get(..start).unwrap_or("");
+        }
+        used = next;
+        end = start + grapheme.len();
+    }
+    text.get(..end).unwrap_or("")
+}
+
+/// The longest suffix of `text` that fits in `max` cells, cut at a grapheme boundary.
+#[must_use]
+pub(crate) fn suffix_within(text: &str, max: u16) -> &str {
+    let mut used = 0u16;
+    let mut start = text.len();
+    for (index, grapheme) in text.grapheme_indices(true).rev() {
+        let next = used.saturating_add(grapheme_width(grapheme));
+        if next > max {
+            break;
+        }
+        used = next;
+        start = index;
+    }
+    text.get(start..).unwrap_or("")
+}
+
+/// Fills rows with the words of one line of text: greedy, spaces collapsed, a word longer than a row cut by cells.
+pub(crate) fn wrap_words(text: &str, width: u16) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows: Vec<String> = Vec::new();
+    let mut row = String::new();
+    let mut used = 0u16;
+    for word in text.split(' ').filter(|word| !word.is_empty()) {
+        let mut rest = word;
+        loop {
+            let gap = u16::from(used > 0);
+            let need = display_width(rest);
+            if used + gap + need <= width {
+                if gap == 1 {
+                    row.push(' ');
+                }
+                row.push_str(rest);
+                used += gap + need;
+                break;
+            }
+            if used > 0 {
+                rows.push(std::mem::take(&mut row));
+                used = 0;
+                continue;
+            }
+            let part = prefix_within(rest, width);
+            let part = if part.is_empty() {
+                rest.graphemes(true).next().unwrap_or("")
+            } else {
+                part
+            };
+            rows.push(part.to_owned());
+            rest = rest.get(part.len()..).unwrap_or("");
+            if rest.is_empty() {
+                break;
+            }
+        }
+    }
+    if !row.is_empty() || rows.is_empty() {
+        rows.push(row);
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrap_words_fills_rows() {
+        assert_eq!(
+            wrap_words("one two three four", 10),
+            ["one two", "three four"],
+            "greedy fill"
+        );
+        assert_eq!(
+            wrap_words("한글한글한글", 5),
+            ["한글", "한글", "한글"],
+            "a long word is cut by cells (two syllables fit five columns)"
+        );
+        assert_eq!(wrap_words("", 5), [""], "an empty line is one empty row");
+    }
+
+    #[test]
+    fn suffix_keeps_the_end_whole() {
+        assert_eq!(
+            suffix_within("abc한글", 4),
+            "한글",
+            "two syllables are four cells"
+        );
+        assert_eq!(
+            suffix_within("abc한글", 5),
+            "c한글",
+            "one more cell takes one more letter"
+        );
+        assert_eq!(
+            suffix_within("abc한글", 3),
+            "글",
+            "a syllable is never split to fill the room"
+        );
+        assert_eq!(suffix_within("abc", 0), "", "no room, no text");
+    }
+
+    #[test]
+    fn hangul_and_latin_widths() {
+        assert_eq!(
+            display_width("한글"),
+            4,
+            "two Hangul syllables take two cells each"
+        );
+        assert_eq!(display_width("ab"), 2, "ASCII takes one cell each");
+        assert_eq!(
+            display_width("e\u{301}"),
+            1,
+            "a base and a combining accent are one cell"
+        );
+        assert_eq!(
+            display_width("\u{1112}\u{1161}\u{11ab}"),
+            2,
+            "a conjoining jamo triple is one wide cell"
+        );
+    }
+
+    #[test]
+    fn controls_never_pass_through() {
+        let cleaned = clean("a\x1b]52;c;ZXZpbA==\x07b\u{9b}31m\u{202e}x");
+        assert!(
+            !cleaned.chars().any(char::is_control),
+            "no control character may survive: {cleaned:?}"
+        );
+        assert!(
+            cleaned.contains('\u{241b}'),
+            "ESC is shown as its symbol: {cleaned:?}"
+        );
+    }
+
+    #[test]
+    fn clean_composes_nfd_hangul() {
+        assert_eq!(
+            clean("\u{1112}\u{1161}\u{11ab}"),
+            "한",
+            "NFD Hangul comes out as the one precomposed syllable"
+        );
+    }
+
+    #[test]
+    fn prefix_never_splits_a_wide_grapheme() {
+        assert_eq!(
+            prefix_within("한글한", 3),
+            "한",
+            "a second wide syllable would need cells 2 and 3"
+        );
+        assert_eq!(
+            prefix_within("한글한", 4),
+            "한글",
+            "exactly four cells fit two syllables"
+        );
+        assert_eq!(
+            prefix_within("abc", 9),
+            "abc",
+            "a string that fits comes back whole"
+        );
+    }
+}
