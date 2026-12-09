@@ -131,7 +131,11 @@ fn of_run(error: &RunError) -> Exit {
         RunError::Journal(_) => Exit::CantCreate,
         RunError::NothingToResume { .. } | RunError::ContextFull { .. } => Exit::BadScript,
         RunError::Unreadable { .. } => Exit::Protocol,
-        RunError::Busy { .. } | RunError::ApprovalTransport { .. } => Exit::Internal,
+        // `tongs run` has no approver, and a name the run writes breaking its rule is a build defect (the core's own
+        // words): none is the user's to fix.
+        RunError::Busy { .. } | RunError::ApprovalTransport { .. } | RunError::Name(_) => {
+            Exit::Internal
+        }
     }
 }
 
@@ -155,11 +159,16 @@ impl Failure {
             Self::ScriptNotUtf8 { .. } | Self::Script { .. } => Exit::BadScript,
             Self::Endpoint(error) => of_setup(error),
             Self::Connect(error) => of_connect(error),
-            Self::Ids(_) | Self::Config(_) | Self::Runtime(_) => Exit::Internal,
+            // The spec `tongs run` builds lists no tools, so a tool list that cannot be made is a defect in tongs.
+            Self::Ids(_)
+            | Self::Config(_)
+            | Self::Runtime(_)
+            | Self::Session(
+                SessionError::Locked { .. }
+                | SessionError::UnknownEngine { .. }
+                | SessionError::Tools(_),
+            ) => Exit::Internal,
             Self::Session(SessionError::Journal(_)) => Exit::CantCreate,
-            Self::Session(SessionError::Locked { .. } | SessionError::UnknownEngine { .. }) => {
-                Exit::Internal
-            }
             Self::Play { error, .. } => match &**error {
                 PlayError::Run { error, .. } => of_run(error),
                 PlayError::Output(_) => Exit::Output,

@@ -5,15 +5,15 @@
 //! prints, so the documentation and the code that names the kinds cannot part.
 
 use serde_json::{Value, json};
-use tongs_core::events::{Event, RunStart, Wait};
+use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, RunStart, Wait};
 use tongs_core::ids::SessionId;
-use tongs_core::tools::Millis;
+use tongs_core::tools::{Allowance, Effect, Millis};
 use tongs_core::units::Tokens;
 
 use crate::lines;
 
 /// Every `event` value a line can have, with the fields it carries: the schema `--help` prints.
-pub(crate) const EVENTS: [(&str, &str); 15] = [
+pub(crate) const EVENTS: [(&str, &str); 21] = [
     (
         "session",
         "session (the id), journal (the directory its journal is in); the command's own first line",
@@ -25,7 +25,7 @@ pub(crate) const EVENTS: [(&str, &str); 15] = [
     ("turn_started", "turn (counted from 1 in the run)"),
     (
         "waiting",
-        "since (ms since the epoch), wait: {kind: request_sent, reread_estimate, first_token_limit_ms} or {kind: retry, attempt, after_ms, why}",
+        "since (ms since the epoch), wait: {kind: request_sent, reread_estimate, first_token_limit_ms} or {kind: retry, attempt, after_ms, why} or {kind: approval, call} or {kind: tool, call}",
     ),
     ("first_token", "waited_ms"),
     ("text_delta", "text"),
@@ -37,6 +37,27 @@ pub(crate) const EVENTS: [(&str, &str); 15] = [
         "turn, entry, end (the outcome line's last field), usage (prompt, cached, completion: each only when reported), reread, verdict (as the journal writes it)",
     ),
     ("slip", "call, tool, error"),
+    (
+        "call_planned",
+        "call, tool, effects: [{kind: read, path} or {kind: write, path} or {kind: move, from, to} or {kind: network, host} or {kind: process, command, cwd} or {kind: host, class}]",
+    ),
+    (
+        "approval_requested",
+        "call, tool, arguments (as sent), effects (as in call_planned), always (what an \"always\" answer would cover)",
+    ),
+    (
+        "approval_decided",
+        "call, answer: {kind: allowed, allowance} or {kind: rejected, why} or {kind: withdrawn} or {kind: failed, refusal, name}",
+    ),
+    (
+        "call_started",
+        "call, tool, allowance: {kind: by_policy} or {kind: once} or {kind: granted} or {kind: always, key}",
+    ),
+    (
+        "call_finished",
+        "call, tool, entry, outcome: {kind: output, exit, bytes, preview, took_ms} or {kind: failed, error, refusal, name, took_ms} or {kind: rejected, why, remembered} or {kind: cancelled, took_ms} or {kind: not_run}",
+    ),
+    ("repeat_blocked", "call, tool"),
     ("run_ended", "stop, turns"),
     ("run_failed", "refusal (the text after `tongs: `), name"),
     ("journal_repaired", "cut_bytes, calls: [{call, result}]"),
@@ -56,6 +77,12 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
         Event::CallArgs { .. } => "call_args",
         Event::TurnEnded { .. } => "turn_ended",
         Event::Slip { .. } => "slip",
+        Event::CallPlanned { .. } => "call_planned",
+        Event::ApprovalRequested { .. } => "approval_requested",
+        Event::ApprovalDecided { .. } => "approval_decided",
+        Event::CallStarted { .. } => "call_started",
+        Event::CallFinished { .. } => "call_finished",
+        Event::RepeatBlocked { .. } => "repeat_blocked",
         Event::RunEnded { .. } => "run_ended",
         Event::RunFailed { .. } => "run_failed",
         Event::JournalRepaired { .. } => "journal_repaired",
@@ -88,6 +115,85 @@ fn wait_json(wait: &Wait) -> Value {
             "after_ms": after.get(),
             "why": why.text(),
         }),
+        Wait::Approval { call } => json!({"kind": "approval", "call": call.as_str()}),
+        Wait::Tool { call } => json!({"kind": "tool", "call": call.as_str()}),
+    }
+}
+
+/// One effect of a plan, by its kind; a path is as the model is shown it.
+fn effect_json(effect: &Effect) -> Value {
+    match effect {
+        Effect::Read(path) => json!({"kind": "read", "path": path.shown()}),
+        Effect::Write(path) => json!({"kind": "write", "path": path.shown()}),
+        Effect::Move { from, to } => {
+            json!({"kind": "move", "from": from.shown(), "to": to.shown()})
+        }
+        Effect::Network { host } => json!({"kind": "network", "host": host}),
+        Effect::Process { command, cwd } => {
+            json!({"kind": "process", "command": command, "cwd": cwd.shown()})
+        }
+        Effect::Host { class } => json!({"kind": "host", "class": class}),
+    }
+}
+
+fn effects_json(effects: &[Effect]) -> Value {
+    Value::Array(effects.iter().map(effect_json).collect())
+}
+
+fn allowance_json(allowance: &Allowance) -> Value {
+    match allowance {
+        Allowance::ByPolicy => json!({"kind": "by_policy"}),
+        Allowance::Once => json!({"kind": "once"}),
+        Allowance::Granted => json!({"kind": "granted"}),
+        Allowance::Always(key) => json!({"kind": "always", "key": key.to_string()}),
+    }
+}
+
+fn answer_json(answer: &ApprovalAnswer) -> Value {
+    match answer {
+        ApprovalAnswer::Allowed(allowance) => {
+            json!({"kind": "allowed", "allowance": allowance_json(allowance)})
+        }
+        ApprovalAnswer::Rejected { why } => json!({"kind": "rejected", "why": why}),
+        ApprovalAnswer::Withdrawn => json!({"kind": "withdrawn"}),
+        ApprovalAnswer::Failed { refusal } => {
+            json!({"kind": "failed", "refusal": refusal.text(), "name": refusal.name()})
+        }
+    }
+}
+
+fn outcome_json(outcome: &CallOutcome) -> Value {
+    match outcome {
+        CallOutcome::Output {
+            exit,
+            bytes,
+            preview,
+            took,
+        } => json!({
+            "kind": "output",
+            "exit": exit,
+            "bytes": bytes.get(),
+            "preview": &**preview,
+            "took_ms": took.get(),
+        }),
+        CallOutcome::Failed {
+            error,
+            refusal,
+            took,
+        } => json!({
+            "kind": "failed",
+            "error": error.as_str(),
+            "refusal": refusal.text(),
+            "name": refusal.name(),
+            "took_ms": took.map(Millis::get),
+        }),
+        CallOutcome::Rejected { why, remembered } => {
+            json!({"kind": "rejected", "why": why, "remembered": remembered})
+        }
+        CallOutcome::Cancelled { took } => {
+            json!({"kind": "cancelled", "took_ms": took.map(Millis::get)})
+        }
+        CallOutcome::NotRun => json!({"kind": "not_run"}),
     }
 }
 
@@ -140,6 +246,52 @@ pub(crate) fn json(event: &Event) -> Value {
             "tool": tool.as_str(),
             "error": error.as_str(),
         }),
+        Event::CallPlanned {
+            call,
+            tool,
+            effects,
+        } => json!({
+            "event": name,
+            "call": call.as_str(),
+            "tool": tool.as_str(),
+            "effects": effects_json(effects),
+        }),
+        Event::ApprovalRequested { call, request } => json!({
+            "event": name,
+            "call": call.as_str(),
+            "tool": request.tool().as_str(),
+            "arguments": request.arguments(),
+            "effects": effects_json(request.effects()),
+            "always": request.always_key().to_string(),
+        }),
+        Event::ApprovalDecided { call, answer } => {
+            json!({"event": name, "call": call.as_str(), "answer": answer_json(answer)})
+        }
+        Event::CallStarted {
+            call,
+            tool,
+            allowance,
+        } => json!({
+            "event": name,
+            "call": call.as_str(),
+            "tool": tool.as_str(),
+            "allowance": allowance_json(allowance),
+        }),
+        Event::CallFinished {
+            call,
+            tool,
+            entry,
+            outcome,
+        } => json!({
+            "event": name,
+            "call": call.as_str(),
+            "tool": tool.as_str(),
+            "entry": entry.to_string(),
+            "outcome": outcome_json(outcome),
+        }),
+        Event::RepeatBlocked { call, tool } => {
+            json!({"event": name, "call": call.as_str(), "tool": tool.as_str()})
+        }
         Event::RunEnded { stop, turns } => {
             json!({"event": name, "stop": stop.name(), "turns": turns})
         }

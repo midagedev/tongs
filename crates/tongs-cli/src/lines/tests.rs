@@ -149,6 +149,13 @@ fn every_way_a_turn_ends_has_its_word() {
             }),
             "error:first_token_timeout",
         ),
+        (
+            TurnEnd::Refused {
+                error: error(Some("server_error")),
+            },
+            "refused:server_error",
+        ),
+        (TurnEnd::Refused { error: error(None) }, "refused:unknown"),
     ];
     for (ended, word) in cases {
         assert_eq!(end(&ended), word, "{ended:?}");
@@ -161,6 +168,13 @@ fn a_line_has_seven_space_separated_fields_whatever_the_turn() {
         answered("stop"),
         partial(Ended::Cut),
         partial(Ended::Cancelled),
+        TurnEnd::Refused {
+            error: ServerError {
+                kind: Some("server_error".to_owned()),
+                code: None,
+                message: "tool-call markup: not closed".to_owned(),
+            },
+        },
     ];
     for ended in ends {
         let line = outcome(1, &reported(1, 0), Some(t(1)), &Verdict::NoFloor, &ended);

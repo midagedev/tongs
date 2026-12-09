@@ -4,18 +4,44 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Value, json as literal};
 use tongs_core::engine::{CallId, EngineId, ModelName, ToolName};
 use tongs_core::entry::{Ended, ErrorName, ToolResult};
-use tongs_core::events::{Event, Refusal, RunStart, TurnEnd, Wait};
+use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, Refusal, RunStart, TurnEnd, Wait};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::journal::RepairedCall;
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop;
-use tongs_core::tools::Millis;
+use tongs_core::tools::{
+    AllowAll, Allowance, ApprovalGate, ApprovalPolicy, ApprovalRequest, Effect, Judgment, Millis,
+    Plan,
+};
 use tongs_core::units::{Bytes, Tokens, UnixMillis};
+use tongs_core::workfolder::{WorkFolder, WorkPath};
 
 use super::{EVENTS, json, kind, line, session_line};
+
+/// A path under a work folder granted at the temporary directory, shown as `name`.
+fn work_path(name: &str) -> WorkPath {
+    WorkFolder::new([std::env::temp_dir()])
+        .unwrap()
+        .resolve(name)
+        .unwrap()
+}
+
+/// The request a write of `a.txt` makes under the default policy.
+fn request() -> Arc<ApprovalRequest> {
+    let gate = ApprovalGate::new(Arc::new(AllowAll), ApprovalPolicy::default());
+    let plan = Plan::new(
+        tongs_core::tools::ToolName::new("write").unwrap(),
+        "{\"path\":\"a.txt\"}",
+        vec![Effect::Write(work_path("a.txt"))],
+    );
+    let Judgment::Ask(request) = gate.judge(&plan) else {
+        panic!("a write asks under the default policy");
+    };
+    Arc::new(request)
+}
 
 /// One event of every variant of the core's [`Event`].
 fn one_of_each() -> Vec<Event> {
@@ -79,6 +105,34 @@ fn one_of_each() -> Vec<Event> {
             call: CallId::new("c1"),
             tool: ToolName::new("read"),
             error: ErrorName::new("unknown_tool").unwrap(),
+        },
+        Event::CallPlanned {
+            call: CallId::new("c1"),
+            tool: ToolName::new("write"),
+            effects: vec![Effect::Write(work_path("a.txt"))],
+        },
+        Event::ApprovalRequested {
+            call: CallId::new("c1"),
+            request: request(),
+        },
+        Event::ApprovalDecided {
+            call: CallId::new("c1"),
+            answer: ApprovalAnswer::Allowed(Allowance::Once),
+        },
+        Event::CallStarted {
+            call: CallId::new("c1"),
+            tool: ToolName::new("write"),
+            allowance: Allowance::Once,
+        },
+        Event::CallFinished {
+            call: CallId::new("c1"),
+            tool: ToolName::new("write"),
+            entry: EntryId::from_bytes([3; 16]),
+            outcome: CallOutcome::NotRun,
+        },
+        Event::RepeatBlocked {
+            call: CallId::new("c1"),
+            tool: ToolName::new("write"),
         },
         Event::RunEnded {
             stop: Stop::EndTurn,
@@ -153,7 +207,7 @@ fn keys_are_sorted_so_a_line_is_the_same_bytes_each_time() {
 #[test]
 fn the_documented_fields_are_the_fields_a_line_has() {
     // The schema in `EVENTS` is prose; this pins the keys of the lines a reader parses.
-    let expect: [(&str, &[&str]); 14] = [
+    let expect: [(&str, &[&str]); 20] = [
         ("run_started", &["engine", "event", "how"]),
         ("turn_started", &["event", "turn"]),
         ("waiting", &["event", "since", "wait"]),
@@ -169,6 +223,18 @@ fn the_documented_fields_are_the_fields_a_line_has() {
             ],
         ),
         ("slip", &["call", "error", "event", "tool"]),
+        ("call_planned", &["call", "effects", "event", "tool"]),
+        (
+            "approval_requested",
+            &["always", "arguments", "call", "effects", "event", "tool"],
+        ),
+        ("approval_decided", &["answer", "call", "event"]),
+        ("call_started", &["allowance", "call", "event", "tool"]),
+        (
+            "call_finished",
+            &["call", "entry", "event", "outcome", "tool"],
+        ),
+        ("repeat_blocked", &["call", "event", "tool"]),
         ("run_ended", &["event", "stop", "turns"]),
         ("run_failed", &["event", "name", "refusal"]),
         ("journal_repaired", &["calls", "cut_bytes", "event"]),
@@ -223,6 +289,227 @@ fn values_are_the_events_values() {
     assert_eq!(by("lagged")["dropped"], 3);
     assert_eq!(by("journal_repaired")["cut_bytes"], 12);
     assert_eq!(by("journal_repaired")["calls"][0]["result"], "not_run");
+}
+
+#[test]
+fn every_wait_names_what_is_waited_for() {
+    let call = || CallId::new("c1");
+    let retry = Wait::Retry {
+        attempt: 1,
+        after: Millis::new(250),
+        why: Refusal::of(&"http_503: the server is busy — try again"),
+    };
+    let waits = [
+        (
+            Wait::RequestSent {
+                reread_estimate: None,
+                first_token_limit: None,
+            },
+            "request_sent",
+        ),
+        (retry, "retry"),
+        (Wait::Approval { call: call() }, "approval"),
+        (Wait::Tool { call: call() }, "tool"),
+    ];
+    for (wait, name) in waits {
+        let value = json(&Event::Waiting {
+            wait,
+            since: UnixMillis::new(7),
+        });
+        assert_eq!(value["wait"]["kind"], name, "{value}");
+    }
+    let approval = json(&Event::Waiting {
+        wait: Wait::Approval { call: call() },
+        since: UnixMillis::new(7),
+    });
+    assert_eq!(
+        approval["wait"],
+        literal!({"kind": "approval", "call": "c1"}),
+        "the call the wait is for"
+    );
+}
+
+#[test]
+fn a_planned_call_lists_each_kind_of_effect_by_name() {
+    let effects = vec![
+        Effect::Read(work_path("a.txt")),
+        Effect::Write(work_path("a.txt")),
+        Effect::Move {
+            from: work_path("a.txt"),
+            to: work_path("b.txt"),
+        },
+        Effect::Network {
+            host: "example.test".to_owned(),
+        },
+        Effect::Process {
+            command: "ls -l".to_owned(),
+            cwd: work_path("."),
+        },
+        Effect::Host {
+            class: "clipboard".to_owned(),
+        },
+    ];
+    let value = json(&Event::CallPlanned {
+        call: CallId::new("c1"),
+        tool: ToolName::new("shell"),
+        effects,
+    });
+    assert_eq!(value["call"], "c1");
+    assert_eq!(value["tool"], "shell");
+    assert_eq!(
+        value["effects"],
+        literal!([
+            {"kind": "read", "path": "a.txt"},
+            {"kind": "write", "path": "a.txt"},
+            {"kind": "move", "from": "a.txt", "to": "b.txt"},
+            {"kind": "network", "host": "example.test"},
+            {"kind": "process", "command": "ls -l", "cwd": "."},
+            {"kind": "host", "class": "clipboard"},
+        ]),
+        "{value}"
+    );
+}
+
+#[test]
+fn an_approval_request_carries_what_the_approver_was_handed() {
+    let handed = request();
+    let value = json(&Event::ApprovalRequested {
+        call: CallId::new("c1"),
+        request: Arc::clone(&handed),
+    });
+    assert_eq!(value["tool"], "write");
+    assert_eq!(value["arguments"], "{\"path\":\"a.txt\"}");
+    assert_eq!(
+        value["effects"],
+        literal!([{"kind": "write", "path": "a.txt"}])
+    );
+    assert_eq!(
+        value["always"],
+        handed.always_key().to_string(),
+        "what an \"always\" answer would cover, as its own text"
+    );
+    assert!(
+        value["always"]
+            .as_str()
+            .is_some_and(|key| key.starts_with("write:write:")),
+        "{value}"
+    );
+}
+
+#[test]
+fn every_answer_and_allowance_has_its_own_kind() {
+    let always = request().always_key().clone();
+    let refusal =
+        Refusal::of(&"approval_transport: permission could not be asked for — check the host");
+    let answers = [
+        (
+            ApprovalAnswer::Allowed(Allowance::Once),
+            literal!({"kind": "allowed", "allowance": {"kind": "once"}}),
+        ),
+        (
+            ApprovalAnswer::Allowed(Allowance::Always(always.clone())),
+            literal!({"kind": "allowed", "allowance": {"kind": "always", "key": always.to_string()}}),
+        ),
+        (
+            ApprovalAnswer::Rejected {
+                why: "not now".to_owned(),
+            },
+            literal!({"kind": "rejected", "why": "not now"}),
+        ),
+        (ApprovalAnswer::Withdrawn, literal!({"kind": "withdrawn"})),
+        (
+            ApprovalAnswer::Failed { refusal },
+            literal!({
+                "kind": "failed",
+                "refusal": "approval_transport: permission could not be asked for — check the host",
+                "name": "approval_transport",
+            }),
+        ),
+    ];
+    for (answer, want) in answers {
+        let value = json(&Event::ApprovalDecided {
+            call: CallId::new("c1"),
+            answer,
+        });
+        assert_eq!(value["answer"], want, "{value}");
+    }
+    let allowances = [
+        (Allowance::ByPolicy, "by_policy"),
+        (Allowance::Once, "once"),
+        (Allowance::Granted, "granted"),
+        (Allowance::Always(always), "always"),
+    ];
+    for (allowance, name) in allowances {
+        let value = json(&Event::CallStarted {
+            call: CallId::new("c1"),
+            tool: ToolName::new("write"),
+            allowance,
+        });
+        assert_eq!(value["allowance"]["kind"], name, "{value}");
+    }
+}
+
+#[test]
+fn every_outcome_of_a_call_has_its_own_kind_and_unreported_times_are_null() {
+    let refusal = Refusal::of(&"bad_arguments: read: no path — send the call again");
+    let outcomes = [
+        (
+            CallOutcome::Output {
+                exit: Some(0),
+                bytes: Bytes::new(3),
+                preview: Arc::from("ok\n"),
+                took: Millis::new(7),
+            },
+            literal!({"kind": "output", "exit": 0, "bytes": 3, "preview": "ok\n", "took_ms": 7}),
+        ),
+        (
+            CallOutcome::Output {
+                exit: None,
+                bytes: Bytes::new(0),
+                preview: Arc::from(""),
+                took: Millis::new(1),
+            },
+            literal!({"kind": "output", "exit": null, "bytes": 0, "preview": "", "took_ms": 1}),
+        ),
+        (
+            CallOutcome::Failed {
+                error: ErrorName::new("bad_arguments").unwrap(),
+                refusal: refusal.clone(),
+                took: None,
+            },
+            literal!({
+                "kind": "failed",
+                "error": "bad_arguments",
+                "refusal": refusal.text(),
+                "name": "bad_arguments",
+                "took_ms": null,
+            }),
+        ),
+        (
+            CallOutcome::Rejected {
+                why: "not now".to_owned(),
+                remembered: true,
+            },
+            literal!({"kind": "rejected", "why": "not now", "remembered": true}),
+        ),
+        (
+            CallOutcome::Cancelled {
+                took: Some(Millis::new(5)),
+            },
+            literal!({"kind": "cancelled", "took_ms": 5}),
+        ),
+        (CallOutcome::NotRun, literal!({"kind": "not_run"})),
+    ];
+    for (outcome, want) in outcomes {
+        let value = json(&Event::CallFinished {
+            call: CallId::new("c1"),
+            tool: ToolName::new("read"),
+            entry: EntryId::from_bytes([4; 16]),
+            outcome,
+        });
+        assert_eq!(value["outcome"], want, "{value}");
+        assert_eq!(value["entry"], EntryId::from_bytes([4; 16]).to_string());
+    }
 }
 
 #[test]

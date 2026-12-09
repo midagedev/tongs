@@ -28,7 +28,7 @@ const DIRECTIVES: [&str; 5] = [
     "resume",
 ];
 
-const EVENT_KINDS: [&str; 15] = [
+const EVENT_KINDS: [&str; 21] = [
     "session",
     "run_started",
     "turn_started",
@@ -40,6 +40,12 @@ const EVENT_KINDS: [&str; 15] = [
     "call_args",
     "turn_ended",
     "slip",
+    "call_planned",
+    "approval_requested",
+    "approval_decided",
+    "call_started",
+    "call_finished",
+    "repeat_blocked",
     "run_ended",
     "run_failed",
     "journal_repaired",

@@ -153,7 +153,15 @@ impl<'a> Printer<'a> {
             | Event::Slip { .. }
             | Event::RunEnded { .. }
             | Event::RunFailed { .. }
-            | Event::JournalRepaired { .. } => {}
+            | Event::JournalRepaired { .. }
+            // The line is one a model turn (design §11.2), so a call's own events print nothing; `--events` has
+            // them (above). `tongs run` registers no tools in M0, so none comes today.
+            | Event::CallPlanned { .. }
+            | Event::ApprovalRequested { .. }
+            | Event::ApprovalDecided { .. }
+            | Event::CallStarted { .. }
+            | Event::CallFinished { .. }
+            | Event::RepeatBlocked { .. } => {}
         }
         Ok(())
     }

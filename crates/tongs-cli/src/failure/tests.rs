@@ -7,10 +7,11 @@ use tongs_core::engine::openai::{
     ConnectError, Endpoint, Millis as WireMillis, ServerError as WireError, SetupError,
 };
 use tongs_core::engine::{EngineError, ServerError};
-use tongs_core::entry::Kind;
+use tongs_core::entry::{Kind, NameError};
 use tongs_core::facts::ReuseModel;
 use tongs_core::ids::{IdsError, SessionId};
 use tongs_core::run::{ConfigError, RunError, SessionError};
+use tongs_core::tools::ToolError;
 use tongs_core::units::Millis;
 
 use super::{Failure, KeyError, of_engine, of_status, with_flag};
@@ -191,9 +192,26 @@ fn run_failures() -> Vec<(Failure, Exit)> {
             Exit::Internal,
         ),
         (
+            Failure::Session(SessionError::Tools(ToolError::UnknownTool {
+                name: "x".to_owned(),
+            })),
+            Exit::Internal,
+        ),
+        (
             play(PlayError::Run {
                 line: 2,
                 error: RunError::Busy { session: session() },
+            }),
+            Exit::Internal,
+        ),
+        (
+            play(PlayError::Run {
+                line: 2,
+                error: RunError::Name(NameError::Bad {
+                    what: "error name",
+                    rule: "lowercase letters, digits and underscores",
+                    text: "Bad".to_owned(),
+                }),
             }),
             Exit::Internal,
         ),
