@@ -22,7 +22,14 @@
 //!   each message rendered once, the prefix chain hashed only over new messages.
 //! - [`wire`], [`digest`]: the bytes of a message, a header and a request body, and the prefix digest over exactly
 //!   those bytes.
-//! - [`engine`], [`outcome`]: what serves a request and what an answer, its counts and its verdict are.
+//! - [`engine`], [`outcome`], [`facts`]: what serves a request; what an answer, its counts, its floor and its verdict
+//!   are; the facts per engine that back a floor.
+//!
+//! The run, on top of the data model:
+//!
+//! - [`run`]: [`run::Harness`] makes and opens sessions; a [`run::Session`] runs a prompt to its end, journaling each
+//!   answer with its verdict, cancelled by token or by dropping its future.
+//! - [`events`]: the one event stream every surface renders.
 //!
 //! The other modules name the subjects later milestones fill (design §16).
 
@@ -39,6 +46,7 @@ pub mod digest;
 pub mod engine;
 pub mod entry;
 pub mod events;
+pub mod facts;
 mod hex;
 pub mod ids;
 pub mod jobs;

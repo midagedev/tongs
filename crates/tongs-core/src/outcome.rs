@@ -1,10 +1,17 @@
-//! Outcomes (design §4.3): what a response reported about reuse ([`Reused`], [`Usage`]) and the [`Verdict`] that sets
-//! it beside the floor a fact backs. These are the shapes an `assistant` entry keeps; the floor and verdict arithmetic
-//! that fills them builds on them.
+//! Outcomes (design §4.3): what a response reported about reuse ([`Reused`], [`Usage`], read from any of its three
+//! modes by [`Counts`]), the floor a fact backs ([`floor`]) and the [`Verdict`] that sets the two side by side
+//! ([`verdict`]). These are the shapes an `assistant` entry keeps, and the arithmetic is pure: the same journal and the
+//! same facts give the same verdicts on every run and after every reopen.
+
+mod counts;
+mod floor;
 
 use serde::{Deserialize, Serialize};
 
 use crate::units::Tokens;
+
+pub use counts::{Counts, CountsError, TimingCounts, UsageCounts};
+pub use floor::{Chain, Digests, Prior, Series, floor, verdict};
 
 /// The prompt counts a response reported, or that it reported none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +25,18 @@ pub enum Reused {
     },
     /// The response carried no prompt counts.
     NotReported,
+}
+
+impl Reused {
+    /// The tokens the engine computed again, `prompt − cached`: the cost this design lowers. `None` when no counts
+    /// came, or when `cached` exceeds `prompt` (counts no response this crate reads gives, [`Counts::reused`]).
+    #[must_use]
+    pub const fn reread(self) -> Option<Tokens> {
+        match self {
+            Self::Reported { prompt, cached } => prompt.checked_sub(cached),
+            Self::NotReported => None,
+        }
+    }
 }
 
 /// A request's token counts as the response reported them.
@@ -125,6 +144,34 @@ pub enum Verdict {
     NoFloor,
     /// The response reported no counts.
     NotReported,
+}
+
+impl Verdict {
+    /// The floor, when a fact backed one.
+    #[must_use]
+    pub const fn floor(&self) -> Option<Tokens> {
+        match self {
+            Self::Met { floor, .. }
+            | Self::Missed { floor, .. }
+            | Self::Displaced { floor, .. }
+            | Self::Unknown { floor, .. } => Some(*floor),
+            Self::NoFloor | Self::NotReported => None,
+        }
+    }
+
+    /// The verdict's name, as the journal and `tongs run`'s line write it: `met`, `missed`, `displaced`, `unknown`,
+    /// `no_floor` or `not_reported`.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Met { .. } => "met",
+            Self::Missed { .. } => "missed",
+            Self::Displaced { .. } => "displaced",
+            Self::Unknown { .. } => "unknown",
+            Self::NoFloor => "no_floor",
+            Self::NotReported => "not_reported",
+        }
+    }
 }
 
 #[cfg(test)]

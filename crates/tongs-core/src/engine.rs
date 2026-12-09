@@ -1,6 +1,6 @@
 //! The engine contract (design §4): what serves ([`EngineId`]) and what an answer is ([`Answer`], [`Call`],
-//! [`ServerError`]). These are the engine's words as the journal keeps them; the `Engine` trait and the `OpenAi`
-//! adapter that produce them build on these types.
+//! [`ServerError`]). These are the engine's words as the journal keeps them; the [`Engine`] trait, its [`Sink`] for
+//! deltas, its [`Completion`] and its [`EngineError`] are what an adapter implements and the run calls.
 //!
 //! Server strings stay strings (R24, design §3.2): a call's id, name and argument string, a finish reason and an
 //! error's fields are kept exactly as received and never rewritten from a parsed value, because a re-rendered value can
@@ -9,6 +9,14 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+
+use crate::BoxFuture;
+use crate::outcome::Usage;
+use crate::units::Millis;
+use crate::wire::ChatRequest;
+
+/// The run's cancellation: tokio-util's token (design §4.1), named here so a host and an adapter import one type.
+pub use tokio_util::sync::CancellationToken;
 
 pub mod openai;
 
@@ -23,6 +31,17 @@ pub struct EngineId {
     pub served_model: ModelName,
     /// A digest of what the server declares about its model and template, else `unknown`.
     pub fingerprint: String,
+}
+
+impl fmt::Display for EngineId {
+    /// `<served model> on <backend> (<fingerprint>)`, as an error names an engine.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} on {} ({})",
+            self.served_model, self.backend, self.fingerprint
+        )
+    }
 }
 
 /// Defines a string newtype for a value kept exactly as received or configured: it is matched, never parsed, so the
@@ -114,4 +133,169 @@ pub struct ServerError {
     pub code: Option<String>,
     /// The error's `message`, as sent.
     pub message: String,
+}
+
+/// One piece of an answer as it streams, borrowed from the adapter's buffer for the length of one [`Sink::delta`]
+/// call (design §4.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delta<'a> {
+    /// Visible text.
+    Text(&'a str),
+    /// Reasoning text.
+    Reasoning(&'a str),
+    /// A tool call begins: its index in the answer, the server's id and the tool's name.
+    CallStart {
+        /// The call's index, as the server numbers it.
+        index: u32,
+        /// The call's id, as sent.
+        id: &'a str,
+        /// The tool's name, as the model wrote it.
+        name: &'a str,
+    },
+    /// A piece of a call's argument string.
+    CallArgs {
+        /// The call's index.
+        index: u32,
+        /// The next bytes of its argument string, as sent.
+        piece: &'a str,
+    },
+}
+
+/// Where an adapter hands each delta as it arrives. A sink never blocks and never fails: the run's sink feeds the
+/// event stream, which drops for a slow reader rather than wait (design §12).
+pub trait Sink {
+    /// Takes the next delta.
+    fn delta(&mut self, delta: Delta<'_>);
+}
+
+/// A finished answer with what its response reported (design §4.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Completion {
+    /// The answer as the server sent it.
+    pub answer: Answer,
+    /// The prompt, cached and completion counts, or that none came.
+    pub usage: Usage,
+    /// bloomery's `timings.cache_refused`: the cause the engine named for not reusing a state, as sent.
+    pub cache_refused: Option<String>,
+}
+
+/// Why an engine did not finish an answer (design §4.1, §6.3). A variant that began a stream carries what arrived of
+/// the answer (`partial`); the run journals it as a `partial` entry.
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    /// No response at all.
+    #[error(
+        "connect: no response from {url}: {detail} — check that the server runs and the URL is right"
+    )]
+    Connect {
+        /// Where the request went.
+        url: String,
+        /// The transport's own words.
+        detail: String,
+    },
+    /// The server refused the request before a stream began.
+    #[error(
+        "http: the server answered {status}{}: {} — fix what the message names, or retry once the server is ready",
+        kind_suffix(error),
+        error.message
+    )]
+    Http {
+        /// The HTTP status.
+        status: u16,
+        /// The body's `error` object, as sent.
+        error: ServerError,
+        /// `Retry-After`, when the server sent one.
+        retry_after: Option<Millis>,
+    },
+    /// An `error` event after the stream began; no `[DONE]` follows it.
+    #[error(
+        "stream_error: the server sent an error after the answer began{}: {} — resume the run to send the request again",
+        kind_suffix(error),
+        error.message
+    )]
+    StreamError {
+        /// The engine's error, as sent.
+        error: ServerError,
+        /// What arrived before it.
+        partial: Box<Answer>,
+    },
+    /// The body ended with neither a finish nor `[DONE]`.
+    #[error(
+        "stream_cut: the answer ended with neither a finish nor [DONE] — resume the run to send the request again"
+    )]
+    StreamCut {
+        /// What arrived.
+        partial: Box<Answer>,
+    },
+    /// No first token within the limit.
+    #[error(
+        "first_token_timeout: no first token within {waited} — the server may be loading or busy; resume the run"
+    )]
+    FirstTokenTimeout {
+        /// How long the adapter waited.
+        waited: Millis,
+    },
+    /// The run's token fired.
+    #[error("cancelled: the run's token fired — what arrived is kept; resume the run to ask again")]
+    Cancelled {
+        /// What arrived.
+        partial: Box<Answer>,
+    },
+    /// Bytes that are not the protocol.
+    #[error(
+        "malformed: the server sent bytes that are not the protocol: {what} — check that the endpoint serves OpenAI \
+         chat completions"
+    )]
+    Malformed {
+        /// What was wrong.
+        what: String,
+        /// What arrived before it.
+        partial: Box<Answer>,
+    },
+}
+
+/// ` (type `t`)` when the error names a type, else nothing: the `Display` of an engine error shows the type it sent.
+fn kind_suffix(error: &ServerError) -> String {
+    error
+        .kind
+        .as_ref()
+        .map_or_else(String::new, |kind| format!(" (type `{kind}`)"))
+}
+
+impl EngineError {
+    /// What arrived of the answer before it ended, for a variant that began a stream.
+    #[must_use]
+    pub fn partial(&self) -> Option<&Answer> {
+        match self {
+            Self::StreamError { partial, .. }
+            | Self::StreamCut { partial }
+            | Self::Cancelled { partial }
+            | Self::Malformed { partial, .. } => Some(partial),
+            Self::Connect { .. } | Self::Http { .. } | Self::FirstTokenTimeout { .. } => None,
+        }
+    }
+}
+
+/// What serves requests: an adapter for one server (design §4.1). An adapter keeps no session state and journals
+/// nothing; the run owns both.
+pub trait Engine: Send + Sync {
+    /// What serves here.
+    fn id(&self) -> &EngineId;
+
+    /// Sends `request`, hands each delta to `sink` as it arrives, and returns the answer with its counts.
+    ///
+    /// # Errors
+    ///
+    /// The [`EngineError`] that ended it; a variant that began a stream carries what arrived.
+    ///
+    /// # Cancel safety
+    ///
+    /// When `cancel` fires, the adapter stops reading, closes the connection and returns [`EngineError::Cancelled`]
+    /// with what arrived. Dropped at any await, the connection closes and nothing else happens.
+    fn complete<'a>(
+        &'a self,
+        request: &'a ChatRequest,
+        sink: &'a mut (dyn Sink + Send),
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Completion, EngineError>>;
 }

@@ -1,0 +1,132 @@
+//! The run's errors (R3): a configuration a harness refuses, a session that cannot be made or opened, a run that
+//! failed or was refused. Each `Display` is `<name>: <what> — <next step>` (design §12).
+
+use crate::engine::{EngineError, EngineId, ServerError};
+use crate::entry::{Kind, NameError};
+use crate::ids::SessionId;
+use crate::journal::JournalError;
+
+/// A [`super::HarnessConfig`] the harness cannot run with.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// No engine was given.
+    #[error("no_engine: the harness has no engine — add one with HarnessConfig::engine")]
+    NoEngine,
+    /// Two engines serve one `EngineId`.
+    #[error(
+        "duplicate_engine: two engines serve {engine} — give each EngineId one engine; facts and floors are kept per \
+         EngineId"
+    )]
+    DuplicateEngine {
+        /// The `EngineId` both serve.
+        engine: EngineId,
+    },
+    /// An event capacity the event ring does not take.
+    #[error(
+        "event_capacity: {given} is not an event capacity (1 to {max}) — pick a capacity in that range"
+    )]
+    EventCapacity {
+        /// The capacity given.
+        given: usize,
+        /// The largest capacity.
+        max: usize,
+    },
+    /// A name the run writes broke its rule (a build defect, never the host's).
+    #[error(transparent)]
+    Name(#[from] NameError),
+}
+
+/// Why a session could not be made or opened.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    /// The journal could not be made, read or repaired.
+    #[error(transparent)]
+    Journal(JournalError),
+    /// Another client has the session open.
+    #[error(
+        "locked: session {session} is open in another client — close it there (`tongs sessions show` reads it)"
+    )]
+    Locked {
+        /// The session.
+        session: SessionId,
+    },
+    /// The spec names an engine the harness does not have.
+    #[error(
+        "unknown_engine: the harness has no engine {engine} — add it to the harness, or leave the spec's engine unset \
+         for the harness's first"
+    )]
+    UnknownEngine {
+        /// The engine named.
+        engine: EngineId,
+    },
+}
+
+impl From<JournalError> for SessionError {
+    /// A store's `locked` becomes [`SessionError::Locked`], the one a host shows differently; every other journal
+    /// error stays as it is.
+    fn from(error: JournalError) -> Self {
+        match error {
+            JournalError::Store(crate::store::StoreError::Locked { session }) => {
+                Self::Locked { session }
+            }
+            other @ (JournalError::Store(_)
+            | JournalError::Format(_)
+            | JournalError::Tree(_)
+            | JournalError::Path(_)
+            | JournalError::Empty { .. }
+            | JournalError::Unsettled { .. }) => Self::Journal(other),
+        }
+    }
+}
+
+/// Why a run failed or was refused (design §6.1). A run that failed after it started has journaled every entry it
+/// wrote, its last one synced.
+#[derive(Debug, thiserror::Error)]
+pub enum RunError {
+    /// The engine failed; a stream that began left a `partial` entry holding what arrived.
+    #[error(transparent)]
+    Engine(EngineError),
+    /// The journal could not be read or written; the session's next call repairs it before it runs.
+    #[error(transparent)]
+    Journal(#[from] JournalError),
+    /// A run is on in this session; the call was refused, not queued.
+    #[error("busy: a run is on in session {session} — wait for run_ended, or cancel the run")]
+    Busy {
+        /// The session.
+        session: SessionId,
+    },
+    /// `resume_run` on a path that does not end in a `user` or `tool` entry.
+    #[error(
+        "nothing_to_resume: session {session}'s path ends in a {last} entry, not a user or tool entry — send a prompt"
+    )]
+    NothingToResume {
+        /// The session.
+        session: SessionId,
+        /// The kind of the path's last entry.
+        last: Kind,
+    },
+    /// The engine refused the request as longer than its context (an `Http` 400 of type
+    /// `exceed_context_size_error`).
+    #[error(
+        "context_full: the engine refused the request as too long for its context: {} — compact, or branch earlier",
+        error.message
+    )]
+    ContextFull {
+        /// The engine's error, as sent.
+        error: ServerError,
+    },
+    /// The engine could not read the model's call, twice (design §6.3; from M2a).
+    #[error("unreadable: the engine could not read the model's call: {} — try another model", error.message)]
+    Unreadable {
+        /// The engine's error, as sent.
+        error: ServerError,
+    },
+    /// The approver could not be reached (design §7.3; from M2a).
+    #[error(
+        "approval_transport: the approver could not be reached: {detail} — reconnect the client that answers approvals"
+    )]
+    ApprovalTransport {
+        /// What the transport said.
+        detail: String,
+    },
+}

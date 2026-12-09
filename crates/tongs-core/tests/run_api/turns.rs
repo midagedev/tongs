@@ -1,0 +1,448 @@
+#![cfg(test)]
+//! One turn, calls and their slips, limits, counts in each mode, a cut and an in-stream error, resume, busy, and the
+//! harness's own refusals.
+
+use std::sync::Arc;
+
+use tongs_core::engine::{CancellationToken, Engine, EngineError};
+use tongs_core::entry::{Ended, EntryBody, Kind, ToolResult};
+use tongs_core::events::Event;
+use tongs_core::ids::SeqIds;
+use tongs_core::outcome::{Reused, Verdict};
+use tongs_core::run::{
+    ConfigError, EventCapacity, Harness, HarnessConfig, Limits, RunError, Session, SessionError,
+    SessionSpec, Stop, UserInput,
+};
+use tongs_core::store::{Durability, MemStore, Store};
+use tongs_core::units::Tokens;
+
+use super::support::{
+    End, Recording, Scripted, Step, drain, engine_id, http, kinds, rig, server_error, within,
+};
+
+fn typed(text: &str) -> UserInput {
+    UserInput::typed(text)
+}
+
+fn token() -> CancellationToken {
+    CancellationToken::new()
+}
+
+#[tokio::test]
+async fn a_prompt_is_one_turn_journaled_with_its_digest_counts_and_verdict() {
+    let rig = rig().build(vec![Step::reply(&["Hel", "lo."]).usage(30, 0)]);
+    let session = rig
+        .harness
+        .new_session(SessionSpec::new().system("You are terse."))
+        .await
+        .unwrap();
+    let end = session.prompt(typed("Hi."), token()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 1));
+
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(kinds(&entries), ["header", "user", "assistant"]);
+    assert_eq!(end.last, entries[2]);
+    let EntryBody::Assistant(assistant) = &entries[2].body else {
+        panic!("an assistant entry");
+    };
+    let seen = rig.engine.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(assistant.request.digest, seen[0].digest);
+    assert_eq!(assistant.request.messages, 2);
+    assert_eq!(assistant.request.engine, engine_id());
+    assert_eq!(assistant.answer.text, "Hello.");
+    assert_eq!(
+        assistant.usage.reused,
+        Reused::Reported {
+            prompt: Tokens::new(30),
+            cached: Tokens::new(0)
+        }
+    );
+    assert_eq!(assistant.verdict, Verdict::NoFloor);
+    assert_eq!(entries[2].parent, Some(entries[1].id));
+}
+
+#[tokio::test]
+async fn an_input_of_parts_is_one_user_message() {
+    let rig = rig().build(vec![Step::reply(&["ok"])]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let input = typed("first").and("second", tongs_core::entry::Origin::Attachment);
+    session.prompt(input, token()).await.unwrap();
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(kinds(&entries), ["header", "user", "user", "assistant"]);
+    // No system text: the request is the one merged user message.
+    assert_eq!(rig.engine.seen()[0].messages, 1);
+    assert!(rig.engine.seen()[0].last.contains("first\\n\\nsecond"));
+}
+
+#[tokio::test]
+async fn each_call_gets_unknown_tool_and_two_slips_in_a_row_end_the_run() {
+    let rig = rig().build(vec![
+        Step::reply(&["Reading."]).calls(&[("c1", "read")]),
+        Step::reply(&[]).calls(&[("c2", "write"), ("c3", "read")]),
+    ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let mut events = session.events();
+    let end = session.prompt(typed("Fix it."), token()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::SlipLimit, 2));
+
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(
+        kinds(&entries),
+        [
+            "header",
+            "user",
+            "assistant",
+            "tool",
+            "assistant",
+            "tool",
+            "tool"
+        ]
+    );
+    assert_eq!(end.last, entries[6]);
+    for (at, call) in [(3, "c1"), (5, "c2"), (6, "c3")] {
+        let EntryBody::Tool(tool) = &entries[at].body else {
+            panic!("a tool entry");
+        };
+        assert_eq!(tool.call.as_str(), call);
+        let ToolResult::Error { name, message } = &tool.result else {
+            panic!("a named error");
+        };
+        assert_eq!(name.as_str(), "unknown_tool");
+        assert!(message.starts_with("unknown_tool: no tool named `"));
+    }
+    // The second request carries the first turn's call and its result.
+    let seen = rig.engine.seen();
+    assert_eq!(seen[1].messages, 3);
+    assert!(seen[1].last.contains("\"tool_call_id\":\"c1\""));
+    rig.path_is_whole(session.id()).await;
+
+    let slips: Vec<String> = drain(&mut events)
+        .into_iter()
+        .filter_map(|event| {
+            if let Event::Slip { call, error, .. } = event {
+                Some(format!("{call}:{error}"))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        slips,
+        ["c1:unknown_tool", "c2:unknown_tool", "c3:unknown_tool"]
+    );
+}
+
+#[tokio::test]
+async fn a_slip_then_an_answer_ends_the_turn() {
+    let rig = rig().build(vec![
+        Step::reply(&[]).calls(&[("c1", "read")]),
+        Step::reply(&["Done."]),
+    ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let end = session.prompt(typed("Go."), token()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 2));
+}
+
+#[tokio::test]
+async fn the_turn_limit_ends_the_run_with_every_call_answered() {
+    let limits = Limits {
+        turns: 2,
+        slips: 10,
+        ..Limits::default()
+    };
+    let rig = rig().limits(limits).build(vec![
+        Step::reply(&[]).calls(&[("c1", "read")]),
+        Step::reply(&[]).calls(&[("c2", "read")]),
+    ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let end = session.prompt(typed("Go."), token()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::TurnLimit, 2));
+    assert_eq!(rig.engine.left(), 0);
+    rig.path_is_whole(session.id()).await;
+}
+
+#[tokio::test]
+async fn a_length_finish_stops_length() {
+    let rig = rig().build(vec![Step::reply(&["It was a"]).finish("length")]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let end = session
+        .prompt(typed("Tell a story."), token())
+        .await
+        .unwrap();
+    assert_eq!(end.stop, Stop::Length);
+    assert_eq!(Stop::Length.name(), "length");
+}
+
+#[tokio::test]
+async fn counts_in_each_mode_reach_the_entry_and_the_event() {
+    let rig = rig().build(vec![
+        Step::reply(&["a"]).usage(30, 12),
+        Step::reply(&["b"]).timings(4, 40),
+        Step::reply(&["c"]),
+    ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let mut events = session.events();
+    for text in ["one", "two", "three"] {
+        session.prompt(typed(text), token()).await.unwrap();
+    }
+    let entries = rig.entries(session.id()).await;
+    let reused: Vec<Reused> = entries
+        .iter()
+        .filter_map(|entry| {
+            if let EntryBody::Assistant(assistant) = &entry.body {
+                Some(assistant.usage.reused)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let r = |prompt, cached| Reused::Reported {
+        prompt: Tokens::new(prompt),
+        cached: Tokens::new(cached),
+    };
+    assert_eq!(reused, [r(30, 12), r(44, 40), Reused::NotReported]);
+    let rereads: Vec<Option<Tokens>> = drain(&mut events)
+        .into_iter()
+        .filter_map(|event| {
+            if let Event::TurnEnded { reread, .. } = event {
+                Some(reread)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(rereads, [Some(Tokens::new(18)), Some(Tokens::new(4)), None]);
+}
+
+#[tokio::test]
+async fn a_cut_stream_journals_a_partial_and_resume_sends_the_list_again() {
+    let rig = rig()
+        .reuse("live-append:1", tongs_core::facts::Tenancy::Exclusive)
+        .build(vec![
+            Step::reply(&["The ", "sea"]).ending(End::Cut),
+            Step::reply(&["The sea is deep."]).usage(40, 39),
+        ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let error = session
+        .prompt(typed("Describe the sea."), token())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        &error,
+        RunError::Engine(EngineError::StreamCut { partial }) if partial.text == "The sea"
+    ));
+    assert!(error.to_string().starts_with("stream_cut: "));
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(kinds(&entries), ["header", "user", "partial"]);
+    let EntryBody::Partial(partial) = &entries[2].body else {
+        panic!("a partial entry");
+    };
+    assert_eq!(partial.ended, Ended::Cut);
+    assert_eq!(partial.answer.text, "The sea");
+    assert_eq!(entries[2].parent, Some(entries[1].id));
+
+    let end = session.resume_run(token()).await.unwrap();
+    assert_eq!(end.stop, Stop::EndTurn);
+    let seen = rig.engine.seen();
+    assert_eq!(seen[1].digest, seen[0].digest, "an exact repeat");
+    let EntryBody::Assistant(assistant) = &end.last.body else {
+        panic!("an assistant entry");
+    };
+    // c = P for the repeat; the floor is P − slack.
+    assert_eq!(
+        assistant.verdict,
+        Verdict::Met {
+            floor: Tokens::new(39),
+            cached: Tokens::new(39)
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_in_stream_error_journals_a_partial_naming_it() {
+    let error = server_error("server_error", "out of memory");
+    let rig = rig().build(vec![
+        Step::reply(&["Par"]).ending(End::Error(error.clone())),
+    ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let failed = session.prompt(typed("Go."), token()).await.unwrap_err();
+    assert!(matches!(
+        &failed,
+        RunError::Engine(EngineError::StreamError { .. })
+    ));
+    assert!(failed.to_string().starts_with("stream_error: "));
+    let entries = rig.entries(session.id()).await;
+    let EntryBody::Partial(partial) = &entries[2].body else {
+        panic!("a partial entry");
+    };
+    assert_eq!(partial.ended, Ended::StreamError { error });
+    assert_eq!(partial.answer.text, "Par");
+}
+
+#[tokio::test]
+async fn resume_needs_a_path_that_ends_in_a_user_or_tool_entry() {
+    let rig = rig().build(vec![Step::reply(&["ok"])]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let error = session.resume_run(token()).await.unwrap_err();
+    assert!(matches!(
+        error,
+        RunError::NothingToResume {
+            last: Kind::Header,
+            ..
+        }
+    ));
+    session.prompt(typed("Hi."), token()).await.unwrap();
+    let error = session.resume_run(token()).await.unwrap_err();
+    assert!(matches!(
+        error,
+        RunError::NothingToResume {
+            last: Kind::Assistant,
+            ..
+        }
+    ));
+    assert!(error.to_string().starts_with("nothing_to_resume: "));
+}
+
+#[tokio::test]
+async fn a_call_from_a_clone_while_a_run_is_on_is_busy_and_never_waits() {
+    let rig = rig().build(vec![Step::hang(&["The "])]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let mut events = session.events();
+    let cancel = token();
+    let run = tokio::spawn({
+        let (session, cancel) = (session.clone(), cancel.clone());
+        async move { session.prompt(typed("Describe the sea."), cancel).await }
+    });
+    // The run is streaming once its first delta is an event.
+    within(async { while !matches!(events.next().await, Some(Event::TextDelta { .. })) {} }).await;
+
+    let other = session.clone();
+    assert!(matches!(
+        other.prompt(typed("And?"), token()).await,
+        Err(RunError::Busy { session: id }) if id == session.id()
+    ));
+    assert!(matches!(
+        other.resume_run(token()).await,
+        Err(RunError::Busy { .. })
+    ));
+    // Readers and the id never touch the run's state.
+    let _late = other.events();
+    assert_eq!(other.id(), session.id());
+
+    cancel.cancel();
+    let end = run.await.unwrap().unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::Cancelled, 1));
+    // The refused calls wrote nothing.
+    assert_eq!(
+        kinds(&rig.entries(session.id()).await),
+        ["header", "user", "partial"]
+    );
+}
+
+#[tokio::test]
+async fn a_session_open_elsewhere_is_locked() {
+    let rig = rig().build(vec![]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let error = rig.harness.open_session(&session.id()).await.unwrap_err();
+    assert!(matches!(error, SessionError::Locked { session: id } if id == session.id()));
+    assert!(error.to_string().starts_with("locked: "));
+    drop(session);
+    let id = rig.store.list().await.unwrap()[0];
+    rig.harness.open_session(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_harness_refuses_a_configuration_it_cannot_run() {
+    let config = || HarnessConfig::new(Arc::new(MemStore::new()), Arc::new(SeqIds::new()));
+    assert!(matches!(Harness::new(config()), Err(ConfigError::NoEngine)));
+    let twice = config()
+        .engine(Scripted::new(vec![]) as Arc<dyn Engine>)
+        .engine(Scripted::new(vec![]) as Arc<dyn Engine>);
+    assert!(matches!(
+        Harness::new(twice),
+        Err(ConfigError::DuplicateEngine { engine }) if engine == engine_id()
+    ));
+    assert!(matches!(
+        EventCapacity::new(0),
+        Err(ConfigError::EventCapacity { given: 0, .. })
+    ));
+    assert!(EventCapacity::new(EventCapacity::MAX + 1).is_err());
+    assert_eq!(EventCapacity::new(8).unwrap().get(), 8);
+
+    let rig = rig().build(vec![]);
+    let mut other = engine_id();
+    other.fingerprint = "another".into();
+    let error = rig
+        .harness
+        .new_session(SessionSpec::new().engine(other))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, SessionError::UnknownEngine { .. }));
+    assert!(error.to_string().starts_with("unknown_engine: "));
+}
+
+#[test]
+fn the_handles_and_the_run_future_cross_threads() {
+    fn send_sync<T: Send + Sync>() {}
+    fn send<T: Send>(_: &T) {}
+    send_sync::<Harness>();
+    send_sync::<Session>();
+    send_sync::<RunError>();
+    let rig = rig().build(vec![]);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let session = runtime
+        .block_on(rig.harness.new_session(SessionSpec::new()))
+        .unwrap();
+    let prompt = session.prompt(typed("Hi."), token());
+    send(&prompt);
+    let resume = session.resume_run(token());
+    send(&resume);
+    send(&session.events());
+}
+
+#[tokio::test]
+async fn the_runs_last_write_is_synced_however_it_ends() {
+    let cases: [(&str, Vec<Step>, usize); 5] = [
+        ("end_turn", vec![Step::reply(&["Hi."])], 2),
+        (
+            "slip_limit",
+            vec![
+                Step::reply(&[]).calls(&[("c1", "read")]),
+                Step::reply(&[]).calls(&[("c2", "read")]),
+            ],
+            5,
+        ),
+        ("cut", vec![Step::reply(&["Par"]).ending(End::Cut)], 2),
+        (
+            "refused",
+            vec![Step::refuse(http(500, "server_error", None))],
+            1,
+        ),
+        (
+            "context_full",
+            vec![Step::refuse(http(400, "exceed_context_size_error", None))],
+            1,
+        ),
+    ];
+    for (name, steps, entries) in cases {
+        let store = Recording::new();
+        let rig = rig()
+            .store(Arc::clone(&store) as Arc<dyn Store>)
+            .build(steps);
+        let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+        // The outcome does not matter here, only the last write.
+        let _ended = session.prompt(typed("Go."), token()).await;
+        let appends = store.appends();
+        let written: Vec<&(usize, Durability)> =
+            appends.iter().filter(|(len, _)| *len > 0).collect();
+        assert_eq!(written.len(), entries, "{name}");
+        assert_eq!(
+            appends.last().map(|&(_, durability)| durability),
+            Some(Durability::Synced),
+            "{name}"
+        );
+    }
+}
