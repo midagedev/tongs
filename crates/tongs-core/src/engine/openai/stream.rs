@@ -471,6 +471,12 @@ impl ChatStream {
         self.machine.partial()
     }
 
+    /// The finished answer, when `[DONE]` has been read and the stream was still waiting for the body's closing bytes
+    /// as its read was dropped: such an answer is whole, with its counts, and is the answer, not a partial one.
+    pub(crate) fn take_finished(&mut self) -> Option<Completion> {
+        self.done.take()
+    }
+
     /// Ends the stream, closing the connection, and returns the answer that arrived.
     #[must_use]
     pub fn into_partial(mut self) -> Answer {

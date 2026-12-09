@@ -49,6 +49,10 @@ const CHAT_ROUTE: &str = "/v1/chat/completions";
 /// The model list route (design §4.2).
 const MODELS_ROUTE: &str = "/v1/models";
 
+/// The route a server describes itself at (design §4.2): llama-server and bloomery answer it, a plain OpenAI-compatible
+/// server may not.
+const PROPS_ROUTE: &str = "/props";
+
 /// Bytes of an error body read; the rest is dropped with the connection.
 // PIN(2026-12-09): design value; an error object is a few hundred bytes, an HTML error page a few kilobytes.
 const MAX_ERROR_BODY: usize = 64 * 1024;
@@ -56,6 +60,10 @@ const MAX_ERROR_BODY: usize = 64 * 1024;
 /// Bytes of a model list read; more is not a model list.
 // PIN(2026-12-09): design value; a server lists tens of models at about 200 bytes each.
 const MAX_MODELS_BODY: usize = 1024 * 1024;
+
+/// Bytes of a `/props` document read; more is not one.
+// PIN(2026-12-09): design value; the captured documents are 14 KB with an 11 KB chat template (tests/shapes/*/03-props.body).
+const MAX_PROPS_BODY: usize = 1024 * 1024;
 
 /// The `Accept` of a chat request.
 const ACCEPT_STREAM: &str = "text/event-stream";
@@ -204,6 +212,7 @@ pub struct Transport {
     pool: Pool,
     chat_url: Uri,
     models_url: Uri,
+    props_url: Uri,
     bearer: Option<Bearer>,
     timeouts: Timeouts,
 }
@@ -254,6 +263,7 @@ impl Transport {
             pool,
             chat_url: endpoint.route(CHAT_ROUTE)?,
             models_url: endpoint.route(MODELS_ROUTE)?,
+            props_url: endpoint.route(PROPS_ROUTE)?,
             bearer,
             timeouts,
         })
@@ -307,15 +317,40 @@ impl Transport {
     ///
     /// Cancel safe: the call changes nothing on the server, and a dropped future closes its connection.
     pub async fn models(&self) -> Result<Vec<String>, OpenAiError> {
-        let request = self.request(
-            Method::GET,
-            &self.models_url,
-            Bytes::new(),
-            "application/json",
-        );
+        let body = self
+            .get(&self.models_url, MAX_MODELS_BODY, "the model list")
+            .await?;
+        let list: ModelList = serde_json::from_slice(&body)
+            .map_err(|source| malformed(format!("the body is not a model list ({source})")))?;
+        Ok(list.data.into_iter().map(|model| model.id).collect())
+    }
+
+    /// The body `GET /props` answers, as bytes: the server's description of itself (design §4.2). What it says is
+    /// [`Props`](super::props::Props)'s to read; a server that has no such route answers [`OpenAiError::Http`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Transport::models`], with [`OpenAiError::Malformed`] for a body longer than 1 MiB.
+    ///
+    /// # Cancel safety
+    ///
+    /// Cancel safe, as [`Transport::models`].
+    pub(crate) async fn props(&self) -> Result<Vec<u8>, OpenAiError> {
+        self.get(&self.props_url, MAX_PROPS_BODY, "the /props document")
+            .await
+    }
+
+    /// `GET`s `url` and reads its body, at most `limit` bytes, inside the first-byte limit.
+    async fn get(&self, url: &Uri, limit: usize, what: &str) -> Result<Vec<u8>, OpenAiError> {
+        let request = self.request(Method::GET, url, Bytes::new(), "application/json");
         let started = Instant::now();
-        match timeout(self.timeouts.first_byte, self.list_models(request)).await {
-            Ok(listed) => listed,
+        match timeout(
+            self.timeouts.first_byte,
+            self.read_body(request, limit, what),
+        )
+        .await
+        {
+            Ok(read) => read,
             Err(_elapsed) => Err(too_slow(started)),
         }
     }
@@ -394,39 +429,43 @@ impl Transport {
         })
     }
 
-    /// The model request to the end of its body, read as a model list.
-    async fn list_models(&self, request: Request<Full<Bytes>>) -> Result<Vec<String>, OpenAiError> {
+    /// A `GET` to the end of its body, which must be a 200 of at most `limit` bytes; `what` names it in an error.
+    async fn read_body(
+        &self,
+        request: Request<Full<Bytes>>,
+        limit: usize,
+        what: &str,
+    ) -> Result<Vec<u8>, OpenAiError> {
         let (head, mut incoming) = self.send(request).await?;
         if head.status != StatusCode::OK {
             return Err(http_error(&head, &error_body(&mut incoming).await));
         }
-        let malformed = |what: String| OpenAiError::Malformed {
-            what,
-            partial: Answer::default(),
-        };
         let mut body = Vec::new();
         loop {
             match next_data(&mut incoming).await {
                 Ok(Some(piece)) => {
-                    if body.len() + piece.len() > MAX_MODELS_BODY {
-                        return Err(malformed(format!(
-                            "the model list is longer than {MAX_MODELS_BODY} bytes"
-                        )));
+                    if body.len() + piece.len() > limit {
+                        return Err(malformed(format!("{what} is longer than {limit} bytes")));
                     }
                     body.extend_from_slice(&piece);
                 }
-                Ok(None) => break,
+                Ok(None) => return Ok(body),
                 Err(broken) => {
                     return Err(malformed(format!(
-                        "the connection broke inside the model list: {}",
+                        "the connection broke inside {what}: {}",
                         chain(&broken)
                     )));
                 }
             }
         }
-        let list: ModelList = serde_json::from_slice(&body)
-            .map_err(|source| malformed(format!("the body is not a model list ({source})")))?;
-        Ok(list.data.into_iter().map(|model| model.id).collect())
+    }
+}
+
+/// An error for bytes that are not what a plain `GET` should answer; no stream began, so no answer arrived.
+fn malformed(what: String) -> OpenAiError {
+    OpenAiError::Malformed {
+        what,
+        partial: Answer::default(),
     }
 }
 

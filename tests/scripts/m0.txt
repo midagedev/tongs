@@ -1,0 +1,8 @@
+# tests/scripts/m0.txt: the M0 script (design §15.3).
+system You are terse. Answer in one sentence.
+user Name one primary colour.
+user Name a second one.
+cancel 3
+user Describe the sea in three sentences.
+resume
+user Thank you.

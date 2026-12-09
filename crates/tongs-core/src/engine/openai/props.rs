@@ -1,0 +1,135 @@
+//! What a server says about itself at `GET /props` (design §4.2), read leniently.
+//!
+//! bloomery and llama-server both answer it, with different documents (the captured ones are in `tests/shapes/*/
+//! 03-props.body`). Only what an [`EngineId`](crate::engine::EngineId) is made of is read:
+//!
+//! | field | bloomery | llama-server |
+//! |---|---|---|
+//! | the serving software | `engine.name` | not declared |
+//! | the served model's name | `model_alias` | `model_alias` (the model's path) |
+//! | what the model is | `engine.model`: `format`, `arch`, `quant`, `bytes`, `files` | `model_path` |
+//! | what the template is | `chat_template` | `chat_template` |
+//!
+//! A field that is absent, or not of the type read, is a field the server did not declare: this reads no more than
+//! the server says and never guesses the rest. `engine.args`, `engine.server_pid` and every other field are never read,
+//! since they change on each launch of the same model (design §4.2).
+
+use std::fmt;
+
+use ring::digest::{Context, SHA256};
+use serde_json::Value;
+
+/// Bytes of a SHA-256 digest; the fingerprint is all of them, as 64 hex digits (design §4.2).
+const SHA256_BYTES: usize = 32;
+
+/// What the server declares, and nothing it does not.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Props {
+    /// The serving software's name, as it declares it.
+    software: Option<String>,
+    /// The name the server serves its model under.
+    model_alias: Option<String>,
+    /// What the model is, as `(field, value)` pairs in a fixed order: bloomery's `engine.model` fields, else
+    /// llama-server's `model_path`.
+    model: Vec<(&'static str, String)>,
+    /// The chat template's text.
+    chat_template: Option<String>,
+}
+
+/// A `/props` body that is not a document this reads.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NotProps(String);
+
+impl fmt::Display for NotProps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the /props body is not a JSON object ({})", self.0)
+    }
+}
+
+impl std::error::Error for NotProps {}
+
+impl Props {
+    /// Reads a `/props` body.
+    ///
+    /// # Errors
+    ///
+    /// [`NotProps`] when the body is not one JSON object: a server that has no such route may answer it with its own
+    /// page.
+    pub(crate) fn parse(body: &[u8]) -> Result<Self, NotProps> {
+        let document: Value =
+            serde_json::from_slice(body).map_err(|source| NotProps(source.to_string()))?;
+        let Value::Object(top) = &document else {
+            return Err(NotProps("it is another JSON value".to_owned()));
+        };
+        let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
+        let engine = top.get("engine");
+        let mut model: Vec<(&'static str, String)> = Vec::new();
+        if let Some(facts) = engine.and_then(|engine| engine.get("model")) {
+            for field in ["format", "arch", "quant"] {
+                if let Some(value) = text(facts.get(field)) {
+                    model.push((field, value));
+                }
+            }
+            for field in ["bytes", "files"] {
+                if let Some(count) = facts.get(field).and_then(Value::as_u64) {
+                    model.push((field, count.to_string()));
+                }
+            }
+        }
+        if model.is_empty()
+            && let Some(path) = text(top.get("model_path"))
+        {
+            model.push(("model_path", path));
+        }
+        Ok(Self {
+            software: text(engine.and_then(|engine| engine.get("name"))),
+            model_alias: text(top.get("model_alias")),
+            model,
+            chat_template: text(top.get("chat_template")),
+        })
+    }
+
+    /// The serving software's name, when the server declares one.
+    pub(crate) fn software(&self) -> Option<&str> {
+        self.software.as_deref()
+    }
+
+    /// The name the server serves its model under.
+    pub(crate) fn model_alias(&self) -> Option<&str> {
+        self.model_alias.as_deref()
+    }
+
+    /// The SHA-256 of what the server declares about its model and template, as hex, or `None` when it declares
+    /// neither. Each field enters with its name and its length, so no two documents with different fields give the same bytes.
+    pub(crate) fn fingerprint(&self) -> Option<String> {
+        let template = self
+            .chat_template
+            .as_deref()
+            .map(|text| ("chat_template", text));
+        let fields: Vec<(&str, &str)> = self
+            .model
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .chain(template)
+            .collect();
+        if fields.is_empty() {
+            return None;
+        }
+        let mut context = Context::new(&SHA256);
+        for (name, value) in fields {
+            for part in [name, value] {
+                // A length that does not fit a u64 cannot exist; the largest value keeps the arithmetic total.
+                context.update(&u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
+                context.update(part.as_bytes());
+            }
+        }
+        let digest = context.finish();
+        let mut digits = [0u8; 2 * SHA256_BYTES];
+        crate::hex::encode_into(digest.as_ref(), &mut digits);
+        // Every byte written is an ASCII hex digit, so the lossy read changes nothing.
+        Some(String::from_utf8_lossy(&digits).into_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests;

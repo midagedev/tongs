@@ -1,0 +1,104 @@
+#![cfg(test)]
+//! What every integration test of the binary shares: a temporary directory, the binary run as a child under a deadline
+//! with the variables it reads cleared, and the script files of the repository. Every test binary that declares this
+//! module uses all of it.
+
+use std::error::Error;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use tokio::process::Command;
+use tokio::time::timeout;
+
+pub(crate) type Res<T> = Result<T, Box<dyn Error>>;
+
+/// How long one run of the binary may take before it is killed and the test fails. A run against the fake takes
+/// well under a second; this is only the bound on a hang.
+// PIN(2026-12-09): a hung child fails the test in a minute, not at the CI job's limit.
+pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
+
+/// The variables the binary reads: they are removed from the child's environment, so a test's result never depends on
+/// the machine's.
+const CLEARED: [&str; 3] = ["XDG_DATA_HOME", "HOME", "LOCALAPPDATA"];
+
+/// A directory under the system's temporary one, removed when it goes out of scope.
+pub(crate) struct Tmp(PathBuf);
+
+impl Tmp {
+    pub(crate) fn new() -> Res<Self> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "tongs-cli-it-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+
+    /// The directory.
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        // A leftover directory in the temp directory is harmless.
+        fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+/// What a run of the binary did.
+#[derive(Debug)]
+pub(crate) struct Ran {
+    /// The exit code; `None` when a signal ended it.
+    pub(crate) code: Option<i32>,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+}
+
+impl Ran {
+    /// Standard output's lines.
+    pub(crate) fn lines(&self) -> Vec<&str> {
+        self.stdout.lines().collect()
+    }
+}
+
+/// Runs `tongs` with `args` and `vars` added to its environment, killing it after `deadline`.
+pub(crate) async fn tongs(deadline: Duration, args: &[&OsStr], vars: &[(&str, &str)]) -> Res<Ran> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
+    command.args(args);
+    for name in CLEARED {
+        command.env_remove(name);
+    }
+    command
+        .envs(vars.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = command.spawn()?;
+    let out = timeout(deadline, child.wait_with_output())
+        .await
+        .map_err(|_| format!("tongs {args:?} ran past {deadline:?}: it was killed"))??;
+    Ok(Ran {
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
+}
+
+/// The path of a script of the repository's `tests/scripts/`.
+pub(crate) fn script(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("tests")
+        .join("scripts")
+        .join(name)
+}

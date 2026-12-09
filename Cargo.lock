@@ -1305,6 +1305,13 @@ dependencies = [
 [[package]]
 name = "tongs-cli"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+ "tongs-core",
+ "tongs-fake",
+]
 
 [[package]]
 name = "tongs-core"

@@ -1,0 +1,2 @@
+# Request bodies are bytes the wire function wrote, not text: no end-of-line conversion.
+* -text

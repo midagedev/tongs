@@ -1,0 +1,55 @@
+//! The exit table: distinct codes, the sysexits numbers, and a name and a meaning for each.
+
+use std::collections::BTreeSet;
+
+use super::Exit;
+
+#[test]
+fn every_variant_is_listed_once_with_its_own_code_and_name() {
+    let codes: BTreeSet<u8> = Exit::ALL.iter().map(|exit| exit.code()).collect();
+    let names: BTreeSet<&str> = Exit::ALL.iter().map(|exit| exit.name()).collect();
+    assert_eq!(codes.len(), Exit::ALL.len(), "no two variants share a code");
+    assert_eq!(names.len(), Exit::ALL.len(), "no two variants share a name");
+    assert_eq!(Exit::ALL[0], Exit::Ok, "the list opens with success");
+}
+
+#[test]
+fn the_numbers_are_the_ones_sysexits_names() {
+    let expected = [
+        (Exit::Ok, 0),
+        (Exit::Usage, 64),
+        (Exit::BadScript, 65),
+        (Exit::NoScript, 66),
+        (Exit::Unavailable, 69),
+        (Exit::Internal, 70),
+        (Exit::CantCreate, 73),
+        (Exit::Output, 74),
+        (Exit::TryAgain, 75),
+        (Exit::Protocol, 76),
+        (Exit::NoPermission, 77),
+        (Exit::Config, 78),
+    ];
+    assert_eq!(
+        expected.len(),
+        Exit::ALL.len(),
+        "the table names every variant"
+    );
+    for (exit, code) in expected {
+        assert_eq!(exit.code(), code, "{exit:?}");
+    }
+}
+
+#[test]
+fn every_code_has_a_snake_case_name_and_a_meaning() {
+    for exit in Exit::ALL {
+        let name = exit.name();
+        assert!(
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+            "{exit:?}: a snake-case name, got {name:?}"
+        );
+        assert!(
+            exit.meaning().len() > 10,
+            "{exit:?}: a meaning a person can read"
+        );
+    }
+}

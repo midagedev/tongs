@@ -38,19 +38,25 @@
 //! # }
 //! ```
 
+mod adapter;
 mod answer;
 mod chunk;
+mod convert;
 mod endpoint;
 mod error;
+mod identity;
+mod props;
 mod sse;
 mod stream;
 mod tls;
 mod transport;
 mod units;
 
+pub use adapter::{ConnectError, OpenAi, OpenAiConfig};
 pub use answer::{Answer, Call, Completion, Delta, Reused, Sink};
 pub use endpoint::{Bearer, Endpoint, SetupError};
 pub use error::{OpenAiError, Retry, ServerError};
+pub use identity::IdentityError;
 pub use stream::ChatStream;
 pub use transport::{Timeouts, Transport};
 pub use units::{Millis, Tokens};

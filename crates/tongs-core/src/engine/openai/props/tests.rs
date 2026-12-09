@@ -1,0 +1,213 @@
+//! `/props` read from what both servers really answered (`tests/shapes/*/03-props.body`), and from the documents a
+//! server that is neither could send.
+
+use serde_json::{Value, json};
+
+use super::{NotProps, Props};
+use crate::engine::openai::tests::shapes::read;
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// The captured `/props` of a set, as JSON.
+fn captured(set: &str) -> Res<Value> {
+    Ok(serde_json::from_slice(&read(set, "03-props.body")?)?)
+}
+
+/// A document as the bytes a server sends.
+fn bytes(document: &Value) -> Vec<u8> {
+    document.to_string().into_bytes()
+}
+
+/// The fingerprint of a document.
+fn fingerprint(document: &Value) -> Res<Option<String>> {
+    Ok(Props::parse(&bytes(document))?.fingerprint())
+}
+
+fn is_hex_64(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[test]
+fn bloomery_declares_its_software_its_model_and_its_template() -> Res<()> {
+    for (set, alias) in [
+        ("bloomery", "Qwen4-35B-A3B"),
+        ("bloomery-inkling2", "Inkling-2-Mini"),
+    ] {
+        let props = Props::parse(&read(set, "03-props.body")?)?;
+        assert_eq!(props.software(), Some("bloomery"), "{set}: engine.name");
+        assert_eq!(props.model_alias(), Some(alias), "{set}: model_alias");
+        let print = props.fingerprint().ok_or("no fingerprint")?;
+        assert!(is_hex_64(&print), "{set}: a SHA-256 in hex: {print}");
+    }
+    Ok(())
+}
+
+#[test]
+fn llama_server_declares_a_model_path_and_a_template_and_no_software() -> Res<()> {
+    let props = Props::parse(&read("llama", "03-props.body")?)?;
+    assert_eq!(props.software(), None, "llama-server's engine is null");
+    assert_eq!(props.model_alias(), Some("<model-path>"), "model_alias");
+    let print = props.fingerprint().ok_or("no fingerprint")?;
+    assert!(is_hex_64(&print), "a SHA-256 in hex: {print}");
+    Ok(())
+}
+
+#[test]
+fn the_three_captured_sets_have_three_fingerprints() -> Res<()> {
+    let mut prints = Vec::new();
+    for set in ["bloomery", "bloomery-inkling2", "llama"] {
+        prints.push(Props::parse(&read(set, "03-props.body")?)?.fingerprint());
+    }
+    assert_eq!(prints.iter().flatten().count(), 3, "each declares enough");
+    prints.dedup();
+    assert_eq!(prints.len(), 3, "no two sets share a fingerprint");
+    Ok(())
+}
+
+#[test]
+fn what_changes_on_each_launch_does_not_move_the_fingerprint() -> Res<()> {
+    let base = captured("bloomery")?;
+    let print = fingerprint(&base)?;
+    assert!(print.is_some(), "the capture declares a model");
+    let mut moved = base;
+    moved["engine"]["args"] = json!(["bloomery-serve", "--port", "9999"]);
+    moved["engine"]["server_pid"] = json!(1);
+    moved["engine"]["version"] = json!("another build");
+    moved["engine"]["placement"] = json!({});
+    moved["build_info"] = json!("another build");
+    moved["total_slots"] = json!(7);
+    assert_eq!(
+        fingerprint(&moved)?,
+        print,
+        "launch facts are not the model"
+    );
+    Ok(())
+}
+
+#[test]
+fn llama_launch_facts_do_not_move_the_fingerprint_either() -> Res<()> {
+    let base = captured("llama")?;
+    let mut moved = base.clone();
+    moved["build_info"] = json!("b1-aaaaaaaaa");
+    moved["total_slots"] = json!(4);
+    moved["model_alias"] = json!("another alias");
+    assert_eq!(
+        fingerprint(&moved)?,
+        fingerprint(&base)?,
+        "alias, build and slots are not the model"
+    );
+    Ok(())
+}
+
+#[test]
+fn each_declared_part_of_the_model_and_the_template_moves_it() -> Res<()> {
+    let base = captured("bloomery")?;
+    let print = fingerprint(&base)?;
+    for (field, other) in [
+        ("format", json!("safetensors")),
+        ("arch", json!("another")),
+        ("quant", json!("q2_K")),
+        ("bytes", json!(1)),
+        ("files", json!(9)),
+    ] {
+        let mut changed = base.clone();
+        changed["engine"]["model"][field] = other;
+        assert_ne!(fingerprint(&changed)?, print, "engine.model.{field}");
+    }
+    let mut changed = base;
+    changed["chat_template"] = json!("{{ another }}");
+    assert_ne!(fingerprint(&changed)?, print, "chat_template");
+
+    let llama = captured("llama")?;
+    for field in ["model_path", "chat_template"] {
+        let mut changed = llama.clone();
+        changed[field] = json!("another");
+        assert_ne!(
+            fingerprint(&changed)?,
+            fingerprint(&llama)?,
+            "llama {field}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_value_moved_to_another_field_is_another_fingerprint() -> Res<()> {
+    let one = json!({"engine": {"model": {"format": "a", "arch": "b"}}});
+    let other = json!({"engine": {"model": {"format": "b", "arch": "a"}}});
+    assert_ne!(
+        fingerprint(&one)?,
+        fingerprint(&other)?,
+        "format a arch b, and the reverse"
+    );
+    let joined = json!({"engine": {"model": {"format": "ab"}}});
+    let split = json!({"engine": {"model": {"format": "a", "arch": "b"}}});
+    assert_ne!(
+        fingerprint(&joined)?,
+        fingerprint(&split)?,
+        "one field of `ab`, two of `a` and `b`"
+    );
+    Ok(())
+}
+
+#[test]
+fn engine_model_wins_over_model_path_where_both_are_declared() -> Res<()> {
+    let base = captured("bloomery")?;
+    assert!(
+        base.get("model_path").is_some(),
+        "the capture holds a model_path too"
+    );
+    let mut moved = base.clone();
+    moved["model_path"] = json!("/somewhere/else.gguf");
+    assert_eq!(
+        fingerprint(&moved)?,
+        fingerprint(&base)?,
+        "a path is where the file was, not what it is"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_document_that_declares_nothing_declares_no_fingerprint() -> Res<()> {
+    let props = Props::parse(b"{}")?;
+    assert_eq!(props, Props::default(), "an empty object");
+    assert_eq!(props.fingerprint(), None, "nothing to hash");
+    let wrong = json!({"engine": {"name": 5, "model": {"format": 1, "bytes": "many"}}, "model_alias": ["x"], "chat_template": null});
+    let props = Props::parse(&bytes(&wrong))?;
+    assert_eq!(
+        props,
+        Props::default(),
+        "a field of the wrong type is a field not declared"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_body_that_is_not_a_props_object_is_refused_by_name() {
+    for body in [
+        &b"<html>not here</html>"[..],
+        b"[]",
+        b"\"props\"",
+        b"",
+        b"null",
+    ] {
+        let refused = Props::parse(body);
+        assert!(
+            matches!(&refused, Err(NotProps(_))),
+            "{:?} is not a props document: {refused:?}",
+            String::from_utf8_lossy(body)
+        );
+    }
+}
+
+#[test]
+fn the_refusal_says_what_the_body_was() {
+    let refused = Props::parse(b"<html>").map_err(|why| why.to_string());
+    assert!(
+        matches!(&refused, Err(text) if text.starts_with("the /props body is not a JSON object (")),
+        "{refused:?}"
+    );
+}

@@ -10,5 +10,27 @@ license.workspace = true
 name = "tongs"
 path = "src/main.rs"
 
+# Each dependency names its licence and the one reason it is here (R35). The workspace-declared ones take
+# `workspace = true`.
+[dependencies]
+# tongs-core: the workspace's own (MIT). The harness, the `OpenAi` adapter, the journal and the events the line is made of.
+tongs-core = { path = "../tongs-core" }
+# serde: MIT OR Apache-2.0. Only the `Serialize` bound of the one helper that turns a core value (usage, verdict) into JSON.
+serde = { workspace = true, features = ["std"] }
+# serde_json: MIT OR Apache-2.0. Writes the `--events` JSON lines (sorted keys, so a line is the same bytes each run).
+serde_json = { workspace = true, features = ["std"] }
+# tokio: MIT. The runtime `main` builds (current thread: the run is one task and its reader), the task that holds the
+# run beside the events it is read from, and `select!` over the two.
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+# The fake server the integration tests run the binary against (AGENTS.md: the default suite never reaches an engine).
+tongs-fake = { path = "../tongs-fake" }
+# serde_json: MIT OR Apache-2.0. The prefix test reads each message of a request body as the bytes it was sent in
+# (`raw_value`), so "byte for byte" is a comparison of bytes and not of parsed values.
+serde_json = { workspace = true, features = ["std", "raw_value"] }
+# tokio: MIT. The fake runs on a multi-thread runtime in the test, the binary is a child process under a time limit.
+tokio = { workspace = true, features = ["macros", "process", "rt", "rt-multi-thread", "time"] }
+
 [lints]
 workspace = true

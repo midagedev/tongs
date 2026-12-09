@@ -1,0 +1,261 @@
+//! Why `tongs run` did not finish, as one enum (R3): each variant knows the line a person reads and the exit code a
+//! script reads. A failure of the core keeps its own text; the CLI adds only what the core cannot know, the flag or the
+//! file the value came from.
+
+use std::fmt;
+use std::io;
+use std::path::PathBuf;
+
+use tongs_core::engine::EngineError;
+use tongs_core::engine::openai::{ConnectError, SetupError};
+use tongs_core::facts::FactError;
+use tongs_core::ids::IdsError;
+use tongs_core::run::{ConfigError, RunError, SessionError};
+
+use crate::args::ArgError;
+use crate::exit::Exit;
+use crate::player::PlayError;
+use crate::script::ScriptError;
+use crate::state_dir::NoStateDir;
+
+/// Why the key named by `--key-env` cannot be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum KeyError {
+    /// The variable is unset or empty.
+    Unset { name: String },
+    /// The value is not valid UTF-8.
+    NotUnicode { name: String },
+    /// The value cannot be a bearer token.
+    Unusable { name: String, why: &'static str },
+}
+
+impl fmt::Display for KeyError {
+    /// `<name>: <what> — <next step>`; the key itself is never written.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unset { name } => write!(
+                f,
+                "key_env_unset: ${name} is unset or empty — export it (export {name}=KEY), or leave out --key-env"
+            ),
+            Self::NotUnicode { name } => write!(
+                f,
+                "bad_key: the value of ${name} is not valid UTF-8 — a bearer key is plain ASCII"
+            ),
+            Self::Unusable { name, why } => write!(
+                f,
+                "bad_key: the value of ${name} is not usable: {why} — put the key alone in the variable, without a `Bearer ` prefix"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for KeyError {}
+
+/// Why the command did not finish.
+#[derive(Debug)]
+pub(crate) enum Failure {
+    /// The command line was not accepted.
+    Args(ArgError),
+    /// No state directory could be named.
+    StateDir(NoStateDir),
+    /// The script file cannot be read.
+    ScriptRead { path: PathBuf, error: io::Error },
+    /// The script file is not UTF-8; `valid_up_to` is the offset of the first bad byte.
+    ScriptNotUtf8 { path: PathBuf, valid_up_to: usize },
+    /// The script has an error.
+    Script { path: PathBuf, error: ScriptError },
+    /// `--reuse` is not a reuse model.
+    Reuse(FactError),
+    /// The key named by `--key-env` cannot be used.
+    Key(KeyError),
+    /// `--endpoint` is not a usable URL.
+    Endpoint(SetupError),
+    /// The server could not be attached to.
+    Connect(ConnectError),
+    /// The id seat could not start.
+    Ids(IdsError),
+    /// The harness refused its configuration.
+    Config(ConfigError),
+    /// The session could not be made.
+    Session(SessionError),
+    /// The script stopped before its last run ended.
+    Play {
+        path: PathBuf,
+        error: Box<PlayError>,
+    },
+    /// The output cannot be written.
+    Output(io::Error),
+    /// The async runtime could not start.
+    Runtime(io::Error),
+}
+
+/// `text`, a refusal `<name>: <rest>`, with `flag ` put before `rest`: the core's errors name the value, not the flag.
+fn with_flag(text: &str, flag: &str) -> String {
+    match text.split_once(": ") {
+        Some((name, rest)) => format!("{name}: {flag} {rest}"),
+        None => format!("{flag}: {text}"),
+    }
+}
+
+/// The exit code for an HTTP status the server refused with.
+const fn of_status(status: u16) -> Exit {
+    match status {
+        401 | 403 => Exit::NoPermission,
+        408 | 425 | 429 | 500..=599 => Exit::TryAgain,
+        _ => Exit::Unavailable,
+    }
+}
+
+fn of_setup(error: &SetupError) -> Exit {
+    match error {
+        SetupError::Endpoint { .. } => Exit::Usage,
+        SetupError::Token { .. } | SetupError::Tls { .. } => Exit::Config,
+    }
+}
+
+fn of_engine(error: &EngineError) -> Exit {
+    match error {
+        EngineError::Connect { .. } => Exit::Unavailable,
+        EngineError::Http { status, .. } => of_status(*status),
+        EngineError::StreamError { .. }
+        | EngineError::StreamCut { .. }
+        | EngineError::FirstTokenTimeout { .. }
+        | EngineError::Cancelled { .. } => Exit::TryAgain,
+        EngineError::Malformed { .. } => Exit::Protocol,
+    }
+}
+
+fn of_run(error: &RunError) -> Exit {
+    match error {
+        RunError::Engine(error) => of_engine(error),
+        RunError::Journal(_) => Exit::CantCreate,
+        RunError::NothingToResume { .. } | RunError::ContextFull { .. } => Exit::BadScript,
+        RunError::Unreadable { .. } => Exit::Protocol,
+        RunError::Busy { .. } | RunError::ApprovalTransport { .. } => Exit::Internal,
+    }
+}
+
+fn of_connect(error: &ConnectError) -> Exit {
+    match error {
+        ConnectError::Setup(error) => of_setup(error),
+        ConnectError::Unreachable { .. } | ConnectError::NotOpenAi { .. } => Exit::Unavailable,
+        ConnectError::Refused { status, .. } => of_status(*status),
+        ConnectError::TimedOut { .. } => Exit::TryAgain,
+        ConnectError::Identity(_) => Exit::Config,
+    }
+}
+
+impl Failure {
+    /// The exit code of this failure.
+    pub(crate) fn exit(&self) -> Exit {
+        match self {
+            Self::Args(_) | Self::Reuse(_) => Exit::Usage,
+            Self::StateDir(_) | Self::Key(_) => Exit::Config,
+            Self::ScriptRead { .. } => Exit::NoScript,
+            Self::ScriptNotUtf8 { .. } | Self::Script { .. } => Exit::BadScript,
+            Self::Endpoint(error) => of_setup(error),
+            Self::Connect(error) => of_connect(error),
+            Self::Ids(_) | Self::Config(_) | Self::Runtime(_) => Exit::Internal,
+            Self::Session(SessionError::Journal(_)) => Exit::CantCreate,
+            Self::Session(SessionError::Locked { .. } | SessionError::UnknownEngine { .. }) => {
+                Exit::Internal
+            }
+            Self::Play { error, .. } => match &**error {
+                PlayError::Run { error, .. } => of_run(error),
+                PlayError::Output(_) => Exit::Output,
+                PlayError::CancelNotReached { .. } => Exit::BadScript,
+                PlayError::Lagged { .. } | PlayError::Task(_) | PlayError::RunVanished { .. } => {
+                    Exit::Internal
+                }
+            },
+            Self::Output(_) => Exit::Output,
+        }
+    }
+}
+
+fn output_failed(error: &io::Error) -> String {
+    format!(
+        "output_failed: cannot write the output: {error} — check that the pipe or file is still open"
+    )
+}
+
+impl fmt::Display for Failure {
+    /// `<name>: <what> — <next step>` (R3, design §11.2, §12): the line `tongs: ` is printed before.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Args(error) => error.fmt(f),
+            Self::StateDir(error) => error.fmt(f),
+            Self::ScriptRead { path, error } => write!(
+                f,
+                "no_script: cannot read {}: {error} — check the path given to --script",
+                path.display()
+            ),
+            Self::ScriptNotUtf8 { path, valid_up_to } => write!(
+                f,
+                "script_not_utf8: {} is not UTF-8 text (the first bad byte is at offset {valid_up_to}) — save the script as UTF-8",
+                path.display()
+            ),
+            Self::Script { path, error } => {
+                write!(f, "{}: {}", error.name(), path.display())?;
+                if let Some(line) = error.line() {
+                    write!(f, " line {line}")?;
+                }
+                write!(f, ": {} — {}", error.what(), error.next_step())
+            }
+            Self::Reuse(error) => f.write_str(&with_flag(&error.to_string(), "--reuse")),
+            Self::Key(error) => error.fmt(f),
+            Self::Endpoint(error) => f.write_str(&with_flag(&error.to_string(), "--endpoint")),
+            Self::Connect(error) => error.fmt(f),
+            Self::Ids(error) => error.fmt(f),
+            Self::Config(error) => error.fmt(f),
+            Self::Session(error) => error.fmt(f),
+            Self::Play { path, error } => match &**error {
+                PlayError::Run {
+                    line,
+                    error:
+                        RunError::Engine(EngineError::Http {
+                            status: status @ (401 | 403),
+                            error,
+                            ..
+                        }),
+                } => write!(
+                    f,
+                    "http_{status}: the server refused the key: {} (script {}, line {line}) — set the variable that holds the key and pass its name with --key-env NAME",
+                    error.message,
+                    path.display()
+                ),
+                PlayError::Run { line, error } => {
+                    write!(f, "{error} (script {}, line {line})", path.display())
+                }
+                PlayError::Output(error) => f.write_str(&output_failed(error)),
+                PlayError::Lagged { dropped } => write!(
+                    f,
+                    "events_lagged: {dropped} events were dropped before they were written, so the output may lack turns — read the journal under the state directory, and send the output somewhere that keeps up"
+                ),
+                PlayError::CancelNotReached { line, after, seen } => write!(
+                    f,
+                    "cancel_not_reached: {} line {line}: the run ended after {seen} deltas, before `cancel {after}` fired — use a smaller count, or a prompt with a longer answer",
+                    path.display()
+                ),
+                PlayError::Task(error) => write!(
+                    f,
+                    "internal: the run's task failed: {error} — this is a defect in tongs; report it"
+                ),
+                PlayError::RunVanished { line } => write!(
+                    f,
+                    "internal: the run of script line {line} vanished before it ended — this is a defect in tongs; report it"
+                ),
+            },
+            Self::Output(error) => f.write_str(&output_failed(error)),
+            Self::Runtime(error) => write!(
+                f,
+                "internal: the async runtime could not start: {error} — the machine may be out of threads or memory"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}
+
+#[cfg(test)]
+mod tests;

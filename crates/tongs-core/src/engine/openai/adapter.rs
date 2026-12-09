@@ -1,0 +1,312 @@
+//! The `OpenAi` adapter: the wire client behind the engine contract (design §4.1, §4.2). It builds a request's body by
+//! concatenating the bytes the projection already holds, sends it, hands each delta to the run's sink as it arrives, and
+//! reads the counts the server reports. It keeps no session state and journals nothing; the run owns both.
+//!
+//! What it knows about the server it reads once, when it attaches ([`OpenAi::connect`]): `GET /v1/models` and, where
+//! the server has one, `GET /props`. Nothing is probed inside a turn (design §12: the first token is the engine's).
+//!
+//! ```text
+//!   run ── &ChatRequest ──▶ OpenAi::complete ── body bytes ──▶ Transport::chat ──▶ ChatStream::read
+//!          Sink ◀── Relay ◀── deltas ◀────────────────────────────────────────────────┘
+//!          Completion / EngineError ◀── convert (one to one)
+//! ```
+
+use std::fmt;
+use std::time::Duration;
+
+use bytes::Bytes;
+
+use super::convert;
+use super::endpoint::{Bearer, Endpoint, SetupError};
+use super::error::{OpenAiError, ServerError};
+use super::identity::{IdentityError, identify};
+use super::props::Props;
+use super::transport::{Timeouts, Transport};
+use super::units::Millis;
+use crate::BoxFuture;
+use crate::engine::{
+    CancellationToken, Completion, Engine, EngineError, EngineId, ModelName, Sink,
+};
+use crate::wire::ChatRequest;
+
+/// Where the server is and how to ask it: everything [`OpenAi::connect`] needs, and nothing it reads from the
+/// environment (R18).
+#[derive(Clone, Debug)]
+pub struct OpenAiConfig {
+    /// The server's base URL.
+    endpoint: Endpoint,
+    /// The credential, when the server wants one.
+    bearer: Option<Bearer>,
+    /// The model to ask for; `None` takes the one the server declares or lists.
+    model: Option<ModelName>,
+    /// How long the client waits for the server.
+    timeouts: Timeouts,
+}
+
+impl OpenAiConfig {
+    /// A configuration for the server at `endpoint`: no credential, the server's model, the default limits.
+    #[must_use]
+    pub fn new(endpoint: Endpoint) -> Self {
+        Self {
+            endpoint,
+            bearer: None,
+            model: None,
+            timeouts: Timeouts::default(),
+        }
+    }
+
+    /// Sends `bearer` as `Authorization: Bearer` on every request.
+    #[must_use]
+    pub fn bearer(mut self, bearer: Bearer) -> Self {
+        self.bearer = Some(bearer);
+        self
+    }
+
+    /// Asks for `model`, which the server must list.
+    #[must_use]
+    pub fn model(mut self, model: ModelName) -> Self {
+        self.model = Some(model);
+        self
+    }
+
+    /// Sets the limits on how long the server may be silent.
+    #[must_use]
+    pub fn timeouts(mut self, timeouts: Timeouts) -> Self {
+        self.timeouts = timeouts;
+        self
+    }
+}
+
+/// Why the adapter could not attach to a server. Each `Display` is `<name>: <what> — <next step>` (R3, design §12), and
+/// each names the endpoint, which the wire layer's own errors do not (they name the route).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConnectError {
+    /// The endpoint or the credential is not usable, or TLS could not start.
+    Setup(SetupError),
+    /// Nothing answered at the endpoint.
+    Unreachable {
+        /// The endpoint, as given.
+        endpoint: String,
+        /// The causes, as the layers below report them.
+        detail: String,
+    },
+    /// The server answered the model list with a status other than 200.
+    Refused {
+        /// The endpoint, as given.
+        endpoint: String,
+        /// The status.
+        status: u16,
+        /// The server's error, or the start of its body.
+        error: ServerError,
+    },
+    /// The model list did not come within the first-byte limit.
+    TimedOut {
+        /// The endpoint, as given.
+        endpoint: String,
+        /// How long the client waited.
+        waited: Millis,
+    },
+    /// The endpoint answered, but not with a model list.
+    NotOpenAi {
+        /// The endpoint, as given.
+        endpoint: String,
+        /// What was wrong.
+        what: String,
+    },
+    /// The served model could not be settled.
+    Identity(IdentityError),
+}
+
+impl From<SetupError> for ConnectError {
+    fn from(error: SetupError) -> Self {
+        Self::Setup(error)
+    }
+}
+
+impl From<IdentityError> for ConnectError {
+    fn from(error: IdentityError) -> Self {
+        Self::Identity(error)
+    }
+}
+
+impl ConnectError {
+    /// A failure of `GET /v1/models` at `endpoint`. Every variant of the wire error is named, as in `convert::error`.
+    fn of_models(endpoint: &Endpoint, failure: OpenAiError) -> Self {
+        let endpoint = endpoint.to_string();
+        match failure {
+            OpenAiError::Connect { url: _, detail } => Self::Unreachable { endpoint, detail },
+            OpenAiError::Http { status, error, .. } => Self::Refused {
+                endpoint,
+                status,
+                error,
+            },
+            OpenAiError::FirstTokenTimeout { waited } => Self::TimedOut { endpoint, waited },
+            OpenAiError::Malformed { what, .. } => Self::NotOpenAi { endpoint, what },
+            OpenAiError::StreamCut { why, .. } => Self::NotOpenAi {
+                endpoint,
+                what: why,
+            },
+            OpenAiError::StreamError { error, .. } => Self::NotOpenAi {
+                endpoint,
+                what: error.to_string(),
+            },
+        }
+    }
+}
+
+/// What a person does about a refusal of `GET /v1/models` with this status.
+fn refused_step(status: u16) -> &'static str {
+    match status {
+        401 | 403 => {
+            "the server wants a credential: put the key in an environment variable and name it (tongs run --key-env NAME)"
+        }
+        404 => {
+            "give the server's address without a path: tongs asks it for /v1/models and /v1/chat/completions itself"
+        }
+        500..=599 => "the server failed; ask again, or look at its log",
+        _ => "the server will not take this request as it is",
+    }
+}
+
+/// `<name>: <what> — <next step>` (R3, design §12).
+impl fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Setup(error) => error.fmt(f),
+            Self::Unreachable { endpoint, detail } => write!(
+                f,
+                "connect: no response from {endpoint} ({detail}) — check that the server is running and the URL is right"
+            ),
+            Self::Refused {
+                endpoint,
+                status,
+                error,
+            } => write!(
+                f,
+                "http_{status}: {endpoint} refused GET /v1/models: {error} — {}",
+                refused_step(*status)
+            ),
+            Self::TimedOut { endpoint, waited } => write!(
+                f,
+                "first_byte_timeout: {endpoint} sent nothing in {waited} — check that the server is up and has finished loading its model, then run again"
+            ),
+            Self::NotOpenAi { endpoint, what } => write!(
+                f,
+                "not_openai: {endpoint} did not answer GET /v1/models with a model list: {what} — check that the URL is an OpenAI-compatible server's"
+            ),
+            Self::Identity(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ConnectError {}
+
+/// An OpenAI-compatible chat endpoint as an [`Engine`] (design §4.1): the baseline adapter for any server that streams
+/// `chat/completions`. Cloning is not offered; a host shares it behind an `Arc` as the harness does.
+#[derive(Debug)]
+pub struct OpenAi {
+    /// What serves here.
+    id: EngineId,
+    /// The wire client, with its connection pool.
+    transport: Transport,
+}
+
+impl OpenAi {
+    /// Attaches to the server: reads its model list and, where it has one, its `/props`, and settles the [`EngineId`]
+    /// from them (design §4.2). A server without a `/props` route is the baseline case, not a failure: its backend and
+    /// fingerprint are `unknown`.
+    ///
+    /// # Errors
+    ///
+    /// [`ConnectError::Setup`] for an endpoint, token or TLS set-up that is not usable; [`ConnectError::Unreachable`],
+    /// [`ConnectError::Refused`], [`ConnectError::TimedOut`] and [`ConnectError::NotOpenAi`] for the model list; and
+    /// [`ConnectError::Identity`] when the model asked for is not served or none can be chosen.
+    ///
+    /// # Cancel safety
+    ///
+    /// Cancel safe: it only reads. Dropped at an await, its connections close and nothing is kept.
+    pub async fn connect(config: OpenAiConfig) -> Result<Self, ConnectError> {
+        let OpenAiConfig {
+            endpoint,
+            bearer,
+            model,
+            timeouts,
+        } = config;
+        let transport = Transport::new(&endpoint, bearer, timeouts)?;
+        let listed = transport
+            .models()
+            .await
+            .map_err(|failure| ConnectError::of_models(&endpoint, failure))?;
+        let props = Self::props(&transport, &endpoint).await?;
+        let id = identify(model.as_ref(), &listed, props.as_ref())?;
+        Ok(Self { id, transport })
+    }
+
+    /// What the server declares at `/props`, or `None` for a server that does not answer it as a document.
+    async fn props(
+        transport: &Transport,
+        endpoint: &Endpoint,
+    ) -> Result<Option<Props>, ConnectError> {
+        match transport.props().await {
+            // R4 reason: a body that is no props document is what a server without the route may answer; the engine is
+            // then the baseline one, and its `unknown` backend and fingerprint say so.
+            Ok(body) => Ok(Props::parse(&body).ok()),
+            // R4 reason: a status other than 200 is a server without the route (404), or one that keeps it to itself
+            // (401, 403, 501): the baseline engine, the same.
+            Err(OpenAiError::Http { .. } | OpenAiError::Malformed { .. }) => Ok(None),
+            // The server answered the model list a moment ago and not this: it went away, which the run would meet next.
+            Err(
+                failure @ (OpenAiError::Connect { .. }
+                | OpenAiError::FirstTokenTimeout { .. }
+                | OpenAiError::StreamCut { .. }
+                | OpenAiError::StreamError { .. }),
+            ) => Err(ConnectError::of_models(endpoint, failure)),
+        }
+    }
+
+    /// The same adapter with another first-byte limit, sharing the connection pool: design §6.3 sets the limit per
+    /// request, a base plus the predicted re-read of its prompt.
+    #[must_use]
+    pub fn with_first_byte(&self, limit: Duration) -> Self {
+        Self {
+            id: self.id.clone(),
+            transport: self.transport.with_first_byte(limit),
+        }
+    }
+}
+
+impl Engine for OpenAi {
+    fn id(&self) -> &EngineId {
+        &self.id
+    }
+
+    fn complete<'a>(
+        &'a self,
+        request: &'a ChatRequest,
+        sink: &'a mut (dyn Sink + Send),
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Completion, EngineError>> {
+        Box::pin(async move {
+            // The one copy of the request's bytes, made at the exact size; `Bytes` takes the vector without another.
+            let body = Bytes::from(request.body());
+            let Some(opened) = cancel.run_until_cancelled(self.transport.chat(body)).await else {
+                return Err(EngineError::Cancelled {
+                    partial: Box::default(),
+                });
+            };
+            let mut stream = opened.map_err(convert::error)?;
+            let mut relay = convert::Relay { sink };
+            match cancel.run_until_cancelled(stream.read(&mut relay)).await {
+                Some(read) => read.map(convert::completion).map_err(convert::error),
+                // A token that fires after `[DONE]`, while the stream waits for the body's closing bytes, finds the
+                // answer whole: it is the answer, not a partial one.
+                None => match stream.take_finished() {
+                    Some(done) => Ok(convert::completion(done)),
+                    None => Err(EngineError::Cancelled {
+                        partial: Box::new(convert::answer(stream.into_partial())),
+                    }),
+                },
+            }
+        })
+    }
+}

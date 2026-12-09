@@ -1,0 +1,483 @@
+//! Every failure: its text has the refusal shape, and its exit code is the one the design table gives.
+
+use std::io;
+use std::path::PathBuf;
+
+use tongs_core::engine::openai::{
+    ConnectError, Endpoint, Millis as WireMillis, ServerError as WireError, SetupError,
+};
+use tongs_core::engine::{EngineError, ServerError};
+use tongs_core::entry::Kind;
+use tongs_core::facts::ReuseModel;
+use tongs_core::ids::{IdsError, SessionId};
+use tongs_core::run::{ConfigError, RunError, SessionError};
+use tongs_core::units::Millis;
+
+use super::{Failure, KeyError, of_engine, of_status, with_flag};
+use crate::args::ArgError;
+use crate::exit::Exit;
+use crate::player::PlayError;
+use crate::script::{self, ScriptError};
+use crate::state_dir::{self, Os};
+
+fn path() -> PathBuf {
+    PathBuf::from("s.txt")
+}
+
+fn server_error() -> ServerError {
+    ServerError {
+        kind: Some("t".to_owned()),
+        code: None,
+        message: "m".to_owned(),
+    }
+}
+
+fn wire_error() -> WireError {
+    WireError {
+        kind: Some("t".to_owned()),
+        code: None,
+        message: "m".to_owned(),
+    }
+}
+
+fn session() -> SessionId {
+    SessionId::from_bytes([7; 16])
+}
+
+fn play(error: PlayError) -> Failure {
+    Failure::Play {
+        path: path(),
+        error: Box::new(error),
+    }
+}
+
+fn script_error() -> ScriptError {
+    script::parse("bogus x").unwrap_err()
+}
+
+fn setup_endpoint() -> SetupError {
+    Endpoint::parse("not a url").unwrap_err()
+}
+
+fn no_state_dir() -> state_dir::NoStateDir {
+    state_dir::resolve(Os::Unix, None, &|_| None).unwrap_err()
+}
+
+fn bad_reuse() -> tongs_core::facts::FactError {
+    "nonsense".parse::<ReuseModel>().unwrap_err()
+}
+
+/// The failures of the command line, the script and the settings, with the exit code each gives.
+fn setup_failures() -> Vec<(Failure, Exit)> {
+    vec![
+        (Failure::Args(ArgError::NoCommand), Exit::Usage),
+        (Failure::StateDir(no_state_dir()), Exit::Config),
+        (
+            Failure::ScriptRead {
+                path: path(),
+                error: io::Error::from(io::ErrorKind::NotFound),
+            },
+            Exit::NoScript,
+        ),
+        (
+            Failure::ScriptNotUtf8 {
+                path: path(),
+                valid_up_to: 3,
+            },
+            Exit::BadScript,
+        ),
+        (
+            Failure::Script {
+                path: path(),
+                error: script_error(),
+            },
+            Exit::BadScript,
+        ),
+        (
+            Failure::Script {
+                path: path(),
+                error: ScriptError::Empty,
+            },
+            Exit::BadScript,
+        ),
+        (Failure::Reuse(bad_reuse()), Exit::Usage),
+        (
+            Failure::Key(KeyError::Unset {
+                name: "K".to_owned(),
+            }),
+            Exit::Config,
+        ),
+        (
+            Failure::Key(KeyError::NotUnicode {
+                name: "K".to_owned(),
+            }),
+            Exit::Config,
+        ),
+        (
+            Failure::Key(KeyError::Unusable {
+                name: "K".to_owned(),
+                why: "has a newline",
+            }),
+            Exit::Config,
+        ),
+        (Failure::Endpoint(setup_endpoint()), Exit::Usage),
+    ]
+}
+
+/// The failures of attaching to the server.
+fn connect_failures() -> Vec<(Failure, Exit)> {
+    vec![
+        (
+            Failure::Connect(ConnectError::Setup(SetupError::Tls {
+                detail: "d".to_owned(),
+            })),
+            Exit::Config,
+        ),
+        (
+            Failure::Connect(ConnectError::Unreachable {
+                endpoint: "e".to_owned(),
+                detail: "d".to_owned(),
+            }),
+            Exit::Unavailable,
+        ),
+        (
+            Failure::Connect(ConnectError::NotOpenAi {
+                endpoint: "e".to_owned(),
+                what: "w".to_owned(),
+            }),
+            Exit::Unavailable,
+        ),
+        (
+            Failure::Connect(ConnectError::Refused {
+                endpoint: "e".to_owned(),
+                status: 401,
+                error: wire_error(),
+            }),
+            Exit::NoPermission,
+        ),
+        (
+            Failure::Connect(ConnectError::Refused {
+                endpoint: "e".to_owned(),
+                status: 503,
+                error: wire_error(),
+            }),
+            Exit::TryAgain,
+        ),
+        (
+            Failure::Connect(ConnectError::Refused {
+                endpoint: "e".to_owned(),
+                status: 404,
+                error: wire_error(),
+            }),
+            Exit::Unavailable,
+        ),
+        (
+            Failure::Connect(ConnectError::TimedOut {
+                endpoint: "e".to_owned(),
+                waited: WireMillis::new(5),
+            }),
+            Exit::TryAgain,
+        ),
+    ]
+}
+
+/// The failures of the harness and of a run, and of the output.
+fn run_failures() -> Vec<(Failure, Exit)> {
+    vec![
+        (Failure::Ids(IdsError::NoRandomness), Exit::Internal),
+        (Failure::Config(ConfigError::NoEngine), Exit::Internal),
+        (
+            Failure::Session(SessionError::Locked { session: session() }),
+            Exit::Internal,
+        ),
+        (
+            play(PlayError::Run {
+                line: 2,
+                error: RunError::Busy { session: session() },
+            }),
+            Exit::Internal,
+        ),
+        (
+            play(PlayError::Run {
+                line: 2,
+                error: RunError::NothingToResume {
+                    session: session(),
+                    last: Kind::Assistant,
+                },
+            }),
+            Exit::BadScript,
+        ),
+        (
+            play(PlayError::Run {
+                line: 2,
+                error: RunError::ContextFull {
+                    error: server_error(),
+                },
+            }),
+            Exit::BadScript,
+        ),
+        (
+            play(PlayError::Run {
+                line: 2,
+                error: RunError::Unreadable {
+                    error: server_error(),
+                },
+            }),
+            Exit::Protocol,
+        ),
+        (
+            play(PlayError::Run {
+                line: 2,
+                error: RunError::Engine(EngineError::Connect {
+                    url: "u".to_owned(),
+                    detail: "d".to_owned(),
+                }),
+            }),
+            Exit::Unavailable,
+        ),
+        (
+            play(PlayError::Output(io::Error::from(
+                io::ErrorKind::BrokenPipe,
+            ))),
+            Exit::Output,
+        ),
+        (play(PlayError::Lagged { dropped: 3 }), Exit::Internal),
+        (
+            play(PlayError::CancelNotReached {
+                line: 4,
+                after: 9,
+                seen: 2,
+            }),
+            Exit::BadScript,
+        ),
+        (play(PlayError::RunVanished { line: 2 }), Exit::Internal),
+        (
+            Failure::Output(io::Error::from(io::ErrorKind::BrokenPipe)),
+            Exit::Output,
+        ),
+        (
+            Failure::Runtime(io::Error::from(io::ErrorKind::OutOfMemory)),
+            Exit::Internal,
+        ),
+    ]
+}
+
+/// One failure of every kind the command can end in, with the exit code it must give.
+fn table() -> Vec<(Failure, Exit)> {
+    let mut all = setup_failures();
+    all.extend(connect_failures());
+    all.extend(run_failures());
+    all
+}
+
+#[test]
+fn every_failure_gives_the_exit_code_the_design_table_names() {
+    for (failure, want) in table() {
+        assert_eq!(failure.exit(), want, "{failure}");
+        assert_ne!(
+            failure.exit(),
+            Exit::Ok,
+            "{failure}: a failure is never exit 0"
+        );
+    }
+}
+
+#[test]
+fn every_failure_reads_name_what_dash_next_step_on_one_line() {
+    for (failure, _) in table() {
+        let text = failure.to_string();
+        assert!(!text.contains('\n'), "{text}: one line");
+        let (name, rest) = text.split_once(": ").unwrap_or_default();
+        assert!(
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'),
+            "{text}: starts with a snake-case name"
+        );
+        assert!(rest.contains(" — "), "{text}: a next step follows the dash");
+    }
+}
+
+#[test]
+fn a_join_error_from_the_run_task_is_internal() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap_or_else(|error| panic!("{error}"));
+    let error = runtime.block_on(async {
+        let task = tokio::spawn(std::future::pending::<()>());
+        task.abort();
+        task.await.unwrap_err()
+    });
+    let failure = play(PlayError::Task(error));
+    assert_eq!(failure.exit(), Exit::Internal);
+    assert!(
+        failure
+            .to_string()
+            .starts_with("internal: the run's task failed"),
+        "{failure}"
+    );
+}
+
+#[test]
+fn http_statuses_split_into_key_retry_and_give_up() {
+    let cases = [
+        (401, Exit::NoPermission),
+        (403, Exit::NoPermission),
+        (408, Exit::TryAgain),
+        (425, Exit::TryAgain),
+        (429, Exit::TryAgain),
+        (500, Exit::TryAgain),
+        (503, Exit::TryAgain),
+        (599, Exit::TryAgain),
+        (400, Exit::Unavailable),
+        (404, Exit::Unavailable),
+        (422, Exit::Unavailable),
+        (600, Exit::Unavailable),
+    ];
+    for (status, want) in cases {
+        assert_eq!(of_status(status), want, "HTTP {status}");
+    }
+}
+
+#[test]
+fn every_engine_error_has_an_exit_code() {
+    let partial = || Box::new(tongs_core::engine::Answer::default());
+    let cases = [
+        (
+            EngineError::Connect {
+                url: "u".to_owned(),
+                detail: "d".to_owned(),
+            },
+            Exit::Unavailable,
+        ),
+        (
+            EngineError::Http {
+                status: 401,
+                error: server_error(),
+                retry_after: None,
+            },
+            Exit::NoPermission,
+        ),
+        (
+            EngineError::Http {
+                status: 429,
+                error: server_error(),
+                retry_after: Some(Millis::new(1)),
+            },
+            Exit::TryAgain,
+        ),
+        (
+            EngineError::StreamError {
+                error: server_error(),
+                partial: partial(),
+            },
+            Exit::TryAgain,
+        ),
+        (
+            EngineError::StreamCut { partial: partial() },
+            Exit::TryAgain,
+        ),
+        (
+            EngineError::FirstTokenTimeout {
+                waited: Millis::new(1),
+            },
+            Exit::TryAgain,
+        ),
+        (
+            EngineError::Cancelled { partial: partial() },
+            Exit::TryAgain,
+        ),
+        (
+            EngineError::Malformed {
+                what: "w".to_owned(),
+                partial: partial(),
+            },
+            Exit::Protocol,
+        ),
+    ];
+    for (error, want) in cases {
+        assert_eq!(of_engine(&error), want, "{error}");
+    }
+}
+
+#[test]
+fn the_flag_is_put_after_the_name_so_the_core_text_names_where_the_value_came_from() {
+    assert_eq!(
+        with_flag("bad_x: `v` is no good — fix it", "--reuse"),
+        "bad_x: --reuse `v` is no good — fix it"
+    );
+    assert_eq!(
+        with_flag("no name here", "--reuse"),
+        "--reuse: no name here"
+    );
+    let reuse = Failure::Reuse(bad_reuse()).to_string();
+    assert!(
+        reuse.starts_with("unknown_reuse: --reuse `nonsense`"),
+        "{reuse}"
+    );
+    let endpoint = Failure::Endpoint(setup_endpoint()).to_string();
+    assert!(
+        endpoint.starts_with("bad_endpoint: --endpoint not a url"),
+        "{endpoint}"
+    );
+}
+
+#[test]
+fn a_script_failure_names_the_file_and_the_line() {
+    let text = Failure::Script {
+        path: path(),
+        error: script_error(),
+    }
+    .to_string();
+    assert!(
+        text.starts_with("unknown_directive: s.txt line 1: "),
+        "{text}"
+    );
+    let text = Failure::Script {
+        path: path(),
+        error: ScriptError::Empty,
+    }
+    .to_string();
+    assert!(
+        text.starts_with("empty_script: s.txt: "),
+        "{text}: no line for an empty script"
+    );
+}
+
+#[test]
+fn a_key_failure_never_holds_the_key() {
+    let text = Failure::Key(KeyError::Unusable {
+        name: "MY_KEY".to_owned(),
+        why: "has a newline",
+    })
+    .to_string();
+    assert!(text.contains("$MY_KEY"), "{text}: it names the variable");
+    let text = Failure::Key(KeyError::Unset {
+        name: "MY_KEY".to_owned(),
+    })
+    .to_string();
+    assert!(text.contains("export MY_KEY=KEY"), "{text}");
+}
+
+#[test]
+fn a_refused_key_in_the_middle_of_a_script_points_to_the_key_flag() {
+    for status in [401, 403] {
+        let error = RunError::Engine(EngineError::Http {
+            status,
+            error: server_error(),
+            retry_after: None,
+        });
+        let text = play(PlayError::Run { line: 3, error }).to_string();
+        assert!(
+            text.starts_with(&format!(
+                "http_{status}: the server refused the key: m (script s.txt, line 3)"
+            )),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("pass its name with --key-env NAME"),
+            "{text}"
+        );
+    }
+}
