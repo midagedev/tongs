@@ -6,18 +6,53 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+# Dependencies of the OpenAI wire client (`engine::openai`). Each names its licence and the one reason it is here (R35).
+# The workspace-declared ones take `workspace = true`; the new ones are direct versions until the root table hoists them.
 [dependencies]
-ring.workspace = true
+# bytes: MIT. The request body a caller hands the transport and the chunks a response body yields.
+bytes.workspace = true
+# http-body-util: MIT. `Full` (the request body) and `BodyExt::frame` (reading a response body frame by frame).
+http-body-util.workspace = true
+# hyper: MIT. The HTTP/1 client protocol and the `Uri`, `Request`, `HeaderValue` types it re-exports.
+hyper = { workspace = true, features = ["client", "http1"] }
+# hyper-util: MIT. The pooled client (`client-legacy`) that keeps a connection alive between turns, and the tokio
+# executor, timer and `HttpConnector` it needs.
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+# serde: MIT OR Apache-2.0. The typed, borrowing view of a streamed chunk.
 serde = { workspace = true, features = ["std", "derive"] }
+# serde_json: MIT OR Apache-2.0. Parses a chunk and an error body; the sorted-key `Value` holds only an error object.
 # `raw_value`: a header's tool specs and render settings are kept as the bytes sent, never re-rendered (design §3.1).
 serde_json = { workspace = true, features = ["std", "raw_value"] }
+# tokio: MIT. `time::timeout` for the connect and first-byte limits (AGENTS.md: async is tokio).
+# Also `rt` for `spawn_blocking` (DirStore's file work) and `sync` for the per-session gate that orders it.
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+# hyper-rustls: Apache-2.0 OR ISC OR MIT. The `https` connector over rustls; ring and the platform verifier only, so no
+# aws-lc, no webpki-roots (R35). Chosen over reqwest: `cargo tree | wc -l` on a spike (host target) is 59 for the server-side stack alone, 123 with
+# hyper-rustls and 235 with reqwest.
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "rustls-platform-verifier"] }
+# memchr: Unlicense OR MIT. SIMD scan for the line ends of a server-sent event stream; already in the tree through hyper.
+memchr = { version = "2", default-features = false, features = ["std"] }
+# rustls: Apache-2.0 OR ISC OR MIT. The `ClientConfig` is built here with ring's provider passed explicitly (R18).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# tower-service: MIT. The `Service` trait of hyper-util's connector, which the connect-timeout wrapper implements.
+tower-service = "0.3"
+
+# ring: Apache-2.0 AND ISC. SHA-256 for the prefix digest and the id seed; the TLS provider's own crate.
+ring.workspace = true
+# thiserror: MIT OR Apache-2.0. The error enums' Display and source.
 thiserror = { workspace = true, features = ["std"] }
-# `rt` for `spawn_blocking` (DirStore's file work), `sync` for the per-session gate that orders it.
-tokio = { workspace = true, features = ["rt", "sync"] }
 
 [dev-dependencies]
+# proptest: MIT OR Apache-2.0. The projection's properties.
 proptest = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync"] }
+# The fake server the client tests run against (AGENTS.md: the default suite never reaches an engine or the network).
+tongs-fake = { path = "../tongs-fake" }
+# The raw sockets of the tests that a fake cannot serve: a client that leaves, a header, a split inside an event.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+# rcgen: MIT OR Apache-2.0. A certificate of the test's own, for the one test that runs the TLS path end to end.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+# tokio-rustls: MIT OR Apache-2.0. The server side of that test's handshake, with ring and no aws-lc (R35).
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 
 [lints]
 workspace = true

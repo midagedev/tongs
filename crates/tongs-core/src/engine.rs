@@ -10,6 +10,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub mod openai;
+
 /// What serves a request (design §4.2): the backend, the served model and the model's fingerprint. Facts, pins and
 /// spill files hang on this, never on the URL a server is reached at, which can change each launch.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

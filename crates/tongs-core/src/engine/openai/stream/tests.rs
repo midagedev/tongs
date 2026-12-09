@@ -1,0 +1,667 @@
+//! The stream's state machine against byte streams: what each case adds up to, and that where the chunk boundaries fall
+//! changes neither the answer nor a single delta.
+
+use super::*;
+
+/// What a sink saw, one line per delta.
+#[derive(Default)]
+struct Recorder(Vec<String>);
+
+impl Sink for Recorder {
+    fn delta(&mut self, delta: Delta<'_>) {
+        self.0.push(match delta {
+            Delta::Text(text) => format!("text {text}"),
+            Delta::Reasoning(text) => format!("reasoning {text}"),
+            Delta::CallStart { index, id, name } => format!("call {index} {id} {name}"),
+            Delta::CallArgs { index, piece } => format!("args {index} {piece}"),
+        });
+    }
+}
+
+/// How a stream ended and what the sink saw on the way.
+#[derive(Debug, PartialEq, Eq)]
+struct Run {
+    deltas: Vec<String>,
+    /// The completion, or the fault with the answer that arrived before it.
+    ended: Result<Completion, (Fault, Answer)>,
+}
+
+/// Feeds `inputs` to a fresh machine until it ends one way or the other.
+fn run_inputs(inputs: &[Input<'_>]) -> Run {
+    let mut machine = Machine::default();
+    let mut sink = Recorder::default();
+    for input in inputs {
+        match machine.step(*input, &mut sink) {
+            Ok(None) => {}
+            Ok(Some(completion)) => {
+                return Run {
+                    deltas: sink.0,
+                    ended: Ok(completion),
+                };
+            }
+            Err(fault) => {
+                return Run {
+                    deltas: sink.0,
+                    ended: Err((fault, machine.take_partial())),
+                };
+            }
+        }
+    }
+    panic!("the inputs ended with the machine still waiting for more");
+}
+
+/// The body in these chunks, then its clean end.
+fn run(chunks: &[&[u8]]) -> Run {
+    let mut inputs: Vec<Input<'_>> = chunks.iter().map(|chunk| Input::Chunk(chunk)).collect();
+    inputs.push(Input::End);
+    run_inputs(&inputs)
+}
+
+/// Each JSON text as an event, then `[DONE]` when `done` says so.
+fn stream(json: &[&str], done: bool) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for json in json {
+        bytes.extend_from_slice(format!("data: {json}\n\n").as_bytes());
+    }
+    if done {
+        bytes.extend_from_slice(b"data: [DONE]\n\n");
+    }
+    bytes
+}
+
+fn completed(run: &Run) -> &Completion {
+    run.ended.as_ref().expect("the stream completes")
+}
+
+fn faulted(run: &Run) -> &(Fault, Answer) {
+    run.ended.as_ref().expect_err("the stream fails")
+}
+
+const TEXT: &[&str] = &[
+    r#"{"choices":[{"delta":{"role":"assistant","content":""},"finish_reason":null}]}"#,
+    r#"{"choices":[{"delta":{"content":"It is "}}]}"#,
+    r#"{"choices":[{"delta":{"content":"blue \"x\"\n"}}]}"#,
+    r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+    r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":4}}}"#,
+];
+
+const CALLS: &[&str] = &[
+    r#"{"choices":[{"delta":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"read","arguments":""}}]}}]}"#,
+    r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pa"}}]}}]}"#,
+    r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","type":"function","function":{"name":"write","arguments":"{}"}}]}}]}"#,
+    r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"arguments":"th\":\"a\"}"}}]}}]}"#,
+    r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+];
+
+const REASONING: &[&str] = &[
+    r#"{"choices":[{"delta":{"reasoning_content":"Let me "}}]}"#,
+    r#"{"choices":[{"delta":{"reasoning_content":"think."}}]}"#,
+    r#"{"choices":[{"delta":{"content":"Done."}}]}"#,
+    r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+];
+
+/// Every case the machine must read the same however the bytes are cut.
+fn cases() -> Vec<(&'static str, Vec<u8>)> {
+    let mut with_error = stream(&TEXT[..2], false);
+    with_error.extend_from_slice(
+        br#"data: {"error":{"message":"boom","type":"server_error","code":503}}"#,
+    );
+    with_error
+        .extend_from_slice(b"\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"never\"}}]}\n\n");
+    let mut no_final_newline = stream(&TEXT[..4], false);
+    no_final_newline.extend_from_slice(b"data: [DONE]");
+    let mut half_event = stream(&TEXT[..2], false);
+    half_event.extend_from_slice(b"data: {\"choices\":[{\"delta\":{\"cont");
+    vec![
+        ("text", stream(TEXT, true)),
+        ("calls", stream(CALLS, true)),
+        ("reasoning", stream(REASONING, true)),
+        ("error event", with_error),
+        ("cut with no finish", stream(&TEXT[..2], false)),
+        ("finish with no [DONE]", stream(&TEXT[..4], false)),
+        ("[DONE] with no final newline", no_final_newline),
+        ("body ends inside an event", half_event),
+        ("[DONE] before a finish", stream(&TEXT[..2], true)),
+        (
+            "not JSON",
+            stream(&[TEXT[1], "this is not json", TEXT[2]], true),
+        ),
+        (
+            "CRLF stream",
+            String::from_utf8(stream(TEXT, true))
+                .expect("text")
+                .replace('\n', "\r\n")
+                .into_bytes(),
+        ),
+    ]
+}
+
+#[test]
+fn where_the_chunks_are_cut_changes_neither_the_answer_nor_a_delta() {
+    for (name, bytes) in cases() {
+        let whole = run(&[&bytes]);
+        for cut in 0..=bytes.len() {
+            let (head, tail) = bytes.split_at(cut);
+            assert_eq!(run(&[head, tail]), whole, "{name}: split at byte {cut}");
+        }
+        let singles: Vec<&[u8]> = bytes.chunks(1).collect();
+        assert_eq!(run(&singles), whole, "{name}: fed byte by byte");
+    }
+}
+
+#[test]
+fn a_text_answer_is_its_pieces_joined_and_the_empty_role_chunk_says_nothing() {
+    let run = run(&[&stream(TEXT, true)]);
+    let done = completed(&run);
+    assert_eq!(
+        done.answer.text, "It is blue \"x\"\n",
+        "the text, unescaped"
+    );
+    assert_eq!(
+        done.answer.finish.as_deref(),
+        Some("stop"),
+        "the finish reason as sent"
+    );
+    assert!(
+        done.answer.calls.is_empty() && done.answer.reasoning.is_empty(),
+        "nothing else"
+    );
+    assert_eq!(
+        run.deltas,
+        ["text It is ", "text blue \"x\"\n"],
+        "one delta a piece, none for the empty content of the role chunk"
+    );
+}
+
+#[test]
+fn reasoning_arrives_apart_from_the_text_in_both_spellings() {
+    let run1 = run(&[&stream(REASONING, true)]);
+    let done = completed(&run1);
+    assert_eq!(done.answer.reasoning, "Let me think.", "the reasoning");
+    assert_eq!(done.answer.text, "Done.", "the text");
+    assert_eq!(
+        run1.deltas,
+        ["reasoning Let me ", "reasoning think.", "text Done."],
+        "reasoning pieces are their own deltas"
+    );
+
+    let other = stream(
+        &[
+            r#"{"choices":[{"delta":{"reasoning":"vLLM spelling"}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":"A","reasoning":"A"}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":"","reasoning":"B"}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        ],
+        true,
+    );
+    let run2 = run(&[&other]);
+    assert_eq!(
+        completed(&run2).answer.reasoning,
+        "vLLM spellingAB",
+        "a delta that says one piece in both spellings is read once; an empty one yields to the other"
+    );
+}
+
+#[test]
+fn tool_calls_are_assembled_by_index_and_their_arguments_stay_one_string() {
+    let run = run(&[&stream(CALLS, true)]);
+    let done = completed(&run);
+    assert_eq!(
+        done.answer.calls,
+        [
+            Call {
+                id: "call_a".into(),
+                name: "read".into(),
+                arguments: "{\"path\":\"a\"}".into()
+            },
+            Call {
+                id: "call_b".into(),
+                name: "write".into(),
+                arguments: "{}".into()
+            },
+        ],
+        "two calls, arguments pieces joined as received, in the order they began"
+    );
+    assert_eq!(
+        done.answer.finish.as_deref(),
+        Some("tool_calls"),
+        "finish reason"
+    );
+    assert_eq!(
+        run.deltas,
+        [
+            "call 0 call_a read",
+            "args 0 {\"pa",
+            "call 1 call_b write",
+            "args 1 {}",
+            "args 0 th\":\"a\"}"
+        ],
+        "a start for each call, a delta for each non-empty arguments piece, interleaved as they came"
+    );
+}
+
+#[test]
+fn a_call_with_no_id_and_name_at_its_start_or_a_changed_one_later_is_refused() {
+    let cases = [
+        (
+            r#"{"choices":[{"delta":{"tool_calls":[{"function":{"name":"f","arguments":"{}"}}]}}]}"#,
+            "a tool call fragment has no index",
+        ),
+        (
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}}]}"#,
+            "tool call 0 begins without an id and a name",
+        ),
+        (
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"arguments":"{}"}}]}}]}"#,
+            "tool call 0 begins without an id and a name",
+        ),
+    ];
+    for (event, why) in cases {
+        let run = run(&[&stream(&[event], true)]);
+        assert_eq!(faulted(&run).0, Fault::Malformed(why.to_owned()), "{event}");
+    }
+    let changed = stream(
+        &[
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"f"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c2","function":{"arguments":"{}"}}]}}]}"#,
+        ],
+        true,
+    );
+    assert_eq!(
+        faulted(&run(&[&changed])).0,
+        Fault::Malformed("tool call 0 changed its id or name after it began".to_owned()),
+        "another id on a later fragment of one index"
+    );
+}
+
+#[test]
+fn counts_come_from_usage_then_timings_and_are_reported_only_when_both_are_there() {
+    let finish = r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#;
+    let reported = |prompt, cached| Reused::Reported {
+        prompt: Tokens::new(prompt),
+        cached: Tokens::new(cached),
+    };
+    let table: [(&str, Vec<&str>, Reused, Option<u64>); 7] = [
+        (
+            "usage",
+            vec![
+                finish,
+                r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":4}}}"#,
+            ],
+            reported(10, 4),
+            Some(3),
+        ),
+        (
+            "timings only: the prompt is prompt_n + cache_n",
+            vec![
+                r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"prompt_n":3,"cache_n":97,"predicted_n":5}}"#,
+            ],
+            reported(100, 97),
+            Some(5),
+        ),
+        (
+            "usage wins over timings",
+            vec![
+                r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"prompt_n":1,"cache_n":1,"predicted_n":9}}"#,
+                r#"{"choices":[],"usage":{"prompt_tokens":50,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":40}}}"#,
+            ],
+            reported(50, 40),
+            Some(2),
+        ),
+        (
+            "usage with no cached count falls to timings",
+            vec![
+                r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"prompt_n":2,"cache_n":8,"predicted_n":4}}"#,
+                r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4}}"#,
+            ],
+            reported(10, 8),
+            Some(4),
+        ),
+        (
+            "usage with no cached count and no timings reports nothing, not zero cached",
+            vec![
+                finish,
+                r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4}}"#,
+            ],
+            Reused::NotReported,
+            Some(4),
+        ),
+        ("no counts at all", vec![finish], Reused::NotReported, None),
+        (
+            "a null usage on a later chunk does not wipe the counts",
+            vec![
+                finish,
+                r#"{"choices":[],"usage":{"prompt_tokens":6,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":2}}}"#,
+                r#"{"choices":[],"usage":null}"#,
+            ],
+            reported(6, 2),
+            Some(1),
+        ),
+    ];
+    for (name, events, reused, completion) in table {
+        let run = run(&[&stream(&events, true)]);
+        let done = completed(&run);
+        assert_eq!(done.reused, reused, "{name}: reused");
+        assert_eq!(
+            done.completion,
+            completion.map(Tokens::new),
+            "{name}: completion tokens"
+        );
+    }
+}
+
+#[test]
+fn a_prompt_count_that_overflows_is_refused_not_wrapped() {
+    let events = stream(
+        &[
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"prompt_n":18446744073709551615,"cache_n":1}}"#,
+        ],
+        true,
+    );
+    let run = run(&[&events]);
+    let (fault, partial) = faulted(&run);
+    assert!(
+        matches!(fault, Fault::Malformed(what) if what.contains("do not fit a count")),
+        "prompt_n + cache_n overflows: {fault:?}"
+    );
+    assert_eq!(
+        partial.finish.as_deref(),
+        Some("stop"),
+        "the answer that arrived is kept"
+    );
+}
+
+#[test]
+fn the_cache_refusal_is_kept_as_sent() {
+    for (sent, kept) in [
+        (r#""slot busy""#, "slot busy"),
+        (r#"{"why":"evicted"}"#, r#"{"why":"evicted"}"#),
+    ] {
+        let event = format!(
+            r#"{{"choices":[{{"delta":{{}},"finish_reason":"stop"}}],"timings":{{"prompt_n":1,"cache_n":0,"cache_refused":{sent}}}}}"#
+        );
+        let run = run(&[&stream(&[&event], true)]);
+        assert_eq!(
+            completed(&run).cache_refused.as_deref(),
+            Some(kept),
+            "{sent}"
+        );
+    }
+    let run = run(&[&stream(TEXT, true)]);
+    assert_eq!(
+        completed(&run).cache_refused,
+        None,
+        "a server that sends none has none"
+    );
+}
+
+#[test]
+fn an_error_event_ends_the_stream_with_what_arrived_and_nothing_after_it_is_read() {
+    let (_, bytes) = cases()
+        .into_iter()
+        .find(|(name, _)| *name == "error event")
+        .expect("case");
+    let run = run(&[&bytes]);
+    let (fault, partial) = faulted(&run);
+    assert_eq!(
+        *fault,
+        Fault::Server(ServerError {
+            kind: Some("server_error".into()),
+            code: Some("503".into()),
+            message: "boom".into()
+        }),
+        "the error object, its numeric code as text"
+    );
+    assert_eq!(
+        partial.text, "It is ",
+        "the text that arrived before the error"
+    );
+    assert_eq!(
+        run.deltas,
+        ["text It is "],
+        "the event after the error is never read"
+    );
+}
+
+#[test]
+fn a_bare_string_error_is_an_error_too() {
+    let run = run(&[b"data: {\"error\":\"overloaded\"}\n\n"]);
+    assert_eq!(
+        faulted(&run).0,
+        Fault::Server(ServerError {
+            kind: None,
+            code: None,
+            message: "overloaded".into()
+        }),
+        "a string error is its message"
+    );
+}
+
+#[test]
+fn a_body_that_ends_without_both_a_finish_and_done_is_a_cut_that_keeps_what_arrived() {
+    let table = [
+        (
+            "neither",
+            stream(&TEXT[..2], false),
+            "the body ended with neither a finish reason nor [DONE]",
+            "It is ",
+        ),
+        (
+            "a finish but no [DONE]",
+            stream(&TEXT[..4], false),
+            "the body ended after the finish reason but before [DONE]",
+            "It is blue \"x\"\n",
+        ),
+        (
+            "[DONE] but no finish",
+            stream(&TEXT[..2], true),
+            "[DONE] arrived before a finish reason",
+            "It is ",
+        ),
+        (
+            "an empty body",
+            Vec::new(),
+            "the body ended with neither a finish reason nor [DONE]",
+            "",
+        ),
+    ];
+    for (name, bytes, why, text) in table {
+        let run = run(&[&bytes]);
+        let (fault, partial) = faulted(&run);
+        assert_eq!(*fault, Fault::Cut(why.to_owned()), "{name}");
+        assert_eq!(partial.text, text, "{name}: the partial answer");
+    }
+}
+
+#[test]
+fn a_broken_connection_is_a_cut_with_its_cause() {
+    let run = run_inputs(&[
+        Input::Chunk(&stream(&TEXT[..2], false)),
+        Input::Broken("connection reset"),
+    ]);
+    let (fault, partial) = faulted(&run);
+    assert_eq!(
+        *fault,
+        Fault::Cut("the connection broke mid-stream: connection reset".to_owned()),
+        "the cause is kept"
+    );
+    assert_eq!(partial.text, "It is ", "and so is the text");
+}
+
+#[test]
+fn a_last_done_with_no_newline_still_ends_the_stream() {
+    let (_, bytes) = cases()
+        .into_iter()
+        .find(|(name, _)| *name == "[DONE] with no final newline")
+        .expect("case");
+    let run = run(&[&bytes]);
+    assert_eq!(
+        completed(&run).answer.text,
+        "It is blue \"x\"\n",
+        "the answer is complete"
+    );
+}
+
+#[test]
+fn a_body_that_ends_inside_an_event_is_a_cut_but_a_whole_bad_event_is_not_the_protocol() {
+    let (_, half) = cases()
+        .into_iter()
+        .find(|(name, _)| *name == "body ends inside an event")
+        .expect("case");
+    let cut = run(&[&half]);
+    assert!(
+        matches!(&faulted(&cut).0, Fault::Cut(why) if why.starts_with("the body ended inside an event")),
+        "half an event at the end of the body: {:?}",
+        faulted(&cut).0
+    );
+    assert_eq!(
+        faulted(&cut).1.text,
+        "It is ",
+        "what arrived before the half event is kept"
+    );
+
+    let (_, bad) = cases()
+        .into_iter()
+        .find(|(name, _)| *name == "not JSON")
+        .expect("case");
+    let malformed = run(&[&bad]);
+    let (fault, partial) = faulted(&malformed);
+    assert!(
+        matches!(fault, Fault::Malformed(what) if what.contains("this is not json")),
+        "a terminated event that is not JSON quotes itself: {fault:?}"
+    );
+    assert_eq!(partial.text, "It is ", "the text before it is kept");
+}
+
+#[test]
+fn bytes_after_done_in_the_same_chunk_are_not_read() {
+    let mut bytes = stream(TEXT, true);
+    bytes.extend_from_slice(b"data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\n");
+    let run = run(&[&bytes]);
+    assert_eq!(
+        completed(&run).answer.text,
+        "It is blue \"x\"\n",
+        "nothing after [DONE]"
+    );
+}
+
+#[test]
+fn a_chunk_that_is_not_the_shape_of_a_chat_chunk_is_not_the_protocol() {
+    for event in [
+        r#"{"choices":"nope"}"#,
+        r"[1,2]",
+        r#"{"usage":{"prompt_tokens":-1}}"#,
+    ] {
+        let run = run(&[&stream(&[event], true)]);
+        assert!(
+            matches!(&faulted(&run).0, Fault::Malformed(what) if what.contains(event)),
+            "{event}: {:?}",
+            faulted(&run).0
+        );
+    }
+}
+
+#[test]
+fn an_event_of_an_unknown_kind_is_skipped() {
+    let events = stream(
+        &[
+            r#"{"object":"ping"}"#,
+            TEXT[1],
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        ],
+        true,
+    );
+    let run = run(&[&events]);
+    assert_eq!(
+        completed(&run).answer.text,
+        "It is ",
+        "an event with nothing this layer reads changes nothing"
+    );
+}
+
+/// A stream of about `size` bytes of realistic chunk events, finished and `[DONE]`.
+fn big_stream(size: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(size + 1024);
+    let mut n = 0_usize;
+    while bytes.len() < size {
+        let event = format!(
+            "data: {{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"m\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"word{n} \"}},\"finish_reason\":null}}]}}\n\n"
+        );
+        bytes.extend_from_slice(event.as_bytes());
+        n += 1;
+    }
+    bytes.extend_from_slice(&stream(&[TEXT[3]], true));
+    bytes
+}
+
+/// Throughput of the framing alone and of the whole machine on a 1 MiB stream, to read with `--release --ignored
+/// --nocapture`. It asserts nothing about speed: the report quotes the numbers, and a loose bound here would be a guess.
+#[test]
+#[ignore = "a measurement: run with --release --ignored --nocapture"]
+fn throughput_of_the_decoder_and_the_machine() {
+    use std::time::Instant;
+
+    const PASSES: usize = 40;
+    // PIN(2026-12-09): a TCP segment of a standard Ethernet path; events straddle it the way they do on a socket.
+    const CHUNK: usize = 1448;
+    let bytes = big_stream(1024 * 1024);
+    let mib = f64::from(u32::try_from(bytes.len()).expect("a 1 MiB fixture")) / (1024.0 * 1024.0);
+
+    let mut framing = Vec::new();
+    let mut events = 0_usize;
+    for _ in 0..PASSES {
+        let mut decoder = SseDecoder::default();
+        let started = Instant::now();
+        events = 0;
+        for chunk in bytes.chunks(CHUNK) {
+            decoder
+                .feed(chunk, &mut |_| {
+                    events += 1;
+                    ControlFlow::Continue(())
+                })
+                .expect("short events");
+        }
+        framing.push(started.elapsed().as_secs_f64());
+    }
+
+    let mut whole = Vec::new();
+    let mut deltas = 0_usize;
+    for _ in 0..PASSES {
+        let mut machine = Machine::default();
+        let mut sink = Count(0);
+        let started = Instant::now();
+        let mut done = None;
+        for chunk in bytes.chunks(CHUNK) {
+            if let Some(completion) = machine
+                .step(Input::Chunk(chunk), &mut sink)
+                .expect("a clean stream")
+            {
+                done = Some(completion);
+                break;
+            }
+        }
+        whole.push(started.elapsed().as_secs_f64());
+        deltas = sink.0;
+        assert!(done.is_some(), "the stream completes");
+    }
+
+    let rate = |mut seconds: Vec<f64>| {
+        seconds.sort_by(f64::total_cmp);
+        let median = seconds[seconds.len() / 2];
+        (mib / median, mib / seconds[0])
+    };
+    let (frame_median, frame_best) = rate(framing);
+    let (whole_median, whole_best) = rate(whole);
+    eprintln!(
+        "fixture {mib:.2} MiB, {events} events, {deltas} deltas, {CHUNK}-byte chunks, {PASSES} passes\n  framing only: median {frame_median:.0} MiB/s, best {frame_best:.0} MiB/s\n  framing + typed decode + answer: median {whole_median:.0} MiB/s, best {whole_best:.0} MiB/s"
+    );
+}
+
+/// A sink that counts its deltas.
+struct Count(usize);
+
+impl Sink for Count {
+    fn delta(&mut self, _delta: Delta<'_>) {
+        self.0 += 1;
+    }
+}
