@@ -29,7 +29,20 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
 # The tree is what git would hold: tracked and untracked-not-ignored files, minus any deleted in the working tree.
-# It is staged first because rsync --delete does nothing with --files-from.
+# The untracked files are listed, and one that looks like a secret stops the copy: the tree goes to a machine that
+# runs model-chosen commands (source and doc files are exempt). `git add` says a file belongs in the tree; .gitignore
+# says it does not.
+untracked=$(git -C "$ROOT" ls-files -o --exclude-standard)
+secrets=$(printf '%s\n' "$untracked" |
+  grep -Ei '(^|/)(\.env[^/]*|id_(rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(pem|key|p12|pfx)|[^/]*(credential|secret)[^/]*)$' |
+  grep -Evi '\.(rs|md)$' || true)
+[[ -z $secrets ]] ||
+  die "$EX_REFUSED" untracked-secret "untracked files that look like secrets: ${secrets//$'\n'/ } (git add them to copy them, or add them to .gitignore)"
+if [[ -n $untracked ]]; then
+  printf '%s: copying %s untracked files: %s\n' "$PROG" "$(printf '%s\n' "$untracked" | wc -l | tr -d ' ')" \
+    "$(printf '%s\n' "$untracked" | head -n 8 | tr '\n' ' ')" >&2
+fi
+# The stage is built first because rsync --delete does nothing with --files-from.
 git -C "$ROOT" ls-files -z -co --exclude-standard |
   while IFS= read -r -d '' file; do
     if [[ -e $ROOT/$file || -L $ROOT/$file ]]; then printf '%s\0' "$file"; fi
@@ -46,6 +59,7 @@ dir=$1
 if [ -e "$dir" ] && [ ! -d "$dir" ]; then exit 3; fi
 if [ -d "$dir" ] && [ -n "$(find "$dir" -mindepth 1 -maxdepth 1 -print -quit)" ] && [ ! -e "$dir/.tongs-vm-remote" ]; then exit 4; fi
 mkdir -p "$dir"
+touch "$dir/.tongs-vm-remote"
 EOS
 case $check_rc in
   0) ;;
@@ -67,6 +81,8 @@ done
 remote=$(printf 'cd %q && env' "$DIR"
 printf ' %q' ${env_args[@]+"${env_args[@]}"} bash tools/vm/run.sh "$@")
 
+# Only `exec` forwards stdin to the guest; every other command must not eat a caller's script or a CI's input.
+[[ $1 == exec ]] || exec </dev/null
 rc=0
 ssh -T -o BatchMode=yes "$HOST" "$remote" || rc=$?
 if [[ $rc -eq 255 ]]; then
