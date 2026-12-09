@@ -24,7 +24,7 @@ use crate::stream::{Layout, Stream};
 use crate::style::{Depth, Palette, Theme};
 use crate::text::Line;
 use crate::tree::TreeModel;
-use crate::view::plan;
+use crate::view::{needed, plan};
 
 /// What the UI needs to know before the first message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +166,10 @@ pub(crate) struct Reuse {
 pub struct State {
     pub(crate) cols: u16,
     pub(crate) rows: u16,
+    /// Rows the live region holds, from the transcript's end down: the whole screen at first, so the composer sits
+    /// on the terminal's last rows from the first frame. Committed lines take rows from it and nothing else does, so
+    /// the composer never rides up when a card closes; what the region does not need is blank, above the status rule.
+    pub(crate) held: u16,
     pub(crate) palette: Palette,
     pub(crate) motion: Motion,
     pub(crate) now: Mono,
@@ -215,6 +219,7 @@ impl State {
         State {
             cols: config.cols.max(1),
             rows: config.rows.max(1),
+            held: config.rows.max(1),
             palette: Palette::new(config.theme, config.depth),
             motion: config.motion,
             now: Mono(0),
@@ -245,6 +250,15 @@ impl State {
             last: Last::Spaced,
             pending: Vec::new(),
         }
+    }
+
+    /// Lets go of the rows the live region holds beyond what it shows, so the last frame ends right under the
+    /// transcript and the shell's prompt follows it.
+    ///
+    /// Until then the region reaches from the transcript's end to the terminal's last row: it starts as the whole
+    /// screen, a committed line takes one row from it, and a taller terminal gives it the new rows.
+    pub fn release(&mut self) {
+        self.held = 0;
     }
 
     /// Whether a turn is running.
@@ -1079,8 +1093,16 @@ impl State {
                 Vec::new()
             }
             Msg::Resize { cols, rows } => {
+                let rows = rows.max(1);
+                // A taller terminal adds its rows below the region, which takes them to stay on the last row. A
+                // shorter one may have scrolled the region up or cut it from below: the region keeps what fits,
+                // and holding a row too many only scrolls the transcript, where a row too few would leave a gap.
+                self.held = self
+                    .held
+                    .saturating_add(rows.saturating_sub(self.rows))
+                    .min(rows);
                 self.cols = cols.max(1);
-                self.rows = rows.max(1);
+                self.rows = rows;
                 Vec::new()
             }
             Msg::Tick { at } => {
@@ -1110,8 +1132,18 @@ pub fn reduce(state: &mut State, msg: Msg) -> Vec<Effect> {
 }
 
 /// Takes the lines that became final since the last call, in order, for the presenter to write into the scrollback.
+///
+/// The lines take their rows from the live region's ([`State::release`] has the rule), which never holds fewer than
+/// the screen of this instant needs.
 pub fn commit(state: &mut State) -> Vec<Line> {
-    std::mem::take(&mut state.pending)
+    let lines = std::mem::take(&mut state.pending);
+    let taken = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    state.held = state
+        .held
+        .saturating_sub(taken)
+        .max(needed(state))
+        .min(state.rows);
+    lines
 }
 
 #[cfg(test)]
@@ -2567,8 +2599,14 @@ mod tests {
         );
         assert_eq!(
             committed(&mut s),
-            ["tongs  m · e · f", ""],
-            "the header is final at once"
+            [
+                "",
+                " ─────╲ ╱──     ▀█▀ █▀█ █▄ █ █▀▀ █▀",
+                "       ╳ ████    █  █▄█ █ ▀█ █▄█ ▄█",
+                " ─────╱ ╲──     m · e · f",
+                ""
+            ],
+            "the opening is final at once, settled"
         );
         type_text(&mut s, "q");
         enter(&mut s);

@@ -5,13 +5,16 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 The parser fails on the empty input
 case.▍
+
+
+
   0s ───────────────────────────────────
 › also
   ↳ and update the docs · queued
   ↳ then run clippy on the who… · queued
   ⏎ queue  esc stop
 --
-cursor (6, 5)
+cursor (6, 8)
 
 == styles, dark ==
 TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
@@ -20,11 +23,11 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  0: [0..2) accent+bold
  2: [24..35) bold
  3: [5..6) accent
- 4: [2..4) ash [5..7) accent [7..9) Rgb(232, 98, 44) [9..11) Rgb(194, 65, 42) [11..13) Rgb(160, 64, 42) [13..40) faint
- 5: [0..2) faint
- 6: [0..4) faint [23..26) faint [26..32) ash
- 7: [0..4) faint [31..34) faint [34..40) ash
- 8: [4..9) ash [15..19) ash
+ 7: [2..4) ash [5..7) accent [7..9) Rgb(232, 98, 44) [9..11) Rgb(194, 65, 42) [11..13) Rgb(160, 64, 42) [13..40) faint
+ 8: [0..2) faint
+ 9: [0..4) faint [23..26) faint [26..32) ash
+10: [0..4) faint [31..34) faint [34..40) ash
+11: [4..9) ash [15..19) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -33,8 +36,8 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  0: [0..2) accent+bold
  2: [24..35) bold
  3: [5..6) accent
- 4: [2..4) ash [5..7) accent [7..9) Rgb(186, 82, 26) [9..11) Rgb(194, 94, 53) [11..13) Rgb(196, 122, 94) [13..40) faint
- 5: [0..2) faint
- 6: [0..4) faint [23..26) faint [26..32) ash
- 7: [0..4) faint [31..34) faint [34..40) ash
- 8: [4..9) ash [15..19) ash
+ 7: [2..4) ash [5..7) accent [7..9) Rgb(186, 82, 26) [9..11) Rgb(194, 94, 53) [11..13) Rgb(196, 122, 94) [13..40) faint
+ 8: [0..2) faint
+ 9: [0..4) faint [23..26) faint [26..32) ash
+10: [0..4) faint [31..34) faint [34..40) ash
+11: [4..9) ash [15..19) ash

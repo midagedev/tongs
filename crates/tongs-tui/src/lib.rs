@@ -28,7 +28,8 @@
 //!
 //! **1. The scrollback is the transcript.** The conversation is never redrawn: it lives in the terminal's own
 //! scrollback, where search, selection, copy, tmux and the input method already work and where a resize cannot lose
-//! it. The UI owns a live region of a few rows at the bottom; only the overlays (the tree, the session list and a
+//! it. The UI owns a live region from the transcript's end to the terminal's last row, so the composer is on the
+//! last rows from the first frame and never rides up when a card closes; only the overlays (the tree, the session list and a
 //! waiting tool call shown whole) take the alternate screen, and a decision (an approval card) stays inline where the
 //! person is already looking; `v` opens the whole call when the card had to cut it, so nothing is approved unseen. The
 //! cost of a frame therefore does not grow with the conversation: `examples/demo.rs --frame-time` measures `view` at
@@ -42,8 +43,8 @@
 //! drawn twice. While a block is open, an inline marker whose closer has not arrived (`**`, a backtick) is hidden from
 //! the tail, so raw markup never flashes; such a row is not committed before it closes.
 //!
-//! **3. One clock, and an ember for a spinner.** Every moving thing (the spinner, the streaming cursor, the header's
-//! ignition, the reuse meter's fill, the breadcrumb's glow after a move, every elapsed counter) is a function of the
+//! **3. One clock, and an ember for a spinner.** Every moving thing (the spinner, the streaming cursor, the opening's
+//! tongs heating a billet beside the wordmark, the reuse meter's fill, the breadcrumb's glow after a move, every elapsed counter) is a function of the
 //! latest tick, so a replay is byte-identical and a test can name any instant. The spinner is an ember that warms,
 //! glows and cools like metal held in tongs, and heat is the one metaphor: a seven-step scale from cold iron through
 //! cherry red to white heat colours what is alive. An animation that ends in final lines holds them in the live

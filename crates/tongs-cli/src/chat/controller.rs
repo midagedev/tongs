@@ -852,9 +852,7 @@ impl Controller {
     /// The last bytes: the frame of what changed since the last one, then the UI's own end (the cursor below the
     /// live region, the region cleared).
     pub(crate) fn finish(&mut self) -> Vec<u8> {
-        let mut bytes = self.ui.render();
-        bytes.extend(self.ui.finish());
-        bytes
+        self.ui.finish()
     }
 
     /// Acts on what the UI asked for.

@@ -53,9 +53,13 @@ impl Ui {
         self.presenter.present(&lines, &self.buf, frame)
     }
 
-    /// The bytes that end the session (see [`Presenter::finish`]).
+    /// The bytes that end the session: a last frame without the rows the live region held in reserve (see
+    /// [`State::release`]), then the presenter's end (see [`Presenter::finish`]).
     pub fn finish(&mut self) -> Vec<u8> {
-        self.presenter.finish()
+        self.state.release();
+        let mut bytes = self.render();
+        bytes.extend(self.presenter.finish());
+        bytes
     }
 
     /// Milliseconds until the next tick is wanted (see [`State::tick_interval`]).

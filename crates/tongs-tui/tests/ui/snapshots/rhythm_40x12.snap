@@ -1,7 +1,10 @@
 ---
 source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
-tongs  qwen3.8-27b q4 · bloomery
+
+ ─────╲ ╱──     ▀█▀ █▀█ █▄ █ █▀▀ █▀
+       ╳ ████    █  █▄█ █ ▀█ █▄█ ▄█
+ ─────╱ ╲──     qwen3.8-27b q4
 
 › why does the parser test fail?
 

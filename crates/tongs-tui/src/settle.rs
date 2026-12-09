@@ -7,7 +7,7 @@
 //! in its end state, so the order of the transcript never depends on timing. With reduced motion nothing waits: the
 //! end state is committed at once.
 
-use crate::cards::{HEADER_TICKS, MoveRead, header, move_read_row};
+use crate::cards::{HEADER_TICKS, MoveRead, SPLASH_COLS, header, move_read_row, splash};
 use crate::event::{Mono, Tokens, UiVerdict};
 use crate::meter::{SETTLE_TICKS, meter_frame, meter_rows};
 use crate::status::TICK_MS;
@@ -26,7 +26,8 @@ pub const SETTLE_MS: u64 = if SETTLE_TICKS > HEADER_TICKS {
 /// What is settling.
 #[derive(Debug)]
 pub(crate) enum Settling {
-    /// The session's header: its wordmark heats letter by letter.
+    /// The session's header: tongs that heat a billet beside the wordmark, or on a narrow terminal the wordmark alone,
+    /// heating letter by letter.
     Header {
         model: String,
         engine: String,
@@ -76,6 +77,11 @@ impl Settle {
             .map(|now| self.ticks(now))
             .filter(|tick| *tick < self.length());
         match &self.what {
+            Settling::Header {
+                model,
+                engine,
+                folder,
+            } if width >= SPLASH_COLS => splash(model, engine, folder, tick, width, palette),
             Settling::Header {
                 model,
                 engine,

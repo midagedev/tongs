@@ -1,11 +1,12 @@
 //! The screen as a function of the state.
 //!
-//! Inline, the live region is stacked from the top: a settling piece (the header or the reuse meter while it
-//! animates), the tail of the streaming message with its cursor, the thinking row, running tools, the approval card,
-//! the status rule, the composer and the hint row under it. A terminal with few rows keeps them in order of
-//! importance: the composer and the status rule first, then the approval card, running tools, the thinking row, the
-//! settling piece, the hint row (only from eight rows up), and what is left is the tail. With an overlay open the
-//! whole screen is the overlay.
+//! Inline, the live region reaches from the transcript's end to the terminal's last row. Its top is stacked downward:
+//! a settling piece (the header or the reuse meter while it animates), the tail of the streaming message with its
+//! cursor, the thinking row, running tools, the approval card. Its last rows are the status rule, the composer and
+//! the hint row, there from the first frame; the rows between are blank (`State::held`). A terminal with few rows
+//! keeps the pieces in order of importance: the composer and the status rule first, then the approval card, running
+//! tools, the thinking row, the settling piece, the hint row (only from eight rows up), and what is left is the tail.
+//! With an overlay open the whole screen is the overlay.
 //!
 //! ```text
 //! The parser fails on the empty input case.▍
@@ -85,8 +86,8 @@ pub(crate) fn plan(state: &State) -> Plan {
     let composer = wanted.clamp(1, cap);
     let mut free = rows.saturating_sub(status + composer);
     // The card takes about half the terminal at most: the live region is drawn below the conversation, so a card as
-    // tall as the screen scrolls the conversation into the scrollback, and once it is answered the region is left at
-    // the top of an empty screen. What does not fit is cut with a count, and `v` shows all of it.
+    // tall as the screen scrolls the conversation into the scrollback, and once it is answered the screen is empty
+    // above the composer. What does not fit is cut with a count, and `v` shows all of it.
     let approval = state.approval.as_ref().map_or(0, |approval| {
         approval_height(approval, state.cols, state.palette)
             .min((rows / 2).max(CARD_MIN_ROWS))
@@ -444,12 +445,9 @@ fn streaming(state: &State) -> bool {
         && state.reasoning.is_none()
 }
 
-/// Draws the settling piece and the streaming tail (with its cursor) from the top; returns the next free row.
-fn draw_top(state: &State, buf: &mut Buffer, plan: Plan) -> u16 {
-    let width = state.cols;
-    let mut y = 0u16;
-    let settling = settle_rows(state);
-    let settle_shown: Vec<&Line> = if usize::from(plan.settle) >= settling.len() {
+/// The settling piece's rows that are shown: all of them, or without the blank ones when the plan has fewer.
+fn settle_shown(settling: &[Line], plan: Plan) -> Vec<&Line> {
+    if usize::from(plan.settle) >= settling.len() {
         settling.iter().collect()
     } else {
         settling
@@ -457,8 +455,36 @@ fn draw_top(state: &State, buf: &mut Buffer, plan: Plan) -> u16 {
             .filter(|line| !line.is_empty())
             .take(usize::from(plan.settle))
             .collect()
-    };
-    for line in settle_shown {
+    }
+}
+
+/// The streaming tail's rows, with the blank row that leads it.
+fn tail_len(state: &State) -> usize {
+    usize::from(state.stream.lead_blank()) + state.stream.shown().len()
+}
+
+/// The rows under the top stack: the status rule, the composer, queued messages and the hint row.
+fn bottom_rows(plan: Plan) -> u16 {
+    plan.status + plan.composer + plan.queued + plan.hint
+}
+
+/// The rows the live region needs to show this instant's screen; it holds these or more (`State::held`).
+pub(crate) fn needed(state: &State) -> u16 {
+    let plan = plan(state);
+    let settle = settle_shown(&settle_rows(state), plan).len();
+    let tail = tail_len(state).min(usize::from(plan.tail));
+    u16::try_from(settle + tail)
+        .unwrap_or(u16::MAX)
+        .saturating_add(plan.reasoning + plan.tools + plan.approval + bottom_rows(plan))
+        .min(state.rows)
+}
+
+/// Draws the settling piece and the streaming tail (with its cursor) from the top; returns the next free row.
+fn draw_top(state: &State, buf: &mut Buffer, plan: Plan) -> u16 {
+    let width = state.cols;
+    let mut y = 0u16;
+    let settling = settle_rows(state);
+    for line in settle_shown(&settling, plan) {
         buf.put_line(0, y, line, width);
         y += 1;
     }
@@ -594,6 +620,9 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
         }
         y += plan.approval;
     }
+    // The rows the region holds and the top stack does not use stay blank here, so the status rule, the composer and
+    // the hint row are the region's last rows: the terminal's last rows.
+    y = y.max(state.held.min(state.rows).saturating_sub(bottom_rows(plan)));
     if plan.status > 0 {
         draw_status(state, buf, y);
         y += 1;
