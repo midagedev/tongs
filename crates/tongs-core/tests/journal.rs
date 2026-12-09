@@ -176,8 +176,11 @@ fn repaired(calls: &[(&str, ToolResult)]) -> Vec<RepairedCall> {
         .collect()
 }
 
+/// The most cuts in flight at once: each holds open files, and a default descriptor limit is 1024 on Linux.
+const CUTS_IN_FLIGHT: usize = 64;
+
 /// Opens every cut of every case's last line on `store`, then opens each again. The cuts run as concurrent tasks,
-/// each on its own session, so a disk's syncs overlap.
+/// each on its own session, so a disk's syncs overlap; at most [`CUTS_IN_FLIGHT`] run at a time.
 async fn torn_last_line_on(name: &'static str, store: Arc<dyn Store>) {
     let mut cuts = tokio::task::JoinSet::new();
     let mut n = 0;
@@ -190,6 +193,11 @@ async fn torn_last_line_on(name: &'static str, store: Arc<dyn Store>) {
             let expected = repaired(if whole { &case.whole } else { &case.cut });
             let what = format!("{name}, {}, {keep} of {} bytes kept", case.name, last.len());
             let (store, prefix, last) = (Arc::clone(&store), prefix.clone(), last.clone());
+            if cuts.len() >= CUTS_IN_FLIGHT
+                && let Some(done) = cuts.join_next().await
+            {
+                done.unwrap();
+            }
             cuts.spawn(open_cut(
                 store,
                 session(n),
