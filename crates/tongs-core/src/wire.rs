@@ -1,1 +1,851 @@
-//! The wire function: a pure, versioned map from an entry and the engine profile to the JSON sent (design §2).
+//! The wire function (design §3.4, §4.1): the bytes a request sends, written by this module and nowhere else.
+//!
+//! - [`WireProfile`]: the wire version and the reasoning rule; both are frozen for a series, and a change of either is
+//!   a `wire` break.
+//! - [`WireHeader`]: what a template renders before the first message (`"tools":[…]` then
+//!   `,"chat_template_kwargs":{…}`, each only when set), made from a header entry's [`ToolSpecs`] and
+//!   [`RenderSettings`], which keep the bytes the host gave.
+//! - [`WireMessage`]: one message, compact JSON with its keys in a fixed order: `role`; `content` (`null` for an
+//!   assistant turn of calls with no text); `reasoning_content` when non-empty and the rule sends it; `tool_calls` when
+//!   non-empty (`id`, `type`, `function` {`name`, `arguments`}); `tool_call_id`. Strings are escaped by one rule
+//!   ([`write_json_str`]): `"` and `\` and the control characters, nothing else, so a byte change is always a rule
+//!   change and never a dependency's.
+//! - [`ChatRequest`]: a header, the messages and the per-request [`RequestFields`], with the [`PrefixDigest`] of
+//!   exactly the header and message bytes its [`ChatRequest::body`] writes. The body is built by concatenation: the
+//!   messages are shared, reference-counted byte strings, and building a request copies none of them.
+//!
+//! A change to any byte this module writes bumps [`WireVersion`] and adds a [`PREFIX_MOVES`] entry in the same change
+//! (R22, design §15.2).
+
+use std::borrow::Cow;
+use std::fmt;
+use std::sync::Arc;
+
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::RawValue;
+
+use crate::digest::PrefixDigest;
+use crate::engine::{Answer, CallId, ModelName, ToolName};
+use crate::entry::ToolResult;
+use crate::units::Tokens;
+
+/// The version of the wire function: which bytes a message, a header and a body are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WireVersion(u32);
+
+impl WireVersion {
+    /// The first wire, frozen at M0.
+    pub const V1: Self = Self(1);
+    /// The version this build writes and the only one it renders.
+    pub const CURRENT: Self = Self::V1;
+
+    /// Wraps a version number read from a journal; whether this build renders it is the projection's question.
+    #[must_use]
+    pub const fn new(version: u32) -> Self {
+        Self(version)
+    }
+
+    /// The version as a number.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl fmt::Display for WireVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "v{}", self.0)
+    }
+}
+
+/// One deliberate move of the wire bytes: the version it introduced and why (design §15.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrefixMove {
+    /// The wire version the move introduced.
+    pub version: WireVersion,
+    /// Why the bytes moved.
+    pub reason: &'static str,
+}
+
+/// Every wire version, oldest first, with its reason. The last entry's version is [`WireVersion::CURRENT`].
+pub const PREFIX_MOVES: &[PrefixMove] = &[PrefixMove {
+    version: WireVersion::V1,
+    reason: "the first wire: message keys role, content, reasoning_content, tool_calls, tool_call_id; consecutive user \
+             renders joined by a blank line",
+}];
+
+/// What happens to an assistant turn's reasoning on the way back to the engine (design §3.4, D11).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningRule {
+    /// `reasoning_content` carries what the server sent; the template decides what it renders.
+    #[default]
+    Send,
+    /// No `reasoning_content` is sent: for a server that refuses the field.
+    Drop,
+}
+
+/// The wire version and reasoning rule a header fixes for its series.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireProfile {
+    /// Which bytes a message is.
+    pub version: WireVersion,
+    /// Whether reasoning is sent back.
+    pub reasoning: ReasoningRule,
+}
+
+impl Default for WireVersion {
+    fn default() -> Self {
+        Self::CURRENT
+    }
+}
+
+/// A value that cannot go on the wire as given.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum WireError {
+    /// The text is not one JSON value.
+    #[error("not_json: {detail} — pass the value as JSON text, or build it with serde")]
+    NotJson {
+        /// What the JSON reader said.
+        detail: String,
+    },
+    /// Tool specs must be one JSON array.
+    #[error(
+        "not_an_array: tool specs are `{found}`, not a JSON array — pass the list of tool specs"
+    )]
+    NotAnArray {
+        /// The value's first character.
+        found: char,
+    },
+    /// Render settings must be one JSON object.
+    #[error(
+        "not_an_object: render settings are `{found}`, not a JSON object — pass the `chat_template_kwargs` object"
+    )]
+    NotAnObject {
+        /// The value's first character.
+        found: char,
+    },
+    /// The JSON text holds a line break between its tokens, which would split a journal line.
+    #[error(
+        "line_break: the JSON text holds a line break — pass it compact (serde_json::to_string writes it so)"
+    )]
+    LineBreak,
+    /// A temperature that JSON cannot carry.
+    #[error(
+        "not_finite: temperature {value} is not a finite number — pass a finite temperature or none"
+    )]
+    NotFinite {
+        /// The value as given.
+        value: f64,
+    },
+}
+
+/// Parses `text` as one JSON value kept byte for byte, refusing line breaks (a journal holds one entry a line).
+fn raw_json(text: &str) -> Result<Box<RawValue>, WireError> {
+    if text.contains(['\n', '\r']) {
+        return Err(WireError::LineBreak);
+    }
+    RawValue::from_string(text.to_owned()).map_err(|error| WireError::NotJson {
+        detail: error.to_string(),
+    })
+}
+
+/// The first character of a raw JSON value, for a shape check and an error message.
+fn first_char(raw: &RawValue) -> char {
+    raw.get().chars().next().unwrap_or(' ')
+}
+
+/// Defines a raw-JSON newtype of one shape (`[` or `{`): the bytes the host gave, compact, kept exactly.
+macro_rules! raw_json_type {
+    ($(#[$doc:meta])* $name:ident, $open:literal, $error:ident) => {
+        $(#[$doc])*
+        #[derive(Clone)]
+        pub struct $name(Box<RawValue>);
+
+        impl $name {
+            /// Serialises `value` compactly, as `serde_json::to_string` writes it.
+            ///
+            /// # Errors
+            ///
+            #[doc = concat!("[`WireError::NotJson`] when `value` does not serialise; [`WireError::", stringify!($error), "`] when it is another shape.")]
+            pub fn new<T: Serialize + ?Sized>(value: &T) -> Result<Self, WireError> {
+                let raw = serde_json::value::to_raw_value(value).map_err(|error| WireError::NotJson {
+                    detail: error.to_string(),
+                })?;
+                Self::checked(raw)
+            }
+
+            /// Keeps `text` byte for byte: what a host sends is what the journal keeps and the wire carries.
+            ///
+            /// # Errors
+            ///
+            #[doc = concat!("[`WireError::NotJson`] when `text` is not one JSON value; [`WireError::LineBreak`] when it holds a line break; [`WireError::", stringify!($error), "`] when it is another shape.")]
+            pub fn from_json(text: &str) -> Result<Self, WireError> {
+                Self::checked(raw_json(text)?)
+            }
+
+            /// The JSON text, exactly as kept.
+            #[must_use]
+            pub fn as_json(&self) -> &str {
+                self.0.get()
+            }
+
+            /// Accepts `raw` when it has this type's shape and no line break.
+            fn checked(raw: Box<RawValue>) -> Result<Self, WireError> {
+                if raw.get().contains(['\n', '\r']) {
+                    return Err(WireError::LineBreak);
+                }
+                match first_char(&raw) {
+                    $open => Ok(Self(raw)),
+                    found => Err(WireError::$error { found }),
+                }
+            }
+        }
+
+        impl PartialEq for $name {
+            fn eq(&self, other: &Self) -> bool {
+                self.as_json() == other.as_json()
+            }
+        }
+
+        impl Eq for $name {}
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, concat!(stringify!($name), "({})"), self.as_json())
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                self.0.serialize(serializer)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                Self::checked(Box::<RawValue>::deserialize(deserializer)?).map_err(D::Error::custom)
+            }
+        }
+    };
+}
+
+raw_json_type!(
+    /// A session's tool specs as the JSON array sent in `tools`, byte for byte (design §3.1, §7.6).
+    ToolSpecs,
+    '[',
+    NotAnArray
+);
+
+raw_json_type!(
+    /// A session's render settings as the JSON object sent in `chat_template_kwargs`, byte for byte.
+    RenderSettings,
+    '{',
+    NotAnObject
+);
+
+/// What a template renders before the first message: `"tools":[…]`, then `,"chat_template_kwargs":{…}`, each only
+/// when set; empty when neither is. It enters the digest's `d₀` exactly as [`ChatRequest::body`] writes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireHeader(Arc<[u8]>);
+
+impl WireHeader {
+    /// The header for these tool specs and render settings.
+    #[must_use]
+    pub fn new(tools: Option<&ToolSpecs>, settings: Option<&RenderSettings>) -> Self {
+        let mut out = Vec::new();
+        if let Some(tools) = tools {
+            out.extend_from_slice(b"\"tools\":");
+            out.extend_from_slice(tools.as_json().as_bytes());
+        }
+        if let Some(settings) = settings {
+            if !out.is_empty() {
+                out.push(b',');
+            }
+            out.extend_from_slice(b"\"chat_template_kwargs\":");
+            out.extend_from_slice(settings.as_json().as_bytes());
+        }
+        Self(Arc::from(out))
+    }
+
+    /// The header's bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// One message's bytes, made once when the entry that closes it is written and shared by every request that sends
+/// it. Only this module makes one, so every message follows the wire function.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WireMessage(Arc<[u8]>);
+
+impl WireMessage {
+    /// The message's bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The system message: `{"role":"system","content":…}`.
+    pub(crate) fn system(text: &str) -> Self {
+        let mut out = open("system", text.len());
+        write_json_str(&mut out, text);
+        close(out)
+    }
+
+    /// One user message whose content is `parts` joined by a blank line (design §3.4, D12).
+    pub(crate) fn user(parts: &[&str]) -> Self {
+        let mut out = open("user", parts.iter().map(|part| part.len() + 2).sum());
+        out.push(b'"');
+        for (n, part) in parts.iter().enumerate() {
+            if n > 0 {
+                out.extend_from_slice(br"\n\n");
+            }
+            escape_into(&mut out, part);
+        }
+        out.push(b'"');
+        close(out)
+    }
+
+    /// An assistant message: its text (`null` when there are calls and no text), its reasoning when the rule sends
+    /// it and it is not empty, and its calls with their argument strings as received.
+    pub(crate) fn assistant(answer: &Answer, rule: ReasoningRule) -> Self {
+        let size = answer.text.len()
+            + answer.reasoning.len()
+            + answer
+                .calls
+                .iter()
+                .map(|call| call.arguments.len() + call.name.as_str().len() + 64)
+                .sum::<usize>();
+        let mut out = open("assistant", size);
+        if answer.text.is_empty() && !answer.calls.is_empty() {
+            out.extend_from_slice(b"null");
+        } else {
+            write_json_str(&mut out, &answer.text);
+        }
+        if rule == ReasoningRule::Send && !answer.reasoning.is_empty() {
+            out.extend_from_slice(b",\"reasoning_content\":");
+            write_json_str(&mut out, &answer.reasoning);
+        }
+        if !answer.calls.is_empty() {
+            out.extend_from_slice(b",\"tool_calls\":[");
+            for (n, call) in answer.calls.iter().enumerate() {
+                if n > 0 {
+                    out.push(b',');
+                }
+                out.extend_from_slice(b"{\"id\":");
+                write_json_str(&mut out, call.id.as_str());
+                out.extend_from_slice(b",\"type\":\"function\",\"function\":{\"name\":");
+                write_json_str(&mut out, call.name.as_str());
+                out.extend_from_slice(b",\"arguments\":");
+                write_json_str(&mut out, &call.arguments);
+                out.extend_from_slice(b"}}");
+            }
+            out.push(b']');
+        }
+        close(out)
+    }
+
+    /// A tool message: the result's text and the call it answers.
+    pub(crate) fn tool(call: &CallId, result: &ToolResult) -> Self {
+        let content = tool_content(result);
+        let mut out = open("tool", content.len() + call.as_str().len() + 20);
+        write_json_str(&mut out, &content);
+        out.extend_from_slice(b",\"tool_call_id\":");
+        write_json_str(&mut out, call.as_str());
+        close(out)
+    }
+}
+
+impl fmt::Debug for WireMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "WireMessage({})", String::from_utf8_lossy(&self.0))
+    }
+}
+
+/// Starts a message: `{"role":<role>,"content":`, with room for about `size` more bytes.
+fn open(role: &str, size: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(size + 40);
+    out.extend_from_slice(b"{\"role\":");
+    write_json_str(&mut out, role);
+    out.extend_from_slice(b",\"content\":");
+    out
+}
+
+/// Ends a message and freezes its bytes.
+fn close(mut out: Vec<u8>) -> WireMessage {
+    out.push(b'}');
+    WireMessage(Arc::from(out))
+}
+
+/// The text a tool message carries for each result (design §3.1's `tool` row). A result other than output names
+/// itself first, so the model reads what happened by a name it can repeat.
+pub(crate) fn tool_content(result: &ToolResult) -> Cow<'_, str> {
+    match result {
+        ToolResult::Output { text, .. } => Cow::Borrowed(text),
+        ToolResult::Error { name, message } => Cow::Owned(format!("{name}: {message}")),
+        ToolResult::Rejected { why: Some(why) } => Cow::Owned(format!("rejected: {why}")),
+        ToolResult::Rejected { why: None } => Cow::Borrowed("rejected: the call was not allowed"),
+        ToolResult::Cancelled => {
+            Cow::Borrowed("cancelled: the call was cancelled before it finished")
+        }
+        ToolResult::NotRun => Cow::Borrowed("not_run: the call was not run"),
+        ToolResult::Interrupted => Cow::Borrowed(
+            "interrupted: the call started and was stopped before it returned; its effect is unknown",
+        ),
+    }
+}
+
+/// Writes `text` as a JSON string: `"` and `\` escaped, `\b \f \n \r \t` by their short forms, every other control
+/// character as `\u00xx` (lowercase hex), everything else as its UTF-8 bytes. This is the wire's one string rule.
+pub fn write_json_str(out: &mut Vec<u8>, text: &str) {
+    out.reserve(text.len() + 2);
+    out.push(b'"');
+    escape_into(out, text);
+    out.push(b'"');
+}
+
+/// The inside of a JSON string for `text`, by [`write_json_str`]'s rule.
+fn escape_into(out: &mut Vec<u8>, text: &str) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    for (at, &byte) in bytes.iter().enumerate() {
+        let short: &[u8] = match byte {
+            b'"' => br#"\""#,
+            b'\\' => br"\\",
+            b'\n' => br"\n",
+            b'\r' => br"\r",
+            b'\t' => br"\t",
+            0x08 => br"\b",
+            0x0c => br"\f",
+            0x00..=0x1f => b"",
+            _ => continue,
+        };
+        out.extend_from_slice(bytes.get(start..at).unwrap_or_default());
+        if short.is_empty() {
+            let high = HEX.get(usize::from(byte >> 4)).copied().unwrap_or(b'0');
+            let low = HEX.get(usize::from(byte & 0x0f)).copied().unwrap_or(b'0');
+            out.extend_from_slice(&[b'\\', b'u', b'0', b'0', high, low]);
+        } else {
+            out.extend_from_slice(short);
+        }
+        start = at + 1;
+    }
+    out.extend_from_slice(bytes.get(start..).unwrap_or_default());
+}
+
+/// A sampling temperature: a finite number, so JSON can carry it.
+#[derive(Clone, Copy, Debug)]
+pub struct Temperature(f64);
+
+impl Temperature {
+    /// A temperature of `value`.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::NotFinite`] for NaN or an infinity.
+    pub fn new(value: f64) -> Result<Self, WireError> {
+        if value.is_finite() {
+            Ok(Self(value))
+        } else {
+            Err(WireError::NotFinite { value })
+        }
+    }
+
+    /// The temperature as a number.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl PartialEq for Temperature {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+
+impl Eq for Temperature {}
+
+impl Serialize for Temperature {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Temperature {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(f64::deserialize(deserializer)?).map_err(D::Error::custom)
+    }
+}
+
+/// Which tool calls the request allows or requires.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ToolChoice {
+    /// `"auto"`: the model decides.
+    Auto,
+    /// `"none"`: no call.
+    None,
+    /// `"required"`: at least one call.
+    Required,
+    /// `{"type":"function","function":{"name":…}}`: this tool.
+    Function(ToolName),
+}
+
+/// A request's own fields: they go in the body and the `assistant` entry, never in the digest (design §3.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestFields {
+    /// The served model's name, as `model` sends it.
+    pub model: ModelName,
+    /// `max_tokens`, when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<Tokens>,
+    /// `temperature`, when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<Temperature>,
+    /// `tool_choice`, when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<ToolChoice>,
+    /// `parallel_tool_calls`, when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_tool_calls: Option<bool>,
+}
+
+impl RequestFields {
+    /// The fields of a request that sets only `model`.
+    #[must_use]
+    pub fn model(model: ModelName) -> Self {
+        Self {
+            model,
+            max_tokens: None,
+            temperature: None,
+            tool_choice: None,
+            parallel_tool_calls: None,
+        }
+    }
+
+    /// Writes `"model":…` and each set field, comma-separated, in the order the fields are declared.
+    fn write(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(b"\"model\":");
+        write_json_str(out, self.model.as_str());
+        if let Some(max_tokens) = self.max_tokens {
+            out.extend_from_slice(b",\"max_tokens\":");
+            out.extend_from_slice(max_tokens.get().to_string().as_bytes());
+        }
+        if let Some(temperature) = self.temperature {
+            // Rust's shortest round-trip form: never an exponent, never NaN (the type is finite).
+            out.extend_from_slice(b",\"temperature\":");
+            out.extend_from_slice(temperature.get().to_string().as_bytes());
+        }
+        if let Some(choice) = &self.tool_choice {
+            out.extend_from_slice(b",\"tool_choice\":");
+            match choice {
+                ToolChoice::Auto => out.extend_from_slice(b"\"auto\""),
+                ToolChoice::None => out.extend_from_slice(b"\"none\""),
+                ToolChoice::Required => out.extend_from_slice(b"\"required\""),
+                ToolChoice::Function(name) => {
+                    out.extend_from_slice(b"{\"type\":\"function\",\"function\":{\"name\":");
+                    write_json_str(out, name.as_str());
+                    out.extend_from_slice(b"}}");
+                }
+            }
+        }
+        if let Some(parallel) = self.parallel_tool_calls {
+            out.extend_from_slice(b",\"parallel_tool_calls\":");
+            out.extend_from_slice(if parallel { b"true" } else { b"false" });
+        }
+    }
+}
+
+/// One chat request: the header, the system message then the projection, the request's fields, and the digest of
+/// exactly the header and message bytes [`ChatRequest::body`] writes.
+///
+/// The messages are the session's shared byte strings (`Arc<[u8]>`): a request holds one pointer a message and copies
+/// no message bytes; the body is the one copy, made when it is sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatRequest {
+    /// The header, as `d₀` hashed it.
+    header: WireHeader,
+    /// The system message, then the projection.
+    messages: Vec<WireMessage>,
+    /// `model` and the set fields.
+    fields: RequestFields,
+    /// The chain's last value over `header` and `messages`.
+    digest: PrefixDigest,
+}
+
+/// The fixed bytes between the fields and the header.
+const STREAM: &[u8] = b",\"stream\":true,\"stream_options\":{\"include_usage\":true}";
+
+impl ChatRequest {
+    /// A request whose digest is computed here, over every message. The projection builds its requests with the
+    /// chain it keeps, hashing only new messages; this is for a request made outside a session.
+    #[must_use]
+    pub fn new(
+        version: WireVersion,
+        header: WireHeader,
+        messages: Vec<WireMessage>,
+        fields: RequestFields,
+    ) -> Self {
+        let digest = messages.iter().fold(
+            PrefixDigest::root(version, header.as_bytes()),
+            |digest, message| digest.extend(message.as_bytes()),
+        );
+        Self::from_parts(header, messages, fields, digest)
+    }
+
+    /// A request from a digest the caller computed over exactly `header` and `messages`.
+    pub(crate) fn from_parts(
+        header: WireHeader,
+        messages: Vec<WireMessage>,
+        fields: RequestFields,
+        digest: PrefixDigest,
+    ) -> Self {
+        Self {
+            header,
+            messages,
+            fields,
+            digest,
+        }
+    }
+
+    /// The same messages under other fields: the digest does not change, since no field enters it.
+    #[must_use]
+    pub fn with_fields(self, fields: RequestFields) -> Self {
+        Self { fields, ..self }
+    }
+
+    /// The header.
+    #[must_use]
+    pub fn header(&self) -> &WireHeader {
+        &self.header
+    }
+
+    /// The system message, then the projection.
+    #[must_use]
+    pub fn messages(&self) -> &[WireMessage] {
+        &self.messages
+    }
+
+    /// The request's own fields.
+    #[must_use]
+    pub fn fields(&self) -> &RequestFields {
+        &self.fields
+    }
+
+    /// The prefix digest of the header and messages (design §3.2).
+    #[must_use]
+    pub fn digest(&self) -> PrefixDigest {
+        self.digest
+    }
+
+    /// The request body: `{"model":…,<fields>,"stream":true,"stream_options":{"include_usage":true},<header>,
+    /// "messages":[m₀,m₁,…]}`, the header and its comma left out when empty. One allocation of the exact size: the
+    /// fields, then each part copied once.
+    #[must_use]
+    pub fn body(&self) -> Vec<u8> {
+        let mut fields = Vec::with_capacity(self.fields.model.as_str().len() + 96);
+        self.fields.write(&mut fields);
+        let header = self.header.as_bytes();
+        let messages: usize = self.messages.iter().map(|m| m.as_bytes().len()).sum();
+        let size = 1
+            + fields.len()
+            + STREAM.len()
+            + if header.is_empty() {
+                0
+            } else {
+                1 + header.len()
+            }
+            + b",\"messages\":[".len()
+            + messages
+            + self.messages.len().saturating_sub(1)
+            + 2;
+
+        let mut out = Vec::with_capacity(size);
+        out.push(b'{');
+        out.extend_from_slice(&fields);
+        out.extend_from_slice(STREAM);
+        if !header.is_empty() {
+            out.push(b',');
+            out.extend_from_slice(header);
+        }
+        out.extend_from_slice(b",\"messages\":[");
+        for (n, message) in self.messages.iter().enumerate() {
+            if n > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(message.as_bytes());
+        }
+        out.extend_from_slice(b"]}");
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Call;
+
+    fn text(message: &WireMessage) -> &str {
+        std::str::from_utf8(message.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn each_message_shape_has_its_exact_bytes() {
+        assert_eq!(
+            text(&WireMessage::system("Be terse.")),
+            r#"{"role":"system","content":"Be terse."}"#,
+            "system: role then content"
+        );
+        assert_eq!(
+            text(&WireMessage::user(&["Summary.", "Next \"step\"?"])),
+            r#"{"role":"user","content":"Summary.\n\nNext \"step\"?"}"#,
+            "user parts are joined by a blank line inside one escaped string"
+        );
+        let calls = Answer {
+            text: String::new(),
+            reasoning: "think".into(),
+            calls: vec![Call {
+                id: CallId::new("c1"),
+                name: ToolName::new("read"),
+                arguments: r#"{"path": "a"}"#.into(),
+            }],
+            finish: Some("tool_calls".into()),
+        };
+        assert_eq!(
+            text(&WireMessage::assistant(&calls, ReasoningRule::Send)),
+            r#"{"role":"assistant","content":null,"reasoning_content":"think","tool_calls":[{"id":"c1","type":"function","function":{"name":"read","arguments":"{\"path\": \"a\"}"}}]}"#,
+            "a call turn with no text has null content, its reasoning, and its argument string as received"
+        );
+        assert_eq!(
+            text(&WireMessage::assistant(&calls, ReasoningRule::Drop)),
+            r#"{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"read","arguments":"{\"path\": \"a\"}"}}]}"#,
+            "under the drop rule no reasoning is sent"
+        );
+        let plain = Answer {
+            text: "Red.".into(),
+            ..Answer::default()
+        };
+        assert_eq!(
+            text(&WireMessage::assistant(&plain, ReasoningRule::Send)),
+            r#"{"role":"assistant","content":"Red."}"#,
+            "empty reasoning and no calls leave both keys out"
+        );
+        assert_eq!(
+            text(&WireMessage::tool(&CallId::new("c1"), &ToolResult::NotRun)),
+            r#"{"role":"tool","content":"not_run: the call was not run","tool_call_id":"c1"}"#,
+            "tool: content then the call it answers"
+        );
+    }
+
+    #[test]
+    fn strings_escape_quotes_backslashes_and_control_characters_only() {
+        let mut out = Vec::new();
+        write_json_str(&mut out, "a\"b\\c\u{1}\u{8}\t\n\r\u{c}\u{1f}/é\u{7f}");
+        assert_eq!(
+            std::str::from_utf8(&out).unwrap(),
+            "\"a\\\"b\\\\c\\u0001\\b\\t\\n\\r\\f\\u001f/é\u{7f}\"",
+            "short forms where JSON has them, \\u00xx for the rest of C0, nothing else escaped"
+        );
+        let parsed: String = serde_json::from_slice(&out).unwrap();
+        assert_eq!(
+            parsed, "a\"b\\c\u{1}\u{8}\t\n\r\u{c}\u{1f}/é\u{7f}",
+            "the escaped text is the same string to a JSON reader"
+        );
+    }
+
+    #[test]
+    fn the_body_is_valid_json_for_every_header_shape() {
+        let tools = ToolSpecs::new(&serde_json::json!([{"type": "function"}])).unwrap();
+        let settings = RenderSettings::from_json(r#"{"enable_thinking":false}"#).unwrap();
+        let shapes = [
+            (None, None),
+            (Some(&tools), None),
+            (None, Some(&settings)),
+            (Some(&tools), Some(&settings)),
+        ];
+        for (tools, settings) in shapes {
+            let request = ChatRequest::new(
+                WireVersion::V1,
+                WireHeader::new(tools, settings),
+                vec![WireMessage::system("s"), WireMessage::user(&["u"])],
+                RequestFields::model(ModelName::new("m")),
+            );
+            let body = request.body();
+            let parsed: serde_json::Value = serde_json::from_slice(&body)
+                .unwrap_or_else(|e| panic!("{tools:?} {settings:?}: the body must parse: {e}"));
+            assert_eq!(
+                parsed.get("tools").is_some(),
+                tools.is_some(),
+                "`tools` is sent exactly when set"
+            );
+            assert_eq!(
+                parsed.get("chat_template_kwargs").is_some(),
+                settings.is_some(),
+                "`chat_template_kwargs` is sent exactly when set"
+            );
+        }
+    }
+
+    #[test]
+    fn one_whole_body_has_its_exact_bytes() {
+        let fields = RequestFields {
+            model: ModelName::new("m"),
+            max_tokens: Some(Tokens::new(64)),
+            temperature: Some(Temperature::new(0.7).unwrap()),
+            tool_choice: Some(ToolChoice::Required),
+            parallel_tool_calls: Some(false),
+        };
+        let request = ChatRequest::new(
+            WireVersion::V1,
+            WireHeader::new(
+                Some(&ToolSpecs::from_json("[]").unwrap()),
+                Some(&RenderSettings::from_json("{}").unwrap()),
+            ),
+            vec![WireMessage::system("s"), WireMessage::user(&["u"])],
+            fields,
+        );
+        assert_eq!(
+            std::str::from_utf8(&request.body()).unwrap(),
+            r#"{"model":"m","max_tokens":64,"temperature":0.7,"tool_choice":"required","parallel_tool_calls":false,"stream":true,"stream_options":{"include_usage":true},"tools":[],"chat_template_kwargs":{},"messages":[{"role":"system","content":"s"},{"role":"user","content":"u"}]}"#,
+            "the body is the fields, the stream options, the header and the messages, in this order"
+        );
+        assert_eq!(
+            request.body().len(),
+            request.body().capacity(),
+            "the body is allocated once at its exact size"
+        );
+    }
+
+    #[test]
+    fn raw_json_keeps_bytes_and_refuses_line_breaks_and_wrong_shapes() {
+        let spaced = ToolSpecs::from_json(r#"[ {"b":1, "a":2} ]"#).unwrap();
+        assert_eq!(
+            spaced.as_json(),
+            r#"[ {"b":1, "a":2} ]"#,
+            "the host's bytes are kept, key order and spaces too"
+        );
+        assert_eq!(
+            ToolSpecs::from_json("[\n]"),
+            Err(WireError::LineBreak),
+            "a line break would split the journal line"
+        );
+        assert_eq!(
+            ToolSpecs::from_json("{}"),
+            Err(WireError::NotAnArray { found: '{' }),
+            "tool specs are a list"
+        );
+        assert_eq!(
+            RenderSettings::from_json("[]"),
+            Err(WireError::NotAnObject { found: '[' }),
+            "render settings are an object"
+        );
+    }
+}

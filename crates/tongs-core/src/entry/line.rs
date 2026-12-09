@@ -1,0 +1,351 @@
+//! Journal format v1: one entry as one line of JSON, written in a fixed key order and read strictly.
+//!
+//! Reading takes the line's top-level fields as raw JSON slices first, so `v` is checked before anything else is
+//! read: a line from a newer format is [`FormatError::UnknownVersion`], whatever its other fields are. Then `kind`,
+//! the common fields, and the kind's fields, each of which must be one the kind declares. Raw slices keep the bytes of
+//! a header's tool specs and settings exactly as written.
+
+use std::fmt;
+
+use serde::de::value::MapDeserializer;
+use serde::de::{DeserializeOwned, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::value::RawValue;
+
+use super::{
+    AssistantEntry, Entry, EntryBody, FactEntry, HeadEntry, HeaderEntry, Kind, PartialEntry,
+    PolicyEntry, RESERVED_KINDS, RefusedEntry, StartedEntry, ToolEntry, UserEntry,
+};
+use crate::ids::EntryId;
+use crate::units::UnixMillis;
+
+/// The journal format this build writes and reads: the `v` of every line.
+pub const FORMAT_VERSION: u64 = 1;
+
+/// A journal line this build cannot read as an entry, or an entry it cannot write. Each names the line (counted from
+/// 1) so a person can find it with `sed -n`.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum FormatError {
+    /// Not a JSON object, a missing or ill-typed common field, or a kind field of the wrong shape.
+    #[error(
+        "malformed: line {line} is not a journal entry: {detail} — the journal is damaged; restore it from a copy"
+    )]
+    Malformed {
+        /// The line, counted from 1.
+        line: u64,
+        /// What the reader found wrong.
+        detail: String,
+    },
+    /// `v` is a format this build does not read.
+    #[error(
+        "unknown_version: line {line} is journal format v{version}; this build reads v1 — upgrade tongs"
+    )]
+    UnknownVersion {
+        /// The line, counted from 1.
+        line: u64,
+        /// The line's `v`.
+        version: u64,
+    },
+    /// `kind` is not a kind of format v1.
+    #[error(
+        "unknown_kind: line {line} has kind `{kind}`, which journal format v1 does not have — upgrade tongs"
+    )]
+    UnknownKind {
+        /// The line, counted from 1.
+        line: u64,
+        /// The line's `kind`, as written.
+        kind: String,
+    },
+    /// `kind` is one design §3.1 names for a later milestone (`job`, `item`, `cache`).
+    #[error(
+        "reserved_kind: line {line} has kind `{kind}`, which a later tongs writes — upgrade tongs"
+    )]
+    ReservedKind {
+        /// The line, counted from 1.
+        line: u64,
+        /// The line's `kind`.
+        kind: String,
+    },
+    /// A top-level field the line's kind does not declare.
+    #[error(
+        "unknown_field: line {line} ({kind}) has field `{field}`, which this build does not read — upgrade tongs"
+    )]
+    UnknownField {
+        /// The line, counted from 1.
+        line: u64,
+        /// The line's kind.
+        kind: Kind,
+        /// The field's name.
+        field: String,
+    },
+    /// The entry did not serialise; every type in it serialises, so this names a defect.
+    #[error(
+        "unencodable: entry {id} did not serialise: {detail} — this is a tongs defect; report it"
+    )]
+    Unencodable {
+        /// The entry.
+        id: EntryId,
+        /// What the serialiser said.
+        detail: String,
+    },
+}
+
+/// The line as written: the common fields in order, then the kind's fields.
+#[derive(Serialize)]
+struct LineOut<'a> {
+    /// [`FORMAT_VERSION`].
+    v: u64,
+    /// [`Entry::id`].
+    id: EntryId,
+    /// [`Entry::parent`], `null` for the root.
+    parent: Option<EntryId>,
+    /// [`Entry::at`].
+    at: UnixMillis,
+    /// The body's kind.
+    kind: Kind,
+    /// The kind's fields, inline.
+    #[serde(flatten)]
+    body: &'a EntryBody,
+}
+
+impl Entry {
+    /// Appends the entry's journal line, with its newline, to `out`.
+    ///
+    /// # Errors
+    ///
+    /// [`FormatError::Unencodable`] if serialisation fails, which no value of these types does.
+    pub fn write_line(&self, out: &mut Vec<u8>) -> Result<(), FormatError> {
+        let line = LineOut {
+            v: FORMAT_VERSION,
+            id: self.id,
+            parent: self.parent,
+            at: self.at,
+            kind: self.kind(),
+            body: &self.body,
+        };
+        serde_json::to_writer(&mut *out, &line).map_err(|error| FormatError::Unencodable {
+            id: self.id,
+            detail: error.to_string(),
+        })?;
+        out.push(b'\n');
+        Ok(())
+    }
+
+    /// Reads one journal line, without its newline. `line` is its number, counted from 1, for the error.
+    ///
+    /// # Errors
+    ///
+    /// [`FormatError::UnknownVersion`] when `v` is not 1 (checked first); [`FormatError::ReservedKind`] or
+    /// [`FormatError::UnknownKind`] for a kind this build does not read; [`FormatError::UnknownField`] for a
+    /// top-level field the kind does not declare; [`FormatError::Malformed`] for anything else that is not an entry.
+    pub fn from_line(text: &[u8], line: u64) -> Result<Self, FormatError> {
+        let malformed = |detail: String| FormatError::Malformed { line, detail };
+        let mut fields = TopFields::read(text).map_err(|error| malformed(error.to_string()))?;
+
+        let version: u64 = fields.take("v", line)?;
+        if version != FORMAT_VERSION {
+            return Err(FormatError::UnknownVersion { line, version });
+        }
+        let kind_name: String = fields.take("kind", line)?;
+        if RESERVED_KINDS.contains(&kind_name.as_str()) {
+            return Err(FormatError::ReservedKind {
+                line,
+                kind: kind_name,
+            });
+        }
+        let Some(kind) = Kind::parse(&kind_name) else {
+            return Err(FormatError::UnknownKind {
+                line,
+                kind: kind_name,
+            });
+        };
+        let id = fields.take("id", line)?;
+        let parent = fields.take("parent", line)?;
+        let at = fields.take("at", line)?;
+
+        let declared = declared_fields(kind);
+        if let Some((field, _)) = fields
+            .0
+            .iter()
+            .find(|(name, _)| !declared.contains(&name.as_str()))
+        {
+            return Err(FormatError::UnknownField {
+                line,
+                kind,
+                field: field.clone(),
+            });
+        }
+        let body = fields
+            .body(kind)
+            .map_err(|error| malformed(format!("in its {kind} fields: {error}")))?;
+        Ok(Self {
+            id,
+            parent,
+            at,
+            body,
+        })
+    }
+}
+
+/// The field names each kind's type declares, read from its derived `Deserialize` so the list cannot drift from it.
+fn declared_fields(kind: Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::Header => fields_of::<HeaderEntry>(),
+        Kind::User => fields_of::<UserEntry>(),
+        Kind::Assistant => fields_of::<AssistantEntry>(),
+        Kind::Tool => fields_of::<ToolEntry>(),
+        Kind::Partial => fields_of::<PartialEntry>(),
+        Kind::Refused => fields_of::<RefusedEntry>(),
+        Kind::Head => fields_of::<HeadEntry>(),
+        Kind::Started => fields_of::<StartedEntry>(),
+        Kind::Fact => fields_of::<FactEntry>(),
+        Kind::Policy => fields_of::<PolicyEntry>(),
+    }
+}
+
+/// A line's top-level fields as raw JSON slices of the line, in the order written.
+struct TopFields<'a>(Vec<(String, &'a RawValue)>);
+
+impl<'a> TopFields<'a> {
+    /// Reads `text` as one JSON object with no repeated key and nothing after it.
+    fn read(text: &'a [u8]) -> Result<Self, serde_json::Error> {
+        let mut reader = serde_json::Deserializer::from_slice(text);
+        let fields = reader.deserialize_map(FieldsVisitor)?;
+        reader.end()?;
+        Ok(Self(fields))
+    }
+
+    /// Removes the common field `name` and reads it as `T`.
+    fn take<T: Deserialize<'a>>(&mut self, name: &str, line: u64) -> Result<T, FormatError> {
+        let Some(at) = self.0.iter().position(|(field, _)| field == name) else {
+            return Err(FormatError::Malformed {
+                line,
+                detail: format!("it has no `{name}`"),
+            });
+        };
+        let (_, raw) = self.0.remove(at);
+        T::deserialize(raw).map_err(|error| FormatError::Malformed {
+            line,
+            detail: format!("its `{name}` is not right: {error}"),
+        })
+    }
+
+    /// Reads the remaining fields as the body of `kind`.
+    fn body(self, kind: Kind) -> Result<EntryBody, serde_json::Error> {
+        Ok(match kind {
+            Kind::Header => EntryBody::Header(self.read_as()?),
+            Kind::User => EntryBody::User(self.read_as()?),
+            Kind::Assistant => EntryBody::Assistant(self.read_as()?),
+            Kind::Tool => EntryBody::Tool(self.read_as()?),
+            Kind::Partial => EntryBody::Partial(self.read_as()?),
+            Kind::Refused => EntryBody::Refused(self.read_as()?),
+            Kind::Head => EntryBody::Head(self.read_as()?),
+            Kind::Started => EntryBody::Started(self.read_as()?),
+            Kind::Fact => EntryBody::Fact(self.read_as()?),
+            Kind::Policy => EntryBody::Policy(self.read_as()?),
+        })
+    }
+
+    /// Reads the fields as one `T`, each value from its raw slice.
+    fn read_as<T: Deserialize<'a>>(self) -> Result<T, serde_json::Error> {
+        T::deserialize(MapDeserializer::<_, serde_json::Error>::new(
+            self.0.into_iter(),
+        ))
+    }
+}
+
+/// Collects an object's fields as raw slices and refuses a repeated key.
+struct FieldsVisitor;
+
+impl<'de> Visitor<'de> for FieldsVisitor {
+    type Value = Vec<(String, &'de RawValue)>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("one JSON object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let mut fields: Self::Value = Vec::with_capacity(8);
+        while let Some((name, value)) = map.next_entry::<String, &'de RawValue>()? {
+            if fields.iter().any(|(seen, _)| *seen == name) {
+                return Err(serde::de::Error::custom(format_args!(
+                    "the key `{name}` is repeated"
+                )));
+            }
+            fields.push((name, value));
+        }
+        Ok(fields)
+    }
+}
+
+/// The field names `T`'s derived `Deserialize` declares: `T` is asked to read itself from a reader that records the
+/// list its `deserialize_struct` call names and then stops.
+fn fields_of<T: DeserializeOwned>() -> &'static [&'static str] {
+    let mut probe = FieldProbe(&[]);
+    // The read always stops with `ProbeStop`; only the recorded list matters.
+    let _stopped = T::deserialize(&mut probe);
+    probe.0
+}
+
+/// A reader that answers only `deserialize_struct`, recording its field list.
+struct FieldProbe(&'static [&'static str]);
+
+/// How a [`FieldProbe`] read always ends.
+#[derive(Debug)]
+struct ProbeStop;
+
+impl fmt::Display for ProbeStop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a field probe reads no values")
+    }
+}
+
+impl std::error::Error for ProbeStop {}
+
+impl serde::de::Error for ProbeStop {
+    fn custom<T: fmt::Display>(_message: T) -> Self {
+        Self
+    }
+}
+
+impl<'de> Deserializer<'de> for &mut FieldProbe {
+    type Error = ProbeStop;
+
+    fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, ProbeStop> {
+        Err(ProbeStop)
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        fields: &'static [&'static str],
+        _visitor: V,
+    ) -> Result<V::Value, ProbeStop> {
+        self.0 = fields;
+        Err(ProbeStop)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit
+        unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_probe_reads_a_kinds_declared_fields() {
+        assert_eq!(
+            declared_fields(Kind::Head),
+            &["name", "to"],
+            "the probe returns the derive's field list, in declared order"
+        );
+        assert_eq!(
+            declared_fields(Kind::Header),
+            &["system", "tools", "settings", "wire", "why"],
+            "optional fields are declared too"
+        );
+    }
+}

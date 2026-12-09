@@ -1,0 +1,254 @@
+//! [`DirStore`]: one directory a session, `<root>/<session id>/journal.jsonl` and `lock` (design §3.5).
+//!
+//! File work runs on tokio's blocking pool (R19). Each session has a gate, an async mutex whose owned guard moves
+//! into the blocking task: a task holds it until its file work is done, even when the future that started it was
+//! dropped, and the next operation on that session waits for it. So a dropped append is whole before any later
+//! read, append or truncate begins, or it never started.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use tokio::runtime::Handle;
+use tokio::sync::Mutex as Gate;
+
+use super::{Durability, Store, StoreError, StoreLock, StoreOp};
+use crate::BoxFuture;
+use crate::ids::SessionId;
+use crate::units::Bytes;
+
+/// The journal's file name inside a session's directory.
+const JOURNAL: &str = "journal.jsonl";
+/// The lock file's name inside a session's directory.
+const LOCK: &str = "lock";
+/// The prefix of a session directory being made; the rename into place drops it.
+const TEMPORARY: &str = ".tmp-";
+
+/// Sessions as directories under a root the host gives. The root is made on the first `create`; a missing root
+/// lists no sessions.
+#[derive(Debug)]
+pub struct DirStore {
+    /// The directory that holds one directory a session.
+    root: PathBuf,
+    /// Each session's gate, made on first use (R9: shared by every task of the store).
+    gates: Mutex<BTreeMap<SessionId, Arc<Gate<()>>>>,
+}
+
+impl DirStore {
+    /// A store under `root`. Nothing is read or made until the first operation.
+    #[must_use]
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            gates: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// The root directory.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Session `id`'s directory.
+    fn session_dir(&self, id: &SessionId) -> PathBuf {
+        self.root.join(id.to_string())
+    }
+
+    /// Session `id`'s gate.
+    fn gate(&self, id: &SessionId) -> Arc<Gate<()>> {
+        let mut gates = self.gates.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(gates.entry(*id).or_default())
+    }
+
+    /// Runs `work` on the blocking pool, holding session `id`'s gate (when given) until `work` returns.
+    async fn blocking<T: Send + 'static>(
+        &self,
+        id: Option<SessionId>,
+        op: StoreOp,
+        work: impl FnOnce() -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let runtime = Handle::try_current().map_err(|_outside| StoreError::NoRuntime)?;
+        let held = match id {
+            Some(id) => Some(self.gate(&id).lock_owned().await),
+            None => None,
+        };
+        runtime
+            .spawn_blocking(move || {
+                let _held = held;
+                work()
+            })
+            .await
+            .map_err(|_join| StoreError::ShutDown { op })?
+    }
+}
+
+/// The error for `op` on `path`, naming the session when the file is missing.
+fn io_error(
+    op: StoreOp,
+    path: &Path,
+    session: SessionId,
+) -> impl FnOnce(io::Error) -> StoreError + use<> {
+    let path = path.to_path_buf();
+    move |source| {
+        if source.kind() == io::ErrorKind::NotFound && op != StoreOp::Create {
+            StoreError::NotFound { session }
+        } else {
+            StoreError::Io { op, path, source }
+        }
+    }
+}
+
+/// Syncs a directory, so a rename or a new file in it survives a crash. Windows has no directory handle to sync;
+/// there a rename is durable once `MoveFileEx` returns.
+fn sync_dir(path: &Path) -> io::Result<()> {
+    if cfg!(unix) {
+        File::open(path)?.sync_all()
+    } else {
+        Ok(())
+    }
+}
+
+/// Makes session `id` under `root`: the temporary directory, the journal (synced), the lock file, then the rename.
+fn create_session(root: &Path, id: SessionId, lines: &[u8]) -> Result<(), StoreError> {
+    let at = |path: &Path| io_error(StoreOp::Create, path, id);
+    fs::create_dir_all(root).map_err(at(root))?;
+    let target = root.join(id.to_string());
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err(StoreError::Exists { session: id });
+    }
+    let temporary = root.join(format!("{TEMPORARY}{id}"));
+    if fs::symlink_metadata(&temporary).is_ok() {
+        // Only a `create` of this same id makes this name; one that crashed left it, and it holds no session.
+        fs::remove_dir_all(&temporary).map_err(at(&temporary))?;
+    }
+    fs::create_dir(&temporary).map_err(at(&temporary))?;
+    let journal = temporary.join(JOURNAL);
+    let mut file = File::create_new(&journal).map_err(at(&journal))?;
+    file.write_all(lines).map_err(at(&journal))?;
+    file.sync_all().map_err(at(&journal))?;
+    let lock = temporary.join(LOCK);
+    File::create_new(&lock).map_err(at(&lock))?;
+    sync_dir(&temporary).map_err(at(&temporary))?;
+    fs::rename(&temporary, &target).map_err(at(&target))?;
+    sync_dir(root).map_err(at(root))
+}
+
+impl Store for DirStore {
+    fn create<'a>(
+        &'a self,
+        id: &'a SessionId,
+        lines: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        let (root, id, lines) = (self.root.clone(), *id, lines.to_vec());
+        Box::pin(self.blocking(Some(id), StoreOp::Create, move || {
+            create_session(&root, id, &lines)
+        }))
+    }
+
+    fn read<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<Vec<u8>, StoreError>> {
+        let (path, id) = (self.session_dir(id).join(JOURNAL), *id);
+        Box::pin(self.blocking(Some(id), StoreOp::Read, move || {
+            fs::read(&path).map_err(io_error(StoreOp::Read, &path, id))
+        }))
+    }
+
+    fn append<'a>(
+        &'a self,
+        id: &'a SessionId,
+        lines: &'a [u8],
+        durability: Durability,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        let (path, id, lines) = (self.session_dir(id).join(JOURNAL), *id, lines.to_vec());
+        Box::pin(self.blocking(Some(id), StoreOp::Append, move || {
+            let error = || io_error(StoreOp::Append, &path, id);
+            let mut file = OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .map_err(error())?;
+            file.write_all(&lines).map_err(error())?;
+            if durability == Durability::Synced {
+                file.sync_data().map_err(error())?;
+            }
+            Ok(())
+        }))
+    }
+
+    fn truncate<'a>(
+        &'a self,
+        id: &'a SessionId,
+        len: Bytes,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        let (path, id) = (self.session_dir(id).join(JOURNAL), *id);
+        Box::pin(self.blocking(Some(id), StoreOp::Truncate, move || {
+            let error = || io_error(StoreOp::Truncate, &path, id);
+            let file = OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .map_err(error())?;
+            let current = Bytes::new(file.metadata().map_err(error())?.len());
+            if len > current {
+                return Err(StoreError::BadLength {
+                    session: id,
+                    to: len,
+                    len: current,
+                });
+            }
+            file.set_len(len.get()).map_err(error())?;
+            file.sync_all().map_err(error())
+        }))
+    }
+
+    fn lock<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<StoreLock, StoreError>> {
+        let (path, id) = (self.session_dir(id).join(LOCK), *id);
+        Box::pin(self.blocking(Some(id), StoreOp::Lock, move || {
+            let error = || io_error(StoreOp::Lock, &path, id);
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .map_err(error())?;
+            match file.try_lock() {
+                Ok(()) => Ok(StoreLock::new(file)),
+                Err(TryLockError::WouldBlock) => Err(StoreError::Locked { session: id }),
+                Err(TryLockError::Error(source)) => Err(error()(source)),
+            }
+        }))
+    }
+
+    fn list(&self) -> BoxFuture<'_, Result<Vec<SessionId>, StoreError>> {
+        let root = self.root.clone();
+        Box::pin(self.blocking(None, StoreOp::List, move || list_sessions(&root)))
+    }
+}
+
+/// The session directories under `root`, in id order. A name that is not a session id (a temporary directory, a file
+/// the host keeps beside them) is not a session; a missing root holds none.
+fn list_sessions(root: &Path) -> Result<Vec<SessionId>, StoreError> {
+    let error = |source| StoreError::Io {
+        op: StoreOp::List,
+        path: root.to_path_buf(),
+        source,
+    };
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(error(source)),
+    };
+    let mut sessions = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(error)?;
+        let is_dir = entry.file_type().map_err(error)?.is_dir();
+        let id = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok());
+        if let (true, Some(id)) = (is_dir, id) {
+            sessions.push(id);
+        }
+    }
+    sessions.sort_unstable();
+    Ok(sessions)
+}

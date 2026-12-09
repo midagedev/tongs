@@ -6,5 +6,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[dependencies]
+ring.workspace = true
+serde = { workspace = true, features = ["std", "derive"] }
+# `raw_value`: a header's tool specs and render settings are kept as the bytes sent, never re-rendered (design §3.1).
+serde_json = { workspace = true, features = ["std", "raw_value"] }
+thiserror = { workspace = true, features = ["std"] }
+# `rt` for `spawn_blocking` (DirStore's file work), `sync` for the per-session gate that orders it.
+tokio = { workspace = true, features = ["rt", "sync"] }
+
+[dev-dependencies]
+proptest = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync"] }
+
 [lints]
 workspace = true

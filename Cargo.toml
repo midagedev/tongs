@@ -22,12 +22,22 @@ http-body-util = "0.1"
 hyper = { version = "1", default-features = false }
 # hyper-util: MIT. `TokioIo`, the adapter that lets hyper serve a tokio TCP stream.
 hyper-util = { version = "0.1", default-features = false }
+# proptest: MIT OR Apache-2.0. tongs-core's property tests of the projection (a test dependency only): generated paths
+# with shrinking, so a failing case comes back as the smallest path that breaks the rule. `std` only, no fork; the
+# test turns its failure file off.
+proptest = { version = "1", default-features = false }
+# ring: Apache-2.0 AND ISC. SHA-256 for the prefix digest and the operating system's randomness for the id seat; the
+# same crate is the TLS provider the HTTP client is given (design §4.1), so the tree carries one crypto library.
+ring = { version = "0.17", default-features = false }
 # serde: MIT OR Apache-2.0. Typed request parsing and the typed response shapes of the fake (field order is the wire
 # order, R23).
 serde = { version = "1", default-features = false }
 # serde_json: MIT OR Apache-2.0. The JSON the fake reads and writes; its sorted-key `Value` is the canonical render the
 # fake's prefix model counts.
 serde_json = { version = "1", default-features = false }
+# thiserror: MIT OR Apache-2.0. Derives `Display` and `Error` for tongs-core's error enums (R3 allows it), so each
+# variant's `<name>: <what> — <next step>` text sits on the variant it describes.
+thiserror = { version = "2", default-features = false }
 # tokio: MIT. The async runtime and TCP listener (AGENTS.md: async is tokio).
 tokio = { version = "1", default-features = false }
 

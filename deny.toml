@@ -1,8 +1,16 @@
 # cargo-deny policy (R35). CI runs `cargo deny check licenses`; `just deny` runs the same.
 
 [graph]
-# The tree as `cargo clippy --all-features` builds it, for every target (the Windows and WASI crates count too).
+# The tree as `cargo clippy --all-features` builds it, for the targets tongs ships to: macOS on both CPUs, Linux on
+# both, Windows on x86-64. A crate only another target pulls in (WASI, other Windows toolchains) is not checked.
 all-features = true
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+]
 
 [licenses]
 # AGENTS.md: "MIT, Apache-2.0, BSD, ISC, Zlib or Unicode". An entry is allowed because AGENTS.md names it; the comment
@@ -10,10 +18,11 @@ all-features = true
 # adds the dependency, with the dependency and the reason.
 allow = [
     "MIT",          # the workspace's own; tokio, hyper, http, bytes, mio; the pick for memchr (`Unlicense OR MIT`)
-    "Apache-2.0",   # the other half of `MIT OR Apache-2.0`: serde, serde_json, libc, itoa, quote, syn, socket2
+    "Apache-2.0",   # the other half of `MIT OR Apache-2.0`: serde, serde_json, libc, itoa, quote, syn, socket2; and
+                    # ring's `Apache-2.0 AND ISC`
     "BSD-2-Clause", # named by AGENTS.md; nothing in the tree carries it today
     "BSD-3-Clause", # named by AGENTS.md; nothing in the tree carries it today
-    "ISC",          # named by AGENTS.md; nothing in the tree carries it today
+    "ISC",          # ring (`Apache-2.0 AND ISC`, its BoringSSL-derived code) and untrusted, ring's input reader
     "Zlib",         # named by AGENTS.md; nothing in the tree carries it today
     "Unicode-3.0",  # unicode-ident's data tables (`(MIT OR Apache-2.0) AND Unicode-3.0`)
 ]

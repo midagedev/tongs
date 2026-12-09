@@ -1,5 +1,5 @@
-# The four commands of AGENTS.md "Verification", and the licence check (R35), on every pull request and every push to
-# main. The toolchain is the one rust-toolchain.toml pins. The fake server runs in-process on loopback: no engine and no
+# The commands of AGENTS.md "Verification" (R2's grep with its self-test among them), and the licence check (R35), on
+# every pull request and every push to main. The toolchain is the one rust-toolchain.toml pins. The fake server runs in-process on loopback: no engine and no
 # network beyond crates.io.
 name: ci
 
@@ -21,6 +21,13 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  asserts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/check-asserts.sh --self-test
+      - run: tools/check-asserts.sh
+
   fmt:
     runs-on: ubuntu-latest
     steps:

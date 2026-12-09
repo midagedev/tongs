@@ -1,0 +1,868 @@
+#![cfg(test)]
+//! The journal on both stores (design §3.3, §3.5, §6.2): heads replayed from entries, the repair at every byte of a
+//! torn last line, a damaged line refused by name, the sync points, a dropped write and what the next call sees, the
+//! lock, and the store listing.
+
+mod common;
+#[path = "common/disk.rs"]
+mod disk;
+
+use std::future::Future;
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+
+use common::{PathBuilder, assistant, header, tool, user};
+use disk::{TempDir, lines};
+use tongs_core::BoxFuture;
+use tongs_core::engine::CallId;
+use tongs_core::entry::{
+    ApproverKind, Entry, EntryBody, HeadEntry, HeadName, Kind, PolicyEntry, PolicyEvent,
+    StartedEntry, ToolResult,
+};
+use tongs_core::ids::{EntryId, RandomIds, SessionId};
+use tongs_core::journal::{Journal, JournalError, Repair, RepairedCall};
+use tongs_core::projection::ProjectionError;
+use tongs_core::store::{DirStore, Durability, MemStore, Store, StoreError, StoreLock, StoreOp};
+use tongs_core::tree::TreeError;
+use tongs_core::units::Bytes;
+
+fn session(n: u64) -> SessionId {
+    SessionId::from_bytes(u128::from(n).to_be_bytes())
+}
+
+/// A side or off-path entry hanging off the path's tip.
+fn side(p: &mut PathBuilder, body: EntryBody) -> Entry {
+    p.entry(p.tip, body)
+}
+
+fn started(entry: EntryId, call: &str) -> EntryBody {
+    EntryBody::Started(StartedEntry {
+        entry,
+        call: CallId::new(call),
+    })
+}
+
+/// A store of each kind; the `TempDir` keeps a `DirStore`'s root alive.
+fn stores() -> Vec<(&'static str, Arc<dyn Store>, Option<TempDir>)> {
+    let dir = TempDir::new();
+    let on_disk: Arc<dyn Store> = Arc::new(DirStore::new(dir.path().join("sessions")));
+    vec![
+        ("MemStore", Arc::new(MemStore::new()), None),
+        ("DirStore", on_disk, Some(dir)),
+    ]
+}
+
+#[tokio::test]
+async fn heads_are_replayed_from_entries() {
+    for (name, store, _dir) in stores() {
+        let mut path = PathBuilder::new();
+        let root = path.path(header("s"));
+        let question = path.path(user("q"));
+        let answer = path.path(assistant("a", &[]));
+        let mut journal = Journal::create(Arc::clone(&store), session(1), root)
+            .await
+            .unwrap();
+        for entry in [question.clone(), answer.clone()] {
+            journal.append(entry, Durability::Written).await.unwrap();
+        }
+        // Switch to a new head at the question, then answer differently there.
+        let switch = side(
+            &mut path,
+            EntryBody::Head(HeadEntry {
+                name: HeadName::new("retry").unwrap(),
+                to: question.id,
+            }),
+        );
+        journal.append(switch, Durability::Written).await.unwrap();
+        path.tip = Some(question.id);
+        let other = path.path(assistant("b", &[]));
+        journal
+            .append(other.clone(), Durability::Written)
+            .await
+            .unwrap();
+        drop(journal);
+
+        let (journal, repair) =
+            Journal::open(Arc::clone(&store), session(1), &path.clock, &path.ids)
+                .await
+                .unwrap();
+        assert!(repair.is_clean(), "{name}: a whole journal needs no repair");
+        let tree = journal.tree();
+        assert_eq!(
+            tree.active().as_str(),
+            "retry",
+            "{name}: a head entry makes its head active"
+        );
+        assert_eq!(
+            tree.active_entry(),
+            other.id,
+            "{name}: a path entry off the active head advances it"
+        );
+        let heads: Vec<_> = tree
+            .heads()
+            .map(|(name, id)| (name.as_str().to_owned(), id))
+            .collect();
+        assert_eq!(
+            heads,
+            vec![
+                ("main".to_owned(), answer.id),
+                ("retry".to_owned(), other.id)
+            ],
+            "{name}: main stays where it was; nothing but a head entry or its own path moves a head"
+        );
+        let path_ids: Vec<_> = tree.path().iter().map(|entry| entry.id).collect();
+        assert_eq!(
+            path_ids,
+            vec![tree.entries()[0].id, question.id, other.id],
+            "{name}: the active path runs from the root through the branch"
+        );
+    }
+}
+
+/// A torn-line case: a whole journal whose last line is cut at every byte, and the calls the repair must answer when
+/// that line survives whole and when it does not.
+struct Torn {
+    name: &'static str,
+    entries: Vec<Entry>,
+    whole: Vec<(&'static str, ToolResult)>,
+    cut: Vec<(&'static str, ToolResult)>,
+}
+
+/// Three journals whose last line is an assistant entry with calls, a `started` mark and a `tool` entry.
+fn torn_cases() -> Vec<Torn> {
+    let mut p = PathBuilder::new();
+    let (h, u) = (p.path(header("s")), p.path(user("q")));
+    let a = p.path(assistant("", &["a", "b", "c"]));
+    let tool_a = p.path(tool("a", "A"));
+    let started_b = side(&mut p, started(a.id, "b"));
+    let tool_b = p.path(tool("b", "B"));
+    let not_run = || ToolResult::NotRun;
+    vec![
+        Torn {
+            name: "an assistant entry with calls",
+            entries: vec![h.clone(), u.clone(), a.clone()],
+            whole: vec![("a", not_run()), ("b", not_run()), ("c", not_run())],
+            cut: vec![],
+        },
+        Torn {
+            name: "a started mark",
+            entries: vec![
+                h.clone(),
+                u.clone(),
+                a.clone(),
+                tool_a.clone(),
+                started_b.clone(),
+            ],
+            whole: vec![("b", ToolResult::Interrupted), ("c", not_run())],
+            cut: vec![("b", not_run()), ("c", not_run())],
+        },
+        Torn {
+            name: "a tool entry",
+            entries: vec![h, u, a, tool_a, started_b, tool_b],
+            whole: vec![("c", not_run())],
+            cut: vec![("b", ToolResult::Interrupted), ("c", not_run())],
+        },
+    ]
+}
+
+fn repaired(calls: &[(&str, ToolResult)]) -> Vec<RepairedCall> {
+    calls
+        .iter()
+        .map(|(call, result)| RepairedCall {
+            call: CallId::new(*call),
+            result: result.clone(),
+        })
+        .collect()
+}
+
+/// Opens every cut of every case's last line on `store`, then opens each again. The cuts run as concurrent tasks,
+/// each on its own session, so a disk's syncs overlap.
+async fn torn_last_line_on(name: &'static str, store: Arc<dyn Store>) {
+    let mut cuts = tokio::task::JoinSet::new();
+    let mut n = 0;
+    for case in torn_cases() {
+        let (prefix, last) = case.entries.split_at(case.entries.len() - 1);
+        let (prefix, last) = (lines(prefix), lines(last));
+        for keep in 0..=last.len() {
+            n += 1;
+            let whole = keep == last.len();
+            let expected = repaired(if whole { &case.whole } else { &case.cut });
+            let what = format!("{name}, {}, {keep} of {} bytes kept", case.name, last.len());
+            let (store, prefix, last) = (Arc::clone(&store), prefix.clone(), last.clone());
+            cuts.spawn(open_cut(
+                store,
+                session(n),
+                prefix,
+                last,
+                keep,
+                expected,
+                what,
+            ));
+        }
+    }
+    while let Some(done) = cuts.join_next().await {
+        done.unwrap();
+    }
+}
+
+/// Plants `prefix` and the first `keep` bytes of `last` as a session, opens it twice and checks each repair.
+async fn open_cut(
+    store: Arc<dyn Store>,
+    id: SessionId,
+    prefix: Vec<u8>,
+    last: Vec<u8>,
+    keep: usize,
+    expected: Vec<RepairedCall>,
+    what: String,
+) {
+    let mut planted = prefix.clone();
+    planted.extend_from_slice(&last[..keep]);
+    store.create(&id, &planted).await.unwrap();
+
+    // Fresh random ids for the repair's entries: the planted ones count from 1.
+    let (clock, ids) = (PathBuilder::new().clock, RandomIds::new().unwrap());
+    let (journal, repair) = Journal::open(Arc::clone(&store), id, &clock, &ids)
+        .await
+        .unwrap();
+    let whole = keep == last.len();
+    let cut = if whole { 0 } else { keep };
+    assert_eq!(
+        repair.cut,
+        Bytes::of_len(cut),
+        "{what}: exactly the bytes after the last newline are cut"
+    );
+    assert_eq!(
+        repair.calls, expected,
+        "{what}: each unanswered call is answered in call order, interrupted only if started"
+    );
+    let on_store = store.read(&id).await.unwrap();
+    assert_eq!(
+        journal.len(),
+        Bytes::of_len(on_store.len()),
+        "{what}: the journal knows its length"
+    );
+    let kept = if whole {
+        prefix.len() + last.len()
+    } else {
+        prefix.len()
+    };
+    assert_eq!(
+        &on_store[..kept],
+        &planted[..kept],
+        "{what}: everything before the torn line is untouched"
+    );
+    drop(journal);
+
+    let (again, second) = Journal::open(Arc::clone(&store), id, &clock, &ids)
+        .await
+        .unwrap();
+    assert_eq!(
+        second,
+        Repair::default(),
+        "{what}: a second open repairs nothing"
+    );
+    assert_eq!(
+        store.read(&id).await.unwrap(),
+        on_store,
+        "{what}: and writes nothing"
+    );
+    assert!(
+        again.tree().path().len() >= 2,
+        "{what}: the repaired path reads"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torn_last_line_is_cut_at_every_byte_in_memory() {
+    torn_last_line_on("MemStore", Arc::new(MemStore::new())).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torn_last_line_is_cut_at_every_byte_on_disk() {
+    let dir = TempDir::new();
+    torn_last_line_on(
+        "DirStore",
+        Arc::new(DirStore::new(dir.path().join("sessions"))),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_damaged_whole_line_is_refused_by_name_and_left_alone() {
+    for (name, store, _dir) in stores() {
+        let mut p = PathBuilder::new();
+        let mut planted = lines(&[p.path(header("s"))]);
+        planted.extend_from_slice(b"{\"v\":1,\"kind\":\n");
+        planted.extend_from_slice(&lines(&[p.path(user("q"))]));
+        store.create(&session(1), &planted).await.unwrap();
+        let error = Journal::open(Arc::clone(&store), session(1), &p.clock, &p.ids)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                JournalError::Format(tongs_core::entry::FormatError::Malformed { line: 2, .. })
+            ),
+            "{name}: a whole line that is not an entry is malformed at its line, got {error:?}"
+        );
+        assert_eq!(
+            store.read(&session(1)).await.unwrap(),
+            planted,
+            "{name}: a damaged line is never cut, since cutting could lose history"
+        );
+    }
+}
+
+/// A store that records each append's durability and kinds, over a `MemStore`.
+#[derive(Default)]
+struct Recording {
+    inner: MemStore,
+    appends: Mutex<Vec<(Vec<Kind>, Durability)>>,
+}
+
+impl Store for Recording {
+    fn create<'a>(
+        &'a self,
+        id: &'a SessionId,
+        lines: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.create(id, lines)
+    }
+    fn read<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<Vec<u8>, StoreError>> {
+        self.inner.read(id)
+    }
+    fn append<'a>(
+        &'a self,
+        id: &'a SessionId,
+        lines: &'a [u8],
+        durability: Durability,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        let kinds = lines
+            .split(|&b| b == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| Entry::from_line(line, 1).unwrap().kind())
+            .collect();
+        self.appends.lock().unwrap().push((kinds, durability));
+        self.inner.append(id, lines, durability)
+    }
+    fn truncate<'a>(
+        &'a self,
+        id: &'a SessionId,
+        len: Bytes,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.truncate(id, len)
+    }
+    fn lock<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<StoreLock, StoreError>> {
+        self.inner.lock(id)
+    }
+    fn list(&self) -> BoxFuture<'_, Result<Vec<SessionId>, StoreError>> {
+        self.inner.list()
+    }
+}
+
+#[tokio::test]
+async fn started_head_and_policy_are_always_synced_and_a_repair_syncs_its_answers() {
+    let store = Arc::new(Recording::default());
+    let mut p = PathBuilder::new();
+    let mut journal = Journal::create(store.clone(), session(1), p.path(header("s")))
+        .await
+        .unwrap();
+    let policy = side(
+        &mut p,
+        EntryBody::Policy(PolicyEntry {
+            event: PolicyEvent::Start {
+                approver: ApproverKind::Ask,
+                env: vec![],
+            },
+        }),
+    );
+    journal.append(policy, Durability::Written).await.unwrap();
+    journal
+        .append(p.path(user("q")), Durability::Written)
+        .await
+        .unwrap();
+    let a = p.path(assistant("", &["a", "b"]));
+    let a_id = a.id;
+    journal.append(a, Durability::Synced).await.unwrap();
+    journal
+        .append(side(&mut p, started(a_id, "a")), Durability::Written)
+        .await
+        .unwrap();
+    journal
+        .append(p.path(tool("a", "A")), Durability::Synced)
+        .await
+        .unwrap();
+    drop(journal);
+    let (_journal, repair) = Journal::open(store.clone(), session(1), &p.clock, &p.ids)
+        .await
+        .unwrap();
+    assert_eq!(
+        repair.calls,
+        repaired(&[("b", ToolResult::NotRun)]),
+        "the unanswered call is repaired"
+    );
+
+    let appends = store.appends.lock().unwrap().clone();
+    assert_eq!(
+        appends,
+        vec![
+            (vec![Kind::Policy], Durability::Synced),
+            (vec![Kind::User], Durability::Written),
+            (vec![Kind::Assistant], Durability::Synced),
+            (vec![Kind::Started], Durability::Synced),
+            (vec![Kind::Tool], Durability::Synced),
+            (vec![Kind::Tool], Durability::Synced),
+        ],
+        "policy and started are synced though Written was asked; the caller's syncs are kept; a user entry is \
+         only written; the repair's answers are one synced append"
+    );
+}
+
+/// A store whose next armed append writes only its first `keep` bytes and then never returns, like a write cut off
+/// by a dropped future mid-way.
+#[derive(Default)]
+struct Tearing {
+    inner: MemStore,
+    keep: Mutex<Option<usize>>,
+}
+
+impl Store for Tearing {
+    fn create<'a>(
+        &'a self,
+        id: &'a SessionId,
+        lines: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.create(id, lines)
+    }
+    fn read<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<Vec<u8>, StoreError>> {
+        self.inner.read(id)
+    }
+    fn append<'a>(
+        &'a self,
+        id: &'a SessionId,
+        lines: &'a [u8],
+        durability: Durability,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        match self.keep.lock().unwrap().take() {
+            None => self.inner.append(id, lines, durability),
+            Some(keep) => Box::pin(async move {
+                self.inner.append(id, &lines[..keep], durability).await?;
+                std::future::pending().await
+            }),
+        }
+    }
+    fn truncate<'a>(
+        &'a self,
+        id: &'a SessionId,
+        len: Bytes,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.truncate(id, len)
+    }
+    fn lock<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<StoreLock, StoreError>> {
+        self.inner.lock(id)
+    }
+    fn list(&self) -> BoxFuture<'_, Result<Vec<SessionId>, StoreError>> {
+        self.inner.list()
+    }
+}
+
+/// Polls `future` once.
+fn poll_once<F: Future>(future: F) -> Poll<F::Output> {
+    let mut future = pin!(future);
+    future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+}
+
+#[tokio::test]
+async fn a_dropped_append_unsettles_the_journal_until_settle_cuts_its_torn_line() {
+    let store = Arc::new(Tearing::default());
+    let mut p = PathBuilder::new();
+    let mut journal = Journal::create(store.clone(), session(1), p.path(header("s")))
+        .await
+        .unwrap();
+    let before = journal.len();
+
+    // Dropped before its first poll: nothing ran, nothing to settle.
+    drop(journal.append(p.path(user("never")), Durability::Written));
+    assert!(
+        !journal.is_unsettled(),
+        "a future never polled wrote nothing and unsettles nothing"
+    );
+    p.tip = Some(journal.tree().active_entry());
+
+    *store.keep.lock().unwrap() = Some(10);
+    let torn = p.path(user("torn"));
+    assert!(
+        poll_once(journal.append(torn, Durability::Written)).is_pending(),
+        "the torn write never returns"
+    );
+    assert!(
+        journal.is_unsettled(),
+        "a write dropped mid-way leaves the journal unsettled"
+    );
+    p.tip = Some(journal.tree().active_entry());
+    let refused = journal
+        .append(p.path(user("next")), Durability::Written)
+        .await;
+    assert!(
+        matches!(refused, Err(JournalError::Unsettled { .. })),
+        "an append after a dropped one is refused until settled, got {refused:?}"
+    );
+
+    let repair = journal.settle(&p.clock, &p.ids).await.unwrap();
+    assert_eq!(repair.cut, Bytes::new(10), "settle cuts the 10 torn bytes");
+    assert_eq!(
+        journal.len(),
+        before,
+        "and the journal is back to its whole lines"
+    );
+    p.tip = Some(journal.tree().active_entry());
+    journal
+        .append(p.path(user("after")), Durability::Written)
+        .await
+        .unwrap();
+    assert_eq!(
+        journal.tree().path().len(),
+        2,
+        "appends work again after the settle"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_disk_a_dropped_append_already_on_the_pool_lands_whole_before_the_next_operation() {
+    let dir = TempDir::new();
+    let store: Arc<dyn Store> = Arc::new(DirStore::new(dir.path().join("sessions")));
+    for round in 0..20 {
+        let mut p = PathBuilder::new();
+        let root = p.path(header("s"));
+        let root_line = lines(std::slice::from_ref(&root));
+        let mut journal = Journal::create(Arc::clone(&store), session(round + 1), root)
+            .await
+            .unwrap();
+        let dropped = p.path(user("dropped"));
+        let dropped_id = dropped.id;
+        let dropped_line = lines(std::slice::from_ref(&dropped));
+        assert!(
+            poll_once(journal.append(dropped, Durability::Synced)).is_pending(),
+            "round {round}: the write is on the blocking pool when the future is dropped"
+        );
+        // The session's gate is held by the write itself, so settle's read waits for it to finish.
+        let repair = journal.settle(&p.clock, &p.ids).await.unwrap();
+        assert_eq!(
+            repair,
+            Repair::default(),
+            "round {round}: a write on the pool finishes whole"
+        );
+        assert!(
+            journal.tree().get(dropped_id).is_some(),
+            "round {round}: the next operation sees the dropped write, which it waited for"
+        );
+        p.tip = Some(journal.tree().active_entry());
+        let later = p.path(user("later"));
+        let later_line = lines(std::slice::from_ref(&later));
+        journal.append(later, Durability::Written).await.unwrap();
+        assert_eq!(
+            store.read(&session(round + 1)).await.unwrap(),
+            [root_line, dropped_line, later_line].concat(),
+            "round {round}: the lines are in the order their writes started"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_session_open_elsewhere_is_locked_and_still_viewable() {
+    for (name, store, _dir) in stores() {
+        let mut p = PathBuilder::new();
+        let journal = Journal::create(Arc::clone(&store), session(1), p.path(header("s")))
+            .await
+            .unwrap();
+        let second = Journal::open(Arc::clone(&store), session(1), &p.clock, &p.ids).await;
+        assert!(
+            matches!(second, Err(JournalError::Store(StoreError::Locked { .. }))),
+            "{name}: a second open is refused as locked, got {second:?}"
+        );
+        let view = Journal::view(store.as_ref(), session(1)).await.unwrap();
+        assert_eq!(
+            view.entries().len(),
+            1,
+            "{name}: a view reads without the lock"
+        );
+        drop(journal);
+        assert!(
+            Journal::open(Arc::clone(&store), session(1), &p.clock, &p.ids)
+                .await
+                .is_ok(),
+            "{name}: the lock goes with the journal that held it"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_entry_that_breaks_the_tree_is_refused_before_it_is_written() {
+    for (name, store, _dir) in stores() {
+        let mut p = PathBuilder::new();
+        let mut journal = Journal::create(Arc::clone(&store), session(1), p.path(header("s")))
+            .await
+            .unwrap();
+        let q = p.path(user("q"));
+        let q_id = q.id;
+        journal.append(q, Durability::Written).await.unwrap();
+        let length = store.read(&session(1)).await.unwrap().len();
+
+        p.tip = Some(q_id);
+        let mut stray = p.path(user("stray"));
+        stray.parent = Some(EntryId::from_bytes([9; 16]));
+        let refused = journal.append(stray, Durability::Written).await;
+        assert!(
+            matches!(
+                refused,
+                Err(JournalError::Tree(TreeError::UnknownParent { line: 3, .. }))
+            ),
+            "{name}: an unknown parent is refused at the line it would have been, got {refused:?}"
+        );
+        p.tip = Some(journal.tree().entries()[0].id);
+        let off_head = side(&mut p, started(q_id, "x"));
+        let refused = journal.append(off_head, Durability::Written).await;
+        assert!(
+            matches!(
+                refused,
+                Err(JournalError::Tree(TreeError::SideOffHead { .. }))
+            ),
+            "{name}: a side entry must hang off the active head's entry, got {refused:?}"
+        );
+        assert_eq!(
+            store.read(&session(1)).await.unwrap().len(),
+            length,
+            "{name}: a refused entry writes nothing"
+        );
+        assert!(
+            !journal.is_unsettled(),
+            "{name}: and leaves the journal settled"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_entry_that_breaks_guarantee_one_is_refused_before_it_is_written() {
+    for (name, store, _dir) in stores() {
+        let mut p = PathBuilder::new();
+        let mut journal = Journal::create(Arc::clone(&store), session(1), p.path(header("s")))
+            .await
+            .unwrap();
+        journal
+            .append(p.path(user("q")), Durability::Written)
+            .await
+            .unwrap();
+        let calls = p.path(assistant("", &["a", "b"]));
+        let calls_id = calls.id;
+        journal.append(calls, Durability::Synced).await.unwrap();
+
+        let length = store.read(&session(1)).await.unwrap().len();
+        let refused = journal
+            .append(p.path(user("too soon")), Durability::Written)
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(JournalError::Path(ProjectionError::UnansweredCalls { .. }))
+            ),
+            "{name}: a user entry while calls wait is refused, got {refused:?}"
+        );
+        p.tip = Some(calls_id);
+        let refused = journal
+            .append(p.path(tool("b", "B")), Durability::Written)
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(JournalError::Path(ProjectionError::UnexpectedTool { .. }))
+            ),
+            "{name}: a result out of call order is refused, got {refused:?}"
+        );
+        assert_eq!(
+            store.read(&session(1)).await.unwrap().len(),
+            length,
+            "{name}: a refused entry writes nothing"
+        );
+
+        p.tip = Some(calls_id);
+        for call in ["a", "b"] {
+            journal
+                .append(p.path(tool(call, "out")), Durability::Synced)
+                .await
+                .unwrap();
+        }
+        journal
+            .append(p.path(user("now")), Durability::Written)
+            .await
+            .unwrap();
+        let main = journal.tree().active_entry();
+
+        // A branch off the assistant entry is checked along its own path, where both calls still wait.
+        let length = store.read(&session(1)).await.unwrap().len();
+        p.tip = Some(calls_id);
+        let refused = journal
+            .append(p.path(user("a branch")), Durability::Written)
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(JournalError::Path(ProjectionError::UnansweredCalls { .. }))
+            ),
+            "{name}: a branch that skips the calls is refused, got {refused:?}"
+        );
+        assert_eq!(
+            store.read(&session(1)).await.unwrap().len(),
+            length,
+            "{name}: and writes nothing"
+        );
+        p.tip = Some(calls_id);
+        journal
+            .append(p.path(tool("a", "other")), Durability::Synced)
+            .await
+            .unwrap();
+        assert_eq!(
+            journal.tree().active_entry(),
+            main,
+            "{name}: a branch leaves the active head where it was"
+        );
+
+        drop(journal);
+        let (reopened, repair) = Journal::open(Arc::clone(&store), session(1), &p.clock, &p.ids)
+            .await
+            .unwrap();
+        assert!(
+            repair.is_clean(),
+            "{name}: what append accepted opens without repair"
+        );
+        assert_eq!(
+            reopened.tree().path().len(),
+            6,
+            "{name}: header, user, assistant, two tools, user"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_store_lists_its_sessions_in_id_order() {
+    for (name, store, dir) in stores() {
+        let mut p = PathBuilder::new();
+        let root = lines(&[p.path(header("s"))]);
+        for n in [3, 1, 2] {
+            store.create(&session(n), &root).await.unwrap();
+        }
+        if let Some(dir) = &dir {
+            std::fs::create_dir_all(dir.path().join("sessions").join(".tmp-junk")).unwrap();
+            std::fs::write(dir.path().join("sessions").join("notes.txt"), b"x").unwrap();
+        }
+        assert_eq!(
+            store.list().await.unwrap(),
+            vec![session(1), session(2), session(3)],
+            "{name}: sessions in id order; other names under the root are not sessions"
+        );
+        let again = store.create(&session(2), &root).await;
+        assert!(
+            matches!(again, Err(StoreError::Exists { .. })),
+            "{name}: a taken id is refused, got {again:?}"
+        );
+    }
+    let missing = DirStore::new(TempDir::new().path().join("never-made"));
+    assert_eq!(
+        missing.list().await.unwrap(),
+        vec![],
+        "a missing root holds no sessions"
+    );
+}
+
+/// Whether `text` has the shape `<name>: <what> — <next step>`, `name` in snake case.
+fn named(text: &str) -> bool {
+    let Some((name, rest)) = text.split_once(": ") else {
+        return false;
+    };
+    let snake = !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    rest.rsplit_once(" — ")
+        .is_some_and(|(what, next)| snake && !what.is_empty() && !next.trim().is_empty())
+}
+
+#[test]
+fn every_store_tree_and_journal_error_names_itself_and_a_next_step() {
+    let id = EntryId::from_bytes([1; 16]);
+    let texts = [
+        StoreError::NotFound {
+            session: session(1),
+        }
+        .to_string(),
+        StoreError::Exists {
+            session: session(1),
+        }
+        .to_string(),
+        StoreError::Locked {
+            session: session(1),
+        }
+        .to_string(),
+        StoreError::BadLength {
+            session: session(1),
+            to: Bytes::new(9),
+            len: Bytes::new(3),
+        }
+        .to_string(),
+        StoreError::Io {
+            op: StoreOp::Append,
+            path: "/x".into(),
+            source: std::io::Error::other("disk full"),
+        }
+        .to_string(),
+        StoreError::NoRuntime.to_string(),
+        StoreError::ShutDown { op: StoreOp::Read }.to_string(),
+        TreeError::BadRoot {
+            line: 1,
+            kind: Kind::User,
+            parent: None,
+        }
+        .to_string(),
+        TreeError::SecondRoot { line: 2, id }.to_string(),
+        TreeError::DuplicateId { line: 2, id }.to_string(),
+        TreeError::UnknownParent {
+            line: 2,
+            id,
+            parent: id,
+        }
+        .to_string(),
+        TreeError::ParentOffPath {
+            line: 2,
+            id,
+            parent: id,
+            parent_kind: Kind::Head,
+        }
+        .to_string(),
+        TreeError::SideOffHead {
+            line: 2,
+            kind: Kind::Started,
+            parent: id,
+            head: id,
+        }
+        .to_string(),
+        TreeError::BadHeadTarget {
+            line: 2,
+            name: HeadName::main(),
+            to: id,
+        }
+        .to_string(),
+        JournalError::Empty {
+            session: session(1),
+        }
+        .to_string(),
+        JournalError::Unsettled {
+            session: session(1),
+        }
+        .to_string(),
+    ];
+    for text in texts {
+        assert!(
+            named(&text),
+            "`{text}` has the shape <name>: <what> — <next step>"
+        );
+    }
+}
