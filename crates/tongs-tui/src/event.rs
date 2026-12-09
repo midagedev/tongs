@@ -69,17 +69,16 @@ pub enum UiVerdict {
     },
     /// Reuse fell below the floor on an engine others share.
     Unknown,
-    /// There is no floor to compare with.
-    NoFloor,
-    /// The engine reported no counts.
-    NotReported,
 }
 
 /// What it costs to move to a node: tokens the engine would re-read, and seconds once the engine's rate is a fact.
+/// A price is an upper bound: the engine re-reads at most this many and may keep more than the core can prove, so the
+/// UI writes it `≤ 14k`; zero is exact ("warm"). `reread` is `None` when the core has no reuse fact for the node (the
+/// root, or an engine that does not report): the UI shows `?` and "price unknown", never a number it made up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Price {
-    /// Tokens to re-read; zero where the engine still holds the state.
-    pub reread: Tokens,
+    /// Tokens to re-read, at most; zero where the engine still holds the state; `None` when unknown.
+    pub reread: Option<Tokens>,
     /// The same in seconds; `None` until the engine's rate is known.
     pub seconds: Option<u32>,
 }
@@ -100,8 +99,116 @@ pub struct TreeNode {
     pub label: String,
     /// The turn number on its path, counted from 1.
     pub turn: u32,
+    /// Tokens on the path from the root through this node: the context a switch to it would hold; `None` when no
+    /// count the engine reported covers it (the UI shows `?`, never a number it made up).
+    pub tokens: Option<Tokens>,
     /// What switching to this node costs.
     pub price: Price,
+    /// The person's message that opened this node's turn, whole; `None` for a node no person wrote (it cannot be
+    /// edited into a branch).
+    pub prompt: Option<String>,
+}
+
+/// A saved session, as the session list shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SessionId(pub u64);
+
+/// One card of the session list: what the session is, where, and what resuming it costs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCard {
+    /// The session.
+    pub id: SessionId,
+    /// Its title (the first prompt's words, or a name it was given).
+    pub title: String,
+    /// The work folder, as the person would type it (`~/src/parser`).
+    pub folder: String,
+    /// The model it last ran on.
+    pub model: String,
+    /// Seconds since it last changed, counted by the core when it listed the sessions (the UI has no wall clock).
+    pub age_secs: u64,
+    /// Turns on its active path.
+    pub turns: u32,
+    /// Tokens on its active path.
+    pub tokens: Tokens,
+    /// What resuming it costs: zero re-read when the engine still holds it.
+    pub price: Price,
+}
+
+/// What a tool call that needs approval would do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Ask {
+    /// Run a command.
+    Command {
+        /// The command line, as the model wrote it.
+        command: String,
+        /// The folder it runs in, as the person would type it.
+        folder: Option<String>,
+    },
+    /// Change a file.
+    Diff {
+        /// The file, relative to the work folder.
+        path: String,
+        /// The change as a unified diff (`@@` hunk headers, `+`, `-` and context lines).
+        diff: String,
+    },
+    /// Anything else, in a few words.
+    Other {
+        /// What it would do.
+        summary: String,
+    },
+}
+
+impl Ask {
+    /// The ask in one line: the command, the path, or the summary.
+    #[must_use]
+    pub fn summary(&self) -> &str {
+        match self {
+            Ask::Command { command, .. } => command,
+            Ask::Diff { path, .. } => path,
+            Ask::Other { summary } => summary,
+        }
+    }
+}
+
+/// Why a turn ended. Each one but `Done` leaves a calm mark under what streamed: the answer above is partial.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "stop", rename_all = "snake_case")]
+pub enum Stop {
+    /// The answer is complete.
+    Done,
+    /// The turn was cancelled (the person pressed Esc, or the host stopped it); what streamed is a partial answer.
+    Cancelled,
+    /// The answer was cut short by something other than the person (`length limit`, `connection lost`).
+    Cut {
+        /// Why, in a few words.
+        why: String,
+    },
+}
+
+/// How a tool call ended. Only a call that ran and succeeded is drawn with a check.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ToolOutcome {
+    /// It ran to its end; a command's exit code, when it has one (non-zero is a failure).
+    Done {
+        /// The exit code.
+        exit: Option<i32>,
+    },
+    /// It could not do its work (`not_found`, `timeout`): the tool's own name for the failure.
+    Failed {
+        /// The failure's name.
+        name: String,
+    },
+    /// The person rejected it.
+    Rejected,
+    /// It was cancelled before it finished (the turn was stopped).
+    Cancelled,
+    /// It was stopped part-way by something other than the person.
+    Interrupted,
+    /// It never ran (an earlier call failed, or the turn ended first).
+    NotRun,
 }
 
 /// The conversation tree as the core sees it now. Parents come before their children.
@@ -117,6 +224,20 @@ pub struct TreeSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum UiEvent {
+    /// The session is open: the header names what serves it and where it works.
+    Opened {
+        /// The served model (`qwen3.8-27b`).
+        model: String,
+        /// The engine, by its kind (`bloomery`, `llama-server`).
+        engine: String,
+        /// The work folder, as the person would type it.
+        folder: String,
+    },
+    /// The saved sessions, newest first: the session list opens with them.
+    SessionsListed {
+        /// The sessions.
+        sessions: Vec<SessionCard>,
+    },
     /// A turn begins: the request is on its way.
     TurnStarted,
     /// More of the answer's text.
@@ -142,8 +263,11 @@ pub enum UiEvent {
     ToolFinished {
         /// The call's id.
         id: u64,
-        /// The exit code of a shell command; `None` for a tool without one.
-        exit: Option<i32>,
+        /// How it ended.
+        outcome: ToolOutcome,
+        /// How long it ran, when the core measured it; the UI's own clock (80 ms ticks) is used otherwise and shows no
+        /// time under a second.
+        took_ms: Option<u64>,
     },
     /// A tool call needs a person's decision.
     ApprovalRequested {
@@ -151,8 +275,11 @@ pub enum UiEvent {
         id: u64,
         /// The tool's name.
         tool: String,
-        /// What it would do (the command, the path).
-        summary: String,
+        /// What it would do.
+        ask: Ask,
+        /// What an "always" answer would cover, in words (the core's always key: the exact command, the tool and a
+        /// folder); `None` when the call offers no "always".
+        always: Option<String>,
     },
     /// The turn is waiting for something. `since` is when the wait began.
     Wait {
@@ -161,6 +288,9 @@ pub enum UiEvent {
         /// When it began, on the UI's clock.
         since: Mono,
     },
+    /// The wait is over (the first token came, the engine finished re-reading). Any output of the model ends a wait
+    /// for the first token, the engine or a retry by itself; this says so when there is no output to send yet.
+    WaitEnded,
     /// The core refused to do something; the UI says why and what to do next.
     Refusal {
         /// Why (`context_full`, `locked`).
@@ -168,21 +298,31 @@ pub enum UiEvent {
         /// What the person can do about it.
         next_step: String,
     },
-    /// What a turn's request reused and re-read.
+    /// What one request of the turn reused and re-read. A turn with tool calls makes several requests; each may
+    /// report, and the meter after the answer shows the last one's counts and how many requests there were. Without
+    /// counts no meter is drawn; without a verdict the meter shows the counts and no verdict word.
     Usage {
-        /// Tokens the engine reused.
-        reused: Tokens,
-        /// Tokens the engine re-read.
-        reread: Tokens,
-        /// How that compares with the floor.
-        verdict: UiVerdict,
+        /// Tokens the engine reused; `None` when the engine reported no counts.
+        reused: Option<Tokens>,
+        /// Tokens the engine re-read; `None` when the engine reported no counts.
+        reread: Option<Tokens>,
+        /// How that compares with the floor; `None` when there is no floor to compare with.
+        verdict: Option<UiVerdict>,
+    },
+    /// How much of the context window the conversation fills now, for the status line.
+    Context {
+        /// Tokens in use.
+        used: Tokens,
+        /// The window, when the engine says.
+        window: Option<Tokens>,
     },
     /// The conversation forked from an earlier turn.
     Forked {
         /// The turn the new branch starts after.
         from_turn: u32,
-        /// Tokens of the shared prefix the engine kept warm.
-        kept_tokens: Tokens,
+        /// Tokens of the shared prefix the engine kept warm, at least (the mirror of a price's bound: it may have kept
+        /// more, so the count, written plain, never claims more than was kept); `None` when the core has no reuse fact.
+        kept_tokens: Option<Tokens>,
     },
     /// The tree changed.
     TreeChanged {
@@ -193,13 +333,30 @@ pub enum UiEvent {
     Resumed {
         /// How many turns it holds.
         turns: u32,
-        /// Tokens the engine still holds warm; zero when cold.
-        warm: Tokens,
-        /// Tokens the engine will have to re-read before it answers.
-        will_reread: Tokens,
+        /// Tokens the engine still holds warm, at least (written plain: never more than it holds); zero when cold;
+        /// `None` when unknown.
+        warm: Option<Tokens>,
+        /// Tokens the engine will have to re-read before it answers, at most; `None` when unknown.
+        will_reread: Option<Tokens>,
         /// The same in seconds, once the engine's rate is known.
         seconds: Option<u32>,
     },
-    /// The turn is over (the answer is complete, or the turn stopped).
-    TurnEnded,
+    /// The turn is over: the run that answers one message, however many requests and tool calls it made. A message
+    /// the person queued while it ran is sent now (the UI returns its `Submit`).
+    TurnEnded {
+        /// Why: complete, or cancelled or cut with a partial answer.
+        stop: Stop,
+    },
+    /// The session's title, when the core names it (a new session's first prompt, a resumed session's title): the
+    /// status line shows it after the model and the context.
+    SessionTitled {
+        /// The title.
+        title: String,
+    },
+    /// A message of the person's, restored into the transcript (a resumed session) without starting a turn. A
+    /// restore sends each answer after it as deltas closed by `TurnEnded { stop: Done }`.
+    UserMessage {
+        /// The message.
+        text: String,
+    },
 }

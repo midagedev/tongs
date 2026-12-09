@@ -6,6 +6,7 @@
 //! have received.
 
 use crate::buffer::Buffer;
+use crate::event::NodeId;
 use crate::msg::{Effect, Msg};
 use crate::present::Presenter;
 use crate::state::{Config, State, commit, reduce};
@@ -61,6 +62,19 @@ impl Ui {
     #[must_use]
     pub fn tick_interval(&self) -> Option<u64> {
         self.state.tick_interval()
+    }
+
+    /// Whether an overlay or a waiting tool call holds the keys (see [`State::holds_keys`]): a host that routes keys
+    /// to more than the UI sends them here first while this is true.
+    #[must_use]
+    pub fn holds_keys(&self) -> bool {
+        self.state.holds_keys()
+    }
+
+    /// The node the tree overlay has selected, while it is open (see [`State::tree_selection`]).
+    #[must_use]
+    pub fn tree_selection(&self) -> Option<NodeId> {
+        self.state.tree_selection()
     }
 
     /// The state, to read.

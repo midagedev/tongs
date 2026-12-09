@@ -2,30 +2,36 @@
 source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 ↺ resumed · 12 turns
-  engine cold · re-read 14k (≈ 6 s)
+  engine cold · re-read ≤ 14k (≈ 6 s)
 
-──┬── fork @2 · 12k warm ───────────────
-⏎ send · ^T tree            … › add test
+──┬─────────────────────────────────────
+  ╰─ branch from turn 2 · 12k kept warm
+───────────────────────── … › add test ─
 › try a different approach
+  ⏎ send  ⇧⏎ newline  ^T tree
 --
-cursor (26, 5)
+cursor (26, 6)
 
 == styles, dark ==
-TrueColor: accent=Rgb(255, 159, 67) hot=Rgb(255, 214, 140) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Rgb(126, 200, 227) link=Rgb(126, 200, 227)
-Ansi256: accent=Indexed(214) hot=Indexed(222) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Indexed(117) link=Indexed(117)
-Ansi16: accent=Ansi(11) hot=Ansi(11) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
+Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
+Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) accent
- 1: [2..13) warn [13..35) dim
- 3: [0..25) accent [25..40) dim
- 4: [0..16) dim [28..32) dim [32..40) accent
- 5: [0..2) accent
+ 1: [2..13) cold [13..37) ash
+ 3: [0..2) faint [2..3) accent+bold [3..40) faint
+ 4: [0..23) accent+bold [23..26) faint [26..39) ash
+ 5: [0..25) faint [26..30) ash [30..38) accent [38..40) faint
+ 6: [0..2) accent+bold
+ 7: [4..8) ash [13..20) ash [25..29) ash
 
 == styles, light ==
-TrueColor: accent=Rgb(176, 86, 0) hot=Rgb(204, 51, 0) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Rgb(0, 106, 140) link=Rgb(0, 106, 140)
-Ansi256: accent=Indexed(130) hot=Indexed(166) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Indexed(31) link=Indexed(31)
-Ansi16: accent=Ansi(3) hot=Ansi(1) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
+Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
+Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) accent
- 1: [2..13) warn [13..35) dim
- 3: [0..25) accent [25..40) dim
- 4: [0..16) dim [28..32) dim [32..40) accent
- 5: [0..2) accent
+ 1: [2..13) cold [13..37) ash
+ 3: [0..2) faint [2..3) accent+bold [3..40) faint
+ 4: [0..23) accent+bold [23..26) faint [26..39) ash
+ 5: [0..25) faint [26..30) ash [30..38) accent [38..40) faint
+ 6: [0..2) accent+bold
+ 7: [4..8) ash [13..20) ash [25..29) ash

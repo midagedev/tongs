@@ -11,11 +11,13 @@
 //! ```text
 //! cargo run --release --example demo                      # play the bundled session, then type to it
 //! cargo run --release --example demo -- --log my.jsonl --speed 200 --theme light --depth 16 --reduced-motion
-//! cargo run --release --example demo -- --frame-time      # no terminal: time `view` on a 100k-token transcript
+//! cargo run --release --example demo -- --frame-time      # no terminal: time `view` on a 100k-token transcript,
+//!                                                         # an overlay and a filling meter
 //! ```
 //!
-//! Keys: type and press Enter to send (Alt-Enter or Ctrl-J adds a line), Ctrl-T opens the tree, Ctrl-Y copies the
-//! last answer, Ctrl-C interrupts or quits.
+//! Keys: type and press Enter to send (Alt-Enter or Ctrl-J adds a line), Esc stops a running answer, Ctrl-T opens the
+//! tree (`e` edits the selected turn into a branch), Ctrl-O lists sessions, Ctrl-Y copies the last answer, Ctrl-C
+//! interrupts or quits.
 
 use crossterm::event::{self, Event, KeyCode as CtKey, KeyEventKind, KeyModifiers};
 use std::fmt;
@@ -24,8 +26,9 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tongs_tui::{
-    Buffer, Config, Depth, Effect, Key, KeyCode, LogError, Mods, Mono, Motion, Msg, Pacer, Theme,
-    Ui, UiEvent, copy_to_clipboard, decode, setup, teardown, view,
+    Buffer, Config, Depth, Effect, Key, KeyCode, LogError, Mods, Mono, Motion, Msg, NodeId, Pacer,
+    Price, SessionCard, SessionId, Stop, Theme, Tokens, TreeNode, TreeSnapshot, Ui, UiEvent,
+    UiVerdict, copy_to_clipboard, decode, setup, teardown, view,
 };
 
 const BUNDLED_LOG: &str = include_str!("../demo/session.jsonl");
@@ -231,22 +234,37 @@ fn clock(start: Instant, speed: u64) -> Mono {
     )
 }
 
-/// What the demo does about an effect: it has no engine, so a sent text is answered with an echo.
-fn handle(effect: Effect, ui: &mut Ui, out: &mut impl Write) -> io::Result<bool> {
-    match effect {
-        Effect::Quit => return Ok(true),
-        Effect::Bell => out.write_all(b"\x07")?,
-        Effect::Copy { text } => out.write_all(&copy_to_clipboard(&text))?,
-        Effect::Submit { text } => {
-            ui.apply(Msg::Event(UiEvent::TextDelta {
-                text: format!("(demo) you sent: {text}"),
-            }));
-            ui.apply(Msg::Event(UiEvent::TurnEnded));
-        }
-        Effect::Interrupt => {
-            ui.apply(Msg::Event(UiEvent::TurnEnded));
-        }
-        Effect::Decide { .. } | Effect::SwitchTo { .. } => {}
+/// What the demo does about an effect. While the recorded session plays, the log already holds the core's answers, so
+/// only the terminal's own effects (quit, bell, copy) are carried out. After it, the demo has no engine: a sent text is
+/// answered with an echo, a stop ends the turn as stopped, and what needs a core rings the bell.
+fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> io::Result<bool> {
+    // The events this stand-in core answers with can ask for more (a turn's end sends the next queued message), so
+    // their effects are handled too, in order, until none is left.
+    let mut pending = std::collections::VecDeque::from([(effect, scripted)]);
+    while let Some((effect, scripted)) = pending.pop_front() {
+        let answer = match effect {
+            Effect::Quit => return Ok(true),
+            Effect::Bell | Effect::ListSessions => {
+                out.write_all(b"\x07")?;
+                Vec::new()
+            }
+            Effect::Copy { text } => {
+                out.write_all(&copy_to_clipboard(&text))?;
+                Vec::new()
+            }
+            _ if scripted => Vec::new(),
+            Effect::Submit { text } | Effect::Edit { text, .. } => {
+                ui.apply(Msg::Event(UiEvent::TextDelta {
+                    text: format!("(demo) you sent: {text}"),
+                }));
+                ui.apply(Msg::Event(UiEvent::TurnEnded { stop: Stop::Done }))
+            }
+            Effect::Interrupt => ui.apply(Msg::Event(UiEvent::TurnEnded {
+                stop: Stop::Cancelled,
+            })),
+            Effect::Decide { .. } | Effect::SwitchTo { .. } | Effect::Resume { .. } => Vec::new(),
+        };
+        pending.extend(answer.into_iter().map(|effect| (effect, false)));
     }
     Ok(false)
 }
@@ -303,32 +321,35 @@ fn play(args: &Args) -> Result<(), DemoError> {
     let mut carry: Option<Msg> = None;
     loop {
         let now = clock(start, args.speed);
-        let mut effects = Vec::new();
+        // Effects of the recorded messages are already answered in the log; live input is answered by the demo
+        // once the log is over.
+        let mut effects: Vec<(Effect, bool)> = Vec::new();
         while let Some(next) = script.peek() {
             if matches!(next, Msg::Tick { at } if *at > now) {
                 break;
             }
             if let Some(msg) = script.next() {
-                effects.extend(ui.apply(msg));
+                effects.extend(ui.apply(msg).into_iter().map(|effect| (effect, true)));
                 pacer.mark_dirty();
             }
         }
+        let playing = script.peek().is_some();
         for msg in carry
             .take()
             .into_iter()
             .chain(std::iter::from_fn(|| rx.try_recv().ok()))
         {
-            effects.extend(ui.apply(msg));
+            effects.extend(ui.apply(msg).into_iter().map(|effect| (effect, playing)));
             pacer.mark_dirty();
         }
-        if script.peek().is_none() && pacer.tick_due(now, ui.tick_interval()) {
+        if !playing && pacer.tick_due(now, ui.tick_interval()) {
             ui.apply(Msg::Tick { at: now });
             pacer.ticked(now);
             pacer.mark_dirty();
         }
         let mut quit = false;
-        for effect in effects {
-            quit |= handle(effect, &mut ui, &mut out)?;
+        for (effect, scripted) in effects {
+            quit |= handle(effect, scripted, &mut ui, &mut out)?;
         }
         if quit {
             // Leave now: the wait below blocks on input, and a quit that waits for one more key is no quit.
@@ -488,5 +509,177 @@ fn measure(out: &mut impl Write) -> Result<(), DemoError> {
             spent / applied.max(1)
         )?;
     }
+    measure_moments(config, out)
+}
+
+/// A tree of `count` nodes in a few branches, the active one at the end, each with a price.
+fn big_tree(count: u64) -> TreeSnapshot {
+    let nodes = (1..=count)
+        .map(|id| TreeNode {
+            id: NodeId(id),
+            parent: (id > 1).then(|| NodeId(if id % 7 == 0 { id / 2 } else { id - 1 })),
+            label: format!("turn {id} of a long session"),
+            turn: u32::try_from(id).unwrap_or(u32::MAX),
+            tokens: Some(Tokens(id * 1_300)),
+            price: Price {
+                reread: Some(Tokens(if id % 3 == 0 { id * 400 } else { 0 })),
+                seconds: (id % 3 == 0).then_some(3),
+            },
+            prompt: Some(format!("prompt {id}")),
+        })
+        .collect();
+    TreeSnapshot {
+        nodes,
+        active: NodeId(count),
+    }
+}
+
+/// The status rule carries the breadcrumb on every frame: a long session's path must not slow the main view.
+fn measure_deep(config: Config, buf: &mut Buffer, out: &mut impl Write) -> Result<(), DemoError> {
+    let mut deep = Ui::new(config);
+    deep.apply(Msg::Event(UiEvent::TreeChanged {
+        tree: big_tree(200),
+    }));
+    deep.apply(Msg::Event(UiEvent::TurnStarted));
+    deep.apply(Msg::Event(UiEvent::TextDelta {
+        text: "Working through the parser.".to_owned(),
+    }));
+    deep.render();
+    let (v50, v99) = time_view(&deep, buf);
+    let mut clock = 0u64;
+    let mut frames: Vec<u128> = (0..RUNS)
+        .map(|_| {
+            clock += 80;
+            let t = Instant::now();
+            deep.apply(Msg::Tick { at: Mono(clock) });
+            deep.render();
+            t.elapsed().as_nanos()
+        })
+        .collect();
+    let (f50, _) = median_and_p99(&mut frames);
+    writeln!(
+        out,
+        "{:>24} {:>7} us {:>7} us {:>9} us",
+        "working, 200-turn tree",
+        v50 / 1000,
+        v99 / 1000,
+        f50 / 1000
+    )?;
+    Ok(())
+}
+
+const RUNS: usize = 2000;
+
+/// The median and 99th percentile of `RUNS` views of `ui`'s state, in nanoseconds.
+fn time_view(ui: &Ui, buf: &mut Buffer) -> (u128, u128) {
+    let mut samples: Vec<u128> = (0..RUNS)
+        .map(|_| {
+            let t = Instant::now();
+            view(ui.state(), buf);
+            t.elapsed().as_nanos()
+        })
+        .collect();
+    median_and_p99(&mut samples)
+}
+
+/// Times the signature moments' frames: an overlay (the tree of a long session, the session list) and a tick of the
+/// reuse meter while it fills.
+fn measure_moments(config: Config, out: &mut impl Write) -> Result<(), DemoError> {
+    let mut buf = Buffer::new(config.cols, config.rows);
+    writeln!(
+        out,
+        "{:>24} {:>10} {:>10} {:>12}",
+        "moment", "view p50", "view p99", "frame p50"
+    )?;
+    let mut tree = Ui::new(config);
+    tree.apply(Msg::Event(UiEvent::TreeChanged {
+        tree: big_tree(200),
+    }));
+    tree.apply(Msg::Key(Key::ctrl('t')));
+    tree.render();
+    let (v50, v99) = time_view(&tree, &mut buf);
+    let mut frames: Vec<u128> = (0..RUNS)
+        .map(|i| {
+            let t = Instant::now();
+            tree.apply(Msg::Key(Key::plain(if i % 2 == 0 {
+                KeyCode::Up
+            } else {
+                KeyCode::Down
+            })));
+            tree.render();
+            t.elapsed().as_nanos()
+        })
+        .collect();
+    let (f50, _) = median_and_p99(&mut frames);
+    writeln!(
+        out,
+        "{:>24} {:>7} us {:>7} us {:>9} us",
+        "tree overlay, 200 nodes",
+        v50 / 1000,
+        v99 / 1000,
+        f50 / 1000
+    )?;
+    measure_deep(config, &mut buf, out)?;
+    let mut list = Ui::new(config);
+    list.apply(Msg::Event(UiEvent::SessionsListed {
+        sessions: (1..=50)
+            .map(|id| SessionCard {
+                id: SessionId(id),
+                title: format!("session {id} with a title of some length"),
+                folder: "~/src/project".to_owned(),
+                model: "model q4".to_owned(),
+                age_secs: id * 3_600,
+                turns: 12,
+                tokens: Tokens(id * 2_000),
+                price: Price::default(),
+            })
+            .collect(),
+    }));
+    list.render();
+    let (v50, v99) = time_view(&list, &mut buf);
+    writeln!(
+        out,
+        "{:>24} {:>7} us {:>7} us {:>12}",
+        "session list, 50 cards",
+        v50 / 1000,
+        v99 / 1000,
+        "-"
+    )?;
+    // The meter fills over a dozen ticks after each turn; time every tick of 200 turns.
+    let mut meter = Ui::new(config);
+    let (mut clock, mut frames, mut views) = (0u64, Vec::new(), Vec::new());
+    for _ in 0..200 {
+        meter.apply(Msg::Event(UiEvent::TurnStarted));
+        meter.apply(Msg::Event(UiEvent::TextDelta {
+            text: "Done.".to_owned(),
+        }));
+        meter.apply(Msg::Event(UiEvent::Usage {
+            reused: Some(Tokens(41_200)),
+            reread: Some(Tokens(312)),
+            verdict: Some(UiVerdict::Met),
+        }));
+        meter.apply(Msg::Event(UiEvent::TurnEnded { stop: Stop::Done }));
+        meter.render();
+        while meter.tick_interval().is_some() {
+            clock += 80;
+            let t = Instant::now();
+            meter.apply(Msg::Tick { at: Mono(clock) });
+            meter.render();
+            frames.push(t.elapsed().as_nanos());
+            let t = Instant::now();
+            view(meter.state(), &mut buf);
+            views.push(t.elapsed().as_nanos());
+        }
+    }
+    let (v50, v99) = median_and_p99(&mut views);
+    let (f50, _) = median_and_p99(&mut frames);
+    writeln!(
+        out,
+        "{:>24} {:>7} us {:>7} us {:>9} us",
+        "meter filling, per tick",
+        v50 / 1000,
+        v99 / 1000,
+        f50 / 1000
+    )?;
     Ok(())
 }

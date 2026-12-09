@@ -15,42 +15,45 @@ Here is the fix:
 ▏         return Ok(Vec::new());
 ▏     }
 ▏     scan(src)
-▏ }
-● working (2s)
+▏ }▍
+  2s ───────────────────────────────────────────────────────────────────────────────────────────────
 ›
+  esc stop  ^T tree
 --
 cursor (2, 16)
 
 == styles, dark ==
-TrueColor: accent=Rgb(255, 159, 67) hot=Rgb(255, 214, 140) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Rgb(126, 200, 227) link=Rgb(126, 200, 227)
-Ansi256: accent=Indexed(214) hot=Indexed(222) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Indexed(117) link=Indexed(117)
-Ansi16: accent=Ansi(11) hot=Ansi(11) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
- 0: [0..2) accent
+TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
+Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
+Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 0: [0..2) accent+bold
  2: [24..35) bold
  4: [0..2) accent [2..11) code [20..23) code
  5: [0..2) accent [19..29) code
- 9: [0..2) dim [2..51) code
-10: [0..2) dim [2..25) code
-11: [0..2) dim [2..32) code
-12: [0..2) dim [2..7) code
-13: [0..2) dim [2..15) code
-14: [0..2) dim [2..3) code
-15: [0..1) accent [10..14) dim
-16: [0..2) accent
+ 9: [0..2) ash [2..51) code
+10: [0..2) ash [2..25) code
+11: [0..2) ash [2..32) code
+12: [0..2) ash [2..7) code
+13: [0..2) ash [2..15) code
+14: [0..2) ash [2..3) code [3..4) accent
+15: [2..4) ash [5..7) accent [7..9) Rgb(232, 98, 44) [9..11) Rgb(194, 65, 42) [11..13) Rgb(160, 64, 42) [13..100) faint
+16: [0..2) faint
+17: [6..10) ash [15..19) ash
 
 == styles, light ==
-TrueColor: accent=Rgb(176, 86, 0) hot=Rgb(204, 51, 0) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Rgb(0, 106, 140) link=Rgb(0, 106, 140)
-Ansi256: accent=Indexed(130) hot=Indexed(166) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Indexed(31) link=Indexed(31)
-Ansi16: accent=Ansi(3) hot=Ansi(1) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
- 0: [0..2) accent
+TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
+Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
+Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
+ 0: [0..2) accent+bold
  2: [24..35) bold
  4: [0..2) accent [2..11) code [20..23) code
  5: [0..2) accent [19..29) code
- 9: [0..2) dim [2..51) code
-10: [0..2) dim [2..25) code
-11: [0..2) dim [2..32) code
-12: [0..2) dim [2..7) code
-13: [0..2) dim [2..15) code
-14: [0..2) dim [2..3) code
-15: [0..1) accent [10..14) dim
-16: [0..2) accent
+ 9: [0..2) ash [2..51) code
+10: [0..2) ash [2..25) code
+11: [0..2) ash [2..32) code
+12: [0..2) ash [2..7) code
+13: [0..2) ash [2..15) code
+14: [0..2) ash [2..3) code [3..4) accent
+15: [2..4) ash [5..7) accent [7..9) Rgb(186, 82, 26) [9..11) Rgb(194, 94, 53) [11..13) Rgb(196, 122, 94) [13..100) faint
+16: [0..2) faint
+17: [6..10) ash [15..19) ash

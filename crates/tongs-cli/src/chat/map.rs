@@ -5,26 +5,32 @@
 //! themselves name later by reference: the calls of the run, so a `CallFinished` can name the row its `CallStarted`
 //! opened.
 //!
+//! A core turn is one request; a UI turn is the run that answers one message. So each request's end is a `Usage` (the
+//! UI counts them and draws one meter a run), and the run's end is the one `TurnEnded` (or the refusal row that ends
+//! it instead).
+//!
 //! | core | UI |
 //! |---|---|
 //! | `TurnStarted` | `TurnStarted` |
 //! | `Waiting` | `Wait` (request sent: first token, or the engine re-reading the estimate; retry; approval; tool) |
-//! | `FirstToken` | an empty `TextDelta`, which ends the wait without text |
+//! | `FirstToken`, `ApprovalDecided` | `WaitEnded` |
 //! | `TextDelta`, `ThoughtDelta` | `TextDelta`, `ReasoningDelta` |
-//! | `TurnEnded` | `Usage` when the counts came (never invented: none came, no meter), then `TurnEnded` |
-//! | `ApprovalRequested` | `ApprovalRequested` (the command, or what the effects would do) |
-//! | `CallStarted`, `CallFinished` with an output | `ToolStarted`, `ToolFinished` with the exit |
-//! | a call that failed, was rejected or could not be used | a refusal row: its name, what, and the next step |
-//! | `RunEnded` other than `end_turn`, `RunFailed`, `Lagged` | a refusal row naming the stop or the error |
-//! | `RunStarted`, `CallStart`, `CallArgs`, `CallPlanned`, `Slip`, `ApprovalDecided`, `RepeatBlocked`, `JournalRepaired` | nothing seen: each is shown by the event that follows it, or by the restored transcript |
+//! | `TurnEnded` | `Usage`, its counts and verdict each absent when the core has none; a refusal row for an answer the engine could not read (the run asks once more) |
+//! | `ApprovalRequested` | `ApprovalRequested`: the command and its folder, or what the effects would do; what "always" covers |
+//! | `CallStarted` | `ToolStarted` |
+//! | `CallFinished` | `ToolFinished` with the outcome and the measured time; a call that never started gets its row first |
+//! | `RunEnded` | `TurnEnded`: done, cancelled, or cut (the length or the turn limit); a refusal row for the slip and repeat limits |
+//! | `RunFailed`, `Lagged` | a refusal row naming the error (after `Lagged` the run goes on; the controller shows its turn again) |
+//! | `RunStarted`, `CallStart`, `CallArgs`, `CallPlanned`, `Slip`, `RepeatBlocked`, `JournalRepaired`, `Branched`, `HeadSwitched` | nothing seen: each is shown by the event that follows it, by the restored transcript, or by the tree read after a move |
 
 use tongs_core::engine::{CallId, ServerError};
-use tongs_core::entry::Ended;
 use tongs_core::events::{CallOutcome, Event, Refusal, TurnEnd, Wait};
 use tongs_core::outcome::{Reused, Usage, Verdict};
-use tongs_core::run::Stop;
-use tongs_core::tools::Effect;
-use tongs_tui::{Mono, Tokens, UiEvent, UiVerdict, WaitKind};
+use tongs_core::run::Stop as CoreStop;
+use tongs_core::tools::{AlwaysKey, ApprovalRequest, Effect, KeyPart};
+use tongs_core::units::Millis;
+use tongs_core::workfolder::WorkPath;
+use tongs_tui::{Ask, Mono, Stop, Tokens, ToolOutcome, UiEvent, UiVerdict, WaitKind};
 
 /// The two clocks at the instant an event is mapped: the UI's monotonic one and the wall clock the core stamps its
 /// waits with, so a wait's start lands on the UI's clock where it really began.
@@ -56,6 +62,8 @@ struct Call {
     detail: Option<String>,
     /// What it would do, in a few words: the command, or each effect described.
     summary: String,
+    /// Its row is open (`ToolStarted` was sent).
+    started: bool,
 }
 
 /// The mapping and the little it remembers.
@@ -65,17 +73,29 @@ pub(crate) struct Mapper {
     calls: Vec<Call>,
     /// The UI id the next call gets.
     next: u64,
+    /// The person's home folder, which a folder on an approval card is written under as `~`.
+    home: Option<String>,
 }
 
 impl Mapper {
-    /// A mapper that has seen nothing.
-    pub(crate) fn new() -> Self {
-        Self::default()
+    /// A mapper that has seen nothing; `home` is the person's home folder, when known.
+    pub(crate) const fn new(home: Option<String>) -> Self {
+        Self {
+            calls: Vec::new(),
+            next: 0,
+            home,
+        }
     }
 
     /// The open call the server named `id`.
     fn call(&self, id: &CallId) -> Option<&Call> {
         self.calls.iter().rev().find(|call| &call.core == id)
+    }
+
+    /// The UI id for a row no planned call names.
+    const fn fresh(&mut self) -> u64 {
+        self.next += 1;
+        self.next
     }
 
     /// Appends the UI events `event` means to `out`.
@@ -90,9 +110,7 @@ impl Mapper {
                     });
                 }
             }
-            Event::FirstToken { .. } => out.push(UiEvent::TextDelta {
-                text: String::new(),
-            }),
+            Event::FirstToken { .. } | Event::ApprovalDecided { .. } => out.push(UiEvent::WaitEnded),
             Event::TextDelta { text } => out.push(UiEvent::TextDelta {
                 text: text.to_string(),
             }),
@@ -105,8 +123,7 @@ impl Mapper {
                 end,
                 ..
             } => {
-                out.extend(meter(usage, verdict));
-                out.push(UiEvent::TurnEnded);
+                out.push(usage_event(usage, verdict));
                 if let TurnEnd::Refused { error } = end {
                     out.push(unreadable(error, "tongs asks the model once more"));
                 }
@@ -117,24 +134,16 @@ impl Mapper {
                 effects,
             } => self.plan(call, tool.as_str(), effects),
             Event::ApprovalRequested { call, request } => {
-                if let Some(call) = self.call(call) {
-                    out.push(UiEvent::ApprovalRequested {
-                        id: call.ui,
-                        tool: call.tool.clone(),
-                        summary: call.summary.clone(),
-                    });
-                } else {
+                let id = match self.call(call) {
+                    Some(call) => call.ui,
                     // A request for a call no `CallPlanned` named: shown from the request itself.
-                    self.next += 1;
-                    out.push(UiEvent::ApprovalRequested {
-                        id: self.next,
-                        tool: request.tool().as_str().to_owned(),
-                        summary: request.describe().replace('\n', "; "),
-                    });
-                }
+                    None => self.fresh(),
+                };
+                out.push(approval(id, request, self.home.as_deref()));
             }
             Event::CallStarted { call, .. } => {
-                if let Some(call) = self.call(call) {
+                if let Some(call) = self.calls.iter_mut().rev().find(|open| &open.core == call) {
+                    call.started = true;
                     out.push(UiEvent::ToolStarted {
                         id: call.ui,
                         name: call.tool.clone(),
@@ -149,15 +158,22 @@ impl Mapper {
                 ..
             } => {
                 let position = self.calls.iter().rposition(|call| &call.core == id);
-                let call = position.map(|at| self.calls.remove(at));
-                finished(call.as_ref(), tool.as_str(), outcome, out);
+                let call = match position {
+                    Some(at) => self.calls.remove(at),
+                    None => Call {
+                        core: id.clone(),
+                        ui: self.fresh(),
+                        tool: tool.as_str().to_owned(),
+                        detail: None,
+                        summary: String::new(),
+                        started: false,
+                    },
+                };
+                finished(&call, outcome, out);
             }
             Event::RunEnded { stop, turns } => {
                 self.calls.clear();
-                out.push(match stopped(*stop, *turns) {
-                    Some(refusal) => refusal,
-                    None => UiEvent::TurnEnded,
-                });
+                out.push(run_end(*stop, *turns));
             }
             Event::RunFailed { refusal } => {
                 self.calls.clear();
@@ -173,7 +189,6 @@ impl Mapper {
             | Event::CallStart { .. }
             | Event::CallArgs { .. }
             | Event::Slip { .. }
-            | Event::ApprovalDecided { .. }
             | Event::RepeatBlocked { .. }
             | Event::JournalRepaired { .. }
             | Event::Branched { .. }
@@ -197,20 +212,15 @@ impl Mapper {
             }
             Effect::Process { .. } | Effect::Network { .. } | Effect::Host { .. } => None,
         });
-        let summary = command.clone().unwrap_or_else(|| {
-            effects
-                .iter()
-                .map(Effect::describe)
-                .collect::<Vec<_>>()
-                .join("; ")
-        });
-        self.next += 1;
+        let summary = command.clone().unwrap_or_else(|| described(effects));
+        let ui = self.fresh();
         self.calls.push(Call {
             core: call.clone(),
-            ui: self.next,
+            ui,
             tool: tool.to_owned(),
             detail: command.or(path),
             summary,
+            started: false,
         });
     }
 
@@ -242,31 +252,97 @@ impl Mapper {
     }
 }
 
-/// The meter of a turn: the counts the response reported and the verdict beside them. `None` when no counts came
-/// (a cancelled or cut turn, a server that says nothing): an absent count is shown as absent, never as a zero.
-pub(crate) fn meter(usage: &Usage, verdict: &Verdict) -> Option<UiEvent> {
-    let Reused::Reported { cached, .. } = usage.reused else {
-        return None;
-    };
-    let reread = usage.reused.reread()?;
-    Some(UiEvent::Usage {
-        reused: Tokens(cached.get()),
-        reread: Tokens(reread.get()),
-        verdict: match verdict {
-            Verdict::Met { .. } => UiVerdict::Met,
-            Verdict::Missed { .. } => UiVerdict::Missed,
-            Verdict::Displaced { why, .. } => UiVerdict::Displaced { why: why.clone() },
-            Verdict::Unknown { .. } => UiVerdict::Unknown,
-            Verdict::NoFloor => without_word(),
-            Verdict::NotReported => UiVerdict::NotReported,
-        },
-    })
+/// Each effect described, `; `-joined.
+fn described(effects: &[Effect]) -> String {
+    effects
+        .iter()
+        .map(Effect::describe)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
-/// The verdict of a meter that carries the measured counts and no word: with no floor there is nothing to judge the
-/// counts against. The UI's meter has no verdict-less form yet; `Met` is the one it draws without a word.
-const fn without_word() -> UiVerdict {
-    UiVerdict::Met
+/// A folder as a person reads it: under the home folder, written from `~`.
+pub(crate) fn under_home(path: &str, home: Option<&str>) -> String {
+    match home.and_then(|home| path.strip_prefix(home)) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
+        Some(_) | None => path.to_owned(),
+    }
+}
+
+/// The folder a process starts in, whole: its root, and the path inside it.
+fn folder(cwd: &WorkPath, home: Option<&str>) -> String {
+    let root = under_home(cwd.root_path(), home);
+    match cwd.shown() {
+        "." => root,
+        inside if inside.starts_with('/') => under_home(inside, home),
+        inside => format!("{}/{inside}", root.trim_end_matches('/')),
+    }
+}
+
+/// What an "always" answer covers, in words: the exact command, or the tool and the folder or host it may use without
+/// asking again.
+fn always_words(key: &AlwaysKey, home: Option<&str>) -> String {
+    key.parts()
+        .map(|part| match part {
+            KeyPart::Process { .. } => "this exact command".to_owned(),
+            KeyPart::Read { tool, root } => format!("{tool} reading in {}", under_home(root, home)),
+            KeyPart::Write { tool, root } => {
+                format!("{tool} writing in {}", under_home(root, home))
+            }
+            KeyPart::Network { tool, host } => format!("{tool} reaching {host}"),
+            KeyPart::Host { tool, class } => format!("{tool} doing {class}"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The UI's card for an approval request: the command and the folder it starts in for a process, else what the
+/// effects would do; and what an "always" would cover, in words, when the request offers one.
+fn approval(id: u64, request: &ApprovalRequest, home: Option<&str>) -> UiEvent {
+    let process = request.effects().iter().find_map(|effect| match effect {
+        Effect::Process { command, cwd } => Some((command.clone(), folder(cwd, home))),
+        Effect::Read(_)
+        | Effect::Write(_)
+        | Effect::Move { .. }
+        | Effect::Network { .. }
+        | Effect::Host { .. } => None,
+    });
+    let ask = match process {
+        Some((command, folder)) => Ask::Command {
+            command,
+            folder: Some(folder),
+        },
+        None => Ask::Other {
+            summary: described(request.effects()),
+        },
+    };
+    let key = request.always_key();
+    UiEvent::ApprovalRequested {
+        id,
+        tool: request.tool().as_str().to_owned(),
+        ask,
+        always: (!key.is_empty()).then(|| always_words(key, home)),
+    }
+}
+
+/// One request's counts and verdict, each `None` where the core has none: an absent count is never a zero, and a
+/// verdict with nothing to judge against (no floor, nothing reported) has no word.
+pub(crate) fn usage_event(usage: &Usage, verdict: &Verdict) -> UiEvent {
+    let reused = match usage.reused {
+        Reused::Reported { cached, .. } => Some(Tokens(cached.get())),
+        Reused::NotReported => None,
+    };
+    UiEvent::Usage {
+        reused,
+        reread: usage.reused.reread().map(|tokens| Tokens(tokens.get())),
+        verdict: match verdict {
+            Verdict::Met { .. } => Some(UiVerdict::Met),
+            Verdict::Missed { .. } => Some(UiVerdict::Missed),
+            Verdict::Displaced { why, .. } => Some(UiVerdict::Displaced { why: why.clone() }),
+            Verdict::Unknown { .. } => Some(UiVerdict::Unknown),
+            Verdict::NoFloor | Verdict::NotReported => None,
+        },
+    }
 }
 
 /// The refusal row of a model turn whose call the engine could not read (the core asks once more, then stops).
@@ -294,98 +370,78 @@ pub(crate) fn refusal_of(refusal: &Refusal) -> UiEvent {
     }
 }
 
-/// What a finished call shows: the end of its row, or a refusal row when it did not give an output.
-fn finished(call: Option<&Call>, tool: &str, outcome: &CallOutcome, out: &mut Vec<UiEvent>) {
-    let what = call.map_or_else(
-        || tool.to_owned(),
-        |call| format!("{tool} {}", call.summary),
-    );
-    match outcome {
-        CallOutcome::Output { exit, .. } => {
-            if let Some(call) = call {
-                out.push(UiEvent::ToolFinished {
-                    id: call.ui,
-                    exit: *exit,
-                });
-            }
-        }
-        CallOutcome::Failed { refusal, .. } => out.push(refusal_of(refusal)),
-        CallOutcome::Rejected { why, remembered } => out.push(UiEvent::Refusal {
-            reason: if *remembered {
-                format!("rejected: {what} (rejected always earlier)")
-            } else {
-                format!("rejected: {what}")
-            },
-            next_step: if why.is_empty() {
-                "the model is told and goes on".to_owned()
-            } else {
-                format!("the model is told: {why}")
-            },
-        }),
-        // A cancelled call ends with its run, whose end marks it (a running tool's row closes as interrupted); a call
-        // that was not run never began.
-        CallOutcome::Cancelled { .. } | CallOutcome::NotRun => {}
-    }
+/// The milliseconds the UI shows for a measured time.
+const fn ms(took: Millis) -> u64 {
+    took.get()
 }
 
-/// The refusal row of a run that stopped by its own rule or by the token; `None` for an answer that simply ended.
-pub(crate) fn stopped(stop: Stop, turns: u32) -> Option<UiEvent> {
+/// A finished call: its row's end, the row opened first when the call never started (rejected, not run, failed
+/// before it ran), so every call has its one row.
+fn finished(call: &Call, outcome: &CallOutcome, out: &mut Vec<UiEvent>) {
+    if !call.started {
+        out.push(UiEvent::ToolStarted {
+            id: call.ui,
+            name: call.tool.clone(),
+            command: call.detail.clone(),
+        });
+    }
+    let (outcome, took_ms) = match outcome {
+        CallOutcome::Output { exit, took, .. } => {
+            (ToolOutcome::Done { exit: *exit }, Some(ms(*took)))
+        }
+        CallOutcome::Failed { error, took, .. } => (
+            ToolOutcome::Failed {
+                name: error.as_str().to_owned(),
+            },
+            took.map(ms),
+        ),
+        CallOutcome::Rejected { .. } => (ToolOutcome::Rejected, None),
+        CallOutcome::Cancelled { took } => (ToolOutcome::Cancelled, took.map(ms)),
+        CallOutcome::NotRun => (ToolOutcome::NotRun, None),
+    };
+    out.push(UiEvent::ToolFinished {
+        id: call.ui,
+        outcome,
+        took_ms,
+    });
+}
+
+/// The end of a run: done, cancelled, or cut short by the length or the turn limit (the answer above is partial, and a
+/// message queued behind it goes on from there); the slip and repeat limits, where the model misbehaved, are refusal
+/// rows naming what to do differently.
+pub(crate) fn run_end(stop: CoreStop, turns: u32) -> UiEvent {
     let (reason, next_step) = match stop {
-        Stop::EndTurn => return None,
-        Stop::Cancelled => (
-            "cancelled: the answer so far is kept as it was".to_owned(),
-            "send a message to go on",
-        ),
-        Stop::Length => (
-            "length: the answer reached the server's token limit".to_owned(),
-            "ask it to go on, or for less",
-        ),
-        Stop::TurnLimit => (
-            format!("turn_limit: the run took {turns} model turns, its limit"),
-            "send a message to let it go on",
-        ),
-        Stop::SlipLimit => (
-            "slip_limit: twice in a row the model's calls could not be used".to_owned(),
+        CoreStop::EndTurn => return UiEvent::TurnEnded { stop: Stop::Done },
+        CoreStop::Cancelled => {
+            return UiEvent::TurnEnded {
+                stop: Stop::Cancelled,
+            };
+        }
+        CoreStop::Length => {
+            return UiEvent::TurnEnded {
+                stop: Stop::Cut {
+                    why: "length limit".to_owned(),
+                },
+            };
+        }
+        CoreStop::TurnLimit => {
+            return UiEvent::TurnEnded {
+                stop: Stop::Cut {
+                    why: format!("turn limit, {turns} model turns"),
+                },
+            };
+        }
+        CoreStop::SlipLimit => (
+            "slip_limit: twice in a row the model's calls could not be used",
             "say what to do differently, or try another model",
         ),
-        Stop::RepeatLimit => (
-            "repeat_limit: the model repeated a call whose result it already had".to_owned(),
+        CoreStop::RepeatLimit => (
+            "repeat_limit: the model repeated a call whose result it already had",
             "say what to do differently",
         ),
     };
-    Some(UiEvent::Refusal {
-        reason,
-        next_step: next_step.to_owned(),
-    })
-}
-
-/// The refusal row of an answer that did not finish, as a journal's `partial` entry names its end.
-pub(crate) fn partial_end(ended: &Ended) -> UiEvent {
-    let (reason, next_step) = match ended {
-        Ended::Cancelled => return stopped(Stop::Cancelled, 0).unwrap_or(UiEvent::TurnEnded),
-        Ended::Cut => (
-            "cut: the answer stopped before its end".to_owned(),
-            "send a message to go on",
-        ),
-        Ended::StreamError { error } => (
-            format!(
-                "stream_error: {} ({})",
-                error.message,
-                error.kind.as_deref().unwrap_or("no type")
-            ),
-            "send a message to go on",
-        ),
-        Ended::Malformed { what } => (
-            format!("malformed: the server sent bytes that are not a chat stream: {what}"),
-            "check the endpoint",
-        ),
-        Ended::FirstTokenTimeout { waited } => (
-            format!("first_token_timeout: no first token in {} ms", waited.get()),
-            "send a message to try again",
-        ),
-    };
     UiEvent::Refusal {
-        reason,
+        reason: reason.to_owned(),
         next_step: next_step.to_owned(),
     }
 }

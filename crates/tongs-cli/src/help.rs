@@ -190,8 +190,8 @@ pub(crate) fn chat(version: &str) -> String {
     out.push_str("                  [--key-env NAME]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &CHAT_FLAGS);
-    out.push_str("\nkeys (the open tree takes its keys first, then an open prompt, then a running turn its cancel, then the\n");
-    out.push_str("composer the rest):\n");
+    out.push_str("\nkeys (the open tree takes its keys first, then an open prompt, whose keys count from 0.4 s after it shows,\n");
+    out.push_str("then a running turn its stop and queue, then the composer the rest):\n");
     let rows: Vec<(String, String)> = KEYS
         .iter()
         .map(|(keys, what)| ((*keys).to_owned(), (*what).to_owned()))

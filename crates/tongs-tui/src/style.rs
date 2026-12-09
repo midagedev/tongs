@@ -1,9 +1,24 @@
 //! Colours, attributes and the palette: what a role looks like on a dark or a light terminal.
 //!
 //! There is no background colour anywhere in this module, by construction: a [`Style`] holds a foreground and
-//! attributes only, so no screen can paint a background (design §11.4). Foregrounds are the terminal's default colour,
-//! one of the 16 ANSI colours (which a user's theme already adapts to their background) or, for the single accent, RGB
-//! with a 256-colour and a 16-colour fallback chosen once by [`Depth`].
+//! attributes only, so no screen can paint a background (design §11.4). Body text is the terminal's own foreground.
+//!
+//! # The forge palette
+//!
+//! One signature hue and one counterweight. **Ember** (orange) is tongs itself: the prompt mark, the active path, what
+//! the engine kept warm. **Steel** (a cool blue) is code, and **cold** (a greyer steel) is what had to be read again.
+//! Everything secondary is **ash**, a warm grey; rules and tree guides are **faint**, a decoration a step below text.
+//! Green, red and amber keep their usual meanings and nothing else.
+//!
+//! Motion uses the blacksmith's **heat scale**: cold iron, dull red, cherry, orange, ember, yellow, white heat
+//! ([`Palette::heat`]). The ember spinner breathes along it, a header word heats into place, the reuse meter fills with
+//! a white-hot edge. Heat is colour only: the glyphs of a screen never depend on the palette.
+//!
+//! At [`Depth::TrueColor`] every role is RGB, chosen so that each text role has a contrast of at least 4.5:1 against
+//! black, `#171717`, `#1E1E1E` and `#282C34` (dark) and against white, `#FDF6E3` and `#EEEEEE` (light); the 256-colour
+//! fallbacks are checked against the same backgrounds with the standard table. The test `text_roles_meet_contrast`
+//! computes it. At [`Depth::Ansi16`] the terminal's theme owns the colours, so secondary text is SGR faint and the
+//! rest are ANSI entries the theme already adapts.
 
 /// A foreground colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -141,19 +156,23 @@ pub enum Depth {
 pub enum Role {
     /// Ordinary text: the terminal's default.
     Text,
-    /// Secondary text: reasoning, hints, gutters, empty meter cells.
+    /// Secondary text (ash): reasoning, hints, labels beside numbers.
     Dim,
-    /// The one accent colour (the ember): the spinner, the prompt, the active path, filled meter cells.
+    /// Decoration a step below text (faint): rules, tree guides, the empty track of a bar.
+    Faint,
+    /// The signature colour (ember): the prompt, the active path, what the engine kept warm.
     Accent,
-    /// The spinner's hottest moment and the strongest emphasis.
+    /// The hottest moment and the strongest emphasis: a key to press, a full meter.
     Hot,
-    /// A success: a tool that exited 0.
+    /// What had to be read again, a cold engine, a price.
+    Cold,
+    /// A success: a tool that exited 0, an added diff line.
     Ok,
-    /// A wait that needs the person, or a cost worth noticing.
+    /// A wait that needs the person.
     Warn,
-    /// A refusal or a failed tool.
+    /// A refusal, a failed tool, a removed diff line.
     Error,
-    /// Code and commands.
+    /// Code and commands (steel).
     Code,
     /// A link's text.
     Link,
@@ -166,12 +185,89 @@ pub struct Palette {
     depth: Depth,
 }
 
-/// One accent as it is written in each depth: RGB, the nearest 256-colour entry, the nearest ANSI-16 entry.
-struct Accent {
+/// One colour as it is written in each depth: RGB, the nearest 256-colour entry, an ANSI-16 entry.
+#[derive(Clone, Copy, Debug)]
+struct Tone {
     rgb: (u8, u8, u8),
     indexed: u8,
     ansi: u8,
 }
+
+const fn tone(rgb: u32, indexed: u8, ansi: u8) -> Tone {
+    Tone {
+        rgb: (
+            ((rgb >> 16) & 0xff) as u8,
+            ((rgb >> 8) & 0xff) as u8,
+            (rgb & 0xff) as u8,
+        ),
+        indexed,
+        ansi,
+    }
+}
+
+/// The tones of one theme, by role. The ANSI entry of `ash` and `faint` is unused: at 16 colours they are SGR faint.
+struct Tones {
+    ash: Tone,
+    faint: Tone,
+    ember: Tone,
+    hot: Tone,
+    cold: Tone,
+    ok: Tone,
+    warn: Tone,
+    error: Tone,
+    steel: Tone,
+    /// The heat scale, cold iron to white heat; index 4 is the ember itself.
+    heat: [Tone; HEAT_LEVELS],
+}
+
+/// The steps of the heat scale ([`Palette::heat`]).
+pub(crate) const HEAT_LEVELS: usize = 7;
+/// The step of the heat scale that is the ember (the accent at rest).
+pub(crate) const EMBER_HEAT: u8 = 4;
+
+// PIN(2026-12-09): contrast computed by `text_roles_meet_contrast` (design value: >= 4.5:1, spec tongs19).
+const DARK: Tones = Tones {
+    ash: tone(0xA3_9D_96, 247, 7),
+    faint: tone(0x5E_58_53, 240, 8),
+    ember: tone(0xFF_8F_40, 208, 11),
+    hot: tone(0xFF_D4_93, 222, 11),
+    cold: tone(0x94_A8_BF, 109, 6),
+    ok: tone(0x8C_C6_6E, 113, 2),
+    warn: tone(0xE9_C4_6A, 185, 3),
+    error: tone(0xFF_7B_72, 203, 1),
+    steel: tone(0x82_AE_DB, 110, 6),
+    heat: [
+        tone(0x5E_58_53, 240, 8),
+        tone(0xA0_40_2A, 124, 1),
+        tone(0xC2_41_2A, 160, 1),
+        tone(0xE8_62_2C, 166, 3),
+        tone(0xFF_8F_40, 208, 11),
+        tone(0xFF_C4_6B, 215, 11),
+        tone(0xFF_EB_C8, 230, 15),
+    ],
+};
+
+// PIN(2026-12-09): as DARK, against the light backgrounds.
+const LIGHT: Tones = Tones {
+    ash: tone(0x6B_65_5F, 241, 8),
+    faint: tone(0xA8_A0_98, 247, 7),
+    ember: tone(0xB0_45_00, 94, 3),
+    hot: tone(0x8A_2E_00, 88, 1),
+    cold: tone(0x4A_65_80, 60, 4),
+    ok: tone(0x35_6E_24, 22, 2),
+    warn: tone(0x8A_5A_00, 58, 3),
+    error: tone(0xB3_26_1E, 124, 1),
+    steel: tone(0x2F_67_97, 24, 4),
+    heat: [
+        tone(0xA8_A0_98, 247, 7),
+        tone(0xC4_7A_5E, 173, 3),
+        tone(0xC2_5E_35, 166, 3),
+        tone(0xBA_52_1A, 130, 3),
+        tone(0xB0_45_00, 94, 3),
+        tone(0x9C_3A_00, 94, 1),
+        tone(0x8A_2E_00, 88, 1),
+    ],
+};
 
 impl Palette {
     /// A palette for a theme at a colour depth.
@@ -192,73 +288,256 @@ impl Palette {
         self.depth
     }
 
-    fn accent(self, accent: &Accent) -> Color {
+    const fn tones(self) -> &'static Tones {
+        match self.theme {
+            Theme::Dark => &DARK,
+            Theme::Light => &LIGHT,
+        }
+    }
+
+    const fn color(self, tone: Tone) -> Color {
         match self.depth {
-            Depth::TrueColor => Color::Rgb(accent.rgb.0, accent.rgb.1, accent.rgb.2),
-            Depth::Ansi256 => Color::Indexed(accent.indexed),
-            Depth::Ansi16 => Color::Ansi(accent.ansi),
+            Depth::TrueColor => Color::Rgb(tone.rgb.0, tone.rgb.1, tone.rgb.2),
+            Depth::Ansi256 => Color::Indexed(tone.indexed),
+            Depth::Ansi16 => Color::Ansi(tone.ansi),
+        }
+    }
+
+    /// Secondary tones: their own colour where the depth allows it, SGR faint on the theme's foreground at 16 colours.
+    fn quiet(self, tone: Tone) -> Style {
+        match self.depth {
+            Depth::Ansi16 => Style::DEFAULT.dim(),
+            Depth::TrueColor | Depth::Ansi256 => Style::DEFAULT.fg(self.color(tone)),
         }
     }
 
     /// The style of a role.
     #[must_use]
     pub fn style(self, role: Role) -> Style {
-        let dark = self.theme == Theme::Dark;
+        let tones = self.tones();
+        let plain = |tone: Tone| Style::DEFAULT.fg(self.color(tone));
         match role {
             Role::Text => Style::DEFAULT,
-            Role::Dim => Style::DEFAULT.dim(),
-            Role::Accent => {
-                let accent = if dark {
-                    Accent {
-                        rgb: (255, 159, 67),
-                        indexed: 214,
-                        ansi: 11,
-                    }
-                } else {
-                    Accent {
-                        rgb: (176, 86, 0),
-                        indexed: 130,
-                        ansi: 3,
-                    }
-                };
-                Style::DEFAULT.fg(self.accent(&accent))
+            Role::Dim => self.quiet(tones.ash),
+            Role::Faint => self.quiet(tones.faint),
+            Role::Accent => plain(tones.ember),
+            Role::Hot => plain(tones.hot).bold(),
+            Role::Cold => plain(tones.cold),
+            Role::Ok => plain(tones.ok),
+            Role::Warn => plain(tones.warn),
+            Role::Error => plain(tones.error).bold(),
+            Role::Code => plain(tones.steel),
+            Role::Link => plain(tones.steel).underline(),
+        }
+    }
+
+    /// A step of the heat scale: 0 is cold iron (as faint), [`EMBER_HEAT`] is the ember (as the accent), 6 is white
+    /// heat. A level past the top is white heat. At 16 colours the scale has three steps: faint, the ember, bright.
+    #[must_use]
+    pub(crate) fn heat(self, level: u8) -> Style {
+        let tones = self.tones();
+        let top = HEAT_LEVELS - 1;
+        let index = usize::from(level).min(top);
+        let tone = tones.heat.get(index).copied().unwrap_or(tones.ember);
+        match self.depth {
+            Depth::Ansi16 if index == 0 => Style::DEFAULT.dim(),
+            Depth::Ansi16 if index < usize::from(EMBER_HEAT) => Style::DEFAULT.fg(Color::Ansi(1)),
+            Depth::Ansi16 if index == usize::from(EMBER_HEAT) => self.style(Role::Accent),
+            Depth::Ansi16 => Style::DEFAULT.fg(Color::Ansi(tone.ansi)).bold(),
+            Depth::TrueColor | Depth::Ansi256 => Style::DEFAULT.fg(self.color(tone)),
+        }
+    }
+}
+
+/// The heat of a breathing thing at an instant: one breath is `period` ticks, from `low` up to `high` and back.
+pub(crate) fn breath(tick: u64, period: u64, low: u8, high: u8) -> u8 {
+    let period = period.max(2);
+    let phase = tick % period;
+    let half = period / 2;
+    let up = if phase <= half { phase } else { period - phase };
+    let span = u64::from(high.saturating_sub(low));
+    let level = u64::from(low) + span * up / half.max(1);
+    u8::try_from(level).unwrap_or(high)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn linear(channel: u8) -> f64 {
+        let c = f64::from(channel) / 255.0;
+        if c <= 0.040_45 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn luminance((r, g, b): (u8, u8, u8)) -> f64 {
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+
+    /// WCAG 2 contrast ratio.
+    fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+        let (la, lb) = (luminance(a), luminance(b));
+        let (hi, lo) = if la.total_cmp(&lb).is_ge() {
+            (la, lb)
+        } else {
+            (lb, la)
+        };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// The standard xterm 256-colour table, entries 16 and up.
+    fn xterm(index: u8) -> (u8, u8, u8) {
+        const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+        if index >= 232 {
+            let grey = 8 + 10 * (index - 232);
+            return (grey, grey, grey);
+        }
+        let i = usize::from(index - 16);
+        (LEVELS[i / 36], LEVELS[(i / 6) % 6], LEVELS[i % 6])
+    }
+
+    const DARK_BACKGROUNDS: [(&str, (u8, u8, u8)); 4] = [
+        ("black", (0, 0, 0)),
+        ("#171717", (0x17, 0x17, 0x17)),
+        ("#1E1E1E", (0x1e, 0x1e, 0x1e)),
+        ("#282C34", (0x28, 0x2c, 0x34)),
+    ];
+    const LIGHT_BACKGROUNDS: [(&str, (u8, u8, u8)); 3] = [
+        ("white", (255, 255, 255)),
+        ("#FDF6E3", (0xfd, 0xf6, 0xe3)),
+        ("#EEEEEE", (0xee, 0xee, 0xee)),
+    ];
+
+    /// The roles a person reads as text, by name, with their tone.
+    fn text_tones(tones: &Tones) -> [(&'static str, Tone); 8] {
+        [
+            ("ash", tones.ash),
+            ("ember", tones.ember),
+            ("hot", tones.hot),
+            ("cold", tones.cold),
+            ("ok", tones.ok),
+            ("warn", tones.warn),
+            ("error", tones.error),
+            ("steel", tones.steel),
+        ]
+    }
+
+    type Backgrounds = &'static [(&'static str, (u8, u8, u8))];
+
+    fn themes() -> [(&'static str, &'static Tones, Backgrounds); 2] {
+        [
+            ("dark", &DARK, &DARK_BACKGROUNDS),
+            ("light", &LIGHT, &LIGHT_BACKGROUNDS),
+        ]
+    }
+
+    #[test]
+    fn text_roles_meet_contrast() {
+        for (theme, tones, backgrounds) in themes() {
+            for (role, tone) in text_tones(tones) {
+                for (name, bg) in backgrounds {
+                    let rgb = contrast(tone.rgb, *bg);
+                    assert!(
+                        rgb >= 4.5,
+                        "{theme} {role} RGB {:?} on {name}: {rgb:.2} is under 4.5:1",
+                        tone.rgb
+                    );
+                    let table = contrast(xterm(tone.indexed), *bg);
+                    assert!(
+                        table >= 4.5,
+                        "{theme} {role} 256-colour {} on {name}: {table:.2} is under 4.5:1",
+                        tone.indexed
+                    );
+                }
             }
-            Role::Hot => {
-                let accent = if dark {
-                    Accent {
-                        rgb: (255, 214, 140),
-                        indexed: 222,
-                        ansi: 11,
-                    }
-                } else {
-                    Accent {
-                        rgb: (204, 51, 0),
-                        indexed: 166,
-                        ansi: 1,
-                    }
-                };
-                Style::DEFAULT.fg(self.accent(&accent)).bold()
+        }
+    }
+
+    #[test]
+    fn decoration_stays_below_text_and_visible() {
+        for (theme, tones, backgrounds) in themes() {
+            for (name, bg) in backgrounds {
+                let faint = contrast(tones.faint.rgb, *bg);
+                let ash = contrast(tones.ash.rgb, *bg);
+                assert!(
+                    (1.8..ash).contains(&faint),
+                    "{theme} on {name}: faint ({faint:.2}) must be visible and quieter than ash ({ash:.2})"
+                );
             }
-            Role::Ok => Style::DEFAULT.fg(Color::Ansi(2)),
-            Role::Warn => Style::DEFAULT.fg(Color::Ansi(3)),
-            Role::Error => Style::DEFAULT.fg(Color::Ansi(1)).bold(),
-            Role::Code => {
-                let accent = if dark {
-                    Accent {
-                        rgb: (126, 200, 227),
-                        indexed: 117,
-                        ansi: 6,
-                    }
-                } else {
-                    Accent {
-                        rgb: (0, 106, 140),
-                        indexed: 31,
-                        ansi: 6,
-                    }
-                };
-                Style::DEFAULT.fg(self.accent(&accent))
+        }
+    }
+
+    #[test]
+    fn the_heat_scale_rests_on_the_ember_and_climbs() {
+        for (theme, tones, backgrounds) in themes() {
+            assert_eq!(
+                tones.heat[usize::from(EMBER_HEAT)].rgb,
+                tones.ember.rgb,
+                "{theme}: the scale's ember step is the accent, so a heated thing settles exactly on it"
+            );
+            assert_eq!(
+                tones.heat[0].rgb, tones.faint.rgb,
+                "{theme}: cold iron is the faint tone"
+            );
+            let (_, bg) = backgrounds[0];
+            let rising: Vec<f64> = tones.heat.iter().map(|t| contrast(t.rgb, bg)).collect();
+            assert!(
+                rising.windows(2).all(|pair| pair[1] > pair[0]),
+                "{theme}: each step of heat stands out more than the last: {rising:?}"
+            );
+        }
+        let palette = Palette::new(Theme::Dark, Depth::TrueColor);
+        assert_eq!(
+            palette.heat(EMBER_HEAT),
+            palette.style(Role::Accent),
+            "the ember step is the accent's style"
+        );
+        assert_eq!(
+            palette.heat(200),
+            palette.heat(6),
+            "past the top is white heat"
+        );
+    }
+
+    #[test]
+    fn a_breath_rises_and_falls() {
+        let levels: Vec<u8> = (0..8).map(|tick| breath(tick, 8, 2, 6)).collect();
+        assert_eq!(
+            levels,
+            [2, 3, 4, 5, 6, 5, 4, 3],
+            "low to high in half a breath and back"
+        );
+    }
+
+    /// The palette table for the report: `cargo test -p tongs-tui palette_table -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "prints the contrast table; run by hand"]
+    fn palette_table() {
+        for (theme, tones, backgrounds) in themes() {
+            println!("{theme}");
+            for (role, tone) in text_tones(tones)
+                .into_iter()
+                .chain([("faint", tones.faint)])
+            {
+                let (r, g, b) = tone.rgb;
+                let worst = backgrounds
+                    .iter()
+                    .map(|(name, bg)| (contrast(tone.rgb, *bg), *name))
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .unwrap();
+                let worst256 = backgrounds
+                    .iter()
+                    .map(|(_, bg)| contrast(xterm(tone.indexed), *bg))
+                    .min_by(f64::total_cmp)
+                    .unwrap();
+                println!(
+                    "| {role} | #{r:02X}{g:02X}{b:02X} | {:.2} ({}) | {} | {worst256:.2} | {} |",
+                    worst.0, worst.1, tone.indexed, tone.ansi
+                );
             }
-            Role::Link => self.style(Role::Code).underline(),
         }
     }
 }

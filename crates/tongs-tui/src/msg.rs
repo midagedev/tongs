@@ -1,6 +1,6 @@
 //! What goes into the UI's `reduce` and what comes out of it.
 
-use crate::event::{Mono, NodeId, UiEvent};
+use crate::event::{Mono, NodeId, SessionId, UiEvent};
 use serde::{Deserialize, Serialize};
 
 /// A key, without the modifiers.
@@ -123,10 +123,23 @@ pub enum Msg {
     },
 }
 
+/// The person's answer to an approval request; it maps one to one onto the core's decision (a rejection's reason is
+/// the host's to write).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// Run this call.
+    AllowOnce,
+    /// Run this call and every later one the request's "always" covers.
+    AllowAlways,
+    /// Do not run this call.
+    Reject,
+}
+
 /// What the runtime must do after a `reduce`: the UI never acts on the world itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
-    /// The person sent this text as a prompt.
+    /// The person sent this text as a prompt: on Enter when no turn runs, or, for a message queued while one ran,
+    /// from the `TurnEnded` that ends it.
     Submit {
         /// The prompt.
         text: String,
@@ -137,13 +150,27 @@ pub enum Effect {
     Decide {
         /// The call's id.
         id: u64,
-        /// Whether it is allowed.
-        allow: bool,
+        /// The answer.
+        decision: Decision,
     },
     /// The person chose a node in the tree.
     SwitchTo {
         /// The node.
         node: NodeId,
+    },
+    /// The person edited the message that opened `node`'s turn: send `text` as a new branch beside it.
+    Edit {
+        /// The node whose prompt was edited.
+        node: NodeId,
+        /// The edited prompt.
+        text: String,
+    },
+    /// The person asked for the session list (the core answers with [`UiEvent::SessionsListed`]).
+    ListSessions,
+    /// The person chose a session to resume.
+    Resume {
+        /// The session.
+        session: SessionId,
     },
     /// Put this text on the clipboard.
     Copy {

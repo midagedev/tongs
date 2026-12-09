@@ -198,7 +198,7 @@ mod tests {
         );
         assert_eq!(
             String::from_utf8_lossy(&out),
-            "\x1b[0m\x1b[0;1;91m\x1b[0;2;38;5;214m\x1b[0;38;2;255;159;67m",
+            "\x1b[0m\x1b[0;1;91m\x1b[0;2;38;5;214m\x1b[0;38;2;255;143;64m",
             "default resets; ANSI-16 bright is 9x; the 256 and RGB forms are 38;5 and 38;2"
         );
     }

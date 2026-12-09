@@ -26,10 +26,9 @@ use tongs_tui::{Config, Mono};
 
 use super::ChatError;
 use super::approver::Ask;
-use super::controller::{Action, Controller};
+use super::controller::{Action, Controller, Opening};
 use super::keys::Turn;
 use super::map::Now;
-use super::restore::Replay;
 use super::term::{Input, Read, Terminal};
 use super::tree::{Moved, Refreshed, refreshed};
 use crate::exit::Exit;
@@ -74,10 +73,8 @@ pub(crate) struct Live {
     pub(crate) asks: mpsc::Receiver<Ask>,
     /// The UI's size, theme, colours and motion.
     pub(crate) config: Config,
-    /// The reopened session's transcript; empty for a new one.
-    pub(crate) replay: Replay,
-    /// The session was reopened: its resume card is shown.
-    pub(crate) resumed: bool,
+    /// What the chat opens with.
+    pub(crate) opening: Opening,
 }
 
 /// A task's end.
@@ -177,15 +174,14 @@ pub(crate) async fn run(live: Live) -> Result<Exit, ChatError> {
         session,
         mut asks,
         config,
-        replay,
-        resumed,
+        opening,
     } = live;
     let clock = Clock {
         start: Instant::now(),
         base: Mono(0),
     };
     let mut controller = Controller::new(config);
-    controller.open(replay, resumed);
+    controller.open(opening);
     let mut signals = Signals::new()?;
     let mut events = session.events();
     let mut terminal = Terminal::take().map_err(ChatError::Terminal)?;
@@ -195,6 +191,11 @@ pub(crate) async fn run(live: Live) -> Result<Exit, ChatError> {
     let mut asks_open = true;
     let mut deadline: Option<Instant> = None;
     let ended = loop {
+        // First in the pass, so what the controller asked before the first wake (the tree's first read, and with it a
+        // reopened session's card) does not wait for a key.
+        if let Err(error) = act(&mut controller, &mut terminal, &mut tasks, &session) {
+            break Err(error);
+        }
         let now = clock.now();
         controller.clock(now.mono);
         if let Some(bytes) = controller.frame(now.mono)
@@ -249,9 +250,6 @@ pub(crate) async fn run(live: Live) -> Result<Exit, ChatError> {
                 tasks.abort_all();
                 deadline = None;
             },
-        }
-        if let Err(error) = act(&mut controller, &mut terminal, &mut tasks, &session) {
-            break Err(error);
         }
     };
     let last = controller.finish();

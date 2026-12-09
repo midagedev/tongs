@@ -1,42 +1,77 @@
 //! The screen as a function of the state.
 //!
-//! Inline, the live region is stacked from the top: the tail of the streaming message, a reasoning row, running tools,
-//! the approval card, the status line, the composer. A terminal with few rows keeps them in that order of importance:
-//! the composer and the status line first, then the approval card, running tools, the reasoning row, and what is left
-//! is the tail. With the tree open the whole screen is the overlay.
+//! Inline, the live region is stacked from the top: a settling piece (the header or the reuse meter while it
+//! animates), the tail of the streaming message with its cursor, the thinking row, running tools, the approval card,
+//! the status rule, the composer and the hint row under it. A terminal with few rows keeps them in order of
+//! importance: the composer and the status rule first, then the approval card, running tools, the thinking row, the
+//! settling piece, the hint row (only from eight rows up), and what is left is the tail. With an overlay open the
+//! whole screen is the overlay.
+//!
+//! ```text
+//! The parser fails on the empty input case.▍
+//! ◉ shell cargo test parser (1s)
+//! ◉ working (4s) ─────────────────────────────────── start › fix parser › add test ─
+//! › draft typed ahead
+//!   esc stop  ^T tree                                          41k ctx · 99% warm
+//! ```
 
+use crate::approval::{approval_height, approval_rows, draw_whole};
 use crate::buffer::Buffer;
-use crate::cards::{approval_card, approval_compact};
 use crate::composer::PROMPT_WIDTH;
 use crate::event::WaitKind;
+use crate::meter::{at_most, format_tokens, percent_warm};
 use crate::present::Frame;
-use crate::state::{Phase, State};
-use crate::status::{ember, wait_line, working_line};
+use crate::sessions::hints;
+use crate::state::{Overlay, Phase, State};
+use crate::status::{
+    Motion, elapsed, ember, rule_glow, status_rule, thinking_line, wait_line, working_line,
+};
 use crate::style::{Role, Style};
 use crate::text::Line;
-use crate::width::{display_width, suffix_within};
+use crate::width::{clean, display_width};
 
 /// How the rows of the live region are shared out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
+    /// Rows of the settling piece shown.
+    pub(crate) settle: u16,
     /// Rows the streaming tail may take.
     pub(crate) tail: u16,
-    /// A reasoning row (0 or 1).
+    /// A thinking row (0 or 1).
     pub(crate) reasoning: u16,
     /// Running-tool rows.
     pub(crate) tools: u16,
-    /// Approval card rows (0, 1 or 2).
+    /// Approval card rows.
     pub(crate) approval: u16,
-    /// The status line (0 or 1).
+    /// The status rule (0 or 1).
     pub(crate) status: u16,
     /// Composer rows shown.
     pub(crate) composer: u16,
     /// The first composer row shown, so the caret's row is in view.
     pub(crate) composer_first: usize,
+    /// Rows of messages queued behind the running turn, under the composer.
+    pub(crate) queued: u16,
+    /// The hint row under the composer (0 or 1).
+    pub(crate) hint: u16,
 }
 
 const COMPOSER_MAX_ROWS: u16 = 5;
+/// The session title's most cells in the status line.
+const TITLE_CELLS: u16 = 24;
+/// The hint row keeps this many keys before the status line takes room from the rest.
+const MIN_KEYS: usize = 2;
+/// Queued messages shown one per row; more than this fold into the last row's count.
+const QUEUED_ROWS: u16 = 2;
 const TOOL_ROWS: u16 = 2;
+/// A terminal this tall or taller has a hint row under the composer.
+const HINT_MIN_ROWS: u16 = 8;
+
+/// The settling piece's rows at this instant.
+fn settle_rows(state: &State) -> Vec<Line> {
+    state.settle.as_ref().map_or_else(Vec::new, |settle| {
+        settle.rows(Some(state.now), state.cols, state.palette)
+    })
+}
 
 /// Shares out the rows of a terminal.
 pub(crate) fn plan(state: &State) -> Plan {
@@ -46,11 +81,9 @@ pub(crate) fn plan(state: &State) -> Plan {
     let cap = rows.saturating_sub(status + 1).clamp(1, COMPOSER_MAX_ROWS);
     let composer = wanted.clamp(1, cap);
     let mut free = rows.saturating_sub(status + composer);
-    let approval = if state.approval.is_some() {
-        2.min(free)
-    } else {
-        0
-    };
+    let approval = state.approval.as_ref().map_or(0, |approval| {
+        approval_height(approval, state.cols, state.palette).min(free)
+    });
     free -= approval;
     let tools = u16::try_from(state.tools.len())
         .unwrap_or(TOOL_ROWS)
@@ -59,9 +92,21 @@ pub(crate) fn plan(state: &State) -> Plan {
     free -= tools;
     let reasoning = u16::from(state.reasoning.is_some()).min(free);
     free -= reasoning;
+    let queued = u16::try_from(state.queued.len())
+        .unwrap_or(QUEUED_ROWS)
+        .min(QUEUED_ROWS)
+        .min(free);
+    free -= queued;
+    let settle = u16::try_from(settle_rows(state).len())
+        .unwrap_or(0)
+        .min(free);
+    free -= settle;
+    let hint = u16::from(rows >= HINT_MIN_ROWS).min(free);
+    free -= hint;
     let (_, caret_row) = state.composer.caret(state.cols);
     let composer_first = (caret_row + 1).saturating_sub(usize::from(composer));
     Plan {
+        settle,
         tail: free,
         reasoning,
         tools,
@@ -69,12 +114,19 @@ pub(crate) fn plan(state: &State) -> Plan {
         status,
         composer,
         composer_first,
+        queued,
+        hint,
     }
 }
 
-/// The status line of a wait or a running turn; `None` when idle (the caller shows the hint that fits).
+/// The left piece of the status rule: what is happening, or nothing when idle and not editing.
 fn status_left(state: &State, width: u16) -> Option<Line> {
     let palette = state.palette;
+    if state.stopping.is_some() && state.is_running() {
+        let mut line = Line::styled("◌ ", palette.style(Role::Cold));
+        line.push_text("stopping…", palette.style(Role::Dim));
+        return Some(line);
+    }
     if let Some((kind, since)) = &state.wait {
         return Some(wait_line(
             kind,
@@ -86,8 +138,10 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
         ));
     }
     if let Some(approval) = &state.approval {
+        // The card above says what; the one-row form leaves the status rule to say it.
+        let card = plan(state).approval >= 3;
         let kind = WaitKind::Approval {
-            what: format!("{} {}", approval.tool, approval.summary),
+            what: if card { String::new() } else { approval.what() },
         };
         return Some(wait_line(
             &kind,
@@ -99,45 +153,235 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
         ));
     }
     if let Phase::Running { since } = state.phase {
+        // One ember on screen: a running tool or the thinking row carries it when there is one, and the output's
+        // cursor once the first token is in.
+        let lit = state.working_lit();
         return Some(working_line(
             state.now.since(since),
             state.now,
             state.motion,
+            lit,
             palette,
         ));
     }
-    None
+    let editing = state.editing?;
+    let mut line = Line::styled("editing ", palette.style(Role::Accent).bold());
+    line.push_text(
+        &format!("turn {}", editing.from_turn + 1),
+        palette.style(Role::Accent).bold(),
+    );
+    line.push_text(" · ", palette.style(Role::Faint));
+    line.push_text(
+        &format!("branch from turn {}", editing.from_turn),
+        palette.style(Role::Dim),
+    );
+    line.push_text(" · ", palette.style(Role::Faint));
+    match editing.price.reread {
+        Some(crate::event::Tokens(0)) => line.push_text("warm", palette.style(Role::Accent)),
+        Some(reread) => line.push_text(
+            &format!("re-reads {}", at_most(reread)),
+            palette.style(Role::Cold),
+        ),
+        None => line.push_text("price unknown", palette.style(Role::Dim)),
+    }
+    Some(line.truncated(width))
 }
-
-/// The idle hint, longest first: the first that fits is shown whole, never cut.
-const HINTS: [&str; 3] = [
-    "⏎ send · ⇧⏎ newline · ^T tree",
-    "⏎ send · ^T tree",
-    "⏎ send",
-];
 
 fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
     let width = buf.width();
     let crumb_room = if width >= 30 && !state.tree.is_empty() {
-        (width / 2).min(40)
+        (width / 2).min(48)
     } else {
         0
     };
-    let crumb = (crumb_room >= 8).then(|| state.tree.breadcrumb(crumb_room, state.palette));
-    let room = width.saturating_sub(crumb.as_ref().map_or(0, |crumb| crumb.width() + 2));
-    let left = if let Some(line) = status_left(state, room) {
-        line.truncated(room)
+    let crumb = (crumb_room >= 8)
+        .then(|| {
+            state
+                .tree
+                .breadcrumb(crumb_room, state.palette, state.crumb_heat())
+        })
+        .filter(|crumb| !crumb.is_empty());
+    let room = width.saturating_sub(crumb.as_ref().map_or(0, |crumb| crumb.width() + 4));
+    let left = status_left(state, room.max(width.min(12)));
+    let glow = (state.is_running() && state.stopping.is_none() && state.motion == Motion::Full)
+        .then(|| rule_glow(state.now, state.motion));
+    let line = status_rule(left.as_ref(), crumb.as_ref(), glow, width, state.palette);
+    // The rule is built to the width: nothing to cut.
+    buf.put_line(0, y, &line, width);
+}
+
+/// The key hints under the composer for what the person can do now, cut from the end to fit.
+fn hint_pairs(state: &State) -> &'static [(&'static str, &'static str)] {
+    if state.approval.is_some() {
+        &[("←→", "choose"), ("⏎", "confirm")]
+    } else if state.is_running() {
+        if state.stopping.is_some() {
+            &[]
+        } else if !state.composer.is_empty() {
+            &[("⏎", "queue"), ("esc", "stop")]
+        } else if !state.queued.is_empty() {
+            &[("↑", "edit queued"), ("esc", "stop")]
+        } else {
+            &[("esc", "stop"), ("^T", "tree")]
+        }
+    } else if state.editing.is_some() {
+        &[("⏎", "send as a branch"), ("esc", "cancel")]
     } else {
-        let hint = HINTS
-            .iter()
-            .find(|hint| display_width(hint) <= room)
-            .copied()
-            .unwrap_or("");
-        Line::styled(hint, state.palette.style(Role::Dim))
+        &[
+            ("⏎", "send"),
+            ("⇧⏎", "newline"),
+            ("^T", "tree"),
+            ("^O", "sessions"),
+        ]
+    }
+}
+
+/// The status line at the right of the hint row, longest form first: the served model, how much of the context
+/// window is in use, how much of the last run was warm and the session's title (`qwen3.8-27b · 44k/128k ctx · 68%
+/// warm · fix parser`). Each piece shows only when the core gave it; narrower forms drop the title, then the model,
+/// then the window, then the context.
+fn gauge_forms(state: &State) -> Vec<(Line, bool)> {
+    let palette = state.palette;
+    let warm = state.last_usage.as_ref().map(|reuse| {
+        let pct = percent_warm(reuse.reused.0, reuse.reread.0);
+        // Coloured by the verdict when there is one; neutral without.
+        let role = match &reuse.verdict {
+            Some(crate::event::UiVerdict::Met) => Role::Accent,
+            Some(_) => Role::Cold,
+            None => Role::Text,
+        };
+        let mut line = Line::styled(&format!("{pct}%"), palette.style(role));
+        line.push_text(" warm", palette.style(Role::Dim));
+        line
+    });
+    // The context in use: the core's figure, or the last request's prompt when it gave none.
+    let context = state.context.or_else(|| {
+        state.last_usage.as_ref().map(|reuse| {
+            (
+                crate::event::Tokens(reuse.reused.0.saturating_add(reuse.reread.0)),
+                None,
+            )
+        })
+    });
+    let ctx = |with_window: bool| {
+        context.map(|(used, window)| {
+            let mut line = Line::styled(&format_tokens(used), palette.style(Role::Text));
+            if with_window && let Some(window) = window {
+                line.push_text("/", palette.style(Role::Faint));
+                line.push_text(&format_tokens(window), palette.style(Role::Dim));
+            }
+            line.push_text(" ctx", palette.style(Role::Dim));
+            line
+        })
     };
-    buf.put_line(0, y, &left, width);
-    if let Some(crumb) = crumb {
-        buf.put_line(width.saturating_sub(crumb.width()), y, &crumb, width);
+    let model = state
+        .model
+        .as_deref()
+        .map(|model| Line::styled(&clean(model), palette.style(Role::Dim)));
+    let join = |pieces: Vec<Option<Line>>| {
+        let mut line = Line::new();
+        for piece in pieces.into_iter().flatten() {
+            if !line.is_empty() {
+                line.push_text(" · ", palette.style(Role::Faint));
+            }
+            line.append(&piece);
+        }
+        line
+    };
+    // The session's title, cut to a glance: it goes first when room is short.
+    let title = state
+        .title
+        .as_deref()
+        .map(|title| Line::styled(&clean(title), palette.style(Role::Dim)).truncated(TITLE_CELLS));
+    // The title is the least of it: it shows only beside every key.
+    let mut forms = Vec::new();
+    if title.is_some() {
+        let all = join(vec![model.clone(), ctx(true), warm.clone(), title]);
+        forms.push((all, true));
+    }
+    forms.extend([
+        (join(vec![model, ctx(true), warm.clone()]), false),
+        (join(vec![ctx(true), warm.clone()]), false),
+        (join(vec![ctx(false), warm.clone()]), false),
+        (join(vec![warm]), false),
+    ]);
+    forms.retain(|(form, _)| !form.is_empty());
+    forms.dedup_by(|(b, _), (a, _)| a == b);
+    forms
+}
+
+fn draw_hint(state: &State, buf: &mut Buffer, y: u16) {
+    let width = buf.width();
+    let pairs = hint_pairs(state);
+    let forms = gauge_forms(state);
+    // Priority: the first keys (`MIN_KEYS`), then the status, longest form first, then the rest of the keys one by
+    // one, then the session title. Below that the keys stand alone, as many as fit whole.
+    let keys = |n: usize| {
+        let mut left = Line::styled("  ", Style::DEFAULT);
+        left.append(&hints(pairs.get(..n).unwrap_or(&[]), state.palette));
+        left
+    };
+    let fits = |left: &Line, gauge: &Line| left.width() + gauge.width() + 2 <= width;
+    let floor = MIN_KEYS.min(pairs.len());
+    for (gauge, every_key) in &forms {
+        let floor = if *every_key { pairs.len() } else { floor };
+        if let Some(left) = (floor..=pairs.len())
+            .rev()
+            .map(keys)
+            .find(|left| fits(left, gauge))
+        {
+            buf.put_line(0, y, &left, width);
+            buf.put_line(width - gauge.width(), y, gauge, width);
+            return;
+        }
+    }
+    if let Some(left) = (0..=pairs.len())
+        .rev()
+        .map(keys)
+        .find(|left| left.width() <= width || left.width() <= 2)
+    {
+        buf.put_line(0, y, &left.truncated(width), width);
+    }
+}
+
+/// The messages queued behind the running turn, one per row under the composer: `↳ wire the docs too · queued,
+/// sends when this turn ends`. More than fit fold into the last row's count.
+fn draw_queued(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
+    let width = buf.width();
+    let palette = state.palette;
+    let shown = usize::from(rows);
+    for (slot, text) in state.queued.iter().take(shown).enumerate() {
+        let more = if slot + 1 == shown {
+            state.queued.len() - shown
+        } else {
+            0
+        };
+        let first_line = text.lines().next().unwrap_or("");
+        let note = if more > 0 {
+            format!("queued, +{more} more")
+        } else {
+            "queued, sends when this turn ends".to_owned()
+        };
+        let form = |note: &str| {
+            let mut line = Line::styled("  ↳ ", palette.style(Role::Faint));
+            line.push_text(first_line, palette.style(Role::Text));
+            line.push_text(" · ", palette.style(Role::Faint));
+            line.push_text(note, palette.style(Role::Dim));
+            line
+        };
+        // The note shrinks to its first word before the message is cut.
+        let line = [form(&note), form("queued")]
+            .into_iter()
+            .find(|line| line.width() <= width)
+            .unwrap_or_else(|| {
+                let mut line = Line::styled("  ↳ ", palette.style(Role::Faint));
+                let room = width.saturating_sub(line.width() + 9);
+                line.append(&Line::styled(first_line, palette.style(Role::Text)).truncated(room));
+                line.push_text(" · ", palette.style(Role::Faint));
+                line.push_text("queued", palette.style(Role::Dim));
+                line.truncated(width)
+            });
+        buf.put_line(0, y + u16::try_from(slot).unwrap_or(0), &line, width);
     }
 }
 
@@ -157,13 +401,12 @@ fn draw_tools(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
             );
             continue;
         }
-        let (glyph, role) = ember(state.now, state.motion);
-        let mut line = Line::styled(glyph, palette.style(role));
+        let (glyph, style) = ember(state.now, state.motion, palette);
+        let mut line = Line::styled(glyph, style);
         line.push_text(" ", Style::DEFAULT);
-        line.push_text(&tool.name, palette.style(Role::Text));
-        let tail = format!(" ({})", crate::status::elapsed(state.now.since(tool.since)));
-        let room = width
-            .saturating_sub(line.width() + u16::try_from(tail.chars().count()).unwrap_or(0) + 1);
+        line.push_text(&tool.name, palette.style(Role::Text).bold());
+        let tail = format!(" ({})", elapsed(state.now.since(tool.since)));
+        let room = width.saturating_sub(line.width() + display_width(&tail) + 1);
         if let Some(command) = &tool.command {
             let shown = Line::styled(command, palette.style(Role::Code)).truncated(room);
             if !shown.is_empty() {
@@ -176,72 +419,70 @@ fn draw_tools(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
     }
 }
 
-/// Draws the screen into `buf` (resized to the terminal) and says which rows are the live region and where the cursor
-/// goes. Nothing here depends on how much text the conversation holds: only the live region is drawn.
-pub fn view(state: &State, buf: &mut Buffer) -> Frame {
-    buf.resize(state.cols, state.rows);
-    buf.clear();
-    if state.overlay {
-        state.tree.draw(buf, state.palette);
-        return Frame {
-            rows: state.rows,
-            cursor: None,
-            overlay: true,
-        };
-    }
+/// Whether the answer is streaming right now: text has come, and nothing else (a tool, a decision, a wait, a thought,
+/// a stop) is in front of it.
+fn streaming(state: &State) -> bool {
+    state.is_running()
+        && state.stopping.is_none()
+        && state.tools.is_empty()
+        && state.approval.is_none()
+        && state.wait.is_none()
+        && state.reasoning.is_none()
+}
+
+/// Draws the settling piece and the streaming tail (with its cursor) from the top; returns the next free row.
+fn draw_top(state: &State, buf: &mut Buffer, plan: Plan) -> u16 {
     let width = state.cols;
-    let plan = plan(state);
-    let palette = state.palette;
+    let mut y = 0u16;
+    let settling = settle_rows(state);
+    let settle_shown: Vec<&Line> = if usize::from(plan.settle) >= settling.len() {
+        settling.iter().collect()
+    } else {
+        settling
+            .iter()
+            .filter(|line| !line.is_empty())
+            .take(usize::from(plan.settle))
+            .collect()
+    };
+    for line in settle_shown {
+        buf.put_line(0, y, line, width);
+        y += 1;
+    }
     let blank = Line::new();
     let tail: Vec<&Line> = state
         .stream
         .lead_blank()
         .then_some(&blank)
         .into_iter()
-        .chain(state.stream.live().iter().map(|row| &row.line))
+        .chain(state.stream.shown().iter().map(|row| &row.line))
         .collect();
     let shown_tail = tail.len().min(usize::from(plan.tail));
-    let mut y = 0u16;
     for line in tail.iter().skip(tail.len() - shown_tail) {
         buf.put_line(0, y, line, width);
         y += 1;
     }
-    if plan.reasoning > 0
-        && let Some(reasoning) = &state.reasoning
+    if shown_tail > 0
+        && streaming(state)
+        && let Some(last) = tail.last()
+        && last.width() < width
     {
-        let head = "· thinking: ";
-        let room = width.saturating_sub(u16::try_from(head.chars().count()).unwrap_or(0));
-        let style = palette.style(Role::Dim).italic();
-        let mut line = Line::styled(head, style);
-        line.push_text(suffix_within(reasoning.shown(), room), style);
-        buf.put_line(0, y, &line, width);
-        y += 1;
+        let (_, style) = ember(state.now, state.motion, state.palette);
+        buf.put_str(last.width(), y - 1, "▍", style, width);
     }
-    draw_tools(state, buf, y, plan.tools);
-    y += plan.tools;
-    if let Some(approval) = &state.approval {
-        if plan.approval >= 2 {
-            for (slot, line) in approval_card(&approval.tool, &approval.summary, width, palette)
-                .iter()
-                .enumerate()
-            {
-                buf.put_line(0, y + u16::try_from(slot).unwrap_or(0), line, width);
-            }
-        } else if plan.approval == 1 {
-            buf.put_line(
-                0,
-                y,
-                &approval_compact(&approval.tool, &approval.summary, width, palette),
-                width,
-            );
-        }
-        y += plan.approval;
-    }
-    if plan.status > 0 {
-        draw_status(state, buf, y);
-        y += 1;
-    }
+    y
+}
+
+/// Draws the composer at row `y` and returns where the terminal's cursor goes (none while a decision is pending).
+fn draw_composer(state: &State, buf: &mut Buffer, y: u16, plan: Plan) -> Option<(u16, u16)> {
+    let width = state.cols;
+    let palette = state.palette;
     let rows = state.composer.rows(width);
+    let active = !state.is_running() && state.approval.is_none();
+    let prompt_style = if active {
+        palette.style(Role::Accent).bold()
+    } else {
+        palette.style(Role::Faint)
+    };
     for (slot, row) in rows
         .iter()
         .skip(plan.composer_first)
@@ -253,7 +494,7 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
         buf.put_line(
             0,
             at,
-            &Line::styled(if first { "› " } else { "  " }, palette.style(Role::Accent)),
+            &Line::styled(if first { "› " } else { "  " }, prompt_style),
             width,
         );
         buf.put_str(
@@ -266,16 +507,95 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
     }
     let (col, caret_row) = state.composer.caret(width);
     let caret_y = y + u16::try_from(caret_row.saturating_sub(plan.composer_first)).unwrap_or(0);
-    let cursor = (state.approval.is_none()).then(|| {
+    state.approval.is_none().then(|| {
         (
             PROMPT_WIDTH
                 .saturating_add(col)
                 .min(width.saturating_sub(1)),
             caret_y,
         )
-    });
+    })
+}
+
+/// Draws the screen into `buf` (resized to the terminal) and says which rows are the live region and where the cursor
+/// goes. Nothing here depends on how much text the conversation holds: only the live region is drawn.
+pub fn view(state: &State, buf: &mut Buffer) -> Frame {
+    buf.resize(state.cols, state.rows);
+    buf.clear();
+    match &state.overlay {
+        Some(Overlay::Tree) => {
+            state.tree.draw(buf, state.palette);
+            return Frame {
+                rows: state.rows,
+                cursor: None,
+                overlay: true,
+            };
+        }
+        Some(Overlay::Sessions(list)) => {
+            list.draw(buf, state.palette);
+            return Frame {
+                rows: state.rows,
+                cursor: None,
+                overlay: true,
+            };
+        }
+        Some(Overlay::Whole { top }) => {
+            if let Some(approval) = &state.approval {
+                draw_whole(approval, *top, buf, state.palette);
+            }
+            return Frame {
+                rows: state.rows,
+                cursor: None,
+                overlay: true,
+            };
+        }
+        None => {}
+    }
+    let width = state.cols;
+    let plan = plan(state);
+    let palette = state.palette;
+    let mut y = draw_top(state, buf, plan);
+    if plan.reasoning > 0
+        && let Some(reasoning) = &state.reasoning
+    {
+        let line = thinking_line(
+            reasoning.shown(),
+            state.now.since(reasoning.since),
+            state.now,
+            state.motion,
+            width,
+            palette,
+        );
+        buf.put_line(0, y, &line, width);
+        y += 1;
+    }
+    draw_tools(state, buf, y, plan.tools);
+    y += plan.tools;
+    if let Some(approval) = &state.approval {
+        for (slot, line) in approval_rows(approval, plan.approval, width, palette)
+            .iter()
+            .enumerate()
+        {
+            buf.put_line(0, y + u16::try_from(slot).unwrap_or(0), line, width);
+        }
+        y += plan.approval;
+    }
+    if plan.status > 0 {
+        draw_status(state, buf, y);
+        y += 1;
+    }
+    let cursor = draw_composer(state, buf, y, plan);
+    y += plan.composer;
+    if plan.queued > 0 {
+        draw_queued(state, buf, y, plan.queued);
+        y += plan.queued;
+    }
+    if plan.hint > 0 {
+        draw_hint(state, buf, y);
+        y += 1;
+    }
     Frame {
-        rows: y + plan.composer,
+        rows: y,
         cursor,
         overlay: false,
     }

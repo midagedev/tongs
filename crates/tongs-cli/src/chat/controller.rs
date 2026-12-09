@@ -3,18 +3,23 @@
 //! from the approver, the end of a run, a signal) and carries out what it asks (start a prompt, write bytes, draw a
 //! frame); everything that decides is here, where a test drives it without a terminal.
 //!
-//! - **Keys** go by [`super::keys::route`]: the open question first, then the running turn's cancel, then the composer.
+//! - **Keys** go to the UI, which owns the composer, the prompt's three answers, the queue and the stop; the chat
+//!   keeps two of its own ([`super::keys::route`]): `r` in the tree, and a second Ctrl-C while a cancel lands.
 //! - **A question** is shown by the core's `ApprovalRequested` event and answered through the approver's one-shot
 //!   reply; the two arrive on different channels, so a decision made before the reply is there waits for it.
-//! - **A queued message** is the composer's text: Enter while a run is on marks it, and it is sent (the UI's own Enter)
-//!   when the run ends by itself. A cancel or a failure clears the mark and leaves the text to edit.
+//! - **One end a run.** The UI's turn is the run: each request's end is a `Usage`, and the run's end is the one
+//!   `TurnEnded` (or a refusal row) its events send; the run's own end draws one only when they sent none. A message
+//!   the person queued is the UI's: its `Submit` comes back from that `TurnEnded`, and starts once the run is over. A
+//!   refusal row the run outlives (an unreadable call, lost events) ends the UI's turn, so the turn is shown again
+//!   after it: the run stays stoppable and a message sent meanwhile is queued, not sent beside it.
 //! - **Quitting** cancels the run first and ends the chat only when the run has ended, so the journal is whole.
 //! - **Frames**: every message marks the screen dirty, and a frame is drawn at most once per [`FRAME_MS`]: a burst of
 //!   deltas or keys costs one frame.
-//! - **The tree** is read again after every run and every move (a refresh, off the loop's thread: prices are a walk
-//!   of the whole journal); one refresh is out at a time, and one asked for meanwhile follows it. A move (switch,
-//!   branch) starts only with no run, move or refresh out; what follows it (an edit's text in the composer, a
-//!   retry's run) and a message sent meanwhile wait for the refresh that draws it.
+//! - **The tree** is read again after every run and after a move that stands somewhere (a refresh, off the loop's
+//!   thread: prices are a walk of the whole journal); one refresh is out at a time, and one asked for meanwhile
+//!   follows it. A move (switch, branch) starts only with no run, move or refresh out. An edit or a retry runs at once
+//!   on the head its move made; a switch or a branch waits for the refresh that draws it (the UI's switch line, then
+//!   the path it went to past where it parts from the one on screen), and a message sent meanwhile waits with it.
 //! - **The clock**: the UI's instants are the runtime's plus a shift that grows by each replayed transcript's span, so
 //!   a transcript played into the live UI keeps its own durations and the clock never goes back.
 
@@ -25,17 +30,18 @@ use tongs_core::engine::CancellationToken;
 use tongs_core::entry::HeadName;
 use tongs_core::events::{Event, Refusal};
 use tongs_core::ids::EntryId;
-use tongs_core::run::{RunEnd, RunError, SessionError, Stop};
+use tongs_core::run::{RunEnd, RunError, SessionError};
 use tongs_core::tools::Decision;
 use tongs_tui::{
-    Config, Effect, Key, KeyCode, Mono, Msg, NodeId, Pacer, Ui, UiEvent, copy_to_clipboard,
+    Config, Decision as UiDecision, Effect, Key, KeyCode, Mono, Msg, NodeId, Pacer, Stop, Ui,
+    UiEvent, copy_to_clipboard,
 };
 
 use super::approver::Ask;
 use super::keys::{self, Facts, Route, Turn};
 use super::map::{Mapper, Now, refusal_of};
 use super::restore::Replay;
-use super::tree::{Moved, Refreshed, Shown, Target};
+use super::tree::{Moved, Refreshed, Shown, Target, kept};
 use crate::exit::Exit;
 
 /// The shortest time between two frames: about 60 a second (design §11.4).
@@ -83,36 +89,32 @@ pub(crate) enum Action {
     Bytes(Vec<u8>),
 }
 
-/// What follows a move, once the tree after it is read.
+/// What follows a move.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Then {
-    /// Nothing: the person stands at the new place.
+    /// The person stands at the new place: the tree read after the move draws it.
     Stand,
-    /// Edit-and-resend: the message's text goes into the composer.
-    Edit(String),
-    /// A retry: the request is sent again.
-    Resume,
+    /// An edit: the UI drew its fork rule and the text; the text is sent on the new head.
+    Send(String),
+    /// A retry: the fork rule from `from_turn` is drawn and the request sent again.
+    Resume {
+        /// The turn the retried request ended in.
+        from_turn: u32,
+    },
 }
 
-/// What the UI holds that it keeps to itself, followed from the keys it took.
-#[derive(Clone, Copy, Debug, Default)]
-struct Held {
-    /// The tree overlay is open ([`keys::overlay_after`]).
-    overlay: bool,
-    /// The composer may hold text the person typed ([`keys::writes`]); cleared by a send or a clear.
-    draft: bool,
-}
-
-/// What a key fed to the UI on the person's behalf stands for: the UI knows one key where the chat has two.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Feeding {
-    /// Itself.
-    #[default]
-    Plain,
-    /// The prompt's `y`, standing for `a`: allow always.
-    Always,
-    /// The overlay's Enter, standing for `r`: retry the answer at the node.
-    Retry,
+/// What the person sent that waits for the run, the move or the refresh that is out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Next {
+    /// A message (the UI echoed it and shows it running).
+    Prompt(String),
+    /// An edit of `node`'s prompt to `text` (the UI drew its fork rule and the text).
+    Edit {
+        /// The node whose prompt was edited.
+        node: NodeId,
+        /// The edited prompt.
+        text: String,
+    },
 }
 
 /// A refresh asked for.
@@ -122,22 +124,19 @@ struct Request {
     moved: Option<Moved>,
     /// Whether it shows the resume card.
     card: bool,
-    /// What follows it.
-    then: Option<Then>,
 }
 
 impl Request {
-    /// Whether a message sent now waits for this refresh: it draws a move, or something follows it.
+    /// Whether a message sent now waits for this refresh: it draws a move.
     const fn holds(&self) -> bool {
-        self.moved.is_some() || self.then.is_some()
+        self.moved.is_some()
     }
 
-    /// This request and `later` as one: the later move and follow-up win, a card asked by either stays.
+    /// This request and `later` as one: the later move wins, a card asked by either stays.
     fn merge(self, later: Self) -> Self {
         Self {
             moved: later.moved.or(self.moved),
             card: self.card || later.card,
-            then: later.then.or(self.then),
         }
     }
 }
@@ -156,12 +155,23 @@ struct Run {
 /// The question asked of the person, joined from its two halves.
 #[derive(Debug, Default)]
 struct Question {
-    /// The UI's prompt for it is on screen.
-    shown: bool,
     /// The approver's reply, once its ask has arrived.
     reply: Option<oneshot::Sender<Decision>>,
     /// A decision made before the reply arrived.
     early: Option<Decision>,
+}
+
+/// What the chat opens with.
+#[derive(Debug)]
+pub(crate) struct Opening {
+    /// The header: the model, the engine, the work folder.
+    pub(crate) opened: UiEvent,
+    /// The person's home folder, which folders on approval cards are written under as `~`.
+    pub(crate) home: Option<String>,
+    /// A reopened session's transcript; empty for a new one.
+    pub(crate) replay: Replay,
+    /// The session was reopened: its resume card is shown.
+    pub(crate) resumed: bool,
 }
 
 /// The chat's state and rules.
@@ -172,14 +182,10 @@ pub(crate) struct Controller {
     mapper: Mapper,
     /// The run that is on.
     run: Option<Run>,
-    /// Enter was pressed while the run was on: the composer's text goes when it ends.
-    queued: bool,
-    /// A prompt the UI sent while a run was on, started when it ends (the router queues Enter, so this is a guard).
-    next: Option<String>,
+    /// What the person sent that waits.
+    next: Option<Next>,
     /// The open question.
     question: Question,
-    /// What the key being fed to the UI stands for.
-    feeding: Feeding,
     /// The chat ends with this exit once no run is on.
     quit: Option<Exit>,
     /// What the runtime must do.
@@ -190,13 +196,13 @@ pub(crate) struct Controller {
     shift: u64,
     /// The runtime's last instant.
     last: Mono,
-    /// What the UI holds that it does not tell.
-    held: Held,
     /// The tree the overlay shows, and what its nodes do.
     shown: Shown,
+    /// The tip of the path on screen, as the last refresh read it: where a move starts from.
+    tip: Option<EntryId>,
     /// The move that is out, and what follows it.
     moving: Option<Then>,
-    /// The last move the session announced, until a refresh takes it.
+    /// The last move the session announced, until its job returns.
     moved: Option<Moved>,
     /// The refresh that is out.
     refreshing: Option<Request>,
@@ -210,19 +216,17 @@ impl Controller {
         Self {
             ui: Ui::new(config),
             pacer: Pacer::new(FRAME_MS),
-            mapper: Mapper::new(),
+            mapper: Mapper::new(None),
             run: None,
-            queued: false,
             next: None,
             question: Question::default(),
-            feeding: Feeding::Plain,
             quit: None,
             actions: Vec::new(),
             scratch: Vec::new(),
             shift: 0,
             last: Mono(0),
-            held: Held::default(),
             shown: Shown::default(),
+            tip: None,
             moving: None,
             moved: None,
             refreshing: None,
@@ -230,18 +234,21 @@ impl Controller {
         }
     }
 
-    /// Opens the chat: plays a reopened session's transcript, and asks for the tree (with the resume card when
-    /// `resumed`).
-    pub(crate) fn open(&mut self, replay: Replay, resumed: bool) {
-        self.play(replay, Mono(0));
+    /// Opens the chat: the header, a reopened session's transcript, and the tree asked for (with the resume card for
+    /// a reopened session).
+    pub(crate) fn open(&mut self, opening: Opening) {
+        self.mapper = Mapper::new(opening.home);
+        self.show(opening.opened);
+        self.play(opening.replay, Mono(0));
         self.refresh(Request {
-            card: resumed,
+            card: opening.resumed,
             ..Request::default()
         });
     }
 
-    /// Plays a transcript into the UI at `at` (an instant of the runtime's): its echoes and rows become scrollback, the
-    /// sends and bells its replay makes are not acted on, and the clock moves on by its span.
+    /// Plays a transcript into the UI at `at` (an instant of the runtime's): its rows become scrollback, the sends and
+    /// bells its replay makes are not acted on (no run is on while one plays, so the UI holds no queued message to
+    /// send), and the clock moves on by its span.
     fn play(&mut self, replay: Replay, at: Mono) {
         let base = self.local(at).0;
         for message in replay.messages {
@@ -266,8 +273,7 @@ impl Controller {
     /// What the key router knows now.
     pub(crate) fn facts(&self) -> Facts {
         Facts {
-            overlay: self.held.overlay,
-            asking: self.question.shown,
+            tree: self.ui.tree_selection(),
             turn: match &self.run {
                 None => Turn::Idle,
                 Some(run) if run.cancelled => Turn::Cancelling,
@@ -290,61 +296,33 @@ impl Controller {
 
     /// A message from the terminal: a key, a paste, a resize or a focus change.
     pub(crate) fn input(&mut self, message: Msg) {
-        if let Msg::Key(key) = message {
-            self.key(key);
-        } else {
-            if matches!(message, Msg::Paste { .. }) && !self.held.overlay && !self.question.shown {
-                self.held.draft = true;
+        let route = match &message {
+            Msg::Key(key) => keys::route(*key, self.facts()),
+            Msg::Event(_)
+            | Msg::Paste { .. }
+            | Msg::Resize { .. }
+            | Msg::Tick { .. }
+            | Msg::Focus { .. } => Route::Ui,
+        };
+        match route {
+            Route::Ui => {
+                let effects = self.ui.apply(message);
+                self.effects(effects);
             }
-            let effects = self.ui.apply(message);
-            self.effects(effects);
+            Route::Retry(node) => {
+                // The tree is open (the route read its selection): Esc closes it and decides nothing.
+                drop(self.ui.apply(Msg::Key(Key::plain(KeyCode::Esc))));
+                self.retry(node);
+            }
+            Route::Quit => self.quit(Exit::Ok),
         }
         self.pacer.mark_dirty();
     }
 
-    /// A key, by the router's rule.
-    fn key(&mut self, key: Key) {
-        match keys::route(key, self.facts()) {
-            Route::Ui(key) => {
-                self.follow(key);
-                let effects = self.ui.apply(Msg::Key(key));
-                self.effects(effects);
-            }
-            // The overlay knows Enter alone: its Enter names the node, and the choice is made a retry here.
-            Route::Retry => self.feed(Key::plain(KeyCode::Enter), Feeding::Retry),
-            // The prompt knows allow and deny: its allow closes it, and the decision it sends is made an "always".
-            Route::Always => self.feed(Key::char('y'), Feeding::Always),
-            Route::Cancel => self.cancel(),
-            Route::Queue => self.queued = true,
-            Route::Quit => self.quit(Exit::Ok),
-        }
-    }
-
-    /// Feeds the UI `key` standing for `feeding`.
-    fn feed(&mut self, key: Key, feeding: Feeding) {
-        self.follow(key);
-        self.feeding = feeding;
-        let effects = self.ui.apply(Msg::Key(key));
+    /// Applies one UI event and acts on what it asks.
+    fn show(&mut self, event: UiEvent) {
+        let effects = self.ui.apply(Msg::Event(event));
         self.effects(effects);
-        self.feeding = Feeding::Plain;
-    }
-
-    /// Follows what `key`, about to go to the UI, does to what the UI holds to itself.
-    fn follow(&mut self, key: Key) {
-        let composer = !self.held.overlay && !self.question.shown;
-        if composer && keys::writes(key) {
-            self.held.draft = true;
-        }
-        // With no run on, the UI's Ctrl-C clears the composer, or quits when it is empty.
-        if composer && !self.ui.state().is_running() && key == Key::ctrl('c') {
-            self.held.draft = false;
-        }
-        self.held.overlay = keys::overlay_after(
-            key,
-            self.held.overlay,
-            self.question.shown,
-            !self.shown.snapshot.nodes.is_empty(),
-        );
     }
 
     /// An event of the session.
@@ -356,29 +334,23 @@ impl Controller {
         if let (Event::RunStarted { .. }, Some(run)) = (event, self.run.as_mut()) {
             run.started = true;
         }
-        if let Some(moved) = Moved::of(event) {
+        if let Some(moved) = Moved::of(event, self.tip) {
             self.moved = Some(moved);
         }
         let mut mapped = mem::take(&mut self.scratch);
         self.mapper.map(event, now, &mut mapped);
+        // A refusal row ends the UI's turn, but an unreadable call or lost events do not end the core's run: it asks
+        // the model again. The turn goes on on screen too, so Esc still stops it and Enter still queues.
+        let survives = self.run.is_some()
+            && !matches!(event, Event::RunEnded { .. } | Event::RunFailed { .. })
+            && mapped
+                .iter()
+                .any(|ui_event| matches!(ui_event, UiEvent::Refusal { .. }));
         for ui_event in mapped.drain(..) {
-            match ui_event {
-                UiEvent::ApprovalRequested { .. } => self.question.shown = true,
-                // The UI closes its prompt at a turn's end or a refusal row; the keys follow what is on screen.
-                UiEvent::TurnEnded | UiEvent::Refusal { .. } => self.question.shown = false,
-                UiEvent::TurnStarted
-                | UiEvent::TextDelta { .. }
-                | UiEvent::ReasoningDelta { .. }
-                | UiEvent::ToolStarted { .. }
-                | UiEvent::ToolFinished { .. }
-                | UiEvent::Wait { .. }
-                | UiEvent::Usage { .. }
-                | UiEvent::Forked { .. }
-                | UiEvent::TreeChanged { .. }
-                | UiEvent::Resumed { .. } => {}
-            }
-            let effects = self.ui.apply(Msg::Event(ui_event));
-            self.effects(effects);
+            self.show(ui_event);
+        }
+        if survives {
+            self.show(UiEvent::TurnStarted);
         }
         self.scratch = mapped;
         self.pacer.mark_dirty();
@@ -399,31 +371,26 @@ impl Controller {
             return;
         };
         self.question = Question::default();
-        let mut events = Vec::new();
         match result {
             // Refused before the run began (busy, a journal that cannot be read): no event says so.
-            Some(Err(error)) if !run.started => events.push(refusal_of(&Refusal::of(error))),
+            Some(Err(error)) if !run.started => self.show(refusal_of(&Refusal::of(error))),
             Some(_) => {}
-            None => events.push(UiEvent::Refusal {
+            None => self.show(UiEvent::Refusal {
                 reason: "dropped: the run did not end after its cancel and was dropped".to_owned(),
                 next_step: "the session's next message repairs its journal first".to_owned(),
             }),
         }
-        // Whatever the events said, the turn is over on screen.
-        events.push(UiEvent::TurnEnded);
-        for event in events {
-            let effects = self.ui.apply(Msg::Event(event));
-            self.effects(effects);
+        // The UI's turn ends once: by the run's own events, else here. A UI that runs a message it sent meanwhile (a
+        // queued one) is past this run's end already.
+        if self.next.is_none() && self.ui.state().is_running() {
+            let stop = if run.cancelled {
+                Stop::Cancelled
+            } else {
+                Stop::Done
+            };
+            self.show(UiEvent::TurnEnded { stop });
         }
-        let by_itself =
-            !run.cancelled && matches!(result, Some(Ok(end)) if end.stop != Stop::Cancelled);
-        let queued = mem::take(&mut self.queued) && by_itself && self.quit.is_none();
-        if let Some(text) = self.next.take() {
-            self.start(text);
-        } else if queued {
-            let effects = self.ui.apply(Msg::Key(Key::plain(KeyCode::Enter)));
-            self.effects(effects);
-        }
+        self.next_message();
         self.refresh(Request::default());
         self.pacer.mark_dirty();
     }
@@ -433,43 +400,43 @@ impl Controller {
         let Some(then) = self.moving.take() else {
             return;
         };
-        match result {
-            Ok(()) => {
-                let moved = self.moved.take();
-                self.refresh(Request {
-                    moved,
-                    card: false,
-                    then: Some(then),
+        let moved = self.moved.take();
+        match (result, then) {
+            (Ok(()), Then::Stand) => self.refresh(Request { moved, card: false }),
+            (Ok(()), Then::Send(text)) => self.begin(Some(text)),
+            (Ok(()), Then::Resume { from_turn }) => {
+                let kept_tokens = match &moved {
+                    Some(Moved::Branched { price, .. }) => kept(price),
+                    Some(Moved::Switched { .. }) | None => None,
+                };
+                self.show(UiEvent::Forked {
+                    from_turn,
+                    kept_tokens,
                 });
+                self.begin(None);
             }
-            Err(error) => {
-                self.moved = None;
-                let effects = self.ui.apply(Msg::Event(refusal_of(&Refusal::of(&error))));
-                self.effects(effects);
-                self.next_message();
-            }
+            // A refusal row; for an edit, it also ends the turn the UI showed for the text it drew.
+            (Err(error), _) => self.show(refusal_of(&Refusal::of(&error))),
         }
+        self.next_message();
         self.pacer.mark_dirty();
     }
 
-    /// The tree is read again: the move it draws goes on screen, the overlay takes the tree, and what followed the move
-    /// is done. A refresh refused while a run was on is asked again when it ends.
+    /// The tree is read again: the overlay takes the tree, and what the move does on screen is drawn. A refresh
+    /// refused while a run was on is asked again when it ends.
     pub(crate) fn refreshed(&mut self, result: Result<Refreshed, SessionError>) {
         let Some(request) = self.refreshing.take() else {
             return;
         };
         match result {
-            Ok(refreshed) => self.take_tree(refreshed, request.then),
+            Ok(refreshed) => self.take_tree(refreshed),
             Err(SessionError::Busy { .. }) => {
                 self.stale = Some(match self.stale.take() {
                     Some(stale) => request.merge(stale),
                     None => request,
                 });
             }
-            Err(error) => {
-                let effects = self.ui.apply(Msg::Event(refusal_of(&Refusal::of(&error))));
-                self.effects(effects);
-            }
+            Err(error) => self.show(refusal_of(&Refusal::of(&error))),
         }
         if self.run.is_none()
             && let Some(stale) = self.stale.take()
@@ -490,51 +457,45 @@ impl Controller {
         }
     }
 
-    /// Puts a refresh's tree on screen and does what followed the move.
-    fn take_tree(&mut self, refreshed: Refreshed, then: Option<Then>) {
-        if let Some(drawn) = refreshed.drawn {
-            // The rule first: the turns the replay draws are the ones past it.
-            if let Some(rule) = drawn.rule {
-                drop(self.ui.apply(Msg::Event(rule)));
-            }
-            if !drawn.replay.messages.is_empty() {
-                if self.held.draft {
-                    // The replay echoes each message through the composer, which may hold the person's text.
-                    drop(self.ui.apply(Msg::Event(UiEvent::Refusal {
-                        reason: "not_shown: the turns past the fork are not drawn while the composer may hold text"
-                            .to_owned(),
-                        next_step: "send or clear the message, then reopen the session to read them".to_owned(),
-                    })));
-                } else {
-                    self.play(drawn.replay, self.last);
-                }
-            }
+    /// Puts a refresh's tree on screen: the resume card first (it starts the UI's tree, title and context afresh),
+    /// the tree (on a switch or a branch, the UI's switch line), the path a switch went to, then the title and the
+    /// context.
+    fn take_tree(&mut self, refreshed: Refreshed) {
+        if let Some(card) = refreshed.card {
+            self.show(card);
         }
-        let card = refreshed.card.into_iter();
-        let changed = UiEvent::TreeChanged {
+        self.show(UiEvent::TreeChanged {
             tree: refreshed.shown.snapshot.clone(),
-        };
-        for event in card.chain([changed]) {
-            drop(self.ui.apply(Msg::Event(event)));
+        });
+        if let Some(replay) = refreshed.replay
+            && !replay.messages.is_empty()
+        {
+            self.play(replay, self.last);
+        }
+        if !refreshed.title.is_empty() {
+            self.show(UiEvent::SessionTitled {
+                title: refreshed.title,
+            });
+        }
+        if let Some(used) = refreshed.used {
+            self.show(UiEvent::Context { used, window: None });
         }
         self.shown = refreshed.shown;
-        match then {
-            Some(Then::Edit(text)) => {
-                self.held.draft = true;
-                drop(self.ui.apply(Msg::Paste { text }));
-            }
-            Some(Then::Resume) => self.begin(None),
-            Some(Then::Stand) | None => {}
-        }
+        self.tip = refreshed.tip;
     }
 
-    /// Starts the message sent while a move or its refresh was out, once neither is.
+    /// Starts what the person sent while a run, a move or its refresh was out, once nothing it waits for is.
     fn next_message(&mut self) {
-        if self.run.is_none()
-            && !self.holds()
-            && let Some(text) = self.next.take()
-        {
-            self.start(text);
+        if self.run.is_some() || self.holds() || self.quit.is_some() {
+            return;
+        }
+        match self.next.take() {
+            Some(Next::Prompt(text)) => self.begin(Some(text)),
+            Some(Next::Edit { node, text }) if self.refreshing.is_some() => {
+                self.next = Some(Next::Edit { node, text });
+            }
+            Some(Next::Edit { node, text }) => self.edit(node, text),
+            None => {}
         }
     }
 
@@ -543,6 +504,11 @@ impl Controller {
         self.moving.is_some()
             || self.refreshing.as_ref().is_some_and(Request::holds)
             || self.stale.as_ref().is_some_and(Request::holds)
+    }
+
+    /// Whether a move cannot start now: a run, a move or a refresh is out.
+    const fn busy(&self) -> bool {
+        self.run.is_some() || self.moving.is_some() || self.refreshing.is_some()
     }
 
     /// Asks for a refresh, or for one after the refresh that is out; a refresh asked earlier and not yet sent goes with
@@ -563,38 +529,73 @@ impl Controller {
         self.refreshing = Some(request);
     }
 
-    /// The person chose node `node` in the overlay (`retry`: with `r`).
-    fn choose(&mut self, node: NodeId, retry: bool) {
-        let Some(choice) = self.shown.choices.get(&node) else {
+    /// Starts a move and remembers what follows it.
+    fn start_move(&mut self, action: Action, then: Then) {
+        self.actions.push(action);
+        self.moving = Some(then);
+    }
+
+    /// Rings the bell: a key the chat cannot act on now.
+    fn bell(&mut self) {
+        self.actions.push(Action::Bytes(b"\x07".to_vec()));
+    }
+
+    /// Enter on `node` in the tree: go there.
+    fn go(&mut self, node: NodeId) {
+        if node == self.shown.snapshot.active {
             // The node the conversation is at: there is nowhere to go.
             return;
-        };
-        let busy = self.run.is_some() || self.moving.is_some() || self.refreshing.is_some();
-        let name = self.shown.unused.clone();
-        let (action, then) = match (retry, &choice.target, choice.retry, name) {
-            (_, _, _, _) if busy => (None, None),
-            (true, _, Some(at), Some(name)) => {
-                (Some(Action::Branch { at, name }), Some(Then::Resume))
+        }
+        let target = self
+            .shown
+            .choices
+            .get(&node)
+            .map(|choice| choice.target.clone());
+        match (target, self.shown.unused.clone()) {
+            _ if self.busy() => self.bell(),
+            (Some(Target::Switch(head)), _) => {
+                self.start_move(Action::Switch { head }, Then::Stand);
             }
-            (false, Target::Switch(head), _, _) => (
-                Some(Action::Switch { head: head.clone() }),
-                Some(Then::Stand),
-            ),
-            (false, Target::Branch(at), _, Some(name)) => {
-                (Some(Action::Branch { at: *at, name }), Some(Then::Stand))
+            (Some(Target::Branch(at)), Some(name)) => {
+                self.start_move(Action::Branch { at, name }, Then::Stand);
             }
-            (false, Target::Edit { at, text }, _, Some(name)) => (
-                Some(Action::Branch { at: *at, name }),
-                Some(Then::Edit(text.clone())),
-            ),
-            (true, _, None, _) | (_, _, _, None) => (None, None),
-        };
-        match (action, then) {
-            (Some(action), Some(then)) => {
-                self.actions.push(action);
-                self.moving = Some(then);
+            (Some(Target::Branch(_)), None) | (None, _) => self.bell(),
+        }
+    }
+
+    /// An edit of `node`'s prompt to `text`: a new head where the turn's messages began, and the text sent there. The
+    /// UI drew the fork rule and the text and shows the turn running; with a run, a move or a refresh out it waits,
+    /// and with nowhere to branch the turn ends with a refusal row.
+    fn edit(&mut self, node: NodeId, text: String) {
+        if self.busy() {
+            self.next = Some(Next::Edit { node, text });
+            return;
+        }
+        let at = self.shown.choices.get(&node).and_then(|choice| choice.edit);
+        match (at, self.shown.unused.clone()) {
+            (Some(at), Some(name)) => {
+                self.start_move(Action::Branch { at, name }, Then::Send(text));
             }
-            _ => self.actions.push(Action::Bytes(b"\x07".to_vec())),
+            (None, _) | (_, None) => self.show(UiEvent::Refusal {
+                reason: "no_branch: the turn cannot be branched before its message".to_owned(),
+                next_step: "send the text as a new message".to_owned(),
+            }),
+        }
+    }
+
+    /// `r` on `node` in the tree: retry its answer.
+    fn retry(&mut self, node: NodeId) {
+        let retry = self
+            .shown
+            .choices
+            .get(&node)
+            .and_then(|choice| choice.retry);
+        match (retry, self.shown.unused.clone()) {
+            _ if self.busy() => self.bell(),
+            (Some((at, from_turn)), Some(name)) => {
+                self.start_move(Action::Branch { at, name }, Then::Resume { from_turn });
+            }
+            (None, _) | (_, None) => self.bell(),
         }
     }
 
@@ -642,38 +643,37 @@ impl Controller {
         for effect in effects {
             match effect {
                 Effect::Submit { text } => {
-                    self.held.draft = false;
                     if self.run.is_some() || self.holds() {
-                        self.next = Some(text);
+                        self.next = Some(Next::Prompt(text));
                     } else {
-                        self.start(text);
+                        self.begin(Some(text));
                     }
                 }
-                Effect::Interrupt => self.cancel(),
-                Effect::Decide { allow, .. } => {
-                    let decision = match (allow, self.feeding == Feeding::Always) {
-                        (true, true) => Decision::AllowAlways,
-                        (true, false) => Decision::AllowOnce,
-                        (false, _) => Decision::RejectOnce {
-                            why: REJECTED.to_owned(),
-                        },
-                    };
-                    self.decide(decision);
-                }
-                Effect::SwitchTo { node } => self.choose(node, self.feeding == Feeding::Retry),
+                Effect::Edit { node, text } => self.edit(node, text),
+                Effect::Interrupt => self.interrupt(),
+                Effect::Decide { decision, .. } => self.decide(match decision {
+                    UiDecision::AllowOnce => Decision::AllowOnce,
+                    UiDecision::AllowAlways => Decision::AllowAlways,
+                    UiDecision::Reject => Decision::RejectOnce {
+                        why: REJECTED.to_owned(),
+                    },
+                }),
+                Effect::SwitchTo { node } => self.go(node),
+                // The session list is not drawn in the chat: the CLI lists sessions and opens one by its id.
+                Effect::ListSessions | Effect::Resume { .. } => self.show(UiEvent::Refusal {
+                    reason: "no_session_list: the chat does not list sessions".to_owned(),
+                    next_step: "`tongs sessions` lists them; `tongs chat --session ID` opens one"
+                        .to_owned(),
+                }),
                 Effect::Copy { text } => self.actions.push(Action::Bytes(copy_to_clipboard(&text))),
-                Effect::Bell => self.actions.push(Action::Bytes(b"\x07".to_vec())),
+                Effect::Bell => self.bell(),
                 Effect::Quit => self.quit(Exit::Ok),
             }
         }
     }
 
-    /// Starts a run of `text`.
-    fn start(&mut self, text: String) {
-        self.begin(Some(text));
-    }
-
-    /// Starts a run: a prompt of `text`, or, `None`, the active path's last request sent again.
+    /// Starts a run: a prompt of `text` (the UI echoed it), or, `None`, the active path's last request sent again
+    /// (the UI is told a turn started, as nothing was echoed).
     fn begin(&mut self, text: Option<String>) {
         let cancel = CancellationToken::new();
         self.run = Some(Run {
@@ -681,14 +681,34 @@ impl Controller {
             cancelled: false,
             started: false,
         });
-        self.actions.push(match text {
-            Some(text) => Action::Prompt { text, cancel },
-            None => Action::Resume { cancel },
-        });
+        let action = if let Some(text) = text {
+            Action::Prompt { text, cancel }
+        } else {
+            self.show(UiEvent::TurnStarted);
+            Action::Resume { cancel }
+        };
+        self.actions.push(action);
     }
 
-    /// Fires the running turn's token; a queued message stays in the composer, unsent (the run does not end by
-    /// itself, so its end sends nothing).
+    /// The person asked to stop the turn on screen: a message that waits to start is dropped and its turn ends as
+    /// stopped (it was never sent); else the run's token fires; else an edit or a retry whose move is out runs
+    /// nothing when the move lands.
+    fn interrupt(&mut self) {
+        if self.next.take().is_some() {
+            self.show(UiEvent::TurnEnded {
+                stop: Stop::Cancelled,
+            });
+        } else if self.run.is_some() {
+            self.cancel();
+        } else if matches!(self.moving, Some(Then::Send(_) | Then::Resume { .. })) {
+            self.moving = Some(Then::Stand);
+            self.show(UiEvent::TurnEnded {
+                stop: Stop::Cancelled,
+            });
+        }
+    }
+
+    /// Fires the running turn's token.
     fn cancel(&mut self) {
         if let Some(run) = self.run.as_mut() {
             run.cancel.cancel();
@@ -704,7 +724,6 @@ impl Controller {
 
     /// The person decided the open question.
     fn decide(&mut self, decision: Decision) {
-        self.question.shown = false;
         match self.question.reply.take() {
             Some(reply) => answer(reply, decision),
             None => self.question.early = Some(decision),

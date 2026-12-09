@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
 use tongs_core::engine::{CancellationToken, Engine};
+use tongs_core::entry::Ended;
 use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::journal::Journal;
 use tongs_core::run::{Harness, HarnessConfig, SessionSpec, Toolset, UserInput};
@@ -14,10 +15,10 @@ use tongs_core::store::DirStore;
 use tongs_core::tools::{AllowAll, LocalExecutor, SchemaSubset, Toolbox};
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
-use tongs_tui::{Config, Depth, Mono, Motion, Theme};
+use tongs_tui::{Config, Depth, Mono, Motion, Msg, Stop, Theme, ToolOutcome, UiEvent};
 
-use super::{call_view, replay};
-use crate::chat::controller::{Controller, FRAME_MS};
+use super::{call_view, partial_end, replay};
+use crate::chat::controller::{Controller, FRAME_MS, Opening};
 use crate::chat::tests::screen::Screen;
 
 /// A directory of its own under the system's temporary one, removed at the end.
@@ -105,7 +106,16 @@ fn drawn(tree: &tongs_core::tree::Tree) -> String {
         depth: Depth::Ansi16,
         motion: Motion::Reduced,
     });
-    chat.open(replay, false);
+    chat.open(Opening {
+        opened: UiEvent::Opened {
+            model: "m".to_owned(),
+            engine: "e".to_owned(),
+            folder: "~/w".to_owned(),
+        },
+        home: None,
+        replay,
+        resumed: false,
+    });
     let now = Mono(FRAME_MS + 1);
     chat.clock(now);
     let mut screen = Screen::new(80, 24);
@@ -130,6 +140,136 @@ async fn a_reopened_session_shows_its_prompts_its_calls_and_its_answers() {
     assert!(
         !text.contains("interrupted"),
         "nothing was cut short:\n{text}"
+    );
+    let replayed = replay(&tree);
+    let events: Vec<&UiEvent> = replayed
+        .messages
+        .iter()
+        .filter_map(|message| match message {
+            Msg::Event(event) => Some(event),
+            Msg::Key(_)
+            | Msg::Paste { .. }
+            | Msg::Resize { .. }
+            | Msg::Tick { .. }
+            | Msg::Focus { .. } => None,
+        })
+        .collect();
+    let count = |what: fn(&UiEvent) -> bool| events.iter().filter(|event| what(event)).count();
+    assert_eq!(
+        (
+            count(|event| matches!(event, UiEvent::UserMessage { .. })),
+            count(|event| matches!(event, UiEvent::Usage { .. })),
+            count(|event| matches!(event, UiEvent::TurnEnded { .. })),
+        ),
+        (1, 2, 1),
+        "one message, its run's two requests counted, and the run closed once, as live: {events:?}"
+    );
+    assert!(
+        matches!(events.last(), Some(UiEvent::TurnEnded { stop: Stop::Done })),
+        "closed as done: {events:?}"
+    );
+}
+
+/// The UI events of `tree`'s replay.
+fn events_of(tree: &tongs_core::tree::Tree) -> Vec<UiEvent> {
+    replay(tree)
+        .messages
+        .into_iter()
+        .filter_map(|message| {
+            if let Msg::Event(event) = message {
+                Some(event)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_journal_of_three_runs_replays_each_closed_once_as_it_ended() {
+    let dir = Dir::new("runs");
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([
+            Reply::tool_call(ToolCallReply::new(
+                "c1",
+                "write",
+                r#"{"path":"../outside.txt","content":"x"}"#,
+            )),
+            Reply::text("It is outside."),
+            Reply::text("Second."),
+            Reply::stall("Once upon"),
+        ])
+        .start()
+        .await
+        .unwrap();
+    let (harness, store) = harness(&dir.0, &fake).await;
+    let session = harness
+        .new_session(
+            SessionSpec::new()
+                .tools(["write"])
+                .work(WorkFolder::new([dir.0.join("work")]).unwrap()),
+        )
+        .await
+        .unwrap();
+    for text in ["write outside", "again"] {
+        session
+            .prompt(UserInput::typed(text), CancellationToken::new())
+            .await
+            .unwrap();
+    }
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let stopper = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        stop.cancel();
+    });
+    let ended = session.prompt(UserInput::typed("a story"), cancel).await;
+    stopper.await.unwrap();
+    assert!(ended.is_ok(), "a cancelled run ends: {ended:?}");
+    let tree = Journal::view(&*store, session.id()).await.unwrap();
+    let events = events_of(&tree);
+
+    // Each run is closed once, before the next message: as live, never two runs open at once.
+    let mut open = false;
+    let mut ends = Vec::new();
+    for event in &events {
+        if let UiEvent::UserMessage { .. } = event {
+            assert!(!open, "a message while a run is open: {events:?}");
+            open = true;
+        } else if let UiEvent::TurnEnded { stop } = event {
+            assert!(open, "an end with no run open: {events:?}");
+            open = false;
+            ends.push(stop.clone());
+        }
+    }
+    assert_eq!(
+        ends,
+        [Stop::Done, Stop::Done, Stop::Cancelled],
+        "two answered runs, and the story stopped as it was: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            UiEvent::ToolFinished {
+                outcome: ToolOutcome::Failed { .. },
+                took_ms: None,
+                ..
+            }
+        )),
+        "a call that never ran has no time: {events:?}"
+    );
+}
+
+#[test]
+fn an_unfinished_answer_in_a_journal_names_how_it_ended() {
+    assert!(
+        matches!(partial_end(&Ended::Cut), Some(UiEvent::Refusal { reason, .. }) if reason == "cut: the answer stopped before its end"),
+        "a cut stream is a refusal row"
+    );
+    assert_eq!(
+        partial_end(&Ended::Cancelled),
+        None,
+        "a cancel closes its run with the stop mark, as it did live"
     );
 }
 

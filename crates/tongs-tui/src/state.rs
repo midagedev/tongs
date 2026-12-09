@@ -5,13 +5,20 @@
 //! became final while reducing wait in the state until [`commit`] hands them to the presenter, which writes each once
 //! into the terminal's scrollback.
 
+use crate::approval::Approval;
+use crate::approval::{whole_max_top, whole_page};
 use crate::cards::{
-    ToolEnd, fork_rule, prompt_echo, reasoning_done, refusal_rows, resume_card, tool_done,
+    ForkNote, Took, ToolEnd, fork_rows, prompt_echo, reasoning_done, refusal_rows, resume_card,
+    stopped_line, switched_line, tool_done,
 };
 use crate::composer::{Composer, Outcome};
-use crate::event::{Mono, Tokens, UiEvent, UiVerdict, WaitKind};
-use crate::meter::meter_line;
-use crate::msg::{Effect, Key, KeyCode, Msg};
+use crate::event::{
+    Mono, NodeId, Price, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
+};
+use crate::meter::meter_rows;
+use crate::msg::{Decision, Effect, Key, KeyCode, Msg};
+use crate::sessions::SessionsModel;
+use crate::settle::{Settle, Settling};
 use crate::status::{Motion, TICK_MS};
 use crate::stream::{Layout, Stream};
 use crate::style::{Depth, Palette, Theme};
@@ -48,17 +55,11 @@ pub(crate) struct RunningTool {
     pub(crate) since: Mono,
 }
 
-#[derive(Debug)]
-pub(crate) struct Approval {
-    pub(crate) id: u64,
-    pub(crate) tool: String,
-    pub(crate) summary: String,
-    pub(crate) since: Mono,
-}
-
 /// Reasoning in progress: only its last line is ever shown.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Reasoning {
+    /// When the first of it arrived.
+    pub(crate) since: Mono,
     /// The line being written.
     pub(crate) current: String,
     /// Lines that ended with content.
@@ -70,6 +71,15 @@ pub(crate) struct Reasoning {
 const REASONING_LINE_CAP: usize = 4096;
 
 impl Reasoning {
+    fn new(since: Mono) -> Reasoning {
+        Reasoning {
+            since,
+            current: String::new(),
+            done: 0,
+            last_done: String::new(),
+        }
+    }
+
     fn push(&mut self, text: &str) {
         for (index, part) in text.split('\n').enumerate() {
             if index > 0 {
@@ -105,6 +115,52 @@ impl Reasoning {
     }
 }
 
+/// A full-screen overlay on the alternate screen.
+#[derive(Debug)]
+pub(crate) enum Overlay {
+    /// The conversation tree with prices.
+    Tree,
+    /// The saved sessions.
+    Sessions(SessionsModel),
+    /// The waiting tool call shown whole, scrolled to body row `top`.
+    Whole { top: usize },
+}
+
+/// The person is editing the message that opened an earlier turn; sending it makes a branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Editing {
+    /// The node whose prompt is being edited.
+    pub(crate) node: NodeId,
+    /// The turn the new branch starts after (the node's parent's turn; 0 at the root).
+    pub(crate) from_turn: u32,
+    /// Tokens the new branch shares with the old path; `None` when no count covers the parent.
+    pub(crate) shares: Option<Tokens>,
+    /// What moving to the branch point costs.
+    pub(crate) price: Price,
+}
+
+/// What the transcript's last committed piece was, for the blank row between prose and cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Last {
+    /// Anything that brings its own spacing (a prompt, a meter, a card that ends with a blank).
+    Spaced,
+    /// The model's prose.
+    Prose,
+    /// A one-row card: a tool, a thought.
+    Card,
+}
+
+/// Ticks a breadcrumb glows after the conversation moves to another node.
+pub(crate) const CRUMB_GLOW_TICKS: u64 = 12;
+
+/// One request's reuse counts and how they compare with the floor (`None`: no floor to compare with).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Reuse {
+    pub(crate) reused: Tokens,
+    pub(crate) reread: Tokens,
+    pub(crate) verdict: Option<UiVerdict>,
+}
+
 /// Everything the UI knows.
 #[derive(Debug)]
 pub struct State {
@@ -120,11 +176,32 @@ pub struct State {
     pub(crate) tools: Vec<RunningTool>,
     pub(crate) approval: Option<Approval>,
     pub(crate) wait: Option<(WaitKind, Mono)>,
-    usage: Option<(Tokens, Tokens, UiVerdict)>,
+    usage: Option<Reuse>,
+    /// Requests the running turn has reported usage for.
+    requests: u32,
+    /// Messages sent while a turn ran, in order: each goes when the turn before it ends.
+    pub(crate) queued: Vec<String>,
+    /// The served model, from the header, for the status line.
+    pub(crate) model: Option<String>,
+    /// How much of the context window is in use, and the window when known.
+    pub(crate) context: Option<(Tokens, Option<Tokens>)>,
+    /// The session's title, when the core names it, for the status line.
+    pub(crate) title: Option<String>,
+    /// The last turn's reuse, for the gauge under the composer.
+    pub(crate) last_usage: Option<Reuse>,
     answer: String,
     pub(crate) composer: Composer,
     pub(crate) tree: TreeModel,
-    pub(crate) overlay: bool,
+    pub(crate) overlay: Option<Overlay>,
+    pub(crate) settle: Option<Settle>,
+    pub(crate) editing: Option<Editing>,
+    /// When the person asked the running turn to stop.
+    pub(crate) stopping: Option<Mono>,
+    /// When the conversation last moved to another node (the breadcrumb glows).
+    pub(crate) moved_at: Option<Mono>,
+    /// The turn of a fork rule this UI drew for an edit; the core's fork event for it draws nothing more.
+    fork_drawn: Option<u32>,
+    last: Last,
     pending: Vec<Line>,
 }
 
@@ -146,10 +223,22 @@ impl State {
             approval: None,
             wait: None,
             usage: None,
+            requests: 0,
+            queued: Vec::new(),
+            model: None,
+            context: None,
+            title: None,
+            last_usage: None,
             answer: String::new(),
             composer: Composer::default(),
             tree: TreeModel::default(),
-            overlay: false,
+            overlay: None,
+            settle: None,
+            editing: None,
+            stopping: None,
+            moved_at: None,
+            fork_drawn: None,
+            last: Last::Spaced,
             pending: Vec::new(),
         }
     }
@@ -160,12 +249,37 @@ impl State {
         matches!(self.phase, Phase::Running { .. })
     }
 
+    /// The breadcrumb's glow at this instant: a step of the heat scale, `None` once it has cooled to the ember.
+    pub(crate) fn crumb_heat(&self) -> Option<u8> {
+        let moved = self.moved_at?;
+        let ticks = self.now.since(moved) / TICK_MS;
+        (self.motion == Motion::Full && ticks < CRUMB_GLOW_TICKS).then(|| {
+            let left = CRUMB_GLOW_TICKS - ticks;
+            u8::try_from(4 + (left * 3).div_ceil(CRUMB_GLOW_TICKS))
+                .unwrap_or(6)
+                .min(6)
+        })
+    }
+
+    fn animating(&self) -> bool {
+        self.settle.is_some() || self.crumb_heat().is_some()
+    }
+
     /// Milliseconds until the runtime should send the next [`Msg::Tick`], or `None` when nothing on screen changes with
-    /// time. The ember moves every tick; with reduced motion, or in a window that lost focus, only the elapsed
-    /// counters change and once a second is enough.
+    /// time. The ember moves every tick and so do the animations; with reduced motion, or in a window that lost focus,
+    /// only the elapsed counters change and once a second is enough. An overlay does not move.
     #[must_use]
     pub fn tick_interval(&self) -> Option<u64> {
-        if self.overlay || !self.is_running() {
+        // A waiting card arms on the clock (`ARM_MS`): until it has, the clock runs at the tick whatever the motion,
+        // the focus or an open whole view, or its keys would stay dead.
+        if self
+            .approval
+            .as_ref()
+            .is_some_and(|approval| !approval.armed(self.now))
+        {
+            return Some(TICK_MS);
+        }
+        if self.overlay.is_some() || !(self.is_running() || self.animating()) {
             return None;
         }
         Some(if self.motion == Motion::Full && self.focused {
@@ -183,15 +297,42 @@ impl State {
         }
     }
 
+    /// Lines that are final: whatever is settling goes first, in its end state, so the transcript's order never
+    /// depends on how long an animation ran.
     fn push_lines(&mut self, lines: impl IntoIterator<Item = Line>) {
+        self.commit_settle();
         self.pending.extend(lines);
+    }
+
+    fn commit_settle(&mut self) {
+        if let Some(settle) = self.settle.take() {
+            let rows = settle.rows(None, self.cols, self.palette);
+            self.pending.extend(rows);
+        }
+    }
+
+    /// Starts an animation that ends in final lines; with reduced motion the end state is final at once.
+    fn settle(&mut self, what: Settling) {
+        self.commit_settle();
+        let settle = Settle {
+            what,
+            since: self.now,
+        };
+        if self.motion == Motion::Full {
+            self.settle = Some(settle);
+        } else {
+            self.pending
+                .extend(settle.rows(None, self.cols, self.palette));
+        }
     }
 
     /// Re-fits the open block of the streaming message to the room the screen has now.
     fn resettle(&mut self) {
         let layout = self.stream_layout();
         let lines = self.stream.relayout(layout);
-        self.push_lines(lines);
+        if !lines.is_empty() {
+            self.push_lines(lines);
+        }
     }
 
     fn flush_stream(&mut self) {
@@ -200,12 +341,39 @@ impl State {
         self.push_lines(lines);
     }
 
+    /// Ends the prose so a card can follow it, with a blank row between the two.
+    fn card_follows(&mut self) {
+        self.flush_reasoning();
+        self.flush_stream();
+        if self.last == Last::Prose {
+            self.push_lines([Line::new()]);
+        }
+        self.last = Last::Card;
+    }
+
+    /// Commits one-row cards; prose after them starts below a blank row.
+    fn push_cards(&mut self, lines: impl IntoIterator<Item = Line>) {
+        if self.last == Last::Prose {
+            self.flush_stream();
+            self.push_lines([Line::new()]);
+        }
+        self.push_lines(lines);
+        self.last = Last::Card;
+    }
+
+    /// Commits lines that bring their own spacing.
+    fn push_spaced(&mut self, lines: impl IntoIterator<Item = Line>) {
+        self.push_lines(lines);
+        self.last = Last::Spaced;
+    }
+
     fn flush_reasoning(&mut self) {
         if let Some(reasoning) = self.reasoning.take() {
             let shown = reasoning.shown();
             if !shown.is_empty() {
-                let line = reasoning_done(shown, reasoning.lines(), self.cols, self.palette);
-                self.push_lines([line]);
+                let took = self.now.since(reasoning.since);
+                let line = reasoning_done(shown, reasoning.lines(), took, self.cols, self.palette);
+                self.push_cards([line]);
             }
         }
     }
@@ -214,8 +382,45 @@ impl State {
         if !self.is_running() {
             self.phase = Phase::Running { since: self.now };
             self.usage = None;
+            self.requests = 0;
             self.answer.clear();
         }
+    }
+
+    /// The model produced something: a wait for the first token, the engine or a retry is over.
+    fn output_arrived(&mut self) {
+        if matches!(
+            self.wait,
+            Some((
+                WaitKind::FirstToken | WaitKind::Engine { .. } | WaitKind::Retry { .. },
+                _
+            ))
+        ) {
+            self.wait = None;
+        }
+    }
+
+    /// Whether an overlay or a waiting tool call holds the keys: the host's key router sends keys to the UI first
+    /// while this is true.
+    #[must_use]
+    pub fn holds_keys(&self) -> bool {
+        self.overlay.is_some() || self.approval.is_some()
+    }
+
+    /// The node the tree overlay has selected, while the tree overlay is open: a host that adds a key of its own to
+    /// the tree (a retry) reads which node it names here, and never feeds the UI a key to find out.
+    #[must_use]
+    pub fn tree_selection(&self) -> Option<NodeId> {
+        match self.overlay {
+            Some(Overlay::Tree) => self.tree.selected_id(),
+            Some(Overlay::Sessions(_) | Overlay::Whole { .. }) | None => None,
+        }
+    }
+
+    /// Whether the run's indicator is the lit ember: one ember on screen, so not while a running tool, the thinking
+    /// row or the streaming tail's cursor carries it. Between requests, when none of them does, it is lit again.
+    pub(crate) fn working_lit(&self) -> bool {
+        self.tools.is_empty() && self.reasoning.is_none() && self.stream.shown().is_empty()
     }
 
     fn since_ms(&self, since: Mono) -> u64 {
@@ -228,76 +433,255 @@ impl State {
             let line = tool_done(
                 &tool.name,
                 tool.command.as_deref(),
-                ToolEnd::Interrupted,
-                took,
+                &ToolEnd::Outcome(ToolOutcome::Interrupted),
+                Took::Clock(took),
                 self.cols,
                 self.palette,
             );
-            self.push_lines([line]);
+            self.push_cards([line]);
         }
     }
 
-    fn footer(&mut self) {
-        if let Some((reused, reread, verdict)) = self.usage.take() {
-            let line = meter_line(reused, reread, &verdict, self.cols, self.palette);
-            self.push_lines([Line::new(), line]);
-        }
-    }
-
-    fn tool_finished(&mut self, id: u64, exit: Option<i32>) {
+    fn tool_finished(&mut self, id: u64, outcome: ToolOutcome, took_ms: Option<u64>) {
         let started = self.tools.iter().position(|tool| tool.id == id);
+        let ran = !matches!(outcome, ToolOutcome::Rejected | ToolOutcome::NotRun);
         let line = if let Some(index) = started {
             let tool = self.tools.remove(index);
-            let ran_for = self.since_ms(tool.since);
-            let (command, end) = (tool.command.as_deref(), ToolEnd::Done(exit));
-            tool_done(&tool.name, command, end, ran_for, self.cols, self.palette)
+            let time = match took_ms {
+                _ if !ran => Took::None,
+                Some(ms) => Took::Measured(ms),
+                None => Took::Clock(self.since_ms(tool.since)),
+            };
+            let end = ToolEnd::Outcome(outcome);
+            let command = tool.command.as_deref();
+            tool_done(&tool.name, command, &end, time, self.cols, self.palette)
         } else {
             let name = format!("tool #{id}");
-            tool_done(&name, None, ToolEnd::Unknown, 0, self.cols, self.palette)
+            tool_done(
+                &name,
+                None,
+                &ToolEnd::Unknown,
+                Took::None,
+                self.cols,
+                self.palette,
+            )
         };
         self.wait = None;
-        self.push_lines([line]);
+        self.push_cards([line]);
+    }
+
+    /// The tool call is no longer waiting: its card goes, and its whole view with it.
+    fn drop_approval(&mut self) {
+        self.approval = None;
+        if matches!(self.overlay, Some(Overlay::Whole { .. })) {
+            self.overlay = None;
+        }
     }
 
     /// A refusal ends the turn: the transcript gets it in its grammar, wrapped, where the person is already looking.
+    /// Messages queued behind the turn go back to the composer, never sent into a refusal.
     fn refused(&mut self, reason: &str, next_step: &str) {
         self.flush_reasoning();
         self.flush_stream();
         self.finish_tools();
         let mut lines = refusal_rows(reason, next_step, self.cols, self.palette);
         lines.push(Line::new());
-        self.push_lines(lines);
+        self.push_spaced(lines);
         self.phase = Phase::Idle;
-        self.approval = None;
+        self.drop_approval();
         self.wait = None;
         self.usage = None;
+        self.stopping = None;
+        self.fork_drawn = None;
+        self.return_queue();
     }
 
-    fn on_event(&mut self, event: UiEvent) {
+    /// Messages queued behind a run that did not end on its own go back to the composer, in order, before any draft.
+    fn return_queue(&mut self) {
+        if self.queued.is_empty() {
+            return;
+        }
+        let mut text = std::mem::take(&mut self.queued).join("\n");
+        if let Some(draft) = self.composer.take_submit() {
+            text.push('\n');
+            text.push_str(&draft);
+        }
+        self.composer.insert(&text);
+    }
+
+    fn turn_ended(&mut self, stop: &Stop) {
+        if let Phase::Running { since } = self.phase {
+            self.flush_reasoning();
+            self.flush_stream();
+            self.finish_tools();
+            let cut = match stop {
+                Stop::Done => None,
+                Stop::Cancelled => Some(None),
+                Stop::Cut { why } => Some(Some(why.as_str())),
+            };
+            if let Some(cut) = cut {
+                let partial = !self.answer.is_empty();
+                let after = self.since_ms(since);
+                let line = stopped_line(after, cut, partial, self.cols, self.palette);
+                self.push_lines([line]);
+            }
+            self.last = Last::Spaced;
+            // One meter per run, after the answer: the last request's counts, and how many requests there were.
+            if let Some(reuse) = self.usage.take() {
+                self.last_usage = Some(reuse.clone());
+                self.settle(Settling::Meter {
+                    reused: reuse.reused,
+                    reread: reuse.reread,
+                    verdict: reuse.verdict,
+                    requests: self.requests,
+                });
+            } else if self.pending.last().is_some_and(|line| !line.is_empty()) {
+                self.push_lines([Line::new()]);
+            }
+        }
+        self.phase = Phase::Idle;
+        self.drop_approval();
+        self.wait = None;
+        self.stopping = None;
+        // A fork the core never confirmed must not swallow the next one from the same turn.
+        self.fork_drawn = None;
+    }
+
+    /// A new tree from the core. A turn that steps forward is no move; a branch or a switch is, and the breadcrumb says
+    /// so.
+    fn tree_changed(&mut self, tree: TreeSnapshot) {
+        let old = self.tree.active();
+        let stepped = tree
+            .nodes
+            .iter()
+            .find(|node| node.id == tree.active)
+            .is_some_and(|node| node.parent == Some(old));
+        if !self.tree.is_empty() && tree.active != old && !stepped {
+            self.moved_at = Some(self.now);
+            // A move to a node that was already there is a switch; a new one is a branch, and its fork
+            // rule says so.
+            if let Some(to) = self.tree.node(tree.active) {
+                let line = switched_line(to.turn, &to.label, to.price, self.cols, self.palette);
+                self.push_spaced([line, Line::new()]);
+            }
+        }
+        self.tree.set(tree);
+    }
+
+    /// One request's counts. A running turn keeps the last and counts them, for the one meter at its end; outside
+    /// a turn the meter is drawn at once. Without counts there is nothing to draw; the request still counts.
+    fn usage_reported(
+        &mut self,
+        reused: Option<Tokens>,
+        reread: Option<Tokens>,
+        verdict: Option<UiVerdict>,
+    ) {
+        let reuse = reused.zip(reread).map(|(reused, reread)| Reuse {
+            reused,
+            reread,
+            verdict,
+        });
+        if self.is_running() {
+            self.requests += 1;
+            self.usage = reuse;
+        } else if let Some(reuse) = reuse {
+            let verdict = reuse.verdict.as_ref();
+            let mut lines = meter_rows(
+                reuse.reused,
+                reuse.reread,
+                verdict,
+                1,
+                self.cols,
+                self.palette,
+            );
+            lines.push(Line::new());
+            self.last_usage = Some(reuse);
+            self.push_spaced(lines);
+        }
+    }
+
+    /// Another session: nothing of this one's tree, gauge or edit carries over, and its first tree is no move.
+    fn resumed(&mut self, mut card: Vec<Line>) {
+        self.tree = TreeModel::default();
+        self.last_usage = None;
+        self.context = None;
+        self.title = None;
+        self.fork_drawn = None;
+        self.editing = None;
+        self.moved_at = None;
+        card.push(Line::new());
+        self.push_spaced(card);
+    }
+
+    /// The run ended: its marks and meter, then the queue. A run the person stopped returns the queue to the
+    /// composer; any other end sends its next message, as if the person pressed Enter.
+    fn run_ended(&mut self, stop: &Stop) -> Vec<Effect> {
+        self.turn_ended(stop);
+        if *stop == Stop::Cancelled {
+            self.return_queue();
+        } else if !self.queued.is_empty() {
+            let text = self.queued.remove(0);
+            return vec![self.send(&text, None)];
+        }
+        Vec::new()
+    }
+
+    /// A message of the person's, restored into the transcript below whatever streamed before it.
+    fn restore_message(&mut self, text: &str) {
+        self.flush_reasoning();
+        self.flush_stream();
+        let mut lines = prompt_echo(text, self.cols, self.palette);
+        lines.push(Line::new());
+        self.push_spaced(lines);
+    }
+
+    fn on_event(&mut self, event: UiEvent) -> Vec<Effect> {
         match event {
+            UiEvent::Opened {
+                model,
+                engine,
+                folder,
+            } => {
+                self.model = Some(model.clone());
+                self.settle(Settling::Header {
+                    model,
+                    engine,
+                    folder,
+                });
+            }
+            UiEvent::SessionsListed { sessions } => {
+                self.overlay = Some(Overlay::Sessions(SessionsModel::new(sessions)));
+            }
             UiEvent::TurnStarted => {
                 self.ensure_running();
             }
             UiEvent::TextDelta { text } => {
                 self.ensure_running();
                 self.flush_reasoning();
-                self.wait = None;
+                self.output_arrived();
+                if self.last == Last::Card {
+                    self.push_lines([Line::new()]);
+                }
+                self.last = Last::Prose;
                 self.answer.push_str(&text);
                 let layout = self.stream_layout();
                 let lines = self.stream.push(&text, layout);
-                self.push_lines(lines);
+                if !lines.is_empty() {
+                    self.push_lines(lines);
+                }
             }
             UiEvent::ReasoningDelta { text } => {
                 self.ensure_running();
-                self.wait = None;
+                self.output_arrived();
+                let now = self.now;
                 self.reasoning
-                    .get_or_insert_with(Reasoning::default)
+                    .get_or_insert_with(|| Reasoning::new(now))
                     .push(&text);
             }
             UiEvent::ToolStarted { id, name, command } => {
                 self.ensure_running();
-                self.flush_reasoning();
-                self.flush_stream();
+                self.output_arrived();
+                self.card_follows();
                 self.tools.push(RunningTool {
                     id,
                     name,
@@ -305,151 +689,278 @@ impl State {
                     since: self.now,
                 });
             }
-            UiEvent::ToolFinished { id, exit } => self.tool_finished(id, exit),
-            UiEvent::ApprovalRequested { id, tool, summary } => {
+            UiEvent::ToolFinished {
+                id,
+                outcome,
+                took_ms,
+            } => self.tool_finished(id, outcome, took_ms),
+            UiEvent::ApprovalRequested {
+                id,
+                tool,
+                ask,
+                always,
+            } => {
                 self.ensure_running();
-                self.flush_reasoning();
-                self.flush_stream();
+                self.card_follows();
                 self.approval = Some(Approval {
                     id,
                     tool,
-                    summary,
+                    ask,
+                    always,
                     since: self.now,
+                    selected: Decision::AllowOnce,
                 });
             }
             UiEvent::Wait { kind, since } => self.wait = Some((kind, since)),
+            UiEvent::WaitEnded => self.wait = None,
             UiEvent::Refusal { reason, next_step } => self.refused(&reason, &next_step),
             UiEvent::Usage {
                 reused,
                 reread,
                 verdict,
-            } => {
-                if self.is_running() {
-                    self.usage = Some((reused, reread, verdict));
-                } else {
-                    let line = meter_line(reused, reread, &verdict, self.cols, self.palette);
-                    self.push_lines([line, Line::new()]);
-                }
-            }
+            } => self.usage_reported(reused, reread, verdict),
+            UiEvent::Context { used, window } => self.context = Some((used, window)),
+            UiEvent::SessionTitled { title } => self.title = Some(title),
             UiEvent::Forked {
                 from_turn,
                 kept_tokens,
             } => {
-                let line = fork_rule(from_turn, kept_tokens, self.cols, self.palette);
-                self.push_lines([line]);
+                if self.fork_drawn.take() != Some(from_turn) {
+                    let note = ForkNote::Kept(kept_tokens);
+                    let lines = fork_rows(from_turn, note, self.cols, self.palette);
+                    self.push_spaced(lines);
+                }
             }
-            UiEvent::TreeChanged { tree } => self.tree.set(tree),
+            UiEvent::TreeChanged { tree } => self.tree_changed(tree),
             UiEvent::Resumed {
                 turns,
                 warm,
                 will_reread,
                 seconds,
             } => {
-                let mut lines =
-                    resume_card(turns, warm, will_reread, seconds, self.cols, self.palette);
-                lines.push(Line::new());
-                self.push_lines(lines);
+                let card = resume_card(turns, warm, will_reread, seconds, self.cols, self.palette);
+                self.resumed(card);
             }
-            UiEvent::TurnEnded => {
-                if self.is_running() {
-                    self.flush_reasoning();
-                    self.flush_stream();
-                    self.finish_tools();
-                    self.footer();
-                    if self.pending.last().is_some_and(|line| !line.is_empty()) {
-                        self.push_lines([Line::new()]);
-                    }
-                }
-                self.phase = Phase::Idle;
-                self.approval = None;
-                self.wait = None;
-            }
-        }
-    }
-
-    fn submit(&mut self) -> Vec<Effect> {
-        if self.is_running() {
-            return vec![Effect::Bell];
-        }
-        let Some(text) = self.composer.take_submit() else {
-            return Vec::new();
-        };
-        let mut lines = prompt_echo(&text, self.cols, self.palette);
-        lines.push(Line::new());
-        self.push_lines(lines);
-        self.phase = Phase::Running { since: self.now };
-        self.usage = None;
-        self.answer.clear();
-        vec![Effect::Submit { text }]
-    }
-
-    fn ctrl_c(&mut self) -> Vec<Effect> {
-        if self.is_running() {
-            vec![Effect::Interrupt]
-        } else if self.composer.is_empty() {
-            vec![Effect::Quit]
-        } else {
-            self.composer.clear();
-            Vec::new()
-        }
-    }
-
-    fn overlay_key(&mut self, key: Key) -> Vec<Effect> {
-        match key.code {
-            KeyCode::Up | KeyCode::Char('k') => self.tree.move_selection(false),
-            KeyCode::Down | KeyCode::Char('j') => self.tree.move_selection(true),
-            KeyCode::Enter => {
-                self.overlay = false;
-                if let Some(node) = self.tree.selected_id() {
-                    return vec![Effect::SwitchTo { node }];
-                }
-            }
-            KeyCode::Esc | KeyCode::Char('q' | 't' | 'c') => self.overlay = false,
-            KeyCode::Char(_)
-            | KeyCode::Tab
-            | KeyCode::Backspace
-            | KeyCode::Delete
-            | KeyCode::Left
-            | KeyCode::Right
-            | KeyCode::Home
-            | KeyCode::End
-            | KeyCode::PageUp
-            | KeyCode::PageDown => {}
+            UiEvent::TurnEnded { stop } => return self.run_ended(&stop),
+            UiEvent::UserMessage { text } => self.restore_message(&text),
         }
         Vec::new()
     }
 
-    fn approval_key(&mut self, id: u64, key: Key) -> Vec<Effect> {
-        let decide = |this: &mut State, allow: bool| {
-            this.approval = None;
-            this.wait = None;
-            vec![Effect::Decide { id, allow }]
+    fn submit(&mut self) -> Vec<Effect> {
+        let Some(text) = self.composer.take_submit() else {
+            return Vec::new();
         };
-        match key.code {
-            KeyCode::Char('c') if key.mods.ctrl => vec![Effect::Interrupt],
-            KeyCode::Char('y' | 'Y') | KeyCode::Enter => decide(self, true),
-            KeyCode::Char('n' | 'N') | KeyCode::Esc => decide(self, false),
+        if self.is_running() {
+            // Queued, in view under the composer; it goes when the turn ends.
+            self.queued.push(text);
+            return Vec::new();
+        }
+        let edit = self.editing.take();
+        vec![self.send(&text, edit)]
+    }
+
+    /// Echoes a message into the transcript, starts its turn and says what to send: a message, or an edit as a
+    /// branch of an earlier turn.
+    fn send(&mut self, text: &str, edit: Option<Editing>) -> Effect {
+        let mut lines = Vec::new();
+        let effect = if let Some(editing) = edit {
+            let note = ForkNote::Shares(editing.shares);
+            lines.extend(fork_rows(editing.from_turn, note, self.cols, self.palette));
+            self.fork_drawn = Some(editing.from_turn);
+            Effect::Edit {
+                node: editing.node,
+                text: text.to_owned(),
+            }
+        } else {
+            Effect::Submit {
+                text: text.to_owned(),
+            }
+        };
+        lines.extend(prompt_echo(text, self.cols, self.palette));
+        lines.push(Line::new());
+        self.push_spaced(lines);
+        self.phase = Phase::Running { since: self.now };
+        self.usage = None;
+        self.requests = 0;
+        self.answer.clear();
+        effect
+    }
+
+    fn ctrl_c(&mut self) -> Vec<Effect> {
+        if self.is_running() {
+            self.interrupt()
+        } else if self.composer.is_empty() && self.editing.is_none() {
+            vec![Effect::Quit]
+        } else {
+            self.composer.clear();
+            self.editing = None;
+            Vec::new()
+        }
+    }
+
+    /// Asks the running turn to stop; the status line says so until the turn ends.
+    fn interrupt(&mut self) -> Vec<Effect> {
+        self.stopping.get_or_insert(self.now);
+        vec![Effect::Interrupt]
+    }
+
+    /// Starts editing the prompt of the overlay's selected node, when it has one.
+    fn edit_selected(&mut self) -> Vec<Effect> {
+        let Some(node) = self.tree.selected_node() else {
+            return vec![Effect::Bell];
+        };
+        let Some(prompt) = node.prompt.clone() else {
+            return vec![Effect::Bell];
+        };
+        let parent = self.tree.parent_of(node);
+        let editing = Editing {
+            node: node.id,
+            from_turn: parent.map_or(0, |parent| parent.turn),
+            shares: parent.map_or(Some(Tokens(0)), |parent| parent.tokens),
+            // Branching from the very start shares nothing, so there is nothing to re-read.
+            price: parent.map_or(
+                Price {
+                    reread: Some(Tokens(0)),
+                    seconds: None,
+                },
+                |parent| parent.price,
+            ),
+        };
+        self.overlay = None;
+        self.editing = Some(editing);
+        self.composer.clear();
+        self.composer.insert(&prompt);
+        Vec::new()
+    }
+
+    fn overlay_key(&mut self, key: Key) -> Vec<Effect> {
+        let close = matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+            || (key.mods.ctrl && matches!(key.code, KeyCode::Char('c' | 't' | 'o')));
+        if close {
+            self.overlay = None;
+            return Vec::new();
+        }
+        let (up, down) = (
+            matches!(key.code, KeyCode::Up | KeyCode::Char('k')),
+            matches!(key.code, KeyCode::Down | KeyCode::Char('j')),
+        );
+        match &mut self.overlay {
+            Some(Overlay::Tree) => {
+                if up || down {
+                    self.tree.move_selection(down);
+                } else if key.code == KeyCode::Enter {
+                    self.overlay = None;
+                    if let Some(node) = self.tree.selected_id() {
+                        return vec![Effect::SwitchTo { node }];
+                    }
+                } else if key.code == KeyCode::Char('e') && !self.is_running() {
+                    return self.edit_selected();
+                }
+            }
+            Some(Overlay::Whole { top }) => {
+                let Some(approval) = self.approval.as_ref() else {
+                    self.overlay = None;
+                    return Vec::new();
+                };
+                let max = whole_max_top(approval, self.cols, self.rows, self.palette);
+                let page = whole_page(self.rows);
+                *top = match key.code {
+                    KeyCode::PageUp => top.saturating_sub(page),
+                    KeyCode::PageDown => *top + page,
+                    KeyCode::Home => 0,
+                    KeyCode::End => max,
+                    _ if up => top.saturating_sub(1),
+                    _ if down => *top + 1,
+                    KeyCode::Char('v' | 'V') => {
+                        self.overlay = None;
+                        return Vec::new();
+                    }
+                    KeyCode::Char(_)
+                    | KeyCode::Enter
+                    | KeyCode::Tab
+                    | KeyCode::Left
+                    | KeyCode::Right
+                    | KeyCode::Backspace
+                    | KeyCode::Delete
+                    | KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Esc => {
+                        // The card's keys decide from here too, and a decision closes the view.
+                        let effects = self.approval_key(key);
+                        if self.approval.is_none() {
+                            self.overlay = None;
+                        }
+                        return effects;
+                    }
+                }
+                .min(max);
+            }
+            Some(Overlay::Sessions(list)) => {
+                if up || down {
+                    list.move_selection(down);
+                } else if key.code == KeyCode::Enter {
+                    let chosen = list.selected_id();
+                    self.overlay = None;
+                    if let Some(session) = chosen {
+                        return vec![Effect::Resume { session }];
+                    }
+                }
+            }
+            None => {}
+        }
+        Vec::new()
+    }
+
+    fn approval_key(&mut self, key: Key) -> Vec<Effect> {
+        let Some(approval) = self.approval.as_mut() else {
+            return Vec::new();
+        };
+        let offers_always = approval.always.is_some();
+        let armed = approval.armed(self.now);
+        let decision = match key.code {
+            KeyCode::Char('c') if key.mods.ctrl => return self.interrupt(),
+            KeyCode::Char('y' | 'Y' | 'a' | 'A' | 'n' | 'N') | KeyCode::Enter if !armed => {
+                return Vec::new();
+            }
+            KeyCode::Char('y' | 'Y') => Decision::AllowOnce,
+            KeyCode::Char('a' | 'A') if offers_always => Decision::AllowAlways,
+            KeyCode::Char('n' | 'N') | KeyCode::Esc => Decision::Reject,
+            KeyCode::Enter => approval.selected,
+            KeyCode::Char('v' | 'V') => {
+                self.overlay = Some(Overlay::Whole { top: 0 });
+                return Vec::new();
+            }
+            KeyCode::Left => {
+                approval.step(false);
+                return Vec::new();
+            }
+            KeyCode::Right | KeyCode::Tab => {
+                approval.step(true);
+                return Vec::new();
+            }
             KeyCode::Char(_)
-            | KeyCode::Tab
             | KeyCode::Backspace
             | KeyCode::Delete
-            | KeyCode::Left
-            | KeyCode::Right
             | KeyCode::Up
             | KeyCode::Down
             | KeyCode::Home
             | KeyCode::End
             | KeyCode::PageUp
-            | KeyCode::PageDown => Vec::new(),
-        }
+            | KeyCode::PageDown => return Vec::new(),
+        };
+        let id = approval.id;
+        self.drop_approval();
+        self.wait = None;
+        vec![Effect::Decide { id, decision }]
     }
 
     fn on_key(&mut self, key: Key) -> Vec<Effect> {
-        if self.overlay {
+        if self.overlay.is_some() {
             return self.overlay_key(key);
         }
-        if let Some(id) = self.approval.as_ref().map(|approval| approval.id) {
-            return self.approval_key(id, key);
+        if self.approval.is_some() {
+            return self.approval_key(key);
         }
         let ctrl = key.mods.ctrl;
         match key.code {
@@ -460,8 +971,15 @@ impl State {
                     return vec![Effect::Bell];
                 }
                 self.tree.select_active();
-                self.overlay = true;
+                self.overlay = Some(Overlay::Tree);
                 return Vec::new();
+            }
+            KeyCode::Char('o') if ctrl => {
+                return if self.is_running() {
+                    vec![Effect::Bell]
+                } else {
+                    vec![Effect::ListSessions]
+                };
             }
             KeyCode::Char('y') if ctrl => {
                 return if self.answer.is_empty() {
@@ -472,7 +990,19 @@ impl State {
                     }]
                 };
             }
-            KeyCode::Esc if self.is_running() => return vec![Effect::Interrupt],
+            KeyCode::Esc if self.is_running() => return self.interrupt(),
+            // Up on an empty composer takes the last queued message back to edit it.
+            KeyCode::Up if self.composer.is_empty() && !self.queued.is_empty() => {
+                if let Some(text) = self.queued.pop() {
+                    self.composer.insert(&text);
+                }
+                return Vec::new();
+            }
+            KeyCode::Esc if self.editing.is_some() => {
+                self.editing = None;
+                self.composer.clear();
+                return Vec::new();
+            }
             KeyCode::Char(_)
             | KeyCode::Enter
             | KeyCode::Tab
@@ -496,13 +1026,10 @@ impl State {
 
     fn update(&mut self, msg: Msg) -> Vec<Effect> {
         let effects = match msg {
-            Msg::Event(event) => {
-                self.on_event(event);
-                Vec::new()
-            }
+            Msg::Event(event) => self.on_event(event),
             Msg::Key(key) => self.on_key(key),
             Msg::Paste { text } => {
-                if !self.overlay && self.approval.is_none() {
+                if self.overlay.is_none() && self.approval.is_none() {
                     self.composer.insert(&text);
                 }
                 Vec::new()
@@ -514,6 +1041,13 @@ impl State {
             }
             Msg::Tick { at } => {
                 self.now = self.now.max(at);
+                if self
+                    .settle
+                    .as_ref()
+                    .is_some_and(|settle| settle.is_done(self.now))
+                {
+                    self.commit_settle();
+                }
                 Vec::new()
             }
             Msg::Focus { focused } => {
@@ -540,7 +1074,7 @@ pub fn commit(state: &mut State) -> Vec<Line> {
 mod tests {
     use super::*;
     use crate::buffer::Buffer;
-    use crate::event::{NodeId, Price, TreeNode, TreeSnapshot};
+    use crate::event::{Ask, NodeId, Price, SessionCard, SessionId, TreeNode, TreeSnapshot};
     use crate::msg::Mods;
     use crate::testutil::Lcg;
     use crate::view::view;
@@ -579,6 +1113,13 @@ mod tests {
         ((0..frame.rows).map(|y| buf.row_text(y)).collect(), frame)
     }
 
+    /// The composer's first row: the last row that starts with the prompt mark.
+    fn composer_row(rows: &[String]) -> usize {
+        rows.iter()
+            .rposition(|row| row.starts_with('›'))
+            .unwrap_or(rows.len())
+    }
+
     fn committed(state: &mut State) -> Vec<String> {
         commit(state).iter().map(Line::plain).collect()
     }
@@ -601,15 +1142,15 @@ mod tests {
         let (rows, _) = screen(&s);
         assert_eq!(
             &rows[..2],
-            ["", "second par"],
-            "the open block is the top of the live region, after the blank row that will separate it in the scrollback"
+            ["", "second par▍"],
+            "the open block is the top of the live region, after the blank row that will separate it in the scrollback, with the streaming cursor at its end"
         );
         event(&mut s, delta("agraph"));
         assert!(
             committed(&mut s).is_empty(),
             "more text in the open block commits nothing"
         );
-        event(&mut s, UiEvent::TurnEnded);
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
         assert_eq!(
             committed(&mut s),
             ["", "second paragraph", ""],
@@ -622,15 +1163,16 @@ mod tests {
         let mut s = state(40, 12);
         type_text(&mut s, "한글a");
         let (rows, frame) = screen(&s);
+        let row = composer_row(&rows);
         assert_eq!(
-            rows.last().map(String::as_str),
+            rows.get(row).map(String::as_str),
             Some("› 한글a"),
-            "the composer is the last row of the region"
+            "the composer holds the text"
         );
         assert_eq!(
             frame.cursor,
-            Some((2 + 4 + 1, frame.rows - 1)),
-            "two syllables and a letter put the cursor at column 7 of the last row"
+            Some((2 + 4 + 1, u16::try_from(row).unwrap())),
+            "two syllables and a letter put the cursor at column 7 of the composer's row"
         );
     }
 
@@ -648,14 +1190,15 @@ mod tests {
             "a paste has no effect on the outside: even with newlines it does not send"
         );
         let (rows, frame) = screen(&s);
+        let first = composer_row(&rows);
         assert_eq!(
-            &rows[rows.len() - 3..],
+            &rows[first..first + 3],
             ["› line one", "  line two", "  line three"],
             "three rows of composer"
         );
         assert_eq!(
             frame.cursor,
-            Some((2 + 10, frame.rows - 1)),
+            Some((2 + 10, u16::try_from(first + 2).unwrap())),
             "the cursor is at the end of the pasted text"
         );
     }
@@ -684,13 +1227,88 @@ mod tests {
         type_text(&mut s, "more");
         assert_eq!(
             enter(&mut s),
-            [Effect::Bell],
-            "enter while a turn runs does not send, and says so"
+            [],
+            "enter while a turn runs does not send yet, and does not ring"
+        );
+        let (rows, _) = screen(&s);
+        let at = composer_row(&rows);
+        assert_eq!(
+            rows.get(at).map(String::as_str),
+            Some("›"),
+            "the composer is free for the next message"
         );
         assert_eq!(
-            screen(&s).0.last().map(String::as_str),
-            Some("› more"),
-            "the typed-ahead text stays in the composer"
+            rows.get(at + 1).map(String::as_str),
+            Some("  ↳ more · queued"),
+            "the queued message is in view under the composer, its note shortened to fit: {rows:?}"
+        );
+        event(&mut s, delta("ok\n\n"));
+        assert_eq!(
+            reduce(&mut s, Msg::Event(UiEvent::TurnEnded { stop: Stop::Done })),
+            [Effect::Submit {
+                text: "more".to_owned()
+            }],
+            "the turn's end sends it, as Enter would have"
+        );
+        assert!(s.is_running(), "and its turn runs");
+        assert!(s.queued.is_empty(), "the queue is drained");
+        assert!(
+            committed(&mut s).iter().any(|l| l == "› more"),
+            "it is echoed like a typed message"
+        );
+    }
+
+    #[test]
+    fn an_earlier_turn_is_not_edited_while_a_turn_runs() {
+        let mut s = state(80, 20);
+        event(
+            &mut s,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        type_text(&mut s, "go");
+        enter(&mut s);
+        reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        reduce(&mut s, Msg::Key(Key::char('e')));
+        assert!(
+            s.editing.is_none(),
+            "a branch starts from a finished turn, so what is queued during a run is always a plain message"
+        );
+    }
+
+    #[test]
+    fn a_queued_message_can_be_taken_back_and_a_refusal_returns_it() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "first");
+        enter(&mut s);
+        type_text(&mut s, "second");
+        enter(&mut s);
+        type_text(&mut s, "third");
+        enter(&mut s);
+        assert_eq!(s.queued, ["second", "third"]);
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+        assert_eq!(s.queued, ["second"], "up takes the last one back");
+        let (rows, _) = screen(&s);
+        assert_eq!(
+            rows.get(composer_row(&rows)).map(String::as_str),
+            Some("› third"),
+            "to edit in the composer"
+        );
+        event(
+            &mut s,
+            UiEvent::Refusal {
+                reason: "engine stopped".to_owned(),
+                next_step: "restart it".to_owned(),
+            },
+        );
+        assert!(s.queued.is_empty(), "nothing is sent into a refusal");
+        let (rows, _) = screen(&s);
+        let at = composer_row(&rows);
+        assert_eq!(
+            rows.get(at..at + 2),
+            Some(&["› second".to_owned(), "  third".to_owned()][..]),
+            "the queue and the draft come back to the composer, in order: {rows:?}"
         );
     }
 
@@ -708,8 +1326,9 @@ mod tests {
             Vec::<Effect>::new(),
             "control-c with text typed clears it and does not leave"
         );
+        let (rows, _) = screen(&s);
         assert_eq!(
-            screen(&s).0.last().map(String::as_str),
+            rows.get(composer_row(&rows)).map(String::as_str),
             Some("›"),
             "the draft is gone (rows carry no trailing blanks)"
         );
@@ -750,9 +1369,8 @@ mod tests {
         let (rows, _) = screen(&s);
         assert!(
             rows.iter()
-                .any(|r| r == "● waiting: engine re-reading 14k tokens (6s)"
-                    || r.ends_with("waiting: engine re-reading 14k tokens (6s)")),
-            "wait line: {rows:?}"
+                .any(|r| r.starts_with("∙ waiting: engine re-reading 14k tokens (6s) ───")),
+            "wait line, inset in the status rule: {rows:?}"
         );
         event(
             &mut s,
@@ -787,19 +1405,22 @@ mod tests {
             UiEvent::ApprovalRequested {
                 id: 7,
                 tool: "shell".to_owned(),
-                summary: "cargo test".to_owned(),
+                ask: Ask::Command {
+                    command: "cargo test".to_owned(),
+                    folder: None,
+                },
+                always: Some("this exact command".to_owned()),
             },
         );
         let (rows, frame) = screen(&s);
         assert!(
-            rows.iter()
-                .any(|r| r.starts_with("? approve shell: cargo test")),
+            rows.iter().any(|r| r == "│  $ cargo test"),
             "the card is in the region: {rows:?}"
         );
         assert!(
             rows.iter()
-                .any(|r| r.contains("waiting: approval (shell cargo test)")),
-            "and the status line says what is awaited: {rows:?}"
+                .any(|r| r.starts_with("∙ waiting: approval (0s) ───")),
+            "and the status line says a decision is awaited (the card above says what): {rows:?}"
         );
         assert_eq!(
             frame.cursor, None,
@@ -809,12 +1430,68 @@ mod tests {
             reduce(&mut s, Msg::Key(Key::char('x'))).is_empty(),
             "other keys do nothing"
         );
+        assert!(
+            reduce(&mut s, Msg::Key(Key::char('a'))).is_empty()
+                && reduce(&mut s, Msg::Key(Key::plain(KeyCode::Enter))).is_empty(),
+            "a person typing when the card appears does not answer it"
+        );
+        at(&mut s, crate::approval::ARM_MS - 80);
+        assert!(reduce(&mut s, Msg::Key(Key::char('y'))).is_empty());
+        at(&mut s, crate::approval::ARM_MS);
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Right)));
         assert_eq!(
-            reduce(&mut s, Msg::Key(Key::char('y'))),
-            [Effect::Decide { id: 7, allow: true }],
-            "y allows"
+            reduce(&mut s, Msg::Key(Key::plain(KeyCode::Enter))),
+            [Effect::Decide {
+                id: 7,
+                decision: Decision::AllowAlways
+            }],
+            "right moves to always and enter takes the selected choice"
         );
         assert!(s.approval.is_none(), "and the card goes away");
+        for (step, (key, decision)) in [
+            ('y', Decision::AllowOnce),
+            ('a', Decision::AllowAlways),
+            ('n', Decision::Reject),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let since = 1_000 * (u64::try_from(step).unwrap_or(0) + 1);
+            at(&mut s, since);
+            event(
+                &mut s,
+                UiEvent::ApprovalRequested {
+                    id: 8,
+                    tool: "shell".to_owned(),
+                    ask: Ask::Other {
+                        summary: "x".to_owned(),
+                    },
+                    always: Some("x".to_owned()),
+                },
+            );
+            at(&mut s, since + crate::approval::ARM_MS);
+            assert_eq!(
+                reduce(&mut s, Msg::Key(Key::char(key))),
+                [Effect::Decide { id: 8, decision }],
+                "{key} decides directly"
+            );
+        }
+        event(
+            &mut s,
+            UiEvent::ApprovalRequested {
+                id: 9,
+                tool: "shell".to_owned(),
+                ask: Ask::Other {
+                    summary: "x".to_owned(),
+                },
+                always: None,
+            },
+        );
+        at(&mut s, 5_000);
+        assert!(
+            reduce(&mut s, Msg::Key(Key::char('a'))).is_empty(),
+            "a does nothing when the call offers no always"
+        );
     }
 
     #[test]
@@ -834,8 +1511,8 @@ mod tests {
         );
         assert_eq!(
             committed(&mut s),
-            ["Running the tests."],
-            "text before a tool is final when the tool starts"
+            ["Running the tests.", ""],
+            "text before a tool is final when the tool starts, with a blank row before the card"
         );
         at(&mut s, 3_000);
         let (rows, _) = screen(&s);
@@ -847,7 +1524,8 @@ mod tests {
             &mut s,
             UiEvent::ToolFinished {
                 id: 1,
-                exit: Some(101),
+                outcome: ToolOutcome::Done { exit: Some(101) },
+                took_ms: None,
             },
         );
         assert_eq!(
@@ -855,10 +1533,17 @@ mod tests {
             ["✗ shell cargo test  exit 101  3s"],
             "a failed tool keeps its exit code"
         );
-        event(&mut s, UiEvent::ToolFinished { id: 9, exit: None });
+        event(
+            &mut s,
+            UiEvent::ToolFinished {
+                id: 9,
+                outcome: ToolOutcome::Done { exit: None },
+                took_ms: None,
+            },
+        );
         assert_eq!(
             committed(&mut s),
-            ["✗ tool #9  not seen starting"],
+            ["? tool #9  not seen starting"],
             "a finish for an unknown call is shown, not dropped"
         );
     }
@@ -875,16 +1560,18 @@ mod tests {
                 text: "first thought\nsecond thought\nthird thou".to_owned(),
             },
         );
+        at(&mut s, 2_000);
         let (rows, _) = screen(&s);
         assert!(
-            rows.iter().any(|r| r == "· thinking: third thou"),
-            "while it runs: the line being written: {rows:?}"
+            rows.iter()
+                .any(|r| r.ends_with(" thinking (2s) · third thou")),
+            "while it runs: how long, and the line being written: {rows:?}"
         );
         event(&mut s, delta("Answer."));
         assert_eq!(
             committed(&mut s),
-            ["· thought: third thou (+2 more)"],
-            "when the answer starts it collapses to its last line"
+            ["· thought for 2s: third thou (+2 more)", ""],
+            "when the answer starts it collapses to its last line, a blank row above the prose"
         );
     }
 
@@ -898,25 +1585,37 @@ mod tests {
         event(
             &mut s,
             UiEvent::Usage {
-                reused: Tokens(8_800),
-                reread: Tokens(1_200),
-                verdict: UiVerdict::Displaced {
+                reused: Some(Tokens(8_800)),
+                reread: Some(Tokens(1_200)),
+                verdict: Some(UiVerdict::Displaced {
                     why: "branch switch".to_owned(),
-                },
+                }),
             },
         );
-        event(&mut s, UiEvent::TurnEnded);
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        assert!(!s.is_running(), "the turn is over");
+        assert_eq!(
+            committed(&mut s),
+            ["Done."],
+            "the answer is final; the meter is still filling in the region"
+        );
+        assert_eq!(
+            s.tick_interval(),
+            Some(80),
+            "an idle UI with a filling meter still wants the clock"
+        );
+        at(&mut s, crate::meter::SETTLE_TICKS * TICK_MS);
         assert_eq!(
             committed(&mut s),
             [
-                "Done.",
                 "",
-                "█████████░ 8.8k reused · 1.2k re-read (branch switch)",
+                "███████████░  88% warm",
+                "8.8k reused · 1.2k re-read — branch switch",
                 ""
-            ][..],
-            "the answer, a blank, the meter, a blank"
+            ],
+            "on the tick after its last frame: a blank, the meter, a blank"
         );
-        assert!(!s.is_running(), "and the turn is over");
+        assert_eq!(s.tick_interval(), None, "and then the clock can stop");
     }
 
     #[test]
@@ -927,7 +1626,9 @@ mod tests {
             parent: parent.map(NodeId),
             label: label.to_owned(),
             turn: 1,
+            tokens: Some(Tokens(1_000)),
             price: Price::default(),
+            prompt: None,
         };
         assert_eq!(
             reduce(&mut s, Msg::Key(Key::ctrl('t'))),
@@ -951,18 +1652,17 @@ mod tests {
             &mut s,
             UiEvent::Forked {
                 from_turn: 1,
-                kept_tokens: Tokens(4_000),
+                kept_tokens: Some(Tokens(4_000)),
             },
         );
-        assert!(
-            committed(&mut s)
-                .first()
-                .is_some_and(|l| l.starts_with("──┬── forked from turn 1")),
+        assert_eq!(
+            committed(&mut s).get(1).map(String::as_str),
+            Some("  ╰─ branch from turn 1 · 4.0k kept warm"),
             "the fork rule goes to the scrollback"
         );
         assert!(
-            screen(&s).0.iter().any(|r| r.ends_with("start › plan")),
-            "the breadcrumb is on the status line"
+            screen(&s).0.iter().any(|r| r.ends_with(" start › plan ─")),
+            "the breadcrumb is at the right of the status rule"
         );
         reduce(&mut s, Msg::Key(Key::ctrl('t')));
         let (rows, frame) = screen(&s);
@@ -980,7 +1680,7 @@ mod tests {
             [Effect::SwitchTo { node: NodeId(3) }],
             "enter asks the core to switch to the selected node"
         );
-        assert!(!s.overlay, "and closes the overlay");
+        assert!(s.overlay.is_none(), "and closes the overlay");
     }
 
     #[test]
@@ -1036,8 +1736,8 @@ mod tests {
             "tool: {rows:?}"
         );
         assert!(
-            rows.iter().any(|r| r.ends_with("working (1m05s)")),
-            "turn: {rows:?}"
+            rows.iter().any(|r| r.starts_with("  1m05s ───")),
+            "turn: the clock alone, no second ember or word while the tool row has one: {rows:?}"
         );
         at(&mut s, 1_000);
         let (again, _) = screen(&s);
@@ -1072,7 +1772,11 @@ mod tests {
             UiEvent::ApprovalRequested {
                 id: 2,
                 tool: "shell".to_owned(),
-                summary: "rm -rf target".to_owned(),
+                ask: Ask::Command {
+                    command: "rm -rf target".to_owned(),
+                    folder: Some("~/src".to_owned()),
+                },
+                always: None,
             },
         );
         let (rows, frame) = screen(&s);
@@ -1094,6 +1798,1071 @@ mod tests {
             rows.iter().any(|r| r.contains("approval (0s)")),
             "and the status line still says what is awaited, with its counter: {rows:?}"
         );
+    }
+
+    fn ended(s: &mut State, stop: Stop) {
+        event(s, UiEvent::TurnEnded { stop });
+    }
+
+    fn usage(s: &mut State) {
+        event(
+            s,
+            UiEvent::Usage {
+                reused: Some(Tokens(41_200)),
+                reread: Some(Tokens(312)),
+                verdict: Some(UiVerdict::Met),
+            },
+        );
+    }
+
+    #[test]
+    fn a_settling_meter_is_committed_before_whatever_comes_next() {
+        let mut s = state(100, 20);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        event(&mut s, delta("Done."));
+        usage(&mut s);
+        ended(&mut s, Stop::Done);
+        committed(&mut s);
+        at(&mut s, 160);
+        assert!(
+            screen(&s).0.iter().any(|r| r.contains("warm · 41k reused")),
+            "the meter fills in the region first"
+        );
+        type_text(&mut s, "next");
+        enter(&mut s);
+        let lines = committed(&mut s);
+        assert_eq!(
+            lines.get(1).map(String::as_str),
+            Some("███████████████████░  99% warm · 41k reused · 312 re-read"),
+            "a prompt sent mid-fill commits the meter first, settled: {lines:?}"
+        );
+        assert_eq!(
+            lines.get(3).map(String::as_str),
+            Some("› next"),
+            "then the prompt: {lines:?}"
+        );
+        assert!(s.settle.is_none(), "nothing is left settling");
+    }
+
+    fn reduced(cols: u16, rows: u16) -> State {
+        State::new(Config {
+            cols,
+            rows,
+            theme: Theme::Dark,
+            depth: Depth::TrueColor,
+            motion: Motion::Reduced,
+        })
+    }
+
+    fn request(
+        s: &mut State,
+        reused: Option<u64>,
+        reread: Option<u64>,
+        verdict: Option<UiVerdict>,
+    ) {
+        event(
+            s,
+            UiEvent::Usage {
+                reused: reused.map(Tokens),
+                reread: reread.map(Tokens),
+                verdict,
+            },
+        );
+    }
+
+    #[test]
+    fn the_wait_gives_way_at_the_first_token() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        event(
+            &mut s,
+            UiEvent::Wait {
+                kind: WaitKind::FirstToken,
+                since: Mono(0),
+            },
+        );
+        assert!(
+            s.working_lit(),
+            "before any output the run's indicator is lit"
+        );
+        event(&mut s, delta("Hel"));
+        assert!(
+            s.wait.is_none(),
+            "the first token ends the wait, with no event of its own"
+        );
+        assert!(!s.working_lit(), "and the output takes the ember");
+        let (rows, _) = screen(&s);
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.contains("waiting") || r.contains("working")),
+            "the word gives way to the output: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| r.starts_with("  0s ")),
+            "a quiet clock stays in its column: {rows:?}"
+        );
+        event(
+            &mut s,
+            UiEvent::Wait {
+                kind: WaitKind::Retry { attempt: 2 },
+                since: Mono(0),
+            },
+        );
+        event(&mut s, UiEvent::WaitEnded);
+        assert!(s.wait.is_none(), "a wait the core ends goes");
+        event(
+            &mut s,
+            UiEvent::Wait {
+                kind: WaitKind::Engine {
+                    reread: Tokens(9_000),
+                },
+                since: Mono(0),
+            },
+        );
+        event(
+            &mut s,
+            UiEvent::ToolStarted {
+                id: 1,
+                name: "read".to_owned(),
+                command: None,
+            },
+        );
+        assert!(s.wait.is_none(), "a tool call is output too");
+        assert!(!s.working_lit(), "the running tool carries the ember");
+        event(
+            &mut s,
+            UiEvent::ToolFinished {
+                id: 1,
+                outcome: ToolOutcome::Done { exit: None },
+                took_ms: Some(5),
+            },
+        );
+        assert!(
+            s.working_lit(),
+            "between requests nothing else is alive, so the run's indicator is lit again"
+        );
+        let (rows, _) = screen(&s);
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("working") && !r.starts_with(' ')),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_stop_returns_the_queue_and_a_cut_sends_it() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "first");
+        enter(&mut s);
+        type_text(&mut s, "second");
+        enter(&mut s);
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc)));
+        assert_eq!(
+            event(
+                &mut s,
+                UiEvent::TurnEnded {
+                    stop: Stop::Cancelled
+                }
+            ),
+            [],
+            "the person stopped the run: nothing starts behind their back"
+        );
+        assert!(!s.is_running());
+        assert!(s.queued.is_empty());
+        let (rows, _) = screen(&s);
+        assert_eq!(
+            rows.get(composer_row(&rows)).map(String::as_str),
+            Some("› second"),
+            "the queued message is back in the composer"
+        );
+        enter(&mut s);
+        type_text(&mut s, "third");
+        enter(&mut s);
+        assert_eq!(
+            event(
+                &mut s,
+                UiEvent::TurnEnded {
+                    stop: Stop::Cut {
+                        why: "length limit".to_owned()
+                    }
+                }
+            ),
+            [Effect::Submit {
+                text: "third".to_owned()
+            }],
+            "a run the model ended sends the next one"
+        );
+    }
+
+    #[test]
+    fn an_unknown_priced_node_is_still_reachable() {
+        let mut s = state(80, 20);
+        let mut tree = tree_with_prompts();
+        for node in &mut tree.nodes {
+            node.price.reread = None;
+        }
+        let target = tree
+            .nodes
+            .iter()
+            .find(|n| n.id != tree.active)
+            .map(|n| n.id);
+        event(&mut s, UiEvent::TreeChanged { tree });
+        reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        let mut effects = Vec::new();
+        for _ in 0..4 {
+            effects = reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+            if s.tree.selected_node().map(|n| n.id) == target {
+                break;
+            }
+        }
+        assert!(effects.is_empty());
+        let (rows, _) = screen(&s);
+        assert!(
+            rows.iter().any(|r| r.ends_with("re-read ?")),
+            "shown as unknown, not left out: {rows:?}"
+        );
+        assert!(
+            rows.last().is_some_and(|r| r.ends_with("price unknown")),
+            "{rows:?}"
+        );
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::plain(KeyCode::Enter))),
+            [Effect::SwitchTo {
+                node: target.unwrap_or(NodeId(0))
+            }],
+            "and Enter still moves there"
+        );
+    }
+
+    #[test]
+    fn one_meter_per_run_with_the_last_request_and_their_count() {
+        let mut s = reduced(100, 20);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        request(&mut s, Some(1_000), Some(9_000), Some(UiVerdict::Missed));
+        event(
+            &mut s,
+            UiEvent::ToolStarted {
+                id: 1,
+                name: "read".to_owned(),
+                command: None,
+            },
+        );
+        event(
+            &mut s,
+            UiEvent::ToolFinished {
+                id: 1,
+                outcome: ToolOutcome::Done { exit: None },
+                took_ms: Some(12),
+            },
+        );
+        request(&mut s, Some(9_000), Some(400), Some(UiVerdict::Met));
+        request(&mut s, Some(30_000), Some(14_000), None);
+        event(&mut s, delta("Done.\n\n"));
+        let mid = committed(&mut s);
+        assert!(
+            !mid.iter().any(|l| l.contains("warm ·")),
+            "no meter between the requests: {mid:?}"
+        );
+        assert!(mid.iter().any(|l| l == "✓ read  12 ms"), "{mid:?}");
+        ended(&mut s, Stop::Done);
+        let end = committed(&mut s);
+        let meters: Vec<&String> = end.iter().filter(|l| l.contains("warm ·")).collect();
+        assert_eq!(
+            meters,
+            ["██████████████░░░░░░  68% warm · 30k reused · 14k re-read · last of 3 requests"],
+            "one meter, after the answer: the last request's counts, no verdict word: {end:?}"
+        );
+        type_text(&mut s, "again");
+        enter(&mut s);
+        request(&mut s, Some(40_000), Some(100), None);
+        event(&mut s, delta("Done."));
+        ended(&mut s, Stop::Done);
+        let next = committed(&mut s);
+        assert!(
+            next.iter().any(|l| l.ends_with("100 re-read")),
+            "the next run counts from zero: one request, no count: {next:?}"
+        );
+    }
+
+    #[test]
+    fn usage_without_counts_draws_no_meter() {
+        let mut s = reduced(80, 20);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        event(&mut s, delta("Done."));
+        request(&mut s, None, None, None);
+        ended(&mut s, Stop::Done);
+        assert_eq!(
+            committed(&mut s),
+            ["Done.", ""],
+            "the answer and its blank, nothing more"
+        );
+        assert!(s.last_usage.is_none(), "and no gauge");
+    }
+
+    #[test]
+    fn a_cut_answer_is_marked_calmly() {
+        let mut s = state(80, 20);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        event(&mut s, delta("Half of it"));
+        at(&mut s, 3_100);
+        ended(
+            &mut s,
+            Stop::Cut {
+                why: "length limit".to_owned(),
+            },
+        );
+        assert_eq!(
+            committed(&mut s),
+            [
+                "Half of it",
+                "◌ cut short after 3s · length limit · the answer above is partial",
+                ""
+            ],
+            "what cut it, and what the text above is; no refusal"
+        );
+    }
+
+    #[test]
+    fn a_user_message_restores_a_prompt_without_starting_a_turn() {
+        let mut s = state(40, 12);
+        assert_eq!(
+            event(
+                &mut s,
+                UiEvent::UserMessage {
+                    text: "fix the parser".to_owned(),
+                },
+            ),
+            [],
+            "nothing is sent"
+        );
+        assert!(!s.is_running(), "no turn runs");
+        assert_eq!(
+            committed(&mut s),
+            ["› fix the parser", ""],
+            "the prompt as it was typed"
+        );
+        event(&mut s, delta("an answer whose end never came"));
+        event(
+            &mut s,
+            UiEvent::UserMessage {
+                text: "next".to_owned(),
+            },
+        );
+        assert_eq!(
+            committed(&mut s),
+            ["an answer whose end never came", "› next", ""],
+            "a restored message goes below what streamed before it"
+        );
+    }
+
+    #[test]
+    fn the_model_and_the_context_fill_the_status_line() {
+        let mut s = reduced(100, 12);
+        event(
+            &mut s,
+            UiEvent::Opened {
+                model: "qwen3.8-27b".to_owned(),
+                engine: "bloomery".to_owned(),
+                folder: "~/src/parser".to_owned(),
+            },
+        );
+        let hint = |s: &State| screen(s).0.last().cloned().unwrap_or_default();
+        assert!(hint(&s).ends_with("qwen3.8-27b"), "{:?}", hint(&s));
+        event(
+            &mut s,
+            UiEvent::Context {
+                used: Tokens(44_000),
+                window: Some(Tokens(131_072)),
+            },
+        );
+        assert!(
+            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx"),
+            "{:?}",
+            hint(&s)
+        );
+        type_text(&mut s, "q");
+        enter(&mut s);
+        request(&mut s, Some(30_000), Some(14_000), Some(UiVerdict::Met));
+        ended(&mut s, Stop::Done);
+        assert!(
+            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx · 68% warm"),
+            "{:?}",
+            hint(&s)
+        );
+        event(
+            &mut s,
+            UiEvent::SessionTitled {
+                title: "fix parser".to_owned(),
+            },
+        );
+        assert!(
+            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx · 68% warm · fix parser"),
+            "the session's title last: {:?}",
+            hint(&s)
+        );
+        s.cols = 80;
+        let row = hint(&s);
+        assert!(
+            row.ends_with("qwen3.8-27b · 44k/131k ctx · 68% warm") && !row.contains("^O"),
+            "the status keeps its room before the last keys do: {row:?}"
+        );
+        s.cols = 50;
+        assert!(
+            hint(&s).ends_with("  44k/131k ctx · 68% warm"),
+            "narrower, the model goes first: {:?}",
+            hint(&s)
+        );
+    }
+
+    #[test]
+    fn an_overlay_or_a_waiting_call_holds_the_keys() {
+        let mut s = state(60, 20);
+        assert!(!s.holds_keys(), "the composer has them");
+        event(
+            &mut s,
+            UiEvent::ApprovalRequested {
+                id: 1,
+                tool: "shell".to_owned(),
+                ask: Ask::Other {
+                    summary: "x".to_owned(),
+                },
+                always: None,
+            },
+        );
+        assert!(s.holds_keys(), "a waiting call takes them");
+        event(
+            &mut s,
+            UiEvent::Refusal {
+                reason: "r".to_owned(),
+                next_step: "n".to_owned(),
+            },
+        );
+        assert!(!s.holds_keys(), "and gives them back when it goes");
+        event(
+            &mut s,
+            UiEvent::SessionsListed {
+                sessions: Vec::new(),
+            },
+        );
+        assert!(s.holds_keys(), "an overlay takes them");
+    }
+
+    #[test]
+    fn the_tree_selection_is_read_while_the_tree_is_open_and_an_unknown_count_says_nothing_made_up()
+    {
+        let mut s = state(60, 20);
+        let mut tree = tree_with_prompts();
+        for node in &mut tree.nodes {
+            node.tokens = None;
+        }
+        event(&mut s, UiEvent::TreeChanged { tree });
+        assert_eq!(s.tree_selection(), None, "no tree open, no selection");
+        reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        assert_eq!(
+            s.tree_selection(),
+            Some(NodeId(3)),
+            "the tree opens on the active node"
+        );
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+        assert_eq!(
+            s.tree_selection(),
+            Some(NodeId(2)),
+            "and follows the selection"
+        );
+        let (rows, _) = screen(&s);
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("fix parser") && r.contains(" ?  re-read")),
+            "an unknown count is a question mark: {rows:?}"
+        );
+        reduce(&mut s, Msg::Key(Key::char('e')));
+        assert_eq!(s.tree_selection(), None, "an edit closes the tree");
+        let effects = reduce(&mut s, Msg::Key(Key::plain(KeyCode::Enter)));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Edit {
+                    node: NodeId(2),
+                    ..
+                }]
+            ),
+            "{effects:?}"
+        );
+        let lines = committed(&mut s);
+        assert!(
+            lines.iter().any(|l| l.ends_with("branch from turn 1")),
+            "the rule names the turn: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("shares")),
+            "and says nothing of a count it does not have: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn one_blank_between_groups_and_none_inside_one() {
+        let mut s = reduced(80, 24);
+        type_text(&mut s, "fix the parser");
+        enter(&mut s);
+        let mut all = committed(&mut s);
+        event(&mut s, delta("Let me look."));
+        for (id, name) in [(1, "read"), (2, "shell")] {
+            if id == 2 {
+                event(
+                    &mut s,
+                    UiEvent::ReasoningDelta {
+                        text: "now run it".to_owned(),
+                    },
+                );
+            }
+            event(
+                &mut s,
+                UiEvent::ToolStarted {
+                    id,
+                    name: name.to_owned(),
+                    command: None,
+                },
+            );
+            event(
+                &mut s,
+                UiEvent::ToolFinished {
+                    id,
+                    outcome: ToolOutcome::Done { exit: None },
+                    took_ms: Some(12),
+                },
+            );
+        }
+        request(&mut s, Some(9_000), Some(400), None);
+        event(
+            &mut s,
+            delta("The parser drops the last token.\n\nFixed it."),
+        );
+        request(&mut s, Some(30_000), Some(14_000), None);
+        ended(&mut s, Stop::Done);
+        all.extend(committed(&mut s));
+        assert_eq!(
+            all,
+            [
+                "› fix the parser",
+                "",
+                "Let me look.",
+                "",
+                "✓ read  12 ms",
+                "· thought: now run it",
+                "✓ shell  12 ms",
+                "",
+                "The parser drops the last token.",
+                "",
+                "Fixed it.",
+                "",
+                "██████████████░░░░░░  68% warm · 30k reused · 14k re-read · last of 2 requests",
+                "",
+            ],
+            "prompt, work, answer, meter: one blank between, none inside"
+        );
+    }
+
+    #[test]
+    fn with_reduced_motion_nothing_waits_to_be_final() {
+        let mut s = State::new(Config {
+            cols: 80,
+            rows: 20,
+            theme: Theme::Dark,
+            depth: Depth::TrueColor,
+            motion: Motion::Reduced,
+        });
+        event(
+            &mut s,
+            UiEvent::Opened {
+                model: "m".to_owned(),
+                engine: "e".to_owned(),
+                folder: "f".to_owned(),
+            },
+        );
+        assert_eq!(
+            committed(&mut s),
+            ["tongs  m · e · f", ""],
+            "the header is final at once"
+        );
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        usage(&mut s);
+        ended(&mut s, Stop::Done);
+        assert_eq!(
+            committed(&mut s).len(),
+            3,
+            "the meter is final at once, between its blanks"
+        );
+        assert_eq!(s.tick_interval(), None, "and nothing asks for the clock");
+    }
+
+    #[test]
+    fn escape_stops_the_turn_and_marks_the_partial_answer() {
+        let mut s = state(80, 20);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        event(&mut s, delta("Half of an ans"));
+        at(&mut s, 2_400);
+        assert!(
+            screen(&s).0.iter().any(|r| r == "Half of an ans▍"),
+            "the answer streams with a cursor at its end"
+        );
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc))),
+            [Effect::Interrupt],
+            "escape asks the harness to stop"
+        );
+        let (rows, _) = screen(&s);
+        assert!(
+            rows.iter().any(|r| r.starts_with("◌ stopping…")),
+            "the status line says the stop is on its way: {rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|r| r.contains('▍')),
+            "and the cursor stops at once: {rows:?}"
+        );
+        ended(&mut s, Stop::Cancelled);
+        assert_eq!(
+            committed(&mut s),
+            [
+                "Half of an ans",
+                "◌ stopped after 2s · the answer above is partial",
+                ""
+            ],
+            "the partial answer stays, marked, with a clean end"
+        );
+        assert!(
+            s.stopping.is_none() && !s.is_running(),
+            "and the turn is over"
+        );
+    }
+
+    fn tree_with_prompts() -> TreeSnapshot {
+        let node = |id, parent: Option<u64>, label: &str, turn, tokens| TreeNode {
+            id: NodeId(id),
+            parent: parent.map(NodeId),
+            label: label.to_owned(),
+            turn,
+            tokens: Some(Tokens(tokens)),
+            price: Price {
+                reread: Some(Tokens(if id == 1 { 0 } else { 2_000 })),
+                seconds: None,
+            },
+            prompt: Some(format!("{label} please")),
+        };
+        TreeSnapshot {
+            nodes: vec![
+                node(1, None, "start", 1, 1_200),
+                node(2, Some(1), "fix parser", 2, 4_800),
+                node(3, Some(2), "add test", 3, 8_800),
+            ],
+            active: NodeId(3),
+        }
+    }
+
+    #[test]
+    fn editing_an_earlier_turn_sends_a_branch_with_its_rule() {
+        let mut s = state(80, 20);
+        event(
+            &mut s,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+        assert!(
+            reduce(&mut s, Msg::Key(Key::char('e'))).is_empty(),
+            "e edits the selected turn's message"
+        );
+        assert!(s.overlay.is_none(), "back inline to edit");
+        let (rows, _) = screen(&s);
+        assert!(
+            rows.iter().any(|r| r == "› fix parser please"),
+            "the composer holds the old message: {rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with("editing turn 2 · branch from turn 1 · warm ─")),
+            "the status rule says what sending will do: {rows:?}"
+        );
+        type_text(&mut s, " with nom");
+        assert_eq!(
+            enter(&mut s),
+            [Effect::Edit {
+                node: NodeId(2),
+                text: "fix parser please with nom".to_owned()
+            }],
+            "enter sends the edit as a branch of that turn"
+        );
+        let lines = committed(&mut s);
+        assert_eq!(
+            lines.get(1..3),
+            Some(
+                &[
+                    "  ╰─ branch from turn 1 · shares 1.2k tokens".to_owned(),
+                    "› fix parser please with nom".to_owned()
+                ][..]
+            ),
+            "the rule, then the edited message: {lines:?}"
+        );
+        event(
+            &mut s,
+            UiEvent::Forked {
+                from_turn: 1,
+                kept_tokens: Some(Tokens(1_200)),
+            },
+        );
+        assert!(
+            committed(&mut s).is_empty(),
+            "the core's fork event for the edit draws no second rule"
+        );
+        event(
+            &mut s,
+            UiEvent::Forked {
+                from_turn: 1,
+                kept_tokens: Some(Tokens(1_200)),
+            },
+        );
+        assert_eq!(
+            committed(&mut s).len(),
+            2,
+            "a fork the person did not start here is drawn"
+        );
+    }
+
+    #[test]
+    fn a_fork_the_core_never_confirmed_does_not_swallow_the_next() {
+        let mut s = state(80, 20);
+        event(
+            &mut s,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+        reduce(&mut s, Msg::Key(Key::char('e')));
+        enter(&mut s);
+        committed(&mut s);
+        event(&mut s, UiEvent::TurnStarted);
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        committed(&mut s);
+        event(
+            &mut s,
+            UiEvent::Forked {
+                from_turn: 1,
+                kept_tokens: Some(Tokens(1_200)),
+            },
+        );
+        assert_eq!(
+            committed(&mut s).len(),
+            2,
+            "after the turn ends, a fork from the same turn is a new one and is drawn"
+        );
+    }
+
+    fn long_diff_approval(s: &mut State) {
+        let diff = (0..40)
+            .map(|i| format!("+    let t{i} = {i};\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        event(
+            s,
+            UiEvent::ApprovalRequested {
+                id: 9,
+                tool: "edit".to_owned(),
+                ask: Ask::Diff {
+                    path: "src/lexer.rs".to_owned(),
+                    diff,
+                },
+                always: None,
+            },
+        );
+    }
+
+    #[test]
+    fn v_shows_the_whole_call_and_its_keys_still_decide() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "go");
+        enter(&mut s);
+        long_diff_approval(&mut s);
+        let (rows, _) = screen(&s);
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with("│  … ") && r.ends_with("more lines · v shows all")),
+            "a cut card says how much is hidden and how to see it: {rows:?}"
+        );
+        reduce(&mut s, Msg::Key(Key::char('v')));
+        let (rows, frame) = screen(&s);
+        assert!(frame.overlay, "the whole call is on the alternate screen");
+        assert!(
+            rows.first()
+                .is_some_and(|r| r.starts_with("edit wants to change src/lexer.rs  +40")
+                    && r.ends_with("↑↓ scroll  esc back")),
+            "what the call wants, and the way back before the wordmark: {rows:?}"
+        );
+        assert_eq!(rows.get(2).map(String::as_str), Some("  +    let t0 = 0;"));
+        assert!(
+            rows.last().is_some_and(
+                |r| r.starts_with("y allow once   n reject") && r.ends_with("1–9 of 40")
+            ),
+            "the choices and how far down the view is: {rows:?}"
+        );
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::End)));
+        let (rows, _) = screen(&s);
+        assert_eq!(
+            rows.get(10).map(String::as_str),
+            Some("  +    let t39 = 39;")
+        );
+        assert!(rows.last().is_some_and(|r| r.ends_with("32–40 of 40")));
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::PageDown)));
+        assert_eq!(
+            s.overlay
+                .as_ref()
+                .map(|o| matches!(o, Overlay::Whole { top: 31 })),
+            Some(true),
+            "the view stops at its last row"
+        );
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc)));
+        assert!(
+            s.overlay.is_none() && s.approval.is_some(),
+            "esc goes back to the card, deciding nothing"
+        );
+        reduce(&mut s, Msg::Key(Key::char('v')));
+        at(&mut s, crate::approval::ARM_MS);
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::char('y'))),
+            [Effect::Decide {
+                id: 9,
+                decision: Decision::AllowOnce
+            }],
+            "y allows from the whole view"
+        );
+        assert!(s.overlay.is_none() && s.approval.is_none());
+        long_diff_approval(&mut s);
+        reduce(&mut s, Msg::Key(Key::char('v')));
+        event(
+            &mut s,
+            UiEvent::TurnEnded {
+                stop: Stop::Cancelled,
+            },
+        );
+        assert!(
+            s.overlay.is_none(),
+            "a call that stops waiting takes its whole view with it"
+        );
+    }
+
+    #[test]
+    fn a_waiting_card_keeps_the_clock_running_until_it_arms() {
+        for (motion, focused, whole) in [
+            (Motion::Full, true, false),
+            (Motion::Reduced, true, false),
+            (Motion::Full, false, false),
+            (Motion::Full, true, true),
+            (Motion::Reduced, false, true),
+        ] {
+            let mut s = state(60, 12);
+            s.motion = motion;
+            s.focused = focused;
+            type_text(&mut s, "go");
+            enter(&mut s);
+            long_diff_approval(&mut s);
+            if whole {
+                reduce(&mut s, Msg::Key(Key::char('v')));
+            }
+            // Drive the clock only as the UI asks, as a runtime does.
+            let mut now = s.now.0;
+            while let Some(interval) = s.tick_interval() {
+                if s.approval.as_ref().is_some_and(|a| a.armed(s.now)) {
+                    break;
+                }
+                assert_eq!(
+                    interval, TICK_MS,
+                    "{motion:?} {focused} {whole}: the tick, not a second"
+                );
+                now += interval;
+                at(&mut s, now);
+            }
+            assert_eq!(
+                reduce(&mut s, Msg::Key(Key::char('y'))),
+                [Effect::Decide {
+                    id: 9,
+                    decision: Decision::AllowOnce
+                }],
+                "{motion:?} focused {focused} whole {whole}: the card arms on the asked-for ticks"
+            );
+        }
+    }
+
+    #[test]
+    fn a_resumed_session_starts_from_a_fresh_tree_and_gauge() {
+        let mut s = state(80, 20);
+        event(
+            &mut s,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        event(&mut s, UiEvent::TurnStarted);
+        usage(&mut s);
+        ended(&mut s, Stop::Done);
+        assert!(s.last_usage.is_some());
+        event(
+            &mut s,
+            UiEvent::Resumed {
+                turns: 4,
+                warm: Some(Tokens(0)),
+                will_reread: Some(Tokens(9_000)),
+                seconds: Some(4),
+            },
+        );
+        assert!(s.last_usage.is_none(), "the old session's gauge goes");
+        let mut other = tree_with_prompts();
+        other.active = NodeId(2);
+        event(&mut s, UiEvent::TreeChanged { tree: other });
+        let lines = committed(&mut s);
+        assert!(
+            !lines.iter().any(|l| l.contains("switched")),
+            "the new session's tree is no move within the old one: {lines:?}"
+        );
+        assert!(s.moved_at.is_none(), "and the breadcrumb does not glow");
+    }
+
+    #[test]
+    fn escape_cancels_an_edit() {
+        let mut s = state(80, 20);
+        event(
+            &mut s,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        reduce(&mut s, Msg::Key(Key::char('e')));
+        assert!(s.editing.is_some(), "editing the active turn");
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc)));
+        assert!(
+            s.editing.is_none() && s.composer.is_empty(),
+            "escape leaves the edit and its text"
+        );
+    }
+
+    #[test]
+    fn the_session_list_resumes_by_effect() {
+        let mut s = state(80, 20);
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::ctrl('o'))),
+            [Effect::ListSessions],
+            "control-o asks the core for the list"
+        );
+        let card = |id: u64| SessionCard {
+            id: SessionId(id),
+            title: format!("session {id}"),
+            folder: "~/src".to_owned(),
+            model: "m".to_owned(),
+            age_secs: 60,
+            turns: 2,
+            tokens: Tokens(900),
+            price: Price::default(),
+        };
+        event(
+            &mut s,
+            UiEvent::SessionsListed {
+                sessions: vec![card(1), card(2)],
+            },
+        );
+        let (rows, frame) = screen(&s);
+        assert!(
+            frame.overlay && rows.iter().any(|r| r.starts_with("▸ session 1")),
+            "the list opens on the newest: {rows:?}"
+        );
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Down)));
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::plain(KeyCode::Enter))),
+            [Effect::Resume {
+                session: SessionId(2)
+            }],
+            "enter resumes the selected session"
+        );
+        assert!(s.overlay.is_none(), "and closes the list");
+        type_text(&mut s, "q");
+        enter(&mut s);
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::ctrl('o'))),
+            [Effect::Bell],
+            "not while a turn runs"
+        );
+    }
+
+    #[test]
+    fn the_breadcrumb_glows_after_a_move_and_cools() {
+        let mut s = state(80, 20);
+        let mut tree = tree_with_prompts();
+        event(&mut s, UiEvent::TreeChanged { tree: tree.clone() });
+        assert_eq!(s.crumb_heat(), None, "the first tree is no move");
+        let mut stepped = tree.clone();
+        stepped.nodes.push(TreeNode {
+            id: NodeId(4),
+            parent: Some(NodeId(3)),
+            label: "next".to_owned(),
+            turn: 4,
+            tokens: Some(Tokens(9_000)),
+            price: Price::default(),
+            prompt: None,
+        });
+        stepped.active = NodeId(4);
+        event(&mut s, UiEvent::TreeChanged { tree: stepped });
+        assert_eq!(s.crumb_heat(), None, "a turn that steps forward is no move");
+        assert!(committed(&mut s).is_empty(), "and leaves no mark");
+        tree.active = NodeId(2);
+        event(&mut s, UiEvent::TreeChanged { tree: tree.clone() });
+        assert_eq!(s.crumb_heat(), Some(6), "a move starts white-hot");
+        assert_eq!(
+            committed(&mut s),
+            [
+                "↪ switched to turn 2 · fix parser · next turn re-reads ≤ 2.0k",
+                ""
+            ],
+            "and the transcript says where it went and what the next turn re-reads"
+        );
+        tree.nodes.push(TreeNode {
+            id: NodeId(9),
+            parent: Some(NodeId(1)),
+            label: "branch".to_owned(),
+            turn: 2,
+            tokens: Some(Tokens(1_500)),
+            price: Price::default(),
+            prompt: None,
+        });
+        tree.active = NodeId(9);
+        event(&mut s, UiEvent::TreeChanged { tree: tree.clone() });
+        assert!(
+            committed(&mut s).is_empty(),
+            "a move to a new node is a branch: its fork rule speaks, not a switch line"
+        );
+        tree.active = NodeId(2);
+        event(&mut s, UiEvent::TreeChanged { tree });
+        assert_eq!(
+            s.tick_interval(),
+            Some(80),
+            "and wants the clock while it cools"
+        );
+        at(&mut s, CRUMB_GLOW_TICKS * TICK_MS);
+        assert_eq!(s.crumb_heat(), None, "cooled back to the ember");
+        assert_eq!(s.tick_interval(), None, "and the clock can stop");
     }
 
     fn random_msg(rng: &mut Lcg) -> Msg {
@@ -1127,14 +2896,22 @@ mod tests {
             }),
             5 => Msg::Event(UiEvent::ToolFinished {
                 id: rng.below(3) as u64,
-                exit: Some(0),
+                outcome: ToolOutcome::Done { exit: Some(0) },
+                took_ms: None,
             }),
             6 => Msg::Event(UiEvent::ApprovalRequested {
                 id: 1,
                 tool: "t".to_owned(),
-                summary: word(rng),
+                ask: Ask::Other { summary: word(rng) },
+                always: (rng.below(2) == 0).then(|| word(rng)),
             }),
-            7 => Msg::Event(UiEvent::TurnEnded),
+            7 => Msg::Event(UiEvent::TurnEnded {
+                stop: if rng.below(2) == 0 {
+                    Stop::Done
+                } else {
+                    Stop::Cancelled
+                },
+            }),
             8 => Msg::Event(UiEvent::Wait {
                 kind: WaitKind::FirstToken,
                 since: Mono(0),

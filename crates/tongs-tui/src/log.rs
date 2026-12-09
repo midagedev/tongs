@@ -62,7 +62,7 @@ pub fn decode(log: &str) -> Result<Vec<Msg>, LogError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{Mono, Tokens, UiEvent, UiVerdict, WaitKind};
+    use crate::event::{Mono, Stop, Tokens, UiEvent, UiVerdict, WaitKind};
     use crate::msg::Key;
 
     fn sample() -> Vec<Msg> {
@@ -81,13 +81,13 @@ mod tests {
                 since: Mono(0),
             }),
             Msg::Event(UiEvent::Usage {
-                reused: Tokens(8_800),
-                reread: Tokens(1_200),
-                verdict: UiVerdict::Displaced {
+                reused: Some(Tokens(8_800)),
+                reread: Some(Tokens(1_200)),
+                verdict: Some(UiVerdict::Displaced {
                     why: "branch switch".to_owned(),
-                },
+                }),
             }),
-            Msg::Event(UiEvent::TurnEnded),
+            Msg::Event(UiEvent::TurnEnded { stop: Stop::Done }),
         ]
     }
 

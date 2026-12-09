@@ -10,7 +10,7 @@
 //!   reduce(&mut State, Msg) -> Vec<Effect>     no I/O, no clock: time is the last Tick
 //!        |
 //!        +--> commit(&mut State) -> Vec<Line>  lines that became final, written once into the scrollback
-//!        +--> view(&State, &mut Buffer)        the live region: streaming tail, status line, composer
+//!        +--> view(&State, &mut Buffer)        the live region: streaming tail, status rule, composer, hints
 //!                      |
 //!                      v
 //!                 Presenter: Buffer -> bytes    relative moves, one synchronized update, only changed cells
@@ -28,7 +28,9 @@
 //!
 //! **1. The scrollback is the transcript.** The conversation is never redrawn: it lives in the terminal's own
 //! scrollback, where search, selection, copy, tmux and the input method already work and where a resize cannot lose
-//! it. The UI owns a live region of a few rows at the bottom; only the tree overlay takes the alternate screen. The
+//! it. The UI owns a live region of a few rows at the bottom; only the overlays (the tree, the session list and a
+//! waiting tool call shown whole) take the alternate screen, and a decision (an approval card) stays inline where the
+//! person is already looking; `v` opens the whole call when the card had to cut it, so nothing is approved unseen. The
 //! cost of a frame therefore does not grow with the conversation: `examples/demo.rs --frame-time` measures `view` at
 //! the same few microseconds with 1k and with 100k tokens already streamed.
 //!
@@ -37,30 +39,43 @@
 //! renders the same (never inside an inline span, never where the rest would lose its list or quote context). Streamed
 //! in any chunking, the rows written to the scrollback equal the rows of rendering the finished text at once, and
 //! the test asserts it after every delta. What was on screen is what is in the history: nothing jumps, nothing is
-//! drawn twice.
+//! drawn twice. While a block is open, an inline marker whose closer has not arrived (`**`, a backtick) is hidden from
+//! the tail, so raw markup never flashes; such a row is not committed before it closes.
 //!
-//! **3. One clock, and an ember for a spinner.** Every moving thing (the spinner, every elapsed counter) is a
-//! function of the latest tick, so a replay is byte-identical and a test can name any instant. The spinner is an
-//! ember that warms, glows and cools like metal held in tongs; with reduced motion it is a steady glow and the
-//! counters alone say time passes. The runtime is asked for ticks only while something moves: every 80 ms, or once a
-//! second when motion is reduced or the window has lost focus, and not at all when idle.
+//! **3. One clock, and an ember for a spinner.** Every moving thing (the spinner, the streaming cursor, the header's
+//! ignition, the reuse meter's fill, the breadcrumb's glow after a move, every elapsed counter) is a function of the
+//! latest tick, so a replay is byte-identical and a test can name any instant. The spinner is an ember that warms,
+//! glows and cools like metal held in tongs, and heat is the one metaphor: a seven-step scale from cold iron through
+//! cherry red to white heat colours what is alive. An animation that ends in final lines holds them in the live
+//! region and commits them in their end state on the tick after its last frame, or at once when anything else is
+//! committed first; with reduced motion every animation is its end state and the counters alone say time passes. The
+//! runtime is asked for ticks only while something moves: every 80 ms, or once a second when motion is reduced or the
+//! window has lost focus, and not at all when idle.
 //!
-//! **4. The price is on every turn.** Each turn ends with the reuse meter (`█████████░ 8.8k reused · 1.2k re-read
-//! (branch switch)`) and the tree overlay shows what moving to every node would cost to re-read. The harness's
-//! central promise, that the engine keeps its work across branches, is a number the person sees at the moment they
-//! choose, not a claim.
+//! **4. The price is on every turn.** Each run ends with one reuse meter after its answer (`██████████████████░░  88%
+//! warm · 8.8k reused · 1.2k re-read — branch switch`): the last request's counts, `· last of N requests` when the run
+//! made more, and no verdict word when there is no floor to compare with. The hint row keeps the model, the context in
+//! use and the last run's share in view, and the tree overlay shows what moving to every node would cost to re-read.
+//! A price the core has no fact for is shown as unknown (`re-read ?`, `price unknown`), never as a number. Editing an earlier message makes a branch, drawn inline as a
+//! fork rule that says what the branch shares. The harness's central promise, that the engine keeps its work across
+//! branches, is a number the person sees at the moment they choose, not a claim.
 //!
 //! **5. One grammar for waiting and refusing.** `waiting: <what> (<elapsed>)` and `refused: <reason> — <next step>`
 //! say, in the same words every time, what is not happening and what to do about it. They shrink in whole pieces as the
 //! terminal narrows (the elapsed counter and every number are the last things cut), so no width turns a wait into a
-//! silent screen.
+//! silent screen. A message sent while a turn runs waits in view under the composer and goes when the turn ends; a
+//! stopped or cut answer gets a calm mark (`◌ cut short after 3s · length limit · the answer above is partial`), not a
+//! refusal; and a tool call's row says how it ended in its own glyph, with the check kept for a call that ran and
+//! passed.
 //!
 //! # Text and terminals
 //!
 //! Text from the model or a file never reaches the terminal as control bytes (ESC, OSC and C1 are shown as symbols);
 //! everything is NFC; a wide character is one cell head and one continuation and is never half drawn. There is no
-//! painted background anywhere: styles carry a foreground and attributes only, in the terminal's default or ANSI-16
-//! colours with one RGB accent that falls back to the 256- and 16-colour tables.
+//! painted background anywhere: styles carry a foreground and attributes only. The palette is small (the ember accent,
+//! a cold steel for what costs, a warm ash for what is secondary, three states) with every text tone at 4.5:1 or more
+//! against common backgrounds, computed in the tests, and a 256- and 16-colour fallback for each; the characters are
+//! the same at every depth, so colour never carries meaning alone.
 //!
 //! # Limits that are known
 //!
@@ -76,6 +91,7 @@
 
 #![forbid(unsafe_code)]
 
+mod approval;
 mod buffer;
 mod cards;
 mod composer;
@@ -87,6 +103,8 @@ mod meter;
 mod msg;
 mod pacer;
 mod present;
+mod sessions;
+mod settle;
 mod state;
 mod status;
 mod stream;
@@ -102,10 +120,11 @@ mod width;
 pub use buffer::{Buffer, Cell};
 pub use esc::{copy_to_clipboard, setup, teardown};
 pub use event::{
-    Mono, NodeId, Price, Tokens, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
+    Ask, Mono, NodeId, Price, SessionCard, SessionId, Stop, Tokens, ToolOutcome, TreeNode,
+    TreeSnapshot, UiEvent, UiVerdict, WaitKind,
 };
 pub use log::{LogError, decode, encode};
-pub use msg::{Effect, Key, KeyCode, Mods, Msg};
+pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg};
 pub use pacer::Pacer;
 pub use present::{Frame, Presenter};
 pub use state::{Config, State, commit, reduce};

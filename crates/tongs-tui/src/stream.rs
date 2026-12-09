@@ -37,6 +37,8 @@ pub(crate) struct Stream {
     /// The first rows of the open chunk were committed: its next rows follow with no blank row.
     mid_block: bool,
     rows: Vec<Row>,
+    /// The open block drawn with its unclosed markers hidden; `None` when that is `rows` as they are.
+    masked: Option<Vec<Row>>,
 }
 
 /// Whether text that begins a row could be read as the start of another block (a list item, a heading, a quote, a
@@ -66,10 +68,99 @@ fn shows_open_markup(text: &str) -> bool {
     })
 }
 
+/// `src` with the markers of inline markup that has not closed taken out: an unmatched backtick run and the emphasis
+/// runs (`*`, `**`, `_`, `__`) that open and do not close. `None` when nothing is open. Code spans are skipped whole; a
+/// fenced block is left alone (its text is literal). Display only: the cut logic reads the source as it is.
+fn hide_open_markers(src: &str) -> Option<String> {
+    let lead = src.trim_start_matches([' ', '\n']);
+    if lead.starts_with("```") || lead.starts_with("~~~") {
+        return None;
+    }
+    let bytes = src.as_bytes();
+    let mut cut: Vec<(usize, usize)> = Vec::new();
+    // Emphasis openers waiting for a closer: (marker, run start, run end).
+    let mut open: Vec<(u8, usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes.get(i).copied().unwrap_or(0);
+        if b == b'\\' {
+            i += 2;
+            continue;
+        }
+        let run_end = |at: usize, of: u8| {
+            let mut end = at;
+            while bytes.get(end) == Some(&of) {
+                end += 1;
+            }
+            end
+        };
+        if b == b'`' {
+            let end = run_end(i, b'`');
+            let len = end - i;
+            // The closer is the next run of exactly the same length.
+            let mut j = end;
+            let mut closed = None;
+            while j < bytes.len() {
+                if bytes.get(j) == Some(&b'`') {
+                    let k = run_end(j, b'`');
+                    if k - j == len {
+                        closed = Some(k);
+                        break;
+                    }
+                    j = k;
+                } else {
+                    j += 1;
+                }
+            }
+            if let Some(after) = closed {
+                i = after;
+                continue;
+            }
+            // An open code span: hide its backticks; what follows is literal, so nothing after it opens emphasis.
+            cut.push((i, end));
+            break;
+        }
+        if b == b'*' || b == b'_' {
+            let end = run_end(i, b);
+            let before = src.get(..i).and_then(|t| t.chars().next_back());
+            let after = src.get(end..).and_then(|t| t.chars().next());
+            let left = after.is_some_and(|c| !c.is_whitespace());
+            let right = before.is_some_and(|c| !c.is_whitespace());
+            let intraword = before.is_some_and(char::is_alphanumeric)
+                && after.is_some_and(char::is_alphanumeric);
+            if !(b == b'_' && intraword) {
+                if right && let Some(pos) = open.iter().rposition(|(m, _, _)| *m == b) {
+                    open.truncate(pos);
+                } else if left {
+                    open.push((b, i, end));
+                }
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    cut.extend(open.iter().map(|(_, start, end)| (*start, *end)));
+    if cut.is_empty() {
+        return None;
+    }
+    cut.sort_unstable();
+    let mut out = String::with_capacity(src.len());
+    let mut at = 0;
+    for (start, end) in cut {
+        out.push_str(src.get(at..start).unwrap_or(""));
+        at = end;
+    }
+    out.push_str(src.get(at..).unwrap_or(""));
+    Some(out)
+}
+
 impl Stream {
-    /// The live tail: rows of the open block, at the layout of the last `settle`.
-    pub(crate) fn live(&self) -> &[Row] {
-        &self.rows
+    /// The live tail as the screen shows it: an inline marker whose other half has not arrived (`**`, a backtick)
+    /// is hidden, so the text after it reads plain until the closer comes. Such rows are never committed while they
+    /// show open markup, so what reaches the scrollback is the one-shot rendering either way.
+    pub(crate) fn shown(&self) -> &[Row] {
+        self.masked.as_deref().unwrap_or(&self.rows)
     }
 
     /// Whether a blank row separates the live tail from what was committed before it: the row the tail will have in
@@ -159,6 +250,10 @@ impl Stream {
                 break;
             }
         }
+        self.masked = match hide_open_markers(&self.open) {
+            Some(masked) if self.fence.is_none() => Some(self.render_open(&masked, layout)),
+            Some(_) | None => None,
+        };
         out
     }
 
@@ -231,6 +326,13 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Stream {
+        /// The live tail: rows of the open block, at the layout of the last `settle`.
+        fn live(&self) -> &[Row] {
+            &self.rows
+        }
+    }
 
     /// The reference rendering of a whole message: every block rendered on its own, a blank row between blocks.
     fn render_message(src: &str, layout: Layout) -> Vec<Line> {
@@ -444,5 +546,49 @@ mod tests {
             words, want,
             "a resize between deltas must neither drop nor repeat text"
         );
+    }
+
+    #[test]
+    fn only_markers_still_waiting_for_their_closer_are_hidden() {
+        let cases = [
+            ("a **b", Some("a b")),
+            ("a **b** c", None),
+            ("**bold *it", Some("bold it")),
+            ("`code` and **x", Some("`code` and x")),
+            ("3. **`\"\".parse::", Some("3. \"\".parse::")),
+            ("snake_case_name", None),
+            ("a \\*b", None),
+            ("x * y", None),
+            ("```rust\nlet a = **b;", None),
+            ("use `a **b` here", None),
+        ];
+        for (src, want) in cases {
+            assert_eq!(hide_open_markers(src).as_deref(), want, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn an_open_marker_shows_plain_until_its_closer_comes() {
+        let plain = |rows: &[Row]| rows.iter().map(|row| row.line.plain()).collect::<Vec<_>>();
+        let mut stream = Stream::default();
+        stream.push("3. **`\"\".parse::", layout(60, 6));
+        assert_eq!(
+            plain(stream.shown()),
+            ["3. \"\".parse::"],
+            "no raw `**` or backtick while the closers are on their way"
+        );
+        assert_ne!(
+            plain(stream.live()),
+            plain(stream.shown()),
+            "the source itself is untouched"
+        );
+        stream.push("<i32>()` fails**", layout(60, 6));
+        let lines = |rows: &[Row]| rows.iter().map(|row| row.line.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            lines(stream.shown()),
+            lines(stream.live()),
+            "once closed, the tail is the one-shot rendering, styles and all"
+        );
+        assert_eq!(plain(stream.shown()), ["3. \"\".parse::<i32>() fails"]);
     }
 }

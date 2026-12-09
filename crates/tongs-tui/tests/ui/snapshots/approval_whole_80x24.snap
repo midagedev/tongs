@@ -1,0 +1,85 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+tongs · edit wants to change src/lexer.rs  +37 −2            ↑↓ scroll  esc back
+
+  +    let t19 = self.take_while(|c| c.is_alphanumeric());
+  +    let t20 = self.take_while(|c| c.is_alphanumeric());
+  +    let t21 = self.take_while(|c| c.is_alphanumeric());
+  +    let t22 = self.take_while(|c| c.is_alphanumeric());
+  +    let t23 = self.take_while(|c| c.is_alphanumeric());
+  +    let t24 = self.take_while(|c| c.is_alphanumeric());
+  +    let t25 = self.take_while(|c| c.is_alphanumeric());
+  +    let t26 = self.take_while(|c| c.is_alphanumeric());
+  +    let t27 = self.take_while(|c| c.is_alphanumeric());
+  +    let t28 = self.take_while(|c| c.is_alphanumeric());
+  +    let t29 = self.take_while(|c| c.is_alphanumeric());
+  +    let t30 = self.take_while(|c| c.is_alphanumeric());
+  +    let t31 = self.take_while(|c| c.is_alphanumeric());
+  +    let t32 = self.take_while(|c| c.is_alphanumeric());
+  +    let t33 = self.take_while(|c| c.is_alphanumeric());
+  +    let t34 = self.take_while(|c| c.is_alphanumeric());
+  +    let t35 = self.take_while(|c| c.is_alphanumeric());
+  +    // A comment long enough to be wider than any screen this card is drawn o
+  n, so the whole view wraps it whole.
+  -    todo!()
+  -    unreachable!()
+y allow once   a always   n reject                                   22–42 of 45
+--
+cursor (74, 23) hidden
+
+== styles, dark ==
+TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
+Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
+Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 0: [0..5) accent+bold [5..8) faint [8..12) bold [29..41) code [43..46) ok [47..49) error+bold [64..70) ash [76..80) ash
+ 2: [2..58) ok
+ 3: [2..58) ok
+ 4: [2..58) ok
+ 5: [2..58) ok
+ 6: [2..58) ok
+ 7: [2..58) ok
+ 8: [2..58) ok
+ 9: [2..58) ok
+10: [2..58) ok
+11: [2..58) ok
+12: [2..58) ok
+13: [2..58) ok
+14: [2..58) ok
+15: [2..58) ok
+16: [2..58) ok
+17: [2..58) ok
+18: [2..58) ok
+19: [2..80) ok
+20: [2..38) ok
+21: [2..14) error+bold
+22: [2..21) error+bold
+23: [0..1) hot+bold [2..12) bold+underline [15..16) hot+bold [17..23) ash [26..27) hot+bold [28..34) ash [69..80) ash
+
+== styles, light ==
+TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
+Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
+Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
+ 0: [0..5) accent+bold [5..8) faint [8..12) bold [29..41) code [43..46) ok [47..49) error+bold [64..70) ash [76..80) ash
+ 2: [2..58) ok
+ 3: [2..58) ok
+ 4: [2..58) ok
+ 5: [2..58) ok
+ 6: [2..58) ok
+ 7: [2..58) ok
+ 8: [2..58) ok
+ 9: [2..58) ok
+10: [2..58) ok
+11: [2..58) ok
+12: [2..58) ok
+13: [2..58) ok
+14: [2..58) ok
+15: [2..58) ok
+16: [2..58) ok
+17: [2..58) ok
+18: [2..58) ok
+19: [2..80) ok
+20: [2..38) ok
+21: [2..14) error+bold
+22: [2..21) error+bold
+23: [0..1) hot+bold [2..12) bold+underline [15..16) hot+bold [17..23) ash [26..27) hot+bold [28..34) ash [69..80) ash

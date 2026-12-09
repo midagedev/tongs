@@ -1,12 +1,27 @@
 //! The conversation tree: a model of the core's snapshot, the breadcrumb of the active path, and the overlay that shows
-//! every node with the price of moving to it.
+//! every node with its size and the price of moving to it.
+//!
+//! ```text
+//! tongs · tree                                   ↑↓ move  ⏎ switch  e edit  esc close
+//!
+//!   ● start                                                1.2k  warm
+//!   ├─● fix parser                                         4.8k  warm
+//!   │ ├─◉ add test                                         8.8k  here
+//!   │ └─○ use a table                                      7.1k  re-read ≤ 2.3k ≈ 1 s
+//! ▸ └─○ try nom                                            3.0k  re-read ≤ 14k ≈ 6 s
+//!
+//! ⏎ switches to turn 2 · try nom · re-reads ≤ 14k tokens ≈ 6 s
+//! ```
+//!
+//! The path from the root to where the conversation is runs hot (ember); the rest of the tree is cold iron.
 
 use crate::buffer::Buffer;
-use crate::event::{NodeId, Price, TreeNode, TreeSnapshot};
-use crate::meter::format_tokens;
-use crate::style::{Palette, Role};
-use crate::text::Line;
-use crate::width::display_width;
+use crate::event::{NodeId, Price, Tokens, TreeNode, TreeSnapshot};
+use crate::meter::{at_most, format_tokens};
+use crate::sessions::{hints, overlay_title};
+use crate::style::{Palette, Role, Style};
+use crate::text::{Line, first_fitting};
+use crate::width::{clean, display_width};
 use std::collections::BTreeMap;
 
 /// One displayed row of the tree.
@@ -14,14 +29,24 @@ use std::collections::BTreeMap;
 struct TreeRow {
     node: usize,
     guides: String,
+    /// The guides' width: each guide character is one column, so this is their count, kept to spare a frame the
+    /// grapheme walk over a deep row's guides.
+    guides_width: u16,
     on_path: bool,
 }
 
-/// The tree and the overlay's selection.
+/// The tree and the overlay's selection. What the screen needs from the snapshot (the rows in display order, the
+/// active path's labels, the column widths) is derived once when a snapshot arrives, never per frame: a frame draws
+/// only the rows in view, and the breadcrumb only the labels that fit.
 #[derive(Debug, Default)]
 pub(crate) struct TreeModel {
     snapshot: TreeSnapshot,
     selected: usize,
+    rows: Vec<TreeRow>,
+    /// The active path's labels, root first, cleaned, with their widths.
+    crumbs: Vec<(String, u16)>,
+    /// The widths of the size and price columns.
+    columns: (u16, u16),
 }
 
 impl TreeModel {
@@ -33,12 +58,27 @@ impl TreeModel {
     pub(crate) fn set(&mut self, snapshot: TreeSnapshot) {
         let keep = self.selected_id();
         self.snapshot = snapshot;
-        self.selected = keep
-            .and_then(|id| {
-                self.rows()
-                    .iter()
-                    .position(|row| self.id_of(row) == Some(id))
+        self.rows = self.derive_rows();
+        self.crumbs = self
+            .path()
+            .iter()
+            .map(|node| {
+                let label = clean(&node.label);
+                let width = display_width(&label);
+                (label, width)
             })
+            .collect();
+        self.columns = self.rows.iter().fold((0u16, 0u16), |(tw, pw), row| {
+            self.snapshot.nodes.get(row.node).map_or((tw, pw), |node| {
+                let active = node.id == self.snapshot.active;
+                (
+                    tw.max(display_width(&tokens_text(node.tokens))),
+                    pw.max(display_width(&price_text(node.price, active).0)),
+                )
+            })
+        });
+        self.selected = keep
+            .and_then(|id| self.rows.iter().position(|row| self.id_of(row) == Some(id)))
             .unwrap_or(0);
     }
 
@@ -68,7 +108,7 @@ impl TreeModel {
     }
 
     /// The tree in display order: children after their parent, with the guide characters of each row.
-    fn rows(&self) -> Vec<TreeRow> {
+    fn derive_rows(&self) -> Vec<TreeRow> {
         let nodes = &self.snapshot.nodes;
         let ids: BTreeMap<NodeId, usize> = nodes
             .iter()
@@ -96,19 +136,21 @@ impl TreeModel {
             let connector = if is_root {
                 ""
             } else if last {
-                "└─ "
+                "└─"
             } else {
-                "├─ "
+                "├─"
             };
+            let row_guides = format!("{guides}{connector}");
             rows.push(TreeRow {
                 node: index,
-                guides: format!("{guides}{connector}"),
+                guides_width: u16::try_from(row_guides.chars().count()).unwrap_or(u16::MAX),
+                guides: row_guides,
                 on_path: on_path.contains(&node.id),
             });
             let child_guides = if is_root {
                 String::new()
             } else {
-                format!("{guides}{}", if last { "   " } else { "│  " })
+                format!("{guides}{}", if last { "  " } else { "│ " })
             };
             let kids = children.get(&Some(node.id)).cloned().unwrap_or_default();
             for (n, kid) in kids.iter().rev().enumerate() {
@@ -119,23 +161,21 @@ impl TreeModel {
     }
 
     pub(crate) fn selected_id(&self) -> Option<NodeId> {
-        self.rows()
-            .get(self.selected)
-            .and_then(|row| self.id_of(row))
+        self.rows.get(self.selected).and_then(|row| self.id_of(row))
     }
 
     /// Opens the overlay with the selection on the active node.
     pub(crate) fn select_active(&mut self) {
         let active = self.snapshot.active;
         self.selected = self
-            .rows()
+            .rows
             .iter()
             .position(|row| self.id_of(row) == Some(active))
             .unwrap_or(0);
     }
 
     pub(crate) fn move_selection(&mut self, down: bool) {
-        let last = self.rows().len().saturating_sub(1);
+        let last = self.rows.len().saturating_sub(1);
         self.selected = if down {
             (self.selected + 1).min(last)
         } else {
@@ -143,54 +183,178 @@ impl TreeModel {
         };
     }
 
-    /// The path as one line that fits: `a › b › c`, the leftmost segments dropped for `…` as the width shrinks.
-    pub(crate) fn breadcrumb(&self, width: u16, palette: Palette) -> Line {
-        let labels: Vec<&str> = self.path().iter().map(|node| node.label.as_str()).collect();
-        let build = |from: usize| {
-            let mut line = Line::new();
-            if from > 0 {
-                line.push_text("… › ", palette.style(Role::Dim));
-            }
-            for (i, label) in labels.iter().enumerate().skip(from) {
-                if i > from {
-                    line.push_text(" › ", palette.style(Role::Dim));
-                }
-                let role = if i + 1 == labels.len() {
-                    Role::Accent
-                } else {
-                    Role::Dim
-                };
-                line.push_text(label, palette.style(role));
-            }
-            line
-        };
-        let fitted = (0..labels.len())
-            .map(build)
-            .find(|line| line.width() <= width);
-        fitted.unwrap_or_else(|| {
-            let active = labels.last().copied().unwrap_or("");
-            Line::styled(active, palette.style(Role::Accent)).truncated(width)
-        })
+    /// The node the overlay's selection is on.
+    pub(crate) fn selected_node(&self) -> Option<&TreeNode> {
+        self.rows
+            .get(self.selected)
+            .and_then(|row| self.snapshot.nodes.get(row.node))
     }
 
-    /// Draws the overlay over the whole buffer: a title, the tree with the selected row in view, and the price of the
-    /// selected move in words.
+    /// A node's parent, when it is in the snapshot.
+    pub(crate) fn parent_of(&self, node: &TreeNode) -> Option<&TreeNode> {
+        let parent = node.parent?;
+        self.snapshot.nodes.iter().find(|other| other.id == parent)
+    }
+
+    /// A node of the snapshot, by id.
+    pub(crate) fn node(&self, id: NodeId) -> Option<&TreeNode> {
+        self.snapshot.nodes.iter().find(|node| node.id == id)
+    }
+
+    /// The node the conversation is at.
+    pub(crate) fn active(&self) -> NodeId {
+        self.snapshot.active
+    }
+
+    /// The path as one line that fits: `a › b › c`, the leftmost segments dropped for `…` as the width shrinks. The
+    /// active end is the ember, or `heat` while it glows after a move.
+    pub(crate) fn breadcrumb(&self, width: u16, palette: Palette, heat: Option<u8>) -> Line {
+        let end = heat.map_or_else(|| palette.style(Role::Accent), |level| palette.heat(level));
+        let crumbs = &self.crumbs;
+        let Some((active, _)) = crumbs.last() else {
+            return Line::new();
+        };
+        // The width with the labels from `from` on: the separators, and the elision mark when the root is cut.
+        let mut need = crumbs.iter().map(|(_, w)| usize::from(*w)).sum::<usize>()
+            + 3 * crumbs.len().saturating_sub(1);
+        let mut from = None;
+        for (i, (_, w)) in crumbs.iter().enumerate() {
+            let elision = if i > 0 { 4 } else { 0 };
+            if need + elision <= usize::from(width) {
+                from = Some(i);
+                break;
+            }
+            need = need.saturating_sub(usize::from(*w) + 3);
+        }
+        let Some(from) = from else {
+            return Line::styled(active, end).truncated(width);
+        };
+        let mut line = Line::new();
+        if from > 0 {
+            line.push_text("… › ", palette.style(Role::Dim));
+        }
+        let last = crumbs.len() - 1;
+        for (i, (label, _)) in crumbs.iter().enumerate().skip(from) {
+            if i > from {
+                line.push_text(" › ", palette.style(Role::Dim));
+            }
+            let style = if i == last {
+                end
+            } else {
+                palette.style(Role::Dim)
+            };
+            line.push_known(label.clone(), style);
+        }
+        line
+    }
+
+    /// One row of the overlay: the selection mark, the guides (hot on the path), the node, its size and its price,
+    /// the last two in right-aligned columns.
+    fn row_line(
+        &self,
+        row: &TreeRow,
+        index: usize,
+        columns: (u16, u16),
+        w: u16,
+        palette: Palette,
+    ) -> Line {
+        let Some(node) = self.snapshot.nodes.get(row.node) else {
+            return Line::new();
+        };
+        let selected = index == self.selected;
+        let active = node.id == self.snapshot.active;
+        let mut line = if selected {
+            Line::styled("▸ ", palette.style(Role::Hot))
+        } else {
+            Line::styled("  ", Style::DEFAULT)
+        };
+        let guides = if row.guides_width > w / 2 {
+            let keep = usize::from(w / 2).saturating_sub(1);
+            let tail: Vec<char> = row.guides.chars().rev().take(keep).collect();
+            format!("…{}", tail.into_iter().rev().collect::<String>())
+        } else {
+            row.guides.clone()
+        };
+        let connector = guides.chars().rev().take(2).count();
+        let split = guides.chars().count().saturating_sub(connector);
+        let (trunk, branch): (String, String) = (
+            guides.chars().take(split).collect(),
+            guides.chars().skip(split).collect(),
+        );
+        line.push_text(&trunk, palette.style(Role::Faint));
+        let hot = if row.on_path {
+            palette.style(Role::Accent)
+        } else {
+            palette.style(Role::Faint)
+        };
+        line.push_text(&branch, hot);
+        let (glyph, glyph_style) = if active {
+            ("◉", palette.style(Role::Hot))
+        } else if row.on_path {
+            ("●", palette.style(Role::Accent))
+        } else {
+            ("○", palette.style(Role::Faint))
+        };
+        line.push_text(glyph, glyph_style);
+        line.push_text(" ", Style::DEFAULT);
+        let mut label_style = if row.on_path {
+            palette.style(Role::Text)
+        } else {
+            palette.style(Role::Dim)
+        };
+        if selected {
+            label_style = palette.style(Role::Text).bold();
+        }
+        let (tokens_w, price_w) = columns;
+        let right_w = tokens_w + 2 + price_w;
+        let room = w.saturating_sub(line.width() + right_w + 2);
+        if room >= 6 {
+            line.append(&Line::styled(&clean(&node.label), label_style).truncated(room));
+            let pad = w.saturating_sub(line.width() + right_w);
+            line.push_text(&" ".repeat(usize::from(pad)), Style::DEFAULT);
+            let tokens = tokens_text(node.tokens);
+            let tokens_pad = tokens_w.saturating_sub(display_width(&tokens));
+            line.push_text(&" ".repeat(usize::from(tokens_pad)), Style::DEFAULT);
+            line.push_text(&tokens, palette.style(Role::Dim));
+            line.push_text("  ", Style::DEFAULT);
+            line.append(&price_line(node.price, active, palette));
+        } else {
+            let room = w.saturating_sub(line.width());
+            line.append(&Line::styled(&clean(&node.label), label_style).truncated(room));
+        }
+        line.truncated(w)
+    }
+
+    /// Draws the overlay over the whole buffer: a title, the tree with the selected row in view, and the selected move
+    /// in words on the last row.
     pub(crate) fn draw(&self, buf: &mut Buffer, palette: Palette) {
         let (w, h) = (buf.width(), buf.height());
         if h == 0 || w == 0 {
             return;
         }
-        let rows = self.rows();
-        let title = Line::styled("tree", palette.style(Role::Accent).bold());
-        let mut head = title;
-        head.push_text("  ↑↓ move · ⏎ switch · esc close", palette.style(Role::Dim));
-        buf.put_line(0, 0, &head.truncated(w), w);
-        let list_h = if h >= 3 { h - 2 } else { h.saturating_sub(1) };
-        let first_y = 1u16;
+        let rows = &self.rows;
+        let keys = hints(
+            &[
+                ("↑↓", "move"),
+                ("⏎", "switch"),
+                ("e", "edit"),
+                ("esc", "close"),
+            ],
+            palette,
+        );
+        let title = overlay_title("tree", palette);
+        buf.put_line(0, 0, &title.truncated(w), w);
+        if title.width() + keys.width() + 2 <= w {
+            buf.put_line(w - keys.width(), 0, &keys, w);
+        }
+        let list_top = if h >= 6 { 2 } else { 1 };
+        let footer = if h >= 6 { 2 } else { u16::from(h >= 3) };
+        let list_h = h.saturating_sub(list_top + footer).max(1);
         let start = self
             .selected
             .saturating_sub(usize::from(list_h) / 2)
             .min(rows.len().saturating_sub(usize::from(list_h)));
+        let columns = self.columns;
         for (slot, (index, row)) in rows
             .iter()
             .enumerate()
@@ -198,110 +362,100 @@ impl TreeModel {
             .take(usize::from(list_h))
             .enumerate()
         {
-            let Some(node) = self.snapshot.nodes.get(row.node) else {
-                continue;
-            };
-            let y = first_y + u16::try_from(slot).unwrap_or(0);
-            let selected = index == self.selected;
-            let active = node.id == self.snapshot.active;
-            let mut line = Line::styled(
-                if selected { "› " } else { "  " },
-                palette.style(Role::Accent),
-            );
-            let guides = if display_width(&row.guides) > w / 2 {
-                let keep = usize::from(w / 2).saturating_sub(1);
-                let tail: String = row
-                    .guides
-                    .chars()
-                    .rev()
-                    .take(keep)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                format!("…{tail}")
-            } else {
-                row.guides.clone()
-            };
-            line.push_text(&guides, palette.style(Role::Dim));
-            let glyph = if active { "● " } else { "○ " };
-            let glyph_role = if row.on_path { Role::Accent } else { Role::Dim };
-            line.push_text(glyph, palette.style(glyph_role));
-            let label_role = if row.on_path { Role::Text } else { Role::Dim };
-            let price = if active {
-                "here".to_owned()
-            } else {
-                price_words(node.price)
-            };
-            let price_w = display_width(&price);
-            let room = w.saturating_sub(line.width()).saturating_sub(price_w + 2);
-            let label =
-                Line::styled(&node.label, palette.style(label_role)).truncated(if room >= 4 {
-                    room
-                } else {
-                    w.saturating_sub(line.width())
-                });
-            line.append(&label);
-            buf.put_line(0, y, &line, w);
-            if room >= 4 {
-                let price_role = if active {
-                    Role::Accent
-                } else if node.price.reread.0 == 0 {
-                    Role::Ok
-                } else {
-                    Role::Warn
-                };
-                buf.put_line(
-                    w.saturating_sub(price_w),
-                    y,
-                    &Line::styled(&price, palette.style(price_role)),
-                    w,
-                );
+            let y = list_top + u16::try_from(slot).unwrap_or(0);
+            if y < h {
+                buf.put_line(0, y, &self.row_line(row, index, columns, w, palette), w);
             }
         }
-        if h >= 3 {
-            let detail = rows
-                .get(self.selected)
-                .and_then(|row| self.snapshot.nodes.get(row.node))
-                .map(|node| {
-                    let active = node.id == self.snapshot.active;
-                    if active {
-                        format!("turn {} is where the conversation is now", node.turn)
-                    } else {
-                        format!(
-                            "switching to turn {} {}",
-                            node.turn,
-                            price_sentence(node.price)
-                        )
-                    }
-                });
-            if let Some(text) = detail {
-                buf.put_line(
-                    0,
-                    h - 1,
-                    &Line::styled(&text, palette.style(Role::Dim)).truncated(w),
-                    w,
-                );
-            }
+        if footer > 0
+            && let Some(node) = self.selected_node()
+        {
+            buf.put_line(0, h - 1, &self.detail(node, w, palette), w);
         }
+    }
+
+    /// The selected move in words, in the longest form that fits `width`: the label and the price's words go first.
+    fn detail(&self, node: &TreeNode, width: u16, palette: Palette) -> Line {
+        let dim = palette.style(Role::Dim);
+        if node.id == self.snapshot.active {
+            let forms = [" · the conversation is here", " · here", ""].map(|rest| {
+                let mut line =
+                    Line::styled(&format!("turn {}", node.turn), palette.style(Role::Hot));
+                line.push_text(rest, dim);
+                line
+            });
+            return first_fitting(forms, width);
+        }
+        let (long, short, role) = if let Some(reread) = node.price.reread.filter(|t| t.0 > 0) {
+            let tokens = at_most(reread);
+            let secs = node
+                .price
+                .seconds
+                .map_or(String::new(), |s| format!(" ≈ {s} s"));
+            (
+                format!("re-reads {tokens} tokens{secs}"),
+                format!("re-reads {tokens}"),
+                Role::Cold,
+            )
+        } else if node.price.reread.is_some() {
+            (
+                "re-reads nothing: the engine still holds it".to_owned(),
+                "warm".to_owned(),
+                Role::Accent,
+            )
+        } else {
+            ("price unknown".to_owned(), "price ?".to_owned(), Role::Dim)
+        };
+        let label = clean(&node.label);
+        let form = |head: &str, label: Option<&str>, price: &str| {
+            let mut line = Line::styled("⏎ ", palette.style(Role::Text));
+            line.push_text(head, dim);
+            if let Some(label) = label {
+                line.push_text(" · ", palette.style(Role::Faint));
+                line.push_text(label, palette.style(Role::Text));
+            }
+            line.push_text(" · ", palette.style(Role::Faint));
+            line.push_text(price, palette.style(role));
+            line
+        };
+        let head = format!("switches to turn {}", node.turn);
+        let turn = format!("turn {}", node.turn);
+        first_fitting(
+            [
+                form(&head, Some(&label), &long),
+                form(&head, Some(&label), &short),
+                form(&head, None, &short),
+                form(&turn, None, &short),
+            ],
+            width,
+        )
     }
 }
 
-/// `warm`, `re-read 6.2k`, `re-read 6.2k ≈ 3 s`.
-fn price_words(price: Price) -> String {
-    if price.reread.0 == 0 {
-        return "warm".to_owned();
-    }
-    let secs = price.seconds.map_or(String::new(), |s| format!(" ≈ {s} s"));
-    format!("re-read {}{secs}", format_tokens(price.reread))
+/// The tokens column's words: the count, or `?` when no count covers the node.
+fn tokens_text(tokens: Option<Tokens>) -> String {
+    tokens.map_or_else(|| "?".to_owned(), format_tokens)
 }
 
-fn price_sentence(price: Price) -> String {
-    if price.reread.0 == 0 {
-        return "re-reads nothing: the engine still holds it".to_owned();
+/// The price column's words and role: `here`, `warm`, `re-read ≤ 6.2k`, `re-read ≤ 6.2k ≈ 3 s`, or `re-read ?` when the
+/// core has no reuse fact for the node (it stays in the tree, reachable; the footer says "price unknown").
+fn price_text(price: Price, active: bool) -> (String, Role) {
+    if active {
+        return ("here".to_owned(), Role::Hot);
     }
-    let secs = price.seconds.map_or(String::new(), |s| format!(" ≈ {s} s"));
-    format!("re-reads {} tokens{secs}", format_tokens(price.reread))
+    match price.reread {
+        Some(Tokens(0)) => ("warm".to_owned(), Role::Accent),
+        Some(reread) => {
+            let secs = price.seconds.map_or(String::new(), |s| format!(" ≈ {s} s"));
+            (format!("re-read {}{secs}", at_most(reread)), Role::Cold)
+        }
+        None => ("re-read ?".to_owned(), Role::Dim),
+    }
+}
+
+fn price_line(price: Price, active: bool, palette: Palette) -> Line {
+    let (text, role) = price_text(price, active);
+    Line::styled(&text, palette.style(role))
 }
 
 #[cfg(test)]
@@ -316,10 +470,12 @@ mod tests {
             parent: parent.map(NodeId),
             label: label.to_owned(),
             turn,
+            tokens: Some(Tokens(u64::from(turn) * 1_000)),
             price: Price {
-                reread: Tokens(reread),
+                reread: Some(Tokens(reread)),
                 seconds: None,
             },
+            prompt: Some(format!("{label}, please")),
         }
     }
 
@@ -346,19 +502,13 @@ mod tests {
     fn rows_come_in_display_order_with_guides() {
         let model = sample();
         let shown: Vec<String> = model
-            .rows()
+            .rows
             .iter()
             .map(|r| format!("{}{}", r.guides, model.snapshot.nodes[r.node].label))
             .collect();
         assert_eq!(
             shown,
-            [
-                "start",
-                "├─ plan",
-                "│  ├─ try a",
-                "│  └─ try b",
-                "└─ side idea"
-            ],
+            ["start", "├─plan", "│ ├─try a", "│ └─try b", "└─side idea"],
             "a tree with the last child closing its branch"
         );
     }
@@ -367,22 +517,22 @@ mod tests {
     fn breadcrumb_keeps_the_active_end() {
         let model = sample();
         assert_eq!(
-            model.breadcrumb(40, palette()).plain(),
+            model.breadcrumb(40, palette(), None).plain(),
             "start › plan › try b",
             "the path from the root to the active node"
         );
         assert_eq!(
-            model.breadcrumb(16, palette()).plain(),
+            model.breadcrumb(16, palette(), None).plain(),
             "… › plan › try b",
             "the root goes first when room is short"
         );
         assert_eq!(
-            model.breadcrumb(6, palette()).plain(),
+            model.breadcrumb(6, palette(), None).plain(),
             "try b",
             "the active node is the last to go"
         );
         assert!(
-            model.breadcrumb(3, palette()).width() <= 3,
+            model.breadcrumb(3, palette(), None).width() <= 3,
             "and it is cut rather than overflow"
         );
     }
@@ -418,12 +568,12 @@ mod tests {
         let mut model = sample();
         model.select_active();
         model.move_selection(false);
-        let mut buf = Buffer::new(50, 8);
+        let mut buf = Buffer::new(64, 9);
         model.draw(&mut buf, palette());
-        let text: Vec<String> = (0..8).map(|y| buf.row_text(y)).collect();
+        let text: Vec<String> = (0..9).map(|y| buf.row_text(y)).collect();
         assert!(
             text.iter()
-                .any(|l| l.contains("try a") && l.contains("re-read 6.2k")),
+                .any(|l| l.contains("try a") && l.contains("re-read ≤ 6.2k")),
             "the row of a cold node shows its price: {text:?}"
         );
         assert!(
@@ -433,8 +583,19 @@ mod tests {
         );
         assert_eq!(
             text.last().map(String::as_str),
-            Some("switching to turn 3 re-reads 6.2k tokens"),
+            Some("⏎ switches to turn 3 · try a · re-reads ≤ 6.2k tokens"),
             "the selected move is said in words"
         );
+        let footer = |width: u16| {
+            let mut buf = Buffer::new(width, 9);
+            model.draw(&mut buf, palette());
+            buf.row_text(8)
+        };
+        assert_eq!(
+            footer(40),
+            "⏎ switches to turn 3 · re-reads ≤ 6.2k",
+            "a narrow footer drops the label and the price's words, never cuts a number"
+        );
+        assert_eq!(footer(26), "⏎ turn 3 · re-reads ≤ 6.2k");
     }
 }

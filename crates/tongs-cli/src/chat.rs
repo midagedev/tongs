@@ -39,7 +39,7 @@ use tongs_core::run::{Harness, HarnessConfig, SessionSpec, Toolset};
 use tongs_core::store::DirStore;
 use tongs_core::tools::{LocalExecutor, SchemaSubset, ShellConfig, ShellEnv, Toolbox};
 use tongs_core::workfolder::WorkFolder;
-use tongs_tui::{Config, Depth, Motion, Theme};
+use tongs_tui::{Config, Depth, Motion, Theme, UiEvent};
 
 pub(crate) use keys::KEYS;
 
@@ -168,6 +168,13 @@ fn shell_env(env: Env<'_>) -> ShellEnv {
 }
 
 /// The work folder: `--work`, else the current directory.
+/// The person's home folder, which the chat writes folders under as `~`.
+fn home(env: Env<'_>) -> Option<String> {
+    env("HOME")
+        .and_then(|home| home.into_string().ok())
+        .filter(|home| !home.is_empty())
+}
+
 fn work_folder(given: Option<&Path>) -> Result<WorkFolder, Failure> {
     let path = match given {
         Some(path) => path.to_path_buf(),
@@ -199,6 +206,11 @@ pub(crate) fn chat(
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
     let work = work_folder(args.work.as_deref())?;
+    let home = home(env);
+    let folder = map::under_home(
+        &work.roots().into_iter().next().unwrap_or_default(),
+        home.as_deref(),
+    );
     if !term::is_terminal() {
         return Err(Failure::NotATerminal);
     }
@@ -225,6 +237,11 @@ pub(crate) fn chat(
     let (id, exit) = runtime.block_on(async {
         let engine = OpenAi::connect(config).await.map_err(Failure::Connect)?;
         let engine_id = engine.id().clone();
+        let opened = UiEvent::Opened {
+            model: engine_id.served_model.as_str().to_owned(),
+            engine: engine_id.backend.clone(),
+            folder,
+        };
         let journal = state.join(SESSIONS);
         let store = Arc::new(DirStore::new(&journal));
         let ids = RandomIds::new().map_err(Failure::Ids)?;
@@ -273,8 +290,12 @@ pub(crate) fn chat(
             session,
             asks,
             config: ui,
-            replay,
-            resumed: resume.is_some(),
+            opening: controller::Opening {
+                opened,
+                home,
+                replay,
+                resumed: resume.is_some(),
+            },
         };
         Ok::<_, Failure>((id, runtime::run(live).await))
     })?;

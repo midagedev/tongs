@@ -1,0 +1,49 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+tongs  qwen3.8-27b q4 · bloomery
+
+› why does the parser test fail?
+
+· thought: Look at the failing test fir…
+✓ read tests/parse.rs  12 ms
+✗ shell cargo test parser  exit 101  1s
+
+The parser fails on the empty input
+case: parse("") returns Err before the
+loop starts.
+
+████████░░░░  68% warm
+30k reused · 14k re-read
+
+────────────────────────────────────────
+›
+  ⏎ send  ⇧⏎ newline  44k ctx · 68% warm
+--
+cursor (2, 10)
+
+== styles, dark ==
+TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
+Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
+Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 0: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+ 2: [24..35) bold
+ 3: [6..15) code [24..27) code
+ 6: [0..8) accent [8..12) cold [14..17) bold [17..22) ash
+ 7: [3..10) ash [10..13) faint [16..24) ash
+ 9: [0..40) faint
+10: [0..2) accent+bold
+11: [4..8) ash [13..20) ash [25..29) ash [29..32) faint [35..40) ash
+
+== styles, light ==
+TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
+Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
+Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
+ 0: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+ 2: [24..35) bold
+ 3: [6..15) code [24..27) code
+ 6: [0..8) accent [8..12) cold [14..17) bold [17..22) ash
+ 7: [3..10) ash [10..13) faint [16..24) ash
+ 9: [0..40) faint
+10: [0..2) accent+bold
+11: [4..8) ash [13..20) ash [25..29) ash [29..32) faint [35..40) ash

@@ -349,6 +349,38 @@ fn spread(mut samples: Vec<Duration>) -> (u128, u128) {
 }
 
 /// Fails unless `text` holds each of `order`, in that order.
+/// Every journal under the state directory `state`, one after another.
+fn journals(state: &Path) -> Res<String> {
+    let mut all = String::new();
+    for session in fs::read_dir(state.join("sessions"))? {
+        let journal = session?.path().join("journal.jsonl");
+        if journal.is_file() {
+            all.push_str(&fs::read_to_string(journal)?);
+        }
+    }
+    Ok(all)
+}
+
+/// Whether the rule above the composer ends with the breadcrumb `crumb` (the tree's path to where the conversation
+/// is): the tree was read and reached the screen.
+fn crumb(text: &str, crumb: &str) -> bool {
+    text.lines()
+        .any(|line| line.starts_with('─') && line.trim_end_matches(['─', ' ']).ends_with(crumb))
+}
+
+/// Whether an approval card's keys count: the status line says the approval has waited a whole second, past the
+/// card's arming (400 ms), so a key sent now decides.
+fn armed(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.contains("waiting: approval")
+            && line
+                .rsplit_once(" (")
+                .and_then(|(_, rest)| rest.split_once("s)"))
+                .and_then(|(seconds, _)| seconds.parse::<u32>().ok())
+                .is_some_and(|seconds| seconds >= 1)
+    })
+}
+
 fn in_order(text: &str, order: &[&str]) -> Res<()> {
     let mut from = 0;
     for wanted in order {
@@ -420,10 +452,15 @@ fn reopened(server: &FakeServer, dir: &Path, text: &str) -> Res<()> {
         "write note.txt",
         "Wrote note.txt.",
         "Once upon a time",
-        "cancelled: the answer so far is kept as it was",
+        "◌ stopped",
     ] {
         chat.expect(wanted)?;
     }
+    assert!(
+        !chat.text().contains("refused"),
+        "the cancelled turn reads back with its stop mark, without a refusal:\n{}",
+        chat.text()
+    );
     assert_eq!(chats(), asked, "a reopen sends no chat request");
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
@@ -467,8 +504,10 @@ fn a_chat_streams_asks_cancels_and_quits_and_gives_the_terminal_back() -> Res<()
 
     // A call the person approves after reading it.
     chat.keys(b"write a note\r")?;
-    chat.expect("approve write")?;
+    chat.expect("y allow once")?;
     chat.expect("note.txt")?;
+    // The card ignores its deciding keys for a moment after it shows; the screen says when that is past.
+    chat.until("the approval armed", armed)?;
     chat.keys(b"y")?;
     chat.expect("Wrote note.txt.")?;
     assert_eq!(
@@ -477,18 +516,40 @@ fn a_chat_streams_asks_cancels_and_quits_and_gives_the_terminal_back() -> Res<()
         "the approved write ran in the work folder"
     );
 
-    // A turn cancelled while it streams; the partial answer stays, marked.
+    // A turn cancelled while it streams; the partial answer stays. The stream never ends by itself, so the status
+    // line is back at its hint only when the cancel ended the turn.
+    // A message queued while it streams goes back to the composer, unsent, when the turn is stopped.
     chat.keys(b"tell me a story\r")?;
     chat.expect("Once upon a time")?;
+    chat.keys(b"and then?\r")?;
+    chat.expect("queued")?;
     chat.keys(b"\x1b")?;
-    chat.expect("cancelled: the answer so far is kept as it was")?;
+    chat.until(
+        "the turn ended by the cancel, the queued text back to edit",
+        |text| {
+            text.contains("◌ stopped") && text.lines().any(|line| line.starts_with("› and then?"))
+        },
+    )?;
+    assert!(
+        !chat.text().contains("refused"),
+        "a cancel is not a refusal:\n{}",
+        chat.text()
+    );
 
-    // Quit on an empty composer.
+    // Clear the composer, then quit on an empty one.
+    chat.keys(b"\x03")?;
+    chat.until("the composer cleared", |text| {
+        !text.lines().any(|line| line.starts_with("› and then?"))
+    })?;
     chat.keys(b"\x04")?;
     let code = chat.exit()?;
     let text = chat.text();
     println!("final screen and scrollback:\n{text}");
     assert_eq!(code, Some(0), "a quit is a success:\n{text}");
+    assert!(
+        !journals(&dir.0.join("state"))?.contains("and then?"),
+        "the queued message given back by the stop was never sent"
+    );
     in_order(
         &text,
         &[
@@ -499,7 +560,6 @@ fn a_chat_streams_asks_cancels_and_quits_and_gives_the_terminal_back() -> Res<()
             "Wrote note.txt.",
             "› tell me a story",
             "Once upon a time",
-            "cancelled: the answer so far is kept as it was",
             "\nsession ",
         ],
     )?;
@@ -552,9 +612,11 @@ fn a_signal_ends_the_chat_with_its_exit_and_gives_the_terminal_back() -> Res<()>
         );
         assert!(chat.cooked()?, "{signal:?}: the terminal is cooked again");
         if streaming {
+            // The journal's partial answer records why it ended: a cancel, not a cut stream.
+            let journals = journals(&dir.0.join("state"))?;
             assert!(
-                text.contains("cancelled: the answer so far is kept as it was"),
-                "{signal:?} cancels the running turn first:\n{text}"
+                journals.contains("\"partial\"") && journals.contains("\"cancelled\""),
+                "{signal:?} cancels the running turn first:\n{journals}"
             );
         }
     }
@@ -693,15 +755,21 @@ fn a_message_edited_from_the_tree_forks_and_a_switch_brings_the_other_path_back(
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.keys(b"two\r")?;
-    // The tree is read again after the run, off the loop's thread; the status line's breadcrumb shows it arrived.
-    chat.expect("you: two › Second.")?;
+    // The tree is read again after the run, off the loop's thread; the breadcrumb shows it arrived.
+    chat.until("the breadcrumb of two turns", |text| {
+        crumb(text, "start › one › two")
+    })?;
 
-    // The tree, one row up from the last answer: the second message. Enter edits it.
-    chat.keys(b"\x14\x1b[A")?;
-    let chosen = chat.keys(b"\r")?;
-    let ruled = chat.expect("forked from turn 1")?;
-    let edit = ruled.saturating_duration_since(chosen);
+    // The tree opens on where the conversation is, the second turn: `e` edits its message, and Enter sends it as a
+    // branch beside it.
+    chat.keys(b"\x14")?;
+    chat.until("the tree open", |text| text.contains("esc close"))?;
+    chat.keys(b"e")?;
+    chat.until("the message back in the composer", |text| {
+        text.lines().any(|line| line.starts_with("› two"))
+    })?;
     chat.keys(b" again\r")?;
+    chat.expect("branch from turn 1")?;
     chat.expect("Edited second.")?;
     let chats: Vec<_> = server
         .requests()
@@ -714,36 +782,40 @@ fn a_message_edited_from_the_tree_forks_and_a_switch_brings_the_other_path_back(
         "the edited message is sent where the old one was, without the old answer: {}",
         edited.body
     );
-    chat.expect("you: two again › Edited second.")?;
+    chat.until("the breadcrumb of the branch", |text| {
+        crumb(text, "start › one › two again")
+    })?;
 
-    // Two rows up from the new answer: main's answer. Enter switches back to main.
-    chat.keys(b"\x14\x1b[A\x1b[A")?;
+    // One row up from the new turn: main's second turn. Enter switches back to main.
+    chat.keys(b"\x14")?;
+    chat.until("the tree open", |text| text.contains("esc close"))?;
+    chat.keys(b"\x1b[A")?;
     let chosen = chat.keys(b"\r")?;
-    let ruled = chat.expect_n("forked from turn 1", 2)?;
-    let switch = ruled.saturating_duration_since(chosen);
+    let lined = chat.expect("switched to turn 2")?;
+    let switch = lined.saturating_duration_since(chosen);
     chat.expect_n("Second.", 2)?;
     let text = chat.text();
-    assert!(
-        text.matches("Second.").count() >= 2,
-        "main's answer is drawn again past the rule:\n{text}"
-    );
     let past = text
-        .rfind("forked from turn 1")
-        .and_then(|rule| text.get(rule..))
+        .rfind("switched to turn 2")
+        .and_then(|line| text.get(line..))
         .unwrap_or_default();
     assert!(
         past.lines()
-            .any(|line| line.contains("Second.") && !line.contains('›')),
-        "the rule comes before the turn it brings back (the status line's breadcrumb is not that turn):\n{text}"
+            .any(|line| line.contains("Second.") && !line.starts_with('─')),
+        "the switch line comes before the turn it brings back (the breadcrumb is not that turn):\n{text}"
+    );
+    assert_eq!(
+        text.matches("branch from turn").count(),
+        1,
+        "a switch draws no fork rule:\n{text}"
     );
     println!(
-        "move to frame ({} build, the fake on loopback, 3 turns on 2 heads): edit {} µs, switch {} µs",
+        "move to frame ({} build, the fake on loopback, 3 turns on 2 heads): switch {} µs",
         if cfg!(debug_assertions) {
             "debug"
         } else {
             "release"
         },
-        edit.as_micros(),
         switch.as_micros()
     );
     chat.keys(b"\x04")?;
@@ -792,16 +864,78 @@ fn a_reuse_fact_recorded_in_the_state_directory_prices_the_tree_without_the_flag
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
     chat.keys(b"two\r")?;
-    chat.expect("you: two › Second.")?;
-    // Priced, the earlier message is a place the tree lists; unpriced, it lists only where the conversation is.
+    chat.until("the breadcrumb of two turns", |text| {
+        crumb(text, "start › one › two")
+    })?;
+    // Priced by the recorded fact, the first turn's row says what a move there re-reads.
     chat.keys(b"\x14")?;
-    chat.until("the tree listing the second message with a price", |text| {
-        text.lines()
-            .any(|line| line.contains("you: two") && line.contains("re-read"))
+    chat.until("the tree listing the first turn with a price", |text| {
+        text.lines().any(|line| {
+            line.contains(" one ") && line.contains("re-read") && !line.contains("re-read ?")
+        })
     })?;
     // Esc alone: written together with the next key, the two read as one Alt-chord.
     chat.keys(b"\x1b")?;
     chat.until("the tree closed", |text| !text.contains("esc close"))?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let text = chat.text();
+    let at = text.rfind("\nsession ").ok_or("no session line")? + "\nsession ".len();
+    let id = text
+        .get(at..at + 32)
+        .ok_or("a short session id")?
+        .to_owned();
+
+    // Reopened, the card says what the next request keeps and re-reads, before any key is pressed.
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools", "--session", &id],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("resumed · 2 turns")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[test]
+fn the_tree_key_the_hint_names_opens_the_tree_before_any_turn_and_without_a_fact() -> Res<()> {
+    let dir = Tmp::new("hint")?;
+    let (_runtime, server) = fake(vec![Reply::text("First.")])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools"],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("^T tree")?;
+    // The tree is read when the chat opens and after each run, a few milliseconds after the hint is drawn; the
+    // breadcrumb shows it arrived. Before any turn the tree is the session's start; after a turn without a reuse fact
+    // it lists the start and the turn, and the start's price is unknown, shown so and still listed.
+    for (turn, path) in [(false, "start"), (true, "start › one")] {
+        if turn {
+            chat.keys(b"one\r")?;
+            chat.expect("First.")?;
+        }
+        chat.until(&format!("the breadcrumb {path:?}"), |text| {
+            crumb(text, path)
+        })?;
+        chat.keys(b"\x14")?;
+        chat.until("the tree open", |text| text.contains("esc close"))?;
+        if turn {
+            chat.until("the start listed with its price unknown", |text| {
+                text.lines()
+                    .any(|line| line.contains(" start ") && line.contains("re-read ?"))
+            })?;
+        }
+        chat.keys(b"\x1b")?;
+        chat.until("the tree closed", |text| !text.contains("esc close"))?;
+    }
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())

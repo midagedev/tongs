@@ -1,0 +1,107 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+› tokenize everything
+
+╭─ edit wants to change src/lexer.rs  +37 −2
+│  @@ -40,8 +40,46 @@ impl Lexer {
+│   fn next_token(&mut self) -> Option<Token> {
+│  +    let t0 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t1 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t2 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t3 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t4 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t5 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t6 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t7 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t8 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t9 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t10 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t11 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t12 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t13 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t14 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t15 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t16 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t17 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t18 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t19 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t20 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t21 = self.take_while(|c| c.is_alphanumeric());
+│  +    let t22 = self.take_while(|c| c.is_alphanumeric());
+│  … 17 more lines · v shows all
+╰─ y allow once   a always   n reject
+◉ waiting: approval (0s) ───────────────────────────────────────────────────────────────────────────
+›
+--
+cursor (0, 29) hidden
+
+== styles, dark ==
+TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
+Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
+Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 0: [0..3) accent [3..7) bold [24..36) code [38..41) ok [42..44) error+bold
+ 1: [0..3) accent [3..34) cold
+ 2: [0..3) accent [3..47) ash
+ 3: [0..3) accent [3..58) ok
+ 4: [0..3) accent [3..58) ok
+ 5: [0..3) accent [3..58) ok
+ 6: [0..3) accent [3..58) ok
+ 7: [0..3) accent [3..58) ok
+ 8: [0..3) accent [3..58) ok
+ 9: [0..3) accent [3..58) ok
+10: [0..3) accent [3..58) ok
+11: [0..3) accent [3..58) ok
+12: [0..3) accent [3..58) ok
+13: [0..3) accent [3..59) ok
+14: [0..3) accent [3..59) ok
+15: [0..3) accent [3..59) ok
+16: [0..3) accent [3..59) ok
+17: [0..3) accent [3..59) ok
+18: [0..3) accent [3..59) ok
+19: [0..3) accent [3..59) ok
+20: [0..3) accent [3..59) ok
+21: [0..3) accent [3..59) ok
+22: [0..3) accent [3..59) ok
+23: [0..3) accent [3..59) ok
+24: [0..3) accent [3..59) ok
+25: [0..3) accent [3..59) ok
+26: [0..3) accent [3..18) ash [18..21) faint [21..22) hot+bold [22..32) ash
+27: [0..3) accent [3..4) hot+bold [5..15) bold+underline [18..19) hot+bold [20..26) ash [29..30) hot+bold [31..37) ash
+28: [0..1) Rgb(255, 235, 200) [20..24) ash [25..27) Rgb(255, 196, 107) [27..29) accent [29..31) Rgb(232, 98, 44) [31..33) Rgb(194, 65, 42) [33..35) Rgb(160, 64, 42) [35..100) faint
+29: [0..2) faint
+
+== styles, light ==
+TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
+Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
+Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
+ 0: [0..3) accent [3..7) bold [24..36) code [38..41) ok [42..44) error+bold
+ 1: [0..3) accent [3..34) cold
+ 2: [0..3) accent [3..47) ash
+ 3: [0..3) accent [3..58) ok
+ 4: [0..3) accent [3..58) ok
+ 5: [0..3) accent [3..58) ok
+ 6: [0..3) accent [3..58) ok
+ 7: [0..3) accent [3..58) ok
+ 8: [0..3) accent [3..58) ok
+ 9: [0..3) accent [3..58) ok
+10: [0..3) accent [3..58) ok
+11: [0..3) accent [3..58) ok
+12: [0..3) accent [3..58) ok
+13: [0..3) accent [3..59) ok
+14: [0..3) accent [3..59) ok
+15: [0..3) accent [3..59) ok
+16: [0..3) accent [3..59) ok
+17: [0..3) accent [3..59) ok
+18: [0..3) accent [3..59) ok
+19: [0..3) accent [3..59) ok
+20: [0..3) accent [3..59) ok
+21: [0..3) accent [3..59) ok
+22: [0..3) accent [3..59) ok
+23: [0..3) accent [3..59) ok
+24: [0..3) accent [3..59) ok
+25: [0..3) accent [3..59) ok
+26: [0..3) accent [3..18) ash [18..21) faint [21..22) hot+bold [22..32) ash
+27: [0..3) accent [3..4) hot+bold [5..15) bold+underline [18..19) hot+bold [20..26) ash [29..30) hot+bold [31..37) ash
+28: [0..1) hot [20..24) ash [25..27) Rgb(156, 58, 0) [27..29) accent [29..31) Rgb(186, 82, 26) [31..33) Rgb(194, 94, 53) [33..35) Rgb(196, 122, 94) [35..100) faint
+29: [0..2) faint

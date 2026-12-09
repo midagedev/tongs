@@ -8,10 +8,11 @@ use tongs_core::run::Stop;
 use tongs_core::tools::Allowance;
 use tongs_core::units::{Millis, Tokens as CoreTokens, UnixMillis};
 use tongs_tui::{
-    Config, Depth, Mono, Motion, Msg, Theme, Tokens, Ui, UiEvent, UiVerdict, WaitKind,
+    Ask, Config, Depth, Mono, Motion, Msg, Stop as UiStop, Theme, Tokens, ToolOutcome, Ui, UiEvent,
+    UiVerdict, WaitKind,
 };
 
-use super::{Mapper, Now, partial_end};
+use super::{Mapper, Now};
 use crate::chat::tests::fixtures::{
     asked, finished, output, planned, refusal, reported, tool, turn_ended,
 };
@@ -31,7 +32,7 @@ fn map(mapper: &mut Mapper, event: &Event) -> Vec<UiEvent> {
 
 #[test]
 fn deltas_become_the_answer_and_the_thinking_and_the_first_token_ends_the_wait() {
-    let mut mapper = Mapper::new();
+    let mut mapper = Mapper::new(None);
     assert_eq!(
         map(&mut mapper, &Event::TurnStarted { turn: 1 }),
         [UiEvent::TurnStarted],
@@ -44,10 +45,19 @@ fn deltas_become_the_answer_and_the_thinking_and_the_first_token_ends_the_wait()
                 waited: Millis::new(40)
             }
         ),
-        [UiEvent::TextDelta {
-            text: String::new()
-        }],
-        "the first token ends the wait without text"
+        [UiEvent::WaitEnded],
+        "the first token ends the wait"
+    );
+    assert_eq!(
+        map(
+            &mut mapper,
+            &Event::ApprovalDecided {
+                call: CallId::new("c1"),
+                answer: tongs_core::events::ApprovalAnswer::Allowed(Allowance::Once),
+            }
+        ),
+        [UiEvent::WaitEnded],
+        "and so does a decision"
     );
     assert_eq!(
         map(
@@ -73,7 +83,7 @@ fn deltas_become_the_answer_and_the_thinking_and_the_first_token_ends_the_wait()
 
 #[test]
 fn a_wait_starts_where_the_core_stamped_it_and_names_what_it_waits_for() {
-    let mut mapper = Mapper::new();
+    let mut mapper = Mapper::new(None);
     let wait = |wait| Event::Waiting {
         wait,
         since: UnixMillis::new(NOW.unix - 250),
@@ -127,20 +137,27 @@ fn a_wait_starts_where_the_core_stamped_it_and_names_what_it_waits_for() {
 
 #[test]
 fn a_call_is_asked_started_and_finished_on_one_row_named_by_its_command() {
-    let mut mapper = Mapper::new();
+    let mut mapper = Mapper::new(None);
     assert_eq!(
         map(&mut mapper, &planned("c1", "ls")),
         [],
         "a plan shows nothing yet"
     );
-    assert_eq!(
-        map(&mut mapper, &asked("c1", "ls")),
-        [UiEvent::ApprovalRequested {
-            id: 1,
-            tool: "shell".into(),
-            summary: "ls".into()
-        }],
-        "the prompt shows the exact command"
+    let card = map(&mut mapper, &asked("c1", "ls"));
+    assert!(
+        matches!(
+            card.as_slice(),
+            [UiEvent::ApprovalRequested {
+                id: 1,
+                tool,
+                ask: Ask::Command { command, folder: Some(folder) },
+                always: Some(always),
+            }] if tool == "shell"
+                && command == "ls"
+                && folder.ends_with(std::env::temp_dir().file_name().and_then(|name| name.to_str()).unwrap_or("?"))
+                && always == "this exact command"
+        ),
+        "the prompt shows the exact command, the folder it runs in whole, and what always covers in words: {card:?}"
     );
     assert_eq!(
         map(
@@ -180,9 +197,10 @@ fn a_call_is_asked_started_and_finished_on_one_row_named_by_its_command() {
         map(&mut mapper, &finished("c1", output(Some(0)))),
         [UiEvent::ToolFinished {
             id: 1,
-            exit: Some(0)
+            outcome: ToolOutcome::Done { exit: Some(0) },
+            took_ms: Some(12)
         }],
-        "and closes with its exit"
+        "and closes with its exit and the time the core measured"
     );
     // Servers number calls per answer: the same id in the next answer is a new row.
     assert_eq!(map(&mut mapper, &planned("c1", "pwd")), [], "planned again");
@@ -205,8 +223,18 @@ fn a_call_is_asked_started_and_finished_on_one_row_named_by_its_command() {
 }
 
 #[test]
-fn a_call_without_an_output_is_a_named_row_and_a_cancelled_one_is_left_to_the_runs_end() {
-    let mut mapper = Mapper::new();
+fn a_call_that_never_ran_gets_its_row_and_each_outcome_its_own_end() {
+    let mut mapper = Mapper::new(None);
+    let row = |id, command: &str| UiEvent::ToolStarted {
+        id,
+        name: "shell".into(),
+        command: Some(command.into()),
+    };
+    let end = |id, outcome, took_ms| UiEvent::ToolFinished {
+        id,
+        outcome,
+        took_ms,
+    };
     map(&mut mapper, &planned("c1", "rm -rf x"));
     assert_eq!(
         map(
@@ -219,11 +247,8 @@ fn a_call_without_an_output_is_a_named_row_and_a_cancelled_one_is_left_to_the_ru
                 }
             )
         ),
-        [refusal(
-            "rejected: shell rm -rf x",
-            "the model is told: the person at the terminal rejected it"
-        )],
-        "a rejection names the call"
+        [row(1, "rm -rf x"), end(1, ToolOutcome::Rejected, None)],
+        "a rejection opens its row and closes it rejected, with no time"
     );
     map(&mut mapper, &planned("c2", "ls"));
     assert_eq!(
@@ -236,35 +261,61 @@ fn a_call_without_an_output_is_a_named_row_and_a_cancelled_one_is_left_to_the_ru
                     refusal: Refusal::of(
                         &"outside_work_folder: /etc is outside the work folder — use a path inside it"
                     ),
-                    took: None
+                    took: Some(Millis::new(3))
                 }
             )
         ),
-        [refusal(
-            "outside_work_folder: /etc is outside the work folder",
-            "use a path inside it"
-        )],
-        "a failure is its own refusal"
+        [
+            row(2, "ls"),
+            end(
+                2,
+                ToolOutcome::Failed {
+                    name: "outside_work_folder".into()
+                },
+                Some(3)
+            )
+        ],
+        "a failure is named by its error"
     );
     map(&mut mapper, &planned("c3", "sleep 9"));
+    map(
+        &mut mapper,
+        &Event::CallStarted {
+            call: CallId::new("c3"),
+            tool: tool("shell"),
+            allowance: Allowance::Once,
+        },
+    );
     assert_eq!(
         map(
             &mut mapper,
-            &finished("c3", CallOutcome::Cancelled { took: None })
+            &finished(
+                "c3",
+                CallOutcome::Cancelled {
+                    took: Some(Millis::new(800))
+                }
+            )
         ),
-        [],
-        "a cancelled call ends with its run"
+        [end(3, ToolOutcome::Cancelled, Some(800))],
+        "a started call that was cancelled closes the row it opened"
     );
     assert_eq!(
         map(&mut mapper, &finished("c4", CallOutcome::NotRun)),
-        [],
-        "a call that never ran shows nothing"
+        [
+            UiEvent::ToolStarted {
+                id: 4,
+                name: "shell".into(),
+                command: None
+            },
+            end(4, ToolOutcome::NotRun, None)
+        ],
+        "a call no plan named still gets its one row"
     );
 }
 
 #[test]
-fn a_turns_meter_is_the_reported_counts_and_never_an_invented_zero() {
-    let mut mapper = Mapper::new();
+fn each_request_is_counted_with_what_it_reported_and_never_an_invented_zero() {
+    let mut mapper = Mapper::new(None);
     let met = Verdict::Met {
         floor: CoreTokens::new(100),
         cached: CoreTokens::new(110),
@@ -276,19 +327,16 @@ fn a_turns_meter_is_the_reported_counts_and_never_an_invented_zero() {
                 reported(120, 110),
                 met,
                 TurnEnd::Answered {
-                    finish: Some("stop".into())
+                    finish: Some("tool_calls".into())
                 }
             )
         ),
-        [
-            UiEvent::Usage {
-                reused: Tokens(110),
-                reread: Tokens(10),
-                verdict: UiVerdict::Met
-            },
-            UiEvent::TurnEnded
-        ],
-        "reused is the cached count, reread the rest of the prompt"
+        [UiEvent::Usage {
+            reused: Some(Tokens(110)),
+            reread: Some(Tokens(10)),
+            verdict: Some(UiVerdict::Met)
+        }],
+        "reused is the cached count, reread the rest of the prompt; a request's end is not the run's"
     );
     assert_eq!(
         map(
@@ -304,8 +352,12 @@ fn a_turns_meter_is_the_reported_counts_and_never_an_invented_zero() {
                 }
             )
         ),
-        [UiEvent::TurnEnded],
-        "no counts, no meter"
+        [UiEvent::Usage {
+            reused: None,
+            reread: None,
+            verdict: None
+        }],
+        "no counts: the request is counted, and nothing is invented"
     );
     assert_eq!(
         map(
@@ -328,48 +380,51 @@ fn a_turns_meter_is_the_reported_counts_and_never_an_invented_zero() {
         ),
         [
             UiEvent::Usage {
-                reused: Tokens(0),
-                reread: Tokens(50),
-                verdict: UiVerdict::Displaced {
+                reused: Some(Tokens(0)),
+                reread: Some(Tokens(50)),
+                verdict: Some(UiVerdict::Displaced {
                     why: "another client".into()
-                }
+                })
             },
-            UiEvent::TurnEnded,
             refusal(
                 "unreadable_call: the engine could not read the model's call (tool_call_parse)",
                 "tongs asks the model once more"
             )
         ],
-        "a refused turn says so after its meter"
+        "a refused answer says so after its counts"
     );
 }
 
 #[test]
-fn a_run_that_stopped_by_a_rule_or_the_token_says_which_and_what_next() {
-    let mut mapper = Mapper::new();
+fn a_run_ends_once_done_stopped_or_cut_and_a_misbehaving_model_is_a_refusal() {
+    let mut mapper = Mapper::new(None);
     let ended = |stop| Event::RunEnded { stop, turns: 3 };
+    let turn_end = |stop| UiEvent::TurnEnded { stop };
     assert_eq!(
         map(&mut mapper, &ended(Stop::EndTurn)),
-        [UiEvent::TurnEnded],
-        "an answer that ended is just the end"
+        [turn_end(UiStop::Done)],
+        "an answer that ended is done"
     );
     assert_eq!(
         map(&mut mapper, &ended(Stop::Cancelled)),
-        [refusal(
-            "cancelled: the answer so far is kept as it was",
-            "send a message to go on"
-        )],
-        "a cancel marks the partial answer"
+        [turn_end(UiStop::Cancelled)],
+        "a cancel is the person's act: the calm stop mark, not a refusal"
+    );
+    assert_eq!(
+        map(&mut mapper, &ended(Stop::Length)),
+        [turn_end(UiStop::Cut {
+            why: "length limit".into()
+        })],
+        "the length limit cuts the answer short"
     );
     assert_eq!(
         map(&mut mapper, &ended(Stop::TurnLimit)),
-        [refusal(
-            "turn_limit: the run took 3 model turns, its limit",
-            "send a message to let it go on"
-        )],
-        "a limit names itself"
+        [turn_end(UiStop::Cut {
+            why: "turn limit, 3 model turns".into()
+        })],
+        "and so does the turn limit, which says how many"
     );
-    for stop in [Stop::Length, Stop::SlipLimit, Stop::RepeatLimit] {
+    for stop in [Stop::SlipLimit, Stop::RepeatLimit] {
         let rows = map(&mut mapper, &ended(stop));
         assert!(
             matches!(&rows[..], [UiEvent::Refusal { reason, .. }] if reason.starts_with(stop.name())),
@@ -380,7 +435,7 @@ fn a_run_that_stopped_by_a_rule_or_the_token_says_which_and_what_next() {
 
 #[test]
 fn a_failed_run_and_lost_events_are_named_rows_with_the_next_step() {
-    let mut mapper = Mapper::new();
+    let mut mapper = Mapper::new(None);
     assert_eq!(
         map(
             &mut mapper,
@@ -405,7 +460,7 @@ fn a_failed_run_and_lost_events_are_named_rows_with_the_next_step() {
 
 #[test]
 fn the_events_shown_by_others_show_nothing() {
-    let mut mapper = Mapper::new();
+    let mut mapper = Mapper::new(None);
     for event in [
         Event::CallStart {
             index: 0,
@@ -426,28 +481,82 @@ fn the_events_shown_by_others_show_nothing() {
 }
 
 #[test]
-fn an_unfinished_answer_in_a_journal_names_how_it_ended() {
+fn a_folder_under_home_is_written_from_the_tilde_and_an_always_key_in_words() {
+    use super::under_home;
+    assert_eq!(under_home("/home/p/src", Some("/home/p")), "~/src");
+    assert_eq!(under_home("/home/p", Some("/home/p")), "~");
     assert_eq!(
-        partial_end(&Ended::Cut),
-        refusal(
-            "cut: the answer stopped before its end",
-            "send a message to go on"
-        ),
-        "a cut stream"
+        under_home("/home/peter/src", Some("/home/p")),
+        "/home/peter/src",
+        "a folder that only starts with the same letters is not under home"
+    );
+    assert_eq!(under_home("/srv/x", None), "/srv/x", "no home, no tilde");
+}
+
+/// The folder an approval card in `events` names.
+fn folder_of(events: &[UiEvent]) -> Option<String> {
+    events.iter().find_map(|event| {
+        if let UiEvent::ApprovalRequested {
+            ask: Ask::Command { folder, .. },
+            ..
+        } = event
+        {
+            folder.clone()
+        } else {
+            None
+        }
+    })
+}
+
+#[test]
+fn a_command_s_folder_is_its_root_and_the_path_inside_it_whole() {
+    let work = tongs_core::workfolder::WorkFolder::new([std::env::temp_dir()]).unwrap();
+    let root = work.resolve(".").unwrap();
+    let inside = work.resolve("tongs-folder-test/sub").unwrap();
+    let (home, last) = root.root_path().rsplit_once('/').unwrap();
+    assert_eq!(super::folder(&root, Some(home)), format!("~/{last}"));
+    assert_eq!(
+        super::folder(&inside, Some(home)),
+        format!("~/{last}/tongs-folder-test/sub"),
+        "a command run inside the folder names where, not only the root"
     );
     assert_eq!(
-        partial_end(&Ended::Cancelled),
-        refusal(
-            "cancelled: the answer so far is kept as it was",
-            "send a message to go on"
-        ),
-        "a cancel reads as it did live"
+        super::folder(&inside, None),
+        format!("{}/tongs-folder-test/sub", root.root_path()),
+        "no home: the folder whole"
     );
 }
 
 #[test]
+fn every_run_s_approval_card_writes_its_folder_under_home_from_the_tilde() {
+    let whole = folder_of(&map(&mut Mapper::new(None), &asked("c0", "ls"))).unwrap();
+    assert!(
+        whole.starts_with('/'),
+        "no home known: the folder whole: {whole}"
+    );
+    let (home, last) = whole.rsplit_once('/').unwrap();
+    let mut mapper = Mapper::new(Some(home.to_owned()));
+    for (run, call) in ["c1", "c2"].into_iter().enumerate() {
+        map(&mut mapper, &planned(call, "ls"));
+        assert_eq!(
+            folder_of(&map(&mut mapper, &asked(call, "ls"))),
+            Some(format!("~/{last}")),
+            "run {run}: the home folder is never spelled out"
+        );
+        map(&mut mapper, &finished(call, output(Some(0))));
+        map(
+            &mut mapper,
+            &Event::RunEnded {
+                stop: Stop::EndTurn,
+                turns: 1,
+            },
+        );
+    }
+}
+
+#[test]
 fn a_meter_with_no_floor_shows_the_measured_counts_and_no_word() {
-    let mut mapper = Mapper::new();
+    let mut mapper = Mapper::new(None);
     let events = map(
         &mut mapper,
         &turn_ended(

@@ -16,12 +16,21 @@ pub(crate) struct Played {
 }
 
 pub(crate) fn play(msgs: &[Msg], cols: u16, rows: u16, theme: Theme, depth: Depth) -> Played {
+    run(msgs, cols, rows, theme, depth, Motion::Full)
+}
+
+/// Plays in the dark truecolour palette with the given motion.
+pub(crate) fn play_with(msgs: &[Msg], cols: u16, rows: u16, motion: Motion) -> Played {
+    run(msgs, cols, rows, Theme::Dark, Depth::TrueColor, motion)
+}
+
+fn run(msgs: &[Msg], cols: u16, rows: u16, theme: Theme, depth: Depth, motion: Motion) -> Played {
     let mut ui = Ui::new(Config {
         cols,
         rows,
         theme,
         depth,
-        motion: Motion::Full,
+        motion,
     });
     let mut term = Term::new(cols, rows);
     let mut bytes = tongs_tui::setup();
@@ -51,6 +60,9 @@ fn role_of(palette: Palette, fg: Color) -> Option<&'static str> {
     let roles = [
         (Role::Accent, "accent"),
         (Role::Hot, "hot"),
+        (Role::Dim, "ash"),
+        (Role::Faint, "faint"),
+        (Role::Cold, "cold"),
         (Role::Ok, "ok"),
         (Role::Warn, "warn"),
         (Role::Error, "error"),
@@ -72,6 +84,9 @@ fn legend(theme: Theme) -> String {
         for (role, name) in [
             (Role::Accent, "accent"),
             (Role::Hot, "hot"),
+            (Role::Dim, "ash"),
+            (Role::Faint, "faint"),
+            (Role::Cold, "cold"),
             (Role::Ok, "ok"),
             (Role::Warn, "warn"),
             (Role::Error, "error"),
@@ -94,7 +109,7 @@ fn from_vt(color: vt100::Color) -> Color {
     }
 }
 
-fn style_plane(term: &Term, palette: Palette, cols: u16, rows: u16) -> String {
+pub(crate) fn style_plane(term: &Term, palette: Palette, cols: u16, rows: u16) -> String {
     let mut out = String::new();
     for y in 0..rows {
         let mut runs: Vec<(u16, u16, String)> = Vec::new();
@@ -248,5 +263,32 @@ fn the_text_is_the_same_at_every_colour_depth() {
             text_plane(&mut low.term),
             "{name}: colour depth must not change the text"
         );
+    }
+}
+
+/// Faint (about 2:1 against the background) is for rules, separators and glyphs; a word or a number in it is a word a
+/// person cannot read. No screen draws one.
+#[test]
+fn no_screen_draws_a_word_in_faint() {
+    for (name, msgs) in scenes::all() {
+        for (cols, rows) in SIZES {
+            for theme in [Theme::Dark, Theme::Light] {
+                let played = play(&msgs, cols, rows, theme, Depth::TrueColor);
+                let faint = Palette::new(theme, Depth::TrueColor).style(Role::Faint).fg;
+                for y in 0..rows {
+                    for x in 0..cols {
+                        let Some(cell) = played.term.screen().cell(y, x) else {
+                            continue;
+                        };
+                        assert!(
+                            from_vt(cell.fgcolor()) != faint
+                                || !cell.contents().chars().any(char::is_alphanumeric),
+                            "{name} {cols}x{rows} {theme:?}: {:?} at ({x}, {y}) is faint",
+                            cell.contents()
+                        );
+                    }
+                }
+            }
+        }
     }
 }

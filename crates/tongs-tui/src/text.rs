@@ -68,6 +68,14 @@ impl Line {
         }
     }
 
+    /// Adds text this crate built from characters it knows are printable (a rule, a bar), skipping the cleaning a span
+    /// of outside text gets: these rows are drawn every frame.
+    pub(crate) fn push_known(&mut self, text: String, style: Style) {
+        if !text.is_empty() {
+            self.spans.push(Span { text, style });
+        }
+    }
+
     /// Adds text in a style at the end.
     pub fn push_text(&mut self, text: &str, style: Style) {
         self.push(Span::new(text, style));
@@ -151,6 +159,18 @@ impl From<Span> for Line {
     fn from(span: Span) -> Line {
         Line { spans: vec![span] }
     }
+}
+
+/// The first of `forms` that fits `width`, or the last one cut to it.
+pub(crate) fn first_fitting<const N: usize>(forms: [Line; N], width: u16) -> Line {
+    let mut last = Line::new();
+    for form in forms {
+        if form.width() <= width {
+            return form;
+        }
+        last = form;
+    }
+    last.truncated(width)
 }
 
 #[cfg(test)]

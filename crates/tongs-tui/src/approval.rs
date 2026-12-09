@@ -1,0 +1,568 @@
+//! The approval card: a tool call held until the person decides, drawn in the live region under the conversation so
+//! what led to it stays in view.
+//!
+//! ```text
+//! ╭─ shell wants to run
+//! │  $ rm -rf target && cargo build --release
+//! │    in ~/src/parser
+//! ╰─ y allow once   a always   n reject
+//! ```
+//!
+//! The card is held in an ember bracket (the iron is hot: decide). A command is shown whole, wrapped; a diff shows
+//! its lines coloured by kind with its size in the head, cut with a count when the screen is short. The choice that
+//! Enter takes is bold and underlined (no background is ever painted); `y`, `a` and `n` choose directly. A terminal
+//! with fewer than three rows to spare gets the one-row form `? shell rm -rf… [y/a/n]`. Nothing is approved unseen:
+//! `v` opens the whole call on the alternate screen, every line wrapped rather than cut, scrolled with the arrows and
+//! decided with the same keys; `esc` goes back to the card.
+
+use crate::buffer::Buffer;
+use crate::event::{Ask, Mono};
+use crate::msg::Decision;
+use crate::sessions::{hints, put_pair};
+use crate::style::{Palette, Role, Style};
+use crate::text::Line;
+use crate::width::{clean, display_width, prefix_within, wrap_words};
+
+/// The keys that decide count only once the card has been up this long: a person typing when it appears does not
+/// answer it by accident. Esc (reject), `v` and the arrows work at once.
+pub(crate) const ARM_MS: u64 = 400;
+
+/// A tool call waiting for the person.
+#[derive(Debug)]
+pub(crate) struct Approval {
+    pub(crate) id: u64,
+    pub(crate) tool: String,
+    pub(crate) ask: Ask,
+    pub(crate) always: Option<String>,
+    pub(crate) since: Mono,
+    /// The choice Enter takes.
+    pub(crate) selected: Decision,
+}
+
+impl Approval {
+    /// The choices in the order they are shown; "always" only when the call offers it.
+    pub(crate) fn choices(&self) -> Vec<Decision> {
+        let mut out = vec![Decision::AllowOnce];
+        if self.always.is_some() {
+            out.push(Decision::AllowAlways);
+        }
+        out.push(Decision::Reject);
+        out
+    }
+
+    /// Moves the selection one choice right (or left), stopping at the ends.
+    pub(crate) fn step(&mut self, right: bool) {
+        let choices = self.choices();
+        let at = choices
+            .iter()
+            .position(|choice| *choice == self.selected)
+            .unwrap_or(0);
+        let next = if right {
+            (at + 1).min(choices.len().saturating_sub(1))
+        } else {
+            at.saturating_sub(1)
+        };
+        if let Some(choice) = choices.get(next) {
+            self.selected = *choice;
+        }
+    }
+
+    /// Whether the deciding keys count yet at `now`.
+    pub(crate) fn armed(&self, now: Mono) -> bool {
+        now.0.saturating_sub(self.since.0) >= ARM_MS
+    }
+
+    /// The wait's words for the status line: `shell rm -rf target`.
+    pub(crate) fn what(&self) -> String {
+        format!("{} {}", self.tool, clean(self.ask.summary()))
+    }
+}
+
+fn key_and_word(decision: Decision) -> (&'static str, &'static str) {
+    match decision {
+        Decision::AllowOnce => ("y", "allow once"),
+        Decision::AllowAlways => ("a", "always"),
+        Decision::Reject => ("n", "reject"),
+    }
+}
+
+/// `+3 −1` for a diff's added and removed lines; a side with none is left out.
+fn diff_size(diff: &str) -> (usize, usize) {
+    let mut added = 0;
+    let mut removed = 0;
+    for line in diff.lines() {
+        if line.starts_with('+') && !line.starts_with("+++") {
+            added += 1;
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            removed += 1;
+        }
+    }
+    (added, removed)
+}
+
+fn bracket(palette: Palette) -> Style {
+    palette.style(Role::Accent)
+}
+
+fn head(approval: &Approval, width: u16, palette: Palette) -> Line {
+    let mut line = Line::styled("╭─ ", bracket(palette));
+    line.append(&head_words(approval, palette));
+    line.truncated(width)
+}
+
+/// What the call wants, in words: `edit wants to change src/parse.rs  +3 −1`.
+fn head_words(approval: &Approval, palette: Palette) -> Line {
+    let mut line = Line::styled(&clean(&approval.tool), palette.style(Role::Text).bold());
+    match &approval.ask {
+        Ask::Command { .. } => line.push_text(" wants to run", palette.style(Role::Text)),
+        Ask::Diff { path, diff } => {
+            line.push_text(" wants to change ", palette.style(Role::Text));
+            line.push_text(&clean(path), palette.style(Role::Code));
+            let (added, removed) = diff_size(diff);
+            if added > 0 {
+                line.push_text("  ", Style::DEFAULT);
+                line.push_text(&format!("+{added}"), palette.style(Role::Ok));
+            }
+            if removed > 0 {
+                line.push_text(if added > 0 { " " } else { "  " }, Style::DEFAULT);
+                line.push_text(&format!("−{removed}"), palette.style(Role::Error));
+            }
+        }
+        Ask::Other { .. } => line.push_text(" wants to", palette.style(Role::Text)),
+    }
+    line
+}
+
+/// One row of the card's body: the bracket's bar, then the content.
+fn body_row(content: &Line, width: u16, palette: Palette) -> Line {
+    let mut line = Line::styled("│  ", bracket(palette));
+    line.append(content);
+    line.truncated(width)
+}
+
+/// The rows of what the call would do, all of them, a command wrapped to `inner` columns; the caller keeps as many as
+/// fit.
+fn body(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
+    let mut rows = Vec::new();
+    match &approval.ask {
+        Ask::Command { command, folder } => {
+            for (i, part) in wrap_words(&clean(command), inner).into_iter().enumerate() {
+                let mut line =
+                    Line::styled(if i == 0 { "$ " } else { "  " }, palette.style(Role::Faint));
+                line.push_text(&part, palette.style(Role::Code));
+                rows.push(line);
+            }
+            if let Some(folder) = folder {
+                let mut line = Line::styled("  in ", palette.style(Role::Dim));
+                line.push_text(&clean(folder), palette.style(Role::Dim));
+                rows.push(line);
+            }
+        }
+        Ask::Diff { diff, .. } => {
+            for source in diff.lines() {
+                if source.starts_with("+++") || source.starts_with("---") {
+                    continue;
+                }
+                let role = match source.chars().next() {
+                    Some('+') => Role::Ok,
+                    Some('-') => Role::Error,
+                    Some('@') => Role::Cold,
+                    _ => Role::Dim,
+                };
+                rows.push(Line::styled(&clean(source), palette.style(role)));
+            }
+        }
+        Ask::Other { summary } => {
+            for part in wrap_words(&clean(summary), inner) {
+                rows.push(Line::styled(&part, palette.style(Role::Code)));
+            }
+        }
+    }
+    rows
+}
+
+fn choices_row(approval: &Approval, width: u16, palette: Palette) -> Line {
+    let mut line = Line::styled("╰─ ", bracket(palette));
+    line.append(&choices_words(approval, palette));
+    line.truncated(width)
+}
+
+/// The choices, the one Enter takes bold and underlined: `y allow once   a always   n reject`.
+fn choices_words(approval: &Approval, palette: Palette) -> Line {
+    let mut line = Line::new();
+    for (i, choice) in approval.choices().into_iter().enumerate() {
+        if i > 0 {
+            line.push_text("   ", Style::DEFAULT);
+        }
+        let (key, word) = key_and_word(choice);
+        line.push_text(key, palette.style(Role::Hot));
+        line.push_text(" ", Style::DEFAULT);
+        let style = if choice == approval.selected {
+            palette.style(Role::Text).bold().underline()
+        } else {
+            palette.style(Role::Dim)
+        };
+        line.push_text(word, style);
+    }
+    line
+}
+
+/// The body's width inside the card's bracket.
+fn card_inner(width: u16) -> u16 {
+    width.saturating_sub(5).max(1)
+}
+
+/// The whole view's body width: the screen less a two-column margin.
+fn whole_inner(width: u16) -> u16 {
+    width.saturating_sub(2).max(1)
+}
+
+/// `line` broken into rows of at most `width` columns, cut between characters (a diff line is code, not prose), a
+/// wide character never split.
+fn wrap_cells(line: &Line, width: u16) -> Vec<Line> {
+    let mut out = vec![Line::new()];
+    if width == 0 {
+        return vec![line.clone()];
+    }
+    let mut room = width;
+    for span in line.spans() {
+        let mut rest = span.text();
+        while !rest.is_empty() {
+            let mut piece = prefix_within(rest, room);
+            if piece.is_empty() {
+                if room < width {
+                    out.push(Line::new());
+                    room = width;
+                    continue;
+                }
+                // A character wider than the whole row goes alone.
+                piece = rest
+                    .char_indices()
+                    .nth(1)
+                    .map_or(rest, |(end, _)| &rest[..end]);
+            }
+            if let Some(row) = out.last_mut() {
+                row.push_known(piece.to_owned(), span.style());
+            }
+            room = room.saturating_sub(display_width(piece));
+            rest = &rest[piece.len()..];
+        }
+    }
+    out
+}
+
+/// Every row of the whole view's body at `width`: the call wrapped, never cut, then what "always" covers.
+fn whole_rows(approval: &Approval, width: u16, palette: Palette) -> Vec<Line> {
+    let inner = whole_inner(width);
+    let mut rows: Vec<Line> = body(approval, inner, palette)
+        .iter()
+        .flat_map(|row| wrap_cells(row, inner))
+        .collect();
+    if let Some(always) = &approval.always {
+        let mut line = Line::styled("a", palette.style(Role::Hot));
+        line.push_text(" always allows ", palette.style(Role::Dim));
+        line.push_text(&clean(always), palette.style(Role::Dim));
+        rows.push(Line::new());
+        rows.extend(wrap_cells(&line, inner));
+    }
+    rows
+}
+
+/// Where the whole view's body starts and how many of its rows a `rows`-row screen shows.
+fn whole_frame(rows: u16) -> (u16, usize) {
+    let top = if rows >= 6 { 2 } else { 1 };
+    (top, usize::from(rows.saturating_sub(top + 1)))
+}
+
+/// The furthest the whole view scrolls: its last row at the bottom.
+pub(crate) fn whole_max_top(approval: &Approval, cols: u16, rows: u16, palette: Palette) -> usize {
+    let (_, room) = whole_frame(rows);
+    whole_rows(approval, cols, palette)
+        .len()
+        .saturating_sub(room)
+}
+
+/// How many rows one page of the whole view scrolls.
+pub(crate) fn whole_page(rows: u16) -> usize {
+    whole_frame(rows).1.max(1)
+}
+
+/// The call drawn whole over the screen, from body row `top`: what it wants as the title, every row of it, and the
+/// choices with how far down the view is on the last row.
+///
+/// ```text
+/// tongs · edit wants to change src/parse.rs  +40 −2                ↑↓ scroll  esc back
+///
+///   @@ -12,6 +12,48 @@
+///    fn parse(src: &str) -> Result<Vec<Item>, Error> {
+///   +    if src.is_empty() {
+/// y allow once   a always   n reject                                       1–26 of 51
+/// ```
+pub(crate) fn draw_whole(approval: &Approval, top: usize, buf: &mut Buffer, palette: Palette) {
+    let (w, h) = (buf.width(), buf.height());
+    if w == 0 || h == 0 {
+        return;
+    }
+    let choices = choices_words(approval, palette);
+    if h == 1 {
+        buf.put_line(0, 0, &choices.truncated(w), w);
+        return;
+    }
+    let keys = hints(&[("↑↓", "scroll"), ("esc", "back")], palette);
+    let words = head_words(approval, palette);
+    let mut title = Line::styled("tongs", palette.style(Role::Accent).bold());
+    title.push_text(" · ", palette.style(Role::Faint));
+    title.append(&words);
+    // The way back matters more than the wordmark.
+    let title = if title.width() + keys.width() + 2 <= w {
+        title
+    } else {
+        words
+    };
+    put_pair(buf, 0, &title, Some(&keys));
+    let rows = whole_rows(approval, w, palette);
+    let (list_top, room) = whole_frame(h);
+    let top = top.min(rows.len().saturating_sub(room));
+    for (slot, row) in rows.iter().skip(top).take(room).enumerate() {
+        let y = list_top + u16::try_from(slot).unwrap_or(u16::MAX);
+        buf.put_line(2, y, row, w);
+    }
+    let end = (top + room).min(rows.len());
+    let position = Line::styled(
+        &format!("{}–{end} of {}", top + 1, rows.len()),
+        palette.style(Role::Dim),
+    );
+    put_pair(
+        buf,
+        h - 1,
+        &choices,
+        (rows.len() > room).then_some(&position),
+    );
+}
+
+/// The card in `rows` rows at most: the head, as much of the body as fits (cut with a count), what "always" covers
+/// when there is room, and the choices. Fewer than three rows give the one-row form.
+pub(crate) fn approval_rows(
+    approval: &Approval,
+    rows: u16,
+    width: u16,
+    palette: Palette,
+) -> Vec<Line> {
+    if rows < 3 {
+        return if rows == 0 {
+            Vec::new()
+        } else {
+            vec![approval_compact(approval, width, palette)]
+        };
+    }
+    let mut body = body(approval, card_inner(width), palette);
+    let always = approval.always.as_ref().map(|always| {
+        let mut line = Line::styled("a", palette.style(Role::Hot));
+        line.push_text(" always allows ", palette.style(Role::Dim));
+        line.push_text(&clean(always), palette.style(Role::Dim));
+        line
+    });
+    let room = usize::from(rows - 2);
+    let always_fits = always.is_some() && body.len() < room;
+    let body_room = room - usize::from(always_fits);
+    if body.len() > body_room {
+        let keep = body_room.saturating_sub(1);
+        let more = body.len() - keep;
+        body.truncate(keep);
+        let mut cut = Line::styled(&format!("… {more} more lines"), palette.style(Role::Dim));
+        cut.push_text(" · ", palette.style(Role::Faint));
+        cut.push_text("v", palette.style(Role::Hot));
+        cut.push_text(" shows all", palette.style(Role::Dim));
+        body.push(cut);
+    }
+    let mut out = vec![head(approval, width, palette)];
+    out.extend(body.iter().map(|row| body_row(row, width, palette)));
+    if always_fits && let Some(always) = always {
+        out.push(body_row(&always, width, palette));
+    }
+    out.push(choices_row(approval, width, palette));
+    out
+}
+
+/// How many rows the whole card wants at `width`.
+pub(crate) fn approval_height(approval: &Approval, width: u16, palette: Palette) -> u16 {
+    let body =
+        body(approval, card_inner(width), palette).len() + usize::from(approval.always.is_some());
+    u16::try_from(body + 2).unwrap_or(u16::MAX)
+}
+
+/// The card on one row: `? shell rm -rf target [y/a/n]`.
+pub(crate) fn approval_compact(approval: &Approval, width: u16, palette: Palette) -> Line {
+    let mut line = Line::styled("? ", palette.style(Role::Warn));
+    line.push_text(
+        &format!("{} ", clean(&approval.tool)),
+        palette.style(Role::Text),
+    );
+    let tail = if approval.always.is_some() {
+        " [y/a/n]"
+    } else {
+        " [y/n]"
+    };
+    let room = width.saturating_sub(line.width() + display_width(tail));
+    line.append(
+        &Line::styled(&clean(approval.ask.summary()), palette.style(Role::Code)).truncated(room),
+    );
+    line.push_text(tail, palette.style(Role::Hot));
+    line.truncated(width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::{Depth, Theme};
+
+    fn palette() -> Palette {
+        Palette::new(Theme::Dark, Depth::TrueColor)
+    }
+
+    fn command(always: bool) -> Approval {
+        Approval {
+            id: 2,
+            tool: "shell".to_owned(),
+            ask: Ask::Command {
+                command: "rm -rf target && cargo build --release".to_owned(),
+                folder: Some("~/src/parser".to_owned()),
+            },
+            always: always.then(|| "this exact command".to_owned()),
+            since: Mono(0),
+            selected: Decision::AllowOnce,
+        }
+    }
+
+    fn diff() -> Approval {
+        Approval {
+            id: 3,
+            tool: "edit".to_owned(),
+            ask: Ask::Diff {
+                path: "src/parse.rs".to_owned(),
+                diff: "--- a/src/parse.rs\n+++ b/src/parse.rs\n@@ -12,3 +12,6 @@\n fn parse(src: &str) {\n+    if src.is_empty() {\n+        return Ok(Vec::new());\n+    }\n-    todo()\n     scan(src)\n".to_owned(),
+            },
+            always: None,
+            since: Mono(0),
+            selected: Decision::AllowOnce,
+        }
+    }
+
+    fn plain(lines: &[Line]) -> Vec<String> {
+        lines.iter().map(Line::plain).collect()
+    }
+
+    #[test]
+    fn a_command_card_reads_top_to_bottom() {
+        assert_eq!(
+            plain(&approval_rows(&command(true), 8, 60, palette())),
+            [
+                "╭─ shell wants to run",
+                "│  $ rm -rf target && cargo build --release",
+                "│    in ~/src/parser",
+                "│  a always allows this exact command",
+                "╰─ y allow once   a always   n reject",
+            ],
+            "who asks, what would run where, what always covers, the choices"
+        );
+        assert_eq!(
+            plain(&approval_rows(&command(false), 8, 60, palette()))
+                .last()
+                .map(String::as_str),
+            Some("╰─ y allow once   n reject"),
+            "no always when the call offers none"
+        );
+    }
+
+    #[test]
+    fn a_diff_card_counts_its_lines_and_cuts_with_a_count() {
+        let rows = plain(&approval_rows(&diff(), 20, 60, palette()));
+        assert_eq!(
+            rows.first().map(String::as_str),
+            Some("╭─ edit wants to change src/parse.rs  +3 −1"),
+            "the head names the file and the size of the change"
+        );
+        assert_eq!(
+            rows.len(),
+            9,
+            "seven lines of the change between the head and the choices: {rows:?}"
+        );
+        let short = plain(&approval_rows(&diff(), 5, 60, palette()));
+        assert_eq!(
+            short,
+            [
+                "╭─ edit wants to change src/parse.rs  +3 −1",
+                "│  @@ -12,3 +12,6 @@",
+                "│   fn parse(src: &str) {",
+                "│  … 5 more lines · v shows all",
+                "╰─ y allow once   n reject",
+            ],
+            "a short screen keeps the head and the choices and says how much is not shown"
+        );
+        let mut added_only = diff();
+        added_only.ask = Ask::Diff {
+            path: "src/parse.rs".to_owned(),
+            diff: "@@ -1,1 +1,2 @@\n a\n+b".to_owned(),
+        };
+        assert_eq!(
+            plain(&approval_rows(&added_only, 20, 60, palette()))
+                .first()
+                .map(String::as_str),
+            Some("╭─ edit wants to change src/parse.rs  +1"),
+            "a side with no lines is left out"
+        );
+    }
+
+    #[test]
+    fn the_selected_choice_is_bold_and_underlined_and_moves() {
+        let mut card = command(true);
+        let style_of = |card: &Approval, word: &str| {
+            let row = choices_row(card, 80, palette());
+            row.spans()
+                .iter()
+                .find(|span| span.text() == word)
+                .map(crate::text::Span::style)
+        };
+        let selected = palette().style(Role::Text).bold().underline();
+        assert_eq!(
+            style_of(&card, "allow once"),
+            Some(selected),
+            "Enter's choice starts on allow once"
+        );
+        card.step(true);
+        card.step(true);
+        card.step(true);
+        assert_eq!(
+            card.selected,
+            Decision::Reject,
+            "right walks the choices and stops at the last"
+        );
+        assert_eq!(
+            style_of(&card, "reject"),
+            Some(selected),
+            "the mark follows"
+        );
+        card.step(false);
+        assert_eq!(card.selected, Decision::AllowAlways, "left walks back");
+    }
+
+    #[test]
+    fn a_short_screen_gets_one_row() {
+        assert_eq!(
+            plain(&approval_rows(&command(true), 2, 40, palette())),
+            ["? shell rm -rf target && cargo … [y/a/n]"],
+            "the one-row form keeps the keys"
+        );
+        assert!(
+            approval_rows(&command(true), 0, 40, palette()).is_empty(),
+            "no rows, no card"
+        );
+        for width in 1..80 {
+            for rows in 0..10 {
+                for line in approval_rows(&diff(), rows, width, palette()) {
+                    assert!(line.width() <= width, "width {width}: every row fits");
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,50 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+tongs  qwen3.8-27b q4 · bloomery · ~/src/parser
+
+› why does the parser test fail?
+
+· thought: Look at the failing test first.
+✓ read tests/parse.rs  12 ms
+✗ shell cargo test parser  exit 101  1s
+
+The parser fails on the empty input case: parse("") returns Err before the loop starts.
+
+██████████████░░░░░░  68% warm · 30k reused · 14k re-read · last of 3 requests
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+›
+  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions         qwen3.8-27b q4 · 44k/131k ctx · 68% warm · parser
+--
+cursor (2, 13)
+
+== styles, dark ==
+TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
+Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
+Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 0: [0..5) accent+bold [5..7) faint [21..24) faint [24..32) ash [32..35) faint [35..47) ash
+ 2: [0..2) accent+bold
+ 4: [0..2) faint [2..42) ash+italic
+ 5: [0..2) ok [2..6) bold [7..21) code [21..28) ash
+ 6: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+ 8: [24..35) bold [42..51) code [60..63) code
+10: [0..14) accent [14..20) cold [22..25) bold [25..30) ash [30..33) faint [36..43) ash [43..46) faint [49..57) ash [57..60) faint [60..78) ash
+12: [0..100) faint
+13: [0..2) accent+bold
+14: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [51..65) ash [65..68) faint [71..72) faint [72..80) ash [80..83) faint [86..91) ash [91..94) faint [94..100) ash
+
+== styles, light ==
+TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
+Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
+Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
+ 0: [0..5) accent+bold [5..7) faint [21..24) faint [24..32) ash [32..35) faint [35..47) ash
+ 2: [0..2) accent+bold
+ 4: [0..2) faint [2..42) ash+italic
+ 5: [0..2) ok [2..6) bold [7..21) code [21..28) ash
+ 6: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
+ 8: [24..35) bold [42..51) code [60..63) code
+10: [0..14) accent [14..20) cold [22..25) bold [25..30) ash [30..33) faint [36..43) ash [43..46) faint [49..57) ash [57..60) faint [60..78) ash
+12: [0..100) faint
+13: [0..2) accent+bold
+14: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [51..65) ash [65..68) faint [71..72) faint [72..80) ash [80..83) faint [86..91) ash [91..94) faint [94..100) ash

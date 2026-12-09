@@ -1,8 +1,8 @@
 //! Scripted sessions: the messages a runtime would send, with the clock the runtime would stamp.
 
 use tongs_tui::{
-    Key, KeyCode, Mono, Msg, NodeId, Price, Tokens, TreeNode, TreeSnapshot, UiEvent, UiVerdict,
-    WaitKind,
+    Ask, Key, KeyCode, Mono, Msg, NodeId, Price, SessionCard, SessionId, Stop, Tokens, ToolOutcome,
+    TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
 };
 
 pub(crate) struct Script {
@@ -16,6 +16,11 @@ impl Script {
             msgs: Vec::new(),
             t: 0,
         }
+    }
+
+    /// The clock's reading now, in milliseconds.
+    pub(crate) fn now(&self) -> u64 {
+        self.t
     }
 
     /// Advances the clock by `ms`, one tick every 80 ms as a running turn would ask for.
@@ -43,9 +48,24 @@ impl Script {
         })
     }
 
+    pub(crate) fn think(&mut self, text: &str) -> &mut Script {
+        self.ev(UiEvent::ReasoningDelta {
+            text: text.to_owned(),
+        })
+    }
+
     pub(crate) fn typed(&mut self, text: &str) -> &mut Script {
         for c in text.chars() {
             self.msgs.push(Msg::Key(Key::char(c)));
+        }
+        self
+    }
+
+    /// Types `text` a character at a time, `per_char` milliseconds apart, as a person would.
+    pub(crate) fn typing(&mut self, text: &str, per_char: u64) -> &mut Script {
+        for c in text.chars() {
+            self.msgs.push(Msg::Key(Key::char(c)));
+            self.wait(per_char);
         }
         self
     }
@@ -55,8 +75,12 @@ impl Script {
         self
     }
 
+    pub(crate) fn code(&mut self, code: KeyCode) -> &mut Script {
+        self.key(Key::plain(code))
+    }
+
     pub(crate) fn enter(&mut self) -> &mut Script {
-        self.key(Key::plain(KeyCode::Enter))
+        self.code(KeyCode::Enter)
     }
 
     pub(crate) fn paste(&mut self, text: &str) -> &mut Script {
@@ -65,7 +89,30 @@ impl Script {
         });
         self
     }
+
+    /// Streams `text` a word at a time, `per_word` milliseconds apart.
+    pub(crate) fn stream(&mut self, text: &str, per_word: u64) -> &mut Script {
+        for piece in text.split_inclusive(' ') {
+            self.text(piece).wait(per_word);
+        }
+        self
+    }
+
+    fn usage(&mut self, reused: u64, reread: u64, verdict: UiVerdict) -> &mut Script {
+        self.ev(UiEvent::Usage {
+            reused: Some(Tokens(reused)),
+            reread: Some(Tokens(reread)),
+            verdict: Some(verdict),
+        })
+    }
+
+    fn ended(&mut self, stop: Stop) -> &mut Script {
+        self.ev(UiEvent::TurnEnded { stop })
+    }
 }
+
+/// Long enough for every animation to reach its end state (the header and the meter settle in about a second).
+const SETTLED_MS: u64 = 1_200;
 
 const ANSWER: &str = "The parser fails on the **empty input** case.\n\n\
 - `parse(\"\")` returns `Err` before the loop starts\n\
@@ -74,16 +121,20 @@ Here is the fix:\n\n\
 ```rust\nfn parse(src: &str) -> Result<Vec<Item>, Error> {\n    if src.is_empty() {\n        return Ok(Vec::new());\n    }\n    scan(src)\n}\n```\n\n\
 그래서 빈 입력은 이제 빈 목록을 돌려줍니다.";
 
+const DIFF: &str = "@@ -12,6 +12,9 @@\n fn parse(src: &str) -> Result<Vec<Item>, Error> {\n+    if src.is_empty() {\n+        return Ok(Vec::new());\n+    }\n     scan(src)\n }";
+
 fn node(id: u64, parent: Option<u64>, label: &str, turn: u32, reread: u64) -> TreeNode {
     TreeNode {
         id: NodeId(id),
         parent: parent.map(NodeId),
         label: label.to_owned(),
         turn,
+        tokens: Some(Tokens(u64::from(turn) * 4_400)),
         price: Price {
-            reread: Tokens(reread),
+            reread: Some(Tokens(reread)),
             seconds: (reread > 0).then_some(3),
         },
+        prompt: Some(format!("{label}, please")),
     }
 }
 
@@ -99,14 +150,56 @@ fn tree() -> TreeSnapshot {
     }
 }
 
-fn stream_words(script: &mut Script, text: &str, per_word_ms: u64) {
-    for piece in text.split_inclusive(' ') {
-        script.text(piece).wait(per_word_ms);
+fn opened(s: &mut Script) -> &mut Script {
+    s.ev(UiEvent::Opened {
+        model: "qwen3.8-27b q4".to_owned(),
+        engine: "bloomery".to_owned(),
+        folder: "~/src/parser".to_owned(),
+    })
+}
+
+fn session(
+    id: u64,
+    title: &str,
+    turns: u32,
+    tokens: u64,
+    age_secs: u64,
+    reread: u64,
+) -> SessionCard {
+    SessionCard {
+        id: SessionId(id),
+        title: title.to_owned(),
+        folder: "~/src/parser".to_owned(),
+        model: "qwen3.8-27b q4".to_owned(),
+        age_secs,
+        turns,
+        tokens: Tokens(tokens),
+        price: Price {
+            reread: Some(Tokens(reread)),
+            seconds: (reread > 0).then_some(u32::try_from(reread / 2_300).unwrap_or(u32::MAX)),
+        },
     }
 }
 
+fn sessions_list() -> Vec<SessionCard> {
+    vec![
+        session(41, "fix the empty-input parse", 3, 36_000, 300, 0),
+        session(40, "port the lexer to nom", 7, 18_000, 3 * 3_600, 18_000),
+        session(37, "벤치마크 정리", 5, 9_600, 26 * 3_600, 9_600),
+        session(33, "README pass", 2, 4_100, 4 * 86_400, 4_100),
+    ]
+}
+
 pub(crate) fn idle() -> Vec<Msg> {
-    Script::new().wait(80).msgs.clone()
+    let mut s = Script::new();
+    opened(&mut s).wait(SETTLED_MS);
+    s.msgs
+}
+
+pub(crate) fn header() -> Vec<Msg> {
+    let mut s = Script::new();
+    opened(&mut s).wait(400);
+    s.msgs
 }
 
 pub(crate) fn typing_korean() -> Vec<Msg> {
@@ -132,17 +225,22 @@ pub(crate) fn streaming_markdown() -> Vec<Msg> {
         .rev()
         .nth(24)
         .unwrap_or(0);
-    stream_words(&mut s, ANSWER.get(..mid).unwrap_or(ANSWER), 40);
+    s.stream(ANSWER.get(..mid).unwrap_or(ANSWER), 40);
     s.msgs
 }
 
-pub(crate) fn turn_done() -> Vec<Msg> {
+pub(crate) fn thinking() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("why does the parser test fail?").enter().wait(160);
-    s.ev(UiEvent::ReasoningDelta {
-        text: "Look at the failing test first.\nIt calls parse with an empty string.".to_owned(),
-    })
-    .wait(320);
+    s.think("Look at the failing test first.\nIt calls parse with an empty str")
+        .wait(2_400);
+    s.msgs
+}
+
+fn turn(s: &mut Script) -> &mut Script {
+    s.typed("why does the parser test fail?").enter().wait(160);
+    s.think("Look at the failing test first.\nIt calls parse with an empty string.")
+        .wait(320);
     s.ev(UiEvent::ToolStarted {
         id: 1,
         name: "shell".to_owned(),
@@ -151,18 +249,68 @@ pub(crate) fn turn_done() -> Vec<Msg> {
     .wait(1_200);
     s.ev(UiEvent::ToolFinished {
         id: 1,
-        exit: Some(101),
+        outcome: ToolOutcome::Done { exit: Some(101) },
+        took_ms: None,
     })
     .wait(80);
-    stream_words(&mut s, ANSWER, 40);
-    s.ev(UiEvent::Usage {
-        reused: Tokens(8_800),
-        reread: Tokens(1_200),
-        verdict: UiVerdict::Displaced {
-            why: "branch switch".to_owned(),
+    s.stream(ANSWER, 40)
+}
+
+pub(crate) fn turn_done() -> Vec<Msg> {
+    let mut s = Script::new();
+    turn(&mut s)
+        .usage(
+            8_800,
+            1_200,
+            UiVerdict::Displaced {
+                why: "branch switch".to_owned(),
+            },
+        )
+        .ended(Stop::Done)
+        .wait(SETTLED_MS);
+    s.msgs
+}
+
+pub(crate) fn meter_good() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("and the docs?").enter().wait(160);
+    s.stream("Updated the docs to say so.", 40)
+        .usage(41_200, 312, UiVerdict::Met)
+        .ended(Stop::Done)
+        .wait(SETTLED_MS);
+    s.msgs
+}
+
+pub(crate) fn meter_settling() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("and the docs?").enter().wait(160);
+    s.stream("Updated the docs to say so.", 40)
+        .usage(41_200, 312, UiVerdict::Met)
+        .ended(Stop::Done)
+        .wait(320);
+    s.msgs
+}
+
+pub(crate) fn meter_switch() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("and the docs?").enter().wait(160);
+    s.ev(UiEvent::Wait {
+        kind: WaitKind::Engine {
+            reread: Tokens(14_000),
         },
-    });
-    s.ev(UiEvent::TurnEnded).wait(80);
+        since: Mono(160),
+    })
+    .wait(2_400);
+    s.stream("Updated the docs to say so.", 40)
+        .usage(
+            30_000,
+            14_000,
+            UiVerdict::Displaced {
+                why: "branch switch".to_owned(),
+            },
+        )
+        .ended(Stop::Done)
+        .wait(SETTLED_MS);
     s.msgs
 }
 
@@ -193,10 +341,7 @@ pub(crate) fn refusal() -> Vec<Msg> {
 pub(crate) fn approval() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("clean the build").enter().wait(160);
-    s.ev(UiEvent::ReasoningDelta {
-        text: "The target directory is stale.".to_owned(),
-    })
-    .wait(160);
+    s.think("The target directory is stale.").wait(160);
     s.ev(UiEvent::ToolStarted {
         id: 1,
         name: "read".to_owned(),
@@ -206,10 +351,78 @@ pub(crate) fn approval() -> Vec<Msg> {
     s.ev(UiEvent::ApprovalRequested {
         id: 2,
         tool: "shell".to_owned(),
-        summary: "rm -rf target && cargo build --release".to_owned(),
+        ask: Ask::Command {
+            command: "rm -rf target && cargo build --release".to_owned(),
+            folder: Some("~/src/parser".to_owned()),
+        },
+        always: Some("this command in ~/src/parser".to_owned()),
     })
     .wait(2_000);
-    s.typed("draft").wait(80);
+    // Stray letters are not choices: the card keeps the keys and the composer gets none of them.
+    s.typed("qx").wait(80);
+    s.msgs
+}
+
+pub(crate) fn approval_diff() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("fix it").enter().wait(160);
+    s.ev(UiEvent::ApprovalRequested {
+        id: 3,
+        tool: "edit".to_owned(),
+        ask: Ask::Diff {
+            path: "src/parse.rs".to_owned(),
+            diff: DIFF.to_owned(),
+        },
+        always: Some("edits under src/".to_owned()),
+    })
+    .wait(800);
+    s.code(KeyCode::Right).wait(80);
+    s.msgs
+}
+
+/// A diff longer than any card: forty-odd lines, one of them wider than the screen.
+fn long_diff() -> String {
+    let mut diff = String::from(
+        "@@ -40,8 +40,46 @@ impl Lexer {\n fn next_token(&mut self) -> Option<Token> {\n",
+    );
+    diff.push_str(
+        &(0..36)
+            .map(|i| format!("+    let t{i} = self.take_while(|c| c.is_alphanumeric());\n"))
+            .collect::<Vec<_>>()
+            .concat(),
+    );
+    diff.push_str("+    // A comment long enough to be wider than any screen this card is drawn on, so the whole view wraps it whole.\n");
+    diff.push_str("-    todo!()\n-    unreachable!()\n }");
+    diff
+}
+
+fn long_approval(s: &mut Script) -> &mut Script {
+    s.typed("tokenize everything").enter().wait(160);
+    s.ev(UiEvent::ApprovalRequested {
+        id: 4,
+        tool: "edit".to_owned(),
+        ask: Ask::Diff {
+            path: "src/lexer.rs".to_owned(),
+            diff: long_diff(),
+        },
+        always: Some("edits under src/".to_owned()),
+    })
+    .wait(800)
+}
+
+/// The card of a long diff: cut with a count, and the key that shows all of it.
+pub(crate) fn approval_long() -> Vec<Msg> {
+    let mut s = Script::new();
+    long_approval(&mut s);
+    s.msgs
+}
+
+/// The long diff's whole view, a page down.
+pub(crate) fn approval_whole() -> Vec<Msg> {
+    let mut s = Script::new();
+    long_approval(&mut s);
+    s.code(KeyCode::Char('v')).wait(240);
+    s.code(KeyCode::PageDown).wait(240);
     s.msgs
 }
 
@@ -217,14 +430,14 @@ pub(crate) fn resume_fork() -> Vec<Msg> {
     let mut s = Script::new();
     s.ev(UiEvent::Resumed {
         turns: 12,
-        warm: Tokens(0),
-        will_reread: Tokens(14_000),
+        warm: Some(Tokens(0)),
+        will_reread: Some(Tokens(14_000)),
         seconds: Some(6),
     });
     s.ev(UiEvent::TreeChanged { tree: tree() }).wait(80);
     s.ev(UiEvent::Forked {
         from_turn: 2,
-        kept_tokens: Tokens(12_400),
+        kept_tokens: Some(Tokens(12_400)),
     })
     .wait(80);
     s.typed("try a different approach").wait(80);
@@ -234,22 +447,687 @@ pub(crate) fn resume_fork() -> Vec<Msg> {
 pub(crate) fn tree_overlay() -> Vec<Msg> {
     let mut s = Script::new();
     s.ev(UiEvent::TreeChanged { tree: tree() }).wait(80);
-    s.key(Key::ctrl('t'))
-        .key(Key::plain(KeyCode::Down))
-        .wait(80);
+    s.key(Key::ctrl('t')).code(KeyCode::Down).wait(80);
+    s.msgs
+}
+
+pub(crate) fn sessions() -> Vec<Msg> {
+    let mut s = Script::new();
+    opened(&mut s).wait(SETTLED_MS);
+    s.key(Key::ctrl('o')).wait(80);
+    s.ev(UiEvent::SessionsListed {
+        sessions: sessions_list(),
+    })
+    .wait(80);
+    s.code(KeyCode::Down).wait(80);
+    s.msgs
+}
+
+fn editing_start(s: &mut Script) -> &mut Script {
+    s.ev(UiEvent::TreeChanged { tree: tree() }).wait(80);
+    s.key(Key::ctrl('t')).code(KeyCode::Up).wait(80);
+    s.typed("e").wait(80);
+    s.typed(" with nom").wait(80)
+}
+
+pub(crate) fn editing() -> Vec<Msg> {
+    let mut s = Script::new();
+    editing_start(&mut s);
+    s.msgs
+}
+
+pub(crate) fn fork_edit() -> Vec<Msg> {
+    let mut s = Script::new();
+    editing_start(&mut s).enter().wait(160);
+    s.ev(UiEvent::Forked {
+        from_turn: 1,
+        kept_tokens: Some(Tokens(4_400)),
+    })
+    .wait(240);
+    s.msgs
+}
+
+fn stream_then_stop(s: &mut Script) -> &mut Script {
+    s.typed("now add a fuzz test").enter().wait(160);
+    s.stream(
+        "Here is a fuzz target that feeds `parse` random bytes and checks it never panics:\n\n```rust\nfuzz_target!(|data: &[u8]| {\n    if let Ok(src) = ",
+        40,
+    );
+    s.code(KeyCode::Esc).wait(240)
+}
+
+pub(crate) fn stopping() -> Vec<Msg> {
+    let mut s = Script::new();
+    stream_then_stop(&mut s);
+    s.msgs
+}
+
+pub(crate) fn cancel() -> Vec<Msg> {
+    let mut s = Script::new();
+    stream_then_stop(&mut s).ended(Stop::Cancelled).wait(80);
     s.msgs
 }
 
 pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
     vec![
         ("idle", idle()),
+        ("header", header()),
         ("typing_korean", typing_korean()),
         ("streaming_markdown", streaming_markdown()),
+        ("thinking", thinking()),
         ("turn_done", turn_done()),
+        ("meter_good", meter_good()),
+        ("meter_settling", meter_settling()),
+        ("meter_switch", meter_switch()),
         ("waiting_engine", waiting_engine()),
         ("refusal", refusal()),
         ("approval", approval()),
+        ("approval_diff", approval_diff()),
+        ("approval_long", approval_long()),
+        ("approval_whole", approval_whole()),
         ("resume_fork", resume_fork()),
         ("tree_overlay", tree_overlay()),
+        ("sessions", sessions()),
+        ("editing", editing()),
+        ("fork_edit", fork_edit()),
+        ("stopping", stopping()),
+        ("cancel", cancel()),
+        ("cut_short", cut_short()),
+        ("queued", queued()),
+        ("tool_outcomes", tool_outcomes()),
+        ("rhythm", rhythm()),
+        ("usage_no_counts", usage_no_counts()),
+        ("open_markers", open_markers()),
+        ("restored", restored()),
+        ("prices_unknown", prices_unknown()),
+        ("tree_unknown", tree_unknown()),
+        ("sessions_unknown", sessions_unknown()),
     ]
+}
+
+/// The model stopped on its own limit: the partial answer gets the same calm mark as a stop, with what cut it.
+pub(crate) fn cut_short() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("now add a fuzz test").enter().wait(160);
+    s.stream(
+        "Here is a fuzz target that feeds `parse` random bytes and checks it never panics. It runs",
+        40,
+    );
+    s.wait(1_400).ended(Stop::Cut {
+        why: "length limit".to_owned(),
+    });
+    s.wait(80);
+    s.msgs
+}
+
+/// Two messages sent while a turn runs wait under the composer, and a third is being typed.
+pub(crate) fn queued() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("why does the parser test fail?").enter().wait(160);
+    s.stream("The parser fails on the **empty input** case.", 40);
+    s.typed("and update the docs").enter().wait(120);
+    s.typed("then run clippy on the whole workspace please")
+        .enter()
+        .wait(120);
+    s.typed("also").wait(80);
+    s.msgs
+}
+
+fn tool<'a>(s: &'a mut Script, id: u64, name: &str, command: &str) -> &'a mut Script {
+    s.ev(UiEvent::ToolStarted {
+        id,
+        name: name.to_owned(),
+        command: Some(command.to_owned()),
+    })
+}
+
+fn finished(s: &mut Script, id: u64, outcome: ToolOutcome, took_ms: Option<u64>) -> &mut Script {
+    s.ev(UiEvent::ToolFinished {
+        id,
+        outcome,
+        took_ms,
+    })
+}
+
+/// Every way a tool call can end, one row each; only the one that ran and passed gets the check.
+pub(crate) fn tool_outcomes() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("tidy the crate").enter().wait(160);
+    let calls = [
+        (
+            1,
+            "read",
+            "src/lib.rs",
+            ToolOutcome::Done { exit: None },
+            Some(12),
+        ),
+        (
+            2,
+            "shell",
+            "cargo fmt --check",
+            ToolOutcome::Done { exit: Some(1) },
+            Some(840),
+        ),
+        (
+            3,
+            "fetch",
+            "docs.rs/nom",
+            ToolOutcome::Failed {
+                name: "timeout".to_owned(),
+            },
+            Some(30_000),
+        ),
+        (4, "shell", "rm -rf target", ToolOutcome::Rejected, None),
+        (
+            5,
+            "shell",
+            "cargo build",
+            ToolOutcome::Cancelled,
+            Some(2_300),
+        ),
+        (6, "edit", "src/lib.rs", ToolOutcome::NotRun, None),
+    ];
+    for (id, name, command, outcome, took) in calls {
+        tool(&mut s, id, name, command).wait(240);
+        finished(&mut s, id, outcome, took).wait(80);
+    }
+    tool(&mut s, 7, "shell", "cargo test").wait(1_600);
+    s.code(KeyCode::Esc).wait(160);
+    s.ended(Stop::Cancelled).wait(80);
+    s.msgs
+}
+
+/// One whole run with the status line fed: the prompt, the work (a thought and two tools), the answer, and one meter
+/// after it for the run's three requests (no floor, so no verdict word). One blank between groups, none inside.
+pub(crate) fn rhythm() -> Vec<Msg> {
+    let mut s = Script::new();
+    opened(&mut s).wait(SETTLED_MS);
+    s.ev(UiEvent::Context {
+        used: Tokens(44_000),
+        window: Some(Tokens(131_072)),
+    });
+    s.ev(UiEvent::SessionTitled {
+        title: "parser".to_owned(),
+    });
+    s.typed("why does the parser test fail?").enter().wait(160);
+    s.think("Look at the failing test first.").wait(320);
+    s.ev(UiEvent::Usage {
+        reused: Some(Tokens(4_000)),
+        reread: Some(Tokens(9_000)),
+        verdict: None,
+    });
+    tool(&mut s, 1, "read", "tests/parse.rs").wait(160);
+    finished(&mut s, 1, ToolOutcome::Done { exit: None }, Some(12)).wait(80);
+    tool(&mut s, 2, "shell", "cargo test parser").wait(1_200);
+    finished(
+        &mut s,
+        2,
+        ToolOutcome::Done { exit: Some(101) },
+        Some(1_180),
+    )
+    .wait(80);
+    s.ev(UiEvent::Usage {
+        reused: Some(Tokens(13_000)),
+        reread: Some(Tokens(400)),
+        verdict: None,
+    });
+    s.stream(
+        "The parser fails on the **empty input** case: `parse(\"\")` returns `Err` before the loop starts.",
+        40,
+    );
+    s.ev(UiEvent::Usage {
+        reused: Some(Tokens(30_000)),
+        reread: Some(Tokens(14_000)),
+        verdict: None,
+    })
+    .ended(Stop::Done)
+    .wait(SETTLED_MS);
+    s.msgs
+}
+
+/// An engine that reports no counts: the answer ends with no meter at all.
+pub(crate) fn usage_no_counts() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("and the docs?").enter().wait(160);
+    s.stream("Updated the docs to say so.", 40)
+        .ev(UiEvent::Usage {
+            reused: None,
+            reread: None,
+            verdict: None,
+        })
+        .ended(Stop::Done)
+        .wait(SETTLED_MS);
+    s.msgs
+}
+
+/// The open block holds an unclosed `**` and an unclosed backtick: the tail shows the text plain until they close.
+pub(crate) fn open_markers() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("what goes wrong?").enter().wait(160);
+    s.stream(
+        "Three things:\n\n1. the loop\n2. the error\n3. **`\"\".parse::",
+        40,
+    );
+    s.msgs
+}
+
+/// A resumed session's transcript, restored from its messages without sending anything.
+pub(crate) fn restored() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.ev(UiEvent::Resumed {
+        turns: 2,
+        warm: Some(Tokens(9_200)),
+        will_reread: Some(Tokens(0)),
+        seconds: None,
+    });
+    s.ev(UiEvent::UserMessage {
+        text: "why does the parser test fail?".to_owned(),
+    });
+    s.text("The parser fails on the **empty input** case.");
+    s.ended(Stop::Done);
+    s.ev(UiEvent::UserMessage {
+        text: "and the docs?".to_owned(),
+    });
+    s.text("Updated the docs to say so.");
+    s.ended(Stop::Done).wait(80);
+    s.msgs
+}
+
+fn unpriced(mut node: TreeNode) -> TreeNode {
+    node.price.reread = None;
+    node.price.seconds = None;
+    node
+}
+
+fn tree_with_unknown(active: u64) -> TreeSnapshot {
+    TreeSnapshot {
+        nodes: vec![
+            node(1, None, "start", 1, 0),
+            node(2, Some(1), "fix parser", 2, 0),
+            node(3, Some(2), "add test", 3, 6_200),
+            unpriced(node(4, Some(1), "try nom", 2, 0)),
+        ],
+        active: NodeId(active),
+    }
+}
+
+/// No reuse fact anywhere: a resume, a fork and a switch say "unknown" and give no number.
+pub(crate) fn prices_unknown() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.ev(UiEvent::Resumed {
+        turns: 12,
+        warm: None,
+        will_reread: None,
+        seconds: None,
+    });
+    s.ev(UiEvent::TreeChanged {
+        tree: tree_with_unknown(3),
+    })
+    .wait(80);
+    s.ev(UiEvent::Forked {
+        from_turn: 2,
+        kept_tokens: None,
+    })
+    .wait(80);
+    s.ev(UiEvent::TreeChanged {
+        tree: tree_with_unknown(4),
+    })
+    .wait(80);
+    s.msgs
+}
+
+/// The tree with a node whose price the core does not know, selected: it is there, reachable, and says so.
+pub(crate) fn tree_unknown() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.ev(UiEvent::TreeChanged {
+        tree: tree_with_unknown(3),
+    })
+    .wait(80);
+    s.key(Key::ctrl('t')).code(KeyCode::Down).wait(80);
+    s.msgs
+}
+
+/// The session list with a session whose price is unknown, selected.
+pub(crate) fn sessions_unknown() -> Vec<Msg> {
+    let mut s = Script::new();
+    let mut list = sessions_list();
+    if let Some(card) = list.get_mut(1) {
+        card.price.reread = None;
+        card.price.seconds = None;
+    }
+    s.key(Key::ctrl('o')).wait(80);
+    s.ev(UiEvent::SessionsListed { sessions: list }).wait(80);
+    s.code(KeyCode::Down).wait(80);
+    s.msgs
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The demo: one session that walks every signature moment in about 45 seconds, written to `demo/session.jsonl`.
+
+type DemoNode = (u64, Option<u64>, &'static str, u32, u64, &'static str);
+
+/// The demo's tree, as the core would send it after each step. Tokens are what each node's path holds; a node's price
+/// is what moving there re-reads: its tokens past the point it shares with the active path (about 2.3k a second).
+fn demo_tree(step: u8) -> TreeSnapshot {
+    // (id, parent, label, turn, tokens, prompt), in the order the core creates them.
+    let all: [DemoNode; 8] = [
+        (
+            1,
+            None,
+            "map the lexer",
+            1,
+            12_400,
+            "map how the lexer feeds the parser",
+        ),
+        (
+            2,
+            Some(1),
+            "nom spike",
+            2,
+            19_000,
+            "sketch a nom version of scan()",
+        ),
+        (
+            3,
+            Some(1),
+            "error type",
+            2,
+            30_000,
+            "give the parser a real error type",
+        ),
+        (
+            4,
+            Some(3),
+            "wire errors",
+            3,
+            36_000,
+            "wire the new errors through main",
+        ),
+        (
+            5,
+            Some(4),
+            "파서 테스트 실패",
+            4,
+            44_000,
+            "파서 테스트가 왜 실패하나요? why does the parser test fail?",
+        ),
+        (
+            6,
+            Some(3),
+            "no unwraps",
+            3,
+            33_000,
+            "wire the new errors through main, and no unwraps",
+        ),
+        (7, Some(5), "and the docs", 5, 45_000, "and the docs?"),
+        (8, Some(7), "fuzz test", 6, 45_900, "now add a fuzz test"),
+    ];
+    let (count, active) = match step {
+        0 => (4, 4),
+        1 => (5, 5),
+        2 => (6, 6),
+        3 => (6, 5),
+        4 => (7, 7),
+        _ => (8, 8),
+    };
+    let nodes = &all[..count];
+    let parent_of = |id: u64| nodes.iter().find(|n| n.0 == id).and_then(|n| n.1);
+    let mut path = vec![active];
+    while let Some(parent) = path.last().copied().and_then(parent_of) {
+        path.push(parent);
+    }
+    let tokens_of = |id: u64| nodes.iter().find(|n| n.0 == id).map_or(0, |n| n.4);
+    let shared = |id: u64| {
+        let mut at = Some(id);
+        while let Some(node) = at {
+            if path.contains(&node) {
+                return tokens_of(node);
+            }
+            at = parent_of(node);
+        }
+        0
+    };
+    TreeSnapshot {
+        nodes: nodes
+            .iter()
+            .map(|&(id, parent, label, turn, tokens, prompt)| {
+                let reread = tokens - shared(id);
+                TreeNode {
+                    id: NodeId(id),
+                    parent: parent.map(NodeId),
+                    label: label.to_owned(),
+                    turn,
+                    tokens: Some(Tokens(tokens)),
+                    price: Price {
+                        reread: Some(Tokens(reread)),
+                        seconds: (reread > 0)
+                            .then(|| u32::try_from(reread.div_ceil(2_300)).unwrap_or(u32::MAX)),
+                    },
+                    prompt: Some(prompt.to_owned()),
+                }
+            })
+            .collect(),
+        active: NodeId(active),
+    }
+}
+
+const TYPE_MS: u64 = 45;
+
+const EXPLAIN: &str = "`parse(\"\")` returns `Err(Empty)` before the scan loop starts, and the new test expects `Ok(vec![])`. \
+The guard belongs in `parse`, not in `scan`:\n\n";
+
+const FIXED: &str = "All 14 parser tests pass. 빈 입력은 이제 빈 목록을 돌려줍니다.";
+
+/// The demo session, moment by moment: the header lights, the session list resumes a warm session, a turn thinks,
+/// runs a failing test, asks to edit (a diff), passes and fills the reuse meter; the tree edits an earlier turn into a
+/// branch; switching back pays its re-read, honestly; and a last answer is stopped mid-stream.
+pub(crate) fn demo() -> Vec<Msg> {
+    let mut s = Script::new();
+    demo_open(&mut s);
+    demo_turn(&mut s);
+    demo_branch(&mut s);
+    demo_stop(&mut s);
+    s.msgs
+}
+
+/// The header lights and the session list resumes a warm session.
+fn demo_open(s: &mut Script) {
+    // a) the header lights.
+    opened(s).wait(1_500);
+    // e) the session list; the warm one resumes at once.
+    s.key(Key::ctrl('o')).wait(160);
+    s.ev(UiEvent::SessionsListed {
+        sessions: sessions_list(),
+    })
+    .wait(1_400);
+    s.code(KeyCode::Down).wait(600);
+    s.code(KeyCode::Up).wait(700);
+    s.enter().wait(160);
+    s.ev(UiEvent::Resumed {
+        turns: 3,
+        warm: Some(Tokens(36_000)),
+        will_reread: Some(Tokens(0)),
+        seconds: None,
+    });
+    s.ev(UiEvent::SessionTitled {
+        title: "fix the empty-input parse".to_owned(),
+    });
+    // The session's last exchange comes back as it was, without being sent again.
+    s.ev(UiEvent::UserMessage {
+        text: "wire the new errors through main".to_owned(),
+    });
+    s.text("Done: `main` now returns `Result<(), ParseError>`.");
+    s.ended(Stop::Done);
+    context(s, 36_000);
+    s.ev(UiEvent::TreeChanged { tree: demo_tree(0) }).wait(900);
+}
+
+/// The context in use, out of the demo model's window.
+fn context(s: &mut Script, used: u64) -> &mut Script {
+    s.ev(UiEvent::Context {
+        used: Tokens(used),
+        window: Some(Tokens(131_072)),
+    })
+}
+
+/// One request of a turn: its counts, no meter until the run ends.
+fn request(s: &mut Script, reused: u64, reread: u64) -> &mut Script {
+    s.usage(reused, reread, UiVerdict::Met)
+}
+
+/// A turn: thinking, a failing test, an explanation, a diff to allow, a pass, and the good reuse meter.
+fn demo_turn(s: &mut Script) {
+    s.typing(
+        "파서 테스트가 왜 실패하나요? why does the parser test fail?",
+        TYPE_MS,
+    )
+    .wait(300)
+    .enter()
+    .wait(80);
+    s.ev(UiEvent::TreeChanged { tree: demo_tree(1) });
+    let since = Mono(s.now());
+    s.ev(UiEvent::Wait {
+        kind: WaitKind::FirstToken,
+        since,
+    })
+    .wait(500);
+    for piece in [
+        "The failing test is ",
+        "parse_empty_input. ",
+        "It calls parse(\"\")",
+        " and expects an empty list.\n",
+        "scan() returns Err(Empty) ",
+        "when the input has no tokens",
+    ] {
+        s.think(piece).wait(240);
+    }
+    s.ev(UiEvent::ToolStarted {
+        id: 1,
+        name: "shell".to_owned(),
+        command: Some("cargo test parser".to_owned()),
+    })
+    .wait(1_400);
+    s.ev(UiEvent::ToolFinished {
+        id: 1,
+        outcome: ToolOutcome::Done { exit: Some(101) },
+        took_ms: Some(1_380),
+    })
+    .wait(160);
+    request(s, 36_000, 0);
+    s.stream(EXPLAIN, 45);
+    // d) the approval: a diff, allowed once.
+    s.ev(UiEvent::ApprovalRequested {
+        id: 2,
+        tool: "edit".to_owned(),
+        ask: Ask::Diff {
+            path: "src/parse.rs".to_owned(),
+            diff: DIFF.to_owned(),
+        },
+        always: Some("edits under src/".to_owned()),
+    })
+    .wait(1_400);
+    s.code(KeyCode::Right).wait(500);
+    s.code(KeyCode::Left).wait(500);
+    s.typed("y").wait(160);
+    s.ev(UiEvent::ToolStarted {
+        id: 2,
+        name: "edit".to_owned(),
+        command: Some("src/parse.rs".to_owned()),
+    })
+    .wait(240);
+    s.ev(UiEvent::ToolFinished {
+        id: 2,
+        outcome: ToolOutcome::Done { exit: None },
+        took_ms: Some(38),
+    })
+    .wait(80);
+    request(s, 36_000, 0);
+    s.ev(UiEvent::ToolStarted {
+        id: 3,
+        name: "shell".to_owned(),
+        command: Some("cargo test parser".to_owned()),
+    })
+    .wait(1_100);
+    s.ev(UiEvent::ToolFinished {
+        id: 3,
+        outcome: ToolOutcome::Done { exit: Some(0) },
+        took_ms: Some(1_060),
+    })
+    .wait(80);
+    request(s, 36_000, 0);
+    s.stream(FIXED, 60);
+    // a) the good case: nearly everything was warm; one meter for the run's four requests.
+    s.usage(36_000, 312, UiVerdict::Met).ended(Stop::Done);
+    context(s, 44_000).wait(2_200);
+}
+
+/// c) the tree, with prices; b) an earlier turn edited into a branch; a) switching back pays its re-read.
+fn demo_branch(s: &mut Script) {
+    s.key(Key::ctrl('t')).wait(1_400);
+    s.code(KeyCode::Up).wait(900);
+    s.code(KeyCode::Up).wait(700);
+    s.code(KeyCode::Down).wait(700);
+    s.typed("e").wait(900);
+    s.typing(", and no unwraps", TYPE_MS).wait(700);
+    s.enter().wait(160);
+    s.ev(UiEvent::Forked {
+        from_turn: 2,
+        kept_tokens: Some(Tokens(30_000)),
+    });
+    s.ev(UiEvent::TreeChanged { tree: demo_tree(2) }).wait(400);
+    s.stream(
+        "Done: `main` now returns `Result<(), ParseError>` and the three `unwrap()` calls are `?`.",
+        50,
+    );
+    s.usage(30_000, 0, UiVerdict::Met).ended(Stop::Done);
+    context(s, 33_000).wait(1_800);
+    // a) the honest case: switching back re-reads what the other branch dropped.
+    s.key(Key::ctrl('t')).wait(900);
+    s.code(KeyCode::Up).wait(1_300);
+    s.enter().wait(160);
+    s.ev(UiEvent::TreeChanged { tree: demo_tree(3) });
+    s.typing("and the docs?", TYPE_MS)
+        .wait(200)
+        .enter()
+        .wait(80);
+    s.ev(UiEvent::TreeChanged { tree: demo_tree(4) });
+    let since = Mono(s.now());
+    s.ev(UiEvent::Wait {
+        kind: WaitKind::Engine {
+            reread: Tokens(14_000),
+        },
+        since,
+    })
+    .wait(2_300);
+    // The engine says the re-read is done; the first token follows.
+    s.ev(UiEvent::WaitEnded).wait(300);
+    s.stream(
+        "Updated `docs/parser.md`: empty input is an empty list.",
+        50,
+    );
+    s.usage(
+        30_000,
+        14_000,
+        UiVerdict::Displaced {
+            why: "branch switch".to_owned(),
+        },
+    )
+    .ended(Stop::Done);
+    context(s, 45_000).wait(2_400);
+}
+
+/// f) a stop mid-stream leaves a clean, marked partial answer.
+fn demo_stop(s: &mut Script) {
+    s.typing("now add a fuzz test", TYPE_MS)
+        .wait(200)
+        .enter()
+        .wait(80);
+    s.ev(UiEvent::TreeChanged { tree: demo_tree(5) }).wait(320);
+    s.stream(
+        "Here is a fuzz target that feeds `parse` random bytes and checks it never panics:\n\n```rust\nfuzz_target!(|data: &[u8]| {\n    if let Ok(src) = std::str::from_utf8(data) {\n        let _ = ",
+        45,
+    );
+    // The stop is a beat the eye can read: "stopping…" holds a second before the core's answer.
+    s.code(KeyCode::Esc).wait(1_000);
+    s.ended(Stop::Cancelled).wait(2_000);
 }

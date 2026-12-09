@@ -5,6 +5,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 · thought: It calls parse with an empty…
 ✗ shell cargo test parser  exit 101  1s
+
 The parser fails on the empty input
 case.
 
@@ -25,33 +26,35 @@ Here is the fix:
 그래서 빈 입력은 이제 빈 목록을
 돌려줍니다.
 
-█████░ 8.8k reused · 1.2k re-read
+███████████░  88% warm
+8.8k reused · 1.2k re-read
 
-⏎ send · ⇧⏎ newline · ^T tree
+────────────────────────────────────────
 ›
+  ⏎ send  ⇧⏎ newline  10k ctx · 88% warm
 --
-cursor (2, 11)
+cursor (2, 10)
 
 == styles, dark ==
-TrueColor: accent=Rgb(255, 159, 67) hot=Rgb(255, 214, 140) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Rgb(126, 200, 227) link=Rgb(126, 200, 227)
-Ansi256: accent=Indexed(214) hot=Indexed(222) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Indexed(117) link=Indexed(117)
-Ansi16: accent=Ansi(11) hot=Ansi(11) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
- 0: [0..2) dim [2..32) code
- 1: [0..2) dim [2..7) code
- 2: [0..2) dim [2..15) code
- 3: [0..2) dim [2..3) code
- 8: [0..5) accent [5..6) dim [11..21) dim [25..33) dim
-10: [0..29) dim
-11: [0..2) accent
+TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
+Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
+Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 0: [0..2) ash [2..15) code
+ 1: [0..2) ash [2..3) code
+ 6: [0..11) accent [11..12) cold [14..17) bold [17..22) ash
+ 7: [4..11) ash [11..14) faint [14..18) cold [18..26) ash
+ 9: [0..40) faint
+10: [0..2) accent+bold
+11: [4..8) ash [13..20) ash [25..29) ash [29..32) faint [32..35) cold [35..40) ash
 
 == styles, light ==
-TrueColor: accent=Rgb(176, 86, 0) hot=Rgb(204, 51, 0) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Rgb(0, 106, 140) link=Rgb(0, 106, 140)
-Ansi256: accent=Indexed(130) hot=Indexed(166) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Indexed(31) link=Indexed(31)
-Ansi16: accent=Ansi(3) hot=Ansi(1) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
- 0: [0..2) dim [2..32) code
- 1: [0..2) dim [2..7) code
- 2: [0..2) dim [2..15) code
- 3: [0..2) dim [2..3) code
- 8: [0..5) accent [5..6) dim [11..21) dim [25..33) dim
-10: [0..29) dim
-11: [0..2) accent
+TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
+Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
+Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
+ 0: [0..2) ash [2..15) code
+ 1: [0..2) ash [2..3) code
+ 6: [0..11) accent [11..12) cold [14..17) bold [17..22) ash
+ 7: [4..11) ash [11..14) faint [14..18) cold [18..26) ash
+ 9: [0..40) faint
+10: [0..2) accent+bold
+11: [4..8) ash [13..20) ash [25..29) ash [29..32) faint [32..35) cold [35..40) ash

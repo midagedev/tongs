@@ -1,6 +1,7 @@
 //! A reopened session's transcript, replayed from its journal into the UI (design §11.4: resume is the same function
-//! over the journal). The active path is turned into the messages a person would have seen: each typed prompt as if
-//! typed and sent, each answer as its deltas, its meter and its end, each call as its row.
+//! over the journal). The active path is turned into the events a person would have seen: each typed prompt as a
+//! restored message, each run's answers as their deltas and request counts, each call as its row, and the run closed
+//! as it ended, so a restored run draws its one meter as the live one did.
 //!
 //! Time comes from the journal: every entry is played at its own instant (`at`, the clock seat's), counted from the
 //! session's first entry, so a call's row shows how long it really ran: from its `started` entry, or for a call that
@@ -13,12 +14,13 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use tongs_core::engine::{Answer, CallId};
-use tongs_core::entry::{Class, Entry, EntryBody, Origin, ToolResult};
+use tongs_core::entry::{Class, Ended, Entry, EntryBody, Origin, ToolResult};
 use tongs_core::ids::EntryId;
+use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::tree::Tree;
-use tongs_tui::{Key, KeyCode, Mono, Msg, UiEvent};
+use tongs_tui::{Mono, Msg, Stop, ToolOutcome, UiEvent};
 
-use super::map::{meter, partial_end, unreadable};
+use super::map::{unreadable, usage_event};
 
 /// The transcript's messages, and the UI instant its last one was played at (the live clock starts after it).
 #[derive(Debug, Default)]
@@ -60,6 +62,8 @@ struct Player<'a> {
     next: u64,
     /// The last entry's instant.
     last: Option<u64>,
+    /// A run is open on screen: its answers come until the next typed message or the transcript's end closes it.
+    open: bool,
 }
 
 impl Player<'_> {
@@ -76,8 +80,31 @@ impl Player<'_> {
         self.out.messages.push(Msg::Event(event));
     }
 
-    /// An answer's text and reasoning.
-    fn answer(&mut self, answer: &Answer) {
+    /// Opens a run on screen when none is.
+    fn run(&mut self) {
+        if !self.open {
+            self.open = true;
+            self.event(UiEvent::TurnStarted);
+        }
+    }
+
+    /// Closes the open run with `stop`.
+    fn close(&mut self, stop: Stop) {
+        if self.open {
+            self.open = false;
+            self.event(UiEvent::TurnEnded { stop });
+        }
+    }
+
+    /// Ends the open run with a refusal row (which ends it on screen).
+    fn refuse(&mut self, event: UiEvent) {
+        self.open = false;
+        self.event(event);
+    }
+
+    /// An answer's text and reasoning, and its request's counts.
+    fn answer(&mut self, answer: &Answer, usage: &Usage, verdict: &Verdict) {
+        self.run();
         if !answer.reasoning.is_empty() {
             self.event(UiEvent::ReasoningDelta {
                 text: answer.reasoning.clone(),
@@ -88,6 +115,7 @@ impl Player<'_> {
                 text: answer.text.clone(),
             });
         }
+        self.event(usage_event(usage, verdict));
         self.calls = answer
             .calls
             .iter()
@@ -114,7 +142,8 @@ impl Player<'_> {
         started.or(self.last).unwrap_or(self.origin)
     }
 
-    /// A call's result.
+    /// A call's result: its row, opened where the call began and closed with its outcome; the time is the journal's,
+    /// for a call that ran.
     fn tool(&mut self, call_id: &CallId, result: &ToolResult, at: u64, answer: Option<EntryId>) {
         let call = self.calls.iter().find(|call| &call.id == call_id);
         let (tool, detail) = call.map_or_else(
@@ -128,29 +157,10 @@ impl Player<'_> {
         let ran = matches!(result, ToolResult::Output { .. } | ToolResult::Interrupted)
             || (matches!(result, ToolResult::Cancelled)
                 && answer.is_some_and(|answer| self.tree.started(answer, call_id)));
-        if !ran {
-            match result {
-                ToolResult::Error { name, .. } => self.event(UiEvent::Refusal {
-                    reason: format!("{}: {what}", name.as_str()),
-                    next_step: "the model was told why".to_owned(),
-                }),
-                ToolResult::Rejected { why } => self.event(UiEvent::Refusal {
-                    reason: format!("rejected: {what}"),
-                    next_step: why.as_ref().map_or_else(
-                        || "the model was told".to_owned(),
-                        |why| format!("the model was told: {why}"),
-                    ),
-                }),
-                ToolResult::Output { .. }
-                | ToolResult::Cancelled
-                | ToolResult::NotRun
-                | ToolResult::Interrupted => {}
-            }
-            return;
-        }
+        self.run();
         self.next += 1;
         let id = self.next;
-        let began = self.began(answer, call_id);
+        let began = if ran { self.began(answer, call_id) } else { at };
         self.at(began);
         self.event(UiEvent::ToolStarted {
             id,
@@ -158,22 +168,27 @@ impl Player<'_> {
             command: detail,
         });
         self.at(at);
-        match result {
-            ToolResult::Output { exit, .. } => {
-                self.event(UiEvent::ToolFinished { id, exit: *exit });
-            }
-            ToolResult::Interrupted => {
-                self.event(UiEvent::TurnEnded);
-                self.event(UiEvent::Refusal {
-                    reason: format!("interrupted: {what} was running when its run ended"),
-                    next_step: "its effect is unknown: look at the work folder before asking again"
-                        .to_owned(),
-                });
-            }
-            ToolResult::Cancelled
-            | ToolResult::Error { .. }
-            | ToolResult::Rejected { .. }
-            | ToolResult::NotRun => self.event(UiEvent::TurnEnded),
+        let outcome = match result {
+            ToolResult::Output { exit, .. } => ToolOutcome::Done { exit: *exit },
+            ToolResult::Error { name, .. } => ToolOutcome::Failed {
+                name: name.as_str().to_owned(),
+            },
+            ToolResult::Rejected { .. } => ToolOutcome::Rejected,
+            ToolResult::Cancelled => ToolOutcome::Cancelled,
+            ToolResult::NotRun => ToolOutcome::NotRun,
+            ToolResult::Interrupted => ToolOutcome::Interrupted,
+        };
+        self.event(UiEvent::ToolFinished {
+            id,
+            outcome,
+            took_ms: ran.then(|| at.saturating_sub(began)),
+        });
+        if matches!(result, ToolResult::Interrupted) {
+            self.refuse(UiEvent::Refusal {
+                reason: format!("interrupted: {what} was running when its run ended"),
+                next_step: "its effect is unknown: look at the work folder before asking again"
+                    .to_owned(),
+            });
         }
     }
 
@@ -184,35 +199,30 @@ impl Player<'_> {
             EntryBody::User(user) => {
                 if user.origin == Origin::Typed {
                     self.at(at);
-                    // The prompt is echoed as the composer echoes a send: the UI must be idle to take it.
-                    self.event(UiEvent::TurnEnded);
-                    self.out.messages.push(Msg::Paste {
+                    self.close(Stop::Done);
+                    self.event(UiEvent::UserMessage {
                         text: user.text.clone(),
                     });
-                    self.out.messages.push(Msg::Key(Key::plain(KeyCode::Enter)));
                 }
             }
             EntryBody::Assistant(assistant) => {
                 self.at(at);
-                self.event(UiEvent::TurnStarted);
-                self.answer(&assistant.answer);
-                if let Some(usage) = meter(&assistant.usage, &assistant.verdict) {
-                    self.event(usage);
-                }
-                self.event(UiEvent::TurnEnded);
+                self.answer(&assistant.answer, &assistant.usage, &assistant.verdict);
                 *answer = Some(entry.id);
             }
             EntryBody::Partial(partial) => {
                 self.at(at);
-                self.event(UiEvent::TurnStarted);
-                self.answer(&partial.answer);
-                self.event(UiEvent::TurnEnded);
-                self.event(partial_end(&partial.ended));
+                self.answer(&partial.answer, &UNREPORTED, &Verdict::NotReported);
+                match partial_end(&partial.ended) {
+                    Some(refusal) => self.refuse(refusal),
+                    None => self.close(Stop::Cancelled),
+                }
             }
             EntryBody::Refused(refused) => {
                 self.at(at);
-                self.event(UiEvent::TurnEnded);
-                self.event(unreadable(
+                self.run();
+                self.event(usage_event(&UNREPORTED, &Verdict::NotReported));
+                self.refuse(unreadable(
                     &refused.error,
                     "tongs asked the model once more",
                 ));
@@ -226,6 +236,44 @@ impl Player<'_> {
         }
         self.last = Some(at);
     }
+}
+
+/// The counts of a request no count came for.
+const UNREPORTED: Usage = Usage {
+    reused: Reused::NotReported,
+    completion: None,
+};
+
+/// The refusal row of an answer that did not finish, as a journal's `partial` entry names its end; `None` for a
+/// cancel, which is the person's own act and closes the run with the calm stop mark instead.
+pub(crate) fn partial_end(ended: &Ended) -> Option<UiEvent> {
+    let (reason, next_step) = match ended {
+        Ended::Cancelled => return None,
+        Ended::Cut => (
+            "cut: the answer stopped before its end".to_owned(),
+            "send a message to go on",
+        ),
+        Ended::StreamError { error } => (
+            format!(
+                "stream_error: {} ({})",
+                error.message,
+                error.kind.as_deref().unwrap_or("no type")
+            ),
+            "send a message to go on",
+        ),
+        Ended::Malformed { what } => (
+            format!("malformed: the server sent bytes that are not a chat stream: {what}"),
+            "check the endpoint",
+        ),
+        Ended::FirstTokenTimeout { waited } => (
+            format!("first_token_timeout: no first token in {} ms", waited.get()),
+            "send a message to try again",
+        ),
+    };
+    Some(UiEvent::Refusal {
+        reason,
+        next_step: next_step.to_owned(),
+    })
 }
 
 /// The messages that put `tree`'s active path on screen (see [`replay_entries`]).
@@ -245,6 +293,7 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
         calls: Vec::new(),
         next: 0,
         last: None,
+        open: false,
     };
     let mut answer = None;
     for entry in path {
@@ -257,7 +306,7 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
             player.entry(off, &mut answer);
         }
     }
-    player.event(UiEvent::TurnEnded);
+    player.close(Stop::Done);
     player.out
 }
 

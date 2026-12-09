@@ -1,5 +1,5 @@
-//! The overlay's tree, the move's rule and replay, and the resume card, read from real sessions: two turns run
-//! through the harness against the fake server (no tools), with and without a reuse fact.
+//! The overlay's tree, a switch's replay, and the resume card, read from real sessions: two turns run through the
+//! harness against the fake server (no tools), with and without a reuse fact.
 
 use std::fs;
 use std::path::PathBuf;
@@ -13,9 +13,9 @@ use tongs_core::ids::RandomIds;
 use tongs_core::run::{Harness, HarnessConfig, Session, SessionSpec, UserInput};
 use tongs_core::store::DirStore;
 use tongs_fake::{FakeServer, Profile, Reply};
-use tongs_tui::{Msg, NodeId, UiEvent};
+use tongs_tui::{Msg, Price, UiEvent};
 
-use super::{Moved, Target, drawn, refreshed, resume_card, shown};
+use super::{Moved, Target, refreshed, resume_card, shown};
 
 /// A directory of its own under the system's temporary one, removed at the end.
 struct Dir(PathBuf);
@@ -83,60 +83,87 @@ fn labels(shown: &super::Shown) -> Vec<(u64, Option<u64>, String)> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_overlay_lists_the_priced_places_and_what_each_does() {
+async fn the_overlay_lists_a_node_a_turn_and_what_each_does() {
     let dir = Dir::new("priced");
     let (session, _fake) = two_turns(&dir, Some("live-append:1"), &[]).await;
     let view = session.tree().unwrap();
     let prices = session.prices().unwrap();
     let shown = shown(&view, &prices);
     let listed = labels(&shown);
-    let names: Vec<&str> = listed.iter().map(|(_, _, label)| label.as_str()).collect();
-    // The root's list was never sent on its own, so no count prices it (not_reported); the first message's edit
-    // point is the root, so it is left out with it.
+    let names: Vec<&str> = listed
+        .iter()
+        .skip(1)
+        .map(|(_, _, label)| label.as_str())
+        .collect();
     assert_eq!(
         names,
-        ["First.", "you: two", "Second."],
-        "the priced places, in journal order: {listed:?}"
+        ["one", "two"],
+        "after the root, one node a turn, named by its message: {listed:?}"
     );
-    let first = listed.first().unwrap();
+    let [root, one, two] = shown.snapshot.nodes.as_slice() else {
+        panic!("the root and two turns: {listed:?}");
+    };
     assert_eq!(
-        first.1, None,
-        "a node whose ancestors are left out is a root"
+        (root.parent, one.parent, two.parent),
+        (None, Some(root.id), Some(one.id)),
+        "each turn hangs off the one before it"
     );
-    assert!(
-        listed.iter().skip(1).all(|(_, parent, _)| parent.is_some()),
-        "every other node hangs off a listed one: {listed:?}"
-    );
-    let active = shown.snapshot.active;
     assert_eq!(
-        shown.snapshot.nodes.last().map(|node| node.id),
-        Some(active),
-        "the last answer is where the conversation is"
+        (root.turn, one.turn, two.turn),
+        (0, 1, 2),
+        "the root is turn 0"
+    );
+    assert_eq!(
+        shown.snapshot.active, two.id,
+        "the conversation is at the last turn"
+    );
+    assert_eq!(
+        (
+            root.prompt.as_deref(),
+            one.prompt.as_deref(),
+            two.prompt.as_deref()
+        ),
+        (None, Some("one"), Some("two")),
+        "a turn's prompt is its message whole; the root has none"
     );
     assert!(
-        !shown.choices.contains_key(&active),
-        "choosing the active node does nothing"
+        one.tokens.is_some() && two.tokens > one.tokens,
+        "a turn's tokens are the engine's counts of its path: {one:?} {two:?}"
     );
-    let two = &shown.snapshot.nodes[1];
     assert!(
-        matches!(&shown.choices[&two.id].target, Target::Edit { text, .. } if text == "two"),
-        "a user message is edited, its text in the editor"
+        one.price.reread.is_some(),
+        "with the reuse fact, an answer's move is priced: {one:?}"
     );
-    let first_answer = &shown.choices[&NodeId(first.0)];
-    assert!(
-        matches!(first_answer.target, Target::Branch(_)),
-        "an answer no head names is branched at"
+    assert_eq!(
+        root.price,
+        Price::default(),
+        "the root's list was never sent on its own, so no count prices it: unknown, and listed"
     );
-    assert!(first_answer.retry.is_some(), "an answer can be retried");
+    let first = &shown.choices[&one.id];
     assert!(
-        shown.snapshot.nodes.iter().all(|node| node.turn > 0),
-        "turns are counted from 1"
+        matches!(first.target, Target::Branch(_)),
+        "a turn no head names is branched at"
+    );
+    assert!(first.edit.is_some(), "a turn's message can be edited");
+    assert!(
+        matches!(first.retry, Some((_, 0))),
+        "an answer can be retried; the new answer is a turn beside it, after the turn before it: {first:?}"
+    );
+    assert!(
+        matches!(&shown.choices[&two.id].target, Target::Switch(head) if head.as_str() == "main"),
+        "the head that names a node is switched to"
+    );
+    let start = &shown.choices[&root.id];
+    assert_eq!(
+        (start.edit, start.retry),
+        (None, None),
+        "the root has no message to edit and no answer to retry"
     );
     assert_eq!(shown.unused, Some(HeadName::new("b1").unwrap()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn without_a_reuse_fact_only_the_active_node_is_listed() {
+async fn without_a_reuse_fact_every_node_is_listed_with_its_price_unknown() {
     let dir = Dir::new("unpriced");
     let (session, _fake) = two_turns(&dir, None, &[]).await;
     let view = session.tree().unwrap();
@@ -145,20 +172,58 @@ async fn without_a_reuse_fact_only_the_active_node_is_listed() {
     assert_eq!(
         labels(&shown)
             .into_iter()
+            .skip(1)
             .map(|(_, _, label)| label)
             .collect::<Vec<_>>(),
-        ["Second."],
-        "no price is known, so no move is offered; the active node is shown as here"
+        ["one", "two"],
+        "an unknown price leaves no node out"
     );
-    assert!(shown.choices.is_empty(), "nothing to choose");
     assert!(
-        resume_card(&view, &prices).is_none(),
-        "no card with an unknown price"
+        shown
+            .snapshot
+            .nodes
+            .iter()
+            .all(|node| node.price == Price::default()),
+        "every price is unknown, never a number: {:?}",
+        shown.snapshot.nodes
+    );
+    assert_eq!(shown.choices.len(), 3, "and every node can still be chosen");
+    assert_eq!(
+        resume_card(&view, &prices),
+        UiEvent::Resumed {
+            turns: 2,
+            warm: None,
+            will_reread: None,
+            seconds: None
+        },
+        "the card says the engine's state is unknown"
+    );
+}
+
+#[test]
+fn a_price_with_no_floor_is_the_whole_prompt_at_most_and_one_not_known_is_unknown() {
+    use tongs_core::run::Price as CorePrice;
+    use tongs_core::units::Tokens as CoreTokens;
+    assert_eq!(
+        super::ui_price(&CorePrice::NoFloor {
+            prompt: CoreTokens::new(40),
+            time: None,
+        }),
+        Price {
+            reread: Some(tongs_tui::Tokens(40)),
+            seconds: None,
+        },
+        "no floor: the whole prompt, at most"
+    );
+    assert_eq!(
+        super::ui_price(&CorePrice::NotReported),
+        Price::default(),
+        "not reported: unknown"
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_branch_draws_a_rule_at_its_turn_and_a_switch_replays_the_other_path() {
+async fn a_move_replays_the_path_it_went_to_past_the_parting_and_a_branch_back_replays_nothing() {
     let dir = Dir::new("moves");
     let (session, _fake) = two_turns(&dir, Some("live-append:1"), &["Other second."]).await;
     let view = session.tree().unwrap();
@@ -168,28 +233,31 @@ async fn a_branch_draws_a_rule_at_its_turn_and_a_switch_replays_the_other_path()
         .find(|node| node.label == "First.")
         .unwrap()
         .id;
+    let main_tip = view.tree().head(view.active());
     let b1 = HeadName::new("b1").unwrap();
     session.branch(first_answer, b1.clone()).await.unwrap();
     let view = session.tree().unwrap();
+    let prices = session.prices().unwrap();
     let price = session.price(first_answer).unwrap().unwrap();
-    let branched = drawn(
+    let branched = refreshed(
         &view,
-        &Moved::Branched {
-            at: first_answer,
+        &prices,
+        Some(&Moved::Branched {
             price,
-        },
-    );
-    assert_eq!(
-        branched.rule,
-        Some(UiEvent::Forked {
-            from_turn: 1,
-            kept_tokens: super::kept(&price).unwrap(),
+            from: main_tip,
         }),
-        "the rule names the turn the branch starts after"
+        false,
     );
     assert!(
-        branched.replay.messages.is_empty(),
-        "a branch's path is the old one cut short: nothing to replay"
+        branched
+            .replay
+            .is_some_and(|replay| replay.messages.is_empty()),
+        "a branch back along the path on screen is the old path cut short: nothing to replay"
+    );
+    assert_eq!(
+        branched.tip,
+        Some(first_answer),
+        "the next move starts from the branch's tip"
     );
     session
         .prompt(UserInput::typed("two again"), CancellationToken::new())
@@ -199,40 +267,74 @@ async fn a_branch_draws_a_rule_at_its_turn_and_a_switch_replays_the_other_path()
     session.switch(&main).await.unwrap();
     let view = session.tree().unwrap();
     let prices = session.prices().unwrap();
-    let tip = view.tree().head(&main).unwrap();
-    let price = prices
-        .iter()
-        .find_map(|(id, price)| (*id == tip).then_some(*price))
-        .unwrap();
-    let switched = drawn(
+    let switched = refreshed(
         &view,
-        &Moved::Switched {
-            from: b1,
+        &prices,
+        Some(&Moved::Switched {
+            from: b1.clone(),
             head: main,
-            price,
-        },
+        }),
+        true,
     );
-    assert!(
-        matches!(switched.rule, Some(UiEvent::Forked { from_turn: 1, .. })),
-        "the paths part after turn 1: {:?}",
-        switched.rule
-    );
-    let pasted: Vec<&str> = switched
-        .replay
+    let replay = switched.replay.unwrap();
+    let sent: Vec<&str> = replay
         .messages
         .iter()
         .filter_map(|message| {
-            if let Msg::Paste { text } = message {
+            if let Msg::Event(UiEvent::UserMessage { text }) = message {
                 Some(text.as_str())
             } else {
                 None
             }
         })
         .collect();
-    assert_eq!(pasted, ["two"], "main's turn past the parting is replayed");
-    let card = refreshed(&view, &prices, None, true).card;
+    assert_eq!(sent, ["two"], "main's turn past the parting is replayed");
+
+    // A branch onto the other path, at b1's answer, from main's tip: b1's turn past the parting is replayed.
+    let b1_tip = view.tree().head(&b1).unwrap();
+    let from = view.tree().head(view.active());
+    session
+        .branch(b1_tip, HeadName::new("b2").unwrap())
+        .await
+        .unwrap();
+    let view = session.tree().unwrap();
+    let prices = session.prices().unwrap();
+    let price = session.price(b1_tip).unwrap().unwrap();
+    let across = refreshed(
+        &view,
+        &prices,
+        Some(&Moved::Branched { price, from }),
+        false,
+    );
+    let across: Vec<String> = across
+        .replay
+        .unwrap()
+        .messages
+        .into_iter()
+        .filter_map(|message| {
+            if let Msg::Event(UiEvent::UserMessage { text }) = message {
+                Some(text)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        across,
+        ["two again"],
+        "a branch onto another path replays it past the parting"
+    );
     assert!(
-        matches!(card, Some(UiEvent::Resumed { turns: 2, .. })),
-        "the card counts main's turns: {card:?}"
+        matches!(switched.card, Some(UiEvent::Resumed { turns: 2, .. })),
+        "the card counts main's turns: {:?}",
+        switched.card
+    );
+    assert_eq!(
+        switched.title, "one",
+        "the session is named by its first message"
+    );
+    assert!(
+        switched.used.is_some(),
+        "the active path's tokens are counted"
     );
 }

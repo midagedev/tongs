@@ -1,14 +1,18 @@
 //! The conversation tree as the chat shows it: the core's [`TreeView`] and its prices made into the UI's
-//! [`TreeSnapshot`], what choosing each node does, the rule drawn when the active head moves, and the resume card.
+//! [`TreeSnapshot`], what each node's keys do, what a move puts on screen, and the resume card.
 //!
-//! - **Nodes.** The overlay lists the places a conversation can stand: the root and other headers, each typed user
-//!   message, and each answer that waits on no call. A tool call's halfway points are left out; a listed node hangs
-//!   off its nearest listed ancestor.
-//! - **Choosing.** Enter on an answer or a header goes there: a switch when a head names it, else a new head at it.
-//!   Enter on a user message is edit-and-resend: a new head at the entry before the message, and the message's text in
-//!   the composer. `r` on an answer retries it: a new head where its request ended, and the request sent again.
-//! - **Prices.** Each node carries what its move would read again: the node's own price, and for a user message the
-//!   price at its edit point. A price the core does not know is never shown as a number ([`ui_price`]).
+//! - **Nodes.** A UI node is a turn: the place its run ended, where the conversation can stand. The overlay lists the
+//!   root and each entry whose turn goes on in none of its path children: a turn's last answer, or the call or the
+//!   message a stopped run ended at. The entries inside a turn (its message, the answers that called tools, the
+//!   calls) are left out; a listed node hangs off its nearest listed ancestor, so its parent is the turn before it.
+//! - **Words.** A node's label is its turn's message (the root's is its own), and its prompt is the turn's typed
+//!   messages whole, which an edit sends again in their place.
+//! - **Keys.** Enter goes to the node: a switch when a head names it, else a new head at it. `e` edits its turn's
+//!   prompt: a new head at the entry before the turn's messages, and the edited text sent there. `r` on an answer
+//!   retries it: a new head where its request ended, and the request sent again.
+//! - **Prices.** Each node carries what a move to it would read again, an upper bound (the engine may keep more than
+//!   the reuse fact backs); a price the core does not know is shown as unknown, never as a number ([`ui_price`]), and
+//!   its node stays listed and reachable.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -23,30 +27,26 @@ use tongs_tui::{NodeId, Price as TreePrice, Tokens, TreeNode, TreeSnapshot, UiEv
 
 use super::restore::{Replay, replay_entries};
 
-/// What choosing a node with Enter does.
+/// Where Enter on a node goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     /// Make this head the active one: the node is its entry.
     Switch(HeadName),
     /// Make a new head at the entry and stand there: the next message continues from it.
     Branch(EntryId),
-    /// Edit-and-resend of a user message: a new head at `at`, the entry before the message, and `text` in the
-    /// composer to edit and send.
-    Edit {
-        /// Where the new head is made.
-        at: EntryId,
-        /// The message's text.
-        text: String,
-    },
 }
 
-/// What a node of the overlay does.
+/// What a node's keys do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Choice {
     /// Enter.
     pub(crate) target: Target,
-    /// `r`: where a retry of the node's answer branches; `None` for a node that is not an answer.
-    pub(crate) retry: Option<EntryId>,
+    /// `e`: where an edit of the turn's prompt branches; `None` for a node with no typed message (the root).
+    pub(crate) edit: Option<EntryId>,
+    /// `r`: where a retry of the node's answer branches, and the turn the new branch starts after (the fork rule
+    /// names it): the one before the node's, as for an edit, since the new answer is a turn beside the old one;
+    /// `None` for a node that is not an answer.
+    pub(crate) retry: Option<(EntryId, u32)>,
 }
 
 /// The tree as the overlay shows it, and what its nodes do.
@@ -54,21 +54,21 @@ pub(crate) struct Choice {
 pub(crate) struct Shown {
     /// What the UI draws.
     pub(crate) snapshot: TreeSnapshot,
-    /// What each node does; the active node has none.
+    /// What each node does.
     pub(crate) choices: BTreeMap<NodeId, Choice>,
     /// The name the next new head takes.
     pub(crate) unused: Option<HeadName>,
 }
 
-/// The active head moved: what the event said, kept until the tree after it is read.
+/// The active head moved: what the event said, kept until the move's job returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Moved {
     /// A new head at `at` (`Event::Branched`).
     Branched {
-        /// The entry it names.
-        at: EntryId,
         /// What the next request on it reads again.
         price: Price,
+        /// The tip of the path on screen before the move; `None` before the tree was first read.
+        from: Option<EntryId>,
     },
     /// Another head is active (`Event::HeadSwitched`).
     Switched {
@@ -76,27 +76,21 @@ pub(crate) enum Moved {
         from: HeadName,
         /// The head now active.
         head: HeadName,
-        /// What the next request on it reads again.
-        price: Price,
     },
 }
 
 impl Moved {
-    /// The move `event` announces; `None` for any other event.
-    pub(crate) fn of(event: &Event) -> Option<Self> {
-        if let Event::Branched { at, price, .. } = event {
+    /// The move `event` announces, made from the path whose tip is `from`; `None` for any other event.
+    pub(crate) fn of(event: &Event, from: Option<EntryId>) -> Option<Self> {
+        if let Event::Branched { price, .. } = event {
             Some(Self::Branched {
-                at: *at,
                 price: *price,
+                from,
             })
-        } else if let Event::HeadSwitched {
-            from, head, price, ..
-        } = event
-        {
+        } else if let Event::HeadSwitched { from, head, .. } = event {
             Some(Self::Switched {
                 from: from.clone(),
                 head: head.clone(),
-                price: *price,
             })
         } else {
             None
@@ -104,15 +98,22 @@ impl Moved {
     }
 }
 
-/// A refresh's result: the overlay's tree, what a move puts on screen, and the resume card.
+/// A refresh's result: the overlay's tree, what a switch puts on screen, the resume card, and the status line's
+/// facts.
 #[derive(Debug, Default)]
 pub(crate) struct Refreshed {
     /// The overlay's tree.
     pub(crate) shown: Shown,
-    /// What the move the refresh was asked for puts on screen.
-    pub(crate) drawn: Option<Drawn>,
-    /// The resume card, when it was asked for and its price is known.
+    /// The entries of the path a move went to, past where it parts from the old one, played as on a reopen.
+    pub(crate) replay: Option<Replay>,
+    /// The tip of the active path: where the next move starts from.
+    pub(crate) tip: Option<EntryId>,
+    /// The resume card, when it was asked for.
     pub(crate) card: Option<UiEvent>,
+    /// The session's title; empty until it has one.
+    pub(crate) title: String,
+    /// The tokens of the active path, where a count covers it.
+    pub(crate) used: Option<Tokens>,
 }
 
 /// A refresh's result from the tree read and its prices (pure; the runtime reads both off the loop's thread).
@@ -122,36 +123,33 @@ pub(crate) fn refreshed(
     moved: Option<&Moved>,
     card: bool,
 ) -> Refreshed {
+    let tip = view.tree().head(view.active());
     Refreshed {
         shown: shown(view, prices),
-        drawn: moved.map(|moved| drawn(view, moved)),
-        card: card.then(|| resume_card(view, prices)).flatten(),
+        replay: moved.and_then(|moved| switched(view, moved)),
+        tip,
+        card: card.then(|| resume_card(view, prices)),
+        title: view.card().title.clone(),
+        used: tip
+            .and_then(|tip| view.node(tip))
+            .and_then(|node| node.tokens)
+            .map(|tokens| Tokens(tokens.get())),
     }
 }
 
-/// What the screen gets after a move: the rule where the paths part, and the turns of the new path past it.
-#[derive(Debug, Default)]
-pub(crate) struct Drawn {
-    /// The fork rule; `None` when the core does not know what the engine keeps.
-    pub(crate) rule: Option<UiEvent>,
-    /// The entries of the new path past the parting, played as on a reopen; empty after a branch, whose path is the
-    /// old one cut short.
-    pub(crate) replay: Replay,
-}
-
-/// The UI's price of a move, when the core knows it: what it reads again (all of it with no floor) and that in
-/// seconds when the engine's rate is a fact. `None` for a price the core does not know (`not_reported`, `unknown`):
-/// the UI's price has no unknown yet, so such a node is left out of the overlay rather than shown with a number.
-pub(crate) fn ui_price(price: &Price) -> Option<TreePrice> {
+/// The UI's price of a move: what it reads again at most (all of the prompt with no floor), and that in seconds when
+/// the engine's rate is a fact; unknown (`reread: None`) for a price the core does not know (`not_reported`,
+/// `unknown`).
+pub(crate) fn ui_price(price: &Price) -> TreePrice {
     let (reread, time) = match price {
-        Price::Floor { reread, time, .. } => (*reread, *time),
-        Price::NoFloor { prompt, time } => (*prompt, *time),
-        Price::NotReported | Price::Unknown { .. } => return None,
+        Price::Floor { reread, time, .. } => (Some(*reread), *time),
+        Price::NoFloor { prompt, time } => (Some(*prompt), *time),
+        Price::NotReported | Price::Unknown { .. } => (None, None),
     };
-    Some(TreePrice {
-        reread: Tokens(reread.get()),
+    TreePrice {
+        reread: reread.map(|tokens| Tokens(tokens.get())),
         seconds: time.map(seconds),
-    })
+    }
 }
 
 /// What the engine keeps warm for a move: the floor, or none with no floor; `None` when the core does not know.
@@ -173,7 +171,7 @@ fn node_id(index: usize) -> NodeId {
     NodeId(u64::try_from(index).unwrap_or(u64::MAX))
 }
 
-/// The text of a typed user message, for the overlay to list and the editor to take; `None` for any other entry.
+/// The text of a typed user message; `None` for any other entry.
 fn typed(tree: &Tree, id: EntryId) -> Option<&str> {
     if let EntryBody::User(user) = &tree.get(id)?.body
         && user.origin == Origin::Typed
@@ -184,112 +182,123 @@ fn typed(tree: &Tree, id: EntryId) -> Option<&str> {
     }
 }
 
-/// Whether the overlay lists `node`: a header, a typed user message, or an answer that waits on no call.
-fn listed(tree: &Tree, node: &Node) -> bool {
+/// Whether the overlay lists `node`, given whether a path child goes on in its turn: a header, or an entry its turn
+/// ends at.
+const fn listed(node: &Node, continued: bool) -> bool {
     match node.kind {
         Kind::Header => true,
-        Kind::User => typed(tree, node.id).is_some(),
-        Kind::Assistant => node.waiting == 0,
-        Kind::Tool
-        | Kind::Partial
-        | Kind::Refused
-        | Kind::Head
-        | Kind::Started
-        | Kind::Fact
-        | Kind::Policy => false,
+        Kind::User | Kind::Assistant | Kind::Tool => !continued,
+        Kind::Partial | Kind::Refused | Kind::Head | Kind::Started | Kind::Fact | Kind::Policy => {
+            false
+        }
     }
 }
 
-/// What choosing `node` does, and where its price is read: the node itself, or a user message's edit point.
-fn choice(tree: &Tree, node: &Node) -> Option<(Choice, EntryId)> {
-    if node.kind == Kind::User {
-        let at = tree.edit_point(node.id)?;
-        let text = typed(tree, node.id)?.to_owned();
-        return Some((
-            Choice {
-                target: Target::Edit { at, text },
-                retry: None,
-            },
-            at,
-        ));
+/// A turn's typed messages, oldest first, walked up from `from` while the turn lasts.
+fn turn_messages(
+    view: &TreeView,
+    from: EntryId,
+    turn: u32,
+    parents: &BTreeMap<EntryId, (Option<EntryId>, u32)>,
+) -> Vec<EntryId> {
+    let mut messages = Vec::new();
+    let mut at = Some(from);
+    while let Some(id) = at {
+        let Some(&(parent, entry_turn)) = parents.get(&id) else {
+            break;
+        };
+        if entry_turn != turn {
+            break;
+        }
+        if typed(view.tree(), id).is_some() {
+            messages.push(id);
+        }
+        at = parent;
     }
-    let target = node
-        .heads
-        .first()
-        .map_or(Target::Branch(node.id), |head| Target::Switch(head.clone()));
-    let retry = (node.kind == Kind::Assistant)
-        .then(|| tree.retry_point(node.id))
-        .flatten();
-    Some((Choice { target, retry }, node.id))
+    messages.reverse();
+    messages
 }
 
-/// The overlay's tree: the listed nodes with a known price, each under its nearest listed ancestor, and the active
-/// node (the active head's entry, or its nearest listed ancestor), which is listed whatever its price, as the UI
-/// shows it as "here".
+/// The overlay's tree: the listed nodes, each under its nearest listed ancestor, every one with its price (unknown
+/// where the core does not know it), and the active node: the active head's entry, or its nearest listed ancestor.
 pub(crate) fn shown(view: &TreeView, prices: &[(EntryId, Price)]) -> Shown {
     let tree = view.tree();
     let nodes = view.nodes();
     let by_entry: BTreeMap<EntryId, &Price> =
         prices.iter().map(|(id, price)| (*id, price)).collect();
-    // The nearest listed ancestor-or-self of each entry, whatever its price, to find the active node.
-    let mut nearest: BTreeMap<EntryId, usize> = BTreeMap::new();
-    for (index, node) in nodes.iter().enumerate() {
-        let up = node.parent.and_then(|parent| nearest.get(&parent).copied());
-        if listed(tree, node) {
-            nearest.insert(node.id, index);
-        } else if let Some(up) = up {
-            nearest.insert(node.id, up);
-        }
-    }
-    let active = tree
-        .head(view.active())
-        .and_then(|tip| nearest.get(&tip).copied());
+    let parents: BTreeMap<EntryId, (Option<EntryId>, u32)> = nodes
+        .iter()
+        .map(|node| (node.id, (node.parent, node.turn)))
+        .collect();
+    // The entries a path child goes on from in the same turn.
+    let continued: std::collections::BTreeSet<EntryId> = nodes
+        .iter()
+        .filter_map(|node| {
+            let parent = node.parent?;
+            (parents.get(&parent).map(|&(_, turn)| turn) == Some(node.turn)).then_some(parent)
+        })
+        .collect();
     let mut shown = Shown {
         unused: tree.unused_head(),
         ..Shown::default()
     };
-    // The nearest node the overlay keeps, of each entry.
+    // The nearest listed ancestor-or-self of each entry.
     let mut kept: BTreeMap<EntryId, NodeId> = BTreeMap::new();
     for (index, node) in nodes.iter().enumerate() {
         let up = node.parent.and_then(|parent| kept.get(&parent).copied());
-        let here = active == Some(index);
-        let entry = listed(tree, node)
-            .then(|| choice(tree, node))
-            .flatten()
-            .and_then(|(choice, at)| {
-                let price = by_entry.get(&at).and_then(|price| ui_price(price));
-                match (price, here) {
-                    (Some(price), _) => Some((Some(choice), price)),
-                    // The UI writes "here" for the active node, never its price.
-                    (None, true) => Some((None, TreePrice::default())),
-                    (None, false) => None,
-                }
-            });
-        let Some((choice, price)) = entry else {
+        if !listed(node, continued.contains(&node.id)) {
             if let Some(up) = up {
                 kept.insert(node.id, up);
             }
             continue;
-        };
+        }
         let id = node_id(index);
         kept.insert(node.id, id);
-        let label = if node.kind == Kind::User {
-            format!("you: {}", node.label)
+        let messages = if node.kind == Kind::Header {
+            Vec::new()
         } else {
-            node.label.clone()
+            turn_messages(view, node.id, node.turn, &parents)
         };
+        let texts: Vec<&str> = messages
+            .iter()
+            .filter_map(|&message| typed(tree, message))
+            .collect();
+        let label = messages
+            .first()
+            .and_then(|&first| view.node(first))
+            .map_or_else(|| node.label.clone(), |first| first.label.clone());
         shown.snapshot.nodes.push(TreeNode {
             id,
             parent: up,
             label,
             turn: node.turn,
-            price,
+            tokens: node.tokens.map(|tokens| Tokens(tokens.get())),
+            price: by_entry
+                .get(&node.id)
+                .map_or_else(TreePrice::default, |price| ui_price(price)),
+            prompt: (!texts.is_empty()).then(|| texts.join("\n")),
         });
-        if here {
-            shown.snapshot.active = id;
-        } else if let Some(choice) = choice {
-            shown.choices.insert(id, choice);
-        }
+        let retry = (node.kind == Kind::Assistant)
+            .then(|| tree.retry_point(node.id))
+            .flatten()
+            .map(|at| (at, node.turn.saturating_sub(1)));
+        shown.choices.insert(
+            id,
+            Choice {
+                target: node
+                    .heads
+                    .first()
+                    .map_or(Target::Branch(node.id), |head| Target::Switch(head.clone())),
+                edit: messages.first().and_then(|&first| tree.edit_point(first)),
+                retry,
+            },
+        );
+    }
+    if let Some(active) = tree
+        .head(view.active())
+        .and_then(|tip| kept.get(&tip).copied())
+    {
+        shown.snapshot.active = active;
     }
     shown
 }
@@ -303,51 +312,45 @@ fn parting(old: &[EntryId], new: &[EntryId]) -> Option<EntryId> {
         .map(|(a, _)| *a)
 }
 
-/// What a move puts on screen, read from the tree after it: the fork rule at the entry where the old and the new
-/// path part (its turn, and what the engine keeps), and for a switch the new path's entries past it.
-pub(crate) fn drawn(view: &TreeView, moved: &Moved) -> Drawn {
-    let (at, price, replay) = match moved {
-        Moved::Branched { at, price } => (Some(*at), price, Replay::default()),
-        Moved::Switched { from, head, price } => {
-            let old = view.head_path(from).unwrap_or_default();
-            let new = view.head_path(head).unwrap_or_default();
-            let at = parting(&old, &new);
-            let past: Vec<Arc<Entry>> = view
-                .tree()
-                .head_path(head)
-                .unwrap_or_default()
-                .into_iter()
-                .skip_while(|entry| Some(entry.id) != at)
-                .skip(1)
-                .collect();
-            (at, price, replay_entries(view.tree(), &past))
-        }
+/// What a move puts on screen after the UI's switch line, read from the tree after it: the new path's entries past
+/// where it parts from the old one. A branch back along the path on screen has none (the path is the old one cut
+/// short); a branch onto another path has that path's turns, as a switch does. `None` when the old path is not known.
+pub(crate) fn switched(view: &TreeView, moved: &Moved) -> Option<Replay> {
+    let old: Vec<EntryId> = match moved {
+        Moved::Switched { from, .. } => view.head_path(from)?,
+        Moved::Branched { from, .. } => view
+            .tree()
+            .path_to((*from)?)?
+            .iter()
+            .map(|entry| entry.id)
+            .collect(),
     };
-    let turn = at.and_then(|at| view.node(at)).map_or(0, |node| node.turn);
-    Drawn {
-        rule: kept(price).map(|kept_tokens| UiEvent::Forked {
-            from_turn: turn,
-            kept_tokens,
-        }),
-        replay,
-    }
+    let new = view.tree().head_path(view.active()).unwrap_or_default();
+    let ids: Vec<EntryId> = new.iter().map(|entry| entry.id).collect();
+    let at = parting(&old, &ids);
+    let past: Vec<Arc<Entry>> = new
+        .into_iter()
+        .skip_while(|entry| Some(entry.id) != at)
+        .skip(1)
+        .collect();
+    Some(replay_entries(view.tree(), &past))
 }
 
 /// The resume card of a reopened session: its turns, and what the next request on the active head keeps warm and
-/// reads again. `None` when the core does not know that price (the UI's card has no unknown yet).
-pub(crate) fn resume_card(view: &TreeView, prices: &[(EntryId, Price)]) -> Option<UiEvent> {
-    let tip = view.tree().head(view.active())?;
-    let price = prices
-        .iter()
-        .find_map(|(id, price)| (*id == tip).then_some(price))?;
-    let warm = kept(price)?;
-    let will = ui_price(price)?;
-    Some(UiEvent::Resumed {
+/// reads again, each unknown where the core does not know it.
+pub(crate) fn resume_card(view: &TreeView, prices: &[(EntryId, Price)]) -> UiEvent {
+    let price = view.tree().head(view.active()).and_then(|tip| {
+        prices
+            .iter()
+            .find_map(|(id, price)| (*id == tip).then_some(price))
+    });
+    let will = price.map_or_else(TreePrice::default, ui_price);
+    UiEvent::Resumed {
         turns: view.card().turns,
-        warm,
+        warm: price.and_then(kept),
         will_reread: will.reread,
         seconds: will.seconds,
-    })
+    }
 }
 
 #[cfg(test)]
