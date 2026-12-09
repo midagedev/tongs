@@ -523,7 +523,8 @@ impl State {
                 let partial = !self.answer.is_empty();
                 let after = self.since_ms(since);
                 let line = stopped_line(after, cut, partial, self.cols, self.palette);
-                self.push_lines([line]);
+                // A blank row between the partial answer's prose and the mark, as before any card.
+                self.push_cards([line]);
             }
             self.last = Last::Spaced;
             // One meter per run, after the answer: the last request's counts, and how many requests there were.
@@ -2130,10 +2131,11 @@ mod tests {
             committed(&mut s),
             [
                 "Half of it",
+                "",
                 "◌ cut short after 3s · length limit · the answer above is partial",
                 ""
             ],
-            "what cut it, and what the text above is; no refusal"
+            "a blank row, then what cut it and what the text above is; no refusal"
         );
     }
 
@@ -2462,10 +2464,11 @@ mod tests {
             committed(&mut s),
             [
                 "Half of an ans",
+                "",
                 "◌ stopped after 2s · the answer above is partial",
                 ""
             ],
-            "the partial answer stays, marked, with a clean end"
+            "the partial answer stays, then a blank row and its mark, with a clean end"
         );
         assert!(
             s.stopping.is_none() && !s.is_running(),

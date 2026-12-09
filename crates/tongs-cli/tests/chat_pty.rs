@@ -218,6 +218,16 @@ impl Chat {
         lines.join("\n")
     }
 
+    /// The screen alone, top row first: what the person sees without scrolling back.
+    fn screen(&mut self) -> Vec<String> {
+        self.parser.screen_mut().set_scrollback(0);
+        self.parser
+            .screen()
+            .rows(0, self.cols)
+            .map(|row| row.trim_end().to_owned())
+            .collect()
+    }
+
     /// Waits until the scrollback and screen hold `wanted`; returns when it first did.
     fn expect(&mut self, wanted: &str) -> Res<Instant> {
         self.expect_n(wanted, 1)
@@ -585,6 +595,51 @@ fn a_chat_streams_asks_cancels_and_quits_and_gives_the_terminal_back() -> Res<()
     );
     drop(chat);
     reopened(&server, &dir.0, &text)
+}
+
+#[test]
+fn a_tall_card_leaves_the_conversation_on_screen_when_it_is_answered() -> Res<()> {
+    let dir = Tmp::new("tall")?;
+    let content: String = (1..=40)
+        .flat_map(|n| ["line ".to_owned(), n.to_string(), "\n".to_owned()])
+        .collect();
+    let arguments = serde_json::json!({ "path": "long.txt", "content": content }).to_string();
+    let (_runtime, server) = fake(vec![
+        Reply::text("Hello from the fake."),
+        Reply::tool_call(ToolCallReply::new("c1", "write", &arguments)),
+        Reply::text("Wrote it."),
+    ])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    chat.keys(b"hello\r")?;
+    chat.expect("Hello from the fake.")?;
+    chat.keys(b"write a long file\r")?;
+    chat.expect("write wants to change long.txt  +40")?;
+    let open = chat.screen();
+    chat.until("the approval armed", armed)?;
+    chat.keys(b"y")?;
+    chat.expect("Wrote it.")?;
+    chat.until("the run's meter", |text| {
+        text.matches(" reused").count() >= 2
+    })?;
+    let after = chat.screen();
+    assert!(
+        after.iter().any(|row| row == "› write a long file"),
+        "the conversation above the card is still on screen once it is answered:\n{}",
+        after.join("\n")
+    );
+    let card = open.iter().filter(|row| row.starts_with('│')).count();
+    assert!(
+        usize::from(ROWS / 2) >= card + 2
+            && open
+                .iter()
+                .any(|row| row.contains("more lines · v shows all")),
+        "the card takes about half the screen at most, its diff cut with a count:\n{}",
+        open.join("\n")
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
 }
 
 #[test]

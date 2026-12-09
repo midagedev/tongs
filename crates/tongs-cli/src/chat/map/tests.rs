@@ -631,7 +631,7 @@ fn a_file_tool_s_card_is_the_diff_of_the_file_as_it_is_and_its_row_says_how_big(
         ),
         "the card is the file as it is against what the call leaves: {card:?}"
     );
-    let text = drawn(card, 80, 12);
+    let text = drawn(card, 80, 24);
     assert!(
         text.contains("╭─ edit wants to change src/lib.rs  +3 −1"),
         "the title names the tool, the file and the size:\n{text}"

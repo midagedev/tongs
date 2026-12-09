@@ -64,6 +64,8 @@ const MIN_KEYS: usize = 2;
 /// Queued messages shown one per row; more than this fold into the last row's count.
 const QUEUED_ROWS: u16 = 2;
 const TOOL_ROWS: u16 = 2;
+/// The approval card's fewest rows when the terminal has them: the head, a few lines of the call and the choices.
+const CARD_MIN_ROWS: u16 = 6;
 /// A terminal this tall or taller has a hint row under the composer.
 const HINT_MIN_ROWS: u16 = 8;
 
@@ -82,8 +84,13 @@ pub(crate) fn plan(state: &State) -> Plan {
     let cap = rows.saturating_sub(status + 1).clamp(1, COMPOSER_MAX_ROWS);
     let composer = wanted.clamp(1, cap);
     let mut free = rows.saturating_sub(status + composer);
+    // The card takes about half the terminal at most: the live region is drawn below the conversation, so a card as
+    // tall as the screen scrolls the conversation into the scrollback, and once it is answered the region is left at
+    // the top of an empty screen. What does not fit is cut with a count, and `v` shows all of it.
     let approval = state.approval.as_ref().map_or(0, |approval| {
-        approval_height(approval, state.cols, state.palette).min(free)
+        approval_height(approval, state.cols, state.palette)
+            .min((rows / 2).max(CARD_MIN_ROWS))
+            .min(free)
     });
     free -= approval;
     let tools = u16::try_from(state.tools.len())
