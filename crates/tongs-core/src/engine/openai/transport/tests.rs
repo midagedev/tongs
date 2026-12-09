@@ -165,8 +165,8 @@ fn the_defaults_are_the_design_values() {
     let timeouts = Timeouts::default();
     assert_eq!(
         (timeouts.connect, timeouts.first_byte),
-        (Duration::from_secs(10), Duration::from_secs(30)),
-        "10 s to connect, 30 s to the first byte (design §6.3's base)"
+        (Duration::from_secs(10), Duration::from_secs(600)),
+        "10 s to connect; 600 s to the first byte, a ceiling above any first-token limit the run sets (design §6.3)"
     );
 }
 

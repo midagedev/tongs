@@ -76,8 +76,9 @@ const EVENT_STREAM: &str = "text/event-stream";
 pub struct Timeouts {
     /// The longest the connect may take: name lookup, TCP, TLS handshake.
     pub connect: Duration,
-    /// The longest between the call and the first byte of the response body. Design §6.3's limit is this plus the time
-    /// the server needs to read the prompt again, so the caller sets it per request.
+    /// The longest between the call and the first byte of the response body: a ceiling for a server that never
+    /// answers. Design §6.3's first-token limit is the run's, set from the engine's recorded prefill rate; this must
+    /// never be the shorter of the two.
     pub first_byte: Duration,
 }
 
@@ -86,8 +87,11 @@ impl Default for Timeouts {
         Self {
             // PIN(2026-12-09): design value; a live server answers a connect in milliseconds, a dead one never does.
             connect: Duration::from_secs(10),
-            // PIN(2026-12-09): design §6.3, the 30 s base of the first-token limit, before the re-read is added.
-            first_byte: Duration::from_secs(30),
+            // PIN(2026-12-09): design §6.3. This is the transport's ceiling, not the first-token limit: the run sets
+            // that limit from the engine's recorded prefill rate, and without a rate no fixed short limit is right
+            // (a cold 32k prompt on a laptop takes over a minute to read). So the ceiling is long, the wait is shown,
+            // and the person cancels.
+            first_byte: Duration::from_secs(600),
         }
     }
 }
