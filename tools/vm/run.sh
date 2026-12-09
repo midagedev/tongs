@@ -245,7 +245,7 @@ wait_ssh() { # wait_ssh USER SECONDS
 
 user_line() { # the remote shell line that runs "$@" as the lane user, in the synced tree, with cargo on PATH
   # shellcheck disable=SC2016 # $HOME and $PATH are meant to expand in the guest, not here
-  printf 'export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/target"; cd "$HOME/work" && '
+  printf 'export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/target" TONGS_VM_GUEST=1; cd "$HOME/work" && '
   printf '%q ' "$@"
 }
 

@@ -1,6 +1,8 @@
 # tongs — design
 
-Status: a design before any code (2026-12-09), meant to be attacked: decisions **D1–D10** in §19, questions in §20.
+Status: a design before any code (2026-12-09), revised after its review: each of the review's 43 findings is fixed
+here, changed with a reason, or declined with one. Decisions **D1–D14** are in §19, the choices once left open in §20.
+§3, §4, §6, §15 and, for `tongs run` and the events, §11.2 and §12 are the M0 contract: M0 is written from them alone.
 
 **Marks.** [m: source] measured, with the file that records it; [d] derived here from marked inputs; [r: source]
 reported where the run record is not public or was not re-read; [u] read in code or docs, never run. Thresholds chosen
@@ -8,625 +10,795 @@ here say "design value"; an engine's defaults, limits and codes are specificatio
 `bloomery:` is `github.com/midagedev/bloomery` at tag `v0.4.6` (a bare `docs/…` or `crates/…` path is bloomery's);
 `desktop:` is the bloomery desktop app at `60f5f0f`. Prior art, read only: pi (`earendil-works/pi` @10724db), dsh
 (`deepseek-ai/deepseek-harness` @da0d984), CodeWhale (`codewhale-hq/Codewhale` @fbfb047), mobius (`citizenhicks/mobius`
-@2b73494), rig (`0xPlaygrounds/rig` @2476103), Codex (`openai/codex` @7c52ddd).
+@2b73494), rig (`0xPlaygrounds/rig` @2476103), Codex (`openai/codex` @7c52ddd). [r: the review] marks a line of the ACP
+schema (@13c0c31) or of llama.cpp (master `a4e4ef8d00`) that the design review read and this revision did not.
 
 ## 1. Goals and non-goals
 
 1. **A library a desktop app links.** `tongs-core` holds the journal, the loop, the engine contract, the cache policy,
    the tools and the jobs; a Tauri 2 app links it and keeps its UI. `tongs-cli` (the `tongs` command) and the ACP agent
    sit on the same core.
-2. **Any OpenAI-compatible chat endpoint works.** `POST /v1/chat/completions` with streaming, `tools` and `usage`;
-   nothing more is required of a server.
+2. **Any OpenAI-compatible chat endpoint works.** `POST /v1/chat/completions` with streaming, `tools` and
+   `stream_options.include_usage`; nothing more is required of a server.
 3. **A server that offers more makes the same user-visible action cheaper.** The action stays; its path changes. A
    refused fast path falls back visibly, as a named event.
 
-Not doing in v0 (a caller that asks gets a refusal by name):
-
-- MCP, as client or server (an ACP client's `mcpServers` get a notice, no connection). An OS sandbox: v0 has an
-  approval hook and a work-folder limit, and the sandbox is an interface (§7.4).
-- Images and audio: bloomery refuses to save a state that holds an image (`docs/serving.md:991-992`, `:1014-1015`),
-  and a resume needs the save. Parallel branches from one prefix: no reference row has a cheap path (§14, ask 7).
-- The Responses and Anthropic Messages APIs; a TUI, sub-agents, plan mode, memory, skills, plugins, schedules;
-  launching an engine (the host does that and hands tongs an endpoint); a text-protocol tool-call parser (Q3).
+Not in v0 (a caller that asks gets a refusal by name): MCP, as client or server (§11.3); an OS sandbox (v0 has an
+approval hook and a work-folder limit, and where a command runs is a seat, §7.4); images and audio (bloomery refuses to
+save a state that holds an image, `docs/serving.md:991-992`, `:1014-1015`, and a resume needs the save); parallel
+branches from one prefix (§14, ask 7); pins of branch points, a two-request constrained step per call, pin methods for
+clients and a text-protocol tool-call parser (§20); the Responses and Messages APIs, a TUI, sub-agents, plan mode,
+memory, skills, plugins, schedules; launching an engine (the host does that and hands tongs an endpoint).
 
 ## 2. Vocabulary
 
-- **Journal**: a session's append-only file of entries, the source of truth. **Entry**: one record (a message, a tool
-  result, a marker) with an id and a parent id. **Tree**: the entries linked by parent. A **path** runs from the root to
-  an entry; a **head** is a named pointer to an entry; a branch is a head.
-- **Header**: what a template renders before the first message: the system text, the tool specs, the render settings
-  (`chat_template_kwargs`, the thinking switch). **Series**: a run of requests in which each message list extends the
-  one before (D2); the header is frozen within it. A **break** ends a series and is always a named entry.
-- **Wire form**: the JSON a message is sent as, a pure and versioned function of an entry and the engine profile.
-- **Engine**: one served model on one endpoint, keyed by (endpoint URL, model name as served, backend). Its **caps** are
-  facts about that key.
+- **Journal**: a session's append-only file of entries, the one source of truth; entries form a **tree** by parent id.
+  A **path** runs from the root to an entry through path entries (§3.1); a **head** names one; the **active head** is
+  where the next turn appends. **Header**: what a template renders before the first message (system text, tool specs,
+  `chat_template_kwargs`). **Projection**: the message list a path sends (§3.4). **Wire profile**: the wire version and
+  reasoning rule that make a message's bytes (§3.4). **Series**: requests under one header whose lists extend one
+  another (§4.3); a **break** ends one and is always a `header` entry naming its `why`.
+- **Locator**: where a server is and the credential that reaches it. **EngineId**: what serves there (backend, served
+  model, model fingerprint, §4.2). Facts, pins and spill files hang on the EngineId, never on the Locator: the desktop
+  app starts its engine on a new port each launch (`desktop: crates/sidecar/src/process.rs:55-67`).
 - **State**: an engine-side copy of a path prefix (a slot's sequence, a prompt-cache entry, a named cache, a cache
-  file); evictable, never the truth. **Pin**: a state kept under a name tongs gave. **Spill**: a pin written to a file;
-  **restore** reads it back. **Job**: one prefix and many items, each item one request.
-- **Re-read**: prompt tokens the engine computed again, `prompt_tokens − cached_tokens`, the cost this design lowers.
-  **Floor**: the cached tokens tongs predicts at least. **Outcome**: the floor beside what the response reported.
+  file), evictable, never the truth. **Pin**: a state under a name tongs gave; **spill**: a pin written to a file;
+  **restore** reads it back. **Job**: one base and many items, each one request. **Re-read**: `prompt − cached` tokens,
+  the cost this design lowers. **Floor**: the cached tokens a fact backs; **verdict**: the floor beside what the engine
+  reported (§4.3).
 
-## 3. Data model
+## 3. Data model (journal format v1, frozen at M0)
 
 ### 3.1 Entries
 
-One JSON object a line: `{"v": 1, "id": …, "parent": …, "at": …, "kind": …, …}`.
+One JSON object a line: `{"v": 1, "id": …, "parent": …, "at": …, "kind": …, …}`; `at` is the clock seat's Unix
+milliseconds. **Path** entries make paths and render; **off-path** entries hang off the last path entry of their
+request; **side** entries hang off the active head's entry when written. Off-path and side entries never render and
+are never on a path, so no branch reaches one.
 
-| kind | on the wire | holds |
+| kind | class | holds |
 |---|---|---|
-| `header` | the header | system text, tool specs (bytes as sent), render settings, engine key, wire version, `why` the series began |
-| `user` | user message | text parts; `origin`: typed, attachment, context note |
-| `assistant` | assistant message | text, reasoning, tool calls with argument strings **as the server returned them**, finish reason, request fields, usage, outcome |
-| `tool` | tool message | call id, output parts, or a named error, refusal or cancel |
-| `compaction` | nothing (the next `header` series carries it) | summary, the entries it covers, where the kept tail starts |
-| `refused`, `choice` | nothing, off-path | a turn the engine or tongs could not use, and why; a constrained step's action choice and scores (§9) |
-| `partial` | nothing, off-path | a cancelled or cut answer |
-| `fact` | nothing | one engine capability and its source |
-| `cache` | nothing | a pin, unpin, eviction, spill, restore or refusal |
-| `job`, `item` | nothing | a job's spec; one item's key, answer, scores, outcome |
-
-A request sends the entries on the path after the last `header`, each through the wire function; marker kinds render
-nothing. `refused`, `choice` and `partial` hang off the tree as siblings and are never on a sent path.
+| `header` | path | system text; tool specs and render settings as the bytes sent; the wire profile; `why`; for `why: compaction` the summary, `tail_start`, the instruction sent and that request's usage (§8) |
+| `user` | path | text parts; `origin`: typed, attachment, note |
+| `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; floor and verdict |
+| `tool` | path | a call id and one of: output and exit status; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
+| `partial` | off-path | a cancelled or cut answer: the request digest, what arrived, why it ended |
+| `refused` | off-path | an answer tongs could not use (an unreadable call), with the engine's error as sent |
+| `job`, `item` | off-path | a job's spec and base digest; one item's key, text, answer, scores and outcome (M3) |
+| `head` | side | `name`, `to`: sets that head and makes it active |
+| `started` | side | `entry`, `call`: an effectful call is about to run (§6.2) |
+| `fact` | side | a copy of an engine fact the session used, with its source (§4.2) |
+| `policy` | side | the approval policy at session start; a granted "always" and its key; the names, never the values, of the variables `shell` gets (§7.5) |
+| `cache` | side | a pin, unpin, eviction, spill, restore or refusal (M3) |
 
 ### 3.2 Identity
 
-- `EntryId`: 128 bits, time-ordered and random (ULID-like). `PrefixDigest`: SHA-256 chained over wire forms,
-  `d(header) = H(engine key ‖ wire version ‖ header bytes)` and `d(e) = H(d(parent) ‖ wire(e))` for an entry that
-  renders, `d(parent)` for one that does not. Two paths with one digest send the same bytes. The digest names pinned
-  states (§5.3) and drives the prefix test (§15.2).
-- A tool call's arguments are kept as the server's string, never parsed and written again: a rewritten object can
-  render to other tokens than the model wrote, which moves the prefix inside the last assistant turn.
+- `EntryId`, `SessionId`: 128 bits, time-ordered and random, from the id seat (§4.1).
+- `PrefixDigest`: SHA-256 chained over the bytes the request builder emits (§4.1): `d₀ = H("tongs-wire" ‖ version ‖
+  header bytes)`, then `dᵢ = H(dᵢ₋₁ ‖ len(mᵢ) ‖ mᵢ)` over each message, system message first; a request's digest is its
+  last. No URL, no EngineId and no per-request field (`model`, `max_tokens`, `tool_choice`) enters. One digest means
+  one header and one message list, and "list A is a whole-message prefix of list B" is one comparison of B's chain at
+  A's length with A's digest.
+- Argument strings, finish reasons and error fields are kept as received and never written back from a parsed value: a
+  rewritten object can render to other tokens than the model wrote (R24).
 
-### 3.3 On disk
+### 3.3 Heads, writes and repair
 
-A session is a directory under a root the host gives (the CLI uses the platform's data directory): `journal.jsonl`,
-append-only, flushed and synced at each turn's end; `heads.json`, head names to ids, replaced by write-temp, sync,
-rename. A torn last line is cut at load with a `journal_repaired` event that names the bytes dropped. A session holds no
-engine bytes: spilled states live in the engine's folder and are named by `cache` entries. JSONL rather than SQLite:
-one file a session, readable with `grep`, append-only by construction, no schema migration (D10, Q6). Guarantees:
+- **Heads are entries** (D1, D10). Replaying the journal: a `head` entry sets its head and makes it active; a path entry
+  whose parent is the active head's entry advances the active head to itself; nothing else moves a head. A session
+  starts with `main` active at its first `header`. There is no separate heads file.
+- **Writes.** An entry is one `append` of one line. Synced: an `assistant` entry with a call whose plan has an effect
+  beyond `Read`, before any call runs; every `started`; the `tool` entry of an effectful call; every `head` and
+  `policy`; a run's last entry, however the run ends. Other appends are written and become durable at the next sync:
+  one sync a text turn, three more for each effectful call [d: from this list].
+- **Guarantees.** (1) Every call on a path has exactly one `tool` entry after it on that path, before the next `user` or
+  `assistant`, at every sync point and after a repair. (2) An entry never changes once written; a correction is a new
+  entry, an edit a branch. (3) Every request on a path can be rebuilt from the journal: its header, the projection and
+  the fields on the entry it produced; a compaction request from its header's instruction; a job item from the job's
+  base and the item's text.
+- **Repair**, at `open_session` and at the next call of a session whose run future was dropped (§6.2): (1) a last line
+  without its newline is cut, with a `journal_repaired { bytes }` event: the only write that is not an append, and
+  idempotent; (2) a call on the path with no `tool` entry gets one, synced: `interrupted` if a `started` entry names it,
+  else `not_run`; (3) a path that ends in a `user` or `tool` entry stays so, for `resume_run` (§6.1).
 
-1. Every tool call on a path has exactly one `tool` entry after it on that path, before the next `user` or `assistant`.
-2. An entry never changes once written. A correction is a new entry; an edit is a branch.
-3. Every request sent can be rebuilt from the journal: its header, its path and the request fields on the `assistant`
-   entry it produced (dsh: "model-visible means logged", its `docs/architecture.md` L136).
+### 3.4 The projection and the wire profile
 
-## 4. The engine contract
+A request for the active head sends the header fields and system text of the last `header` H on the path, then the
+**projection**. Let C be the last `header` on the path with `why: compaction` (H itself or earlier). With C: C's summary
+as a user message, the path entries from C's `tail_start` up to C, then every path entry after C. Without C: every path
+entry from the root. `header` entries add no message, so a break other than compaction (`tools`, `system`,
+`settings`, `wire`) sends the whole history again under the new header; only compaction leaves history out, and the
+journal keeps it.
 
-### 4.1 The trait
+- **Consecutive user-role renders merge** (D12): a summary and a kept tail's first user entry, a context note, a prompt
+  after a cut first turn become one user message whose `content` is their texts joined by a blank line. A template that
+  wants roles to alternate gets them (`bloomery: crates/serve/src/fork.rs:595-597`).
+- **Message bytes**: compact JSON, keys in this order: `role`; `content` (a string, `null` for an assistant turn of
+  calls with no text); `reasoning_content` (when non-empty); `tool_calls` (when non-empty: `id`, `type`, `function`
+  {`name`, `arguments`}); `tool_call_id`. A message's bytes are made once, when the entry that closes it is written,
+  and kept with the session; a user message that can still grow is made at send time.
+- **Reasoning is sent back as received** (D11): `reasoning_content` carries what the server sent and the template
+  decides what it renders (bloomery hands the field to the template, `crates/serve/src/api.rs:12312-12318` [u]; a
+  template may drop past runs' reasoning, §4.3). The rule is part of the wire profile, frozen for a series: a server
+  that refuses the field gets the configured profile `reasoning: drop`, and a change of rule is a `wire` break.
+- The wire version starts at 1. A change to these bytes bumps it, adds a `PREFIX_MOVES` entry and re-records the golden
+  bodies in the same change (§15.2); a session written under an older version continues under a `wire` break.
+
+### 3.5 On disk
+
+A session is a directory under a root the host gives (the CLI's is §11.2): `journal.jsonl` and `lock`, an advisory lock
+held while the session is open. A new session is written under a temporary name and renamed into place. A session
+holds no engine bytes: spilled states live in the engine's folder, named by `cache` entries. JSONL rather than SQLite:
+one file a session, readable with `grep`, append-only by construction, no migration (D10).
+
+## 4. The engine contract (M0)
+
+### 4.1 Types
 
 ```rust
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;  // ours: no `futures` dependency
+pub struct Locator { pub base_url: BaseUrl, pub credential: Option<Secret> } // `Secret`: redacted, never written
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EngineId { pub backend: String, pub served_model: String, pub fingerprint: String }
+pub struct WireHeader(Arc<[u8]>);   // `"tools":[…]`, then `,"chat_template_kwargs":{…}`, each only when set
+pub struct WireMessage(Arc<[u8]>);  // one message (§3.4)
+pub struct ChatRequest {
+    pub header: WireHeader,
+    pub messages: Vec<WireMessage>, // the system message, then the projection
+    pub fields: RequestFields,      // `model`; `max_tokens`, `temperature`, `tool_choice`, `parallel_tool_calls` if set
+    pub digest: PrefixDigest,       // §3.2, over `header` and `messages` exactly as `body` writes them
+}
+impl ChatRequest {
+    /// `{"model":…,<fields>,"stream":true,"stream_options":{"include_usage":true},<header>,"messages":[m₀,m₁,…]}`
+    pub fn body(&self) -> Vec<u8>;
+}
+pub enum Delta<'a> { Text(&'a str), Reasoning(&'a str), CallStart { index: u32, id: &'a str, name: &'a str },
+                     CallArgs { index: u32, piece: &'a str } }
+pub trait Sink { fn delta(&mut self, delta: Delta<'_>); }  // never blocks: the loop's sink feeds the event stream
+pub struct Answer { pub text: String, pub reasoning: String, pub calls: Vec<Call>, pub finish: Option<String> }
+pub struct Call { pub id: String, pub name: String, pub arguments: String }      // as received (R24)
+pub struct Completion { pub answer: Answer, pub reused: Reused, pub completion: Option<Tokens>,
+                        pub cache_refused: Option<String> }                      // bloomery's timings field, as sent
+pub enum Reused { Reported { prompt: Tokens, cached: Tokens }, NotReported }
+/// An engine's error object as sent: `type`, `code` (its JSON text; bloomery sends the status), `message`.
+pub struct ServerError { pub kind: Option<String>, pub code: Option<String>, pub message: String }
+pub enum EngineError {
+    Connect { url: String, detail: String },                                // no response at all
+    Http { status: u16, error: ServerError, retry_after: Option<Millis> }, // refused before the stream
+    StreamError { error: ServerError, partial: Answer }, // an `error` event after the stream began; no `[DONE]`
+    StreamCut { partial: Answer },                       // the body ended with neither a finish nor `[DONE]`
+    FirstTokenTimeout { waited: Millis },
+    Cancelled { partial: Answer },                       // the token fired
+    Malformed { what: String, partial: Answer },         // bytes that are not the protocol
+}
 pub trait Engine: Send + Sync {
-    fn key(&self) -> &EngineKey;   // (endpoint, served model, backend): what every fact and state hangs on
-    fn caps(&self) -> &Caps;       // facts about that key, each with its source
-    /// Cancel safety: dropping the future closes the stream; the adapter journals nothing.
-    fn complete<'a>(&'a self, req: &'a ChatRequest, sink: &'a mut dyn Sink)
-        -> BoxFuture<'a, Result<Completion, EngineError>>;
-    fn states(&self) -> Option<&dyn States> { None }   // named states, files, budget
+    fn locator(&self) -> &Locator;
+    fn id(&self) -> &EngineId;
+    /// # Cancel safety
+    /// On `cancel` it stops reading, closes the connection and returns `Cancelled` with what arrived. Dropped, the
+    /// connection closes and nothing else happens: an adapter keeps no session state and journals nothing.
+    fn complete<'a>(&'a self, req: &'a ChatRequest, sink: &'a mut (dyn Sink + Send),
+                    cancel: &'a CancellationToken) -> BoxFuture<'a, Result<Completion, EngineError>>;
 }
-
-pub trait States: Send + Sync {
-    fn budget(&self) -> BoxFuture<'_, Result<Budget, EngineError>>;                                  // GET /cache
-    fn pin<'a>(&'a self, p: &'a PinRequest) -> BoxFuture<'a, Result<StateInfo, EngineError>>;        // POST /cache/fork
-    fn unpin<'a>(&'a self, n: &'a [StateName]) -> BoxFuture<'a, Result<(), EngineError>>;           // POST /cache/clear
-    fn spill<'a>(&'a self, s: &'a SpillRequest) -> BoxFuture<'a, Result<FileInfo, EngineError>>;     // POST /cache/save
-    fn restore<'a>(&'a self, f: &'a FileName) -> BoxFuture<'a, Result<Vec<StateInfo>, EngineError>>; // POST /cache/load
+pub enum Durability { Written, Synced }
+/// Each method, dropped, may have done its write whole, torn or not at all; §3.3's repair handles each.
+pub trait Store: Send + Sync {
+    /// Writes under a temporary name, syncs, renames into place.
+    fn create<'a>(&'a self, id: &'a SessionId, lines: &'a [u8]) -> BoxFuture<'a, Result<(), StoreError>>;
+    fn read<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<Vec<u8>, StoreError>>;
+    fn append<'a>(&'a self, id: &'a SessionId, lines: &'a [u8], durability: Durability)
+        -> BoxFuture<'a, Result<(), StoreError>>;
+    fn truncate<'a>(&'a self, id: &'a SessionId, len: Bytes) -> BoxFuture<'a, Result<(), StoreError>>;
+    /// Held until the guard drops; another holder is `StoreError::Locked`.
+    fn lock<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<StoreLock, StoreError>>;
+    fn list(&self) -> BoxFuture<'_, Result<Vec<SessionId>, StoreError>>;
 }
+pub trait Clock: Send + Sync { fn now(&self) -> UnixMillis; }
+pub trait Ids: Send + Sync { fn entry(&self) -> EntryId; fn session(&self) -> SessionId; }
 ```
 
-The traits return `BoxFuture` so a host can hold `dyn Engine` and switch models at run time. Three adapters ship:
-`OpenAi` (the baseline, any server), `LlamaServer` (`cache_prompt`, `id_slot`, slot save and restore where configured),
-`Bloomery` (the cache routes of `bloomery: docs/serving.md` §6). The adapter comes from configuration or from what the
-server declares (`/props` `build_info`), never from a guess at the URL.
+M0 ships the `OpenAi` adapter (§4.2), `DirStore` (§3.5; the lock is `std::fs::File::try_lock` [u: stable since Rust
+1.89]) and `MemStore`, `SystemClock` and `RandomIds`, and the test seats `FixedClock` and `SeqIds`. Timeouts run on
+tokio's clock, which a test pauses. Counts are R7's newtypes (`Tokens`, `Bytes`, `Millis`, `UnixMillis`).
+`CancellationToken` is tokio-util's (MIT). M3 adds `Engine::states() -> Option<&dyn States>`, defaulting to `None`
+(§5.3).
 
-### 4.2 Capabilities are per engine key (D3)
+**Reading the answer.** A status other than 200 is `Http`, with the body's `error` object (else `Malformed`) and
+`Retry-After` in seconds. A 200 stream is read event by event: `choices[0].delta` pieces go to the sink as they arrive;
+`finish_reason` is kept; `usage` gives `Reported` from `prompt_tokens` and `prompt_tokens_details.cached_tokens`
+(bloomery `crates/serve/src/api.rs:6081-6092`); without `usage`, the last chunk's `timings` gives prompt =
+`prompt_n + cache_n` and cached = `cache_n` (`crates/serve/src/genloop.rs:298-313`; llama-server the same [r: the
+review, `tools/server/server-common.cpp:151-153`]); `timings.cache_refused` is kept; an event holding an `error` object
+is `StreamError` (bloomery sends it in place of the rest, with no `[DONE]`: `crates/serve/src/api.rs:5916-5924`,
+`:6371-6374`); `[DONE]` after a finish ends it; a body that ends without both is `StreamCut`. Every request sends
+`stream_options.include_usage: true`: without it neither server puts `usage` in a stream (bloomery
+`crates/serve/src/api.rs:2469-2473`, `:6409-6413`; llama-server [r: the review, `tools/server/server-task.cpp:494`]).
 
-`Caps` holds one `Fact<T> { value, source }` per capability; `source` is `Declared(route)`, `Probed(request)`,
-`Configured` or `Default`; a session journals them as `fact` entries when it first uses an engine. The key holds the
-backend because one model differs by backend: Inkling 2 Mini has every cache route on the Metal server and none on the
-CUDA seat (`docs/support.md`, the cache table and notes 30, 32, 33).
+**HTTP and TLS** (R35): `reqwest` 0.13 with `rustls-no-provider`, given a `rustls::ClientConfig` built with `ring`'s
+provider passed explicitly (no process-wide default: R18) and `rustls-platform-verifier`, through
+`ClientBuilder::tls_backend_preconfigured` (`reqwest-0.13.5/src/async_impl/client.rs:2209` [u]). No `aws-lc-rs` (its
+licence is [u]), no `webpki-roots` (CDLA-Permissive-2.0). `deny.toml`'s graph names the shipped targets, which leaves
+out the wasm32-only `webpki-root-certs` under the platform verifier; the licence list stays as it is.
+
+### 4.2 EngineId and facts (D3)
+
+The `OpenAi` adapter is the baseline for any server: the served model is the configured name, else the one id
+`GET /v1/models` lists (several, none configured: `ConfigError::ModelAmbiguous`); backend and fingerprint come from
+the engine profile, else `unknown`. A server profile reads more where the server declares it, never from the URL.
+**bloomery**: served model `/props` `model_alias`; fingerprint the SHA-256 of `engine.model` (format, arch, quant,
+bytes, files) and `chat_template` (`crates/serve/src/api.rs:2909-2932`, `:3037-3050`), never `engine.args` or
+`engine.server_pid`, which change each launch (`:2993-3017`); backend from the profile, since CUDA and Metal answer one
+`build_info` (`:2931`, ask 1). **llama-server**: served model and fingerprint from `/props` `model_path` and
+`chat_template` [u]. A fact is `Fact<T> { value, source }`, `source` one of `Declared(route)`, `Probed { requests,
+server_version }`, `Configured`, `Default`. M0 has configured facts only (`HarnessConfig::facts`, the CLI's `--reuse`);
+M1 adds a fact file per EngineId in the store, shared by `tongs probe` and every session; a session journals a `fact`
+copy of each fact it uses, and a fact probed under another server version is probed again.
 
 | capability | values | declared by bloomery today? |
 |---|---|---|
 | `ctx` | tokens | yes: `/props` `n_ctx` |
 | `slots` | count; K/V shared between slots; slots take turns | count yes (`total_slots`); sharing and turns no (`docs/support.md` notes 53, 64) |
 | `tools` | native (parallel or not), none | yes: `chat_template_caps.supports_tools`, `supports_parallel_tool_calls` |
-| `schema` | JSON-schema subset, none | no; every generative seat serves it (`docs/serving.md:1820-1821`) |
+| `schema` | the JSON-schema subset served, none | no; every generative seat serves it (`docs/serving.md:1820-1821`) |
 | `scores` | enum scores yes or no | no |
-| `reuse` | none, implicit, live slot (checkpoint kind), host cache (restores whole or any prefix) | no |
-| `named` | fork, from a parent, item form, whole form | no; a fork that answers 501 `cache_unsupported` tells |
-| `files` | save and load; restored whole or by prefix | no; `prefix_reuse` appears only in a load's answer (`docs/serving.md:853-856`) |
+| `reuse`, `echo` | a `ReuseModel`; how an answer sent back renders (§4.3) | no (ask 3) |
+| `tenancy` | `Exclusive` (tongs is the only client) or `Shared`, the default | never: the host knows |
+| `named`, `files` | fork (item and whole forms, from a parent); save and load, restored whole or by prefix | no; a 501 `cache_unsupported` tells; `prefix_reuse` is only in a load's answer (`docs/serving.md:853-856`) |
 | `budget` | limit, used and pinned bytes | yes: `GET /cache` `ram` |
 | `render_probe` | `/apply-template` with `return_prompt_ids` | yes (`docs/serving.md:1605-1608`) |
 
-What is not declared is configured per engine profile or probed once by `tongs probe` (§11.2), and recorded with its
-source. The asks that would turn every "no" into "yes" are §14.
+Whether a credential may use the cache routes is not a fact of the EngineId: bloomery asks for `admin` scope, or no key
+and a loopback peer (`docs/serving.md:706`, `:957-962`). A 401 or 403 there stops the cache routes for that Locator.
 
-### 4.3 Outcome, the prefix rule and the floor (D2)
+### 4.3 The series rule, the floor and the verdict (D2)
 
 ```rust
-pub enum Reused { Reported { prompt: Tokens, cached: Tokens }, NotReported }
-pub enum Verdict { AsPredicted, AboveFloor, UnpredictedMiss { floor: Tokens, cached: Tokens }, NoFloor, NotReported }
+pub enum ReuseModel {
+    LiveAppend { slack: Tokens },           // the slot keeps its last sequence; `slack` (≥ 1) tokens re-read at least
+    Checkpoints { grid: Grid },             // reuse stops at a checkpoint: `MessageStarts`, `Doubling { first }`
+    Whole,                                  // all or nothing: only a request holding the whole held sequence reuses it
+    Granular { min: Tokens, step: Tokens }, // a hosted cache: nothing under `min`, then whole steps
+}
+pub struct Echo { pub short_by: Tokens, pub past_reasoning: PastReasoning } // `PastReasoning::{Rendered, Dropped}`
+pub enum Tenancy { Exclusive, Shared }
+pub enum Verdict { Met { floor: Tokens, cached: Tokens }, Missed { floor: Tokens, cached: Tokens },
+                   Displaced { floor: Tokens, cached: Tokens, why: String }, Unknown { floor: Tokens, cached: Tokens },
+                   NoFloor, NotReported }
 ```
 
-`cached` is read from `usage.prompt_tokens_details.cached_tokens` (bloomery writes it, `crates/serve/src/api.rs:6089`),
-else from `timings.cache_n`, else it is `NotReported`. A missing field is not a miss. **The prefix rule and the floor
-(D2):**
+**The series rule.** Within a series each request's list extends the previous request's list plus its answer, the
+answer as the server sent it (text, reasoning and every argument string byte-equal); after an off-path answer
+(`partial`, `refused`) the next list repeats or extends the previous one. One named exception: where the previous list
+ended in a user message and user content follows with no answer between, the merged last message extends the earlier
+one (§3.4). A break starts a new series: a `header` whose `why` is `compaction`, `tools`, `system`, `settings` or
+`wire`. Nothing else may change a sent prefix. Moving to another engine is not a break (the bytes stay); floors use
+only requests the same EngineId answered.
 
-- Within a series, each request's list extends the previous request's list on the path plus its answer as the wire
-  function writes it; an off-path answer (`choice`, `refused`) adds nothing. The prefix test checks this (§15.2).
-- A break starts a new series: a `header` entry whose `why` names it: `compaction`, `tools`, `system`, `settings` (the
-  thinking switch), `engine` (another key), `wire_version`. Nothing else may change a sent prefix.
-- The floor of a request whose list extends request R is `prompt_tokens(R) − slack`. Not `prompt + completion`: the
-  answer may render back to other tokens than the model wrote (a template that drops a past turn's reasoning,
-  `desktop: docs/architecture.md:207-209` [u]), and the floor must hold anyway.
-- `slack` is a fact: declared by the engine (none does today), configured, or probed by `tongs probe` (two requests, the
-  second extending the first; the shortfall is recorded). With no slack fact the verdict is `NoFloor`: tongs predicts
-  nothing it cannot back, and never raises `UnpredictedMiss` from a guess.
-- After a branch switch, R is the deepest earlier request whose list is a prefix of the new one. Where an engine's
-  states restore only whole (the Mac host cache, `docs/serving.md:457-458`; loaded files on V4.1, `:1011-1013`), the
-  floor is 0 unless R's sequence is still the live slot's. `UnpredictedMiss` is an event the host shows with both
-  numbers, a fact about the engine or the template; tongs does not retry it away.
+**The floor** is computed when request N's counts arrive (P: its prompt tokens). A constant slack is not enough: one
+seat reused 2,239 of a 2,242-token sequence when a request diverged 3 tokens before its end, and 0 when it diverged 36
+to 1,428 tokens before (`desktop: docs/bot.md:1178-1182` [r]); a template that drops past runs' reasoning re-renders a
+whole run (`desktop: docs/architecture.md:207-209` [u]).
 
-### 4.4 One action, four paths
+1. **What the slot holds.** L is the last request this session sent to N's EngineId; the slot holds L's prompt and
+   answer. A state only a host cache holds can be evicted, so it backs no floor; a cache that does better shows as
+   `cached` above the floor.
+2. **The shared estimate c.** Among L and the earlier requests to that EngineId, take those whose list is a
+   whole-message prefix both of N's list and of L's list plus L's answer (a digest comparison each, §3.2). Under
+   `PastReasoning::Dropped`, a request whose list holds an assistant message with reasoning after its last user message
+   qualifies only if N adds no user message after that point. c is the largest qualifying `prompt − echo.short_by`; a
+   qualifying request that reported no counts (a cancelled or cut one) counts as P when its digest equals N's.
+3. **The model.** `LiveAppend { slack }`: min(c, P − slack); an exact repeat re-reads its last token on both servers
+   (bloomery `common.min(req.len() - 1)`, `crates/serve/src/genloop.rs:1711`; llama-server `n_past--` [r: the review,
+   `tools/server/server-context.cpp:4301-4302`]). `Checkpoints { MessageStarts }`: min(c, P − 1). `Checkpoints {
+   Doubling { first } }`: the largest first·2ⁱ ≤ min(c, P − 1), else 0 (bloomery's host cache restores at 512 × 2ⁱ,
+   `docs/serving.md:379-381`). `Whole`: c when the qualifying request is L, `short_by` is 0 and N's list holds L's
+   answer, else 0. `Granular { min, step }`: 0 below `min`, else `min + step·⌊(min(c, P) − min) ÷ step⌋` (a hosted
+   API documents 1,024 and 128 [u]).
 
-**plain**: a server with no prefix reuse. **slot**: llama-server's style (`cache_prompt`, slots, `--slot-save-path`)
-[u: from its documentation, not re-read here]. **hosted**: a hosted API's automatic prefix cache, reported as
-`cached_tokens`. **bloomery**: a row with named caches, prefix cut and cache files.
+**The verdict.** With no counts it is `NotReported`; with no `reuse` fact or no qualifying request (step 2),
+`NoFloor`. Otherwise cached ≥ floor is `Met`. Below it: `Displaced` when the engine named a cause (`cache_refused`,
+`crates/serve/src/genloop.rs:254-257`); else `Unknown` under `Tenancy::Shared`; else `Missed`, which the host shows
+with both numbers and a `fact` entry marks suspect until the next `tongs probe`; tongs never retries it away. M0's live
+runs have no `reuse` fact, so every line is `no_floor`: tongs predicts nothing it cannot back.
 
-| user action | plain | slot | hosted | bloomery |
-|---|---|---|---|---|
-| next turn | re-read all | the slot keeps prompt and answer; re-read the new tail | prefix hit; re-read the tail | as slot; the host prompt cache also outlives another session taking the slot |
-| branch at entry k, switch back | re-read all, each way | re-read from k where the slot can cut back to k, else all | prefix hit up to k | prompt cache restores at a checkpoint ≤ k (512 × 2^i, `docs/serving.md:379-382`); a pin at the branch point restores whole (`require: true`) |
-| resume after a restart | re-read all | `/slots?action=restore` where configured | the provider's retention | `POST /cache/load` of the spilled head; on a whole-restore row the request starts with all of its ids |
-| a failed tool call | append the error, no extra prefill | same | same | same; rewinding saves no prefill (§6.3) |
-| N items over one prefix | N × (prefix + item) | prefix reused where the slot cuts back to its end | prefix hit | one fork, items name it (item form, `keep: false`), `scores` on enums (§10) |
-| two questions over one document | two full reads | the second reuses where the slot cuts back | prefix hit | fork the document's node; questions restore it in turn; concurrent ones copy it per slot (§14) |
-| compaction | the summary request and the new series both re-read | the summary request reuses the slot; the new series is re-read once | same | same; the new series root may be pinned (§5.3) |
+## 5. Cache policy (M3; D4)
 
-## 5. Cache policy (D1, D4)
+### 5.1 Inputs and arithmetic
 
-### 5.1 Where a turn's time goes, and the inputs
+A turn's wall is the engine's prefill of the re-read tokens and its decode; tongs's own time sits in its shadow (§12),
+so the one lever is re-read tokens, and the policy spends memory only where the engine would not avoid a re-read.
 
-Per turn: the engine's prefill of the re-read tokens and its decode; tongs's render, digest and journal append (a few
-KB hashed, one sync: micro- to milliseconds [d]); loopback HTTP. The wall is the engine's and tongs sits in its shadow,
-so the one lever is re-read tokens, and the policy spends memory only where the engine would not avoid a re-read itself.
+- **Budget** B: `GET /cache` `ram` (limit, pinned and used bytes), read before each pin; its defaults are
+  `docs/serving.md:375-376` (CUDA) and `:424-425` (Metal). A pin that does not fit is a 413 `cache_over_budget` and
+  evicts no pinned state (`:723-725`).
+- **State size** s(n) = a + b·n, fitted per EngineId from two forks' `tokens` and `bytes` (`:711-714`). Inkling 2 Mini
+  on Metal: 171,442,276 + 32,768·n bytes [d: `docs/serving.md:452-456`, from the layout, not measured], 0.401–0.532 GB
+  at 7–11k tokens [d] against the owner's measured 0.40–0.52 GB [r: the owner's review]. V4.1 Flash on CUDA: 173 MB
+  at 50k in a default budget of about 541 MB [r: the owner's review; not in the engine's docs].
+- **So "one branch, one named state" fails** (V4.1 holds 3 states of 50k and nothing else [d]), and **pins leave room**
+  for the live conversation's next state, or the turn after it re-reads: room = B − P_other − s(n_live) − margin; V4.1
+  at n_live 50k has about 368 MB, two more states of 50k [d].
+- **A pin's value is the re-read it avoids**: on an M5, cold prefill 17.8 s at 8k and 77.7 s at 32k, restore 46–66 ms
+  and 129–198 ms [r: `desktop: docs/architecture.md:255-260`, citing a run record that is not public]; one use pays [d].
+- **Where the engine's own cache holds the prefix, a pin buys a guarantee, not speed**: in bloomery's bulk reading an
+  item's engine time had a median of 32 ms with its slot holding the cache's end, 83 ms after a 29 ms restore of a 305
+  MB state, 66 ms sent whole to a server whose prompt cache held the prefix (Qwen4-35B-A3B, one RTX 5090; "no lease, so
+  a side reading and not a result" [m: `docs/serving.md:803-809`]). It matters where that reuse does not reach: a
+  prefix under 4,096 tokens on the Qwen3.8 card (`:381-382`), a seat with no checkpoint grid, an eviction.
 
-- **Budget** B: `GET /cache` `ram.limit_bytes`, `pinned_bytes`, `used_bytes`, read before each pin. CUDA seats default
-  to the lesser of 8 GiB and half the host RAM the plan leaves (`docs/serving.md:375-376`); the Metal server to the
-  least of 8 GiB, an eighth of the Mac's memory and half of what the load leaves (`:424-425`). A pin that does not fit
-  is a 413 `cache_over_budget` and evicts no pinned state (`:723-725`).
-- **State size** s(n): a fork answers its `tokens` and `bytes` (`:711-714`), so tongs fits s(n) = a + b·n per engine key
-  from two forks and journals it as a fact.
-- **Inkling 2 Mini, Metal.** s(n) = 171,442,276 + 32,768·n bytes from 1,023 positions on; s(8,192) = 439,877,732 and
-  s(32,768) = 1,245,184,100 [d: `docs/serving.md:452-456`, derived from the layout, pinned by a unit test, not
-  measured]. The owner measured 0.40–0.52 GB for named states of 7–11k tokens [r: the owner's review]; the formula gives
-  0.401–0.532 GB [d], so they agree. A host-cache entry restores whole (`:457-458`).
-- **DeepSeek V4.1 Flash, CUDA.** 173 MB for a named state of 50k tokens and a default budget of about 541 MB [r: the
-  owner's review; neither is in the engine's docs]. No checkpoint grid, its own prefix rule (`docs/support.md` note 28);
-  a loaded file is taken whole (`docs/serving.md:1011-1012`).
-
-### 5.2 Arithmetic
-
-- **"One branch, one named state" fails.** V4.1 at about 541 MB holds 3 states of 50k (519 MB) and nothing else [d]; a
-  32 GiB Mac (B ≤ 4 GiB) holds 9 states of 8k (3.96 GB) or 3 of 32k (3.74 GB) [d]. A tree's branches are unbounded.
-- **Pins must leave room for the live conversation's own state**, or its next state is not kept and the turn after it
-  re-reads. Room = B − P_other − s(n_live) − margin (P_other: pinned bytes not tongs's; n_live: the longest live head).
-  V4.1, n_live 50k: about 368 MB, two more states of 50k [d]. A 32 GiB Mac, n_live 32k: 4.29 − 1.25 = 3.05 GB, six
-  states of 8k or two of 32k [d]. A 16 GiB Mac (B ≤ 2 GiB): about 0.90 GB, two states of 8k, none of 32k [d].
-- **A pin's value is the re-read it avoids**, n ÷ r seconds a use. On an M5: cold prefill 17.8 s at 8k and 77.7 s at
-  32k; restore 46–66 ms at 8k and 129–198 ms at 32k [r: `desktop: docs/architecture.md:255-260`, which cites a run
-  record that is not public]. One use pays at either size [d].
-- **Where the engine's own cache already holds the prefix, a pin buys a guarantee, not speed.** In bloomery's bulk
-  reading an item took 32 ms when its slot held the cache's end, 83 ms after a 29 ms restore of a 305 MB state, and 66
-  ms sent whole to a server whose prompt cache held the prefix ([m: `docs/serving.md:803-809`]; Qwen4-35B-A3B on one RTX
-  5090, a side reading with no lease). The guarantee matters where the engine's own reuse does not reach: a prefix under
-  4,096 tokens on the Qwen3.8 card (`:381-382`), a seat with no checkpoint grid, an eviction.
-
-### 5.3 The policy
+### 5.2 The policy
 
 - **Tier 0, every engine, the default: pin nothing.** The series rule (§4.3) lets the engine's own reuse serve appends.
-- **Pin, in this order, while it fits the room:** (1) a running job's base, for the job's life; (2) a branch point with
-  two or more heads under it that the user switched between in the last 10 minutes [design value]; (3) a new series
-  root after a compaction, in a session that stays open. Never a pin a turn or a pin a branch.
-- **Evict** tongs's own pins (names start `tg-`), least recently used first, when a higher tier needs the room; a job's
-  base only when the job ends; never another client's. **Refused** (413, 501 `cache_unsupported`, a 409): a `cache`
-  entry and a `fast_path_refused` event, and the action runs on the plain path.
-- **Spill** the head of a session once, when the session has been idle 60 s or closes [design values], if the engine
-  has files and the head holds at least 2,048 tokens (below that a re-read costs under about 4.5 s at the M5's
-  8,192 ÷ 17.8 ≈ 460 tokens/s [d]). One file per (session, engine key); a later spill replaces it. The desktop app's
-  keeper writes the whole state at every idle save, 440 MB at 8k [d]; tongs writes only when the head moved, and asks
-  for delta files (§14).
-- **What a spill holds:** the slot's sequence, prompt and answer (`docs/serving.md:905-906`), when the head's last
-  assistant turn renders back to the tokens the model wrote; otherwise a fork from the slot's prompt end
-  (`from: {"slot": i}`, `:656-658`), so a resume re-reads only the last answer. Which slot served a request is known
-  today only with one slot (§14, ask 4). **Names:** `tg-<session, 8 hex>-<prefix digest, 12 hex>`, inside bloomery's
-  rule: 1–128 bytes, a plain file name, not spelled like an id such as `p3` (`docs/serving.md:573-587`).
+  **Pin**, in this order, while it fits the room: (1) a running job's base, for the job's life; (2) a new series root
+  after a compaction, in a session that stays open. Never a pin a turn or a pin a branch. **Evict** tongs's own pins,
+  least recently used first, when a higher tier needs the room; a job's base only when the job ends; never another's.
+- **Refused**: 413, 501 `cache_unsupported`, 404, 409, 410; 401 and 403 (the credential's scope, §4.2); 503
+  `cache_unavailable` keeps the cache and sends `Retry-After` (`docs/serving.md:748`, `:777`), which tongs waits once.
+  Each refusal is a `cache` entry and a `fast_path_refused` event, and the action runs on the plain path.
+- **Spill** the head of a session once, when it has been idle 60 s or closes [design values], if the engine has files
+  and the head holds at least 2,048 tokens (a re-read below that costs under about 4.5 s at the M5's 8,192 ÷ 17.8 ≈ 460
+  tokens/s [d]), and only when the head moved. One file per (session, EngineId): a later spill writes a new file and
+  deletes the old once the new one is listed. It holds the slot's sequence (`docs/serving.md:905-906`) when the last
+  answer renders back to the tokens the model wrote (`echo.short_by` 0), else a fork from the slot's prompt end
+  (`from: {"slot": i}`, `:656-658`), so a resume re-reads only the last answer (one slot only today: ask 4).
+- **Names**, inside bloomery's rule (1–128 bytes, a plain file name, not spelled like an id such as `p3`,
+  `docs/serving.md:573-587`): a pin `tg-<session, 8 hex>-<prefix digest, 12 hex>`, a spill file
+  `tg-<session, 8 hex>-<EngineId digest, 8 hex>-<n>`. **Sweep:** at `open_session` and at close, tongs unpins the
+  `tg-<this session>-` names its journal does not hold and deletes such files; at `Harness::new`, those of sessions in
+  its store whose lock is free. A name of a session not in its store is never touched.
+
+### 5.3 The `States` seat
+
+`Engine::states()` (M3, §4.1) returns it; each method is one route of `docs/serving.md` §6 and fails with §4.1's
+`EngineError`: `budget` (`GET /cache`), `pin` (`POST /cache/fork`), `unpin` (`POST /cache/clear`), `spill`
+(`POST /cache/save`), `restore` (`POST /cache/load`), `files` (`GET /cache/files`) and `delete_files`
+(`POST /cache/files/delete`; the file routes at `:439-440`). **Cancel safety**, every method: dropped, the call may
+still complete on the engine; tongs writes the `cache` entry only after the answer, so a state a dropped call made is
+an orphan the next sweep removes, its name saying which session made it.
 
 ## 6. The loop
 
-### 6.1 States and cancellation
-
-`Ready → Rendering → Waiting (first token) → Streaming → Deciding → {Planning → Approving → Running}* → Ready`, or
-`Ended(stop)`, or `Failed(error)`. A run goes from one user input to its end. Its limits are the desktop app's
-(`desktop: crates/bot/src/job.rs:43-73`): 24 model turns; 2 slips (turns in a row with no usable call where one was
-due); after 2 identical results of one identical call in a row the call is not run again, the model is told once, and
-the next identical call ends the run.
-
-One `CancellationToken` a run. **Waiting, Streaming:** the stream is dropped; text received so far becomes a `partial`
-entry off the path; the head does not move. **Approving:** the request is withdrawn and the call gets a `tool` entry
-`cancelled` (§3.3, rule 1). **Running:** the tool gets the token; whatever it returns, the call gets its `tool` entry.
-The run ends `Cancelled`, and the journal is consistent at every await point; a test drops the run at each state.
-
-### 6.2 Errors and retries
-
-| failure | what tongs does |
-|---|---|
-| connection refused, 5xx, 503 with `Retry-After`, before the first byte | up to 2 retries (1 s, 4 s, or `Retry-After` [design values]), each a `retry` event |
-| the stream cut after its first byte | no retry; a `partial` entry; the run fails `StreamCut`; the host may send again (a prefix hit) |
-| no first token in time | the limit is 30 s + the predicted re-read ÷ the slowest prefill rate recorded for the key [design values]; any fixed limit under 78 s fails a cold 32k prompt on an M5 (77.7 s [r]) |
-| context full (400) | predicted before sending and compacted first; if the engine still refuses, one more compaction, then `ContextFull` |
-| a named cache refused (404, 410, 503, 409) | `fast_path_refused`, then one resend on the plain path; bloomery itself never falls back silently when a request names a cache (`docs/serving.md:746-750`) |
-| the engine cannot parse the model's call (a 500 naming the call, `:1723-1726`) | a `refused` entry, off-path; one retry with `tool_choice: "required"` where the engine constrains, else with one context note; a second failure ends the run `Unreadable` |
-
-### 6.3 What a failed tool call does to the tree (D5)
-
-- A call that ran and failed, was rejected at approval, or named a path outside the work folder: its `tool` entry
-  carries the named error and stays on the path; the model reads it and the repeat rule counts it. A call tongs cannot
-  run (an unknown tool, arguments that break the schema): its `tool` entry is `bad_arguments` with the parse error;
-  a slip.
-- tongs never rewinds a failed call on its own. Appending it costs no extra prefill: the call's tokens are already in
-  the engine's state, and the tool message is new either way. Rewinding saves no prefill, only the pair's context
-  tokens, and hides the failure from the model and from the repeat rule [d]. Rewinding is a user action: a branch from
-  before the call.
-
-## 7. Tools
-
-### 7.1 The v0 set
-
-Built in, all under the work-folder limit: `read` (a file or a range of its lines), `list`, `grep`, `write`, `edit` (an
-exact replacement; 0 or 2+ matches is an error by name), `move` (the mover jobs use). The CLI registers `fetch` (one
-HTTP GET, as text) as a host tool, which proves the host interface. Web, desktop and app tools stay in the app (§13).
-
-### 7.2 The host-registered interface
-
-Plan, then approve, then run: the desktop app's `ToolFamily` shape (`desktop: crates/bot/src/tool.rs:142`).
+### 6.1 The run API (M0 unless marked)
 
 ```rust
-pub trait Tool: Send + Sync {
-    fn spec(&self) -> &ToolSpec;   // name, description, JSON schema; bytes fixed within a session
-    fn plan(&self, args: &str, cx: &ToolCx) -> Result<Plan, ToolError>;   // reads the server's string; no side effect
-    /// Cancel safety: on cancel the tool stops at its next safe point and returns `ToolError::Cancelled`.
-    fn run<'a>(&'a self, plan: Plan, cx: &'a ToolCx, cancel: CancellationToken)
-        -> BoxFuture<'a, Result<ToolOutput, ToolError>>;
+impl Harness {
+    pub fn new(cfg: HarnessConfig) -> Result<Self, ConfigError>;
+    /// Cancel safety: dropped, nothing carries the session's name; a temporary directory is swept by the next `new`.
+    pub async fn new_session(&self, spec: SessionSpec) -> Result<Session, SessionError>;
+    /// Takes the lock (`SessionError::Locked`), reads and repairs (§3.3). Cancel safety: the repair is idempotent.
+    pub async fn open_session(&self, id: &SessionId) -> Result<Session, SessionError>;
+    pub async fn view_session(&self, id: &SessionId) -> Result<TreeView, SessionError>;  // M1: no lock, no write
 }
-pub enum Effect { Read(WorkPath), Write(WorkPath), Move { from: WorkPath, to: WorkPath }, Network { host: String },
-                  Host { class: String } }
+/// A cloneable handle (R9). Calls are serialised inside; a call while a run is on is `Busy`, never queued.
+impl Session {
+    pub fn events(&self) -> EventStream;  // bounded; a slow reader gets `Lagged { dropped }`, the journal no gap
+    /// Appends `input` (merged into a user message at the path's end, §3.4) and runs. Cancel safety: §6.2.
+    pub async fn prompt(&self, input: UserInput, cancel: CancellationToken) -> Result<RunEnd, RunError>;
+    /// Runs on from a path that ends in a `user` or `tool` entry; any other end is `RunError::NothingToResume`.
+    pub async fn resume_run(&self, cancel: CancellationToken) -> Result<RunEnd, RunError>;
+    pub async fn branch(&self, at: EntryId, name: HeadName) -> Result<(), SessionError>;               // M1
+    pub async fn switch(&self, head: &HeadName) -> Result<(), SessionError>;                           // M1
+    pub async fn compact(&self, cancel: CancellationToken) -> Result<CompactionReport, RunError>;      // M2b
+    pub async fn run_job(&self, job: JobSpec, cancel: CancellationToken) -> Result<JobReport, JobError>; // M3
+    pub fn tree(&self) -> TreeView;                                                                    // M1
+    pub async fn cache_view(&self) -> Result<CacheView, EngineError>;                                  // M3
+}
 ```
 
-A `Plan` lists its `Effect`s, which the approval hook and the work-folder limit read. A tool's schema is checked at
-registration against what the engine serves: bloomery's structured-output subset refuses `oneOf`, `allOf`, `pattern`,
-`minLength`, `minimum` and more (`docs/serving.md:1874-1882`), so such a tool is refused by name when it is registered,
-not at its first call.
+- `HarnessConfig`: the `Store`, `Clock` and `Ids` seats, the engines, configured facts, tenancy, limits, and (M2a) the
+  tools and the `Approver`. `SessionSpec`: system text, render settings, tool names, the EngineId, the wire profile and
+  (M2a) the granted roots. Neither reads the environment (R18).
+- `RunEnd { stop }` with `Stop::{EndTurn, Length, TurnLimit, SlipLimit, RepeatLimit, Cancelled}`;
+  `RunError::{Engine, Store, Busy, NothingToResume, ContextFull, Unreadable, ApprovalTransport}`;
+  `SessionError::{Store, Locked, Busy, NotABranchPoint, UnknownHead}`.
+- `branch(at)` takes a path entry where the conversation stands whole: a `header`, a `user`, an `assistant` without
+  calls, or the `tool` entry answering its turn's last call; any other is `SessionError::NotABranchPoint { kind }`. A
+  head has its name and no other id.
+
+### 6.2 States, cancellation and drop
+
+```
+Ready → Rendering → Waiting → Streaming → Deciding ─→ Ready                                (an answer without calls)
+                                              └→ (Planning → Approving → Running) a call → Rendering (the next turn)
+```
+
+A run goes from one input to `Ended(stop)` or `Failed(error)`. Its limits are the desktop app's
+(`desktop: crates/bot/src/job.rs:43-73`): 24 model turns; 2 slips (turns in a row with no usable call where one was
+due); after 2 identical results of one identical call in a row the call is not run again, the model is told once, and
+the next identical call ends the run. In M0 no tool is registered: a call gets a `tool` entry with the named error
+`unknown_tool`, a slip.
+
+**Calls with an effect are written ahead** (D13): the `assistant` entry is synced, then for each effectful call a
+`started` entry (synced), the run, its `tool` entry (synced). A call whose plan has only `Read` effects runs without
+`started`; a repair calls it `not_run` whatever it did, which changes nothing outside the journal. A turn's calls run
+one at a time, in order. **Cancellation is by token**; a dropped future is the other, stated case. A test drives each
+row both ways and reads what the next open sees (R17).
+
+| state | the token fires | the future is dropped | the next open or call adds |
+|---|---|---|---|
+| Rendering | the run ends `Cancelled`; nothing was sent | nothing written | nothing |
+| Waiting, Streaming | `Cancelled { partial }`: a `partial` entry, synced; the head stays | the connection closes; nothing written | nothing; `resume_run` sends the list again (an exact repeat, §4.3) |
+| Deciding | the answer's entry is written; its calls get `tool: cancelled`; synced | the answer's line may be whole, torn or absent | a torn line is cut; its calls get `not_run` |
+| Approving | the call and every later one of its turn get `tool: cancelled` | the approval is withdrawn; a late answer is ignored | `not_run` for each unanswered call |
+| Running | the tool gets the token; its result or `cancelled` is its `tool` entry; later calls `cancelled` | the tool's future is dropped; a child process group dies with its guard's `Drop` | `interrupted` for the started call; `not_run` for later ones |
+
+### 6.3 Errors and retries
+
+In M0 every failure ends the run with its named error; retries come in M2a. A server profile's error classifier reads
+each row from the fields named; the baseline classifier knows every row but the last.
+
+| failure | read from | what tongs does | from |
+|---|---|---|---|
+| `Connect`; `Http` 502–504, or 503 with `Retry-After` | status, `Retry-After` | up to 2 retries after 1 s and 4 s, or after `Retry-After` capped at 30 s [design values]; each a `retry` event | M2a |
+| `StreamCut`; `StreamError` (not the last row) | `error.type`, `code`, `message` as sent | a `partial` entry; the run fails naming them; the host may `resume_run` (an exact repeat, a prefix hit) | M0 |
+| `FirstTokenTimeout` | — | the limit is 30 s + the predicted re-read ÷ the slowest prefill rate recorded for the EngineId [design values]; any fixed limit under 78 s fails a cold 32k prompt on an M5 (77.7 s [r]) | M2a |
+| context full: `Http` 400, `type` `exceed_context_size_error` (`docs/serving.md:1507`) | `type` | predicted and compacted first; refused anyway, one more compaction, then `ContextFull` | M2b (M0: `ContextFull`) |
+| a named cache refused | `type` | §5.2 | M3 |
+| the model's call cannot be parsed: a 500 or an in-stream error, `type` `server_error`, message starting `tool-call markup:` (`crates/serve/src/api.rs:6049-6056`, streamed `:6371-6374`) | `type` and the message's first words: bloomery gives it no code of its own (ask 8) | a `refused` entry; one retry with `tool_choice: "required"` when every tool is constrainable (§7.2), else with one context note; a second failure ends the run `Unreadable` | M2a |
+
+### 6.4 What a failed tool call does to the tree (D5)
+
+A call that ran and failed, was rejected, or named a path outside the work folder keeps its `tool` entry with the named
+error on the path; the model reads it and the repeat rule counts it. A call tongs cannot run gets a named error, a slip:
+`unknown_tool`, or `bad_arguments` with the parse error for arguments that break the schema. tongs never rewinds a
+failed call on its own: the call's tokens are already in the engine's state and the tool message is new either way,
+so rewinding saves no prefill, only the pair's context tokens, and hides the failure from the model and the repeat
+rule [d]. Rewinding is a user action: a branch from before the call.
+
+## 7. Tools (M2a)
+
+### 7.1 The v0 set and the host interface
+
+Built in, all under the work-folder limit: `read` (a file or a range of its lines), `list`, `grep`, `write`, `edit` (an
+exact replacement; 0 or 2+ matches is an error by name), `move` (the mover jobs use) and `shell` (§7.5). The CLI
+registers `fetch` (one HTTP GET, as text) as a host tool, which proves the host interface; web, desktop and app tools
+stay in the app (§13). Plan, then approve, then run: the desktop app's `ToolFamily` shape
+(`desktop: crates/bot/src/tool.rs:142`). A `Tool` has `spec(&self) -> &ToolSpec` (name, description, JSON schema;
+bytes fixed within a session), `plan(&self, args: &str, cx: &ToolCx) -> Result<Plan, ToolError>` (reads the server's
+string; no side effect) and `run(&self, plan, cx, cancel) -> BoxFuture<'_, Result<ToolOutput, ToolError>>`. **Cancel
+safety** of `run`: on `cancel` the tool stops at its next safe point and returns `ToolError::Cancelled`; dropped,
+nothing it started outlives the drop (a child process group dies with its guard). A plan's effects are `Effect::{
+Read(WorkPath), Write(WorkPath), Move { from, to }, Network { host }, Process { command, cwd }, Host { class }}`.
+
+### 7.2 Plans and schemas
+
+A `Plan` lists its `Effect`s, which the approval hook and the work-folder limit read; `Plan::always_key()` names what an
+"always" covers (§7.3). A tool's schema is checked against the engine's subset when the session starts and when its
+engine changes (bloomery's refuses `oneOf`, `allOf`, `pattern`, `minLength`, `minimum` and more,
+`docs/serving.md:1874-1882`). One outside it is `constrainable: false`: kept out of the `required` retry (§6.3) and out
+of nothing else, since under `tool_choice` `"auto"` bloomery serves its calls unwatched (`:1751`).
 
 ### 7.3 The approval hook
 
-```rust
-pub trait Approver: Send + Sync {
-    /// Cancel safety: dropping withdraws the request; the call is answered `cancelled`.
-    fn decide<'a>(&'a self, req: &'a ApprovalRequest) -> BoxFuture<'a, Decision>;
-}
-pub enum Decision { AllowOnce, AllowAlways, RejectOnce { why: String }, RejectAlways { why: String } }
-```
+`Approver::decide(&self, req: &ApprovalRequest) -> BoxFuture<'_, Result<Decision, ApprovalError>>`, with
+`Decision::{AllowOnce, AllowAlways, RejectOnce { why }, RejectAlways { why }}` (ACP's `PermissionOptionKind`) and
+`ApprovalError::{Cancelled, Transport { detail }}`. **Cancel safety:** dropped, the request is withdrawn and the call is
+answered as §6.2's table says. A client's `Cancelled` outcome for a pending request after `session/cancel` is
+`ApprovalError::Cancelled` [r: the review, `src/v1/client.rs:3034-3045`]; `Transport` ends the run
+`ApprovalTransport` and the call is `not_run`. By default `Read` inside a granted root is allowed and every other effect
+asks. An "always" covers `always_key()`: the exact command string for `Process`, never a prefix or a pattern; the tool
+and the granted root for `Write` and `Move`; the tool and the host for `Network`. Each grant is a `policy` entry.
 
-The four answers are ACP's `PermissionOptionKind` (ACP schema `src/v1/client.rs` @13c0c31). By default `Read` inside
-the work folder is allowed and `Write`, `Move`, `Network` and `Host` ask; an "always" is kept per session and tool and
-journaled as a `fact`.
-
-### 7.4 The work-folder limit and the sandbox interface
+### 7.4 The work-folder limit and the executor seat
 
 Every path in a plan is resolved, symlinks followed, and must lie under a root the host granted; one outside is
-`outside_work_folder` before any approval is asked, and the run checks again. This is a limit, not a sandbox: a change
-between the check and the use can slip through, and **it does not bind a process**: a command the `shell` tool starts
-can read and write wherever the user can. v0 says so and relies on the approval hook (§7.6).
+`outside_work_folder` before any approval, and the run checks again. A limit, not a sandbox: a change between check and
+use can slip through, and it binds no process (a command `shell` starts reaches wherever the user can). Where a
+command runs is a seat, `Executor::spawn(argv, cwd, env, limits)`; v0 ships `LocalExecutor`, a child in its own process
+group. A client's terminal, a VM guest, Seatbelt or bubblewrap (as in Codex, CodeWhale, mobius) are later executors;
+none changes a tool's schema, so none moves the prefix.
 
-Where a command runs is a seat, `Executor::spawn(argv, cwd, env, limits) -> Result<Child, ExecError>`. v0 ships
-`LocalExecutor` (a child process of the host). An ACP client's terminal, a VM guest, and Seatbelt or bubblewrap
-wrappers (as in Codex, CodeWhale, mobius) are later executors behind the same seat; none changes the tool's schema,
-so none moves the prefix.
+### 7.5 The `shell` tool
 
-### 7.6 The `shell` tool
+`shell { command, cwd?, timeout_s? }`; its plan carries one `Effect::Process { command, cwd }`, the command as
+received. Each clause has a test, on fixed commands in a temporary directory:
 
-One built-in tool, `shell { command, cwd?, timeout_s? }`, registered from M2. Its plan carries one
-`Effect::Process { argv, cwd }`. The contract, each clause with a test:
+- **Approval belongs to the host**: the default asks for every command, showing its exact text; an allow-all approver
+  (the CLI's `--allow-all`) is recorded in the session's first `policy` entry.
+- **`sh -c <command>`** (`cmd /C` on Windows), `cwd` under a granted root (default: the first), stdin closed, and an
+  environment of exactly the variables the session's config lists, the child's own cleared first. The CLI lists `PATH`,
+  `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` (on Windows `PATH`, `PATHEXT`, `SYSTEMROOT`, `COMSPEC`, `TEMP`,
+  `TMP`, `USERPROFILE`) where set, and one more per `--pass-env NAME`; never its whole environment, so an API key or
+  `SSH_AUTH_SOCK` reaches a command only by name.
+- **A timeout always exists** (the host's default; the model may ask for less, never more). At the timeout or on cancel
+  the whole process group ends (a job object on Windows): terminate, then kill after a grace period. The result names
+  which happened (`timed_out`, `cancelled`); neither is reported as an exit code.
+- **The output enters the prefix, so it is bounded and deterministic**: stdout and stderr in arrival order under a byte
+  cap (the host's; a default pinned in code); past it the result keeps the head and the tail and names the bytes
+  dropped; invalid UTF-8 is replaced, and the result says so; the exit code is always in it.
+- **No model-chosen command runs outside the VM guest in a test** (§15.4).
 
-- **Approval belongs to the host.** The default asks for every command and shows its exact text; `AllowAlways` is kept
-  for the exact command string only, never a prefix or a pattern. A host may run with an allow-all approver (the CLI's
-  `--allow-all`); the choice is journaled as a `fact` at session start, so a journal says under which policy it ran.
-- **The command runs as `sh -c <command>`** (`cmd /C` on Windows) with `cwd` inside a granted root (default: the first
-  root), stdin closed, and only the environment the host passed in the session's config: `tongs-core` reads no
-  environment itself (R18), and the CLI passes its own.
-- **A timeout always exists** (the host's default; the model may ask for less, never more). At the timeout, and on
-  cancel, the whole process group is ended (a job object on Windows): terminate, then kill after a grace period. The
-  result names which happened (`timed_out`, `cancelled`); neither is reported as an exit code.
-- **The output enters the prefix, so it is bounded and deterministic.** stdout and stderr are captured in arrival
-  order with a byte cap (the host's; a default pinned in code); past the cap the result keeps the head and the tail
-  and names the bytes dropped. Invalid UTF-8 is replaced, and the result says so. The exit code is always in the result.
-- **No model-chosen command runs on a developer's host in a test.** The default suite runs `shell` against fixed
-  commands in a temporary directory; scripts where a model chooses the commands are `#[ignore]` and run in the VM
-  lane (§15.5).
-
-### 7.5 Tools and the prefix (D6)
+### 7.6 Tools and the prefix (D6)
 
 The tool list is part of the header, so a change moves the prefix from the top. A session's tools are fixed when it
-starts, and a grant (a folder, the desktop) adds no tool: a tool not yet granted is listed and refuses by name
-(`not_granted`), and the grant reaches the model as a context note. Context notes are user messages: tongs never sends
-a system message after the first. dsh's adapter turns a later system message into a user message for a model that does
-not declare mid-conversation system messages, to keep the prefix (its `packages/llm/llm-pi-ai/README.md` L259, L267).
-Nothing that varies (the date, a path, a grant) is in the system text.
+starts; a tool not yet granted is listed and refuses by name (`not_granted`), and a grant reaches the model as a
+context note, a user message: tongs never sends a system message after the first (dsh's adapter does the same, its
+`packages/llm/llm-pi-ai/README.md` L259, L267). Nothing that varies (the date, a path, a grant) is in the system text.
 
-## 8. Compaction
+## 8. Compaction (M2b)
 
-- **When:** the next request's predicted prompt passes 70 % of `ctx`; compaction aims at 50 % [design values, the
-  desktop app's fold marks, `desktop: crates/bot/src/fold.rs:50-56`]. **How:** the summary request is the current
-  path's list plus one trailing user instruction, a prefix hit on any engine that reuses (CodeWhale `docs/CACHE.md`
-  L85).
-- **Result:** a `compaction` entry (the summary, the range it covers, where the kept tail starts) and a `header` with
-  `why: compaction`, whose series is the header, the summary as one user message, and the kept tail (the last whole
-  turns, tool pairs unbroken). The originals stay in the journal. The cost is shown before it runs, as a `break` event:
-  the new series is read once, whole.
-- **Nothing else rewrites history.** A long tool output is bounded when the tool writes it, never cut later: cutting an
-  old message moves the prefix.
+The next request's predicted prompt passing 70 % of `ctx` starts it, and it aims at 50 % [design values, the desktop
+app's fold marks, `desktop: crates/bot/src/fold.rs:50-56`]. The summary request is the projection plus one trailing user
+instruction, a prefix hit on any engine that reuses (CodeWhale `docs/CACHE.md` L85). Its result is one `header` with
+`why: compaction` holding the summary, `tail_start` (the first entry of the last whole turns kept, tool pairs
+unbroken), the instruction as sent and the request's usage; the projection (§3.4) then sends the summary and the tail.
+The cost is shown first, as a `break` event: the new series is read once, whole. A cancelled summary request leaves a
+`partial` and no header; a dropped one writes nothing. Nothing else rewrites history: a long tool output is bounded
+when the tool writes it, never cut later.
 
 ## 9. Small models (local, 10–40B), first-class
 
-- **Native calls** where `chat_template_caps.supports_tools` is true; tongs checks the arguments against the schema,
-  and a bad call is a slip (§6.3). **Few tools, short descriptions, flat schemas** inside the engine's subset (§7.2).
-- **Constrained steps** where the engine serves a JSON schema and native calls are unreliable for that model
-  (configured per model): a step is two requests on the same message list, so the second is a prefix hit: (1) the
-  action, an enum of tool names and `answer`, with `scores: true` where served; (2) its arguments, a call forced by
-  `tool_choice` naming the tool. (1) is an off-path `choice` entry with its scores; (2) is the turn. Both are
-  structured output on bloomery (`docs/serving.md:1820-1821`).
-- **Enumerated answers** use single-token labels (letters, digits) that the client maps to names; `p` of an `X` option
-  is the model's own abstain probability and `mass` its weight on the options (`docs/serving.md:1923-1926`).
-- **A schema can cost accuracy.** On Inkling 2 Mini a schema answer with no thinking was 77.0 % right against 82.0 % for
-  the free answer (200 documents, one RTX 5090 [m: `docs/serving.md:1855-1858`]). The protocol for a model is chosen by
-  its measured agreement on T2, not by default.
+Native calls where `chat_template_caps.supports_tools` is true, the arguments checked against the schema, a bad call a
+slip (§6.4); few tools, short descriptions, flat schemas inside the engine's subset (§7.2). A schema can cost accuracy
+or gain it: with no thinking, Inkling 2 Mini's schema answer was 77.0 % right against 82.0 % free (82.5 % each with
+thinking), Qwen4-35B-A3B's 86.0 % against 82.5 % (200 documents, one RTX 5090 [m: `docs/serving.md:1855-1862`]). A
+model's protocol is chosen by its measured agreement on T2, not by default.
 
-## 10. Jobs (D7)
+## 10. Jobs (M3; D7)
 
-- **`JobSpec { base, items, schema, scores, concurrency }`**: one base, many items. **The base is built for the job,
-  not borrowed from the chat.** When the model calls a job tool (sort, classify), the base is the job's own system text
-  and one user message holding the task, the labels and "the items follow", written from the call's arguments; it ends
-  on a user message, as bloomery's bulk recipe asks (`docs/serving.md:685-688`,
-  `:790-792`). Neither the chat history nor the call turn is in it.
-- **Why.** bloomery refuses a fork (409 `cache_prefix_unstable`) when the template writes its last turn differently
-  once a message follows. The check, `stable_under_a_follower` (`crates/serve/src/fork.rs:590-631`), runs on every
-  messages fork (`:530`) and appends a *user* message, so a call turn with reasoning, on a template that drops past
-  reasoning, can fail it though the job's real follower is a tool message [u: depends on the template]. The desktop app
-  forks up to the user's message and re-sends the call turn with every item (`desktop: crates/bot/src/sort.rs:514-522`,
-  `:601-609`). A base built for the job has no such tail.
-- **Paths.** With named states: one fork of the base, items in the item form (`cache: name`) with `keep: false`.
-  Otherwise each item is base plus item, and the engine's own reuse is predicted (floor = base tokens − slack) and
-  checked, so a seat that re-reads the base shows (`cache_n` 0 on 12 of 12 table rows on one seat in the desktop app's
-  notes, `desktop: docs/bot.md:1178-1182` [r]).
-- **Concurrency:** the lesser of the job's and the engine's slots; 1 where slots take turns (the Mac server,
-  `docs/support.md` note 64); on V4.1 each slot restores its own copy of the base (note 53).
-- **Resume and result:** each item's key (path, size and modification time for a file; a digest for text) and answer
-  are `item` entries, and a second run skips the keys already answered (`desktop: crates/bot/src/sort.rs:1392`). The
-  job's summary returns to the chat as the call's `tool` entry; the items stay under the `job` entry, off the path.
+- **`JobSpec { base, items, schema, scores, concurrency }`.** The base is built for the job: its own system text and
+  one user message holding the task, the labels and "the items follow", ending on a user message as bloomery's bulk
+  recipe asks (`docs/serving.md:685-688`, `:790-792`). A messages fork appends a *user* message to check that the
+  template keeps its last turn (`crates/serve/src/fork.rs:530`, `:590-631`), so a call turn with reasoning can fail it
+  with a 409 though the real follower is a tool message [u: depends on the template]; a job's own base has no such tail.
+- **Series and paths.** Each item's list extends the base's (the prefix test checks it, §15.2; the floor's qualifying
+  request is the base's, §4.3). With named states: one fork of the base, items in the item form (`cache: name`) with
+  `keep: false`. Otherwise each item is base plus item and the engine's reuse is checked, so a seat that re-reads the
+  base shows (`cache_n` 0 on 12 of 12 table rows on one seat, `desktop: docs/bot.md:1178-1182` [r]).
+- **Labels** are single tokens the client maps to names; `p` of an `X` option is the model's own abstain probability
+  and `mass` its weight on the options (`docs/serving.md:1923-1926`). **Concurrency:** the lesser of the job's and the
+  engine's slots; 1 where slots take turns (`docs/support.md` note 64); on V4.1 each slot restores its own copy of the
+  base (note 53). **Resume:** each item's key (path, size and modification time; a digest for text), text and answer
+  are `item` entries; a second run skips keys already answered (`desktop: crates/bot/src/sort.rs:1392`). The summary
+  returns as the call's `tool` entry.
 
 ## 11. The three surfaces
 
 ### 11.1 The crate API (tongs-core)
 
-```rust
-impl Harness {
-    pub fn new(cfg: HarnessConfig) -> Result<Self, ConfigError>;
-    pub async fn new_session(&self, spec: SessionSpec) -> Result<Session, SessionError>; // cancel: nothing on disk
-    pub async fn open_session(&self, id: &SessionId) -> Result<Session, SessionError>;  // cancel: reads only
-}
-impl Session {
-    pub fn events(&self) -> EventStream; // bounded; a slow reader gets `Event::Lagged { dropped }`, the journal no gap
-    /// Cancel safety: §6.1; the journal is consistent at every await.
-    pub async fn prompt(&self, input: UserInput, cancel: CancellationToken) -> Result<RunEnd, RunError>;
-    pub async fn branch(&self, at: EntryId, name: HeadName) -> Result<HeadId, SessionError>;
-    pub async fn switch(&self, head: &HeadName) -> Result<(), SessionError>;
-    pub async fn compact(&self) -> Result<CompactionReport, RunError>;
-    pub async fn run_job(&self, job: JobSpec, cancel: CancellationToken) -> Result<JobReport, JobError>;
-    pub fn tree(&self) -> TreeView;
-    pub async fn cache_view(&self) -> Result<CacheView, EngineError>;
-}
-```
-
-The host supplies the `Engine`s, `Tool`s, the `Approver`, the `Store` (journal storage; by default the directory of
-§3.3) and a `Clock`. tongs-core has no global state and reads no environment variable.
+§6.1. The host supplies the `Engine`s, `Tool`s, the `Approver`, the `Store`, the `Clock` and the `Ids`; tongs-core has
+no global state, reads no environment variable and takes every path from the host.
 
 ### 11.2 The CLI (tongs-cli)
 
-| command | does |
-|---|---|
-| `tongs probe --endpoint URL [--model M] [--slack]` | prints the engine key and each capability with its source; `--slack` runs the two-request probe (§4.3) |
-| `tongs run --endpoint URL (--script FILE \| PROMPT)` | one session; one line a turn: `prompt cached reread floor verdict` |
-| `tongs chat [--session ID]` | a line chat with `/branch`, `/switch`, `/tree`, `/compact` |
-| `tongs sessions (list \| show ID \| tree ID)` | reads journals |
-| `tongs job classify --labels A,B,X --items DIR` | a job (§10) |
-| `tongs acp` | the ACP agent on stdio; every command's exit codes come from one enum, each named in `--help` |
+| command | does | from |
+|---|---|---|
+| `tongs run --endpoint URL [--model M] [--reuse MODEL] [--exclusive] (--script FILE \| PROMPT)` | one session; one line a model turn | M0 |
+| `tongs probe --endpoint URL [--model M] [--reuse]` | the EngineId and each fact with its source; `--reuse` sends a base, its exact repeat and extensions that diverge at set depths, counted with `render_probe` where served | M1 |
+| `tongs chat [--session ID]`; `tongs sessions (list \| show ID \| tree ID)` | a line chat with `/branch`, `/switch`, `/tree`, `/compact`; journals read without their lock | M1 |
+| `tongs job classify --labels A,B,X --items DIR`; `tongs acp` | a job (§10); the ACP agent on stdio | M3; M2b |
 
-### 11.3 ACP
+- **The line** of `tongs run`, one a model turn: `turn prompt cached reread floor verdict end`, space-separated; `-` for
+  a count not reported; the verdict as `met`, `missed`, `displaced`, `unknown`, `no_floor` or `not_reported`; `end` the
+  finish reason as sent, or `cancelled`, `cut`, `error:<type>`. A live run with no `reuse` fact prints `-` `no_floor`.
+  `--reuse` takes `live-append:SLACK`, `message-starts`, `doubling:FIRST`, `whole` or `granular:MIN:STEP`; the echo
+  fact is then `short_by` 0 with past reasoning rendered, and `--exclusive` sets `Tenancy::Exclusive`.
+- **The state directory:** `--state-dir DIR`, else on Linux and the BSDs `$XDG_DATA_HOME/tongs`, else
+  `$HOME/.local/share/tongs`; on macOS `$HOME/Library/Application Support/tongs`; on Windows `%LOCALAPPDATA%\tongs`. A
+  variable that is unset, empty or not an absolute path is skipped; none left is `no_state_dir`. No directory crate:
+  the common ones pull an MPL-2.0 dependency (`option-ext`, under `dirs-sys`).
+- **Exit codes** come from one enum, each named in `--help`; a refusal prints `tongs: <name>: <what> — <next step>`.
 
-tongs is an ACP agent through the `agent-client-protocol` crate (Apache-2.0). The method names below are read from
-`agentclientprotocol/agent-client-protocol`, `agent-client-protocol-schema/src/v1/{agent,client}.rs` @13c0c31
-(2026-12-08); M0 pins the crate and checks this table against it.
+### 11.3 ACP (M2b)
+
+Through the `agent-client-protocol` crate (Apache-2.0); names read from its schema's `src/v1/{agent,client}.rs`
+@13c0c31. M2b pins the crate and checks this table against it.
 
 | ACP | tongs |
 |---|---|
-| `initialize` | agent capabilities: `loadSession`; prompts of text only in v0 |
-| `session/new` (`cwd`, `mcpServers`) | `new_session`; `cwd` is the work folder's root; MCP servers get a notice, no connection |
-| `session/load`, `session/resume` | `open_session`, with and without replaying the path as updates |
+| `initialize` | `loadSession`; prompt content of text and `resource_link`, which every agent takes [r: the review, `agent.rs:4737`]; images and audio refused by name (`unsupported_content`) |
+| `session/new` (`cwd`, `mcpServers`); `session/load`, `session/resume` | `new_session`, `cwd` the work folder's root, MCP servers not connected (below); `open_session`, with and without replaying the path |
 | `session/prompt` → stop reason | `prompt` → `end_turn`, `max_tokens`, `max_turn_requests` (the 24-turn limit), `refusal`, `cancelled` |
-| `session/cancel`; `session/list`, `session/close`, `session/delete` | the run's cancel token; store operations |
-| `session/fork` (behind the feature `unstable_session_fork`) | a new session whose journal starts at an entry of another; off until stable in the pinned crate |
+| `session/cancel`; `session/list`, `close`, `delete`; `session/fork` | the run's token; store operations; off until `unstable_session_fork` is stable in the pinned crate |
 | `session/update` | events (§12): message and thought chunks, `tool_call`, `tool_call_update`, `usage_update`, `compaction_update`, `notice` |
-| `session/request_permission` | the `Approver` |
-| `fs/read_text_file`, `fs/write_text_file` | when the client offers them, `read` and `write` go through it (its unsaved buffers) |
-| `terminal/*` | not used in v0: `shell` runs through `LocalExecutor`; a client's terminal is a later executor (§7.4) |
+| `session/request_permission`; `fs/*_text_file`; `terminal/*` | the `Approver`; `read` and `write` through the client when offered; unused in v0 (§7.4) |
 
-Extension methods (names start with `_`, `src/v1/ext.rs:28`): `_tongs/tree`, `branch`, `switch`, `compact`,
-`job/start`, `job/status`, `cache/view`, `cache/pin`, `cache/unpin`, `caps`, and the notification `_tongs/outcome`
-(per request: floor, cached, verdict). A client that knows none of them still has a working agent.
+`notice` and `compaction_update` go only to a client that declared `session.notices` and `session.compaction` [r: the
+review, `client.rs:135-147`, `:693-694`]; to others a refused MCP server is an `agent_message_chunk` naming
+`mcp_not_connected`, and a compaction a `tool_call` "Compacting". Extension methods: `_tongs/tree`, `branch`, `switch`,
+`compact`, `job/start`, `job/status`, `cache/view`, `caps`, and the notification `_tongs/outcome`.
 
-## 12. Events the host renders
+## 12. What a person sees
 
-One enum, every variant named; the host decides what to show. **Run:** `run_started`, `text_delta`, `thought_delta`,
-`turn_ended { usage, outcome }`, `run_ended { stop }`, `run_failed { error }`. **Tools:** `call_planned { plan }`,
-`approval_needed`, `call_started`, `call_finished`, `slip`, `repeat_blocked`. **Cost:** `outcome { floor, cached,
-verdict }`, `unpredicted_miss`, `break { why, reread_estimate }`, `fast_path_refused { action, code, fallback }`, `retry
-{ why, attempt }`. **Cache:** `pinned`, `pin_refused`, `evicted`, `spilled`, `restored`, `budget`. **Jobs:**
-`job_progress`, `item_done`. **Store:** `journal_repaired`, `lagged { dropped }`.
+- **The first token is the engine's.** Between `prompt` and a request's first byte tongs renders and writes, nothing
+  else: no probe, no extra round trip. Deltas reach the event stream as they arrive; the sync comes after the answer.
+- **tongs's own time per model turn has a budget** [design value]: at most 5 ms at the 99th percentile over 50 turns,
+  on a path of 100k tokens (about 400 KB of message bytes), in the test profile, with `MemStore`. Behind it [d]: a turn
+  copies the body once (400 KB), hashes only its new messages (the chain is incremental), parses an answer of a few KB
+  and serialises a few small entries, all far under 2 ms. `tongs-core/tests/overhead.rs` measures it on the fake,
+  which stamps each answer's last byte and the next request's first byte; with a host tool that returns at once, the
+  gap is tongs's. The `DirStore` sync is printed beside it, not budgeted: it is the disk's.
+- **Every wait has an event**: `request_sent { reread_estimate, first_token_limit }`, then `first_token`; `retry { why,
+  attempt, after }`; `approval_needed { plan }`; `call_started`, `call_progress { elapsed, output_bytes }` each second
+  [design value], `call_finished`; `break { why, reread_estimate }` before a compaction; `restoring { tokens }` (M3).
+- **Every refusal has a name and a next step**: an error's `Display` is `<name>: <what> — <next step>`, printed by the
+  CLI as is and sent by ACP as the error's message. `locked`: close the session in the other client (`tongs sessions
+  show` reads it meanwhile). `busy`: wait for `run_ended`, or cancel. `nothing_to_resume`: send a prompt.
+  `context_full`: compact, or branch earlier. `not_a_branch_point`: §6.1's kinds. `outside_work_folder`,
+  `not_granted`: grant the folder. `unreadable`: try another model. `live_gate_closed`, `vm_guest_only`: §15.4.
+  `no_state_dir`: pass `--state-dir`.
+- **The events**, one enum: the waits above; `run_started`, `text_delta`, `thought_delta`, `turn_ended { usage, floor,
+  verdict }`, `run_ended { stop }`, `run_failed { error }`; `call_planned`, `slip`, `repeat_blocked`;
+  `fast_path_refused { action, name, fallback }`; `pinned`, `pin_refused`, `evicted`, `spilled`, `restored`, `budget`;
+  `job_progress`, `item_done`; `journal_repaired { bytes }`, `lagged { dropped }`.
 
 ## 13. What moves out of the desktop app
 
-| `desktop:` path | what it does | fate |
-|---|---|---|
-| `crates/bot/src/job.rs` | the job loop, limits, slips, repeats | moves: the loop (§6) |
-| `crates/bot/src/model.rs`, `served.rs` | the model seam; the engine writer and reply reader | moves: `Engine` and the wire function |
-| `crates/bot/src/tool.rs` | `ToolFamily` (plan, run), the registry | moves: `Tool` (§7.2), same shape |
-| `crates/bot/src/jobs.rs` | a session's jobs, the `Journal` trait | moves: the journal (§3) |
-| `crates/bot/src/fold.rs` | folding at 70 % of ctx | replaced: compaction (§8) |
-| `crates/bot/src/sort.rs`, `crates/shell/src/backend/sort.rs` | the sort job: fork, items, reuse, mover | the job core moves (§10); the mover, undo and folder grant stay |
-| `crates/shell/src/backend/sessions.rs`, `crates/store/src/db.rs:99` | the keeper: save, load, `prefix_key`, budget, sweep | moves: spill and restore (§5.3), keyed by (session, engine key) |
-| `crates/engine/src/*`, `crates/contracts/src/cache.rs` | HTTP client, SSE, cache routes, `/props` | replaced by the adapters (§4.1); launching the engine stays |
-| `crates/bot/src/surface.rs` | system text, tools by capability, follow-ups, resend on a cache refusal | splits: texts and tool specs stay; turn mechanics move |
-| `crates/bot/src/prompt.rs` | job prompt texts and their layout | texts stay; the layout rules move (§7.5) |
-| `crates/bot/src/policy.rs`, `pc/policy.rs`; `kit.rs` | per-site and per-step policy; the tool families of a build | stay: behind `Approver`; under §7.5 |
-| `crates/bot/src/table.rs` | table rows | stays, as a job whose items are runs |
-| `crates/bot/src/{web,browser,lookup,window,scroll,local}.rs`, `pc/`, `app/`, `key.rs`, `reason.rs` | web, desktop and app tools; the stop key; the step line | stay: host tools and UI |
-| `crates/attach` | files into messages | stays; its text becomes `user` entries |
+Into tongs, from `desktop: crates/bot/src/`: the loop and its limits (`job.rs`), the engine seam (`model.rs`,
+`served.rs`, with `crates/engine/src/*`), `ToolFamily` (`tool.rs`), the `Journal` trait (`jobs.rs`), folding
+(`fold.rs`, replaced by §8), the sort job's core (`sort.rs`), and the keeper (`crates/shell/src/backend/sessions.rs`),
+as spills keyed by (session, EngineId). In the app: launching the engine, texts and tool specs, policies (behind
+`Approver`), the mover, undo and folder grant, web, desktop and app tools, attachments (as `user` entries).
 
 ## 14. Asks of the engine
 
-What tongs needs and bloomery v0.4.6 does not expose:
-
-- **Ask 1. A `/props` `cache` object for the loaded model**: prompt cache on or off; budget; state size (fixed bytes,
-  bytes a position); checkpoint kind (grid, message starts, own rule, none); restore form (whole, any prefix) for host
-  entries and files; named states and files; slots, K/V sharing, turn-taking. Today the cache identity is "never in
-  /props" (`crates/serve/src/engine.rs:1480-1484`), and `--support` prints every row without reading a model.
-- **Ask 2. The fork probe with the real follower.** `stable_under_a_follower` appends a user message (`fork.rs:607`);
-  let a fork name its follower's role (`tool`), so a call turn with reasoning can be forked where its items would match.
-- **Ask 3. Reuse slack** per model (how far before a held sequence's end a request may diverge and still reuse it), or
-  a `timings` field saying where reuse stopped and why. **Ask 4. The slot that served a chat request** (`id_slot` in
-  the chat `timings`), so a spill saves the right slot when `--parallel` is above 1.
-- **Ask 5. Delta files** (`docs/serving.md:1014`, "not done"): a spill of a grown head writes only its new rows.
-  **Ask 6. Portable state bytes**: the header holds the model's first-shard path and the card's name (`:929-932`).
-- **Ask 7. Parallel branches from one prefix.** V4.1's slots share no K/V (`docs/support.md` note 53) and the Mac's
-  slots take turns (note 64); until a row shares a prefix between slots, two questions at once are two restores in turn.
+What tongs needs and bloomery v0.4.6 does not expose. **Ask 1.** A `/props` `cache` object (prompt cache on or off,
+budget, state size, checkpoint kind, restore form, named states and files, slot sharing) and the serving backend:
+today the cache identity is "never in /props" (`crates/serve/src/engine.rs:1480-1484`) and CUDA and Metal answer one
+`build_info` (`api.rs:2931`). **Ask 2.** A fork that names its follower's role (`tool`): the probe appends a user
+message (`fork.rs:607`). **Ask 3.** Where reuse stopped and why, in every request's `timings`. **Ask 4.** The slot
+that served a chat request (`id_slot` in its `timings`), for spills under `--parallel` > 1. **Ask 5.** Delta files
+(`docs/serving.md:1014`, "not done"). **Ask 6.** Portable state bytes: a file's header holds the model's first-shard
+path and the card's name (`:929-932`). **Ask 7.** Parallel branches from one prefix: V4.1's slots share no K/V
+(`docs/support.md` note 53) and the Mac's take turns (note 64). **Ask 8.** An error code that names an unreadable call,
+in the HTTP body and the stream's error event alike: today `error.code` is the status and the case is told by its
+message (`crates/serve/src/api.rs:1762-1764`, `:6049-6056`).
 
 ## 15. Testing
 
 ### 15.1 The fake server (`tongs-fake`, for tests only)
 
-An in-process OpenAI-compatible server with scripted replies (text, calls, cut streams, malformed calls, 5xx,
-`Retry-After`, a slow first token) and a real prefix model, so the prefix test is not circular: it renders and tokenises
-each request deterministically (one token per 4 bytes of a canonical render [design]), keeps per-slot sequences and a
-byte-budgeted host cache, and reports `cached_tokens` as the longest common token prefix it holds. A render option drops
-past reasoning the way some templates do, so the floor and slack logic meets a real shortfall. Profiles: `plain`,
-`slot`, `hosted`, `bloomery` (fork, item and whole forms, save and load, the 413, 409, 404, 410 and 503 codes by
-bloomery's names, whole or prefix restore, a fork probe that appends a user message). The whole suite runs on it: no
-engine, no network.
+An in-process OpenAI-compatible server with scripted replies and a real prefix model, so the prefix test is not
+circular. It renders each request into units (a header unit for `tools` and `chat_template_kwargs`, one unit a message,
+canonical JSON; one token per 4 bytes of a unit [design value]) and holds a sequence, the last prompt and its answer's
+unit. A configured `ReuseModel` (§4.3) turns the units shared with what it holds into `cached_tokens`; an echo option
+drops past runs' reasoning or shortens the answer's unit; `displace()` drops the held sequence as another client would.
+Replies: text with reasoning, calls, cut streams, in-stream errors, HTTP errors with `type`, `code` and `Retry-After`,
+a slow first token, malformed calls; counts as `usage`, as `timings` only, or none. It answers `GET /v1/models`,
+records each request's body and each answer's bytes, and stamps both ends (§12). A request whose client disconnects
+mid-stream leaves the prompt and the deltas sent as the held sequence. Profiles: `plain` (no reuse, `cached_tokens`
+0), `slot` (one held sequence, counts in `usage` and `timings`), `hosted` (`Granular`, counts in `usage` only),
+`bloomery` (`slot` with bloomery's in-stream error shape and `timings.cache_refused`; M3: the cache routes). It
+follows every library rule (R2, R16).
 
-### 15.2 The recorded prefix test (and two endpoints from day one)
+### 15.2 The prefix test (from M0)
 
-rig's lesson (its `crates/rig-cassette/tests/cassette_cache_prefix.rs`). Every scenario test records its request bodies,
-and one test asserts: (1) the header's bytes are equal through a series; (2) each request's messages extend the previous
-request's messages plus its answer, or repeat them when that answer is off-path (`choice`, `refused`); (3) every
-exception matches a `header` entry with its `why`, and every deliberate move is listed in `PREFIX_MOVES` with a reason.
-A change to the wire function, the tool order, the history policy, compaction or context notes fails it unless it
-updates both. Opt-in live tests (`--ignored` with `TONGS_ENDPOINT`) run the same scripts on bloomery and on llama.cpp's
-`llama-server` from M0 on, and print the re-read table; CI runs the fake only.
+rig's lesson (its `crates/rig-cassette/tests/cassette_cache_prefix.rs`), in two halves (`--test prefix`):
 
-### 15.3 Acceptance: fourteen tasks
+- **Within a run.** Every scenario test hands its recorded bodies and its journal to one check: (1) the header's bytes
+  are equal through a series; (2) each list extends the previous list plus the previous answer, compared with the bytes
+  the fake sent (content, reasoning, argument strings), never re-rendered by tongs; after an off-path answer it repeats
+  or extends the previous list; the grown last user message (§4.3) is the one exception; a job's items extend its base
+  (§10); (3) every other change matches a `header` entry with its `why`.
+- **Across versions.** The bodies each script in `tests/scripts/` sends on the fake, with its scripted replies, are
+  committed under `tests/golden/<script>/`, one file a request, and compared byte for byte. A change to them (field
+  order, escaping, the merge rule, a new field) fails until the same change bumps the wire version, adds a
+  `PREFIX_MOVES` entry `(version, reason)` and re-records the goldens: this catches a uniform change of the wire.
 
-Each task is a script and its check under `tests/tasks/`; `TONGS_ENDPOINT=URL cargo test -p tongs-cli --test tasks --
---ignored T4` runs one (the fake when `TONGS_ENDPOINT` is unset, where the task allows it).
+### 15.3 Scripts and acceptance
+
+**The script format** (`tongs run --script`, `tests/scripts/*.txt`): one directive a line; `#` lines and blank lines
+are skipped; the text runs to the line's end, with `\n` for a newline and `\\` for a backslash. `system TEXT`: the
+header's system text, once, before the first `user`. `settings JSON`: the render settings, likewise. `user TEXT`: a
+run with this input. `cancel N`: the next run is cancelled by its token after N text or reasoning deltas. `resume`:
+`resume_run`. Any other line, or `system` or `settings` out of place, is a named error with its line number.
+
+```
+# tests/scripts/m0.txt: the M0 script (design §15.3).
+system You are terse. Answer in one sentence.
+user Name one primary colour.
+user Name a second one.
+cancel 3
+user Describe the sea in three sentences.
+resume
+user Thank you.
+```
+
+Live, the model answers. On the fake, `tongs-cli/tests/m0.rs` holds one scripted reply a model turn and runs the script
+once per `ReuseModel` with the matching configured fact. The five lines are `no_floor` (no earlier request),
+`met`, `not_reported` (ended `cancelled`, no counts), `met` (the `resume`: an exact repeat of the cancelled list, so
+c = P; its floor is P − slack under `LiveAppend`, P − 1 under `MessageStarts`, 0 under `Whole`) and `met`. Then
+three variants of the `resume` line: a `LiveAppend { slack: 1 }` fact against a fake running `Whole` is `missed` under
+`--exclusive` and `unknown` without; `displace()` before it makes it `unknown`; with no fact every line with counts is
+`no_floor`.
+
+**Fourteen tasks**, each a script and its check under `tests/tasks/`; `TONGS_LIVE=1 TONGS_ENDPOINT=URL cargo test -p
+tongs-cli --test tasks -- --ignored T4` runs one. A task where the model's calls reach `shell` runs only in the VM lane.
 
 | # | task | check | from |
 |---|---|---|---|
 | T1 | sort a folder into folders by kind | moves match the plan; the file lists differ by them; undo restores (sha256) | M3 |
 | T2 | label 300 notes with the user's labels | answers inside the enum; agreement with a hand-labelled file | M3 |
 | T3 | sort again after 10 new files | unchanged files skipped by key; only new ones asked | M3 |
-| T4 | question a folder of notes | the files named are the files holding the keyword | M2 |
+| T4 | question a folder of notes | the files named are the files holding the keyword | M2a |
 | T5 | a long document kept across days | the resume restores; `cached` covers the spilled tokens | M3 |
-| T6 | a table from the web | cells against a known table | M4 |
-| T7 | web research with sources | every cited URL was visited; the quoted words are on the page | M4 |
-| T8 | a dead link | one failed step, then a source that answers 200 | M4 |
+| T6, T7, T8 | a table from the web; research with sources; a dead link | cells against a known table; every cited URL was visited and the quoted words are on the page; one failed step, then a source that answers 200 | M4 |
 | T9 | a receipt photo to JSON | not v0 (images) | — |
-| T10 | drive a desktop app | the file the app saved holds the sentence | M4 |
-| T11 | app settings by words | the setting changed; the answer names the model | M4 |
-| T12 | 100 turns, one planted fact | the fact survives compaction | M2 |
+| T10, T11 | drive a desktop app; app settings by words | the file the app saved holds the sentence; the setting changed and the answer names the model | M4 |
+| T12 | 100 turns, one planted fact | the fact survives compaction | M2b |
 | T13 | two documents, two questions | each answer cites its document | M3 |
-| T14 | switch the model and come back | one spill per (session, engine key); the return restores | M3 |
+| T14 | switch the model and come back | one spill per (session, EngineId); the return restores | M3 |
+
+### 15.4 The gates
+
+The default suite (`cargo test --workspace`, CI) runs on the fake only; `shell` runs fixed commands in a temporary
+directory. **Live tests** (`tongs-cli/tests/live.rs`, `tests/tasks.rs`) are `#[ignore]` and each first checks
+`TONGS_LIVE=1` and `TONGS_ENDPOINT`, failing by name (`live_gate_closed`) without them. **VM tests**
+(`tongs-cli/tests/vm.rs`) hold every test in which a model chooses commands; each is `#[ignore]` and first checks
+`TONGS_VM_GUEST=1`, which only the lane's guest sets, failing by name (`vm_guest_only`) before any engine call or
+command. One rule closes the rest: the test harness refuses (`vm_guest_only`) to start a session that lists `shell` on
+an engine other than the fake unless `TONGS_VM_GUEST=1`, so a task that reaches `shell` (in `vm.rs` by convention)
+cannot run on a host whatever its target. So `cargo test --workspace -- --ignored` on a host runs no model-chosen
+command, and the documented commands name their target (`--test live`, `--test vm`).
 
 ### 15.5 The VM lane
 
-Model-chosen commands are verified in a disposable Linux guest, never on a developer's host. `tools/vm/` holds a
-generic guest template and a runner: the guest mounts nothing from the host, holds no credential and no forwarded
-agent, and after provisioning its outbound traffic is limited to the model endpoint. The runner copies the tree in,
-builds there, runs the `#[ignore]` shell scripts and the tasks that need `shell` with the allow-all approver, copies
-the journals out, and resets the guest. A red in the lane is a red; the lane is opt-in, like the live tests.
+Model-chosen commands are verified in a disposable Linux guest, never on a developer's machine. `tools/vm/run.sh` runs
+on a Linux host with KVM and drives a qemu guest; `tools/vm/remote.sh` runs it on such a host over ssh. The guest mounts
+nothing from the host and holds no credential, agent or host environment; an egress rule loaded in the guest keeps its
+network closed, open to loopback and the model endpoint only, or (for a first build's crate fetch) open. The runner
+copies the tree in, builds and tests there with `TONGS_VM_GUEST=1` (`cargo test -p tongs-cli --test vm -- --ignored`:
+the tasks that need `shell`, with the allow-all approver), copies the journals out and resets the guest. A red in the
+lane is a red; it is opt-in, not in CI.
 
 ## 16. Milestones
 
 | M | delivers | acceptance |
 |---|---|---|
-| M0 | the wire function, a linear journal, the `OpenAi` adapter, outcomes | `tongs run --endpoint <bloomery> --script tests/scripts/m0.txt`, and the same on `llama-server`, print one `prompt cached reread floor verdict` line a turn; `cargo test -p tongs-core --test m0` on the fake |
-| M1 | tree, heads, branch and switch, resume, the prefix test, `tongs probe`, `tongs chat` | `cargo test --workspace` with the prefix test green; `tongs probe --slack` on both endpoints |
-| M2 | tools with `shell`, the VM lane, approval, the work folder, errors and retries, compaction, `tongs acp` | `cargo test --workspace` (with `--test acp`: a client runs a prompt with a permission round); the tasks command with `T4 T12` on both endpoints |
-| M3 | the `Bloomery` adapter (pins, budget, spill, restore), jobs with scores, the kill check | the tasks command with `T1 T2 T3 T5 T13 T14` on bloomery; `cargo test -p tongs-cli --test kill -- --ignored` (§17, pi in RPC mode on the same endpoint) |
+| M0 | the wire function and profile; the linear journal (append, sync, repair, lock); the `OpenAi` adapter; floors and verdicts from configured facts; cancellation by token and by drop; `resume_run`; the prefix test with goldens; `tongs run` | `cargo test --workspace`, holding `-p tongs-cli --test prefix` and `--test m0`, `-p tongs-core --test cancel` and `--test overhead`; `TONGS_LIVE=1 TONGS_ENDPOINT=<bloomery> cargo test -p tongs-cli --test live -- --ignored m0`, and the same on `llama-server`: one line a model turn, `no_floor` without a fact |
+| M1 | tree, heads, branch and switch, `view_session`; the fact store; `tongs probe --reuse`; `tongs chat`; `tongs sessions` | `cargo test --workspace`; `tongs probe --reuse` on both endpoints, then the live m0 test with the probed facts: every line `met` or `unknown` |
+| M2a | the loop with tools, `shell` tested on fixed commands; approval; the work folder; retries and the unreadable-call retry | `cargo test --workspace`; the tasks command with `T4` on both endpoints |
+| M2b | compaction; `tongs acp`; the VM lane's model-chosen tests | `cargo test --workspace` (with `--test acp`: a client runs a prompt with a permission round); `T12` on both endpoints; `tools/vm/remote.sh test -- --test vm -- --ignored` green |
+| M3 | the `Bloomery` adapter (pins, budget, spill, restore, files, sweep); jobs with scores; the kill check | the tasks command with `T1 T2 T3 T5 T13 T14` on bloomery; `cargo test -p tongs-cli --test kill -- --ignored` (§17) |
 | M4 | the desktop app links tongs-core; its web, desktop and app tools are host tools | in the app's repository, its tasks test with `T6 T7 T8 T10 T11` (the same scripts through its host tools) |
 
 ## 17. Kill condition
 
 At M3, on one bloomery endpoint and model, tongs runs against pi in RPC mode (its OpenAI-completions provider, no
 extension) on T1, T2, T4, T5 and T12. tongs stops, and the desktop app embeds pi as a sidecar with an extension for
-bloomery's routes, if either holds: (1) tongs passes fewer of the five than pi; (2) tongs's summed re-read tokens on
-T1, T2 and T5, the tasks where the cache path differs, exceed half of pi's. An append-only chat already gets the
-engine's own reuse under pi, so it is not counted. On a plain `llama-server`, tongs's re-read on T4 and T12 above
-1.1 × pi's is a defect to fix before M4 [thresholds: design values, Q4].
+bloomery's routes, if (1) tongs passes fewer of T1, T2, T4 and T12 than pi (T5 is out of this count: pi has no spill
+path, so it cannot pass it), or (2) tongs's summed re-read tokens on T1, T2 and T5, where the cache path differs,
+exceed half of pi's. On a plain `llama-server`, tongs's re-read on T4 and T12 above 1.1 × pi's is a defect to fix
+before M4 [thresholds: design values].
 
 ## 18. Claims checked
 
-- **"One branch, one named state"**: false by §5.2. **A fork whose call turn carries reasoning gets a 409**: the probe
-  runs on every messages fork (`crates/serve/src/fork.rs:530`, `:590-631`) and appends a user message; whether a given
-  template writes the turn differently is not checked [u]. Jobs avoid the case (§10).
-- **"79 % of a sort item's wall is the re-sent call turn, 0.6 s is left"**: derived from a 2.84 s item with a
-  1,184-token tail on an unstated seat, an estimated 150-token item and the M5's cold rate [r, d]. Not a target.
-- **Inkling 2 Mini's state size**: the engine labels it derived (`docs/serving.md:455`), the desktop app's docs
-  measured (`desktop: docs/architecture.md:258-259`); the owner's 0.40–0.52 GB agrees with the formula. **173 MB for
-  50k on V4.1, a budget of about 541 MB, "V4.1's fork rewinds the live slot"**: not in the engine's docs at v0.4.6;
-  kept as the owner's readings.
-- **pi folds later system messages into the first**: its documented default (`packages/coding-agent/docs/`
-  `models-configuration.md` L136); that its prompt patches reach a local server as system messages is inferred, not run.
-- **"Undo a failed tool call" as a cheaper path** (README, goal 3): it saves no prefill, only context tokens (§6.3, Q5).
-  **`id_slot`**: a llama-server lever that bloomery refuses (`docs/serving.md:95-98`). **"The Mac checkpoints at each
-  message start"**: true of the live session (`docs/mac.md:364-366`); a host-cache entry restores whole (`:457-458` of
-  `docs/serving.md`).
+Beside §5.1 and §10: **"79 % of a sort item's wall is the re-sent call turn"** is derived from a 2.84 s item on an
+unstated seat [r, d]; not a target. **"V4.1's fork rewinds the live slot"** is not in the engine's docs at v0.4.6; the
+owner's reading. **pi folds later system messages into the first** by default
+(`packages/coding-agent/docs/models-configuration.md` L136). **`id_slot`** is a llama-server lever bloomery refuses
+(`docs/serving.md:95-98`). **"The Mac checkpoints at each message start"** holds for the live session
+(`docs/mac.md:364-366`); a host-cache entry restores whole (`docs/serving.md:457-458`).
 
 ## 19. Decisions most open to attack
 
-**D1** The journal is the truth; engine states are evictable copies of path prefixes (§3, §5). **D2** The prefix rule
-is at the message level, with a floor of `prompt_tokens(R) − slack` and none without a slack fact (§4.3). **D3**
-Capabilities are per (endpoint, model, backend), each with its source (§4.2). **D4** Pin only job bases, hot branch
-points and post-compaction roots, inside B − s(n_live) (§5.3). **D5** Failed calls stay on the path; rewinding is a
-user action (§6.3). **D6** Tools are fixed per session; grants reach the model as user-role notes; no late system
-message (§7.5). **D7** A job's base is built for the job, without the chat history (§10). **D8** tokio, `BoxFuture`
-traits for `dyn` use, a cancel-safety statement on every public async function. **D9** ACP outside, tree, job and cache
-actions as `_tongs/*` extension methods (§11.3). **D10** One JSONL journal per session (§3.3).
+**D1** The journal is the truth, heads included; engine states are evictable copies (§3, §5). **D2** The series rule is
+at the message level; a floor comes only from typed facts and the slot's held sequence; a shortfall is attributed or
+`Unknown` (§4.3). **D3** Facts per EngineId, never per URL, each with its source (§4.2). **D4** Pin only job bases and
+post-compaction roots, inside the room (§5.2). **D5** Failed calls stay on the path; rewinding is a user action (§6.4).
+**D6** Tools fixed per session; grants as user-role notes; no late system message (§7.6). **D7** A job's base is built
+for the job (§10). **D8** tokio; `BoxFuture` traits; cancellation by token, a drop stated and tested at every await
+(§6.2). **D9** ACP outside; tree, job and cache views as `_tongs/*` methods (§11.3). **D10** One JSONL journal per
+session (§3.5). **D11** Reasoning goes back as received, frozen per series (§3.4). **D12** Consecutive user messages
+merge (§3.4). **D13** An effectful call is journaled as started before it runs and its result after, each synced
+(§6.2). **D14** Model-chosen commands run only in the VM guest; `shell` gets an allow-listed environment (§7.5).
 
-## 20. Open questions for the owner
+## 20. Decisions taken
 
-- **Q1** A job base without the chat history (D7): acceptable, or must items see the conversation? **Q2** (closed) v0 has the `shell` tool under the approval hook; model-chosen commands are verified in the VM lane.
-- **Q3** A text-protocol tool-call fallback for endpoints with neither native calls nor a schema: v0 or later? **Q4**
-  The kill thresholds (at M3; half the re-read on T1, T2, T5; 1.1 × on a plain server): the right numbers? **Q5** README
-  goal 3 names "undo a failed tool call" as a cheaper path; reword it to "branch back" and "resume"?
-- **Q6** A JSONL journal per session rather than SQLite? **Q7** Public enums exhaustive until 1.0, so a new variant
-  breaks callers on purpose? **Q8** tokio as the only runtime (Tauri 2 and the ACP crate both use it [u])?
+- **A job's base leaves out the chat history** (D7): so it forks cleanly and every item shares it; a fact from the chat
+  goes in the task text.
+- **`shell` is in v0 under the approval hook; model-chosen commands run only in the VM guest** (D14): the owner's tasks
+  need a shell, and the guest keeps those commands off a developer's machine.
+- **No text-protocol tool-call parser in v0**: native calls and the constrained retry cover the reference engines; a
+  parser per model format is a prefix risk with no engine to test it on.
+- **The kill thresholds stay**, with T5 out of the pass count: pi cannot pass a task that needs a spill.
+- **README goal 3 is settled**: it names branch back, resume and classify since 8ed469a.
+- **JSONL, one journal a session** (D10): SQLite adds a second format and migrations for no query v0 needs.
+- **Public enums stay exhaustive until 1.0** (R14): a new variant must break every match, so it is handled.
+- **tokio is the only runtime**: Tauri 2 and the ACP crate run on it [u]; a second runtime doubles the cancel surface.
+- **No pins of branch points**: the prompt cache restores at a checkpoint below a branch (§4.3), and a pin there buys a
+  guarantee, not speed (§5.1).
+- **No two-request constrained step, no `choice` entry, no `_tongs/cache/pin` or `unpin`**: a second request a call for
+  a gain no engine has shown; jobs keep enum scores (§10); pins are the policy's, and `cache/view` shows them.
+- **M2 splits into M2a and M2b**: the loop, tools and retries need fixed commands alone; compaction, ACP and the lane's
+  model-chosen tests each need a long run or a guest.

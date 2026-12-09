@@ -18,12 +18,16 @@ them, and removes here, with the date, any name the pinned clippy lacks.
   tests, in libraries and in the binary alike; `assert!` outside tests is found by a grep. Stricter than bloomery: an
   "impossible" failure is proved by a type (R8) or is an error variant, not an `expect("why")`. Indexing that can panic
   is `get` plus a named error. Recovering a poisoned `std` mutex with `lock().unwrap_or_else(PoisonError::into_inner)`
-  is not an unwrap. `catch_unwind` appears only in tests.
+  is not an unwrap. `catch_unwind` appears only in tests. `tongs-fake` is a library crate and keeps every rule here,
+  though only tests use it (design §15.1); a helper in `tests/*.rs` follows `clippy.toml`'s note. The grep for
+  `assert!` is `tools/check-asserts.sh` (from M0), run in Verification and CI.
 - **R3** Errors are enums with names a caller can match: each public function of `tongs-core` returns its module's
-  enum (`EngineError`, `SessionError`, `RunError`, `ToolError`, `JobError`, `ConfigError`); `thiserror` is allowed. No
+  enum (`EngineError`, `StoreError`, `SessionError`, `RunError`, `ToolError`, `ApprovalError`, `JobError`,
+  `ConfigError`); `thiserror` is allowed. No
   `Box<dyn Error>`, `anyhow` or `String` error in `tongs-core`. `tongs-cli` maps one top enum to named exit codes.
   Variants split only as far as callers handle them differently. Each carries context a person can read: the endpoint,
-  the entry id, the HTTP status and the engine's error code as the engine sent it.
+  the entry id, the HTTP status and the engine's error object as the engine sent it. Its `Display` is
+  `<name>: <what> — <next step>` (design §12).
 - **R4** No silent fallback. `Option` means absent by design; a failure is a `Result`. A refused fast path is a named
   variant or event (`fast_path_refused`), never a `None` a caller reads as absent. `unwrap_or`, `unwrap_or_default` or
   `.ok()` on a result from the engine or the disk needs a named event beside it or a one-line reason.
@@ -37,19 +41,23 @@ them, and removes here, with the date, any name the pinned clippy lacks.
   `Millis` newtypes, converted once at the adapter that reads them. Narrowing goes through `try_from` and a named error;
   arithmetic on counts from the wire is checked.
 - **R8** A value with a rule is a type whose constructor checks the rule: `StateName` (bloomery's name rule),
-  `HeadName`, `WorkPath` (resolved under a granted root), `EngineKey`. After construction nothing checks it again.
+  `HeadName`, `WorkPath` (resolved under a granted root), `BaseUrl` (an absolute `http` or `https` URL). After
+  construction nothing checks it again. Identity and place stay apart: `EngineId` names what serves, `Locator` where
+  (design §4.2).
 - **R9** A function whose result must not be dropped is `#[must_use]`, and so is a builder or a type that exists to be
   consumed. A method that changes state takes `&mut self`. Interior mutability only for a cache or a shared handle, with
-  its reason in one line.
+  its reason in one line. `Session` is such a handle: the host's UI, the ACP agent and a job runner each hold a clone,
+  so its methods take `&self`, serialise inside, and answer `Busy` to a call made while a run is on (design §6.1).
 - **R10** More than seven arguments take a parameter struct whose field names carry the unit (R7).
 - **R11** A `bool` parameter whose meaning is not obvious at the call is an enum.
 - **R12** A signature borrows: `&str`, `&[T]`, `&Path`, `&T`, not `&String`, `&Vec<T>`, `&PathBuf`, `&Box<T>`.
 - **R13** A manual impl that a derive expresses is a derive; a method that is a standard trait implements the trait;
   an options struct with public fields implements `Default`; `as_`/`to_`/`into_` take the receiver the name claims.
 - **R14** Our public enums and structs stay exhaustive before 1.0, so a new variant breaks every match on purpose
-  (design Q7). No `_` arm that could name one of our variants. A foreign `#[non_exhaustive]` enum (ACP's
-  `SessionUpdate`) lists the variants it handles and ends with `_`, which emits a named event, never nothing; that arm
-  carries `#[expect(clippy::wildcard_enum_match_arm, reason = "foreign non_exhaustive enum")]` where the lint fires.
+  (design §20). No `_` arm that could name one of our variants. A foreign `#[non_exhaustive]` enum the agent matches
+  (ACP's `ContentBlock` in a prompt, `RequestPermissionOutcome`) lists the variants it handles and ends with `_`, which
+  is a named refusal or event, never nothing; that arm carries
+  `#[expect(clippy::wildcard_enum_match_arm, reason = "foreign non_exhaustive enum")]` where the lint fires.
 
 ## 3. Public API
 
@@ -59,14 +67,16 @@ them, and removes here, with the date, any name the pinned clippy lacks.
   `# Errors` section naming the variants. Doc links resolve (`cargo doc` with `-D warnings`). `missing_panics_doc`
   stays denied as a backstop for R2: under R2 no public function needs a `# Panics` section.
 - **R17** Every public async function, and every trait method that returns a future, has a `# Cancel safety` section:
-  what holds if the future is dropped at each await (nothing on disk; the journal consistent; the request withdrawn).
-  Where design §6.1 names a state, a test drops the future in that state.
+  what holds when its cancellation token fires and what holds if the future is dropped at each await (nothing on disk;
+  the journal repairable; the request withdrawn). Where design §6.2 names a state, one test fires the token and another
+  drops the future in that state, and each reads what the next open sees.
 
 ## 4. Async and state
 
 - **R18** No global state: no mutable `static`, no `thread_local!`, no `OnceLock` or lazy static holding configuration,
-  no `std::env` read in `tongs-core` (the CLI reads the environment and passes a config). Time and ids come from an
-  injected `Clock` and id source, so a test is deterministic. Nothing runs before `main`.
+  no `std::env` read in `tongs-core` (the CLI reads the environment and passes a config), no process-wide TLS provider
+  (the HTTP client is given `ring`'s explicitly, design §4.1). Time and ids come from the `Clock` and `Ids` seats
+  (design §4.1), so a test is deterministic. Nothing runs before `main`.
 - **R19** No blocking in async code: no `std::fs`, `std::net`, `std::thread::sleep` or blocking HTTP inside an async
   function; use tokio's, or `spawn_blocking` with a reason. A `std` lock guard or a `RefCell` borrow never lives across
   an `.await`.
@@ -78,9 +88,10 @@ them, and removes here, with the date, any name the pinned clippy lacks.
 ## 5. Prefix discipline
 
 - **R22** Code that can change what a request sends (the wire function, the header, the tool specs and their order,
-  history selection, compaction, context notes, an adapter's request writer) carries a test that records the request
-  bodies and runs the prefix check (design §15.2). A deliberate move adds a `PREFIX_MOVES` entry with its reason in the
-  same change, and a new kind of break adds a `header` `why`.
+  the projection, compaction, context notes, an adapter's request writer) is covered from M0 by the prefix test (design
+  §15.2): its scenarios hand their recorded bodies to the in-run check, and the golden bodies under `tests/golden/` are
+  compared byte for byte. A deliberate move bumps the wire version, adds a `PREFIX_MOVES` entry with its reason and
+  re-records the goldens in the same change; a new kind of break adds a `header` `why`.
 - **R23** Bytes that reach the wire or a digest are deterministic: struct field order, or `BTreeMap`/ordered maps;
   never the iteration order of a `HashMap` or `HashSet`.
 - **R24** Server strings stay strings: tool-call arguments, error codes and model names are kept as received (design
@@ -96,13 +107,16 @@ them, and removes here, with the date, any name the pinned clippy lacks.
   an extension trait ends in `Ext`.
 - **R28** A glob import is one of three forms: `use super::*` in a child test module, a `pub use …::*` re-export, or an
   enum-variant glob inside the one function that matches that enum.
-- **R29** One `use` path per statement (rustfmt's `imports_granularity = "Module"` shape, kept by review because that
-  option is not stable).
+- **R29** One `use` statement per module: imports from one module merge into one statement (`use a::b::{C, D};`) and
+  imports from different modules never share one. This is rustfmt's `imports_granularity = "Module"` shape, kept by
+  review because that option is not stable.
 - **R30** An assertion in a test carries a message that says what broke and why it should hold; a restatement of the
   condition is not that message. Outside tests there are no assertions (R2).
 - **R31** No clone of an owned value that is then dropped; a clone that is used is review. Strings join with `format!`
   or `push_str`, not `+`. `Arc` for state shared between a session and its tasks; not `Rc` in async code.
-- **R32** A domain word stays a word: ACP, MCP, KV, SSE, JSON, HTTP, slot, seat, prefix, fork, spill.
+- **R32** A domain word stays a word: ACP, MCP, KV, SSE, JSON, HTTP, slot, seat, prefix, fork, spill. In a CamelCase
+  name an acronym is one word (`AcpAgent`, `SseEvent`, `HttpError`); a concept has one name, never a synonym (a spill
+  is not a dump or a snapshot).
 
 ## 7. Lints and tooling
 
@@ -114,7 +128,7 @@ them, and removes here, with the date, any name the pinned clippy lacks.
 |---|---|
 | rustc | `unsafe_code` (forbid), `missing_docs`, `unreachable_pub`, `unused_must_use`, `rustdoc::broken_intra_doc_links` |
 | failure (R2, R4, R6) | `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `unreachable`, `indexing_slicing`, `unwrap_in_result`, `unnecessary_unwrap`, `get_unwrap`, `manual_let_else`, `let_underscore_must_use`, `float_cmp` |
-| output (R4) | `print_stdout`, `print_stderr`, `dbg_macro`, `exit` (in `tongs-core`) |
+| output (R4) | `print_stdout`, `print_stderr`, `dbg_macro`, `exit` |
 | types (R9–R14) | `must_use_candidate`, `double_must_use`, `return_self_not_must_use`, `too_many_arguments`, `fn_params_excessive_bools`, `ptr_arg`, `borrowed_box`, `should_implement_trait`, `new_without_default`, `wrong_self_convention`, `derivable_impls`, `match_wildcard_for_single_variants`, `wildcard_enum_match_arm` |
 | docs (R16) | `missing_errors_doc`, `missing_panics_doc` |
 | async (R19, R23) | `await_holding_lock`, `await_holding_refcell_ref`, `iter_over_hash_type` |
@@ -122,17 +136,22 @@ them, and removes here, with the date, any name the pinned clippy lacks.
 | suppression (R33) | `allow_attributes`, `allow_attributes_without_reason` |
 
 `clippy.toml` sets the test allowances (`allow-unwrap-in-tests`, `allow-expect-in-tests` and their siblings where the
-pinned clippy has them).
+pinned clippy has them). The output lints hold in every crate: the CLI's `main` returns `ExitCode` and writes with
+`writeln!` to a locked stdout or stderr, handling the error (`println!` panics on a closed pipe, which R2 forbids).
 
 - **R34** `cargo fmt` before every commit, rustfmt defaults, no `rustfmt.toml`. The toolchain is a stable channel pinned
   in `rust-toolchain.toml`; no `#![feature]`, no `RUSTC_BOOTSTRAP`.
 - **R35** A new dependency names its licence (MIT, Apache-2.0, BSD, ISC, Zlib or Unicode) and a one-line reason in the
-  change; from M0, `cargo deny check licenses` runs in CI. A dependency that only saves a few lines is not added.
+  change; from M0, `cargo deny check licenses` runs in CI. A dependency that only saves a few lines is not added. The
+  list holds without exceptions: TLS is `rustls` with `ring` and `rustls-platform-verifier` (no `aws-lc-rs`, no
+  `webpki-roots`), the state directory is found without a directory crate (the common ones pull MPL-2.0 `option-ext`),
+  and `deny.toml`'s `[graph] targets` names the shipped targets (design §4.1, §11.2).
 
 ## 8. Changes and review
 
-- **R36** A refactor proves unchanged behaviour with the suite and with the recorded request bodies: the prefix test's
-  recordings are byte-equal before and after. A refactor that changes a recording is a behaviour change (R38).
+- **R36** A refactor proves unchanged behaviour with the suite and with the recorded request bodies: the goldens under
+  `tests/golden/` are byte-equal before and after (design §15.2). A refactor that changes a golden is a behaviour
+  change (R38) and moves the wire version (R22).
 - **R37** One round, one axis: a lint sweep, a parameter-struct round and a deduplication round are separate, so a
   regression is attributed to one axis. A mechanical fix that closes a whole lint goes in one round together.
 - **R38** A refactor never shares a commit with a behaviour change.

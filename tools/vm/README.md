@@ -16,7 +16,7 @@ no other firmware, machine or accelerator branch. A developer whose VM host is a
     tools/vm/remote.sh up                  # first run builds the base (minutes); later runs boot the overlay
     tools/vm/remote.sh sync .              # the tree goes in by tar over ssh
     tools/vm/remote.sh egress open         # a first build fetches crates; a guest boots with no outbound network
-    tools/vm/remote.sh test                # cargo test --workspace; `test -- -- --ignored` adds the #[ignore] scripts
+    tools/vm/remote.sh test                # cargo test --workspace; `test -- --test vm -- --ignored` runs the guest-only scripts
     tools/vm/remote.sh egress 10.0.2.2:PORT   # then loopback plus the model endpoint only
     tools/vm/remote.sh exec -- sh -c 'cd ~/work && ...'
     tools/vm/remote.sh out journals /abs/dir     # on the VM host, outside the synced tree (a sync would erase it)
