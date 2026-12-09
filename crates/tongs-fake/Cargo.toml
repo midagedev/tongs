@@ -1,0 +1,25 @@
+[package]
+name = "tongs-fake"
+description = "An in-process OpenAI-compatible server with scripted replies and a real prefix model, for tongs tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+# Tests only (AGENTS.md layout): never published.
+publish = false
+
+[dependencies]
+bytes.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+serde = { workspace = true, features = ["std", "derive"] }
+serde_json = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync"] }
+
+[dev-dependencies]
+# The raw HTTP client of the tests: socket reads and writes, and a time limit so a hung test fails instead of hanging.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
+
+[lints]
+workspace = true

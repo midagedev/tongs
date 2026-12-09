@@ -1,0 +1,106 @@
+[workspace]
+resolver = "3"
+members = ["crates/tongs-core", "crates/tongs-cli", "crates/tongs-fake"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+# Equal to rust-toolchain.toml: one stable release, bumped on purpose (R34).
+rust-version = "1.93"
+license = "MIT"
+
+# Every dependency is declared here once, with its licence and the one reason it is here (R35). A crate lists the
+# features it needs; the default features stay off so a feature is a visible decision.
+[workspace.dependencies]
+# bytes: MIT. The buffer type hyper's body API takes and returns; tongs-fake builds response frames from it.
+bytes = { version = "1", default-features = false }
+# http-body-util: MIT. Reads a request body to the end (`BodyExt::collect`) and names `Frame`, `Body` for tongs-fake's
+# scripted response body.
+http-body-util = "0.1"
+# hyper: MIT. The HTTP/1 server tongs-fake answers with; chosen over axum because the fake serves one route and needs
+# control over how a response is cut off (axum adds tower and a router the fake does not use).
+hyper = { version = "1", default-features = false }
+# hyper-util: MIT. `TokioIo`, the adapter that lets hyper serve a tokio TCP stream.
+hyper-util = { version = "0.1", default-features = false }
+# serde: MIT OR Apache-2.0. Typed request parsing and the typed response shapes of the fake (field order is the wire
+# order, R23).
+serde = { version = "1", default-features = false }
+# serde_json: MIT OR Apache-2.0. The JSON the fake reads and writes; its sorted-key `Value` is the canonical render the
+# fake's prefix model counts.
+serde_json = { version = "1", default-features = false }
+# tokio: MIT. The async runtime and TCP listener (AGENTS.md: async is tokio).
+tokio = { version = "1", default-features = false }
+
+[workspace.lints.rust]
+# R1: no unsafe anywhere; every crate root also says `#![forbid(unsafe_code)]`.
+unsafe_code = "forbid"
+# R16, R15: every public item is documented and nothing is `pub` without being reachable.
+missing_docs = "deny"
+unreachable_pub = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+# The groups and names below are docs/rust-quality.md R33's table. `pedantic` is a warning (clippy runs with
+# `-D warnings` in CI and in `just check`, so a warning fails the same way) and the named lints are denied.
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+# failure (R2, R4, R6)
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+unwrap_in_result = "deny"
+unnecessary_unwrap = "deny"
+get_unwrap = "deny"
+manual_let_else = "deny"
+let_underscore_must_use = "deny"
+float_cmp = "deny"
+
+# output (R4): the CLI writes through `std::io::Write` and returns an exit code, so no crate prints with a macro.
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+exit = "deny"
+
+# types (R9-R14)
+must_use_candidate = "deny"
+double_must_use = "deny"
+return_self_not_must_use = "deny"
+too_many_arguments = "deny"
+fn_params_excessive_bools = "deny"
+ptr_arg = "deny"
+borrowed_box = "deny"
+should_implement_trait = "deny"
+new_without_default = "deny"
+wrong_self_convention = "deny"
+derivable_impls = "deny"
+match_wildcard_for_single_variants = "deny"
+wildcard_enum_match_arm = "deny"
+
+# docs (R16)
+missing_errors_doc = "deny"
+missing_panics_doc = "deny"
+
+# async and prefix bytes (R19, R23)
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+iter_over_hash_type = "deny"
+
+# shape (R28-R31)
+wildcard_imports = "deny"
+missing_assert_message = "deny"
+redundant_clone = "deny"
+string_add = "deny"
+string_add_assign = "deny"
+implicit_clone = "deny"
+cloned_instead_of_copied = "deny"
+
+# suppression (R33): `#[expect(lint, reason = "...")]` per item, never `#[allow]`.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"

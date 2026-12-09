@@ -1,0 +1,30 @@
+# Test allowances (R2, R33): a `#[test]` function or a `#[cfg(test)]` module may unwrap, index, panic and print, with
+# no attribute in the file. Nothing else may. A helper in `tests/*.rs` that is not itself a `#[test]` is not recognised
+# as test code: it returns `Result` and uses `?`, or its file starts with `#![cfg(test)]` (an integration test is always
+# built with `cfg(test)`, so the line changes nothing but clippy's reading of the file).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+
+# R25: a function fits on two screens, about 120 lines (clippy's default is 100).
+too-many-lines-threshold = 120
+
+# R32: domain words stay words, and a product name in a doc comment needs no backticks. `..` keeps clippy's own list.
+doc-valid-idents = ["OpenAI", ".."]
+
+# R18: no global state, and the environment is read at one named place per binary or live test, never in `tongs-core`.
+# That place carries `#[expect(clippy::disallowed_methods, reason = "...")]` (R33), so a new read is a visible decision.
+disallowed-methods = [
+    { path = "std::env::var", reason = "R18: only the CLI or a live test reads the environment (under #[expect])" },
+    { path = "std::env::var_os", reason = "R18: only the CLI or a live test reads the environment (under #[expect])" },
+    { path = "std::env::vars", reason = "R18: only the CLI or a live test reads the environment (under #[expect])" },
+    { path = "std::env::vars_os", reason = "R18: only the CLI or a live test reads the environment (under #[expect])" },
+    { path = "std::env::set_var", reason = "R18: nothing changes the process environment" },
+    { path = "std::env::remove_var", reason = "R18: nothing changes the process environment" },
+]
+disallowed-macros = [
+    { path = "std::thread_local", reason = "R18: no global state" },
+]

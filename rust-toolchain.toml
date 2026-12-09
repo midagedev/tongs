@@ -1,0 +1,6 @@
+# PIN(2026-12-09): the stable release installed when the workspace was scaffolded (`rustc --version`: 1.93.1). A bump is
+# its own commit with the lints re-run (R34, R37). `rust-version` in Cargo.toml follows it.
+[toolchain]
+channel = "1.93.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

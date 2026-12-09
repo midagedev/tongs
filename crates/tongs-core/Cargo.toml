@@ -1,0 +1,10 @@
+[package]
+name = "tongs-core"
+description = "The tongs agent harness as a library: journal, loop, engine contract, cache policy, tools and jobs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

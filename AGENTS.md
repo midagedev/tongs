@@ -53,7 +53,7 @@ re-read table (`prompt cached reread floor verdict`) into its description.
 
 ## Layout
 
-Planned; nothing exists yet. M0 creates the first three.
+The three crates exist as a frame (lints, CI, the fake server); M0 fills `tongs-core`.
 
     crates/tongs-core/   journal and tree, wire function, engine contract and adapters, outcomes, cache policy,
                          loop, tools, approval and work folder, compaction, jobs, events
