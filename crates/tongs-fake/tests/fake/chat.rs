@@ -1,7 +1,7 @@
 //! The wire: chat completions streamed and not, reasoning, calls, the counts a server reports, the model list.
 
 use serde_json::{Value, json};
-use tongs_fake::{Answer, CountsMode, Profile, Reply, StatusCode, ToolCallReply};
+use tongs_fake::{Answer, CountsMode, Finish, Profile, Reply, StatusCode, ToolCallReply};
 
 use crate::support::{
     Res, assistant, call, chat, cost, count, echoed, field, request, start, start_as, streaming,
@@ -18,10 +18,12 @@ async fn a_text_reply_is_a_chat_completion_with_usage_and_timings() -> Res<()> {
     let answer = call(server.addr(), "POST", "/v1/chat/completions", &sent).await?;
 
     assert_eq!(answer.status, 200, "a scripted text reply is a 200");
+    // RE-PIN(2026-12-09): the first fake sent `application/json`. Both captured servers append the charset
+    // (`tests/shapes/*/10-chat-cold.headers`), and this server writes like bloomery.
     assert_eq!(
         answer.header("content-type"),
-        Some("application/json"),
-        "a non-stream answer is JSON"
+        Some("application/json; charset=utf-8"),
+        "a non-stream answer is JSON, as the captured servers write it"
     );
     assert!(
         answer.complete,
@@ -255,10 +257,13 @@ async fn a_tool_call_keeps_its_argument_string_whole_in_both_forms() -> Res<()> 
     let plain = chat(server.addr(), &request(&[user("list")]))
         .await?
         .json()?;
+    // RE-PIN(2026-12-09): the first fake sent `null`. Both captured servers send `""` for a non-stream answer of calls
+    // with no text (`tests/shapes/*/20-tool-call.body`); OpenAI's own wire sends `null` (`shapes.rs` and
+    // `validation.rs` hold that profile's side).
     assert_eq!(
         field(&plain, "/choices/0/message/content")?,
-        &Value::Null,
-        "calls without text have a null content"
+        &json!(""),
+        "calls without text have an empty content on the captured servers"
     );
     assert_eq!(
         text(&plain, "/choices/0/message/tool_calls/0/id")?,
@@ -393,8 +398,8 @@ async fn reasoning_streams_before_the_text_and_is_a_field_of_a_json_body() -> Re
 }
 
 /// The answer unit is the message a client sends back for the answer, built here from the stream's own bytes by hand;
-/// the expected cost is the hand-written render's. A unit that differs (a `content` of `""` for `null`, a missing
-/// `reasoning_content`) would not match what the client echoes, and the answer would not be held.
+/// the expected cost is the hand-written render's. A unit that differs (a missing `reasoning_content`, another key set)
+/// would not match what the client echoes, and the answer would not be held.
 #[tokio::test]
 async fn the_answer_unit_is_the_message_a_client_echoes() -> Res<()> {
     let call = ToolCallReply::new("call_1", "read", r#"{"path":"a"}"#);
@@ -407,7 +412,7 @@ async fn the_answer_unit_is_the_message_a_client_echoes() -> Res<()> {
         ),
         (
             Answer::tool_call(call),
-            r#"{"content":null,"role":"assistant","tool_calls":[{"function":{"arguments":"{\"path\":\"a\"}","name":"read"},"id":"call_1","type":"function"}]}"#
+            r#"{"content":"","role":"assistant","tool_calls":[{"function":{"arguments":"{\"path\":\"a\"}","name":"read"},"id":"call_1","type":"function"}]}"#
                 .to_owned(),
         ),
     ];
@@ -433,6 +438,69 @@ async fn the_answer_unit_is_the_message_a_client_echoes() -> Res<()> {
     Ok(())
 }
 
+/// The same, for a body that is not a stream: the message the client takes from `choices[0].message` and sends back is
+/// the answer's unit, whichever form delivered it. (The wire and the unit write the message in one place; this holds
+/// them to it.)
+#[tokio::test]
+async fn the_non_stream_answer_is_held_as_the_message_a_client_echoes() -> Res<()> {
+    let call = ToolCallReply::new("call_1", "read", r#"{"path":"a"}"#);
+    let answers = [
+        Answer::text("hello there"),
+        Answer::text("It is blue.").with_reasoning("Light scatters."),
+        Answer::tool_call(call),
+    ];
+    for answer in answers {
+        let server = start([Reply::Answer(answer), Reply::text("next")]).await?;
+        let plain = chat(server.addr(), &request(&[user("hi")])).await?.json()?;
+        let message = field(&plain, "/choices/0/message")?.clone();
+        let second = chat(
+            server.addr(),
+            &request(&[user("hi"), message.clone(), user("more")]),
+        )
+        .await?
+        .json()?;
+        let held = usage(&plain)?.0 + count(&plain, "/usage/completion_tokens")?;
+        assert_eq!(
+            usage(&second)?,
+            (held + cost(&unit("user", "more")), held),
+            "the message {message} the client took from the body is held whole: the prompt and the answer's own tokens"
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+/// Design §3.4 tells a client to write `null` for calls with no text, and both captured servers send `""`. A chat
+/// template reads the two the same [u: from the templates' handling of a missing content; no capture sends a null one
+/// back], so the answer is held as one unit whichever the client sends. The cases differ only in that field.
+#[tokio::test]
+async fn a_null_content_and_an_empty_one_are_the_same_unit() -> Res<()> {
+    let call = ToolCallReply::new("call_1", "read", r#"{"path":"a"}"#);
+    let held = cost(&unit("user", "hi"))
+        + cost(
+            r#"{"content":"","role":"assistant","tool_calls":[{"function":{"arguments":"{\"path\":\"a\"}","name":"read"},"id":"call_1","type":"function"}]}"#,
+        );
+    for (content, written) in [(json!(""), "an empty string"), (Value::Null, "null")] {
+        let server = start([Reply::tool_call(call.clone()), Reply::text("next")]).await?;
+        let streamed = chat(server.addr(), &streaming(&[user("hi")], true)).await?;
+        let mut message = echoed(&streamed.chunks()?)?;
+        message["content"] = content;
+        let second = chat(
+            server.addr(),
+            &request(&[user("hi"), message, user("more")]),
+        )
+        .await?
+        .json()?;
+        assert_eq!(
+            usage(&second)?,
+            (held + cost(&unit("user", "more")), held),
+            "a client that writes {written} for the content of its calls holds the same prompt"
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn counts_modes_say_which_counts_reach_the_client() -> Res<()> {
     let table = [
@@ -443,7 +511,7 @@ async fn counts_modes_say_which_counts_reach_the_client() -> Res<()> {
     ];
     for (mode, has_usage, has_timings) in table {
         let replies = [Reply::text("a"), Reply::text("b"), Reply::text("c")];
-        let server = start_as(Profile::Slot, |builder| builder.counts(mode), replies).await?;
+        let server = start_as(Profile::Bloomery, |builder| builder.counts(mode), replies).await?;
 
         let plain = chat(server.addr(), &request(&[user("hi")])).await?.json()?;
         assert_eq!(
@@ -564,6 +632,133 @@ async fn the_model_name_defaults_when_the_request_has_none() -> Res<()> {
         text(&answer, "/model")?,
         "tongs-fake",
         "a request without a model gets the fake's own name"
+    );
+    Ok(server.shutdown().await?)
+}
+
+/// The profiles that write OpenAI's wire (`Plain`, `Hosted`) differ from the captured servers where OpenAI's documented
+/// shape does [u: no capture of such an endpoint exists]: a role chunk with an empty content, `null` for the content of
+/// calls with no text, an error that always has a `param`, a plain `application/json`, no `/health`, and `timings` only
+/// as the counts.
+#[tokio::test]
+async fn the_openai_profiles_write_openai_s_wire_where_it_differs_from_the_captured_servers()
+-> Res<()> {
+    for profile in [Profile::Plain, Profile::Hosted] {
+        let call = ToolCallReply::new("call_1", "shell", "{}");
+        let server = start_as(
+            profile,
+            |builder| builder.counts(CountsMode::UsageAndTimings),
+            [Reply::tool_call(call.clone()), Reply::tool_call(call)],
+        )
+        .await?;
+        let plain = chat(server.addr(), &request(&[user("list")])).await?;
+        assert_eq!(
+            plain.header("content-type"),
+            Some("application/json"),
+            "{profile:?}: OpenAI's JSON has no charset"
+        );
+        let body = plain.json()?;
+        assert_eq!(
+            field(&body, "/choices/0/message/content")?,
+            &Value::Null,
+            "{profile:?}: calls with no text have a null content"
+        );
+        assert!(
+            body.get("system_fingerprint").is_none(),
+            "{profile:?}: only llama-server writes a fingerprint: {body}"
+        );
+        let keys: Vec<&str> = body
+            .get("timings")
+            .and_then(Value::as_object)
+            .map(|timings| timings.keys().map(String::as_str).collect())
+            .ok_or("no timings")?;
+        assert_eq!(
+            keys,
+            ["cache_n", "predicted_n", "prompt_n"],
+            "{profile:?}: the three counts and no times"
+        );
+
+        let streamed = chat(server.addr(), &streaming(&[user("list")], false)).await?;
+        let first = streamed.chunks()?;
+        assert_eq!(
+            field(first.first().ok_or("no chunk")?, "/choices/0/delta/content")?,
+            &json!(""),
+            "{profile:?}: the role chunk has an empty content"
+        );
+
+        let missing = call_path(&server, "GET", "/health").await?;
+        assert_eq!(
+            (
+                missing.status,
+                field(&missing.json()?, "/error/param")?.clone()
+            ),
+            (404, Value::Null),
+            "{profile:?}: no /health, and an error has a null param"
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+async fn call_path(
+    server: &tongs_fake::FakeServer,
+    method: &str,
+    path: &str,
+) -> Res<crate::support::Raw> {
+    call(server.addr(), method, path, "").await
+}
+
+/// `/health` is `llama-server`'s `{"status":"ok"}` or bloomery's with its slots; a POST to it is a 405, as the other
+/// routes are.
+#[tokio::test]
+async fn health_is_the_captured_body_of_each_server_and_takes_get_only() -> Res<()> {
+    for (profile, expected) in [
+        (Profile::Slot, json!({"status": "ok"})),
+        (
+            Profile::Bloomery,
+            json!({"status": "ok", "slots_idle": 1, "slots_processing": 0}),
+        ),
+    ] {
+        let server = start_as(profile, |builder| builder, []).await?;
+        let health = call_path(&server, "GET", "/health").await?;
+        assert_eq!(
+            (health.status, health.json()?),
+            (200, expected),
+            "{profile:?}: the body the capture holds"
+        );
+        let wrong = call_path(&server, "POST", "/health").await?;
+        assert_eq!(
+            (wrong.status, wrong.header("allow")),
+            (405, Some("GET")),
+            "{profile:?}: /health takes GET only"
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+/// A token limit that cuts an answer ends it with `length`, in the JSON body and in the stream's finish chunk.
+#[tokio::test]
+async fn an_answer_a_limit_cut_finishes_with_length() -> Res<()> {
+    let cut = || Answer::text("a long answer, cut").with_finish(Finish::Length);
+    let server = start([Reply::Answer(cut()), Reply::Answer(cut())]).await?;
+    let plain = chat(server.addr(), &request(&[user("hi")])).await?.json()?;
+    assert_eq!(
+        text(&plain, "/choices/0/finish_reason")?,
+        "length",
+        "a JSON body says why the answer ended"
+    );
+    let streamed = chat(server.addr(), &streaming(&[user("hi")], false)).await?;
+    let chunks = streamed.chunks()?;
+    let finish = chunks.iter().rev().find_map(|chunk| {
+        chunk
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+    });
+    assert_eq!(
+        finish,
+        Some("length"),
+        "so does the finish chunk of a stream"
     );
     Ok(server.shutdown().await?)
 }

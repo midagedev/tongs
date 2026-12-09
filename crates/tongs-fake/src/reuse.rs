@@ -9,11 +9,15 @@ use crate::units::Tokens;
 /// A test that builds a harness fact and a fake from one model writes the pair once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReuseModel {
-    /// The slot keeps its last sequence and reuses the longest prefix a request shares with it, but re-reads at least
-    /// `slack` tokens (an exact repeat re-reads its last token on bloomery and llama-server, so `slack` is at least 1
-    /// there).
+    /// The slot keeps its last sequence and reuses what a request shares with it, at the granularity of whole messages
+    /// (a request that diverges inside a message shares up to the start of that message: the captured servers
+    /// disagree about a partial share, bloomery caching 13 tokens of the template's head and `llama-server` none, so
+    /// the fake models neither), but re-reads at least `slack` tokens. `slack` is at least 1: an exact repeat re-reads
+    /// 1 token on bloomery and 4 on `llama-server` (`tests/shapes`, steps 12, 21, 31), and no engine reads a prompt
+    /// with nothing left to read. With a slack of 1 this and [`Grid::MessageStarts`] are the same rule.
     LiveAppend {
-        /// The tokens a request re-reads at least.
+        /// The tokens a request re-reads at least; at least 1 ([`FakeError::InvalidReuse`](crate::FakeError) at
+        /// start otherwise).
         slack: Tokens,
     },
     /// Reuse stops at a checkpoint of `grid`.
@@ -21,7 +25,9 @@ pub enum ReuseModel {
         /// Where the checkpoints are.
         grid: Grid,
     },
-    /// All or nothing: only a request holding the whole held sequence, answer included, reuses it.
+    /// All or nothing: only a request holding the whole held sequence, answer included, reuses it, less the 1 token
+    /// every request re-reads. A repeat of the last prompt lacks the answer, so it reuses nothing. [u: no captured
+    /// server is whole-or-nothing; the 1 token is design §4.3 step 1 applied to the model.]
     Whole,
     /// A hosted prompt cache: nothing under `min` tokens, then whole steps of `step`.
     Granular {
@@ -48,6 +54,9 @@ impl ReuseModel {
     /// Why this model is not one the fake can run, or `None` when it is.
     pub(crate) fn invalid(self) -> Option<&'static str> {
         match self {
+            Self::LiveAppend { slack } if slack.get() == 0 => Some(
+                "a live-append slot re-reads at least 1 token, so its slack is at least 1 (design §4.3)",
+            ),
             Self::Checkpoints {
                 grid: Grid::Doubling { first },
             } if first.get() == 0 => {
@@ -80,7 +89,7 @@ impl ReuseModel {
             } => largest_checkpoint(first, reachable),
             Self::Whole => {
                 if holds_all {
-                    shared
+                    reachable
                 } else {
                     Tokens::new(0)
                 }
@@ -265,6 +274,22 @@ mod tests {
                 0,
                 "a request short of the held sequence reuses nothing",
             ),
+            (
+                ReuseModel::Whole,
+                100,
+                100,
+                true,
+                99,
+                "a request that is the whole held sequence and no more still re-reads its last token",
+            ),
+            (
+                ReuseModel::Whole,
+                0,
+                1,
+                true,
+                0,
+                "a one-token prompt has nothing left to reuse",
+            ),
         ]);
     }
 
@@ -297,6 +322,9 @@ mod tests {
         ]);
     }
 
+    /// RE-PIN(2026-12-09): the first fake let `LiveAppend { slack: 0 }` run, which reports a prompt wholly cached. Design
+    /// §4.3 says the slack is at least 1, and every captured row has cached below the prompt (`tests/shapes`: 4 on
+    /// `llama-server`, 1 on bloomery, on every repeat).
     #[test]
     fn a_model_the_fake_cannot_run_is_named() {
         let zero_first = ReuseModel::Checkpoints {
@@ -311,8 +339,12 @@ mod tests {
             "a doubling grid from 0 never grows"
         );
         assert!(zero_step.invalid().is_some(), "a zero step divides by zero");
+        assert!(
+            ReuseModel::LiveAppend { slack: t(0) }.invalid().is_some(),
+            "a slot that re-reads nothing reports a prompt wholly cached, which no engine does"
+        );
         for model in [
-            ReuseModel::LiveAppend { slack: t(0) },
+            ReuseModel::LiveAppend { slack: t(1) },
             ReuseModel::Whole,
             ReuseModel::Checkpoints {
                 grid: Grid::MessageStarts,

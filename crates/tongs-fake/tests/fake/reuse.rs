@@ -326,8 +326,10 @@ async fn each_profile_counts_as_the_engine_it_imitates() -> Res<()> {
     );
     plain.shutdown().await?;
 
-    // Slot and bloomery: one held sequence, the last token read again, usage and timings.
-    for profile in [Profile::Slot, Profile::Bloomery] {
+    // Slot and bloomery: one held sequence, usage and timings. RE-PIN(2026-12-09): both used to re-read 1 token of an
+    // exact repeat. The captures say `llama-server` re-reads 4 (steps 12, 21, 31: 66 of 70, 192 of 196, 34 of 38 cached)
+    // and bloomery 1 (steps 12, 31: 69 of 70, 37 of 38). The prompt here is 8 tokens, so the repeat caches 4 and 7.
+    for (profile, cached) in [(Profile::Slot, 4), (Profile::Bloomery, 7)] {
         let slot = start_as(
             profile,
             |builder| builder,
@@ -338,15 +340,16 @@ async fn each_profile_counts_as_the_engine_it_imitates() -> Res<()> {
         let repeat = chat(slot.addr(), &request(&[user("hi")])).await?.json()?;
         assert_eq!(
             usage(&repeat)?,
-            (8, 7),
-            "{profile:?} re-reads the last token of an exact repeat"
+            (8, cached),
+            "{profile:?} re-reads {} tokens of an exact repeat",
+            8 - cached
         );
         assert_eq!(
             (
                 count(&repeat, "/timings/prompt_n")?,
                 count(&repeat, "/timings/cache_n")?
             ),
-            (1, 7),
+            (8 - cached, cached),
             "{profile:?} reports timings too"
         );
         slot.shutdown().await?;
@@ -437,7 +440,7 @@ async fn a_repeat_after_a_cancel_follows_the_model_and_does_not_hold_the_partial
         (ReuseModel::Whole, 0),
     ] {
         let server = start_as(
-            Profile::Slot,
+            Profile::Bloomery,
             |builder| builder.reuse(model),
             [Reply::stall("0123456789abcdefghij"), Reply::text("done")],
         )
@@ -461,7 +464,7 @@ async fn a_repeat_after_a_cancel_follows_the_model_and_does_not_hold_the_partial
 #[tokio::test]
 async fn a_finished_empty_answer_is_held_and_a_stalled_empty_one_is_not() -> Res<()> {
     let server = start_as(
-        Profile::Slot,
+        Profile::Bloomery,
         |builder| builder.reuse(ReuseModel::Whole),
         [Reply::stall(""), Reply::text(""), Reply::text("")],
     )
@@ -469,10 +472,12 @@ async fn a_finished_empty_answer_is_held_and_a_stalled_empty_one_is_not() -> Res
     let mut live = Live::open(server.addr(), &streaming(&[user("hi")], true)).await?;
     live.events(1).await?; // the role event: nothing of the answer was sent
     let repeat = chat(server.addr(), &request(&[user("hi")])).await?.json()?;
+    // RE-PIN(2026-12-09): 8 of 8 before. A `Whole` cache serves a request that holds everything, and every request
+    // re-reads its last token (design §4.3 step 1), so the exact repeat caches 7.
     assert_eq!(
         usage(&repeat)?.1,
-        8,
-        "only the prompt is held, and the repeat holds all of it"
+        7,
+        "only the prompt is held, and the repeat holds all of it less the token every request re-reads"
     );
     drop(live);
 
@@ -693,7 +698,7 @@ async fn the_m0_script_walks_as_the_design_says() -> Res<()> {
     ];
     for (model, displace, expected) in rows {
         let server = start_as(
-            Profile::Slot,
+            Profile::Bloomery,
             |builder| builder.reuse(model).counts(CountsMode::Unreported),
             [
                 Reply::text("Red."),

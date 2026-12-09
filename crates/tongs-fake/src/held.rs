@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::answer::Answer;
+use crate::answer::{Answer, Piece};
 use crate::config::Config;
 use crate::units::{Prompt, Tokens, Unit};
 
@@ -30,6 +30,8 @@ pub(crate) enum Progress {
 #[derive(Debug)]
 struct Sent {
     answer: Arc<Answer>,
+    /// The deltas the stream of this answer sends, in order: what `deltas` counts into.
+    pieces: Arc<[Piece]>,
     deltas: usize,
     finished: bool,
 }
@@ -41,7 +43,7 @@ impl Sent {
             if self.finished {
                 self.answer.unit()
             } else {
-                self.answer.first(self.deltas).unit()
+                Answer::said(self.pieces.get(..self.deltas).unwrap_or_default()).unit()
             }
         })
     }
@@ -94,12 +96,19 @@ impl Held {
         }
     }
 
-    /// Holds `prompt` and an answer not sent yet, in place of what was held. Returns the new sequence's epoch.
-    pub(crate) fn replace(&mut self, prompt: Prompt, answer: Arc<Answer>) -> u64 {
+    /// Holds `prompt` and an answer not sent yet (`pieces` are the deltas its stream sends), in place of what was held.
+    /// Returns the new sequence's epoch.
+    pub(crate) fn replace(
+        &mut self,
+        prompt: Prompt,
+        answer: Arc<Answer>,
+        pieces: Arc<[Piece]>,
+    ) -> u64 {
         self.epoch += 1;
         self.prompt = prompt.into_units();
         self.answer = Some(Sent {
             answer,
+            pieces,
             deltas: 0,
             finished: false,
         });
@@ -141,6 +150,7 @@ mod tests {
 
     use super::*;
     use crate::config::{Echo, PastReasoning, Profile};
+    use crate::dialect::{Dialect, FirstCallDelta};
     use crate::request::ChatRequest;
     use crate::reuse::ReuseModel;
 
@@ -156,7 +166,8 @@ mod tests {
             .map(|(role, content)| json!({"role": role, "content": content}))
             .collect();
         let body = json!({"messages": messages}).to_string();
-        let request = ChatRequest::parse(body.as_bytes()).map_err(|error| format!("{error:?}"))?;
+        let request = ChatRequest::parse(body.as_bytes(), Dialect::Bloomery)
+            .map_err(|error| format!("{error:?}"))?;
         Ok(Prompt::of(&request, PastReasoning::Rendered))
     }
 
@@ -172,6 +183,13 @@ mod tests {
 
     fn slot() -> ReuseModel {
         ReuseModel::LiveAppend { slack: t(1) }
+    }
+
+    /// `held.replace` for a text answer, with the deltas its stream sends.
+    fn replace(held: &mut Held, prompt: Prompt, text: &str) -> u64 {
+        let answer = Answer::text(text);
+        let pieces: Arc<[Piece]> = answer.pieces(FirstCallDelta::EmptyArguments).into();
+        held.replace(prompt, Arc::new(answer), pieces)
     }
 
     #[test]
@@ -192,15 +210,9 @@ mod tests {
     #[test]
     fn a_stream_that_outlives_its_sequence_adds_nothing_to_the_next() -> Res<()> {
         let mut held = Held::default();
-        let stale = held.replace(
-            prompt(&[("user", "hi")])?,
-            Arc::new(Answer::text("abcdefgh")),
-        );
+        let stale = replace(&mut held, prompt(&[("user", "hi")])?, "abcdefgh");
         held.advance(stale, Progress::Delta);
-        let fresh = held.replace(
-            prompt(&[("user", "hi")])?,
-            Arc::new(Answer::text("abcdefgh")),
-        );
+        let fresh = replace(&mut held, prompt(&[("user", "hi")])?, "abcdefgh");
         assert_ne!(stale, fresh, "a replacement is a new sequence");
         // The first request's stream is still being delivered: its frames must not reach the second's answer.
         held.advance(stale, Progress::Delta);
@@ -225,10 +237,7 @@ mod tests {
     #[test]
     fn an_answer_sent_in_part_is_held_as_far_as_it_was_sent() -> Res<()> {
         let mut held = Held::default();
-        let epoch = held.replace(
-            prompt(&[("user", "hi")])?,
-            Arc::new(Answer::text("abcdefghijkl")),
-        );
+        let epoch = replace(&mut held, prompt(&[("user", "hi")])?, "abcdefghijkl");
         held.advance(epoch, Progress::Delta);
         let extension = prompt(&[("user", "hi"), ("assistant", "abcdefgh"), ("user", "more")])?;
         // {"content":"abcdefgh","role":"assistant"} is 41 bytes: 11 tokens.
@@ -253,7 +262,7 @@ mod tests {
     #[test]
     fn displace_empties_the_sequence_and_ends_the_streams_still_running() -> Res<()> {
         let mut held = Held::default();
-        let epoch = held.replace(prompt(&[("user", "hi")])?, Arc::new(Answer::text("a")));
+        let epoch = replace(&mut held, prompt(&[("user", "hi")])?, "a");
         held.displace();
         held.advance(epoch, Progress::Finished);
         assert_eq!(
@@ -266,21 +275,23 @@ mod tests {
         Ok(())
     }
 
+    /// RE-PIN(2026-12-09): the repeat of a held prompt used to read 8 of 8 on `Whole`. Every request re-reads its last
+    /// token (design §4.3 step 1), so the repeat reads 7 of 8; the first fake let `Whole` skip that rule.
     #[test]
     fn an_unsent_answer_is_no_unit_and_a_finished_empty_one_is_a_unit() -> Res<()> {
         let mut held = Held::default();
-        let epoch = held.replace(prompt(&[("user", "hi")])?, Arc::new(Answer::text("")));
+        let epoch = replace(&mut held, prompt(&[("user", "hi")])?, "");
         let repeat = prompt(&[("user", "hi")])?;
         let whole = config(ReuseModel::Whole, 0);
         assert_eq!(
             held.measure(&repeat, &whole).cached,
-            t(8),
-            "only the prompt is held, and the repeat holds all of it"
+            t(7),
+            "only the prompt is held, and the repeat holds all of it, less the token every request re-reads"
         );
         held.advance(epoch, Progress::Nothing);
         assert_eq!(
             held.measure(&repeat, &whole).cached,
-            t(8),
+            t(7),
             "a frame that says nothing of the answer adds nothing to it"
         );
         held.advance(epoch, Progress::Finished);
@@ -295,7 +306,7 @@ mod tests {
     #[test]
     fn short_by_is_held_to_the_answer_and_needs_a_shared_answer() -> Res<()> {
         let mut held = Held::default();
-        let epoch = held.replace(prompt(&[("user", "hi")])?, Arc::new(Answer::text("a")));
+        let epoch = replace(&mut held, prompt(&[("user", "hi")])?, "a");
         held.advance(epoch, Progress::Finished);
         let extension = prompt(&[("user", "hi"), ("assistant", "a"), ("user", "more")])?;
         // The answer unit {"content":"a","role":"assistant"} is 34 bytes: 9 tokens.

@@ -16,23 +16,26 @@ pub enum ErrorCode {
     Number(u16),
 }
 
-/// The `error` object of an answer that failed, as an engine writes it: `{"error": {"message", "type", "param",
-/// "code"}}`.
+/// The `error` object of an answer that failed, as an engine writes it: `{"error": {"message", "type", "code"}}` and
+/// `param` where the engine's dialect writes one (design §15.1; the profile decides, see [`Profile`](crate::Profile)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorObject {
     kind: String,
     message: String,
     code: Option<ErrorCode>,
+    param: Option<String>,
 }
 
 impl ErrorObject {
-    /// An error of this `type` and `message`, with `code` null until [`ErrorObject::with_code`] sets one.
+    /// An error of this `type` and `message`, with `code` null until [`ErrorObject::with_code`] sets one and no `param`
+    /// until [`ErrorObject::with_param`] names one.
     #[must_use]
     pub fn new(kind: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),
             message: message.into(),
             code: None,
+            param: None,
         }
     }
 
@@ -40,6 +43,13 @@ impl ErrorObject {
     #[must_use]
     pub fn with_code(mut self, code: ErrorCode) -> Self {
         self.code = Some(code);
+        self
+    }
+
+    /// This error naming `param` as the request field at fault. A dialect that writes no `param` leaves it out.
+    #[must_use]
+    pub fn with_param(mut self, param: impl Into<String>) -> Self {
+        self.param = Some(param.into());
         self
     }
 
@@ -56,6 +66,11 @@ impl ErrorObject {
     /// The error's `code`, when it has one.
     pub(crate) fn code(&self) -> Option<&ErrorCode> {
         self.code.as_ref()
+    }
+
+    /// The request field at fault, when the error names one.
+    pub(crate) fn param(&self) -> Option<&str> {
+        self.param.as_deref()
     }
 }
 

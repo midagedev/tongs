@@ -15,7 +15,7 @@ use crate::request::ChatRequest;
 const BYTES_PER_TOKEN: usize = 4;
 
 /// A count of tokens by the fake's rule: one token per four bytes of a render, rounded up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize)]
 #[serde(transparent)]
 pub struct Tokens(usize);
 
@@ -119,6 +119,23 @@ impl Unit {
         Self::of_render(canonical(value))
     }
 
+    /// The unit of a message. A chat template reads a message with a null `content`, or none, as one with an empty
+    /// string, so its unit is the same whichever a client sends: the captured servers answer a call with no text with
+    /// `""`, and a client that writes `null` for it (design §3.4) sends the same prompt. [u: read from the Qwen and
+    /// bloomery templates' handling of a missing content; no capture sends a null one back.]
+    pub(crate) fn of_message(message: &Value) -> Self {
+        match message.get("content") {
+            Some(Value::Null) | None => {
+                let mut filled = message.clone();
+                if let Some(fields) = filled.as_object_mut() {
+                    fields.insert("content".to_owned(), Value::String(String::new()));
+                }
+                Self::of(&filled)
+            }
+            Some(_) => Self::of(message),
+        }
+    }
+
     fn of_render(render: String) -> Self {
         let tokens = Tokens::of_render(&render);
         Self { render, tokens }
@@ -161,7 +178,7 @@ impl Prompt {
             } else {
                 Cow::Borrowed(message)
             };
-            Unit::of(&rendered)
+            Unit::of_message(&rendered)
         });
         Self {
             units: header.into_iter().chain(messages).collect(),

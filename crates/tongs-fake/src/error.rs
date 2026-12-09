@@ -9,8 +9,8 @@ use crate::reuse::ReuseModel;
 /// Why the fake server could not start, kept serving or stopped cleanly.
 #[derive(Debug)]
 pub enum FakeError {
-    /// The reuse model is one the fake cannot run: a doubling grid whose first checkpoint is 0 tokens, or a granular
-    /// cache whose step is 0.
+    /// The reuse model is one the fake cannot run: a doubling grid whose first checkpoint is 0 tokens, a granular
+    /// cache whose step is 0, or a live-append slot whose slack is 0.
     InvalidReuse {
         /// The model that was asked for.
         reuse: ReuseModel,
@@ -32,12 +32,18 @@ impl fmt::Display for FakeError {
                 f,
                 "invalid_reuse: {reuse:?} cannot run, {reason} — give the builder another reuse model"
             ),
-            Self::Bind(source) => write!(f, "cannot bind 127.0.0.1:0: {source}"),
+            Self::Bind(source) => write!(
+                f,
+                "bind_failed: cannot bind 127.0.0.1:0: {source} — free a port or check that loopback is up"
+            ),
             Self::Accept(source) => write!(
                 f,
-                "cannot accept a connection, the server stopped: {source}"
+                "accept_failed: cannot accept a connection, the server stopped: {source} — start a new server"
             ),
-            Self::Task(source) => write!(f, "the serving task did not finish: {source}"),
+            Self::Task(source) => write!(
+                f,
+                "task_failed: the serving task did not finish: {source} — start a new server"
+            ),
         }
     }
 }
@@ -48,6 +54,39 @@ impl std::error::Error for FakeError {
             Self::InvalidReuse { .. } => None,
             Self::Bind(source) | Self::Accept(source) => Some(source),
             Self::Task(source) => Some(source),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R3: every message is `<name>: <what> — <next step>`.
+    #[tokio::test]
+    async fn every_message_is_a_name_what_and_a_next_step() {
+        let io_error = || io::Error::other("the port is taken");
+        let pending = tokio::spawn(std::future::pending::<()>());
+        pending.abort();
+        let cancelled = pending.await;
+        assert!(
+            cancelled.is_err(),
+            "an aborted task ends in the JoinError that FakeError::Task wraps"
+        );
+        let mut cases = vec![
+            (FakeError::Bind(io_error()), "bind_failed:"),
+            (FakeError::Accept(io_error()), "accept_failed:"),
+        ];
+        if let Err(source) = cancelled {
+            cases.push((FakeError::Task(source), "task_failed:"));
+        }
+        assert_eq!(cases.len(), 3, "Bind, Accept and Task are all checked");
+        for (error, name) in cases {
+            let shown = error.to_string();
+            assert!(
+                shown.starts_with(name) && shown.contains(" — "),
+                "{error:?} reads as <name>: <what> — <next step>, got: {shown}"
+            );
         }
     }
 }

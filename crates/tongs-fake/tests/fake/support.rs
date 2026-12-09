@@ -69,11 +69,37 @@ fn events_of(body: &str) -> Res<Vec<&str>> {
         .collect()
 }
 
-fn request_text(method: &str, path: &str, body: &str) -> String {
+/// Whether the server may keep the connection after the answer.
+#[derive(Clone, Copy)]
+pub(crate) enum Connection {
+    /// `Connection: close`: the answer ends at the end of the connection.
+    Close,
+    /// HTTP/1.1's default.
+    KeepAlive,
+}
+
+/// The head of a request with a body of `length` bytes: the one place a test writes a request line and its headers.
+pub(crate) fn request_head(
+    method: &str,
+    path: &str,
+    length: usize,
+    connection: Connection,
+) -> String {
+    let connection = match connection {
+        Connection::Close => "Connection: close\r\n",
+        Connection::KeepAlive => "",
+    };
     format!(
-        "{method} {path} HTTP/1.1\r\nHost: fake\r\nConnection: close\r\n\
-         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
+        "{method} {path} HTTP/1.1\r\nHost: fake\r\n{connection}Content-Type: application/json\r\n\
+         Content-Length: {length}\r\n\r\n"
+    )
+}
+
+/// A whole request: its head and then `body`.
+pub(crate) fn request_text(method: &str, path: &str, body: &str, connection: Connection) -> String {
+    format!(
+        "{}{body}",
+        request_head(method, path, body.len(), connection)
     )
 }
 
@@ -81,7 +107,7 @@ fn request_text(method: &str, path: &str, body: &str) -> String {
 pub(crate) async fn call(addr: SocketAddr, method: &str, path: &str, body: &str) -> Res<Raw> {
     let mut stream = TcpStream::connect(addr).await?;
     stream
-        .write_all(request_text(method, path, body).as_bytes())
+        .write_all(request_text(method, path, body, Connection::Close).as_bytes())
         .await?;
     let mut bytes = Vec::new();
     timeout(IO_LIMIT, stream.read_to_end(&mut bytes)).await??;
@@ -179,7 +205,12 @@ impl Live {
     /// Sends a chat request and keeps the connection.
     pub(crate) async fn open(addr: SocketAddr, body: &Value) -> Res<Self> {
         let mut stream = TcpStream::connect(addr).await?;
-        let text = request_text("POST", "/v1/chat/completions", &body.to_string());
+        let text = request_text(
+            "POST",
+            "/v1/chat/completions",
+            &body.to_string(),
+            Connection::Close,
+        );
         stream.write_all(text.as_bytes()).await?;
         Ok(Self {
             stream,
@@ -302,9 +333,11 @@ pub(crate) fn streaming(messages: &[Value], include_usage: bool) -> Value {
     json!({"model": "m1", "messages": messages, "stream": true, "stream_options": {"include_usage": include_usage}})
 }
 
-/// A slot server with this script.
+/// A bloomery-profile server with this script: one held sequence that re-reads 1 token of an exact repeat and caches
+/// an answer sent back whole, which are the numbers the hand-costed tests below are written around. The profile's own
+/// numbers are pinned in `reuse.rs` (`each_profile_counts_as_the_engine_it_imitates`).
 pub(crate) async fn start(replies: impl IntoIterator<Item = Reply>) -> Res<FakeServer> {
-    Ok(FakeServer::start(replies).await?)
+    start_as(Profile::Bloomery, |builder| builder, replies).await
 }
 
 /// A server of this profile with this script.
@@ -334,9 +367,11 @@ pub(crate) async fn usages(server: &FakeServer, lists: &[Vec<Value>]) -> Res<Vec
     Ok(out)
 }
 
-/// The assistant message a client sends back for a streamed answer, built by hand from the stream's own bytes the way
-/// design §3.4 says a client writes it: `content` null for calls with no text, `reasoning_content` only when there is
-/// any, each call with its `id`, `type` and `function`. It uses none of the fake's code.
+/// The assistant message a client sends back for a streamed answer, built by hand from the stream's own bytes: the
+/// `content` the stream carried (`""` for calls with no text, as both captured servers answer a non-stream call), the
+/// `reasoning_content` only when there is any, each call with its `id`, `type` and `function`. It uses none of the
+/// fake's code. A client that writes `null` for calls with no text (design §3.4) is the case of
+/// `a_null_content_and_an_empty_one_are_the_same_unit`.
 pub(crate) fn echoed(chunks: &[Value]) -> Res<Value> {
     let mut content = String::new();
     let mut reasoning = String::new();
@@ -367,14 +402,7 @@ pub(crate) fn echoed(chunks: &[Value]) -> Res<Value> {
     }
     let mut message = serde_json::Map::new();
     message.insert("role".to_owned(), json!("assistant"));
-    message.insert(
-        "content".to_owned(),
-        if content.is_empty() && !calls.is_empty() {
-            Value::Null
-        } else {
-            json!(content)
-        },
-    );
+    message.insert("content".to_owned(), json!(content));
     if !reasoning.is_empty() {
         message.insert("reasoning_content".to_owned(), json!(reasoning));
     }

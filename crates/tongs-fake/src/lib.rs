@@ -36,6 +36,38 @@
 //!
 //! [`FakeServer::start`] is the shorthand for a [`Profile::Slot`] server with a script and nothing else.
 //!
+//! # Profiles: two captured servers and two documented ones
+//!
+//! A profile is a server the fake imitates: how it writes an answer (its **dialect**), what it reuses of the last prompt,
+//! and which counts it reports. Two are checked against real servers: `tests/shapes` holds what bloomery 0.4.6 and
+//! `llama-server` (llama.cpp `b13129`) answered to the same requests, and `tests/fake/shapes.rs` replays those requests on
+//! the fake and compares structurally (keys, kinds, event order, the protocol's constants, and the relations of the cache
+//! counts), naming every difference it accepts. Marks: **\[m\]** measured in a capture, **\[r\]** read from bloomery's source
+//! at the capture's commit, **\[u\]** unverified, the fake's choice.
+//!
+//! | | [`Profile::Slot`] (`llama-server`) | [`Profile::Bloomery`] | [`Profile::Plain`], [`Profile::Hosted`] |
+//! |---|---|---|---|
+//! | reuse | live append, an exact repeat re-reads 4 tokens \[m\] | live append, re-reads 1 \[m\] | none, [`ReuseModel::Granular`] from 1,024 in steps of 128 \[u\] |
+//! | an answer sent back is cached | 1 token short \[m\] | whole \[m\] | whole \[u\] |
+//! | `content` of a non-stream answer of calls only | `""` \[m\] | `""` \[m\] | `null` \[u\] |
+//! | `content` of the stream's role chunk | `null` \[m\] | `null` \[m\] | `""` \[u\] |
+//! | first arguments of a streamed call | in the header delta \[m\] | a delta of their own \[m\] | a delta of their own \[u\] |
+//! | error object | `{code, message, type}`, `code` the status \[m\] | the same, and `param` for a field at fault \[m\] | with `param`, `null` if none \[u\] |
+//! | `timings` keys | nine \[m\] | twelve \[m\] | the three counts \[u\] |
+//! | `GET /health` | `{"status":"ok"}` \[m\] | with `slots_idle` and `slots_processing` \[m\] | none \[u\] |
+//! | `system_fingerprint` | yes \[m\] | no \[m\] | no \[u\] |
+//!
+//! # Requests the fake refuses
+//!
+//! A body that is not JSON, a `messages` that is missing, not a list or empty, a message that is not an object, has no
+//! string `role` or has a `content` that is no string, array or null, `tools` that is not a list, a `stream` or
+//! `stream_options` of the wrong type: a 400 in the captured shape (`type` `invalid_request_error`, `code` 400, `param`
+//! as the dialect writes it), holding nothing and using no reply. The first two are captured \[m\]; the type checks are
+//! bloomery's \[r\]. The OpenAI-wire profiles also refuse a tool spec that is not `{"type": "function", "function":
+//! {"name": ...}}`, tool-call `arguments` that are not a string, and a `tool` message that answers no call \[u\]; the
+//! captured servers do not refuse these, so their profiles do not. An empty `tools` list is no tools \[u\]. The fake does
+//! not refuse an unknown `model` (neither captured server does) and serves any.
+//!
 //! # The prefix model
 //!
 //! A request is rendered into **units**: a header unit when it carries `tools` or `chat_template_kwargs` (what a chat
@@ -44,16 +76,18 @@
 //! does. A unit costs one token per four bytes of its render, rounded up ([`Tokens`]).
 //!
 //! The server holds **one sequence**: the units of the last prompt it read, and the unit of its answer as far as it was
-//! sent. The answer's unit is the assistant message a client sends back for it (design §3.4: `content`, `null` for
-//! calls with no text; `reasoning_content` when there is any; `tool_calls` with `id`, `type`, `function`), so a client
-//! that echoes the answer as received matches it. A request is counted against that sequence only:
+//! sent. The answer's unit is the assistant message a client sends back for it (`content`; `reasoning_content` when there
+//! is any; `tool_calls` with `id`, `type`, `function`), so a client that echoes the answer as received matches it. A unit
+//! reads a `null` or missing `content` as `""` \[u: a chat template renders the two alike\], so the answer is held whether a
+//! client sends back the `""` both captured servers write or the `null` design §3.4 tells it to write. A request is
+//! counted against that sequence only:
 //!
 //! - `prompt_tokens` is the cost of its units, as the server processed them;
 //! - the **shared** tokens are the cost of the leading units it has in common with the held sequence; the answer's last
 //!   [`Echo::short_by`] tokens do not count when the whole answer is shared;
 //! - `cached_tokens` is what the [`ReuseModel`] makes of the shared tokens (the formulas of design §4.3, step 3, are on
 //!   its variants): an exact repeat of the last prompt follows the model's formula, so a `LiveAppend` slot reuses the
-//!   prompt less its slack;
+//!   prompt less its slack, and every model reads at least 1 token again (a `LiveAppend` slack of 0 is refused at start);
 //! - the request's prompt, with its answer still to come, replaces the held sequence. A request the fake answers with
 //!   an HTTP error ([`Reply::Error`]) or refuses (a bad body, another route) changes nothing.
 //!
@@ -71,8 +105,8 @@
 //!
 //! [`CountsMode`] says which counts reach the client: `usage` (`prompt_tokens`, `completion_tokens`,
 //! `prompt_tokens_details.cached_tokens`; in a stream only when the request set `stream_options.include_usage`),
-//! `timings` (`prompt_n`, `cache_n`, `predicted_n`: the prompt is `prompt_n + cache_n`; in the last chunk of a stream),
-//! both, or neither. `completion_tokens` is the cost of the answer's unit, so the next prompt is the last one plus the
+//! `timings` (`prompt_n`, `cache_n`, `predicted_n`, and the keys the profile's dialect adds: the prompt is
+//! `prompt_n + cache_n`; in the last chunk of a stream), both, or neither. `completion_tokens` is the cost of the answer's unit, so the next prompt is the last one plus the
 //! answer plus what is new. The record ([`RecordedRequest`]) holds what the fake counted, reported or not.
 //!
 //! # The record
@@ -83,20 +117,39 @@
 //! frame. [`RecordedRequest::gap_since`] is the time between one answer's end and the next request's start, which is a
 //! client's own time when the fake's work (parsing, counting) falls outside it, as it does here.
 //!
+//! `deltas_sent` counts the deltas of the answer's stream that were handed to the connection, and `client_left_at` stamps
+//! the moment the connection dropped the answer's body before it ended. "Sent" means handed to hyper, which writes a short
+//! answer whole before a client can leave, so a client leaving mid-stream leaves exactly the deltas it was sent only
+//! for [`Reply::stall`], which stays open; for [`Reply::Answer`] the whole answer was held, and `client_left_at` stays
+//! `None`. A test that cancels a stream uses a stall and asserts `deltas_sent`.
+//!
 //! # Not modelled yet
 //!
-//! A slow first token and malformed tool calls (M2a); `timings.cache_refused` and the cache routes (M3), which is
-//! also where [`Profile::Bloomery`] will differ from [`Profile::Slot`]. Connection errors, including the deliberate
-//! drop of a cut reply, are not reported by the server.
+//! - **M2a** (design §15.1): a slow first token and malformed tool calls.
+//! - **M3**, bloomery's cache: `timings.cache_refused`, and the cache routes, which a later round models from the files in
+//!   `tests/shapes`: `bloomery/50` to `57` (`GET /cache`, `POST /cache/fork`, a chat that names a fork, a refused fork,
+//!   an unknown name) and `bloomery/60` to `70` (save, files, clear, load, a chat after a load, delete), and
+//!   `bloomery-inkling2/50` to `70` (the same routes on a seat with no prompt cache: 501 `cache_unsupported`).
+//! - `timings.constrained` (bloomery's constrained-decoding statistics of a tool call), `GET /props`, `GET /slots`.
+//! - What the replay of `tests/shapes` names as differences, besides the above: a prompt that diverges inside its first
+//!   message (bloomery shares the common token prefix, 13 tokens there; `llama-server` on that hybrid model none; the fake
+//!   shares whole units), a request with `tools` re-reading 38 tokens of an exact repeat on bloomery, an answer of calls
+//!   cached one token short on bloomery, and the Inkling 2 Mini template's cache counts. Real tokenizers' counts are not
+//!   copied: the fake costs a unit at one token per four bytes.
+//! - A `Content-Length` of a refused request, `Connection: close` on a refusal, and CORS headers are the transport's and
+//!   are not modelled. Connection errors, including the deliberate drop of a cut reply, are not reported by the server.
 
 #![forbid(unsafe_code)]
 
 mod answer;
+mod api_error;
 mod body;
 mod config;
 mod delivery;
+mod dialect;
 mod error;
 mod held;
+mod read_routes;
 mod record;
 mod request;
 mod reuse;
@@ -106,7 +159,7 @@ mod state;
 mod units;
 mod wire;
 
-pub use answer::{Answer, ToolCallReply};
+pub use answer::{Answer, Finish, ToolCallReply};
 pub use config::{CountsMode, Echo, PastReasoning, Profile};
 pub use error::FakeError;
 pub use hyper::StatusCode;

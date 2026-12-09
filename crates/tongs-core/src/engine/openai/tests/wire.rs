@@ -1,4 +1,5 @@
-//! The client against a raw socket server: what the fake cannot show.
+//! The client against a raw socket server: what the fake cannot show. (A client leaving a stalled stream is now seen by
+//! the fake's record, `client_left_at`, and its test uses the fake.)
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -6,6 +7,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
+use tongs_fake::{FakeServer, Reply};
 
 use super::super::{Bearer, Endpoint, OpenAiError, Retry, Timeouts, Transport};
 use super::raw::{Conn, RawServer};
@@ -45,31 +47,8 @@ async fn answer(conn: &mut Conn, pieces: &[&str]) -> std::io::Result<()> {
 
 #[tokio::test]
 async fn dropping_the_stream_closes_the_connection() -> Res<()> {
-    // The fake records no client disconnect, so the drop is proven on a raw socket: the server reads to the client's
-    // end of the connection.
-    let (left_tx, left_rx) = tokio::sync::oneshot::channel();
-    let left_tx = Arc::new(Mutex::new(Some(left_tx)));
-    let server = RawServer::start(move |_, mut conn| {
-        let left_tx = Arc::clone(&left_tx);
-        async move {
-            if conn.request().await.ok().flatten().is_none() {
-                return;
-            }
-            // Two pieces, then nothing: an answer the client reads the start of and then abandons.
-            if conn.start_stream().await.is_err()
-                || conn.chunk(&event("one ")).await.is_err()
-                || conn.chunk(&event("two ")).await.is_err()
-            {
-                return;
-            }
-            let left = conn.client_left_within(Duration::from_secs(5)).await;
-            if let Some(tx) = left_tx.lock().ok().and_then(|mut slot| slot.take()) {
-                // The test is waiting; if it has stopped, nobody needs the answer.
-                tx.send(left).ok();
-            }
-        }
-    })
-    .await?;
+    // A stalled reply sends its piece and keeps the body open, so the fake sees the client leave and records when.
+    let server = FakeServer::start([Reply::stall("one two ")]).await?;
     let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
     let mut sink = Recorder::default();
     let held = timeout(Duration::from_millis(200), stream.read(&mut sink)).await;
@@ -77,11 +56,24 @@ async fn dropping_the_stream_closes_the_connection() -> Res<()> {
         held.is_err(),
         "the server went quiet, so the read is still waiting"
     );
-    assert_eq!(stream.partial().text, "one two ", "the two pieces are in");
+    assert_eq!(stream.partial().text, "one two ", "the piece is in");
     drop(stream);
+    let left = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(left) = server
+                .requests()
+                .first()
+                .and_then(|entry| entry.client_left_at)
+            {
+                return left;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
     assert!(
-        left_rx.await?,
-        "the server saw the client leave once the stream was dropped"
+        left.is_ok(),
+        "the fake saw the client leave once the stream was dropped"
     );
     Ok(())
 }

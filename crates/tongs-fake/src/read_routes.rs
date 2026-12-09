@@ -1,0 +1,152 @@
+//! The read routes: `GET /health` and `GET /v1/models`, in the shape of each dialect (`tests/shapes/*/01-health` and
+//! `02-models`).
+
+use bytes::Bytes;
+use serde_json::{Value, json};
+
+use crate::dialect::{Dialect, Health, N_CTX};
+use crate::wire::CREATED;
+
+/// The `owned_by` of a model on OpenAI's wire.
+// PIN(2026-12-09): the fake's own name; a hosted endpoint names its provider [u].
+const OWNER: &str = "tongs-fake";
+
+/// The body of `GET /health`, or `None` where the dialect has no such route.
+pub(crate) fn health_json(dialect: Dialect) -> Option<Bytes> {
+    match dialect.health() {
+        Health::Absent => None,
+        Health::Status => Some(Bytes::from_static(br#"{"status":"ok"}"#)),
+        // One slot, and the fake answers one request at a time: it is idle whenever it can be asked.
+        Health::StatusAndSlots => Some(Bytes::from_static(
+            br#"{"status":"ok","slots_idle":1,"slots_processing":0}"#,
+        )),
+    }
+}
+
+/// The body of `GET /v1/models`: the models the server lists. The numbers that describe a real model (its vocabulary,
+/// its parameters, its size) are 0 and the strings empty: the fake has no weights. The window is [`N_CTX`].
+pub(crate) fn models_json(dialect: Dialect, models: &[String]) -> Bytes {
+    let body = match dialect {
+        Dialect::OpenAi => json!({"data": openai_data(models), "object": "list"}),
+        Dialect::Bloomery => json!({
+            "models": models.iter().map(|id| json!({"name": id, "model": id})).collect::<Vec<_>>(),
+            "object": "list",
+            "data": models.iter().map(|id| bloomery_model(id)).collect::<Vec<_>>(),
+        }),
+        Dialect::Llama => json!({
+            "models": models.iter().map(|id| llama_entry(id)).collect::<Vec<_>>(),
+            "object": "list",
+            "data": models.iter().map(|id| llama_model(id)).collect::<Vec<_>>(),
+        }),
+    };
+    Bytes::from(body.to_string())
+}
+
+fn openai_data(models: &[String]) -> Vec<Value> {
+    models
+        .iter()
+        .map(|id| json!({"created": CREATED, "id": id, "object": "model", "owned_by": OWNER}))
+        .collect()
+}
+
+fn bloomery_model(id: &str) -> Value {
+    json!({
+        "id": id,
+        "object": "model",
+        "created": CREATED,
+        "owned_by": "bloomery",
+        "meta": {"n_vocab": 0, "n_ctx_train": N_CTX},
+        "max_model_len": N_CTX,
+    })
+}
+
+/// An entry of `llama-server`'s Ollama-style `models` list.
+fn llama_entry(id: &str) -> Value {
+    json!({
+        "name": id,
+        "model": id,
+        "modified_at": "",
+        "size": "",
+        "digest": "",
+        "type": "model",
+        "description": "",
+        "tags": [""],
+        "capabilities": ["completion"],
+        "parameters": "",
+        "details": {
+            "parent_model": "",
+            "format": "gguf",
+            "family": "",
+            "families": [""],
+            "parameter_size": "",
+            "quantization_level": "",
+        },
+    })
+}
+
+fn llama_model(id: &str) -> Value {
+    json!({
+        "id": id,
+        "aliases": [id],
+        "tags": [],
+        "object": "model",
+        "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+        "created": CREATED,
+        "owned_by": "llamacpp",
+        "meta": {
+            "vocab_type": 0,
+            "n_vocab": 0,
+            "n_ctx": N_CTX,
+            "n_ctx_train": N_CTX,
+            "n_embd": 0,
+            "n_params": 0,
+            "size": 0,
+            "ftype": "",
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_captured_servers_have_a_health_route() {
+        assert_eq!(
+            health_json(Dialect::OpenAi),
+            None,
+            "OpenAI's wire has no /health"
+        );
+        assert_eq!(
+            health_json(Dialect::Llama),
+            Some(Bytes::from_static(br#"{"status":"ok"}"#)),
+            "llama-server answers a status"
+        );
+        assert_eq!(
+            health_json(Dialect::Bloomery),
+            Some(Bytes::from_static(
+                br#"{"status":"ok","slots_idle":1,"slots_processing":0}"#
+            )),
+            "bloomery adds its slots"
+        );
+    }
+
+    #[test]
+    fn every_dialect_lists_each_model_by_id_in_order() {
+        let ids = vec!["alpha".to_owned(), "beta".to_owned()];
+        for dialect in [Dialect::OpenAi, Dialect::Llama, Dialect::Bloomery] {
+            let body: Value =
+                serde_json::from_slice(&models_json(dialect, &ids)).unwrap_or(Value::Null);
+            let listed: Vec<&str> = body
+                .get("data")
+                .and_then(Value::as_array)
+                .map(|data| {
+                    data.iter()
+                        .filter_map(|model| model.get("id").and_then(Value::as_str))
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert_eq!(listed, ["alpha", "beta"], "{dialect:?}: data[].id in order");
+        }
+    }
+}

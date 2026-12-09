@@ -59,6 +59,9 @@ enum End {
 }
 
 /// Data frames in order, then a clean end, an abort or silence.
+///
+/// A body dropped before it ended is a client that left (or a server that stopped): the connection drops the body of a
+/// response whose reader hung up, and the drop is recorded ([`Tap::left`]).
 #[derive(Debug)]
 pub(crate) struct ScriptedBody {
     frames: VecDeque<Segment>,
@@ -123,6 +126,22 @@ impl ScriptedBody {
             end,
             declared_len: None,
             tap,
+        }
+    }
+}
+
+impl ScriptedBody {
+    /// Whether everything this body was to send is sent. Hyper stops polling a body of a declared length once the
+    /// length is written, so a body that is complete is not always polled to its `None`.
+    fn finished(&self) -> bool {
+        self.frames.is_empty() && self.end == End::Clean
+    }
+}
+
+impl Drop for ScriptedBody {
+    fn drop(&mut self) {
+        if !self.finished() {
+            self.tap.left();
         }
     }
 }

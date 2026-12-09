@@ -36,6 +36,18 @@ pub struct RecordedRequest {
     /// When the fake handed the answer's last byte to the connection, which writes it out microseconds later; `None`
     /// while nothing is sent. A stream the client left is stamped at its last frame.
     pub answer_last_byte_at: Option<Instant>,
+    /// How many deltas of the answer's stream the fake handed to the connection: the answer's own pieces, not the role
+    /// event, the finish, `usage` or `[DONE]`. It is what the held sequence holds of the answer when the stream was
+    /// left (design §15.1), so a test that cancels a stream asserts it. Always 0 for an answer that is not a stream.
+    pub deltas_sent: usize,
+    /// When the connection dropped the answer's body before it ended, which is when the client hung up on it (or the
+    /// server was stopped); `None` while it has not. Taken as the fake's task is woken to drop the body, microseconds
+    /// after the close reaches the socket.
+    ///
+    /// It is a reliable signal only for a body that stays open: [`Reply::stall`](crate::Reply::stall), or a reply the
+    /// client leaves before the server wrote it. Hyper writes a short answer whole in one go, so a client that closes
+    /// after receiving one leaves nothing unfinished to drop, and this stays `None`.
+    pub client_left_at: Option<Instant>,
 }
 
 impl RecordedRequest {

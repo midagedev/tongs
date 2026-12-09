@@ -1,23 +1,31 @@
 //! What a fake server is configured as: its profile, the reuse model, the echo, and which counts it reports.
 
+use crate::dialect::Dialect;
 use crate::reuse::ReuseModel;
 use crate::units::Tokens;
 
-/// A preset of the engine a fake imitates (design §15.1). A builder starts from one and a test overrides single
-/// settings.
+/// A preset of the engine a fake imitates (design §15.1): what it reuses, what it counts, and the shapes it writes. A
+/// builder starts from one and a test overrides single settings.
+///
+/// `Slot` and `Bloomery` are the two servers captured in `tests/shapes`: their answers have the keys, the nulls and the
+/// error bodies those captures hold, and their reuse is the one the captured counts show (the crate docs list where the
+/// fake and a capture still differ). `Plain` and `Hosted` write OpenAI's documented wire and are **unverified**: no
+/// capture of such an endpoint exists yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Profile {
-    /// An endpoint that reuses nothing: `cached_tokens` is 0 on every request. Counts in `usage`.
+    /// An endpoint that reuses nothing: `cached_tokens` is 0 on every request. Counts in `usage`. [u: unverified]
     Plain,
-    /// A server with one held sequence, such as `llama-server` with one slot: [`ReuseModel::LiveAppend`] with a slack
-    /// of 1 token. Counts in `usage` and in `timings`.
+    /// `llama-server` with one slot, as captured: [`ReuseModel::LiveAppend`] with a slack of 4 tokens (an exact repeat
+    /// re-reads 4) and an echo one token short (an answer sent back is cached less its last token). Counts in `usage`
+    /// and in `timings`, a `system_fingerprint` on every answer, no `param` in an error.
     #[default]
     Slot,
     /// A hosted API with a prompt cache: [`ReuseModel::Granular`] with a minimum of 1,024 tokens and steps of 128.
-    /// Counts in `usage` only.
+    /// Counts in `usage` only. [u: unverified, from the documented numbers]
     Hosted,
-    /// bloomery: the [`Profile::Slot`] settings today. It will differ from `Slot` when the cache routes and
-    /// `timings.cache_refused` arrive (design §15.1, M3).
+    /// bloomery 0.4.6, as captured: [`ReuseModel::LiveAppend`] with a slack of 1 token and an exact echo. Counts in
+    /// `usage` and in `timings` (with `n_ctx`, `n_past` and `cache_ms`), `/health` with its slots, an error that names
+    /// the field at fault. The cache routes and `timings.cache_refused` are not modelled yet (design §15.1, M3).
     Bloomery,
 }
 
@@ -82,6 +90,8 @@ pub(crate) struct Config {
     pub(crate) counts: CountsMode,
     pub(crate) echo: Echo,
     pub(crate) models: Vec<String>,
+    /// How the profile writes what it sends.
+    pub(crate) dialect: Dialect,
 }
 
 /// The model id `GET /v1/models` lists, and the name an answer carries when its request names none.
@@ -90,8 +100,19 @@ pub(crate) const DEFAULT_MODEL: &str = "tongs-fake";
 impl Config {
     /// The settings of a profile.
     pub(crate) fn of(profile: Profile) -> Self {
-        // PIN(2026-12-09): design §4.3 — an exact repeat re-reads its last token on bloomery and llama-server.
-        let slot = ReuseModel::LiveAppend {
+        // PIN(2026-12-09): `tests/shapes/llama` steps 12, 21 and 31: a repeat of the last prompt re-reads 4 tokens
+        // (66 of 70, 192 of 196, 34 of 38 cached).
+        let llama_slot = ReuseModel::LiveAppend {
+            slack: Tokens::new(4),
+        };
+        // PIN(2026-12-09): `tests/shapes/llama` steps 11, 13 and 22: the previous prompt plus its completion, less 1,
+        // is what an extension has cached (52 of 53, 74 of 75, 221 of 222).
+        let llama_echo = Echo {
+            short_by: Tokens::new(1),
+            ..Echo::default()
+        };
+        // PIN(2026-12-09): `tests/shapes/bloomery` steps 12 and 31: a repeat re-reads 1 token (69 of 70, 37 of 38).
+        let bloomery_slot = ReuseModel::LiveAppend {
             slack: Tokens::new(1),
         };
         // PIN(2026-12-09): design §4.3 — "a hosted API documents 1,024 and 128" [u: not run].
@@ -99,16 +120,22 @@ impl Config {
             min: Tokens::new(1024),
             step: Tokens::new(128),
         };
-        let (reuse, counts) = match profile {
-            Profile::Plain => (None, CountsMode::Usage),
-            Profile::Slot | Profile::Bloomery => (Some(slot), CountsMode::UsageAndTimings),
-            Profile::Hosted => (Some(hosted), CountsMode::Usage),
+        let (reuse, counts, echo) = match profile {
+            Profile::Plain => (None, CountsMode::Usage, Echo::default()),
+            Profile::Slot => (Some(llama_slot), CountsMode::UsageAndTimings, llama_echo),
+            Profile::Hosted => (Some(hosted), CountsMode::Usage, Echo::default()),
+            Profile::Bloomery => (
+                Some(bloomery_slot),
+                CountsMode::UsageAndTimings,
+                Echo::default(),
+            ),
         };
         Self {
             reuse,
             counts,
-            echo: Echo::default(),
+            echo,
             models: vec![DEFAULT_MODEL.to_owned()],
+            dialect: Dialect::of(profile),
         }
     }
 }
@@ -117,8 +144,12 @@ impl Config {
 mod tests {
     use super::*;
 
+    /// RE-PIN(2026-12-09): the first fake gave `Slot` a slack of 1 and an exact echo, and made `Bloomery` the same
+    /// settings. The captures in `tests/shapes` show otherwise: `llama-server` re-reads 4 tokens of a repeat and caches
+    /// 1 token less of an answer sent back (steps 11, 12, 13, 21, 22, 31); bloomery re-reads 1 and caches the answer
+    /// whole (steps 11, 12, 13, 31). The numbers are the rows of the table in the crate docs.
     #[test]
-    fn each_profile_is_the_engine_the_design_names() {
+    fn each_profile_is_the_engine_the_captures_show() {
         let plain = Config::of(Profile::Plain);
         assert_eq!(plain.reuse, None, "plain reuses nothing");
         assert_eq!(plain.counts, CountsMode::Usage, "plain counts in usage");
@@ -127,14 +158,38 @@ mod tests {
         assert_eq!(
             slot.reuse,
             Some(ReuseModel::LiveAppend {
-                slack: Tokens::new(1)
+                slack: Tokens::new(4)
             }),
-            "slot holds one sequence and re-reads its last token"
+            "llama-server re-reads 4 tokens of an exact repeat"
+        );
+        assert_eq!(
+            slot.echo.short_by,
+            Tokens::new(1),
+            "and holds back the last token of an answer"
         );
         assert_eq!(
             slot.counts,
             CountsMode::UsageAndTimings,
             "slot counts in usage and in timings"
+        );
+
+        let bloomery = Config::of(Profile::Bloomery);
+        assert_eq!(
+            bloomery.reuse,
+            Some(ReuseModel::LiveAppend {
+                slack: Tokens::new(1)
+            }),
+            "bloomery re-reads 1 token of an exact repeat"
+        );
+        assert_eq!(
+            bloomery.echo,
+            Echo::default(),
+            "and caches an answer sent back whole"
+        );
+        assert_eq!(
+            bloomery.counts,
+            CountsMode::UsageAndTimings,
+            "bloomery counts in usage and in timings"
         );
 
         let hosted = Config::of(Profile::Hosted);
@@ -151,21 +206,10 @@ mod tests {
             CountsMode::Usage,
             "hosted counts in usage only"
         );
-
-        assert_eq!(
-            Config::of(Profile::Bloomery),
-            slot,
-            "bloomery is slot until the cache routes arrive"
-        );
-        for profile in [
-            Profile::Plain,
-            Profile::Slot,
-            Profile::Hosted,
-            Profile::Bloomery,
-        ] {
+        for profile in [Profile::Plain, Profile::Hosted, Profile::Bloomery] {
             assert_eq!(
-                Config::of(profile).echo,
-                Echo::default(),
+                Config::of(profile).echo.short_by,
+                Tokens::new(0),
                 "{profile:?} renders an answer back exactly"
             );
         }

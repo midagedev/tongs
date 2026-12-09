@@ -13,8 +13,8 @@ use tongs_fake::{
 };
 
 use crate::support::{
-    IO_LIMIT, Res, assistant, call, chat, cost, field, request, start, streaming, text, unit,
-    usage, user,
+    Connection, IO_LIMIT, Res, assistant, call, chat, cost, field, request, request_text, start,
+    streaming, text, unit, usage, user,
 };
 
 // ---- a cut ----
@@ -125,9 +125,12 @@ async fn a_stream_error_is_an_error_event_then_a_clean_end_with_no_done() -> Res
         "no finish chunk and no usage follow an error: {}",
         answer.body
     );
+    // RE-PIN(2026-12-09): the first fake wrote `"param":null` in every error. Neither captured server does: bloomery
+    // writes a `param` only for a request field at fault (`tests/shapes/bloomery/40-bad-messages` has one,
+    // `41-bad-json` none) and `llama-server` never, so the error is `{code, message, type}` in bloomery's key order.
     assert!(
         answer.body.ends_with(
-            "data: {\"error\":{\"code\":500,\"message\":\"tool-call markup: unreadable\",\"param\":null,\"type\":\"server_error\"}}\n\n"
+            "data: {\"error\":{\"code\":500,\"message\":\"tool-call markup: unreadable\",\"type\":\"server_error\"}}\n\n"
         ),
         "the body ends with the error as a plain `data:` event, as bloomery's SSE writer sends it (design §4.1): {:?}",
         answer.body
@@ -208,12 +211,13 @@ async fn a_stream_error_for_a_request_that_does_not_stream_is_a_500_with_the_err
 async fn a_stalled_reply_to_a_request_that_does_not_stream_sends_the_head_and_no_body() -> Res<()> {
     let server = start([Reply::stall(Answer::text("never sent"))]).await?;
     let mut stream = TcpStream::connect(server.addr()).await?;
-    let body = request(&[user("hi")]).to_string();
-    let head = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: fake\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
+    let sent = request_text(
+        "POST",
+        "/v1/chat/completions",
+        &request(&[user("hi")]).to_string(),
+        Connection::KeepAlive,
     );
-    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(sent.as_bytes()).await?;
     let mut bytes = vec![0_u8; 4096];
     let read = timeout(IO_LIMIT, stream.read(&mut bytes)).await??;
     let answer = String::from_utf8_lossy(bytes.get(..read).unwrap_or_default()).into_owned();
@@ -311,6 +315,25 @@ async fn an_http_error_carries_its_type_code_message_and_retry_after() -> Res<()
     Ok(server.shutdown().await?)
 }
 
+/// A `Retry-After` past what a header holds is a long wait and not an overflow in the connection's task (where a panic
+/// would be swallowed and the client would see a dropped connection).
+#[tokio::test]
+async fn an_absurd_retry_after_is_saturated_not_an_overflow() -> Res<()> {
+    let server = start([Reply::Error {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        error: ErrorObject::new("rate_limit_error", "wait"),
+        retry_after: Some(Duration::MAX),
+    }])
+    .await?;
+    let answer = chat(server.addr(), &request(&[user("hi")])).await?;
+    assert_eq!(
+        (answer.status, answer.header("retry-after")),
+        (429, Some("18446744073709551615")),
+        "the largest whole seconds a header holds, and the answer arrived"
+    );
+    Ok(server.shutdown().await?)
+}
+
 #[tokio::test]
 async fn a_scripted_error_is_recorded_without_counts_and_changes_nothing_held() -> Res<()> {
     let server = start([
@@ -383,8 +406,8 @@ async fn a_request_past_the_script_is_a_named_500_not_an_invented_reply() -> Res
         "an unscripted request is a server error"
     );
     assert_eq!(
-        text(&answer.json()?, "/error/code")?,
-        "script_exhausted",
+        field(&answer.json()?, "/error/code")?,
+        &json!("script_exhausted"),
         "the error names the cause so a test can tell it from a scripted 5xx"
     );
     Ok(server.shutdown().await?)
@@ -407,17 +430,24 @@ async fn other_routes_and_bad_bodies_are_named_refusals_that_use_no_reply() -> R
     );
     let wrong_path = call(addr, "POST", "/v1/nope", "{}").await?;
     assert_eq!(wrong_path.status, 404, "the fake serves two routes");
+    // RE-PIN(2026-12-09): the codes were the strings `not_found` and `invalid_request`. Both captured servers send the
+    // HTTP status as a number (`tests/shapes/*/40-bad-messages.body`: `"code":400`), and these refusals follow them.
     assert_eq!(
-        text(&wrong_path.json()?, "/error/code")?,
-        "not_found",
-        "a 404 is named"
+        field(&wrong_path.json()?, "/error/code")?,
+        &json!(404),
+        "a 404 carries its status as the code"
+    );
+    assert_eq!(
+        text(&wrong_path.json()?, "/error/type")?,
+        "not_found_error",
+        "and its type names it"
     );
     let not_json = call(addr, "POST", "/v1/chat/completions", "not json").await?;
     assert_eq!(not_json.status, 400, "a body that is not JSON is refused");
     assert_eq!(
-        text(&not_json.json()?, "/error/code")?,
-        "invalid_request",
-        "a 400 is named"
+        field(&not_json.json()?, "/error/code")?,
+        &json!(400),
+        "a 400 carries its status as the code"
     );
     let no_messages = chat(addr, &json!({"model": "m1", "messages": []})).await?;
     assert_eq!(no_messages.status, 400, "an empty message list is refused");
@@ -477,34 +507,43 @@ async fn a_reuse_model_the_fake_cannot_run_is_refused_at_start_by_name() -> Res<
     Ok(())
 }
 
-#[tokio::test]
-async fn dropping_the_server_closes_the_listener_too() -> Res<()> {
-    let server = start([]).await?;
-    let addr = server.addr();
-    drop(server);
-    // The serving task sees the dropped stop signal on its next turn; connect until the listener is gone.
-    timeout(IO_LIMIT, async {
-        while TcpStream::connect(addr).await.is_ok() {
-            tokio::task::yield_now().await;
-        }
+/// Whether the server ended `stream`: a read that finds the end of the connection or a reset, within the guard. A
+/// connection this test holds is the evidence, so no other test's server on a reused port can change the outcome.
+async fn ended_by_the_server(stream: &mut TcpStream) -> Res<bool> {
+    let mut byte = [0_u8; 1];
+    Ok(match timeout(IO_LIMIT, stream.read(&mut byte)).await? {
+        Ok(0) | Err(_) => true,
+        Ok(_) => false,
     })
-    .await?;
+}
+
+/// RE-PIN(2026-12-09): this probed the port with `connect` after the drop, which another test's server can answer when
+/// the system hands it the same port. The test holds a connection instead: stopping the server ends it.
+#[tokio::test]
+async fn dropping_the_server_ends_its_connections() -> Res<()> {
+    let server = start([]).await?;
+    let mut held = TcpStream::connect(server.addr()).await?;
+    drop(server);
+    assert!(
+        ended_by_the_server(&mut held).await?,
+        "a connection open when the server is dropped is ended"
+    );
     Ok(())
 }
 
 #[tokio::test]
-async fn shutdown_closes_the_listener() -> Res<()> {
+async fn shutdown_ends_its_connections_and_reports_a_clean_stop() -> Res<()> {
     let server = start([]).await?;
-    let addr = server.addr();
     assert!(
         server.url().starts_with("http://127.0.0.1:"),
         "the base URL is the loopback address: {}",
         server.url()
     );
+    let mut held = TcpStream::connect(server.addr()).await?;
     server.shutdown().await?;
     assert!(
-        TcpStream::connect(addr).await.is_err(),
-        "nothing listens on {addr} after shutdown"
+        ended_by_the_server(&mut held).await?,
+        "a connection open at shutdown is ended"
     );
     Ok(())
 }

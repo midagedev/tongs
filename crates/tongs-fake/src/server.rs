@@ -16,24 +16,30 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::api_error::ApiError;
 use crate::body::ScriptedBody;
 use crate::config::{Config, CountsMode, Echo, Profile};
 use crate::delivery::{self, Ending};
+use crate::dialect::Dialect;
 use crate::error::FakeError;
 use crate::held::Measured;
+use crate::read_routes;
 use crate::record::RecordedRequest;
 use crate::request::ChatRequest;
 use crate::reuse::ReuseModel;
 use crate::script::Reply;
-use crate::state::{Shared, State, Tap};
+use crate::state::{Departure, Shared, State, Tap};
 use crate::units::Prompt;
-use crate::wire::{self, ApiError, Meta};
+use crate::wire::Meta;
 
 /// The chat route.
 const CHAT_PATH: &str = "/v1/chat/completions";
 
 /// The route that lists the models.
 const MODELS_PATH: &str = "/v1/models";
+
+/// The route that says whether the server is up, on the profiles whose server has one.
+const HEALTH_PATH: &str = "/health";
 
 /// Builds a [`FakeServer`]: start from a [`Profile`], override single settings, give the script, and
 /// [`start`](FakeBuilder::start).
@@ -86,7 +92,7 @@ impl FakeBuilder {
     /// # Errors
     ///
     /// [`FakeError::InvalidReuse`] when the reuse model is one the fake cannot run (a doubling grid from 0 tokens, a
-    /// granular step of 0), [`FakeError::Bind`] when the listener cannot bind or report its address.
+    /// granular step of 0, a live-append slack of 0), [`FakeError::Bind`] when the listener cannot bind or report its address.
     ///
     /// # Cancel safety
     ///
@@ -166,7 +172,16 @@ impl FakeServer {
     /// Every request received so far, oldest first, whatever its route or answer was.
     #[must_use]
     pub fn requests(&self) -> Vec<RecordedRequest> {
-        self.shared.lock().requests.clone()
+        let state = self.shared.lock();
+        state
+            .requests
+            .iter()
+            .zip(&state.departures)
+            .map(|(record, departure)| RecordedRequest {
+                client_left_at: departure.at(),
+                ..record.clone()
+            })
+            .collect()
     }
 
     /// Drops the held sequence, as another client's request would take the slot: the next request finds nothing held,
@@ -242,13 +257,23 @@ async fn respond(
     let body = match body.collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(source) => {
-            let error = ApiError::invalid_request(format!("the body could not be read: {source}"));
-            let tap = Tap::new(Arc::clone(shared), usize::MAX, 0);
-            return delivery::error_response(&error, tap);
+            let error =
+                ApiError::invalid_request(format!("the body could not be read: {source}"), None);
+            let tap = Tap::new(Arc::clone(shared), usize::MAX, 0, Departure::default());
+            return delivery::error_response(&error, shared.config.dialect, tap);
         }
     };
+    let departure = Departure::default();
     let mut state = shared.lock();
-    let served = serve_request(shared, &mut state, &head.method, head.uri.path(), &body);
+    let served = serve_request(
+        shared,
+        &mut state,
+        &departure,
+        &head.method,
+        head.uri.path(),
+        &body,
+    );
+    state.departures.push(departure);
     state.requests.push(RecordedRequest {
         method: head.method.to_string(),
         path: head.uri.path().to_owned(),
@@ -259,6 +284,9 @@ async fn respond(
         answer: Vec::new(),
         first_byte_at: arrived,
         answer_last_byte_at: None,
+        deltas_sent: 0,
+        // The departure is read from `departures` by `requests()`: a body dropped under the state lock cannot write here.
+        client_left_at: None,
     });
     served.response
 }
@@ -282,61 +310,107 @@ impl Served {
 fn serve_request(
     shared: &Arc<Shared>,
     state: &mut State,
+    departure: &Departure,
     method: &Method,
     path: &str,
     body: &[u8],
 ) -> Served {
     // This request's record is pushed at the end of the list, under the lock that is held here.
-    let tap = Tap::new(Arc::clone(shared), state.requests.len(), state.held.epoch());
+    let tap = Tap::new(
+        Arc::clone(shared),
+        state.requests.len(),
+        state.held.epoch(),
+        departure.clone(),
+    );
+    let config = &shared.config;
+    let dialect = config.dialect;
     match path {
-        CHAT_PATH if method == Method::POST => chat(shared, state, body, tap),
+        CHAT_PATH if method == Method::POST => chat(shared, state, departure, body, tap),
         MODELS_PATH if method == Method::GET => Served::of(delivery::json_ok(
-            wire::models_json(&shared.config.models),
+            read_routes::models_json(dialect, &config.models),
+            dialect,
             tap,
         )),
-        CHAT_PATH => refuse(&ApiError::method_not_allowed(method.as_str(), "POST"), tap),
-        MODELS_PATH => refuse(&ApiError::method_not_allowed(method.as_str(), "GET"), tap),
-        _ => refuse(&ApiError::not_found(path), tap),
+        HEALTH_PATH if method == Method::GET => match read_routes::health_json(dialect) {
+            Some(health) => Served::of(delivery::json_ok(health, dialect, tap)),
+            None => refuse(&ApiError::not_found(path), dialect, tap),
+        },
+        CHAT_PATH => refuse(
+            &ApiError::method_not_allowed(method.as_str(), "POST"),
+            dialect,
+            tap,
+        ),
+        MODELS_PATH => refuse(
+            &ApiError::method_not_allowed(method.as_str(), "GET"),
+            dialect,
+            tap,
+        ),
+        HEALTH_PATH if read_routes::health_json(dialect).is_some() => refuse(
+            &ApiError::method_not_allowed(method.as_str(), "GET"),
+            dialect,
+            tap,
+        ),
+        _ => refuse(&ApiError::not_found(path), dialect, tap),
     }
 }
 
-fn refuse(error: &ApiError, tap: Tap) -> Served {
-    Served::of(delivery::error_response(error, tap))
+fn refuse(error: &ApiError, dialect: Dialect, tap: Tap) -> Served {
+    Served::of(delivery::error_response(error, dialect, tap))
 }
 
 /// Answers a chat request with the next scripted reply.
-fn chat(shared: &Arc<Shared>, state: &mut State, body: &[u8], tap: Tap) -> Served {
-    let request = match ChatRequest::parse(body) {
+fn chat(
+    shared: &Arc<Shared>,
+    state: &mut State,
+    departure: &Departure,
+    body: &[u8],
+    tap: Tap,
+) -> Served {
+    let config = &shared.config;
+    let dialect = config.dialect;
+    let request = match ChatRequest::parse(body, dialect) {
         Ok(request) => request,
-        Err(error) => return refuse(&error, tap),
+        Err(error) => return refuse(&error, dialect, tap),
     };
     let Some(reply) = state.replies.pop_front() else {
-        return refuse(&ApiError::script_exhausted(state.scripted), tap);
+        return refuse(&ApiError::script_exhausted(state.scripted), dialect, tap);
     };
     let (answer, ending) = match reply {
         Reply::Error {
             status,
             error,
             retry_after,
-        } => return refuse(&ApiError::scripted(status, error, retry_after), tap),
+        } => {
+            return refuse(
+                &ApiError::scripted(status, error, retry_after),
+                dialect,
+                tap,
+            );
+        }
         Reply::Answer(answer) => (answer, Ending::Finish),
         Reply::Cut(answer) => (answer, Ending::Cut),
         Reply::Stall(answer) => (answer, Ending::Stall),
         Reply::StreamError { answer, error } => (answer, Ending::StreamError(error)),
     };
-    let config = &shared.config;
     let prompt = Prompt::of(&request, config.echo.past_reasoning);
     let measured = state.held.measure(&prompt, config);
     let answer = Arc::new(answer);
-    // The prompt is held from here on; the answer joins it as its frames go out.
-    let epoch = state.held.replace(prompt, Arc::clone(&answer));
-    let tap = Tap::new(Arc::clone(shared), state.requests.len(), epoch);
+    // The prompt is held from here on; the answer joins it as its stream's deltas go out.
+    let pieces = answer.pieces(dialect.first_call_delta()).into();
+    let epoch = state.held.replace(prompt, Arc::clone(&answer), pieces);
+    let tap = Tap::new(
+        Arc::clone(shared),
+        state.requests.len(),
+        epoch,
+        departure.clone(),
+    );
     let meta = Meta {
         id: format!("chatcmpl-fake-{}", state.requests.len() + 1),
         model: Meta::model_or_default(request.model.as_deref()),
         measured,
         completion: answer.completion_tokens(),
         counts: config.counts,
+        dialect,
     };
     match delivery::answer_response(&request, &meta, &answer, ending, tap) {
         Ok(response) => Served {
@@ -344,8 +418,13 @@ fn chat(shared: &Arc<Shared>, state: &mut State, body: &[u8], tap: Tap) -> Serve
             measured: Some(measured),
         },
         Err(source) => {
-            let tap = Tap::new(Arc::clone(shared), state.requests.len(), epoch);
-            refuse(&ApiError::internal(&source), tap)
+            let tap = Tap::new(
+                Arc::clone(shared),
+                state.requests.len(),
+                epoch,
+                departure.clone(),
+            );
+            refuse(&ApiError::internal(&source), dialect, tap)
         }
     }
 }
