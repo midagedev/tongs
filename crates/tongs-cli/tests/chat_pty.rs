@@ -1,0 +1,660 @@
+//! `tongs chat` end to end in a pseudo-terminal, against the fake server: a person types, the answer streams, a call is
+//! approved, a turn is cancelled, the chat is quit; the screen and the scrollback are read through a terminal emulator,
+//! and the bytes the chat leaves the terminal with are checked. The approved call is a `write` into a temporary work
+//! folder: no test runs a command a model chose.
+//!
+//! Each run also measures what a person feels: keypress to frame and delta to frame, printed with their conditions
+//! (`cargo test -p tongs-cli --test chat_pty -- --nocapture`).
+
+#![cfg(unix)]
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::num::NonZeroU16;
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, kill_process};
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
+use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+const COLS: u16 = 80;
+const ROWS: u16 = 24;
+
+/// How long a screen may take to show what a step expects before the test fails. A step takes milliseconds; this is
+/// only the bound on a hang.
+// PIN(2026-12-09): a hung chat fails the test in 20 s, not at the CI job's limit.
+const STEP: Duration = Duration::from_secs(20);
+
+/// The bytes that open a frame (a synchronized update).
+const FRAME: &[u8] = b"\x1b[?2026h";
+
+/// The UI's modes undone, in the order tongs-tui's teardown writes them.
+const TEARDOWN: &[u8] = b"\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m";
+
+/// A directory under the system's temporary one, removed at the end.
+struct Tmp(PathBuf);
+
+impl Tmp {
+    fn new(name: &str) -> Res<Self> {
+        let dir =
+            std::env::temp_dir().join(format!("tongs-chat-pty-{name}-{}", std::process::id()));
+        // A directory left by an earlier run of this test is replaced.
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("work"))?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        // A leftover directory in the temp directory is harmless.
+        fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+/// `tongs chat` on the slave side of a pseudo-terminal, read and written from the master side.
+struct Chat {
+    child: Child,
+    /// A slave descriptor held for the chat's life: the line discipline keeps the modes the chat sets only while a
+    /// slave is open, so the modes it leaves are read here. Closed before the reader is joined.
+    slave: Option<OwnedFd>,
+    master: File,
+    chunks: mpsc::Receiver<(Instant, Vec<u8>)>,
+    reader: Option<JoinHandle<()>>,
+    /// Every byte the chat wrote, with when it arrived.
+    seen: Vec<(Instant, Vec<u8>)>,
+    parser: vt100::Parser,
+    /// The terminal's width now.
+    cols: u16,
+    started: Instant,
+}
+
+fn nonzero(n: u16) -> NonZeroU16 {
+    NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN)
+}
+
+/// How a test starts the chat.
+struct Start<'a> {
+    /// Flags after the ones every test passes.
+    more: &'a [&'a str],
+    /// Standard input is the terminal (else it is empty).
+    keyboard: bool,
+    /// The endpoint is passed in `TONGS_ENDPOINT` (else by `--endpoint`).
+    by_variable: bool,
+}
+
+const PLAIN: Start<'static> = Start {
+    more: &[],
+    keyboard: true,
+    by_variable: false,
+};
+
+impl Chat {
+    /// Starts `tongs chat` against `url`, its state and work folder under `dir`.
+    fn start(url: &str, dir: &Path) -> Res<Self> {
+        Self::start_with(url, dir, &PLAIN)
+    }
+
+    /// Starts `tongs chat` against `url`, its state and work folder under `dir`, as `how` says.
+    fn start_with(url: &str, dir: &Path, how: &Start<'_>) -> Res<Self> {
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
+        grantpt(&master)?;
+        unlockpt(&master)?;
+        let name = PathBuf::from(ptsname(&master, Vec::new())?.to_str()?);
+        let slave = OwnedFd::from(OpenOptions::new().read(true).write(true).open(&name)?);
+        tcsetwinsize(
+            &slave,
+            Winsize {
+                ws_row: ROWS,
+                ws_col: COLS,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )?;
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
+        command
+            .arg("chat")
+            .env_clear()
+            .env("TERM", "xterm-256color");
+        if how.by_variable {
+            command.env("TONGS_ENDPOINT", url);
+        } else {
+            command.args(["--endpoint", url]);
+        }
+        command
+            .arg("--state-dir")
+            .arg(dir.join("state"))
+            .arg("--work")
+            .arg(dir.join("work"))
+            .args(how.more)
+            .stdin(if how.keyboard {
+                Stdio::from(slave.try_clone()?)
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::from(slave.try_clone()?))
+            .stderr(Stdio::from(slave.try_clone()?));
+        let child = command.spawn()?;
+        // The command's copies of the slave go with it; the one the test holds is closed when the chat is dropped.
+        drop(command);
+        let master = File::from(master);
+        let mut reading = master.try_clone()?;
+        let (sent, chunks) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut buffer = [0_u8; 8192];
+            loop {
+                match reading.read(&mut buffer) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => {
+                        if sent
+                            .send((Instant::now(), buffer.get(..n).unwrap_or_default().to_vec()))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            slave: Some(slave),
+            master,
+            chunks,
+            reader: Some(reader),
+            seen: Vec::new(),
+            parser: vt100::Parser::new(nonzero(ROWS), nonzero(COLS), 5000),
+            cols: COLS,
+            started: Instant::now(),
+        })
+    }
+
+    /// Reads what arrives until `until` passes; returns whether anything did.
+    fn pump(&mut self, until: Instant) -> bool {
+        let wait = until.saturating_duration_since(Instant::now());
+        match self.chunks.recv_timeout(wait) {
+            Ok((at, bytes)) => {
+                self.parser.process(&bytes);
+                self.seen.push((at, bytes));
+                while let Ok((at, bytes)) = self.chunks.try_recv() {
+                    self.parser.process(&bytes);
+                    self.seen.push((at, bytes));
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// The scrollback and the screen as text, oldest row first.
+    fn text(&mut self) -> String {
+        let back = self.parser.screen().scrollback_len();
+        let mut lines = Vec::new();
+        for up in (1..=back).rev() {
+            self.parser.screen_mut().set_scrollback(up);
+            let row = self
+                .parser
+                .screen()
+                .rows(0, COLS)
+                .next()
+                .unwrap_or_default();
+            lines.push(row.trim_end().to_owned());
+        }
+        self.parser.screen_mut().set_scrollback(0);
+        lines.extend(
+            self.parser
+                .screen()
+                .rows(0, self.cols)
+                .map(|row| row.trim_end().to_owned()),
+        );
+        lines.join("\n")
+    }
+
+    /// Waits until the scrollback and screen hold `wanted`; returns when it first did.
+    fn expect(&mut self, wanted: &str) -> Res<Instant> {
+        let until = Instant::now() + STEP;
+        loop {
+            if self.text().contains(wanted) {
+                return Ok(self.seen.last().map_or_else(Instant::now, |(at, _)| *at));
+            }
+            if !self.pump(until) && Instant::now() >= until {
+                return Err(format!("the screen never showed {wanted:?}:\n{}", self.text()).into());
+            }
+        }
+    }
+
+    /// Sends `bytes` as typed keys.
+    fn keys(&mut self, bytes: &[u8]) -> Res<Instant> {
+        self.master.write_all(bytes)?;
+        self.master.flush()?;
+        Ok(Instant::now())
+    }
+
+    /// Waits for the child's end and every byte it wrote; returns its exit code.
+    fn exit(&mut self) -> Res<Option<i32>> {
+        let until = Instant::now() + STEP;
+        let status = loop {
+            if let Some(status) = self.child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= until {
+                self.child.kill()?;
+                return Err(format!("the chat did not end:\n{}", self.text()).into());
+            }
+            self.pump(Instant::now() + Duration::from_millis(10));
+        };
+        while self.pump(Instant::now() + Duration::from_millis(200)) {}
+        Ok(status.code())
+    }
+
+    /// Every byte the chat wrote.
+    fn bytes(&self) -> Vec<u8> {
+        self.seen
+            .iter()
+            .flat_map(|(_, bytes)| bytes.iter().copied())
+            .collect()
+    }
+
+    /// The frames drawn and the milliseconds since the chat started.
+    fn frames(&self) -> (usize, u128) {
+        let bytes = self.bytes();
+        let frames = bytes
+            .windows(FRAME.len())
+            .filter(|window| *window == FRAME)
+            .count();
+        (frames, self.started.elapsed().as_millis())
+    }
+
+    /// Whether the terminal is back in its cooked mode (canonical input, echo).
+    fn cooked(&self) -> Res<bool> {
+        let slave = self.slave.as_ref().ok_or("the slave is closed")?;
+        let modes = tcgetattr(slave)?.local_modes;
+        Ok(modes.contains(LocalModes::ICANON | LocalModes::ECHO))
+    }
+
+    /// Resizes the terminal to `cols`×`rows` and tells the chat, as a terminal window does.
+    fn resize(&mut self, cols: u16, rows: u16) -> Res<()> {
+        let slave = self.slave.as_ref().ok_or("the slave is closed")?;
+        tcsetwinsize(
+            slave,
+            Winsize {
+                ws_row: rows,
+                ws_col: cols,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )?;
+        self.parser
+            .screen_mut()
+            .set_size(nonzero(rows), nonzero(cols));
+        self.cols = cols;
+        // The chat is not the terminal's session leader, so the kernel does not signal it: the test does.
+        kill_process(Pid::from_child(&self.child), Signal::WINCH)?;
+        Ok(())
+    }
+}
+
+impl Drop for Chat {
+    fn drop(&mut self) {
+        // A chat still running when a test failed is ended, so the reader sees the end of input.
+        if self.child.try_wait().ok().flatten().is_none() {
+            self.child.kill().ok();
+            self.child.wait().ok();
+        }
+        drop(self.slave.take());
+        if let Some(reader) = self.reader.take() {
+            reader.join().ok();
+        }
+    }
+}
+
+/// The fake server on a runtime of its own, for the test's length.
+fn fake(replies: Vec<Reply>) -> Res<(tokio::runtime::Runtime, FakeServer)> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let server = runtime.block_on(FakeServer::builder(Profile::Slot).replies(replies).start())?;
+    Ok((runtime, server))
+}
+
+/// The median and the largest of `samples`, in microseconds.
+fn spread(mut samples: Vec<Duration>) -> (u128, u128) {
+    samples.sort();
+    let median = samples
+        .get(samples.len() / 2)
+        .map_or(0, Duration::as_micros);
+    let largest = samples.last().map_or(0, Duration::as_micros);
+    (median, largest)
+}
+
+/// Fails unless `text` holds each of `order`, in that order.
+fn in_order(text: &str, order: &[&str]) -> Res<()> {
+    let mut from = 0;
+    for wanted in order {
+        let at = text
+            .get(from..)
+            .and_then(|rest| rest.find(wanted))
+            .ok_or_else(|| format!("{wanted:?} is not in order in:\n{text}"))?;
+        from += at + wanted.len();
+    }
+    Ok(())
+}
+
+/// Fails unless the chat that ended gave the terminal back: the modes undone after its last frame, the cursor shown,
+/// the terminal cooked; and drew no more than a frame a 16 ms.
+fn gave_back(chat: &Chat) -> Res<()> {
+    let bytes = chat.bytes();
+    let undone = bytes
+        .windows(TEARDOWN.len())
+        .rposition(|window| window == TEARDOWN)
+        .ok_or("the teardown bytes were never written")?;
+    let last_frame = bytes
+        .windows(FRAME.len())
+        .rposition(|window| window == FRAME)
+        .ok_or("no frame was drawn")?;
+    assert!(
+        undone > last_frame,
+        "the teardown comes after the last frame"
+    );
+    let screen = chat.parser.screen();
+    assert!(!screen.bracketed_paste(), "bracketed paste is off");
+    assert!(!screen.hide_cursor(), "the cursor is shown");
+    assert!(chat.cooked()?, "the terminal is cooked again");
+    let (frames, elapsed) = chat.frames();
+    assert!(
+        frames as u128 <= elapsed / 16 + 2,
+        "{frames} frames in {elapsed} ms: more than one a 16 ms"
+    );
+    Ok(())
+}
+
+/// Reopens the session the chat's last line names and fails unless its transcript is back in the scrollback, with no
+/// chat request sent.
+fn reopened(server: &FakeServer, dir: &Path, text: &str) -> Res<()> {
+    let at = text.rfind("\nsession ").ok_or("no session line")? + "\nsession ".len();
+    let id = text
+        .get(at..at + 32)
+        .ok_or("a short session id")?
+        .to_owned();
+    let chats = || {
+        server
+            .requests()
+            .iter()
+            .filter(|request| request.path.ends_with("/chat/completions"))
+            .count()
+    };
+    let asked = chats();
+    let mut chat = Chat::start_with(
+        &server.url(),
+        dir,
+        &Start {
+            more: &["--session", &id],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    for wanted in [
+        "› hello",
+        "Hello from the fake.",
+        "write note.txt",
+        "Wrote note.txt.",
+        "Once upon a time",
+        "cancelled: the answer so far is kept as it was",
+    ] {
+        chat.expect(wanted)?;
+    }
+    assert_eq!(chats(), asked, "a reopen sends no chat request");
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[test]
+fn a_chat_streams_asks_cancels_and_quits_and_gives_the_terminal_back() -> Res<()> {
+    let dir = Tmp::new("flow")?;
+    let (_runtime, server) = fake(vec![
+        Reply::text("Hello from the fake."),
+        Reply::tool_call(ToolCallReply::new(
+            "c1",
+            "write",
+            r#"{"path":"note.txt","content":"hi\n"}"#,
+        )),
+        Reply::text("Wrote note.txt."),
+        Reply::stall("Once upon a time"),
+    ])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+
+    // Keypress to frame: each key alone, the chat idle.
+    let mut keypress = Vec::new();
+    for end in 1..=5 {
+        let sent = chat.keys(b"hello".get(end - 1..end).ok_or("a key")?)?;
+        let shown = chat.expect(&format!("› {}", "hello".get(..end).ok_or("typed")?))?;
+        keypress.push(shown.saturating_duration_since(sent));
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    // A plain turn.
+    chat.keys(b"\r")?;
+    let shown = chat.expect("Hello from the fake.")?;
+    let streamed = server
+        .requests()
+        .last()
+        .and_then(|request| request.answer_last_byte_at)
+        .ok_or("the fake sent no answer")?;
+    let delta = shown.saturating_duration_since(streamed);
+
+    // A call the person approves after reading it.
+    chat.keys(b"write a note\r")?;
+    chat.expect("approve write")?;
+    chat.expect("note.txt")?;
+    chat.keys(b"y")?;
+    chat.expect("Wrote note.txt.")?;
+    assert_eq!(
+        fs::read_to_string(dir.0.join("work").join("note.txt"))?,
+        "hi\n",
+        "the approved write ran in the work folder"
+    );
+
+    // A turn cancelled while it streams; the partial answer stays, marked.
+    chat.keys(b"tell me a story\r")?;
+    chat.expect("Once upon a time")?;
+    chat.keys(b"\x1b")?;
+    chat.expect("cancelled: the answer so far is kept as it was")?;
+
+    // Quit on an empty composer.
+    chat.keys(b"\x04")?;
+    let code = chat.exit()?;
+    let text = chat.text();
+    println!("final screen and scrollback:\n{text}");
+    assert_eq!(code, Some(0), "a quit is a success:\n{text}");
+    in_order(
+        &text,
+        &[
+            "› hello",
+            "Hello from the fake.",
+            "› write a note",
+            "write note.txt",
+            "Wrote note.txt.",
+            "› tell me a story",
+            "Once upon a time",
+            "cancelled: the answer so far is kept as it was",
+            "\nsession ",
+        ],
+    )?;
+    gave_back(&chat)?;
+
+    let (frames, elapsed) = chat.frames();
+    let (key_median, key_max) = spread(keypress);
+    let build = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    println!(
+        "conditions: {build} build, an 80x24 pseudo-terminal, the fake on loopback, a fresh session; frames {frames} in {elapsed} ms"
+    );
+    println!("keypress to frame (5 keys, idle): median {key_median} µs, max {key_max} µs");
+    println!(
+        "delta to frame (the answer's last byte handed to the socket to its frame read from the pty): {} µs",
+        delta.as_micros()
+    );
+    drop(chat);
+    reopened(&server, &dir.0, &text)
+}
+
+#[test]
+fn a_signal_ends_the_chat_with_its_exit_and_gives_the_terminal_back() -> Res<()> {
+    for (signal, code, streaming) in [
+        (Signal::TERM, 143, false),
+        (Signal::INT, 130, true),
+        (Signal::HUP, 129, true),
+    ] {
+        let dir = Tmp::new(&format!("signal-{code}"))?;
+        let (_runtime, server) = fake(vec![Reply::stall("Thinking about it")])?;
+        let mut chat = Chat::start(&server.url(), &dir.0)?;
+        chat.expect("send")?;
+        if streaming {
+            chat.keys(b"go\r")?;
+            chat.expect("Thinking about it")?;
+        }
+        kill_process(Pid::from_child(&chat.child), signal)?;
+        let exit = chat.exit()?;
+        let text = chat.text();
+        assert_eq!(exit, Some(code), "{signal:?} ends with {code}:\n{text}");
+        let bytes = chat.bytes();
+        assert!(
+            bytes
+                .windows(TEARDOWN.len())
+                .any(|window| window == TEARDOWN),
+            "{signal:?}: the teardown bytes were written"
+        );
+        assert!(chat.cooked()?, "{signal:?}: the terminal is cooked again");
+        if streaming {
+            assert!(
+                text.contains("cancelled: the answer so far is kept as it was"),
+                "{signal:?} cancels the running turn first:\n{text}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_dead_endpoint_is_refused_by_name_before_the_terminal_is_taken() -> Res<()> {
+    let dir = Tmp::new("dead")?;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let url = format!("http://127.0.0.1:{port}");
+    let mut chat = Chat::start(&url, &dir.0)?;
+    let code = chat.exit()?;
+    let text = chat.text();
+    assert_eq!(code, Some(69), "the server is unavailable:\n{text}");
+    assert!(
+        text.contains("tongs: connect: ") && text.contains(&url),
+        "one named refusal line:\n{text}"
+    );
+    let bytes = chat.bytes();
+    assert!(
+        !bytes.windows(8).any(|window| window == b"\x1b[?2004h"),
+        "the terminal was never taken"
+    );
+    assert!(chat.cooked()?, "and is still cooked");
+    Ok(())
+}
+
+#[test]
+fn a_chat_whose_input_is_not_the_terminal_is_refused_before_anything_is_drawn() -> Res<()> {
+    let dir = Tmp::new("stdin")?;
+    let (_runtime, server) = fake(vec![Reply::text("never")])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            keyboard: false,
+            ..PLAIN
+        },
+    )?;
+    let code = chat.exit()?;
+    let text = chat.text();
+    assert_eq!(code, Some(78), "a configuration error:\n{text}");
+    assert!(text.contains("tongs: not_a_terminal: "), "named:\n{text}");
+    assert!(
+        server.requests().is_empty(),
+        "the server is not asked anything"
+    );
+    Ok(())
+}
+
+#[test]
+fn without_tools_by_the_variable_a_paste_and_a_resize_reach_the_composer() -> Res<()> {
+    let dir = Tmp::new("plain")?;
+    let (_runtime, server) = fake(vec![Reply::text("Two lines read.")])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools"],
+            keyboard: true,
+            by_variable: true,
+        },
+    )?;
+    chat.expect("send")?;
+
+    // A paste is text, not keys: its line break does not send.
+    chat.keys(b"\x1b[200~first line\rsecond line\x1b[201~")?;
+    chat.expect("second line")?;
+    let chats = || {
+        server
+            .requests()
+            .iter()
+            .filter(|request| request.path.ends_with("/chat/completions"))
+            .count()
+    };
+    assert_eq!(chats(), 0, "a pasted line break sends nothing");
+
+    // A narrower window: the composer is laid out again at its width.
+    chat.resize(40, ROWS)?;
+    chat.keys(b" and a third line long enough to wrap twice at forty columns")?;
+    chat.expect("forty")?;
+    let text = chat.text();
+    println!("after the resize:\n{text}");
+    // Laid out at 80 columns, the terminal would break the row itself and the next would start without the
+    // composer's indent.
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("  ") && line.contains("forty columns")),
+        "the composer wraps at 40 columns with its indent:\n{text}"
+    );
+
+    chat.keys(b"\r")?;
+    chat.expect("Two lines read.")?;
+    let request = server
+        .requests()
+        .into_iter()
+        .find(|request| request.path.ends_with("/chat/completions"))
+        .ok_or("no chat request")?;
+    assert!(
+        !request.body.contains("\"tools\""),
+        "--no-tools sends no tools: {}",
+        request.body
+    );
+    assert!(
+        request.body.contains("first line\\nsecond line"),
+        "the paste's line break is in the prompt: {}",
+        request.body
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}

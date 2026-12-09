@@ -15,13 +15,25 @@ path = "src/main.rs"
 [dependencies]
 # tongs-core: the workspace's own (MIT). The harness, the `OpenAi` adapter, the journal and the events the line is made of.
 tongs-core = { path = "../tongs-core" }
+# tongs-tui: the workspace's own (MIT). `tongs chat` is its runtime: the pure UI takes messages and returns terminal bytes.
+tongs-tui = { path = "../tongs-tui" }
+# crossterm: MIT. `tongs chat`'s terminal: raw mode and the input events (keys, bracketed paste, resize, focus). The
+# drawing is tongs-tui's own bytes, so no drawing feature is taken.
+crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste"] }
 # serde: MIT OR Apache-2.0. Only the `Serialize` bound of the one helper that turns a core value (usage, verdict) into JSON.
 serde = { workspace = true, features = ["std"] }
 # serde_json: MIT OR Apache-2.0. Writes the `--events` JSON lines (sorted keys, so a line is the same bytes each run).
 serde_json = { workspace = true, features = ["std"] }
 # tokio: MIT. The runtime `main` builds (current thread: the run is one task and its reader), the task that holds the
-# run beside the events it is read from, and `select!` over the two.
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+# run beside the events it is read from, and `select!` over the two; `signal` lets `tongs chat` hear SIGINT, SIGTERM and
+# SIGHUP and give the terminal back before it ends.
+tokio = { workspace = true, features = ["macros", "rt", "signal", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+# rustix: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (taken as MIT); already in the tree under crossterm. The
+# size of the terminal on standard output: crossterm asks /dev/tty first, which is the controlling terminal and not
+# necessarily the one `tongs chat` draws on.
+rustix = { version = "1", default-features = false, features = ["std", "termios"] }
 
 [dev-dependencies]
 # The fake server the integration tests run the binary against (AGENTS.md: the default suite never reaches an engine).
@@ -31,6 +43,14 @@ tongs-fake = { path = "../tongs-fake" }
 serde_json = { workspace = true, features = ["std", "raw_value"] }
 # tokio: MIT. The fake runs on a multi-thread runtime in the test, the binary is a child process under a time limit.
 tokio = { workspace = true, features = ["macros", "process", "rt", "rt-multi-thread", "time"] }
+# vt100: MIT. The terminal the `tongs chat` tests read bytes into (the controller's frames, the child's output in a
+# pseudo-terminal): the screen and the scrollback a person would see, and the modes the teardown must leave.
+vt100 = "0.18"
+
+[target.'cfg(unix)'.dev-dependencies]
+# rustix: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (taken as MIT). The `tongs chat` test's pseudo-terminal
+# (open, grant, unlock, name, window size) and the SIGTERM it sends, all without `unsafe`.
+rustix = { version = "1", default-features = false, features = ["std", "pty", "termios", "process"] }
 
 [lints]
 workspace = true

@@ -1,4 +1,4 @@
-//! The command: arguments in, one of the three things out (a version, a help text, a script played), and the
+//! The command: arguments in, one of the four things out (a version, a help text, a script played, a chat), and the
 //! [`Exit`] the process ends with. Everything that can fail is a [`Failure`]; `main` prints it and ends the process.
 //!
 //! The order is the order of cheapness, what the person typed first: the arguments, the script, the reuse fact, the
@@ -17,19 +17,19 @@ use tongs_core::ids::RandomIds;
 use tongs_core::run::{Harness, HarnessConfig, SessionSpec};
 use tongs_core::store::DirStore;
 
-use crate::args::{self, Command, RunArgs, Topic};
+use crate::args::{self, Command, RunArgs, Server, Topic};
 use crate::exit::Exit;
 use crate::failure::{Failure, KeyError};
 use crate::player::{self, Printer};
 use crate::script::{self, Script};
 use crate::state_dir::{self, Os};
-use crate::{eventlog, help};
+use crate::{chat, eventlog, help};
 
 /// The version line and the version in the help texts.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The subdirectory of the state directory that holds the sessions' journals.
-const SESSIONS: &str = "sessions";
+pub(crate) const SESSIONS: &str = "sessions";
 
 /// Reads an environment variable; the one function that touches the process's environment is `main`'s.
 pub(crate) type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
@@ -44,7 +44,7 @@ pub(crate) fn execute(
     err: &mut dyn Write,
 ) -> Exit {
     match command(arguments, env, os, out, err) {
-        Ok(()) => Exit::Ok,
+        Ok(exit) => exit,
         Err(failure) => {
             // R4 reason: if standard error itself is closed there is nowhere to say so; the exit code still tells.
             writeln!(err, "tongs: {failure}").ok();
@@ -59,13 +59,17 @@ fn command(
     os: Os,
     out: &mut dyn Write,
     err: &mut dyn Write,
-) -> Result<(), Failure> {
-    match args::parse(arguments).map_err(Failure::Args)? {
-        Command::Version => writeln!(out, "tongs {VERSION}").map_err(Failure::Output),
-        Command::Help(Topic::Top) => write!(out, "{}", help::top(VERSION)).map_err(Failure::Output),
-        Command::Help(Topic::Run) => write!(out, "{}", help::run(VERSION)).map_err(Failure::Output),
-        Command::Run(args) => run(&args, env, os, out, err),
-    }
+) -> Result<Exit, Failure> {
+    let text = match args::parse(arguments).map_err(Failure::Args)? {
+        Command::Version => format!("tongs {VERSION}\n"),
+        Command::Help(Topic::Top) => help::top(VERSION),
+        Command::Help(Topic::Run) => help::run(VERSION),
+        Command::Help(Topic::Chat) => help::chat(VERSION),
+        Command::Run(args) => return run(&args, env, os, out, err).map(|()| Exit::Ok),
+        Command::Chat(args) => return chat::chat(&args, env, os, out),
+    };
+    out.write_all(text.as_bytes()).map_err(Failure::Output)?;
+    Ok(Exit::Ok)
 }
 
 /// Reads and parses the script file. Blocking file IO, done before the runtime starts (R19).
@@ -110,6 +114,26 @@ fn key(name: Option<&str>, env: Env<'_>) -> Result<Option<Bearer>, Failure> {
     })
 }
 
+/// The engine's settings from the flags, checked in the order of cheapness: the reuse fact, the key, the endpoint.
+/// Nothing here touches the network.
+pub(crate) fn engine_config(
+    server: &Server<'_>,
+    env: Env<'_>,
+) -> Result<(EngineFacts, OpenAiConfig), Failure> {
+    let tenancy = server.exclusive.then_some(Tenancy::Exclusive);
+    let facts = EngineFacts::from_flags(server.reuse, tenancy).map_err(Failure::Reuse)?;
+    let bearer = key(server.key_env, env)?;
+    let endpoint = Endpoint::parse(server.endpoint).map_err(Failure::Endpoint)?;
+    let mut config = OpenAiConfig::new(endpoint);
+    if let Some(bearer) = bearer {
+        config = config.bearer(bearer);
+    }
+    if let Some(model) = server.model {
+        config = config.model(ModelName::new(model));
+    }
+    Ok((facts, config))
+}
+
 fn run(
     args: &RunArgs,
     env: Env<'_>,
@@ -118,19 +142,9 @@ fn run(
     err: &mut dyn Write,
 ) -> Result<(), Failure> {
     let script = load_script(&args.script)?;
-    let tenancy = args.exclusive.then_some(Tenancy::Exclusive);
-    let facts = EngineFacts::from_flags(args.reuse.as_deref(), tenancy).map_err(Failure::Reuse)?;
-    let bearer = key(args.key_env.as_deref(), env)?;
-    let endpoint = Endpoint::parse(&args.endpoint).map_err(Failure::Endpoint)?;
+    let (facts, config) = engine_config(&args.server(), env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
-    let mut config = OpenAiConfig::new(endpoint);
-    if let Some(bearer) = bearer {
-        config = config.bearer(bearer);
-    }
-    if let Some(model) = &args.model {
-        config = config.model(ModelName::new(model.as_str()));
-    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

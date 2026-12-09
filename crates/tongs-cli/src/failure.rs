@@ -1,4 +1,4 @@
-//! Why `tongs run` did not finish, as one enum (R3): each variant knows the line a person reads and the exit code a
+//! Why `tongs run` or `tongs chat` did not finish, as one enum (R3): each variant knows the line a person reads and the exit code a
 //! script reads. A failure of the core keeps its own text; the CLI adds only what the core cannot know, the flag or the
 //! file the value came from.
 
@@ -9,10 +9,15 @@ use std::path::PathBuf;
 use tongs_core::engine::EngineError;
 use tongs_core::engine::openai::{ConnectError, SetupError};
 use tongs_core::facts::FactError;
-use tongs_core::ids::IdsError;
+use tongs_core::ids::{IdsError, ParseIdError};
+use tongs_core::journal::JournalError;
 use tongs_core::run::{ConfigError, RunError, SessionError};
+use tongs_core::store::StoreError;
+use tongs_core::tools::ToolError;
+use tongs_core::workfolder::WorkFolderError;
 
 use crate::args::ArgError;
+use crate::chat::{ChatError, ENDPOINT_VAR};
 use crate::exit::Exit;
 use crate::player::PlayError;
 use crate::script::ScriptError;
@@ -87,6 +92,26 @@ pub(crate) enum Failure {
     Output(io::Error),
     /// The async runtime could not start.
     Runtime(io::Error),
+    /// `tongs chat` was given no endpoint, by flag or by variable.
+    NoEndpoint,
+    /// The endpoint variable is not UTF-8.
+    EndpointNotUnicode,
+    /// `--theme` names no theme.
+    Theme { given: String },
+    /// `--session` is not a session id.
+    SessionId(ParseIdError),
+    /// The current directory, the default work folder, cannot be read.
+    CurrentDir(io::Error),
+    /// The work folder cannot be granted.
+    Work(WorkFolderError),
+    /// The built-in tools could not be made.
+    Tools(ToolError),
+    /// The session `--session` names could not be opened.
+    Open(SessionError),
+    /// Standard input or output is not a terminal.
+    NotATerminal,
+    /// The chat failed after it took the terminal.
+    Chat(ChatError),
 }
 
 /// `text`, a refusal `<name>: <rest>`, with `flag ` put before `rest`: the core's errors name the value, not the flag.
@@ -153,8 +178,16 @@ impl Failure {
     /// The exit code of this failure.
     pub(crate) fn exit(&self) -> Exit {
         match self {
-            Self::Args(_) | Self::Reuse(_) => Exit::Usage,
-            Self::StateDir(_) | Self::Key(_) => Exit::Config,
+            Self::Args(_)
+            | Self::Reuse(_)
+            | Self::NoEndpoint
+            | Self::EndpointNotUnicode
+            | Self::Theme { .. }
+            | Self::SessionId(_)
+            | Self::Work(_) => Exit::Usage,
+            Self::StateDir(_) | Self::Key(_) | Self::CurrentDir(_) | Self::NotATerminal => {
+                Exit::Config
+            }
             Self::ScriptRead { .. } => Exit::NoScript,
             // A step that names a place the tree lacks cannot run where it stands, as `NothingToResume` cannot;
             // `tongs run` has no branch or switch step, so none comes today.
@@ -168,12 +201,13 @@ impl Failure {
             ) => Exit::BadScript,
             Self::Endpoint(error) => of_setup(error),
             Self::Connect(error) => of_connect(error),
-            // The spec `tongs run` builds lists no tools, so a tool list that cannot be made is a defect in tongs; it
-            // runs one run on a session it just made, so a busy one is the same; and it records no facts, so a
-            // missing fact store is too.
+            // The spec `tongs run` builds lists no tools, so a tool list that cannot be made is a defect in tongs, and so
+            // is a built-in tool whose spec stopped passing its checks; it runs one run on a session it just made, so
+            // a busy one is the same; and it records no facts, so a missing fact store is too.
             Self::Ids(_)
             | Self::Config(_)
             | Self::Runtime(_)
+            | Self::Tools(_)
             | Self::Session(
                 SessionError::Locked { .. }
                 | SessionError::UnknownEngine { .. }
@@ -191,7 +225,19 @@ impl Failure {
                 }
             },
             Self::Output(_) => Exit::Output,
+            Self::Open(error) => of_open(error),
+            Self::Chat(error) => error.exit(),
         }
+    }
+}
+
+/// The exit code of a session `--session` names that could not be opened.
+const fn of_open(error: &SessionError) -> Exit {
+    match error {
+        SessionError::Locked { .. } => Exit::TryAgain,
+        SessionError::Journal(JournalError::Store(StoreError::NotFound { .. })) => Exit::Usage,
+        SessionError::Journal(_) => Exit::CantCreate,
+        SessionError::UnknownEngine { .. } | SessionError::Tools(_) => Exit::Internal,
     }
 }
 
@@ -230,7 +276,7 @@ impl fmt::Display for Failure {
             Self::Connect(error) => error.fmt(f),
             Self::Ids(error) => error.fmt(f),
             Self::Config(error) => error.fmt(f),
-            Self::Session(error) => error.fmt(f),
+            Self::Session(error) | Self::Open(error) => error.fmt(f),
             Self::Play { path, error } => match &**error {
                 PlayError::Run {
                     line,
@@ -273,6 +319,29 @@ impl fmt::Display for Failure {
                 f,
                 "internal: the async runtime could not start: {error} — the machine may be out of threads or memory"
             ),
+            Self::NoEndpoint => write!(
+                f,
+                "no_endpoint: no server to talk to — pass --endpoint URL, or export {ENDPOINT_VAR}=URL"
+            ),
+            Self::EndpointNotUnicode => write!(
+                f,
+                "bad_endpoint: the value of ${ENDPOINT_VAR} is not valid UTF-8 — a URL is plain text"
+            ),
+            Self::Theme { given } => write!(
+                f,
+                "bad_theme: --theme {given} is not a theme — use dark or light"
+            ),
+            Self::SessionId(error) => f.write_str(&with_flag(&error.to_string(), "--session")),
+            Self::CurrentDir(error) => write!(
+                f,
+                "no_work_folder: the current directory cannot be read: {error} — cd into a folder, or pass --work DIR"
+            ),
+            Self::Work(error) => f.write_str(&with_flag(&error.to_string(), "--work")),
+            Self::Tools(error) => write!(f, "internal: the built-in tools could not be made: {error} — this is a defect in tongs; report it"),
+            Self::NotATerminal => f.write_str(
+                "not_a_terminal: tongs chat draws on a terminal, and standard input or output is not one — run it in a terminal, or use tongs run for a script",
+            ),
+            Self::Chat(error) => error.fmt(f),
         }
     }
 }

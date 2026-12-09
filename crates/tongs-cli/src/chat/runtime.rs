@@ -1,0 +1,254 @@
+//! The chat's loop: the one place with the terminal, the clock and the run's task. It waits on whichever comes first
+//! (a signal, a key, a core event, the approver's question, the run's end, a frame or tick falling due), hands it to
+//! the [`Controller`], carries out the actions it returns and draws at most one frame a turn of the loop.
+//!
+//! ```text
+//!   input thread ──Msg──▶┐
+//!   session events ─────▶│                         ┌─▶ Session::prompt (JoinSet task, its token)
+//!   approver's asks ────▶├─▶ Controller ─actions──▶┤
+//!   run task's end ─────▶│     (no I/O)            └─▶ bytes ─▶ Terminal (one write a frame)
+//!   signals, timers ────▶┘
+//! ```
+//!
+//! The run is a task beside the loop on the runtime's one thread: the loop reads its events as they come and fires
+//! its token, and nothing the loop does waits on the network. Every event the run sent before its future returned is
+//! read before its end is handled, so the last row is on screen before the turn is called over.
+
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tokio::select;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio::time::sleep;
+use tongs_core::events::EventStream;
+use tongs_core::run::{RunEnd, RunError, Session, UserInput};
+use tongs_tui::{Config, Mono};
+
+use super::ChatError;
+use super::approver::Ask;
+use super::controller::{Action, Controller};
+use super::map::Now;
+use super::restore::Replay;
+use super::term::{Input, Read, Terminal};
+use crate::exit::Exit;
+
+/// How long a quit waits for the cancelled run to end before its future is dropped (the journal is repaired at the
+/// next open, design §6.2).
+// PIN(2026-12-09): design value: a running command's group gets the executor's 2 s grace before its kill, and the
+// cancel's `partial` entry is one synced write; 5 s covers both with room.
+const QUIT_GRACE: Duration = Duration::from_secs(5);
+
+/// How many terminal messages may wait for the loop: the input thread blocks when the loop falls this far behind.
+// PIN(2026-12-09): design value; a paste is one message, so 256 is seconds of the fastest typing.
+const INPUT_QUEUE: usize = 256;
+
+/// The chat's two clocks: the UI's, counted from `base` at the loop's start, and the wall clock.
+struct Clock {
+    start: Instant,
+    base: Mono,
+}
+
+impl Clock {
+    fn now(&self) -> Now {
+        let elapsed = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        // R4 reason: a wall clock before the epoch is a broken machine; its waits are then stamped as at the epoch.
+        let unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
+        Now {
+            mono: Mono(self.base.0.saturating_add(elapsed)),
+            unix,
+        }
+    }
+}
+
+/// What the loop runs on.
+pub(crate) struct Live {
+    /// The session the prompts run in.
+    pub(crate) session: Session,
+    /// The approver's questions.
+    pub(crate) asks: mpsc::Receiver<Ask>,
+    /// The UI's size, theme, colours and motion.
+    pub(crate) config: Config,
+    /// The reopened session's transcript; empty for a new one.
+    pub(crate) replay: Replay,
+}
+
+/// The signals that end the chat, each with its exit.
+#[cfg(unix)]
+struct Signals {
+    interrupt: tokio::signal::unix::Signal,
+    terminate: tokio::signal::unix::Signal,
+    hangup: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl Signals {
+    fn new() -> Result<Self, ChatError> {
+        use tokio::signal::unix::{SignalKind, signal};
+        let listen = |kind| signal(kind).map_err(ChatError::Signals);
+        Ok(Self {
+            interrupt: listen(SignalKind::interrupt())?,
+            terminate: listen(SignalKind::terminate())?,
+            hangup: listen(SignalKind::hangup())?,
+        })
+    }
+
+    /// The exit of the next signal. Cancel safe: a signal that arrives while this is not awaited is kept for the next.
+    async fn next(&mut self) -> Exit {
+        select! {
+            _ = self.interrupt.recv() => Exit::Interrupted,
+            _ = self.terminate.recv() => Exit::Terminated,
+            _ = self.hangup.recv() => Exit::HungUp,
+        }
+    }
+}
+
+/// The signal that ends the chat where there are no Unix signals: Ctrl-C (or Ctrl-Break) at the console.
+#[cfg(not(unix))]
+struct Signals;
+
+#[cfg(not(unix))]
+impl Signals {
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the same signature as the Unix listener, which can fail"
+    )]
+    fn new() -> Result<Self, ChatError> {
+        Ok(Self)
+    }
+
+    async fn next(&mut self) -> Exit {
+        match tokio::signal::ctrl_c().await {
+            Ok(()) => Exit::Interrupted,
+            // No console to listen on: no signal will ever come.
+            Err(_) => std::future::pending().await,
+        }
+    }
+}
+
+/// Reads every event already in the ring into the controller.
+fn drain(events: &mut EventStream, controller: &mut Controller, clock: &Clock) {
+    while let Some(event) = events.try_next() {
+        controller.core(&event, clock.now());
+    }
+}
+
+/// Runs the chat until it is quit or a signal ends it; the terminal is given back on every way out.
+///
+/// # Errors
+///
+/// [`ChatError::Terminal`] when the terminal cannot be taken, written or given back; [`ChatError::Input`] when it
+/// cannot be read; [`ChatError::Signals`]; [`ChatError::Task`] when a run's task failed inside.
+///
+/// # Cancel safety
+///
+/// Not meant to be dropped: `main` blocks on it. Dropped, the terminal and the input thread are given back by their
+/// guards and a run's future is dropped with its task set (the journal is repaired at the next open).
+pub(crate) async fn run(live: Live) -> Result<Exit, ChatError> {
+    let Live {
+        session,
+        mut asks,
+        config,
+        replay,
+    } = live;
+    let clock = Clock {
+        start: Instant::now(),
+        base: Mono(replay.end.0.saturating_add(1)),
+    };
+    let mut controller = Controller::new(config);
+    controller.restore(replay.messages);
+    let mut signals = Signals::new()?;
+    let mut events = session.events();
+    let mut terminal = Terminal::take().map_err(ChatError::Terminal)?;
+    let (sent, mut keys) = mpsc::channel::<Read>(INPUT_QUEUE);
+    let input = Input::start(sent);
+    let mut tasks: JoinSet<Result<RunEnd, RunError>> = JoinSet::new();
+    let mut asks_open = true;
+    let mut deadline: Option<Instant> = None;
+    let ended = loop {
+        let now = clock.now();
+        controller.clock(now.mono);
+        if let Some(bytes) = controller.frame(now.mono)
+            && let Err(error) = terminal.write(&bytes)
+        {
+            break Err(ChatError::Terminal(error));
+        }
+        if let Some(exit) = controller.ending() {
+            break Ok(exit);
+        }
+        if controller.facts().cancelling && deadline.is_none() && controller.running() {
+            deadline = Some(Instant::now() + QUIT_GRACE);
+        }
+        let wait = controller.wait(now.mono).map(Duration::from_millis);
+        let grace = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+        select! {
+            biased;
+            exit = signals.next() => controller.signal(exit),
+            read = keys.recv() => match read {
+                Some(Ok(message)) => controller.input(message),
+                Some(Err(error)) => break Err(ChatError::Input(error)),
+                None => break Err(ChatError::Input(std::io::Error::other("the input thread ended"))),
+            },
+            event = events.next() => {
+                if let Some(event) = event {
+                    controller.core(&event, now);
+                    drain(&mut events, &mut controller, &clock);
+                }
+            },
+            ask = asks.recv(), if asks_open => match ask {
+                Some(ask) => controller.ask(ask),
+                None => asks_open = false,
+            },
+            joined = tasks.join_next(), if !tasks.is_empty() => {
+                drain(&mut events, &mut controller, &clock);
+                deadline = None;
+                match joined {
+                    Some(Ok(result)) => controller.run_done(Some(&result)),
+                    // Aborted after its grace: dropped, not ended.
+                    Some(Err(error)) if error.is_cancelled() => controller.run_done(None),
+                    Some(Err(error)) => break Err(ChatError::Task(error)),
+                    None => {}
+                }
+            },
+            () = sleep(wait.unwrap_or_default()), if wait.is_some() => {},
+            () = sleep(grace.unwrap_or_default()), if grace.is_some() => {
+                // The run did not end in its grace: its future is dropped, and the next open repairs the journal.
+                tasks.abort_all();
+                deadline = None;
+            },
+        }
+        if let Err(error) = act(&mut controller, &mut terminal, &mut tasks, &session) {
+            break Err(error);
+        }
+    };
+    let last = controller.finish();
+    let given = terminal.give_back(&last).map_err(ChatError::Terminal);
+    // Closed first, so the input thread is never left blocked on a full queue while it is joined.
+    keys.close();
+    input.stop();
+    let exit = ended?;
+    given?;
+    Ok(exit)
+}
+
+/// Carries out the controller's actions.
+fn act(
+    controller: &mut Controller,
+    terminal: &mut Terminal,
+    tasks: &mut JoinSet<Result<RunEnd, RunError>>,
+    session: &Session,
+) -> Result<(), ChatError> {
+    for action in controller.actions() {
+        match action {
+            Action::Prompt { text, cancel } => {
+                let session = session.clone();
+                tasks.spawn(async move { session.prompt(UserInput::typed(text), cancel).await });
+            }
+            Action::Bytes(bytes) => terminal.write(&bytes).map_err(ChatError::Terminal)?,
+        }
+    }
+    Ok(())
+}

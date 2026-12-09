@@ -5,7 +5,9 @@
 //! ```text
 //! tongs run --endpoint URL --script FILE [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR]
 //!           [--key-env NAME] [--show] [--events]
-//! tongs --help | -h | help        tongs --version | -V
+//! tongs chat [--endpoint URL] [--session ID | --new] [--work DIR] [--no-tools] [--theme NAME] [--reduced-motion]
+//!            [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME]
+//! tongs --help | -h | help        tongs --version | -V        tongs run --help        tongs chat --help
 //! ```
 //!
 //! A value is the next argument or follows an `=` (`--model=NAME`); a value that starts with `--` is taken only after
@@ -15,7 +17,34 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
-/// One flag of `tongs run`.
+/// A command that takes flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Verb {
+    /// `tongs run`.
+    Run,
+    /// `tongs chat`.
+    Chat,
+}
+
+impl Verb {
+    /// The command as typed.
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::Run => "run",
+            Self::Chat => "chat",
+        }
+    }
+
+    /// The command's flags, in the order `--help` lists them.
+    const fn flags(self) -> &'static [Flag] {
+        match self {
+            Self::Run => &RUN_FLAGS,
+            Self::Chat => &CHAT_FLAGS,
+        }
+    }
+}
+
+/// One flag of a command.
 pub(crate) struct Flag {
     /// The flag as typed, with its dashes.
     pub(crate) name: &'static str,
@@ -85,6 +114,97 @@ pub(crate) const RUN_FLAGS: [Flag; 9] = [
     },
 ];
 
+/// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
+pub(crate) const CHAT_FLAGS: [Flag; 12] = [
+    Flag {
+        name: "--endpoint",
+        value: Some("URL"),
+        required: false,
+        about: "the server's base URL, e.g. http://127.0.0.1:8080; without it, $TONGS_ENDPOINT",
+    },
+    Flag {
+        name: "--session",
+        value: Some("ID"),
+        required: false,
+        about: "reopen this session: its transcript comes back and the next prompt goes on from it",
+    },
+    Flag {
+        name: "--new",
+        value: None,
+        required: false,
+        about: "start a new session (the default)",
+    },
+    Flag {
+        name: "--work",
+        value: Some("DIR"),
+        required: false,
+        about: "the folder the tools may read and change; without it, the current directory",
+    },
+    Flag {
+        name: "--no-tools",
+        value: None,
+        required: false,
+        about: "list no tools: the model only talks",
+    },
+    Flag {
+        name: "--theme",
+        value: Some("NAME"),
+        required: false,
+        about: "dark (the default) or light",
+    },
+    Flag {
+        name: "--reduced-motion",
+        value: None,
+        required: false,
+        about: "nothing moves on screen; the counters alone show time passing",
+    },
+    Flag {
+        name: "--model",
+        value: Some("NAME"),
+        required: false,
+        about: "the model to ask for; without it, the one the server serves",
+    },
+    Flag {
+        name: "--reuse",
+        value: Some("SPEC"),
+        required: false,
+        about: "the reuse fact that backs each turn's floor (tongs run --help lists the forms); without it, no_floor",
+    },
+    Flag {
+        name: "--exclusive",
+        value: None,
+        required: false,
+        about: "tongs is the server's only client, so a request below its floor is `missed`, not `unknown`",
+    },
+    Flag {
+        name: "--state-dir",
+        value: Some("DIR"),
+        required: false,
+        about: "where the journals live (default as for tongs run)",
+    },
+    Flag {
+        name: "--key-env",
+        value: Some("NAME"),
+        required: false,
+        about: "the environment variable that holds the bearer key; the key itself is never a flag",
+    },
+];
+
+/// What both commands ask of the server, borrowed from either one's arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Server<'a> {
+    /// The endpoint as given.
+    pub(crate) endpoint: &'a str,
+    /// `--model`.
+    pub(crate) model: Option<&'a str>,
+    /// `--reuse`.
+    pub(crate) reuse: Option<&'a str>,
+    /// `--exclusive`.
+    pub(crate) exclusive: bool,
+    /// `--key-env`.
+    pub(crate) key_env: Option<&'a str>,
+}
+
 /// The arguments of `tongs run`, checked for shape; their values are checked where they are used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RunArgs {
@@ -99,6 +219,58 @@ pub(crate) struct RunArgs {
     pub(crate) events: bool,
 }
 
+impl RunArgs {
+    /// What the run asks of the server.
+    pub(crate) fn server(&self) -> Server<'_> {
+        Server {
+            endpoint: &self.endpoint,
+            model: self.model.as_deref(),
+            reuse: self.reuse.as_deref(),
+            exclusive: self.exclusive,
+            key_env: self.key_env.as_deref(),
+        }
+    }
+}
+
+/// Which session `tongs chat` talks in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Opening {
+    /// A new session (`--new`, the default).
+    New,
+    /// The session with this id, as typed (`--session ID`).
+    Resume(String),
+}
+
+/// The arguments of `tongs chat`, checked for shape; their values are checked where they are used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChatArgs {
+    /// `--endpoint`, when given.
+    pub(crate) endpoint: Option<String>,
+    pub(crate) opening: Opening,
+    pub(crate) work: Option<PathBuf>,
+    pub(crate) no_tools: bool,
+    pub(crate) theme: Option<String>,
+    pub(crate) reduced_motion: bool,
+    pub(crate) model: Option<String>,
+    pub(crate) reuse: Option<String>,
+    pub(crate) exclusive: bool,
+    pub(crate) state_dir: Option<PathBuf>,
+    pub(crate) key_env: Option<String>,
+}
+
+impl ChatArgs {
+    /// What the chat asks of the server at `endpoint` (the flag's, or the environment's).
+    pub(crate) fn server<'a>(&'a self, endpoint: &'a str) -> Server<'a> {
+        Server {
+            endpoint,
+            model: self.model.as_deref(),
+            reuse: self.reuse.as_deref(),
+            exclusive: self.exclusive,
+            key_env: self.key_env.as_deref(),
+        }
+    }
+}
+
 /// Which help text to print.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Topic {
@@ -106,6 +278,8 @@ pub(crate) enum Topic {
     Top,
     /// `tongs run --help`.
     Run,
+    /// `tongs chat --help`.
+    Chat,
 }
 
 /// What the command line asks for.
@@ -117,6 +291,8 @@ pub(crate) enum Command {
     Help(Topic),
     /// Run a script.
     Run(RunArgs),
+    /// Chat in the terminal.
+    Chat(ChatArgs),
 }
 
 /// Why a command line is not accepted; every variant names the flag or word it is about.
@@ -126,8 +302,8 @@ pub(crate) enum ArgError {
     NoCommand,
     /// The first argument is not a command.
     UnknownCommand { given: String },
-    /// A flag `tongs run` does not have.
-    UnknownFlag { flag: String },
+    /// A flag the command does not have.
+    UnknownFlag { verb: Verb, flag: String },
     /// A required flag is missing.
     MissingFlag {
         flag: &'static str,
@@ -143,8 +319,13 @@ pub(crate) enum ArgError {
     UnexpectedValue { flag: &'static str },
     /// A flag given twice.
     RepeatedFlag { flag: &'static str },
-    /// A word that is not a flag where `tongs run` takes only flags.
-    UnexpectedArgument { given: String },
+    /// A word that is not a flag where the command takes only flags.
+    UnexpectedArgument { verb: Verb, given: String },
+    /// Two flags that exclude each other were both given.
+    ConflictingFlags {
+        first: &'static str,
+        second: &'static str,
+    },
     /// `--help` or `--version` with another argument.
     TooManyArguments { count: usize },
     /// An argument or a value that is not UTF-8 where text is needed.
@@ -163,6 +344,7 @@ impl ArgError {
             Self::UnexpectedValue { .. } => "unexpected_value",
             Self::RepeatedFlag { .. } => "repeated_flag",
             Self::UnexpectedArgument { .. } => "unexpected_argument",
+            Self::ConflictingFlags { .. } => "conflicting_flags",
             Self::TooManyArguments { .. } => "too_many_arguments",
             Self::NotUnicode { .. } => "not_unicode",
         }
@@ -188,17 +370,19 @@ impl fmt::Display for ArgError {
         write!(f, "{}: ", self.name())?;
         match self {
             Self::NoCommand => f.write_str(
-                "no command was given — type `tongs run --endpoint URL --script FILE`, or `tongs --help`",
+                "no command was given — type `tongs chat --endpoint URL`, `tongs run --endpoint URL --script FILE`, or `tongs --help`",
             ),
             Self::UnknownCommand { given } => write!(
                 f,
-                "`{}` is not a command — the command is `run`; type `tongs --help`",
+                "`{}` is not a command — the commands are `chat` and `run`; type `tongs --help`",
                 quoted(given)
             ),
-            Self::UnknownFlag { flag } => write!(
+            Self::UnknownFlag { verb, flag } => write!(
                 f,
-                "{} is not a flag of `tongs run` — type `tongs run --help` for the flags",
-                quoted(flag)
+                "{} is not a flag of `tongs {}` — type `tongs {} --help` for the flags",
+                quoted(flag),
+                verb.word(),
+                verb.word()
             ),
             Self::MissingFlag { flag, value, about } => {
                 write!(f, "{flag} is required — add `{flag} {value}`: {about}")
@@ -211,11 +395,25 @@ impl fmt::Display for ArgError {
                 write!(f, "{flag} takes no value — write `{flag}` alone")
             }
             Self::RepeatedFlag { flag } => write!(f, "{flag} was given twice — give it once"),
-            Self::UnexpectedArgument { given } => write!(
+            Self::UnexpectedArgument {
+                verb: Verb::Run,
+                given,
+            } => write!(
                 f,
                 "`{}` is not a flag, and `tongs run` takes flags only — put prompts in a script file (a `user TEXT` line) and pass `--script FILE`",
                 quoted(given)
             ),
+            Self::UnexpectedArgument {
+                verb: Verb::Chat,
+                given,
+            } => write!(
+                f,
+                "`{}` is not a flag, and `tongs chat` takes flags only — start the chat and type the prompt there",
+                quoted(given)
+            ),
+            Self::ConflictingFlags { first, second } => {
+                write!(f, "{first} and {second} exclude each other — give one of them")
+            }
             Self::TooManyArguments { count } => write!(
                 f,
                 "{count} arguments were given where one is allowed — type `tongs --help` or `tongs --version` alone"
@@ -236,9 +434,9 @@ struct Given {
     entries: Vec<(&'static Flag, Option<OsString>)>,
 }
 
-/// The flag of `tongs run` with this name.
-fn flag_named(name: &str) -> Option<&'static Flag> {
-    RUN_FLAGS.iter().find(|flag| flag.name == name)
+/// The flag of `verb` with this name.
+fn flag_named(verb: Verb, name: &str) -> Option<&'static Flag> {
+    verb.flags().iter().find(|flag| flag.name == name)
 }
 
 impl Given {
@@ -292,8 +490,8 @@ const fn placeholder(flag: &Flag) -> &'static str {
     }
 }
 
-/// Reads the arguments after `tongs run`.
-fn parse_run(args: &[OsString]) -> Result<RunArgs, ArgError> {
+/// Reads the flags after `tongs <verb>`, and checks that the required ones are there.
+fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
     let mut given = Given::default();
     let mut awaiting: Option<&'static Flag> = None;
     for arg in args {
@@ -311,6 +509,7 @@ fn parse_run(args: &[OsString]) -> Result<RunArgs, ArgError> {
         };
         if !text.starts_with('-') || text == "-" {
             return Err(ArgError::UnexpectedArgument {
+                verb,
                 given: text.to_owned(),
             });
         }
@@ -318,8 +517,9 @@ fn parse_run(args: &[OsString]) -> Result<RunArgs, ArgError> {
             Some((name, value)) => (name, Some(value)),
             None => (text, None),
         };
-        let Some(flag) = flag_named(name) else {
+        let Some(flag) = flag_named(verb, name) else {
             return Err(ArgError::UnknownFlag {
+                verb,
                 flag: name.to_owned(),
             });
         };
@@ -333,7 +533,8 @@ fn parse_run(args: &[OsString]) -> Result<RunArgs, ArgError> {
     if let Some(flag) = awaiting {
         return Err(missing_value(flag));
     }
-    if let Some(flag) = RUN_FLAGS
+    if let Some(flag) = verb
+        .flags()
         .iter()
         .find(|flag| flag.required && !given.has(flag.name))
     {
@@ -343,6 +544,12 @@ fn parse_run(args: &[OsString]) -> Result<RunArgs, ArgError> {
             about: flag.about,
         });
     }
+    Ok(given)
+}
+
+/// Reads the arguments after `tongs run`.
+fn parse_run(args: &[OsString]) -> Result<RunArgs, ArgError> {
+    let given = parse_flags(Verb::Run, args)?;
     // R4 reason: both are required flags, and the check above has returned if either is missing.
     Ok(RunArgs {
         endpoint: given.text("--endpoint")?.unwrap_or_default(),
@@ -357,6 +564,33 @@ fn parse_run(args: &[OsString]) -> Result<RunArgs, ArgError> {
         key_env: given.text("--key-env")?,
         show: given.has("--show"),
         events: given.has("--events"),
+    })
+}
+
+/// Reads the arguments after `tongs chat`.
+fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
+    let given = parse_flags(Verb::Chat, args)?;
+    if given.has("--session") && given.has("--new") {
+        return Err(ArgError::ConflictingFlags {
+            first: "--session",
+            second: "--new",
+        });
+    }
+    Ok(ChatArgs {
+        endpoint: given.text("--endpoint")?,
+        opening: match given.text("--session")? {
+            Some(id) => Opening::Resume(id),
+            None => Opening::New,
+        },
+        work: given.value("--work").map(PathBuf::from),
+        no_tools: given.has("--no-tools"),
+        theme: given.text("--theme")?,
+        reduced_motion: given.has("--reduced-motion"),
+        model: given.text("--model")?,
+        reuse: given.text("--reuse")?,
+        exclusive: given.has("--exclusive"),
+        state_dir: given.value("--state-dir").map(PathBuf::from),
+        key_env: given.text("--key-env")?,
     })
 }
 
@@ -385,6 +619,10 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, ArgError> {
             Ok(Command::Help(Topic::Run))
         }
         "run" => parse_run(rest).map(Command::Run),
+        "chat" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
+            Ok(Command::Help(Topic::Chat))
+        }
+        "chat" => parse_chat(rest).map(Command::Chat),
         other => Err(ArgError::UnknownCommand {
             given: other.to_owned(),
         }),

@@ -4,7 +4,8 @@
 
 use std::fmt::Write as _;
 
-use crate::args::RUN_FLAGS;
+use crate::args::{CHAT_FLAGS, Flag, RUN_FLAGS};
+use crate::chat::KEYS;
 use crate::eventlog::EVENTS;
 use crate::exit::Exit;
 use crate::script::DIRECTIVES;
@@ -81,13 +82,34 @@ fn exit_codes(out: &mut String) {
     columns(out, "  ", &rows);
 }
 
+/// The flags of a command as two columns, with `-h, --help` last.
+fn flag_rows(out: &mut String, flags: &[Flag]) {
+    let mut rows: Vec<(String, String)> = flags
+        .iter()
+        .map(|flag| {
+            let name = match flag.value {
+                Some(value) => format!("{} {value}", flag.name),
+                None => flag.name.to_owned(),
+            };
+            let required = if flag.required { " (required)" } else { "" };
+            (name, format!("{}{required}", flag.about))
+        })
+        .collect();
+    rows.push(("-h, --help".to_owned(), "this text".to_owned()));
+    columns(out, "  ", &rows);
+}
+
 /// `tongs --help`.
 pub(crate) fn top(version: &str) -> String {
     let mut out = format!(
-        "tongs {version}: run a script of prompts against an OpenAI-compatible server, one outcome line a model turn\n\n"
+        "tongs {version}: an agent harness for OpenAI-compatible servers: a terminal chat, or a script run one outcome line a model turn\n\n"
     );
     out.push_str("usage:\n");
     let rows = [
+        (
+            "tongs chat [--endpoint URL] [flags]",
+            "chat in this terminal, with tools in the work folder (tongs chat --help)",
+        ),
         (
             "tongs run --endpoint URL --script FILE [flags]",
             "run a script (every flag, the script format and the output: tongs run --help)",
@@ -110,19 +132,7 @@ pub(crate) fn run(version: &str) -> String {
     out.push_str("usage: tongs run --endpoint URL --script FILE [--model NAME] [--reuse SPEC] [--exclusive]\n");
     out.push_str("                 [--state-dir DIR] [--key-env NAME] [--show] [--events]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
-    let mut rows: Vec<(String, String)> = RUN_FLAGS
-        .iter()
-        .map(|flag| {
-            let name = match flag.value {
-                Some(value) => format!("{} {value}", flag.name),
-                None => flag.name.to_owned(),
-            };
-            let required = if flag.required { " (required)" } else { "" };
-            (name, format!("{}{required}", flag.about))
-        })
-        .collect();
-    rows.push(("-h, --help".to_owned(), "this text".to_owned()));
-    columns(&mut out, "  ", &rows);
+    flag_rows(&mut out, &RUN_FLAGS);
 
     out.push_str("\nscript: one directive a line; blank lines and # lines are skipped; the text runs to the line's end,\n");
     out.push_str("with \\n for a newline and \\\\ for a backslash:\n");
@@ -162,6 +172,31 @@ pub(crate) fn run(version: &str) -> String {
     out.push_str("\nstate directory: --state-dir DIR, else $XDG_DATA_HOME/tongs or $HOME/.local/share/tongs on Linux and\n");
     out.push_str("the BSDs, $HOME/Library/Application Support/tongs on macOS, %LOCALAPPDATA%\\tongs on Windows; a variable\n");
     out.push_str("that is unset, empty or not an absolute path is skipped. The journal of a run is DIR/sessions/<session id>.\n\n");
+    exit_codes(&mut out);
+    out
+}
+
+/// `tongs chat --help`.
+pub(crate) fn chat(version: &str) -> String {
+    let mut out = format!(
+        "tongs {version} chat: talk with a model in this terminal; the transcript stays in the terminal's scrollback\n\n"
+    );
+    out.push_str("usage: tongs chat [--endpoint URL] [--session ID | --new] [--work DIR] [--no-tools] [--theme NAME]\n");
+    out.push_str("                  [--reduced-motion] [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR]\n");
+    out.push_str("                  [--key-env NAME]\n\n");
+    out.push_str("flags (a value is the next argument or follows `=`):\n");
+    flag_rows(&mut out, &CHAT_FLAGS);
+    out.push_str("\nkeys (an open prompt takes its keys first, then a running turn its cancel, then the composer the rest):\n");
+    let rows: Vec<(String, String)> = KEYS
+        .iter()
+        .map(|(keys, what)| ((*keys).to_owned(), (*what).to_owned()))
+        .collect();
+    columns(&mut out, "  ", &rows);
+    out.push_str("\ntools: read, list, grep, write, edit, move and shell, inside the work folder only. Reading asks nothing;\n");
+    out.push_str("every other effect asks, showing the exact command or path. `a` (always) is kept in the session's journal\n");
+    out.push_str("and covers the exact same command, or the same tool writing in the same folder. The work folder is a limit\n");
+    out.push_str("on paths, not a sandbox: a command you allow runs as you.\n\n");
+    out.push_str("state directory: as for tongs run (tongs run --help). The session's id is printed when the chat ends.\n\n");
     exit_codes(&mut out);
     out
 }

@@ -3,7 +3,9 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::{ArgError, Command, RUN_FLAGS, RunArgs, Topic, parse};
+use super::{
+    ArgError, CHAT_FLAGS, ChatArgs, Command, Opening, RUN_FLAGS, RunArgs, Topic, Verb, parse,
+};
 
 fn words(line: &str) -> Vec<OsString> {
     line.split_whitespace().map(OsString::from).collect()
@@ -171,12 +173,14 @@ fn a_switch_with_a_value_a_repeated_flag_and_an_unknown_flag_are_refused() {
     assert_eq!(
         run("run --endpoint http://h:1 --script s.txt --verbose"),
         Err(ArgError::UnknownFlag {
+            verb: Verb::Run,
             flag: "--verbose".to_owned()
         })
     );
     assert_eq!(
         run("run --endpoint http://h:1 --script s.txt --verbose=1"),
         Err(ArgError::UnknownFlag {
+            verb: Verb::Run,
             flag: "--verbose".to_owned()
         }),
         "the flag, not its value, is quoted"
@@ -212,17 +216,19 @@ fn no_arguments_and_an_unknown_command_say_what_to_type() {
     assert_eq!(none, ArgError::NoCommand);
     assert_eq!(
         none.to_string(),
-        "no_command: no command was given — type `tongs run --endpoint URL --script FILE`, or `tongs --help`"
+        "no_command: no command was given — type `tongs chat --endpoint URL`, `tongs run --endpoint URL --script FILE`, or `tongs --help`"
     );
-    let unknown = parse(&words("chat")).unwrap_err();
+    let unknown = parse(&words("chit")).unwrap_err();
     assert_eq!(
         unknown,
         ArgError::UnknownCommand {
-            given: "chat".to_owned()
+            given: "chit".to_owned()
         }
     );
     assert!(
-        unknown.to_string().contains("the command is `run`"),
+        unknown
+            .to_string()
+            .contains("the commands are `chat` and `run`"),
         "{unknown}"
     );
     assert_eq!(
@@ -304,6 +310,7 @@ fn every_refusal_reads_name_what_dash_next_step() {
             given: "x".to_owned(),
         },
         ArgError::UnknownFlag {
+            verb: Verb::Chat,
             flag: "--x".to_owned(),
         },
         ArgError::MissingFlag {
@@ -318,7 +325,12 @@ fn every_refusal_reads_name_what_dash_next_step() {
         ArgError::UnexpectedValue { flag: "--show" },
         ArgError::RepeatedFlag { flag: "--show" },
         ArgError::UnexpectedArgument {
+            verb: Verb::Run,
             given: "x".to_owned(),
+        },
+        ArgError::ConflictingFlags {
+            first: "--session",
+            second: "--new",
         },
         ArgError::TooManyArguments { count: 2 },
         ArgError::NotUnicode {
@@ -335,4 +347,114 @@ fn every_refusal_reads_name_what_dash_next_step() {
         names.insert(name.to_owned());
     }
     assert_eq!(names.len(), all.len(), "each variant has its own name");
+}
+
+fn chat(line: &str) -> Result<ChatArgs, ArgError> {
+    match parse(&words(line)) {
+        Ok(Command::Chat(args)) => Ok(args),
+        Ok(other) => panic!("{line}: not a chat: {other:?}"),
+        Err(error) => Err(error),
+    }
+}
+
+#[test]
+fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
+    assert_eq!(
+        chat("chat").unwrap_or_else(|error| panic!("{error}")),
+        ChatArgs {
+            endpoint: None,
+            opening: Opening::New,
+            work: None,
+            no_tools: false,
+            theme: None,
+            reduced_motion: false,
+            model: None,
+            reuse: None,
+            exclusive: false,
+            state_dir: None,
+            key_env: None,
+        },
+        "every flag of chat is optional: the endpoint can come from the environment"
+    );
+}
+
+#[test]
+fn every_chat_flag_is_read() {
+    let args = chat(
+        "chat --endpoint http://h:1 --session 0a --work /w --no-tools --theme light --reduced-motion \
+         --model m --reuse whole --exclusive --state-dir /st --key-env KEY",
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        args,
+        ChatArgs {
+            endpoint: Some("http://h:1".to_owned()),
+            opening: Opening::Resume("0a".to_owned()),
+            work: Some(PathBuf::from("/w")),
+            no_tools: true,
+            theme: Some("light".to_owned()),
+            reduced_motion: true,
+            model: Some("m".to_owned()),
+            reuse: Some("whole".to_owned()),
+            exclusive: true,
+            state_dir: Some(PathBuf::from("/st")),
+            key_env: Some("KEY".to_owned()),
+        },
+        "each flag lands in its field"
+    );
+    let named: Vec<&str> = CHAT_FLAGS.iter().map(|flag| flag.name).collect();
+    assert_eq!(
+        named.len(),
+        12,
+        "the table holds the twelve flags read above: {named:?}"
+    );
+    assert!(
+        CHAT_FLAGS.iter().all(|flag| !flag.required),
+        "no chat flag is required"
+    );
+}
+
+#[test]
+fn chat_refuses_a_session_and_new_together_and_a_prompt_on_the_command_line() {
+    assert_eq!(
+        chat("chat --session 0a --new"),
+        Err(ArgError::ConflictingFlags {
+            first: "--session",
+            second: "--new",
+        }),
+        "a reopened session is not a new one"
+    );
+    let error = chat("chat hello").unwrap_err();
+    assert_eq!(
+        error,
+        ArgError::UnexpectedArgument {
+            verb: Verb::Chat,
+            given: "hello".to_owned()
+        },
+        "a prompt is typed in the chat, not on the command line"
+    );
+    assert!(
+        error.to_string().contains("type the prompt there"),
+        "the next step says where the prompt goes: {error}"
+    );
+    assert_eq!(
+        chat("chat --script s.txt"),
+        Err(ArgError::UnknownFlag {
+            verb: Verb::Chat,
+            flag: "--script".to_owned()
+        }),
+        "run's flags are not chat's"
+    );
+    assert!(
+        chat("chat --script s.txt")
+            .unwrap_err()
+            .to_string()
+            .contains("`tongs chat --help`"),
+        "the refusal points at chat's own help"
+    );
+    assert_eq!(
+        parse(&words("chat --help")),
+        Ok(Command::Help(Topic::Chat)),
+        "chat has its own help"
+    );
 }

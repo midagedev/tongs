@@ -28,6 +28,9 @@ fn the_numbers_are_the_ones_sysexits_names() {
         (Exit::Protocol, 76),
         (Exit::NoPermission, 77),
         (Exit::Config, 78),
+        (Exit::HungUp, 129),
+        (Exit::Interrupted, 130),
+        (Exit::Terminated, 143),
     ];
     assert_eq!(
         expected.len(),

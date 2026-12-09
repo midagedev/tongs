@@ -1306,11 +1306,15 @@ dependencies = [
 name = "tongs-cli"
 version = "0.0.0"
 dependencies = [
+ "crossterm",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",
  "tongs-core",
  "tongs-fake",
+ "tongs-tui",
+ "vt100",
 ]
 
 [[package]]

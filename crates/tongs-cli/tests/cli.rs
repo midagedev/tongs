@@ -89,6 +89,8 @@ async fn help_is_complete_on_stdout_and_exits_zero() -> Res<()> {
         &["help"],
         &["run", "--help"],
         &["run", "-h"],
+        &["chat", "--help"],
+        &["chat", "-h"],
     ] {
         let ran = run(words).await?;
         assert_eq!(ran.code, Some(0), "{words:?}");
@@ -123,14 +125,14 @@ async fn help_is_complete_on_stdout_and_exits_zero() -> Res<()> {
             Some((words.next()?.parse().ok()?, words.next()?))
         })
         .collect();
-    assert_eq!(named.len(), 12, "{named:?}");
+    assert_eq!(named.len(), 15, "{named:?}");
     assert_eq!(
         named
             .iter()
             .map(|(code, _)| code)
             .collect::<BTreeSet<_>>()
             .len(),
-        12,
+        15,
         "distinct numbers"
     );
     assert_eq!(
@@ -139,9 +141,74 @@ async fn help_is_complete_on_stdout_and_exits_zero() -> Res<()> {
             .map(|(_, name)| name)
             .collect::<BTreeSet<_>>()
             .len(),
-        12,
+        15,
         "distinct names"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_help_lists_its_flags_and_its_keys() -> Res<()> {
+    let text = run(&["chat", "--help"]).await?.stdout;
+    for word in [
+        "--endpoint",
+        "--session",
+        "--new",
+        "--work",
+        "--no-tools",
+        "--theme",
+        "--reduced-motion",
+        "TONGS_ENDPOINT",
+        "Ctrl-C",
+        "Esc",
+        "always",
+    ] {
+        assert!(
+            text.contains(word),
+            "`tongs chat --help` lacks {word}:\n{text}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_refuses_by_name_before_it_takes_the_terminal() -> Res<()> {
+    let tmp = Tmp::new()?;
+    let state = tmp.path().join("state");
+    let state = state.to_str().ok_or("a temporary path that is not UTF-8")?;
+    let chat = |more: &[&'static str]| {
+        let mut words = vec!["chat", "--state-dir", state];
+        words.extend_from_slice(more);
+        words
+    };
+    refusal(&run(&chat(&[])).await?, 64, "no_endpoint");
+    let endpoint = format!("http://127.0.0.1:{}", dead_port()?);
+    let with = |more: &[&'static str]| {
+        let mut words = chat(&["--endpoint"]);
+        words.push(endpoint.as_str());
+        words.extend_from_slice(more);
+        words
+    };
+    refusal(&run(&with(&["--theme", "pink"])).await?, 64, "bad_theme");
+    refusal(&run(&with(&["--session", "nope"])).await?, 64, "not_hex");
+    refusal(
+        &run(&with(&[
+            "--session",
+            "0123456789abcdef0123456789abcdef",
+            "--new",
+        ]))
+        .await?,
+        64,
+        "conflicting_flags",
+    );
+    let text = refusal(
+        &run(&with(&["--work", "/no/such/folder/here"])).await?,
+        64,
+        "bad_root",
+    );
+    assert!(text.contains("--work /no/such/folder/here"), "{text}");
+    // The test's standard input and output are pipes: the terminal check comes before the server is asked.
+    refusal(&run(&with(&[])).await?, 78, "not_a_terminal");
     Ok(())
 }
 

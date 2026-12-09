@@ -1,14 +1,16 @@
-//! The `tongs` command (design §11.2): `tongs run --endpoint URL --script FILE`, one outcome line a model turn.
+//! The `tongs` command (design §11.2): `tongs chat`, a session talked to in this terminal, and `tongs run --endpoint URL
+//! --script FILE`, one outcome line a model turn.
 //!
 //! The crate is a thin skin on `tongs-core`: [`args`] reads the command line from one table that also writes `--help`
 //! ([`help`]); [`script`] reads a script; [`app`] builds the harness and [`player`] runs the script on it, writing the
-//! outcome lines ([`lines`]) and, on request, the text and the event log ([`eventlog`]); [`failure`] is the one enum
-//! every refusal is, and [`exit`] the one enum of exit codes.
+//! outcome lines ([`lines`]) and, on request, the text and the event log ([`eventlog`]); [`chat`] runs the terminal
+//! chat; [`failure`] is the one enum every refusal is, and [`exit`] the one enum of exit codes.
 
 #![forbid(unsafe_code)]
 
 mod app;
 mod args;
+mod chat;
 mod eventlog;
 mod exit;
 mod failure;

@@ -23,7 +23,7 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The variables the binary reads: they are removed from the child's environment, so a test's result never depends on
 /// the machine's.
-const CLEARED: [&str; 3] = ["XDG_DATA_HOME", "HOME", "LOCALAPPDATA"];
+const CLEARED: [&str; 4] = ["XDG_DATA_HOME", "HOME", "LOCALAPPDATA", "TONGS_ENDPOINT"];
 
 /// A directory under the system's temporary one, removed when it goes out of scope.
 pub(crate) struct Tmp(PathBuf);
