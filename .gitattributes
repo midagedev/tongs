@@ -1,0 +1,2 @@
+# Captured server responses are bytes, not text: no end-of-line conversion.
+tests/shapes/** -text
