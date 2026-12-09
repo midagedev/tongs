@@ -17,6 +17,8 @@ agents alike. The design is `docs/design.md`; the code-shape rules are `docs/rus
   same change (R22, design §4.3, §15.2).
 - **Never let the default test suite reach an engine or the network.** It runs on the fake server; live tests are
   `#[ignore]` and read `TONGS_ENDPOINT`.
+- **Never run a model-chosen command on your own machine in a test.** Those scripts are `#[ignore]` and run only in the
+  VM lane (`tools/vm/`, design §15.5); the default suite runs `shell` on fixed commands in a temporary directory.
 - **Never write a number you did not measure.** Mark it [m: source], [d], [r: source] or [u], as `docs/design.md` does.
 - **Never add global state.** No mutable statics, no `thread_local!`, no environment reads in `tongs-core` (R18).
 - **Never add a dependency without its licence and a one-line reason** in the change (MIT, Apache-2.0, BSD, ISC, Zlib or

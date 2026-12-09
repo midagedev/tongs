@@ -23,7 +23,7 @@ here say "design value"; an engine's defaults, limits and codes are specificatio
 Not doing in v0 (a caller that asks gets a refusal by name):
 
 - MCP, as client or server (an ACP client's `mcpServers` get a notice, no connection). An OS sandbox: v0 has an
-  approval hook and a work-folder limit, and the sandbox is an interface (§7.4). A process tool, until the sandbox.
+  approval hook and a work-folder limit, and the sandbox is an interface (§7.4).
 - Images and audio: bloomery refuses to save a state that holds an image (`docs/serving.md:991-992`, `:1014-1015`),
   and a resume needs the save. Parallel branches from one prefix: no reference row has a cheap path (§14, ask 7).
 - The Responses and Anthropic Messages APIs; a TUI, sub-agents, plan mode, memory, skills, plugins, schedules;
@@ -326,9 +326,34 @@ journaled as a `fact`.
 
 Every path in a plan is resolved, symlinks followed, and must lie under a root the host granted; one outside is
 `outside_work_folder` before any approval is asked, and the run checks again. This is a limit, not a sandbox: a change
-between the check and the use can slip through, and a process could leave the folder, so v0 has no process tool. The
-sandbox is a trait, `Sandbox::command(argv, policy) -> Result<Command, SandboxError>`; v0 ships `NoSandbox`, which
-refuses every process effect by name; Seatbelt and bubblewrap wrappers (as in Codex, CodeWhale, mobius) come later.
+between the check and the use can slip through, and **it does not bind a process**: a command the `shell` tool starts
+can read and write wherever the user can. v0 says so and relies on the approval hook (§7.6).
+
+Where a command runs is a seat, `Executor::spawn(argv, cwd, env, limits) -> Result<Child, ExecError>`. v0 ships
+`LocalExecutor` (a child process of the host). An ACP client's terminal, a VM guest, and Seatbelt or bubblewrap
+wrappers (as in Codex, CodeWhale, mobius) are later executors behind the same seat; none changes the tool's schema,
+so none moves the prefix.
+
+### 7.6 The `shell` tool
+
+One built-in tool, `shell { command, cwd?, timeout_s? }`, registered from M2. Its plan carries one
+`Effect::Process { argv, cwd }`. The contract, each clause with a test:
+
+- **Approval belongs to the host.** The default asks for every command and shows its exact text; `AllowAlways` is kept
+  for the exact command string only, never a prefix or a pattern. A host may run with an allow-all approver (the CLI's
+  `--allow-all`); the choice is journaled as a `fact` at session start, so a journal says under which policy it ran.
+- **The command runs as `sh -c <command>`** (`cmd /C` on Windows) with `cwd` inside a granted root (default: the first
+  root), stdin closed, and only the environment the host passed in the session's config: `tongs-core` reads no
+  environment itself (R18), and the CLI passes its own.
+- **A timeout always exists** (the host's default; the model may ask for less, never more). At the timeout, and on
+  cancel, the whole process group is ended (a job object on Windows): terminate, then kill after a grace period. The
+  result names which happened (`timed_out`, `cancelled`); neither is reported as an exit code.
+- **The output enters the prefix, so it is bounded and deterministic.** stdout and stderr are captured in arrival
+  order with a byte cap (the host's; a default pinned in code); past the cap the result keeps the head and the tail
+  and names the bytes dropped. Invalid UTF-8 is replaced, and the result says so. The exit code is always in the result.
+- **No model-chosen command runs on a developer's host in a test.** The default suite runs `shell` against fixed
+  commands in a temporary directory; scripts where a model chooses the commands are `#[ignore]` and run in the VM
+  lane (§15.5).
 
 ### 7.5 Tools and the prefix (D6)
 
@@ -444,7 +469,7 @@ tongs is an ACP agent through the `agent-client-protocol` crate (Apache-2.0). Th
 | `session/update` | events (§12): message and thought chunks, `tool_call`, `tool_call_update`, `usage_update`, `compaction_update`, `notice` |
 | `session/request_permission` | the `Approver` |
 | `fs/read_text_file`, `fs/write_text_file` | when the client offers them, `read` and `write` go through it (its unsaved buffers) |
-| `terminal/*` | not used: no process tool in v0 |
+| `terminal/*` | not used in v0: `shell` runs through `LocalExecutor`; a client's terminal is a later executor (§7.4) |
 
 Extension methods (names start with `_`, `src/v1/ext.rs:28`): `_tongs/tree`, `branch`, `switch`, `compact`,
 `job/start`, `job/status`, `cache/view`, `cache/pin`, `cache/unpin`, `caps`, and the notification `_tongs/outcome`
@@ -541,13 +566,21 @@ Each task is a script and its check under `tests/tasks/`; `TONGS_ENDPOINT=URL ca
 | T13 | two documents, two questions | each answer cites its document | M3 |
 | T14 | switch the model and come back | one spill per (session, engine key); the return restores | M3 |
 
+### 15.5 The VM lane
+
+Model-chosen commands are verified in a disposable Linux guest, never on a developer's host. `tools/vm/` holds a
+generic guest template and a runner: the guest mounts nothing from the host, holds no credential and no forwarded
+agent, and after provisioning its outbound traffic is limited to the model endpoint. The runner copies the tree in,
+builds there, runs the `#[ignore]` shell scripts and the tasks that need `shell` with the allow-all approver, copies
+the journals out, and resets the guest. A red in the lane is a red; the lane is opt-in, like the live tests.
+
 ## 16. Milestones
 
 | M | delivers | acceptance |
 |---|---|---|
 | M0 | the wire function, a linear journal, the `OpenAi` adapter, outcomes | `tongs run --endpoint <bloomery> --script tests/scripts/m0.txt`, and the same on `llama-server`, print one `prompt cached reread floor verdict` line a turn; `cargo test -p tongs-core --test m0` on the fake |
 | M1 | tree, heads, branch and switch, resume, the prefix test, `tongs probe`, `tongs chat` | `cargo test --workspace` with the prefix test green; `tongs probe --slack` on both endpoints |
-| M2 | tools, approval, the work folder, errors and retries, compaction, `tongs acp` | `cargo test --workspace` (with `--test acp`: a client runs a prompt with a permission round); the tasks command with `T4 T12` on both endpoints |
+| M2 | tools with `shell`, the VM lane, approval, the work folder, errors and retries, compaction, `tongs acp` | `cargo test --workspace` (with `--test acp`: a client runs a prompt with a permission round); the tasks command with `T4 T12` on both endpoints |
 | M3 | the `Bloomery` adapter (pins, budget, spill, restore), jobs with scores, the kill check | the tasks command with `T1 T2 T3 T5 T13 T14` on bloomery; `cargo test -p tongs-cli --test kill -- --ignored` (§17, pi in RPC mode on the same endpoint) |
 | M4 | the desktop app links tongs-core; its web, desktop and app tools are host tools | in the app's repository, its tasks test with `T6 T7 T8 T10 T11` (the same scripts through its host tools) |
 
@@ -591,8 +624,7 @@ actions as `_tongs/*` extension methods (§11.3). **D10** One JSONL journal per 
 
 ## 20. Open questions for the owner
 
-- **Q1** A job base without the chat history (D7): acceptable, or must items see the conversation? **Q2** No process
-  tool until there is a sandbox: acceptable for v0?
+- **Q1** A job base without the chat history (D7): acceptable, or must items see the conversation? **Q2** (closed) v0 has the `shell` tool under the approval hook; model-chosen commands are verified in the VM lane.
 - **Q3** A text-protocol tool-call fallback for endpoints with neither native calls nor a schema: v0 or later? **Q4**
   The kill thresholds (at M3; half the re-read on T1, T2, T5; 1.1 × on a plain server): the right numbers? **Q5** README
   goal 3 names "undo a failed tool call" as a cheaper path; reword it to "branch back" and "resume"?
