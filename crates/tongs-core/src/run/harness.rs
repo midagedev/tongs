@@ -12,11 +12,13 @@ use crate::engine::{Engine, EngineId};
 use crate::entry::{ApproverKind, EnvName, HeaderEntry, PolicyEvent, Why};
 use crate::facts::{EngineFacts, Facts};
 use crate::ids::{Ids, SessionId};
+use crate::journal::{Journal, JournalError};
 use crate::store::Store;
 use crate::tools::{
     ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, Registry, ShellConfig, ToolCx,
     Toolbox,
 };
+use crate::tree::{Listed, SessionCard, TreeView};
 use crate::units::Tokens;
 use crate::wire::{RenderSettings, Temperature, WireProfile};
 use crate::workfolder::WorkFolder;
@@ -525,6 +527,56 @@ impl Harness {
         work: WorkFolder,
     ) -> Result<Session, SessionError> {
         Session::open(&self.seats, *id, work).await
+    }
+}
+
+impl Harness {
+    /// Reads session `id`'s tree without taking its lock and without writing (design §6.1, M1): a viewer while another
+    /// client has the session open. A torn last line, or a line another client is writing, is left out and counted
+    /// in the card's `pending`; calls without results stay so (no repair). One read and one pass: O(journal).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Journal`]: the store's `not_found`, a line that is not an entry or breaks the tree, or a
+    /// journal with no whole line.
+    ///
+    /// # Cancel safety
+    ///
+    /// It writes nothing; dropped, nothing happened.
+    pub async fn view_session(&self, id: &SessionId) -> Result<TreeView, SessionError> {
+        let (tree, pending) = Journal::peek(self.seats.store.as_ref(), *id).await?;
+        Ok(TreeView::new(*id, tree, pending))
+    }
+
+    /// Every session in the store, in id order (the order they were made in), each with its resume card read as
+    /// [`Harness::view_session`] reads it: no lock, no write. A journal that cannot be read is listed with its error,
+    /// so one damaged session hides no other. One read and one pass a session.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Journal`] when the store cannot list its sessions.
+    ///
+    /// # Cancel safety
+    ///
+    /// It writes nothing; dropped, nothing happened.
+    pub async fn sessions(&self) -> Result<Vec<Listed>, SessionError> {
+        let store = self.seats.store.as_ref();
+        let ids = store.list().await.map_err(JournalError::from)?;
+        let mut listed = Vec::with_capacity(ids.len());
+        for session in ids {
+            let card = Journal::peek(store, session)
+                .await
+                .map(|(tree, pending)| SessionCard::read(session, &tree, pending));
+            listed.push(Listed { session, card });
+        }
+        Ok(listed)
+    }
+
+    /// `engine`'s facts as this harness holds them: the configured ones, or the defaults (no reuse fact) for an
+    /// engine without its own. A host prices a viewed tree with them ([`crate::run::price`]).
+    #[must_use]
+    pub fn facts(&self, engine: &EngineId) -> &EngineFacts {
+        self.seats.facts.get(engine)
     }
 }
 

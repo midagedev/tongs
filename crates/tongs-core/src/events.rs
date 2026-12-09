@@ -24,6 +24,9 @@
 //!   the calls a stop answered `cancelled` or `not_run` without trying them. A call that does not run has no
 //!   [`Event::CallStarted`]; one the policy or an earlier "always" lets through asks nothing. A tool's text for the
 //!   model is in its `tool` entry; the event carries a bounded preview of it, or the error's text for a person.
+//! - **Heads** (from M1). [`Event::Branched`] and [`Event::HeadSwitched`] come between runs, never inside one, once
+//!   the `head` entry is synced; each carries the price of the next request on the head now active. A head move
+//!   that wrote nothing (a switch to the active head) sends nothing.
 //!
 //! # Back-pressure
 //!
@@ -41,11 +44,11 @@ mod stream;
 use std::sync::Arc;
 
 use crate::engine::{CallId, EngineId, ServerError, ToolName};
-use crate::entry::{Ended, ErrorName};
+use crate::entry::{Ended, ErrorName, HeadName};
 use crate::ids::EntryId;
 use crate::journal::RepairedCall;
 use crate::outcome::{Usage, Verdict};
-use crate::run::Stop;
+use crate::run::{Price, Stop};
 use crate::tools::{Allowance, ApprovalRequest, Effect};
 use crate::units::{Bytes, Millis, Tokens, UnixMillis};
 
@@ -206,6 +209,32 @@ pub enum Event {
         cut: Bytes,
         /// The calls the repair answered (`interrupted` or `not_run`), in call order.
         calls: Vec<RepairedCall>,
+    },
+    /// A head was made at an entry and is now active (design §6.1 `branch`): its `head` entry is written and synced,
+    /// and the next prompt or resume runs on it.
+    Branched {
+        /// The new head.
+        head: HeadName,
+        /// The entry it names: where the branch starts.
+        at: EntryId,
+        /// The `head` entry that made it.
+        entry: EntryId,
+        /// What the next request on it reads again, before any new input.
+        price: Price,
+    },
+    /// Another head is now active (design §6.1 `switch`): its `head` entry is written and synced, and the next prompt
+    /// or resume runs on it.
+    HeadSwitched {
+        /// The head that was active.
+        from: HeadName,
+        /// The head now active.
+        head: HeadName,
+        /// The entry it names.
+        to: EntryId,
+        /// The `head` entry that moved it.
+        entry: EntryId,
+        /// What the next request on it reads again, before any new input.
+        price: Price,
     },
     /// This reader fell behind and lost events; the journal lost nothing.
     Lagged {

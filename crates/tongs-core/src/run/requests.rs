@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use super::price::Cached;
 use crate::digest::PrefixDigest;
 use crate::engine::EngineId;
 use crate::entry::{Entry, EntryBody, Sent};
@@ -28,7 +29,7 @@ pub(crate) struct Tally {
 
 impl Tally {
     /// The tally one path entry further on.
-    fn after(self, entry: &Entry) -> Self {
+    pub(crate) fn after(self, entry: &Entry) -> Self {
         match &entry.body {
             EntryBody::Header(header) => Self {
                 rule: header.wire.reasoning,
@@ -179,6 +180,16 @@ impl Requests {
         self.last_engine = Some(at);
     }
 
+    /// What `engine` holds, as these requests know it: the ones it answered, oldest first, and the last one's place.
+    pub(crate) fn cached(&self, engine: &EngineId) -> Cached {
+        let by = self.engines.iter().find(|by| by.engine == *engine);
+        Cached::new(
+            engine.clone(),
+            by.map(|by| by.sent.clone()).unwrap_or_default(),
+            by.map(|by| by.last),
+        )
+    }
+
     /// The engine of the session's last request.
     pub(crate) fn last_engine(&self) -> Option<&EngineId> {
         self.last_engine
@@ -232,7 +243,7 @@ pub(crate) const fn reported(reused: Reused) -> Option<crate::units::Tokens> {
 }
 
 /// L's list plus its answer, as the floor reads it.
-enum Held<'a> {
+pub(crate) enum Held<'a> {
     /// L's list is a whole-message prefix of N's: read from N's chain up to L's length.
     InRequest {
         /// N's projection.
@@ -252,13 +263,22 @@ enum Held<'a> {
         /// The digest of L's list plus its answer, when on a path.
         answer: Option<PrefixDigest>,
     },
+    /// As `Projected`, with L's list projected once by the caller for many N (a tree's prices).
+    Given {
+        /// L's list's projection.
+        projection: &'a Projection,
+        /// L's messages.
+        len: u32,
+        /// The digest of L's list plus its answer, when on a path.
+        answer: Option<PrefixDigest>,
+    },
     /// L's list could not be read again (a damaged journal): no request qualifies.
     Nothing,
 }
 
 impl<'a> Held<'a> {
     /// L's list for N: N's own chain when it holds L's list, else L's path projected again.
-    fn of(
+    pub(crate) fn of(
         n: &ThisRequest<'a>,
         last: &Prior,
         (parent, answer): (EntryId, Option<PrefixDigest>),
@@ -284,12 +304,42 @@ impl<'a> Held<'a> {
             None => Self::Nothing,
         }
     }
+
+    /// As [`Held::of`], with L's path already projected by the caller (`path`, the projection of the path to L's
+    /// last entry): no projection is made here, so pricing many N re-reads L's path once in all.
+    pub(crate) fn given(
+        n: &ThisRequest<'a>,
+        last: &Prior,
+        answer: Option<PrefixDigest>,
+        path: &'a Projection,
+    ) -> Self {
+        if Chain::digest_at(n.projection, last.messages) == Some(last.digest) {
+            return Self::InRequest {
+                projection: n.projection,
+                len: last.messages,
+                answer,
+            };
+        }
+        if Chain::digest_at(path, last.messages) == Some(last.digest) {
+            return Self::Given {
+                projection: path,
+                len: last.messages,
+                answer,
+            };
+        }
+        Self::Nothing
+    }
 }
 
 impl Chain for Held<'_> {
     fn digest_at(&self, at: u32) -> Option<PrefixDigest> {
         let (chain, len, answer): (&Projection, u32, Option<PrefixDigest>) = match self {
             Self::InRequest {
+                projection,
+                len,
+                answer,
+            }
+            | Self::Given {
                 projection,
                 len,
                 answer,

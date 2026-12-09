@@ -12,6 +12,15 @@
 //! - every parent is a path entry (paths run through path entries only);
 //! - a side entry hangs off the active head's entry;
 //! - a `head` entry names a path entry.
+//!
+//! A branch and a switch (design §6.1) are each one `head` entry: a branch names a new head at any path entry where the
+//! conversation stands whole ([`Tree::is_branch_point`]); a switch names an existing head at its entry. Neither
+//! rewrites a byte. The journal refuses a `head` entry while calls on the active path wait (a repair answers only the
+//! active path's calls), so every head but the active one is whole, and a repair keeps the active one so.
+//! [`TreeView`] is the tree for a person: each path entry with its label, turn, waiting calls and token count, the
+//! heads, and the resume card ([`SessionCard`]).
+
+mod view;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -19,6 +28,9 @@ use std::sync::Arc;
 use crate::engine::CallId;
 use crate::entry::{Class, Entry, EntryBody, HeadName, Kind};
 use crate::ids::EntryId;
+use crate::projection::OpenCalls;
+
+pub use view::{HeadView, Listed, Node, SessionCard, TreeView};
 
 /// An entry that breaks a rule of the tree. `line` counts entries from 1, which is the journal's line number.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -289,5 +301,62 @@ impl Tree {
         self.entries.iter().any(|written| {
             matches!(&written.body, EntryBody::Started(mark) if mark.entry == entry && mark.call == *call)
         })
+    }
+
+    /// The entry head `name` names, when the tree has that head.
+    #[must_use]
+    pub fn head(&self, name: &HeadName) -> Option<EntryId> {
+        self.heads.get(name).copied()
+    }
+
+    /// The path of head `name`, root first: what a request on that head projects (design §3.4); `None` when the tree
+    /// has no such head.
+    #[must_use]
+    pub fn head_path(&self, name: &HeadName) -> Option<Vec<Arc<Entry>>> {
+        self.path_to(self.head(name)?)
+    }
+
+    /// Whether `at` is a place to branch from (design §6.1): a path entry where the conversation stands whole, so no
+    /// call on its path waits for a result. That is a `header`, a `user` entry, an `assistant` entry without calls, or
+    /// the `tool` entry answering its turn's last call. `false` for an id the tree does not hold.
+    #[must_use]
+    pub fn is_branch_point(&self, at: EntryId) -> bool {
+        let Some(path) = self.path_to(at) else {
+            return false;
+        };
+        let mut calls = OpenCalls::default();
+        path.iter().all(|entry| calls.observe(entry).is_ok()) && calls.waiting().is_empty()
+    }
+
+    /// Where an edit of user entry `user` branches from (edit-and-resend): the entry before the user run `user` is
+    /// in, so the edited text replaces the whole prompt. `None` when `user` is not a `user` entry.
+    #[must_use]
+    pub fn edit_point(&self, user: EntryId) -> Option<EntryId> {
+        let mut at = self.get(user).filter(|entry| entry.kind() == Kind::User)?;
+        loop {
+            let parent = self.get(at.parent?)?;
+            if parent.kind() != Kind::User {
+                return Some(parent.id);
+            }
+            at = parent;
+        }
+    }
+
+    /// Where a retry of assistant entry `answer` branches from: the entry its request ended at, so `resume_run` there
+    /// sends that request again. `None` when `answer` is not an `assistant` entry.
+    #[must_use]
+    pub fn retry_point(&self, answer: EntryId) -> Option<EntryId> {
+        self.get(answer)
+            .filter(|entry| entry.kind() == Kind::Assistant)?
+            .parent
+    }
+
+    /// A head name the tree does not use yet: the first of `b1`, `b2`, … that is free. `None` only when every one is
+    /// taken, which a journal cannot hold.
+    #[must_use]
+    pub fn unused_head(&self) -> Option<HeadName> {
+        (1..=u32::MAX)
+            .filter_map(|n| HeadName::new(format!("b{n}")).ok())
+            .find(|name| !self.heads.contains_key(name))
     }
 }

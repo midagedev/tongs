@@ -85,6 +85,7 @@ async fn a_template_that_drops_past_reasoning_backs_the_floor_from_before_it() {
                     past_reasoning: past,
                 }),
                 tenancy: Fact::configured(Tenancy::Exclusive),
+                prefill: None,
             };
             let rig = rig().facts(facts).build(vec![
                 Step::reply(&[])

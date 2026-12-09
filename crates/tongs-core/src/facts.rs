@@ -18,7 +18,7 @@ use std::str::FromStr;
 
 use crate::engine::EngineId;
 use crate::entry::FactSource;
-use crate::units::Tokens;
+use crate::units::{Millis, Tokens};
 
 /// A token count of at least one: a slack, a checkpoint grid's first size, a hosted cache's step. Zero would make a
 /// floor claim the whole prompt, loop forever or divide by zero, so the type refuses it.
@@ -303,7 +303,46 @@ impl<T> Fact<T> {
     }
 }
 
-/// The facts about one engine that back its floors.
+/// How fast an engine reads a prompt it did not keep: tokens a second, at least one (design §6.3: the slowest prefill
+/// rate recorded for the `EngineId`). It turns a count of tokens to re-read into a time: the first-token limit's
+/// allowance and the seconds a switch's price shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PrefillRate(NonZeroU64);
+
+impl PrefillRate {
+    /// `tokens` a second, or `None` for zero (an engine that reads nothing in a second has no rate to divide by).
+    #[must_use]
+    pub const fn per_second(tokens: Tokens) -> Option<Self> {
+        match NonZeroU64::new(tokens.get()) {
+            Some(rate) => Some(Self(rate)),
+            None => None,
+        }
+    }
+
+    /// The tokens read in one second.
+    #[must_use]
+    pub const fn get(self) -> Tokens {
+        Tokens::new(self.0.get())
+    }
+
+    /// How long reading `tokens` takes at this rate, rounded up to the next millisecond; `u64::MAX` milliseconds when
+    /// it does not fit.
+    #[must_use]
+    pub fn time(self, tokens: Tokens) -> Millis {
+        let millis = u128::from(tokens.get())
+            .saturating_mul(1_000)
+            .div_ceil(u128::from(self.0.get()));
+        Millis::new(u64::try_from(millis).unwrap_or(u64::MAX))
+    }
+}
+
+impl fmt::Display for PrefillRate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} tokens/s", self.0)
+    }
+}
+
+/// The facts about one engine that back its floors and its times.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineFacts {
     /// The reuse model; `None` backs no floor.
@@ -312,15 +351,19 @@ pub struct EngineFacts {
     pub echo: Fact<Echo>,
     /// Whether tongs is the only client.
     pub tenancy: Fact<Tenancy>,
+    /// The slowest prefill rate recorded for the engine; `None` gives no time to a count of tokens.
+    pub prefill: Option<Fact<PrefillRate>>,
 }
 
 impl Default for EngineFacts {
-    /// No reuse fact; the echo `short_by 0` with past reasoning rendered, and shared tenancy, both by default.
+    /// No reuse fact and no prefill rate; the echo `short_by 0` with past reasoning rendered, and shared tenancy, both
+    /// by default.
     fn default() -> Self {
         Self {
             reuse: None,
             echo: Fact::default_value(Echo::default()),
             tenancy: Fact::default_value(Tenancy::default()),
+            prefill: None,
         }
     }
 }
@@ -371,6 +414,37 @@ impl Facts {
     #[must_use]
     pub fn get(&self, engine: &EngineId) -> &EngineFacts {
         self.engines.get(engine).unwrap_or(&self.none)
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::*;
+
+    #[test]
+    fn a_rate_turns_tokens_into_whole_milliseconds_rounded_up() {
+        let rate = PrefillRate::per_second(Tokens::new(460)).unwrap();
+        assert_eq!(
+            rate.time(Tokens::new(8_192)),
+            Millis::new(17_809),
+            "8,192 tokens at 460 tokens/s take 17.8087 s, rounded up to the millisecond"
+        );
+        assert_eq!(
+            rate.time(Tokens::new(0)),
+            Millis::new(0),
+            "nothing to read takes no time"
+        );
+        assert_eq!(
+            PrefillRate::per_second(Tokens::new(1))
+                .unwrap()
+                .time(Tokens::new(u64::MAX)),
+            Millis::new(u64::MAX),
+            "a time past u64 milliseconds saturates rather than wraps"
+        );
+        assert!(
+            PrefillRate::per_second(Tokens::new(0)).is_none(),
+            "a rate of zero is refused: there is nothing to divide by"
+        );
     }
 }
 

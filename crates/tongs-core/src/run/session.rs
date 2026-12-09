@@ -8,20 +8,22 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::error::{RunError, SessionError};
 use super::harness::{Limits, ToolSeat};
 use super::input::{RunEnd, UserInput};
+use super::price::{self, Price};
 use super::requests::Requests;
 use super::timer::Timer;
 use super::tools::SessionTools;
 use super::turn::{self, Ctx};
 use crate::clock::Clock;
 use crate::engine::{CancellationToken, Engine, EngineId};
-use crate::entry::{Entry, EntryBody, HeaderEntry, Kind};
+use crate::entry::{Entry, EntryBody, HeadEntry, HeadName, HeaderEntry, Kind};
 use crate::events::{Channel, Event, EventStream, Refusal, RunStart};
 use crate::facts::{EngineFacts, Facts};
-use crate::ids::{Ids, SessionId};
+use crate::ids::{EntryId, Ids, SessionId};
 use crate::journal::{Journal, JournalError, Repair};
 use crate::projection::Projection;
-use crate::store::Store;
-use crate::units::Tokens;
+use crate::store::{Durability, Store};
+use crate::tree::TreeView;
+use crate::units::{Bytes, Tokens};
 use crate::wire::{RequestFields, Temperature};
 use crate::workfolder::WorkFolder;
 
@@ -94,21 +96,61 @@ impl State {
         self.journal.is_unsettled() || self.projection.waiting().is_some()
     }
 
-    /// Reads the journal again and repairs it, then rebuilds the projection, the requests and the tools' gate (whose
-    /// "always" answers are the journal's) from it.
+    /// Reads the journal again and repairs it, then rebuilds what the state keeps from it.
     async fn settle(&mut self, seats: &Seats) -> Result<Repair, JournalError> {
         let repair = self
             .journal
             .settle(seats.clock.as_ref(), seats.ids.as_ref())
             .await?;
-        self.projection = Projection::new(self.journal.tree().path())?;
+        let projection = Projection::new(self.journal.tree().path())?;
+        self.rebuild(seats, projection);
+        Ok(repair)
+    }
+
+    /// Takes `projection`, the active path's, and rebuilds from the journal the requests (whose tip tally follows
+    /// the active path) and the tools' gate (whose "always" answers are the journal's).
+    fn rebuild(&mut self, seats: &Seats, projection: Projection) {
+        self.projection = projection;
         self.requests = Requests::from_tree(self.journal.tree());
         self.tools = SessionTools::opened(
             seats.tools.as_ref(),
             self.journal.tree(),
             self.tools.work().clone(),
         );
-        Ok(repair)
+    }
+
+    /// Makes head `name` name path entry `to` and active, with a synced `head` entry off the active head's entry,
+    /// and rebuilds the state on its path. `to`'s path is projected before anything is written, so a path this build
+    /// cannot send is refused with nothing written.
+    async fn move_head(
+        &mut self,
+        seats: &Seats,
+        name: HeadName,
+        to: EntryId,
+    ) -> Result<Arc<Entry>, JournalError> {
+        let path = self.journal.tree().path_to(to).unwrap_or_default();
+        let projection = Projection::new(path)?;
+        let entry = Entry {
+            id: seats.ids.entry(),
+            parent: Some(self.journal.tree().active_entry()),
+            at: seats.clock.now(),
+            body: EntryBody::Head(HeadEntry { name, to }),
+        };
+        let entry = self.journal.append(entry, Durability::Synced).await?;
+        self.rebuild(seats, projection);
+        Ok(entry)
+    }
+
+    /// The price of the next request on the active path, before any new input.
+    fn price(&self) -> Price {
+        price::projected(
+            self.journal.tree(),
+            &self.projection,
+            self.requests.tip(),
+            &self.requests.cached(self.engine.id()),
+            &self.facts,
+            price::LastPath::Project,
+        )
     }
 }
 
@@ -290,6 +332,177 @@ impl Session {
         self.run(RunStart::Resume, None, &cancel).await
     }
 
+    /// Makes head `name` at entry `at` and makes it active (design §6.1): the next prompt or resume runs from `at`.
+    /// `at` is where the conversation stands whole: a `header`, a `user` entry, an answer without calls, or the
+    /// `tool` entry answering its turn's last call. Edit-and-resend branches at [`crate::tree::Tree::edit_point`] of
+    /// the user entry and prompts the new text; a retry branches at [`crate::tree::Tree::retry_point`] of the answer
+    /// and resumes. One synced `head` entry is appended; no earlier byte is written. Sends [`Event::Branched`].
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on; [`SessionError::HeadExists`] for a name a head has;
+    /// [`SessionError::UnknownEntry`]; [`SessionError::NotABranchPoint`]; [`SessionError::Journal`] when the store
+    /// fails or `at`'s path is not one this build can send. On an error nothing is written but a repair.
+    ///
+    /// # Cancel safety
+    ///
+    /// Dropped while its `head` entry is written, the line lands whole, torn or not at all and the journal is
+    /// unsettled: the session's next call reads it again, cuts a torn line and rebuilds on the active head the
+    /// journal then names (the old one, or the new one when the line landed whole). Its repair of a run dropped
+    /// earlier is idempotent. It takes no token: nothing it does waits on the engine or a person.
+    pub async fn branch(&self, at: EntryId, name: HeadName) -> Result<(), SessionError> {
+        let session = self.inner.id;
+        let mut taken = Taken::take(&self.inner.slot);
+        let Some(state) = taken.state.as_mut() else {
+            return Err(SessionError::Busy { session });
+        };
+        self.settle_interrupted(state).await?;
+        let tree = state.journal.tree();
+        if let Some(existing) = tree.head(&name) {
+            return Err(SessionError::HeadExists {
+                head: name,
+                at: existing,
+            });
+        }
+        let Some(kind) = tree.get(at).map(|entry| entry.kind()) else {
+            return Err(SessionError::UnknownEntry { session, entry: at });
+        };
+        if !tree.is_branch_point(at) {
+            return Err(SessionError::NotABranchPoint { entry: at, kind });
+        }
+        let written = state
+            .move_head(self.inner.seats.as_ref(), name.clone(), at)
+            .await?;
+        let price = state.price();
+        drop(taken);
+        self.inner.events.send(Event::Branched {
+            head: name,
+            at,
+            entry: written.id,
+            price,
+        });
+        Ok(())
+    }
+
+    /// Makes head `head` active (design §6.1): the next prompt or resume runs on its path. One synced `head` entry is
+    /// appended; no earlier byte is written. A switch to the active head writes and sends nothing; any other sends
+    /// [`Event::HeadSwitched`].
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on; [`SessionError::UnknownHead`]; [`SessionError::Journal`] when the
+    /// store fails or the head's path is not one this build can send. On an error nothing is written but a repair.
+    ///
+    /// # Cancel safety
+    ///
+    /// As [`Session::branch`]'s: dropped while its `head` entry is written, the session's next call reads the journal
+    /// again and goes on from the head it names.
+    pub async fn switch(&self, head: &HeadName) -> Result<(), SessionError> {
+        let session = self.inner.id;
+        let mut taken = Taken::take(&self.inner.slot);
+        let Some(state) = taken.state.as_mut() else {
+            return Err(SessionError::Busy { session });
+        };
+        self.settle_interrupted(state).await?;
+        let tree = state.journal.tree();
+        let Some(to) = tree.head(head) else {
+            return Err(SessionError::UnknownHead {
+                session,
+                head: head.clone(),
+            });
+        };
+        let from = tree.active().clone();
+        if from == *head {
+            return Ok(());
+        }
+        let written = state
+            .move_head(self.inner.seats.as_ref(), head.clone(), to)
+            .await?;
+        let price = state.price();
+        drop(taken);
+        self.inner.events.send(Event::HeadSwitched {
+            from,
+            head: head.clone(),
+            to,
+            entry: written.id,
+            price,
+        });
+        Ok(())
+    }
+
+    /// The session's tree now, with each node's values and the resume card's facts (design §6.1); a copy, so it
+    /// stays as read while the session goes on. O(entries).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on: the run holds the tree. [`crate::run::Harness::view_session`] reads
+    /// the journal meanwhile.
+    pub fn tree(&self) -> Result<TreeView, SessionError> {
+        let taken = Taken::take(&self.inner.slot);
+        let Some(state) = taken.state.as_ref() else {
+            return Err(SessionError::Busy {
+                session: self.inner.id,
+            });
+        };
+        Ok(TreeView::new(
+            self.inner.id,
+            state.journal.tree().clone(),
+            Bytes::new(0),
+        ))
+    }
+
+    /// The price of a request on `target` against what the session's engine holds, under its facts
+    /// ([`crate::run::price`]); `None` when `target` is not a branch point. O(the target's path).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on.
+    pub fn price(&self, target: EntryId) -> Result<Option<Price>, SessionError> {
+        let taken = Taken::take(&self.inner.slot);
+        let Some(state) = taken.state.as_ref() else {
+            return Err(SessionError::Busy {
+                session: self.inner.id,
+            });
+        };
+        let cached = state.requests.cached(state.engine.id());
+        Ok(price::price(
+            state.journal.tree(),
+            target,
+            &cached,
+            &state.facts,
+        ))
+    }
+
+    /// The price of every branch point of the session's tree ([`crate::run::prices`]), in journal order. Each projects
+    /// its own path: O(entries × depth).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on.
+    pub fn prices(&self) -> Result<Vec<(EntryId, Price)>, SessionError> {
+        let taken = Taken::take(&self.inner.slot);
+        let Some(state) = taken.state.as_ref() else {
+            return Err(SessionError::Busy {
+                session: self.inner.id,
+            });
+        };
+        let cached = state.requests.cached(state.engine.id());
+        Ok(price::prices(state.journal.tree(), &cached, &state.facts))
+    }
+
+    /// Repairs the journal when the last call did not finish: a run future dropped inside a write, or while a call
+    /// waited for its approval or ran, left it unsettled or a call without its `tool` entry (design §3.3: the repair
+    /// at the next call). Sends [`Event::JournalRepaired`] when the repair changed anything.
+    async fn settle_interrupted(&self, state: &mut State) -> Result<(), JournalError> {
+        if state.interrupted() {
+            let repair = state.settle(self.inner.seats.as_ref()).await?;
+            if !repair.is_clean() {
+                self.inner.events.send(repaired(repair));
+            }
+        }
+        Ok(())
+    }
+
     /// One run: the state taken from the slot, a repair when the last run did not finish, then the turns.
     async fn run(
         &self,
@@ -303,14 +516,7 @@ impl Session {
             return Err(RunError::Busy { session });
         };
         let seats = self.inner.seats.as_ref();
-        // A run future dropped inside a write, or while a call waited for its approval or ran, left the journal
-        // unsettled or a call without its `tool` entry (design §3.3: the repair at the next call).
-        if state.interrupted() {
-            let repair = state.settle(seats).await?;
-            if !repair.is_clean() {
-                self.inner.events.send(repaired(repair));
-            }
-        }
+        self.settle_interrupted(state).await?;
         if how == RunStart::Resume {
             let last = state
                 .projection

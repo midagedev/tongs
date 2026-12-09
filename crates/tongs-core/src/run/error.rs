@@ -2,8 +2,8 @@
 //! failed or was refused. Each `Display` is `<name>: <what> — <next step>` (design §12).
 
 use crate::engine::{EngineError, EngineId, ServerError};
-use crate::entry::{Kind, NameError};
-use crate::ids::SessionId;
+use crate::entry::{HeadName, Kind, NameError};
+use crate::ids::{EntryId, SessionId};
 use crate::journal::JournalError;
 use crate::tools::ToolError;
 
@@ -64,6 +64,54 @@ pub enum SessionError {
     /// listed twice ([`ToolError::DuplicateTool`]).
     #[error(transparent)]
     Tools(#[from] ToolError),
+    /// A run is on in this session; the call was refused, not queued.
+    #[error("busy: a run is on in session {session} — wait for run_ended, or cancel the run")]
+    Busy {
+        /// The session.
+        session: SessionId,
+    },
+    /// `branch` at an entry where the conversation does not stand whole (design §6.1).
+    #[error(
+        "not_a_branch_point: entry {entry} is a {kind} that calls still wait on, or not on any path — branch at a \
+         header, a user entry, an answer without calls, or the tool entry answering its turn's last call"
+    )]
+    NotABranchPoint {
+        /// The entry.
+        entry: EntryId,
+        /// Its kind.
+        kind: Kind,
+    },
+    /// `branch` at an entry the session does not hold.
+    #[error(
+        "unknown_entry: session {session} has no entry {entry} — pick an entry from the session's tree"
+    )]
+    UnknownEntry {
+        /// The session.
+        session: SessionId,
+        /// The entry named.
+        entry: EntryId,
+    },
+    /// `switch` to a head the session does not have.
+    #[error(
+        "unknown_head: session {session} has no head `{head}` — pick a head from the session's tree"
+    )]
+    UnknownHead {
+        /// The session.
+        session: SessionId,
+        /// The head named.
+        head: HeadName,
+    },
+    /// `branch` with a name a head already has: a `head` entry would move that head and leave its path unnamed.
+    #[error(
+        "head_exists: head `{head}` already names entry {at} — pick another name (the tree view offers a free one), \
+         or switch to it"
+    )]
+    HeadExists {
+        /// The head named.
+        head: HeadName,
+        /// The entry it names.
+        at: EntryId,
+    },
 }
 
 impl From<JournalError> for SessionError {

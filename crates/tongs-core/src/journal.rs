@@ -222,8 +222,28 @@ impl Journal {
     ///
     /// It writes nothing; dropped, nothing happened.
     pub async fn view(store: &dyn Store, session: SessionId) -> Result<Tree, JournalError> {
+        Ok(Self::peek(store, session).await?.0)
+    }
+
+    /// Reads session `session`'s tree as [`Journal::view`] does, with the count of bytes after its last whole line
+    /// that were left out: a write in flight in another client, or a torn line the next open cuts. One read and one
+    /// pass over the lines.
+    ///
+    /// # Errors
+    ///
+    /// As [`Journal::view`].
+    ///
+    /// # Cancel safety
+    ///
+    /// It writes nothing; dropped, nothing happened.
+    pub async fn peek(
+        store: &dyn Store,
+        session: SessionId,
+    ) -> Result<(Tree, Bytes), JournalError> {
         let bytes = store.read(&session).await?;
-        replay(whole_lines(&bytes), session)
+        let whole = whole_lines(&bytes);
+        let pending = Bytes::of_len(bytes.len() - whole.len());
+        Ok((replay(whole, session)?, pending))
     }
 
     /// Appends `entry` as one line, as durable as `durability` asks or the kind's floor requires, whichever is more.
@@ -298,6 +318,10 @@ impl Journal {
     /// is added: an entry on the active path takes the next step of its check; a path entry that starts a branch is
     /// checked along its own path and leaves the active head where it is; a `head` entry makes another path active,
     /// whose calls are counted again; any other entry changes nothing.
+    ///
+    /// A `head` entry is refused while calls on the active path wait for results: a repair answers only the active
+    /// path's calls, so moving away first would leave a head whose path never becomes whole (design §3.3). With
+    /// this rule every head but the active one is whole, and a repair keeps the active one so.
     fn calls_with(&self, entry: &Entry) -> Result<OpenCalls, JournalError> {
         let along = |to: EntryId| -> Result<OpenCalls, JournalError> {
             let mut calls = OpenCalls::default();
@@ -307,6 +331,11 @@ impl Journal {
             Ok(calls)
         };
         if let EntryBody::Head(head) = &entry.body {
+            if !self.calls.waiting().is_empty() {
+                return Err(JournalError::Path(ProjectionError::CallsPending {
+                    calls: self.calls.waiting().iter().cloned().collect(),
+                }));
+            }
             return along(head.to);
         }
         match (entry.kind().class(), entry.parent) {

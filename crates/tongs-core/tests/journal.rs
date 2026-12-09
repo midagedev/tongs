@@ -22,7 +22,7 @@ use tongs_core::entry::{
 };
 use tongs_core::ids::{EntryId, RandomIds, SessionId};
 use tongs_core::journal::{Journal, JournalError, Repair, RepairedCall};
-use tongs_core::projection::ProjectionError;
+use tongs_core::projection::{Projection, ProjectionError};
 use tongs_core::store::{DirStore, Durability, MemStore, Store, StoreError, StoreLock, StoreOp};
 use tongs_core::tree::TreeError;
 use tongs_core::units::Bytes;
@@ -120,16 +120,24 @@ async fn heads_are_replayed_from_entries() {
     }
 }
 
-/// A torn-line case: a whole journal whose last line is cut at every byte, and the calls the repair must answer when
-/// that line survives whole and when it does not.
+/// A torn-line case: a whole journal whose last line is cut at every byte, and the calls the repair must answer and the
+/// head active after it, when that line survives whole and when it does not.
 struct Torn {
     name: &'static str,
     entries: Vec<Entry>,
     whole: Vec<(&'static str, ToolResult)>,
     cut: Vec<(&'static str, ToolResult)>,
+    active: [&'static str; 2],
 }
 
-/// Three journals whose last line is an assistant entry with calls, a `started` mark and a `tool` entry.
+/// What one cut's open must leave: the calls answered and the head active.
+struct Expected {
+    calls: Vec<RepairedCall>,
+    active: &'static str,
+}
+
+/// Journals whose last line is an assistant entry with calls, a `started` mark and a `tool` entry on one head, then
+/// the multi-head ones (`multi_head_cases`).
 fn torn_cases() -> Vec<Torn> {
     let mut p = PathBuilder::new();
     let (h, u) = (p.path(header("s")), p.path(user("q")));
@@ -144,6 +152,7 @@ fn torn_cases() -> Vec<Torn> {
             entries: vec![h.clone(), u.clone(), a.clone()],
             whole: vec![("a", not_run()), ("b", not_run()), ("c", not_run())],
             cut: vec![],
+            active: ["main", "main"],
         },
         Torn {
             name: "a started mark",
@@ -156,12 +165,74 @@ fn torn_cases() -> Vec<Torn> {
             ],
             whole: vec![("b", ToolResult::Interrupted), ("c", not_run())],
             cut: vec![("b", not_run()), ("c", not_run())],
+            active: ["main", "main"],
         },
         Torn {
             name: "a tool entry",
             entries: vec![h, u, a, tool_a, started_b, tool_b],
             whole: vec![("c", not_run())],
             cut: vec![("b", ToolResult::Interrupted), ("c", not_run())],
+            active: ["main", "main"],
+        },
+    ]
+    .into_iter()
+    .chain(multi_head_cases())
+    .collect()
+}
+
+/// A `head` entry naming `name` at `to`, off the builder's tip.
+fn head_at(p: &mut PathBuilder, name: &str, to: EntryId) -> Entry {
+    side(
+        p,
+        EntryBody::Head(HeadEntry {
+            name: HeadName::new(name).unwrap(),
+            to,
+        }),
+    )
+}
+
+/// Journals with two heads (design §3.3): main answered `q`, then a branch `b1` at `q`. The last line is the branch's
+/// `head` entry, the first path entry on the branch, an answer with calls on it, and a switch back to main.
+fn multi_head_cases() -> Vec<Torn> {
+    let mut p = PathBuilder::new();
+    let (h, u) = (p.path(header("s")), p.path(user("q")));
+    let main = p.path(assistant("on main", &[]));
+    let branch = head_at(&mut p, "b1", u.id);
+    p.tip = Some(u.id);
+    let other = p.path(assistant("on b1", &[]));
+    let back = head_at(&mut p, "main", main.id);
+    p.tip = Some(u.id);
+    let calls = p.path(assistant("", &["x", "y"]));
+    let before = vec![h, u, main, branch];
+    let with = |more: &[Entry]| [before.clone(), more.to_vec()].concat();
+    vec![
+        Torn {
+            name: "a branch's head entry",
+            entries: before.clone(),
+            whole: vec![],
+            cut: vec![],
+            active: ["b1", "main"],
+        },
+        Torn {
+            name: "the first path entry on a branch",
+            entries: with(std::slice::from_ref(&other)),
+            whole: vec![],
+            cut: vec![],
+            active: ["b1", "b1"],
+        },
+        Torn {
+            name: "an answer with calls on a branch",
+            entries: with(&[calls]),
+            whole: vec![("x", ToolResult::NotRun), ("y", ToolResult::NotRun)],
+            cut: vec![],
+            active: ["b1", "b1"],
+        },
+        Torn {
+            name: "a switch back to main",
+            entries: with(&[other, back]),
+            whole: vec![],
+            cut: vec![],
+            active: ["main", "b1"],
         },
     ]
 }
@@ -190,7 +261,10 @@ async fn torn_last_line_on(name: &'static str, store: Arc<dyn Store>) {
         for keep in 0..=last.len() {
             n += 1;
             let whole = keep == last.len();
-            let expected = repaired(if whole { &case.whole } else { &case.cut });
+            let expected = Expected {
+                calls: repaired(if whole { &case.whole } else { &case.cut }),
+                active: case.active[usize::from(!whole)],
+            };
             let what = format!("{name}, {}, {keep} of {} bytes kept", case.name, last.len());
             let (store, prefix, last) = (Arc::clone(&store), prefix.clone(), last.clone());
             if cuts.len() >= CUTS_IN_FLIGHT
@@ -221,7 +295,7 @@ async fn open_cut(
     prefix: Vec<u8>,
     last: Vec<u8>,
     keep: usize,
-    expected: Vec<RepairedCall>,
+    expected: Expected,
     what: String,
 ) {
     let mut planted = prefix.clone();
@@ -241,8 +315,13 @@ async fn open_cut(
         "{what}: exactly the bytes after the last newline are cut"
     );
     assert_eq!(
-        repair.calls, expected,
+        repair.calls, expected.calls,
         "{what}: each unanswered call is answered in call order, interrupted only if started"
+    );
+    assert_eq!(
+        journal.tree().active().as_str(),
+        expected.active,
+        "{what}: the head the last whole line names is active"
     );
     let on_store = store.read(&id).await.unwrap();
     assert_eq!(
@@ -279,6 +358,20 @@ async fn open_cut(
         again.tree().path().len() >= 2,
         "{what}: the repaired path reads"
     );
+    for (head, _) in again.tree().heads() {
+        let path = again.tree().head_path(head).unwrap();
+        let projection = Projection::new(path).unwrap_or_else(|error| {
+            panic!("{what}: head {head}'s path projects after the repair: {error}")
+        });
+        let waiting = projection
+            .waiting()
+            .map(|(_, calls)| calls)
+            .unwrap_or_default();
+        assert!(
+            waiting.is_empty(),
+            "{what}: no call on head {head}'s path waits for a result: {waiting:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -749,6 +842,54 @@ async fn an_entry_that_breaks_guarantee_one_is_refused_before_it_is_written() {
             reopened.tree().path().len(),
             6,
             "{name}: header, user, assistant, two tools, user"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_head_entry_is_refused_while_the_active_paths_calls_wait() {
+    for (name, store, _dir) in stores() {
+        let mut p = PathBuilder::new();
+        let mut journal = Journal::create(Arc::clone(&store), session(1), p.path(header("s")))
+            .await
+            .unwrap();
+        let question = p.path(user("q"));
+        let question_id = question.id;
+        journal.append(question, Durability::Written).await.unwrap();
+        journal
+            .append(p.path(assistant("", &["a"])), Durability::Synced)
+            .await
+            .unwrap();
+
+        let length = store.read(&session(1)).await.unwrap().len();
+        let refused = journal
+            .append(head_at(&mut p, "b1", question_id), Durability::Synced)
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(JournalError::Path(ProjectionError::CallsPending { .. }))
+            ),
+            "{name}: a head move away from waiting calls is refused (a repair answers only the active path), got \
+             {refused:?}"
+        );
+        assert_eq!(
+            store.read(&session(1)).await.unwrap().len(),
+            length,
+            "{name}: and writes nothing"
+        );
+        journal
+            .append(p.path(tool("a", "A")), Durability::Synced)
+            .await
+            .unwrap();
+        journal
+            .append(head_at(&mut p, "b1", question_id), Durability::Synced)
+            .await
+            .unwrap();
+        assert_eq!(
+            journal.tree().active().as_str(),
+            "b1",
+            "{name}: once the calls are answered the head moves"
         );
     }
 }

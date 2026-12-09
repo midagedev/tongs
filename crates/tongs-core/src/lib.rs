@@ -14,7 +14,8 @@
 //!   types.
 //! - [`store`]: where journals live ([`store::Store`]: [`store::DirStore`], [`store::MemStore`]); how far a write
 //!   gets ([`store::Durability`]) and what a dropped one leaves.
-//! - [`tree`]: the journal replayed: entries by id, heads as entries, the path to the active head.
+//! - [`tree`]: the journal replayed: entries by id, heads as entries, the path to any head, branch points, and the
+//!   view a UI shows (nodes with labels and token counts, heads, the resume card).
 //! - [`journal`]: a session's journal opened under its lock: append with the design's sync points, and the repair
 //!   that runs at open and after a dropped write (a torn last line cut; a started call with no result
 //!   `interrupted`, any other `not_run`).
