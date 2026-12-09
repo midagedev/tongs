@@ -320,13 +320,22 @@ async fn the_repositorys_m0_script_is_a_script_the_binary_accepts() -> Res<()> {
 }
 
 #[tokio::test]
-async fn an_endpoint_with_a_path_on_it_says_to_leave_the_path_off() -> Res<()> {
-    let server = FakeServer::start([Reply::text("never asked")]).await?;
-    let url = format!("{}/v1", server.url());
-    let ran = run_script(&url, "user hi\n", &[]).await?;
+async fn an_endpoint_that_ends_in_a_version_is_the_apis_base_and_a_wrong_path_says_what_to_give()
+-> Res<()> {
+    let server = FakeServer::start([Reply::text("asked")]).await?;
+    let versioned = format!("{}/v1", server.url());
+    let ran = run_script(&versioned, "user hi\n", &[]).await?;
+    assert_eq!(
+        ran.code,
+        Some(0),
+        "a base that ends in /v1 is asked for /v1/chat/completions, not /v1/v1/...: {}",
+        ran.stderr
+    );
+    let wrong = format!("{}/nowhere", server.url());
+    let ran = run_script(&wrong, "user hi\n", &[]).await?;
     server.shutdown().await?;
     let text = refusal(&ran, 69, "http_404");
-    assert!(text.contains("without a path"), "{text}");
+    assert!(text.contains("ending in its version"), "{text}");
     Ok(())
 }
 

@@ -43,11 +43,11 @@ use super::stream::ChatStream;
 use super::tls;
 use super::units::Millis;
 
-/// The chat route (design §4.1).
-const CHAT_ROUTE: &str = "/v1/chat/completions";
+/// The chat route, under the API's base ([`Endpoint::api`]; design §4.1).
+const CHAT_ROUTE: &str = "/chat/completions";
 
-/// The model list route (design §4.2).
-const MODELS_ROUTE: &str = "/v1/models";
+/// The model list route, under the API's base (design §4.2).
+pub(crate) const MODELS_ROUTE: &str = "/models";
 
 /// The route a server describes itself at (design §4.2): llama-server and bloomery answer it, a plain OpenAI-compatible
 /// server may not.
@@ -265,9 +265,9 @@ impl Transport {
             .build(connector);
         Ok(Self {
             pool,
-            chat_url: endpoint.route(CHAT_ROUTE)?,
-            models_url: endpoint.route(MODELS_ROUTE)?,
-            props_url: endpoint.route(PROPS_ROUTE)?,
+            chat_url: endpoint.api(CHAT_ROUTE)?,
+            models_url: endpoint.api(MODELS_ROUTE)?,
+            props_url: endpoint.server(PROPS_ROUTE)?,
             bearer,
             timeouts,
         })

@@ -591,7 +591,7 @@ async fn a_refused_model_list_names_the_endpoint_and_what_to_do() -> Res<()> {
     let (_, missing) = refusal("404 Not Found", b"{\"error\":{\"message\":\"no route\"}}").await?;
     let text = missing.to_string();
     assert!(
-        text.starts_with("http_404: ") && text.contains("without a path"),
+        text.starts_with("http_404: ") && text.contains("ending in its version"),
         "{text}"
     );
 

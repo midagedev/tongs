@@ -241,7 +241,7 @@ pub(crate) fn chat(
         let engine_id = engine.id().clone();
         let opened = UiEvent::Opened {
             model: engine_id.served_model.as_str().to_owned(),
-            engine: engine_id.backend.clone(),
+            engine: served_by(&engine_id.backend, &endpoint),
             folder,
         };
         let journal = state.join(SESSIONS);
@@ -311,4 +311,21 @@ pub(crate) fn chat(
     )
     .map_err(Failure::Output)?;
     exit.map_err(Failure::Chat)
+}
+
+/// What the header names as serving the session: the backend the server declares, or the endpoint's host when it
+/// declares none (a hosted API has no `/props`), so the header never says `unknown`.
+fn served_by(backend: &str, endpoint: &str) -> String {
+    if backend != "unknown" {
+        return backend.to_owned();
+    }
+    let rest = endpoint
+        .split_once("://")
+        .map_or(endpoint, |(_, rest)| rest);
+    let host = rest.split(['/', ':']).next().unwrap_or(rest);
+    if host.is_empty() {
+        backend.to_owned()
+    } else {
+        host.to_owned()
+    }
 }

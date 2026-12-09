@@ -66,7 +66,7 @@ pub(crate) const RUN_FLAGS: [Flag; 9] = [
         name: "--endpoint",
         value: Some("URL"),
         required: true,
-        about: "the server's base URL, e.g. http://127.0.0.1:8080 (tongs adds /v1/chat/completions itself)",
+        about: "the server's address, e.g. http://127.0.0.1:8080 (tongs adds /v1/chat/completions), or a hosted API's base ending in its version, e.g. https://host/api/v4",
     },
     Flag {
         name: "--script",

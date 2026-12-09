@@ -52,7 +52,8 @@ impl fmt::Display for SetupError {
 impl std::error::Error for SetupError {}
 
 /// An absolute `http` or `https` base URL: scheme, authority and an optional path prefix, with no credentials, query
-/// or fragment. Routes are appended to it: `{base}/v1/chat/completions` (design §4.1).
+/// or fragment. The API's routes follow it: `{base}/v1/chat/completions`, or `{base}/chat/completions` when the base
+/// ends in a version, as a hosted API gives its own (`https://host/api/v4`; design §4.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
     scheme: Scheme,
@@ -105,13 +106,55 @@ impl Endpoint {
         })
     }
 
-    /// The URL of `route`, a path that starts with `/`.
+    /// The URL of `route`, a path that starts with `/`, after the base as given.
     ///
     /// # Errors
     ///
     /// [`SetupError::Endpoint`] when the result is not a URL.
     pub(crate) fn route(&self, route: &str) -> Result<Uri, SetupError> {
-        let url = format!("{self}{route}");
+        self.url(&self.prefix, route)
+    }
+
+    /// The URL of an API route (`/chat/completions`, `/models`).
+    ///
+    /// A base that ends in a version (`https://host/api/v4`, `https://host/v1`) is the API's own base, as hosted
+    /// services give it, and the route follows it. Any other base is a server's address, and its API is under `/v1`.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError::Endpoint`] when the result is not a URL.
+    pub(crate) fn api(&self, route: &str) -> Result<Uri, SetupError> {
+        if self.version().is_some() {
+            self.route(route)
+        } else {
+            self.url(&self.prefix, &format!("/v1{route}"))
+        }
+    }
+
+    /// The URL of `route` at the server's own address: the base without its version, so a llama-server behind
+    /// `https://host/llm/v1` is asked for `https://host/llm/props`.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError::Endpoint`] when the result is not a URL.
+    pub(crate) fn server(&self, route: &str) -> Result<Uri, SetupError> {
+        let prefix = self
+            .version()
+            .map_or(self.prefix.as_str(), |(before, _)| before);
+        self.url(prefix, route)
+    }
+
+    /// The base's path split at its last segment, when that segment is a version: `v` and a digit, then letters and
+    /// digits (`v1`, `v4`, `v1beta`).
+    fn version(&self) -> Option<(&str, &str)> {
+        let (before, last) = self.prefix.rsplit_once('/')?;
+        let mut rest = last.strip_prefix('v')?.chars();
+        (rest.next().is_some_and(|c| c.is_ascii_digit()) && rest.all(|c| c.is_ascii_alphanumeric()))
+            .then_some((before, last))
+    }
+
+    fn url(&self, prefix: &str, route: &str) -> Result<Uri, SetupError> {
+        let url = format!("{}://{}{prefix}{route}", self.scheme, self.authority);
         url.parse().map_err(|_| SetupError::Endpoint {
             value: url,
             why: "the route does not make a URL with it",

@@ -246,6 +246,26 @@ async fn list_sorts_by_name_marks_folders_and_never_shows_dot_git() {
         inside, "sub (1 entry)\ninner.txt (5 bytes)",
         "a folder lists under its own name"
     );
+    for empty in ["", "  "] {
+        let defaulted = call(&toolbox, "list", &json!({"path": empty}))
+            .await
+            .expect("lists");
+        assert_eq!(
+            defaulted, text,
+            "an empty path is the default, the work folder: some models send it for an argument they leave out"
+        );
+        let found = call(
+            &toolbox,
+            "grep",
+            &json!({"pattern": "inner", "path": empty}),
+        )
+        .await
+        .expect("searches");
+        assert!(
+            found.contains("sub/inner.txt:1"),
+            "grep's empty path is the work folder too: {found}"
+        );
+    }
 }
 
 #[tokio::test]

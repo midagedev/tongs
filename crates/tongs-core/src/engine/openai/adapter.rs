@@ -130,7 +130,7 @@ impl From<IdentityError> for ConnectError {
 }
 
 impl ConnectError {
-    /// A failure of `GET /v1/models` at `endpoint`. Every variant of the wire error is named, as in `convert::error`.
+    /// A failure of the model list request at `endpoint`. Every variant of the wire error is named, as in `convert::error`.
     fn of_models(endpoint: &Endpoint, failure: OpenAiError) -> Self {
         let endpoint = endpoint.to_string();
         match failure {
@@ -154,14 +154,14 @@ impl ConnectError {
     }
 }
 
-/// What a person does about a refusal of `GET /v1/models` with this status.
+/// What a person does about a refusal of the model list request with this status.
 fn refused_step(status: u16) -> &'static str {
     match status {
         401 | 403 => {
             "the server wants a credential: put the key in an environment variable and name it (tongs run --key-env NAME)"
         }
         404 => {
-            "give the server's address without a path: tongs asks it for /v1/models and /v1/chat/completions itself"
+            "give a server's address alone (tongs asks it for /v1/models and /v1/chat/completions), or a hosted API's base as its documentation gives it, ending in its version (https://host/api/v4)"
         }
         500..=599 => "the server failed; ask again, or look at its log",
         _ => "the server will not take this request as it is",
@@ -183,7 +183,7 @@ impl fmt::Display for ConnectError {
                 error,
             } => write!(
                 f,
-                "http_{status}: {endpoint} refused GET /v1/models: {error} — {}",
+                "http_{status}: {endpoint} refused the request for its model list: {error} — {}",
                 refused_step(*status)
             ),
             Self::TimedOut { endpoint, waited } => write!(
@@ -192,7 +192,7 @@ impl fmt::Display for ConnectError {
             ),
             Self::NotOpenAi { endpoint, what } => write!(
                 f,
-                "not_openai: {endpoint} did not answer GET /v1/models with a model list: {what} — check that the URL is an OpenAI-compatible server's"
+                "not_openai: {endpoint} did not answer the request for its model list with one: {what} — check that the URL is an OpenAI-compatible server's"
             ),
             Self::Identity(error) => error.fmt(f),
         }

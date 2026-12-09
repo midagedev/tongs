@@ -39,6 +39,69 @@ fn a_route_is_appended_to_the_base() {
 }
 
 #[test]
+fn a_base_that_ends_in_a_version_is_the_apis_base_and_any_other_gets_v1() {
+    for (base, chat, props) in [
+        (
+            "http://h:1",
+            "http://h:1/v1/chat/completions",
+            "http://h:1/props",
+        ),
+        (
+            "https://h/llm",
+            "https://h/llm/v1/chat/completions",
+            "https://h/llm/props",
+        ),
+        (
+            "https://h/v1",
+            "https://h/v1/chat/completions",
+            "https://h/props",
+        ),
+        (
+            "https://h/llm/v1/",
+            "https://h/llm/v1/chat/completions",
+            "https://h/llm/props",
+        ),
+        (
+            "https://api.example.com/api/coding/paas/v4",
+            "https://api.example.com/api/coding/paas/v4/chat/completions",
+            "https://api.example.com/api/coding/paas/props",
+        ),
+        (
+            "https://h/v1beta",
+            "https://h/v1beta/chat/completions",
+            "https://h/props",
+        ),
+        (
+            "https://h/vault",
+            "https://h/vault/v1/chat/completions",
+            "https://h/vault/props",
+        ),
+        (
+            "https://h/v",
+            "https://h/v/v1/chat/completions",
+            "https://h/v/props",
+        ),
+        (
+            "https://h/v1-old",
+            "https://h/v1-old/v1/chat/completions",
+            "https://h/v1-old/props",
+        ),
+    ] {
+        let endpoint = Endpoint::parse(base).expect(base);
+        assert_eq!(
+            endpoint.api("/chat/completions").expect("api").to_string(),
+            chat,
+            "{base}"
+        );
+        assert_eq!(
+            endpoint.server("/props").expect("server").to_string(),
+            props,
+            "{base}"
+        );
+    }
+}
+
+#[test]
 fn a_url_that_is_not_an_absolute_http_or_https_base_is_refused_with_the_reason() {
     for (given, why) in [
         ("127.0.0.1:8080", "it has no scheme"),

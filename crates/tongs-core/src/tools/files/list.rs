@@ -68,7 +68,9 @@ impl Tool for ListTool {
     fn plan(&self, arguments: &str, cx: &ToolCx) -> Result<Plan, ToolError> {
         let args: Args = parse_args(self.spec.name(), arguments)?;
         depth_of(&args, self.spec.name().as_str())?;
-        let path = cx.work().resolve(args.path.as_deref().unwrap_or("."))?;
+        // An empty path is the default too: some models send "" for an argument they leave out.
+        let asked = args.path.as_deref().filter(|path| !path.trim().is_empty());
+        let path = cx.work().resolve(asked.unwrap_or("."))?;
         Ok(Plan::new(
             self.spec.name().clone(),
             arguments,
