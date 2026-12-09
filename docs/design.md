@@ -27,7 +27,7 @@ Not in v0 (a caller that asks gets a refusal by name): MCP, as client or server 
 approval hook and a work-folder limit, and where a command runs is a seat, §7.4); images and audio (bloomery refuses to
 save a state that holds an image, `docs/serving.md:991-992`, `:1014-1015`, and a resume needs the save); parallel
 branches from one prefix (§14, ask 7); pins of branch points, a two-request constrained step per call, pin methods for
-clients and a text-protocol tool-call parser (§20); the Responses and Messages APIs, a TUI, sub-agents, plan mode,
+clients and a text-protocol tool-call parser (§20); the Responses and Messages APIs, sub-agents, plan mode,
 memory, skills, plugins, schedules; launching an engine (the host does that and hands tongs an endpoint).
 
 ## 2. Vocabulary
@@ -598,6 +598,36 @@ review, `client.rs:135-147`, `:693-694`]; to others a refused MCP server is an `
 `mcp_not_connected`, and a compaction a `tool_call` "Compacting". Extension methods: `_tongs/tree`, `branch`, `switch`,
 `compact`, `job/start`, `job/status`, `cache/view`, `caps`, and the notification `_tongs/outcome`.
 
+### 11.4 The terminal UI (`tongs-tui`, M1b)
+
+`tongs chat` is a terminal UI in its own crate, a pure function of the core's events: `Msg = Event | Key | Paste |
+Resize | Tick(Instant) | Focus`, `reduce(&mut State, Msg) -> Vec<Effect>`, `view(&State, &mut Buffer)`, and
+`commit(&State) -> Vec<Line>` for what is final and goes to the terminal's own scrollback. Time enters only as `Tick`;
+I/O and timers live in a thin runtime outside. A recorded event log replays to the same screen, which gives the
+snapshot tests, a demo mode and resume (the same function over the journal's events).
+
+- **Inline main, full-screen overlays.** The conversation stays in the terminal's scrollback (native selection, copy
+  and search keep working); the tree, the approval diff and the session list are overlays on the alternate screen.
+  Mouse capture is off outside overlays.
+- **What only tongs shows.** A reuse meter on every turn (reused against re-read tokens, with the verdict's name as
+  the cause); a branch as a visible fork rule in the transcript; the tree as a breadcrumb at every width and an overlay
+  where each node carries the price of switching to it (tokens to re-read; seconds once the engine's rate is a fact);
+  a resume card that says what was restored and whether the engine is warm or will re-read.
+- **One grammar for waits and refusals.** Every wait names what is waited for and how long so far; every refusal names
+  its reason and the next step (§12). One clock drives all motion, with a reduced-motion setting.
+- **Terminal manners.** Diff-only output inside one synchronized update a frame, capped near 60 a second; no painted
+  backgrounds, default colours plus ANSI-16 with accents in RGB, light or dark read from the terminal; resize re-emits
+  from state after a debounce; bracketed paste; OSC 52 copy and OSC 8 links; input normalised to NFC and the real
+  cursor kept at the caret, so Korean and other composed input lands where it is typed.
+- **Stack** (each MIT or Apache-2.0): `ratatui` with `crossterm`, `ratatui-textarea`, `pulldown-cmark` with our own
+  renderer, `syntect` (`regex-fancy`), the `unicode-*` crates; tests on `TestBackend` with `insta` snapshots at several
+  sizes in dark and light, and a `vt100` backend for the inline bytes. Not taken: a termwiz backend (a WTFPL
+  dependency), image rendering, a sidebar of lists, a plugin system, a vim mode.
+- **Acceptance.** Snapshots of every screen from 80×24 down to 20×3; a replayed log renders byte-identical; a frame
+  under 1 ms on the 100k-token transcript [design value]; a hand check of Korean input on four terminals, recorded.
+
+crush (FSL-1.1-MIT) is a reference for feel only: no code is taken from it.
+
 ## 12. What a person sees
 
 - **The first token is the engine's.** Between `prompt` and a request's first byte tongs renders and writes, nothing
@@ -747,6 +777,7 @@ lane is a red; it is opt-in, not in CI.
 |---|---|---|
 | M0 | the wire function and profile; the linear journal (append, sync, repair, lock); the `OpenAi` adapter; floors and verdicts from configured facts; cancellation by token and by drop; `resume_run`; the prefix test with goldens; `tongs run` | `cargo test --workspace`, holding `-p tongs-cli --test prefix` and `--test m0`, `-p tongs-core --test cancel` and `--test overhead`; `TONGS_LIVE=1 TONGS_ENDPOINT=<bloomery> cargo test -p tongs-cli --test live -- --ignored m0`, and the same on `llama-server`: one line a model turn, `no_floor` without a fact |
 | M1 | tree, heads, branch and switch, `view_session`; the fact store; `tongs probe --reuse`; `tongs chat`; `tongs sessions` | `cargo test --workspace`; `tongs probe --reuse` on both endpoints, then the live m0 test with the probed facts: every line `met` or `unknown` |
+| M1b | `tongs-tui`: the inline chat, the reuse meter, the fork rule, the tree overlay with prices, the resume card | `cargo test -p tongs-tui` (snapshots, replay); the recorded hand check |
 | M2a | the loop with tools, `shell` tested on fixed commands; approval; the work folder; retries and the unreadable-call retry | `cargo test --workspace`; the tasks command with `T4` on both endpoints |
 | M2b | compaction; `tongs acp`; the VM lane's model-chosen tests | `cargo test --workspace` (with `--test acp`: a client runs a prompt with a permission round); `T12` on both endpoints; `tools/vm/remote.sh test -- --test vm -- --ignored` green |
 | M3 | the `Bloomery` adapter (pins, budget, spill, restore, files, sweep); jobs with scores; the kill check | the tasks command with `T1 T2 T3 T5 T13 T14` on bloomery; `cargo test -p tongs-cli --test kill -- --ignored` (§17) |
