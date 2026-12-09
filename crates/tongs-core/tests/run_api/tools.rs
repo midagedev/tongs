@@ -1,0 +1,368 @@
+#![cfg(test)]
+//! The loop with tools (design §6.2, §7, D13), through the public API with the scripted engine and the built-in tools
+//! on a temporary directory: calls run one at a time in order; a call with an effect is written ahead (`started`,
+//! synced) and its result synced after; the session's tool list is its header's, fixed and sent as written; an
+//! "always" answer is a `policy` entry that a reopened session keeps.
+
+use std::sync::Arc;
+
+use serde_json::json;
+use tongs_core::engine::CancellationToken;
+use tongs_core::entry::{EntryBody, EnvName, PolicyEvent, ToolResult};
+use tongs_core::events::{CallOutcome, Event};
+use tongs_core::run::{SessionSpec, Stop, UserInput};
+use tongs_core::store::{Durability, Store};
+use tongs_core::tools::{AllowAll, Allowance, Decision, Scripted};
+use tongs_core::workfolder::WorkFolder;
+
+use super::support::{
+    Recording, Step, TempDir, call_events, drain, kinds, result_of, rig, tool_spec,
+};
+
+fn typed(text: &str) -> UserInput {
+    UserInput::typed(text)
+}
+
+#[tokio::test]
+async fn three_calls_run_in_order_and_each_effect_is_written_ahead() {
+    let dir = TempDir::new("three-calls");
+    dir.file("a.txt", "alpha\n");
+    let store = Recording::new();
+    let approver = Arc::new(Scripted::new(vec![
+        Ok(Decision::AllowOnce),
+        Ok(Decision::AllowOnce),
+    ]));
+    let rig = rig()
+        .store(Arc::clone(&store) as Arc<dyn Store>)
+        .tools(Arc::clone(&approver) as _)
+        .build(vec![
+            Step::reply(&["Let me look."])
+                .call("c1", "read", &json!({"path": "a.txt"}))
+                .call(
+                    "c2",
+                    "write",
+                    &json!({"path": "b.txt", "content": "beta\n"}),
+                )
+                .call("c3", "shell", &json!({"command": "cat b.txt"})),
+            Step::reply(&["Done."]),
+        ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let mut events = session.events();
+    let end = session
+        .prompt(typed("Copy it."), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        (end.stop, end.turns),
+        (Stop::EndTurn, 2),
+        "the calls ran and the model answered"
+    );
+
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(
+        kinds(&entries),
+        [
+            "header",
+            "policy",
+            "user",
+            "assistant",
+            "tool",
+            "started",
+            "tool",
+            "started",
+            "tool",
+            "assistant"
+        ],
+        "the policy before the first input; a read runs without `started`; each effect has `started` before its \
+         result"
+    );
+    assert_eq!(
+        dir.read("b.txt").as_deref(),
+        Some("beta\n"),
+        "the write ran"
+    );
+    let ToolResult::Output { text, exit } = result_of(&entries, "c3") else {
+        panic!("the command's output is its result");
+    };
+    assert_eq!(exit, Some(0), "the exit code is recorded beside the text");
+    assert!(
+        text.contains("beta"),
+        "the command ran after the write, in call order: {text}"
+    );
+    let EntryBody::Policy(policy) = &entries[1].body else {
+        panic!("a policy entry");
+    };
+    assert!(
+        matches!(&policy.event, PolicyEvent::Start { env, .. } if env.iter().map(EnvName::as_str).eq(["PATH"])),
+        "the start policy names the variables shell gets, never their values: {policy:?}"
+    );
+
+    // Durability, append by append: the assistant line is written and made durable by the first `started` sync
+    // (a sync covers every earlier line); each `started` and each effectful result is synced before the next step.
+    let durabilities: Vec<Durability> = store.appends().iter().map(|&(_, d)| d).collect();
+    let (s, w) = (Durability::Synced, Durability::Written);
+    assert_eq!(
+        durabilities,
+        [s, w, w, w, s, s, s, s, w, s],
+        "policy, user, assistant, read result, started, write result, started, shell result, answer, the run's \
+         last sync"
+    );
+
+    assert_eq!(
+        approver.asked().len(),
+        2,
+        "the read ran by the policy; the write and the command asked"
+    );
+    assert_eq!(
+        approver.asked()[1].describe(),
+        r#"run "cat b.txt" in ."#,
+        "the host is shown the exact command and where it runs, relative to the granted root"
+    );
+    let seen = rig.engine.seen();
+    assert_eq!(seen[1].messages, 5, "user, assistant, three tool messages");
+    assert!(
+        seen[1].last.contains(r#""tool_call_id":"c3""#),
+        "the next request ends with the last call's result"
+    );
+
+    let calls = call_events(&drain(&mut events));
+    assert_eq!(
+        calls,
+        [
+            "planned c1",
+            "started c1",
+            "wait-tool c1",
+            "finished c1 output",
+            "planned c2",
+            "asked c2",
+            "wait-approval c2",
+            "decided c2",
+            "started c2",
+            "wait-tool c2",
+            "finished c2 output",
+            "planned c3",
+            "asked c3",
+            "wait-approval c3",
+            "decided c3",
+            "started c3",
+            "wait-tool c3",
+            "finished c3 output",
+        ],
+        "each call's events in order, one finish each"
+    );
+    rig.path_is_whole(session.id()).await;
+}
+
+#[tokio::test]
+async fn the_header_lists_the_session_tools_in_its_order_and_a_reopen_sends_the_same_bytes() {
+    let dir = TempDir::new("header");
+    let rig = rig()
+        .tools(Arc::new(AllowAll))
+        .build(vec![Step::reply(&["One."]), Step::reply(&["Two."])]);
+    let work = || WorkFolder::new([dir.path()]).unwrap();
+    let spec = SessionSpec::new().tools(["shell", "read"]).work(work());
+    let session = rig.harness.new_session(spec).await.unwrap();
+    session
+        .prompt(typed("Hello."), CancellationToken::new())
+        .await
+        .unwrap();
+    let id = session.id();
+    drop(session);
+    let session = rig.harness.open_session_with(&id, work()).await.unwrap();
+    session
+        .prompt(typed("Again."), CancellationToken::new())
+        .await
+        .unwrap();
+
+    let seen = rig.engine.seen();
+    let tools = |body: &[u8]| {
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        let start = body
+            .find(r#""tools":"#)
+            .expect("the request lists its tools");
+        let end = body.find(r#","messages":"#).unwrap();
+        body[start..end].to_owned()
+    };
+    let first = tools(&seen[0].body);
+    assert!(
+        first.starts_with(
+            r#""tools":[{"type":"function","function":{"name":"shell","description":"#
+        ),
+        "the listed order, not the harness's: {first}"
+    );
+    assert_eq!(
+        first.matches(r#""type":"function""#).count(),
+        2,
+        "only the listed tools"
+    );
+    assert!(
+        first.contains(r#""parameters":{"type":"object""#),
+        "each schema as one compact object: {first}"
+    );
+    assert_eq!(
+        tools(&seen[1].body),
+        first,
+        "a reopened session sends its header's bytes again"
+    );
+}
+
+#[tokio::test]
+async fn a_session_without_tools_sends_none_writes_no_policy_and_answers_unknown_tool() {
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        Step::reply(&[]).call("c1", "read", &json!({"path": "a.txt"})),
+        Step::reply(&["Fine."]),
+    ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let end = session
+        .prompt(typed("Read a."), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(end.stop, Stop::EndTurn);
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(
+        kinds(&entries),
+        ["header", "user", "assistant", "tool", "assistant"],
+        "a session that lists no tool keeps M0's journal: no policy entry"
+    );
+    assert!(
+        !String::from_utf8_lossy(&rig.engine.seen()[0].body).contains(r#""tools""#),
+        "and M0's request: no tools key"
+    );
+    let ToolResult::Error { name, .. } = result_of(&entries, "c1") else {
+        panic!("a named error");
+    };
+    assert_eq!(
+        name.as_str(),
+        "unknown_tool",
+        "a tool the session does not list is unknown"
+    );
+}
+
+#[tokio::test]
+async fn an_always_answer_is_a_policy_entry_that_a_reopened_session_keeps() {
+    let dir = TempDir::new("always");
+    // One answer only: a second request would find none and fail `approval_transport`.
+    let approver = Arc::new(Scripted::new(vec![Ok(Decision::AllowAlways)]));
+    let rig = rig().tools(Arc::clone(&approver) as _).build(vec![
+        Step::reply(&[]).call("c1", "shell", &json!({"command": "echo one"})),
+        Step::reply(&["Ran."]),
+        Step::reply(&[]).call("c2", "shell", &json!({"command": "echo one"})),
+        Step::reply(&["Ran again."]),
+    ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    session
+        .prompt(typed("Run it."), CancellationToken::new())
+        .await
+        .unwrap();
+    let id = session.id();
+    drop(session);
+
+    let session = rig
+        .harness
+        .open_session_with(&id, WorkFolder::new([dir.path()]).unwrap())
+        .await
+        .unwrap();
+    let mut events = session.events();
+    drain(&mut events);
+    let end = session
+        .prompt(typed("Again."), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        end.stop,
+        Stop::EndTurn,
+        "the second call ran without asking"
+    );
+    assert_eq!(approver.asked().len(), 1, "the host was asked once");
+
+    let entries = rig.entries(id).await;
+    let keys: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| {
+            if let EntryBody::Policy(policy) = &entry.body
+                && let PolicyEvent::Always { key, .. } = &policy.event
+            {
+                Some(key.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        keys,
+        ["process:echo one"],
+        "the grant is the exact command, written once"
+    );
+    let starts = entries
+        .iter()
+        .filter(|entry| {
+            matches!(&entry.body, EntryBody::Policy(policy) if matches!(policy.event, PolicyEvent::Start { .. }))
+        })
+        .count();
+    assert_eq!(
+        starts, 1,
+        "the same approver and environment after a reopen add no second start"
+    );
+    let granted = drain(&mut events).into_iter().any(|event| {
+        matches!(
+            event,
+            Event::CallStarted {
+                allowance: Allowance::Granted,
+                ..
+            }
+        )
+    });
+    assert!(
+        granted,
+        "the reopened session's gate holds the journal's grant"
+    );
+    let ToolResult::Output { text, .. } = result_of(&entries, "c2") else {
+        panic!("it ran");
+    };
+    assert!(text.contains("one"), "{text}");
+}
+
+#[tokio::test]
+async fn a_call_finished_event_carries_a_bounded_preview_and_the_exit() {
+    let dir = TempDir::new("preview");
+    dir.file("big.txt", &"x".repeat(4_000));
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        Step::reply(&[]).call("c1", "read", &json!({"path": "big.txt"})),
+        Step::reply(&["Read."]),
+    ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let mut events = session.events();
+    session
+        .prompt(typed("Read it."), CancellationToken::new())
+        .await
+        .unwrap();
+    let outcome = drain(&mut events)
+        .into_iter()
+        .find_map(|event| {
+            if let Event::CallFinished { outcome, .. } = event {
+                Some(outcome)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let CallOutcome::Output {
+        exit,
+        bytes,
+        preview,
+        ..
+    } = outcome
+    else {
+        panic!("an output");
+    };
+    assert_eq!(exit, None, "a file tool has no exit status");
+    assert!(
+        bytes.get() > 4_000,
+        "the event counts the whole text: {bytes}"
+    );
+    assert_eq!(
+        preview.len(),
+        tongs_core::events::PREVIEW,
+        "and carries only its start"
+    );
+}

@@ -109,12 +109,22 @@ async fn each_call_gets_unknown_tool_and_two_slips_in_a_row_end_the_run() {
             panic!("a named error");
         };
         assert_eq!(name.as_str(), "unknown_tool");
-        assert!(message.starts_with("unknown_tool: no tool named `"));
+        assert!(
+            message.starts_with("there is no tool named "),
+            "the entry keeps the text after the name, which the tool message writes first: {message}"
+        );
     }
-    // The second request carries the first turn's call and its result.
+    // The second request carries the first turn's call and its result, the error's name written once.
     let seen = rig.engine.seen();
     assert_eq!(seen[1].messages, 3);
     assert!(seen[1].last.contains("\"tool_call_id\":\"c1\""));
+    assert!(
+        seen[1]
+            .last
+            .contains(r#""content":"unknown_tool: there is no tool named \"read\"; "#),
+        "the model reads the name once, then the text: {}",
+        seen[1].last
+    );
     rig.path_is_whole(session.id()).await;
 
     let slips: Vec<String> = drain(&mut events)

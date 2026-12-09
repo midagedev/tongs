@@ -25,10 +25,16 @@ use tongs_core::journal::Journal;
 use tongs_core::outcome::{Counts, TimingCounts, Usage, UsageCounts};
 use tongs_core::projection::Projection;
 use tongs_core::run::{
-    FixedTimer, Harness, HarnessConfig, Limits, Session, Stop, Timer, UserInput,
+    FixedTimer, Harness, HarnessConfig, Limits, Session, SessionSpec, Stop, Timer, Toolset,
+    UserInput,
 };
 use tongs_core::store::{Durability, MemStore, Store, StoreError, StoreLock};
+use tongs_core::tools::{
+    ApprovalError, ApprovalRequest, Approver, Decision, LocalExecutor, SchemaSubset, ShellConfig,
+    ShellEnv, Toolbox,
+};
 use tongs_core::units::{Millis, Tokens, UnixMillis};
+use tongs_core::workfolder::WorkFolder;
 
 /// The engine every test runs on.
 pub(crate) fn engine_id() -> EngineId {
@@ -61,7 +67,8 @@ pub(crate) enum End {
 pub(crate) struct Step {
     reasoning: Vec<&'static str>,
     text: Vec<&'static str>,
-    calls: Vec<(&'static str, &'static str)>,
+    /// Each call's id, tool and argument string, as the engine sends them.
+    calls: Vec<(&'static str, &'static str, String)>,
     end: End,
 }
 
@@ -135,9 +142,29 @@ impl Step {
         self
     }
 
-    /// The step with calls `(id, tool)`, finished `tool_calls`.
+    /// The step with calls `(id, tool)`, each with the arguments `{"path":"<id>.txt"}`, finished `tool_calls`.
     pub(crate) fn calls(mut self, calls: &[(&'static str, &'static str)]) -> Self {
-        self.calls = calls.to_vec();
+        self.calls = calls
+            .iter()
+            .map(|&(id, name)| (id, name, format!(r#"{{"path":"{id}.txt"}}"#)))
+            .collect();
+        self.finish("tool_calls")
+    }
+
+    /// The step with one more call: `id` to `tool` with `arguments` as sent, finished `tool_calls`.
+    pub(crate) fn call(
+        mut self,
+        id: &'static str,
+        tool: &'static str,
+        arguments: &serde_json::Value,
+    ) -> Self {
+        self.calls.push((id, tool, arguments.to_string()));
+        self.finish("tool_calls")
+    }
+
+    /// The step with one more call whose argument string is `raw`, byte for byte.
+    pub(crate) fn call_raw(mut self, id: &'static str, tool: &'static str, raw: &str) -> Self {
+        self.calls.push((id, tool, raw.to_owned()));
         self.finish("tool_calls")
     }
 
@@ -317,18 +344,17 @@ async fn stream(
         answer.text.push_str(piece);
         YieldOnce::default().await;
     }
-    for (index, (id, name)) in step.calls.iter().enumerate() {
+    for (index, (id, name, arguments)) in step.calls.iter().enumerate() {
         let index = u32::try_from(index).unwrap();
-        let arguments = format!(r#"{{"path":"{id}.txt"}}"#);
         sink.delta(Delta::CallStart { index, id, name });
         sink.delta(Delta::CallArgs {
             index,
-            piece: &arguments,
+            piece: arguments,
         });
         answer.calls.push(Call {
             id: CallId::new(*id),
             name: ToolName::new(*name),
-            arguments,
+            arguments: arguments.clone(),
         });
         YieldOnce::default().await;
     }
@@ -554,6 +580,7 @@ pub(crate) struct RigBuilder {
     facts: Option<EngineFacts>,
     limits: Limits,
     timer: Option<Arc<dyn Timer>>,
+    tools: Option<Toolset>,
 }
 
 impl RigBuilder {
@@ -584,6 +611,18 @@ impl RigBuilder {
         self
     }
 
+    /// The built-in tools, approved by `approver`, commands on a local executor with a test environment.
+    pub(crate) fn tools(mut self, approver: Arc<dyn Approver>) -> Self {
+        self.tools = Some(toolset(approver));
+        self
+    }
+
+    /// A toolset of the test's own.
+    pub(crate) fn toolset(mut self, toolset: Toolset) -> Self {
+        self.tools = Some(toolset);
+        self
+    }
+
     pub(crate) fn build(self, steps: Vec<Step>) -> Rig {
         let clock = Arc::new(FixedClock::new(UnixMillis::new(1_765_000_000_000)));
         let timer = Arc::new(FixedTimer::new(Arc::clone(&clock)));
@@ -598,6 +637,9 @@ impl RigBuilder {
             .limits(self.limits);
         if let Some(facts) = self.facts {
             config = config.facts(engine_id(), facts);
+        }
+        if let Some(tools) = self.tools {
+            config = config.tools(tools);
         }
         Rig {
             store: self.store,
@@ -615,6 +657,108 @@ pub(crate) fn rig() -> RigBuilder {
         facts: None,
         limits: Limits::default(),
         timer: None,
+        tools: None,
+    }
+}
+
+/// A short grace so a test that ends a process group does not wait the production two seconds.
+pub(crate) const TEST_GRACE: Millis = Millis::new(300);
+
+/// The built-in tools in their order, approved by `approver`, commands run with a fixed `PATH` on a local executor.
+pub(crate) fn toolset(approver: Arc<dyn Approver>) -> Toolset {
+    let registry =
+        Toolbox::builtin_registry(SchemaSubset::BLOOMERY).expect("the built-in tools register");
+    Toolset::new(registry, approver, Arc::new(LocalExecutor::new(TEST_GRACE))).shell(ShellConfig {
+        env: ShellEnv::new([("PATH", "/usr/bin:/bin")]),
+        ..ShellConfig::default()
+    })
+}
+
+/// Every built-in tool's name, in the registry's order.
+pub(crate) const ALL_TOOLS: [&str; 7] = ["read", "list", "grep", "write", "edit", "move", "shell"];
+
+/// A session spec listing every built-in tool over `dir`.
+pub(crate) fn tool_spec(dir: &TempDir) -> SessionSpec {
+    SessionSpec::new()
+        .tools(ALL_TOOLS)
+        .work(WorkFolder::new([dir.path()]).expect("grant the test directory"))
+}
+
+/// A directory under cargo's temporary root for one test, removed when dropped; its links resolved, so the paths a
+/// tool shows are the paths the test names.
+pub(crate) struct TempDir {
+    path: std::path::PathBuf,
+}
+
+impl TempDir {
+    pub(crate) fn new(test: &str) -> Self {
+        let raw = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("run-{test}-{}", std::process::id()));
+        std::fs::remove_dir_all(&raw).ok();
+        std::fs::create_dir_all(&raw).expect("create the test directory");
+        Self {
+            path: std::fs::canonicalize(&raw).expect("resolve the test directory"),
+        }
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// `rel` below the directory.
+    pub(crate) fn join(&self, rel: &str) -> std::path::PathBuf {
+        self.path.join(rel)
+    }
+
+    /// Writes `content` at `rel`.
+    pub(crate) fn file(&self, rel: &str, content: &str) {
+        std::fs::write(self.join(rel), content).expect("write a file");
+    }
+
+    /// The text at `rel`, or `None` when there is no file.
+    pub(crate) fn read(&self, rel: &str) -> Option<String> {
+        std::fs::read_to_string(self.join(rel)).ok()
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.path).ok();
+    }
+}
+
+/// An approver that never answers: each request waits until the run withdraws it (its token, or a drop). It counts
+/// the requests it got and the ones withdrawn.
+#[derive(Default)]
+pub(crate) struct Holding {
+    pub(crate) asked: AtomicUsize,
+    pub(crate) withdrawn: Arc<AtomicUsize>,
+}
+
+/// Counts a withdrawn request when its future is dropped.
+struct Withdrawn(Arc<AtomicUsize>);
+
+impl Drop for Withdrawn {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Approver for Holding {
+    fn label(&self) -> &'static str {
+        "holding"
+    }
+
+    fn decide<'a>(
+        &'a self,
+        _request: &'a ApprovalRequest,
+    ) -> BoxFuture<'a, Result<Decision, ApprovalError>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let guard = Withdrawn(Arc::clone(&self.withdrawn));
+        Box::pin(async move {
+            let _guard = guard;
+            std::future::pending().await
+        })
     }
 }
 
@@ -714,4 +858,153 @@ pub(crate) async fn cancel_after(session: &Session, text: &str, deltas: usize) {
     cancel.cancel();
     let end = run.await.unwrap().unwrap();
     assert_eq!((end.stop, end.turns), (Stop::Cancelled, 1));
+}
+
+/// The result of the `tool` entry answering `call`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "a test looks for one kind and passes over the rest"
+)]
+pub(crate) fn result_of(entries: &[Arc<Entry>], call: &str) -> tongs_core::entry::ToolResult {
+    entries
+        .iter()
+        .find_map(|entry| match &entry.body {
+            EntryBody::Tool(tool) if tool.call.as_str() == call => Some(tool.result.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no tool entry answers {call}"))
+}
+
+/// The call events among `events`, one short word each with its call: the grammar a surface draws from.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "a test reads the call events and passes over the rest"
+)]
+pub(crate) fn call_events(events: &[Event]) -> Vec<String> {
+    use tongs_core::events::{CallOutcome, Wait};
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Slip { call, error, .. } => Some(format!("slip {call} {error}")),
+            Event::CallPlanned { call, .. } => Some(format!("planned {call}")),
+            Event::ApprovalRequested { call, .. } => Some(format!("asked {call}")),
+            Event::ApprovalDecided { call, .. } => Some(format!("decided {call}")),
+            Event::CallStarted { call, .. } => Some(format!("started {call}")),
+            Event::RepeatBlocked { call, .. } => Some(format!("repeat {call}")),
+            Event::Waiting {
+                wait: Wait::Approval { call },
+                ..
+            } => Some(format!("wait-approval {call}")),
+            Event::Waiting {
+                wait: Wait::Tool { call },
+                ..
+            } => Some(format!("wait-tool {call}")),
+            Event::CallFinished { call, outcome, .. } => Some(format!(
+                "finished {call} {}",
+                match outcome {
+                    CallOutcome::Output { .. } => "output".to_owned(),
+                    CallOutcome::Failed { error, .. } => error.to_string(),
+                    CallOutcome::Rejected { .. } => "rejected".to_owned(),
+                    CallOutcome::Cancelled { .. } => "cancelled".to_owned(),
+                    CallOutcome::NotRun => "not_run".to_owned(),
+                }
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Reads `events` until one matches `wanted`, failing by name after [`GUARD`].
+pub(crate) async fn wait_for(events: &mut EventStream, wanted: impl Fn(&Event) -> bool) -> Event {
+    within(async {
+        loop {
+            if let Some(event) = events.next().await
+                && wanted(&event)
+            {
+                return event;
+            }
+        }
+    })
+    .await
+}
+
+/// A store over `MemStore` whose `n`-th append from the arming (when armed) never lands: it waits forever before
+/// writing a byte, so a run is held, droppable, at that append's await.
+pub(crate) struct Stalling {
+    inner: MemStore,
+    stall: Mutex<Option<usize>>,
+    stalled: std::sync::atomic::AtomicBool,
+}
+
+impl Stalling {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: MemStore::new(),
+            stall: Mutex::new(None),
+            stalled: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// Holds the `n`-th append from now.
+    pub(crate) fn stall_on(&self, n: usize) {
+        *self.stall.lock().unwrap() = Some(n);
+    }
+
+    /// Waits until a run is held at the armed append, failing by name after [`GUARD`].
+    pub(crate) async fn held(&self) {
+        within(async {
+            while !self.stalled.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        })
+        .await;
+    }
+}
+
+impl Store for Stalling {
+    fn create<'a>(
+        &'a self,
+        id: &'a SessionId,
+        lines: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.create(id, lines)
+    }
+
+    fn read<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<Vec<u8>, StoreError>> {
+        self.inner.read(id)
+    }
+
+    fn append<'a>(
+        &'a self,
+        id: &'a SessionId,
+        lines: &'a [u8],
+        durability: Durability,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        let mut stall = self.stall.lock().unwrap();
+        if let Some(n) = stall.as_mut() {
+            *n -= 1;
+            if *n == 0 {
+                *stall = None;
+                self.stalled.store(true, Ordering::SeqCst);
+                return Box::pin(std::future::pending());
+            }
+        }
+        self.inner.append(id, lines, durability)
+    }
+
+    fn truncate<'a>(
+        &'a self,
+        id: &'a SessionId,
+        len: tongs_core::units::Bytes,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.truncate(id, len)
+    }
+
+    fn lock<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<StoreLock, StoreError>> {
+        self.inner.lock(id)
+    }
+
+    fn list(&self) -> BoxFuture<'_, Result<Vec<SessionId>, StoreError>> {
+        self.inner.list()
+    }
 }

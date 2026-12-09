@@ -225,6 +225,15 @@ impl Admission {
     }
 }
 
+/// What the gate answers before it asks anyone ([`ApprovalGate::judge`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Judgment {
+    /// Decided without asking: the policy lets every effect through, or earlier "always" answers cover them.
+    Settled(Admission),
+    /// The approver must be asked this.
+    Ask(ApprovalRequest),
+}
+
 /// The grants a gate has been given.
 #[derive(Debug, Default)]
 struct Grants {
@@ -259,7 +268,8 @@ impl ApprovalGate {
 
     /// Judges `plan`: effects the policy lets through run, effects an earlier answer covers follow it, and any other
     /// effect asks the approver once for the whole call. The work-folder limit has already run in `plan`, so a path
-    /// outside never reaches this point.
+    /// outside never reaches this point. [`judge`](Self::judge) then [`ask`](Self::ask), for a caller that has
+    /// nothing to do between them.
     ///
     /// # Errors
     ///
@@ -275,6 +285,16 @@ impl ApprovalGate {
         plan: &Plan,
         cancel: &CancellationToken,
     ) -> Result<Admission, ApprovalError> {
+        match self.judge(plan) {
+            Judgment::Settled(admission) => Ok(admission),
+            Judgment::Ask(request) => self.ask(&request, cancel).await,
+        }
+    }
+
+    /// What the gate answers for `plan` without asking anyone: settled by the policy or by an earlier "always", or
+    /// the request the approver must decide. No side effect, no wait.
+    #[must_use]
+    pub fn judge(&self, plan: &Plan) -> Judgment {
         let asking: Vec<Effect> = plan
             .effects()
             .iter()
@@ -282,29 +302,48 @@ impl ApprovalGate {
             .cloned()
             .collect();
         if asking.is_empty() {
-            return Ok(Admission::Allowed(Allowance::ByPolicy));
+            return Judgment::Settled(Admission::Allowed(Allowance::ByPolicy));
         }
         let key = AlwaysKey::of(plan.tool(), &asking);
         if let Some(settled) = self.settled(&key) {
-            return Ok(settled);
+            return Judgment::Settled(settled);
         }
-        let request = ApprovalRequest {
+        Judgment::Ask(ApprovalRequest {
             tool: plan.tool().clone(),
             arguments: plan.arguments().to_owned(),
             effects: asking,
-            always_key: key.clone(),
-        };
+            always_key: key,
+        })
+    }
+
+    /// Asks the approver to decide `request` (one [`judge`](Self::judge) returned) and records an "always" answer.
+    ///
+    /// # Errors
+    ///
+    /// [`ApprovalError::Cancelled`] when `cancel` fires or the host cancels the request; [`ApprovalError::Transport`]
+    /// when no answer could be had.
+    ///
+    /// # Cancel safety
+    ///
+    /// When `cancel` fires the approver's future is dropped (the request is withdrawn) and no grant is recorded.
+    /// Dropped, the same: nothing is recorded and a late answer is ignored.
+    pub async fn ask(
+        &self,
+        request: &ApprovalRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Admission, ApprovalError> {
         let decision = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(ApprovalError::Cancelled),
-            decision = self.approver.decide(&request) => decision?,
+            decision = self.approver.decide(request) => decision?,
         };
+        let key = &request.always_key;
         let mut grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(match decision {
             Decision::AllowOnce => Admission::Allowed(Allowance::Once),
             Decision::AllowAlways => {
                 grants.allowed.extend(key.parts().cloned());
-                Admission::Allowed(Allowance::Always(key))
+                Admission::Allowed(Allowance::Always(key.clone()))
             }
             Decision::RejectOnce { why } => Admission::Rejected {
                 why,
@@ -320,6 +359,16 @@ impl ApprovalGate {
                 }
             }
         })
+    }
+
+    /// Records `part` as allowed, as an "always" answer would: a grant a session's journal holds, given back to a
+    /// session's new gate when it is opened again (design §7.3: each grant is a `policy` entry).
+    pub fn restore(&self, part: KeyPart) {
+        self.grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .allowed
+            .insert(part);
     }
 
     /// The answer earlier grants already give for `key`, if they do.

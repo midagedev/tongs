@@ -303,7 +303,9 @@ impl Tool for ShellTool {
                 Ended::Cancelled => Err(ToolError::Cancelled {
                     partial: Some(text),
                 }),
-                Ended::Exited { .. } | Ended::Signaled { .. } | Ended::TimedOut => Ok(text),
+                Ended::Exited { code } => Ok(text.with_exit(code)),
+                Ended::Signaled { signal } => Ok(text.with_exit(signal.saturating_add(128))),
+                Ended::TimedOut => Ok(text),
             }
         })
     }

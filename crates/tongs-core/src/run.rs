@@ -1,22 +1,36 @@
 //! The loop (design §6): one user input to its end, with its limits, retries and cancellation.
 //!
 //! A host builds a [`Harness`] from a [`HarnessConfig`] (the store, id, clock and timer seats, the engines, their
-//! facts and the [`Limits`]), makes or opens a [`Session`], reads its [`crate::events::EventStream`], and runs
-//! [`Session::prompt`] or [`Session::resume_run`]. A session is a cloneable handle: a call made while a run is on is
-//! [`RunError::Busy`], never queued.
+//! facts, the [`Limits`] and the [`Toolset`]), makes or opens a [`Session`], reads its
+//! [`crate::events::EventStream`], and runs [`Session::prompt`] or [`Session::resume_run`]. A session is a cloneable
+//! handle: a call made while a run is on is [`RunError::Busy`], never queued.
+//!
+//! A session lists its tools when it is made ([`SessionSpec::tools`], in the order given, taken from the harness's
+//! [`Toolset`]) and the folders they may touch ([`SessionSpec::work`]). The list is written into the header and is
+//! fixed for the session's life (design §7.6, D6): a reopened session sends the header's bytes again, and a tool the
+//! harness no longer has is `unknown_tool`. The folders are not journaled; a host gives them again with
+//! [`Harness::open_session_with`].
 //!
 //! # A turn
 //!
 //! One model turn renders the active path's request (the projection, rendered and hashed only where it grew), sends it
 //! to the session's engine with a sink that feeds the event stream, and journals the answer as an `assistant` entry
 //! with its digest, its counts and its verdict (design §4.3). An answer without calls ends the run (`end_turn`, or
-//! `length`). In M0 no tool is registered: each call is answered with the named error `unknown_tool`, a slip (design
-//! §6.2, §6.4), and the run goes on to the next turn until its answer has no calls or a limit ends it.
+//! `length`). An answer with calls has them answered one at a time, in order (the order, the write-ahead and what
+//! stops the rest are in the `calls` module's docs): each call's arguments stay the server's string; the tool checks
+//! them against its schema and plans the call, and a path outside the work folder is answered there, before any
+//! approval; the approval gate runs it by the policy or by an earlier "always", or asks the host
+//! ([`crate::events::Event::ApprovalRequested`], a [`crate::events::Wait::Approval`] wait,
+//! [`crate::events::Event::ApprovalDecided`]); a call with an effect beyond reading has a `started` entry, synced,
+//! before the effect; it runs with the run's token; its `tool` entry follows, synced after an effect. A turn whose
+//! every call was `unknown_tool` or `bad_arguments` is a slip (design §6.2, §6.4); [`Limits::slips`] in a row end the
+//! run. The same call with the same result [`Limits::repeats`] times in a row is answered `repeat_blocked` once; the
+//! same call again ends the run `repeat_limit`. Nothing is rewound (D5).
 //!
 //! # States, cancellation and drop (design §6.2)
 //!
-//! `Ready → Rendering → Waiting → Streaming → Deciding → Ready`. Cancellation is by token; a dropped future is the
-//! other, stated case.
+//! `Ready → Rendering → Waiting → Streaming → Deciding → (Approving → Running, a call at a time) → Rendering … →
+//! Ready`. Cancellation is by token; a dropped future is the other, stated case.
 //!
 //! | state | the token fires | the future is dropped | the next call or open adds |
 //! |---|---|---|---|
@@ -25,12 +39,16 @@
 //! | Waiting, Streaming | a `partial` entry, synced; the run ends `cancelled` | the connection closes; nothing written | nothing; `resume_run` sends the list again |
 //! | a retry's wait | the run ends `cancelled`; nothing more is sent | nothing written | nothing |
 //! | Deciding | the answer's entry is written; its calls get `tool: cancelled`, synced | the answer's line is whole, torn or absent | a torn line is cut; its calls get `not_run` |
+//! | Approving | the request is withdrawn from the host; the call and the turn's later calls get `cancelled`, synced; the run ends `cancelled` | the host's request is dropped; the call has no entry | its calls get `not_run` |
+//! | Running | the process group is ended (term, then kill after a grace); the call gets `cancelled` (what the command wrote before is not kept), the later calls `cancelled`, synced | the process group is ended; the call has its synced `started` entry only | the started call gets `interrupted`, the later ones `not_run`; nothing runs again |
+//! | between two calls | the next call gets `cancelled` before any effect, and so do the rest | the journal holds the answered calls | the rest get `not_run` |
 //!
-//! The run's last entry is synced however the run ends. A run future dropped inside a write (the only await of an M0
-//! run that follows a change to the session) leaves the journal unsettled; the session's next call then reads the
-//! journal again, repairs it (design §3.3, sending [`crate::events::Event::JournalRepaired`] when it changed
-//! anything) and rebuilds what it keeps in memory before it runs. [`Harness::open_session`] does the same after the
-//! session was dropped.
+//! The run's last entry is synced however the run ends. A run future dropped inside a write, a host's answer or a
+//! tool leaves calls without a `tool` entry, or a torn line; the session's next call then reads the journal again,
+//! repairs it (design §3.3, sending [`crate::events::Event::JournalRepaired`] when it changed anything) and rebuilds
+//! what it keeps in memory before it runs. [`Harness::open_session`] and [`Harness::open_session_with`] do the same
+//! after the session was dropped. A `started` entry is the only record that an effect may have begun: a call it
+//! names is settled `interrupted`, and no call is ever run again by tongs (D5).
 //!
 //! # Retries (design §6.3)
 //!
@@ -39,19 +57,27 @@
 //! 4 s); each is a [`crate::events::Wait::Retry`] event, and the wait is on the [`Timer`] seat, so a test waits no
 //! wall time. An `Http` 400 of type `exceed_context_size_error` is [`RunError::ContextFull`]; every other failure ends
 //! the run with its named error, a stream that began having journaled what arrived as a `partial` entry.
+//!
+//! An answer the engine could not read (an error that [`Retries::unreadable`] marks, as an `Http` 500 or in the
+//! stream) is kept off the path as a `refused` entry, its turn ending [`crate::events::TurnEnd::Refused`], and the
+//! request is sent once more: with `tool_choice: "required"` when the engine can constrain a call to every listed
+//! tool, else after one context note, a user entry. A second in a row is [`RunError::Unreadable`] (design §6.3).
 
+mod calls;
 mod error;
 mod harness;
 mod input;
+mod repeats;
 mod requests;
 mod retry;
 mod session;
 mod timer;
+mod tools;
 mod turn;
 
 pub use error::{ConfigError, RunError, SessionError};
-pub use harness::{EventCapacity, Harness, HarnessConfig, Limits, SessionSpec};
+pub use harness::{EventCapacity, Harness, HarnessConfig, Limits, SessionSpec, Toolset};
 pub use input::{RunEnd, Stop, UserInput};
-pub use retry::Retries;
+pub use retry::{Retries, UnreadableMark};
 pub use session::Session;
 pub use timer::{FixedTimer, Timer, TokioTimer};

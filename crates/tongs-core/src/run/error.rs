@@ -5,6 +5,7 @@ use crate::engine::{EngineError, EngineId, ServerError};
 use crate::entry::{Kind, NameError};
 use crate::ids::SessionId;
 use crate::journal::JournalError;
+use crate::tools::ToolError;
 
 /// A [`super::HarnessConfig`] the harness cannot run with.
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +60,10 @@ pub enum SessionError {
         /// The engine named.
         engine: EngineId,
     },
+    /// The spec's tool list cannot be made: a name the harness's tools lack ([`ToolError::UnknownTool`]) or one
+    /// listed twice ([`ToolError::DuplicateTool`]).
+    #[error(transparent)]
+    Tools(#[from] ToolError),
 }
 
 impl From<JournalError> for SessionError {
@@ -121,7 +126,8 @@ pub enum RunError {
         /// The engine's error, as sent.
         error: ServerError,
     },
-    /// The approver could not be reached (design §7.3; from M2a).
+    /// The approver could not be reached (design §7.3): the call is `not_run`, and so is every later call of its
+    /// turn.
     #[error(
         "approval_transport: the approver could not be reached: {detail} — reconnect the client that answers approvals"
     )]
@@ -129,4 +135,7 @@ pub enum RunError {
         /// What the transport said.
         detail: String,
     },
+    /// A name the run writes broke its rule (a build defect, never the host's).
+    #[error(transparent)]
+    Name(#[from] NameError),
 }

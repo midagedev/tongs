@@ -3,6 +3,10 @@
 //! the journal a viewer reads, over a scripted engine (`run_api/support.rs`). Cancellation by token and by a dropped
 //! future are driven state by state, and what the next call and the next open see is read back (R17).
 
+#[path = "run_api/call_cancel.rs"]
+mod call_cancel;
+#[path = "run_api/call_failures.rs"]
+mod call_failures;
 #[path = "run_api/cancel.rs"]
 mod cancel;
 #[path = "run_api/drop.rs"]
@@ -17,5 +21,7 @@ mod m0;
 mod retry;
 #[path = "run_api/support.rs"]
 mod support;
+#[path = "run_api/tools.rs"]
+mod tools;
 #[path = "run_api/turns.rs"]
 mod turns;

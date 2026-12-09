@@ -18,6 +18,12 @@
 //!   is inside it), and how the turn ended.
 //! - **Refusals** carry a [`Refusal`]: the error's text, `<name>: <what> — <next step>`, as the CLI prints it and ACP
 //!   sends it.
+//! - **Calls** (from M2a). After a turn whose answer holds calls, each call in order is
+//!   `[Slip | CallPlanned [ApprovalRequested Waiting(Approval) ApprovalDecided] [CallStarted Waiting(Tool)] |
+//!   RepeatBlocked] CallFinished`: exactly one [`Event::CallFinished`] a call, matching its `tool` entry, including
+//!   the calls a stop answered `cancelled` or `not_run` without trying them. A call that does not run has no
+//!   [`Event::CallStarted`]; one the policy or an earlier "always" lets through asks nothing. A tool's text for the
+//!   model is in its `tool` entry; the event carries a bounded preview of it, or the error's text for a person.
 //!
 //! # Back-pressure
 //!
@@ -28,19 +34,23 @@
 //! while the session's state lock is held: the run owns its state while it runs, and the lock is taken only to hand
 //! the state over.
 
+mod call;
 mod refusal;
 mod stream;
 
 use std::sync::Arc;
 
-use crate::engine::{CallId, EngineId, ToolName};
+use crate::engine::{CallId, EngineId, ServerError, ToolName};
 use crate::entry::{Ended, ErrorName};
 use crate::ids::EntryId;
 use crate::journal::RepairedCall;
 use crate::outcome::{Usage, Verdict};
 use crate::run::Stop;
+use crate::tools::{Allowance, ApprovalRequest, Effect};
 use crate::units::{Bytes, Millis, Tokens, UnixMillis};
 
+pub(crate) use call::preview;
+pub use call::{ApprovalAnswer, CallOutcome, PREVIEW};
 pub use refusal::Refusal;
 pub(crate) use stream::Channel;
 pub use stream::EventStream;
@@ -113,14 +123,70 @@ pub enum Event {
         /// The floor beside the counts.
         verdict: Verdict,
     },
-    /// A call that could not be used was answered with a named error (design §6.4): a slip.
+    /// A call that could not be used was answered with a named error (design §6.4): a slip, `unknown_tool` or
+    /// `bad_arguments`. Its [`Event::CallFinished`] follows.
     Slip {
         /// The call.
         call: CallId,
         /// The tool it named.
         tool: ToolName,
-        /// The error its `tool` entry carries (`unknown_tool` in M0).
+        /// The error its `tool` entry carries.
         error: ErrorName,
+    },
+    /// A call was planned (design §7.2, `call_planned`): its tool is known, its arguments match the schema and every
+    /// path in it lies under a granted root.
+    CallPlanned {
+        /// The call.
+        call: CallId,
+        /// Its tool.
+        tool: ToolName,
+        /// What it would do, in the order the tool lists it.
+        effects: Vec<Effect>,
+    },
+    /// The host is asked to decide a call (design §7.3, `approval_needed`); a [`Wait::Approval`] follows, then
+    /// [`Event::ApprovalDecided`].
+    ApprovalRequested {
+        /// The call.
+        call: CallId,
+        /// What the approver was handed: the effects that ask and what an "always" would cover.
+        request: Arc<ApprovalRequest>,
+    },
+    /// The host's answer to an [`Event::ApprovalRequested`], or why none came.
+    ApprovalDecided {
+        /// The call.
+        call: CallId,
+        /// The answer.
+        answer: ApprovalAnswer,
+    },
+    /// A call starts to run (`call_started`); a [`Wait::Tool`] follows. A call with an effect beyond reading has its
+    /// `started` entry written and synced by now (design §6.2, D13).
+    CallStarted {
+        /// The call.
+        call: CallId,
+        /// Its tool.
+        tool: ToolName,
+        /// How the approval gate let it through.
+        allowance: Allowance,
+    },
+    /// A call is answered (`call_finished`): its `tool` entry is written. Every call of an answer gets exactly one,
+    /// in call order, whatever became of it.
+    CallFinished {
+        /// The call.
+        call: CallId,
+        /// The tool it named, as the model wrote it.
+        tool: ToolName,
+        /// Its `tool` entry.
+        entry: EntryId,
+        /// What became of it.
+        outcome: CallOutcome,
+    },
+    /// An identical call whose result came back twice in a row was not run again, and the model was told so once
+    /// (design §6.2); the next identical call ends the run [`Stop::RepeatLimit`].
+    RepeatBlocked {
+        /// The call.
+        call: CallId,
+        /// Its tool.
+        tool: ToolName,
     },
     /// The run ended by its own rule or by its token.
     RunEnded {
@@ -176,6 +242,16 @@ pub enum Wait {
         /// What refused the attempt.
         why: Refusal,
     },
+    /// The host decides a call (design §7.3); [`Event::ApprovalDecided`] ends the wait.
+    Approval {
+        /// The call.
+        call: CallId,
+    },
+    /// A call runs; [`Event::CallFinished`] ends the wait.
+    Tool {
+        /// The call.
+        call: CallId,
+    },
 }
 
 /// How a model turn's answer ended.
@@ -190,5 +266,11 @@ pub enum TurnEnd {
     Partial {
         /// Why it ended.
         ended: Ended,
+    },
+    /// The engine could not read the model's call (design §6.3); a `refused` entry holds what arrived and the error.
+    /// The run sends the request once more, then fails [`crate::run::RunError::Unreadable`].
+    Refused {
+        /// The engine's error, as sent.
+        error: ServerError,
     },
 }

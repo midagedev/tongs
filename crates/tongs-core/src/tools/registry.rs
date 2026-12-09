@@ -97,6 +97,12 @@ impl Registry {
         Ok(())
     }
 
+    /// The subset this registry classifies schemas against.
+    #[must_use]
+    pub fn subset(&self) -> SchemaSubset {
+        self.subset
+    }
+
     /// Classifies every schema again against `subset`: the engine changed.
     pub fn retarget(&mut self, subset: SchemaSubset) {
         self.subset = subset;

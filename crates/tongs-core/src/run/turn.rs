@@ -2,17 +2,21 @@
 
 use std::sync::Arc;
 
+use super::calls::Halt;
 use super::error::RunError;
 use super::input::{RunEnd, Stop, UserInput};
+use super::repeats::Repeats;
 use super::requests::{ThisRequest, reported};
 use super::retry::{self, Next};
 use super::session::{Seats, State};
 use crate::clock::Clock;
 use crate::engine::{
-    Call, CallId, CancellationToken, Completion, Delta, EngineError, ServerError, Sink, ToolName,
+    Answer, Call, CallId, CancellationToken, Completion, Delta, EngineError, ServerError, Sink,
+    ToolName,
 };
 use crate::entry::{
-    AssistantEntry, Ended, Entry, EntryBody, PartialEntry, Sent, ToolEntry, ToolResult,
+    AssistantEntry, Ended, Entry, EntryBody, Origin, PartialEntry, PolicyEntry, PolicyEvent,
+    RefusedEntry, Sent, UserEntry,
 };
 use crate::events::{Channel, Event, Refusal, TurnEnd, Wait};
 use crate::ids::{EntryId, SessionId};
@@ -21,7 +25,7 @@ use crate::outcome::{Prior, Reused, Usage, Verdict};
 use crate::projection::ProjectionError;
 use crate::store::Durability;
 use crate::units::{Millis, UnixMillis};
-use crate::wire::ChatRequest;
+use crate::wire::{ChatRequest, ToolChoice};
 
 /// What a run reads besides its state.
 pub(crate) struct Ctx<'a> {
@@ -36,6 +40,12 @@ pub(crate) struct Ctx<'a> {
 /// The finish reason of an answer cut at its length limit.
 const LENGTH: &str = "length";
 
+/// The context note a run adds when the engine could not read the model's call and not every tool can be forced
+/// (design §6.3): one user message, which the next request ends with.
+// PIN(2026-12-09): design value, design §6.3 ("else with one context note").
+const UNREADABLE_NOTE: &str = "Your last answer held a tool call the server could not read. Call the tool again, \
+     with its arguments as one JSON object that matches its schema.";
+
 /// Runs `input` (or the path's end, for a resume) to the run's end.
 pub(crate) async fn drive(
     state: &mut State,
@@ -49,6 +59,7 @@ pub(crate) async fn drive(
         wrote: false,
     };
     let mut last = run.tip_entry()?;
+    run.policy_start().await?;
     if let Some(input) = input {
         for part in input.into_parts() {
             last = run.append_path(EntryBody::User(part)).await?;
@@ -57,6 +68,10 @@ pub(crate) async fn drive(
     let limits = &ctx.seats.limits;
     let mut turns: u32 = 0;
     let mut slips: u32 = 0;
+    let mut repeats = Repeats::new(limits.repeats);
+    // Whether the last answer was unreadable: the next request is its one retry (design §6.3).
+    let mut unreadable = false;
+    let mut force = false;
     let stop = loop {
         if cancel.is_cancelled() {
             break Stop::Cancelled;
@@ -66,10 +81,14 @@ pub(crate) async fn drive(
         }
         turns = turns.saturating_add(1);
         ctx.events.send(Event::TurnStarted { turn: turns });
+        let mut fields = run.state.fields.clone();
+        if std::mem::take(&mut force) {
+            fields.tool_choice = Some(ToolChoice::Required);
+        }
         let request = run
             .state
             .projection
-            .request(run.state.fields.clone())
+            .request(fields)
             .map_err(JournalError::from)?;
         let sent = run.sent(&request);
         let decided = match run.complete(&request, cancel).await {
@@ -88,13 +107,32 @@ pub(crate) async fn drive(
                 }
                 return Err(RunError::Engine(error));
             }
+            Sending::Unreadable { error, answer } => {
+                last = run.refused(turns, sent, answer, &error).await?;
+                if std::mem::replace(&mut unreadable, true) {
+                    run.sync().await?;
+                    return Err(RunError::Unreadable { error });
+                }
+                if run.state.tools.all_constrainable() {
+                    force = true;
+                } else {
+                    last = run
+                        .append_path(EntryBody::User(UserEntry {
+                            text: UNREADABLE_NOTE.to_owned(),
+                            origin: Origin::Note,
+                        }))
+                        .await?;
+                }
+                continue;
+            }
             Sending::ContextFull(error) => {
                 run.sync().await?;
                 return Err(RunError::ContextFull { error });
             }
             Sending::Cancelled => break Stop::Cancelled,
         };
-        last = decided.entry;
+        unreadable = false;
+        last = Arc::clone(&decided.entry);
         if decided.calls.is_empty() {
             break if decided.length {
                 Stop::Length
@@ -102,35 +140,27 @@ pub(crate) async fn drive(
                 Stop::EndTurn
             };
         }
-        for call in decided.calls {
-            let result = if cancel.is_cancelled() {
-                ToolResult::Cancelled
-            } else {
-                ctx.events.send(Event::Slip {
-                    call: call.id.clone(),
-                    tool: call.name.clone(),
-                    error: ctx.seats.unknown_tool.clone(),
-                });
-                ToolResult::Error {
-                    name: ctx.seats.unknown_tool.clone(),
-                    message: format!(
-                        "unknown_tool: no tool named `{}` is registered — answer without calling it",
-                        call.name
-                    ),
-                }
-            };
-            last = run
-                .append_path(EntryBody::Tool(ToolEntry {
-                    call: call.id,
-                    result,
-                }))
-                .await?;
+        let calls = run
+            .calls(&decided.entry, decided.calls, cancel, &mut repeats)
+            .await?;
+        last = calls.last;
+        match calls.halt {
+            Some(Halt::Stop(stop)) => break stop,
+            Some(Halt::Fail(error)) => {
+                run.sync().await?;
+                return Err(error);
+            }
+            Some(Halt::Turn) | None => {}
         }
         if cancel.is_cancelled() {
             break Stop::Cancelled;
         }
-        // M0 registers no tool, so no call of the turn was usable: the turn is a slip (design §6.2).
-        slips = slips.saturating_add(1);
+        // A turn whose every call was `unknown_tool` or `bad_arguments` is a slip (design §6.2).
+        slips = if calls.usable {
+            0
+        } else {
+            slips.saturating_add(1)
+        };
         if slips >= limits.slips {
             break Stop::SlipLimit;
         }
@@ -145,6 +175,13 @@ enum Sending {
     Answered(Box<Completion>),
     /// The engine refused or failed, after the retries it gets.
     Failed(EngineError),
+    /// The engine could not read the model's call (design §6.3).
+    Unreadable {
+        /// The engine's error, as sent.
+        error: ServerError,
+        /// What arrived before it.
+        answer: Answer,
+    },
     /// The engine refused the request as longer than its context.
     ContextFull(ServerError),
     /// The token fired during a retry's wait; nothing more was sent.
@@ -162,11 +199,11 @@ struct Decided {
 }
 
 /// One run over a session's state.
-struct Run<'s, 'c> {
+pub(super) struct Run<'s, 'c> {
     /// The session's state.
-    state: &'s mut State,
+    pub(super) state: &'s mut State,
     /// What the run reads besides.
-    ctx: &'c Ctx<'c>,
+    pub(super) ctx: &'c Ctx<'c>,
     /// Whether the run wrote an entry not yet synced.
     wrote: bool,
 }
@@ -203,16 +240,67 @@ impl Run<'_, '_> {
 
     /// Appends a path entry at the tip and moves the projection and the tally over it.
     async fn append_path(&mut self, body: EntryBody) -> Result<Arc<Entry>, JournalError> {
+        self.append_path_as(body, Durability::Written).await
+    }
+
+    /// Appends a path entry as [`Run::append_path`] does, with `durability`: a synced append makes every earlier
+    /// line durable too.
+    pub(super) async fn append_path_as(
+        &mut self,
+        body: EntryBody,
+        durability: Durability,
+    ) -> Result<Arc<Entry>, JournalError> {
         let entry = self.entry(body);
-        let entry = self
-            .state
-            .journal
-            .append(entry, Durability::Written)
-            .await?;
-        self.wrote = true;
+        let entry = self.state.journal.append(entry, durability).await?;
+        self.wrote = durability == Durability::Written;
         self.state.projection.push(Arc::clone(&entry))?;
         self.state.requests.advance(&entry);
         Ok(entry)
+    }
+
+    /// Appends a side entry (`started`, `policy`) off the tip, synced: it and every line before it are durable.
+    pub(super) async fn append_side(
+        &mut self,
+        body: EntryBody,
+    ) -> Result<Arc<Entry>, JournalError> {
+        let entry = self.entry(body);
+        let entry = self.state.journal.append(entry, Durability::Synced).await?;
+        self.wrote = false;
+        Ok(entry)
+    }
+
+    /// Writes the `policy` entry the session's calls run under (design §3.1, §7.5), when it lists tools and its
+    /// journal's last start entry says otherwise: the first run, or a harness with another approver or environment.
+    async fn policy_start(&mut self) -> Result<(), JournalError> {
+        let Some(seat) = &self.ctx.seats.tools else {
+            return Ok(());
+        };
+        if self.state.tools.toolbox().is_none() {
+            return Ok(());
+        }
+        let recorded = self
+            .state
+            .journal
+            .tree()
+            .entries()
+            .iter()
+            .rev()
+            .find_map(|entry| {
+                if let EntryBody::Policy(policy) = &entry.body
+                    && let PolicyEvent::Start { .. } = &policy.event
+                {
+                    return Some(&policy.event);
+                }
+                None
+            });
+        if recorded == Some(&seat.start) {
+            return Ok(());
+        }
+        self.append_side(EntryBody::Policy(PolicyEntry {
+            event: seat.start.clone(),
+        }))
+        .await?;
+        Ok(())
     }
 
     /// Syncs the run's last entry, when it wrote one not yet synced (design §6.2: the run's last entry is synced
@@ -266,6 +354,12 @@ impl Run<'_, '_> {
             let after = match retry::next(&error, retried, &seats.limits.retries) {
                 Next::Retry(after) => after,
                 Next::ContextFull(error) => return Sending::ContextFull(error),
+                Next::Unreadable(sent) => {
+                    return Sending::Unreadable {
+                        answer: error.partial().cloned().unwrap_or_default(),
+                        error: sent,
+                    };
+                }
                 Next::Fail => return Sending::Failed(error),
             };
             retried = retried.saturating_add(1);
@@ -405,6 +499,55 @@ impl Run<'_, '_> {
             verdict: Verdict::NotReported,
         });
         Ok(Some(entry))
+    }
+}
+
+impl Run<'_, '_> {
+    /// Journals an answer the engine could not read as a `refused` entry, off the path (design §3.1, §6.3), and
+    /// records its request; its turn ends [`TurnEnd::Refused`].
+    async fn refused(
+        &mut self,
+        turn: u32,
+        sent: Sent,
+        answer: Answer,
+        error: &ServerError,
+    ) -> Result<Arc<Entry>, RunError> {
+        let tally = self.state.requests.tip();
+        let parent = self.tip();
+        let prior = Prior {
+            digest: sent.digest,
+            messages: sent.messages,
+            prompt: None,
+            reasoning_after_user: tally.reasoning_after_user,
+            users: tally.users,
+        };
+        let engine = sent.engine.clone();
+        let entry = self.entry(EntryBody::Refused(RefusedEntry {
+            request: sent,
+            answer,
+            error: error.clone(),
+        }));
+        let entry = self
+            .state
+            .journal
+            .append(entry, Durability::Written)
+            .await?;
+        self.wrote = true;
+        self.state.requests.record(&engine, prior, parent, None);
+        self.ctx.events.send(Event::TurnEnded {
+            turn,
+            entry: entry.id,
+            end: TurnEnd::Refused {
+                error: error.clone(),
+            },
+            usage: Usage {
+                reused: Reused::NotReported,
+                completion: None,
+            },
+            reread: None,
+            verdict: Verdict::NotReported,
+        });
+        Ok(entry)
     }
 }
 

@@ -6,14 +6,15 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::error::{RunError, SessionError};
-use super::harness::Limits;
+use super::harness::{Limits, ToolSeat};
 use super::input::{RunEnd, UserInput};
 use super::requests::Requests;
 use super::timer::Timer;
+use super::tools::SessionTools;
 use super::turn::{self, Ctx};
 use crate::clock::Clock;
 use crate::engine::{CancellationToken, Engine, EngineId};
-use crate::entry::{Entry, EntryBody, ErrorName, HeaderEntry, Kind};
+use crate::entry::{Entry, EntryBody, HeaderEntry, Kind};
 use crate::events::{Channel, Event, EventStream, Refusal, RunStart};
 use crate::facts::{EngineFacts, Facts};
 use crate::ids::{Ids, SessionId};
@@ -22,6 +23,7 @@ use crate::projection::Projection;
 use crate::store::Store;
 use crate::units::Tokens;
 use crate::wire::{RequestFields, Temperature};
+use crate::workfolder::WorkFolder;
 
 /// What every session of a harness uses.
 pub(crate) struct Seats {
@@ -41,8 +43,8 @@ pub(crate) struct Seats {
     pub(crate) facts: Facts,
     /// The run's limits.
     pub(crate) limits: Limits,
-    /// `unknown_tool`, the error a call to an unregistered tool gets.
-    pub(crate) unknown_tool: ErrorName,
+    /// The tools sessions may list.
+    pub(crate) tools: Option<ToolSeat>,
 }
 
 /// A session's state: its journal, the active path's projection, what it sent, and what its requests go with.
@@ -59,6 +61,8 @@ pub(crate) struct State {
     pub(crate) facts: EngineFacts,
     /// The fields every request sends.
     pub(crate) fields: RequestFields,
+    /// The tools the session lists.
+    pub(crate) tools: SessionTools,
 }
 
 impl State {
@@ -68,6 +72,7 @@ impl State {
         engine: Arc<dyn Engine>,
         fields: RequestFields,
         facts: &Facts,
+        tools: SessionTools,
     ) -> Result<Self, JournalError> {
         let projection = Projection::new(journal.tree().path())?;
         let requests = Requests::from_tree(journal.tree());
@@ -78,10 +83,19 @@ impl State {
             requests,
             engine,
             fields,
+            tools,
         })
     }
 
-    /// Reads the journal again and repairs it, then rebuilds the projection and the requests from it.
+    /// Whether the last run's future was dropped before the journal was whole again: inside a write (the journal is
+    /// unsettled), or while a call of the path's last answer had no `tool` entry yet (waiting for its approval or
+    /// running).
+    fn interrupted(&self) -> bool {
+        self.journal.is_unsettled() || self.projection.waiting().is_some()
+    }
+
+    /// Reads the journal again and repairs it, then rebuilds the projection, the requests and the tools' gate (whose
+    /// "always" answers are the journal's) from it.
     async fn settle(&mut self, seats: &Seats) -> Result<Repair, JournalError> {
         let repair = self
             .journal
@@ -89,6 +103,11 @@ impl State {
             .await?;
         self.projection = Projection::new(self.journal.tree().path())?;
         self.requests = Requests::from_tree(self.journal.tree());
+        self.tools = SessionTools::opened(
+            seats.tools.as_ref(),
+            self.journal.tree(),
+            self.tools.work().clone(),
+        );
         Ok(repair)
     }
 }
@@ -143,6 +162,7 @@ impl Session {
         header: HeaderEntry,
         engine: Arc<dyn Engine>,
         fields: RequestFields,
+        tools: SessionTools,
     ) -> Result<Self, SessionError> {
         let root = Entry {
             id: seats.ids.entry(),
@@ -151,12 +171,16 @@ impl Session {
             body: EntryBody::Header(header),
         };
         let journal = Journal::create(Arc::clone(&seats.store), id, root).await?;
-        let state = State::new(journal, engine, fields, &seats.facts)?;
+        let state = State::new(journal, engine, fields, &seats.facts, tools)?;
         Ok(Self::with(seats, id, state))
     }
 
-    /// Opens session `id`, repairing it; a repair is the first event the first reader reads.
-    pub(crate) async fn open(seats: &Arc<Seats>, id: SessionId) -> Result<Self, SessionError> {
+    /// Opens session `id`, repairing it, its tools over `work`; a repair is the first event the first reader reads.
+    pub(crate) async fn open(
+        seats: &Arc<Seats>,
+        id: SessionId,
+        work: WorkFolder,
+    ) -> Result<Self, SessionError> {
         let (journal, repair) = Journal::open(
             Arc::clone(&seats.store),
             id,
@@ -190,7 +214,8 @@ impl Session {
             last_fields.and_then(|last| last.max_tokens),
             last_fields.and_then(|last| last.temperature),
         );
-        let state = State::new(journal, engine, fields, &seats.facts)?;
+        let tools = SessionTools::opened(seats.tools.as_ref(), journal.tree(), work);
+        let state = State::new(journal, engine, fields, &seats.facts, tools)?;
         let session = Self::with(seats, id, state);
         if !repair.is_clean() {
             session.inner.events.send(repaired(repair));
@@ -225,20 +250,24 @@ impl Session {
     }
 
     /// Appends `input` at the active path's end (merged into a user message there, design §3.4) and runs it to its end:
-    /// model turns until an answer without calls, a limit or the token.
+    /// model turns, each answer's calls answered in order, until an answer without calls, a limit or the token.
     ///
     /// # Errors
     ///
     /// [`RunError::Busy`] while another run is on (nothing is written); [`RunError::Engine`],
-    /// [`RunError::ContextFull`] and [`RunError::Journal`] when the run fails, after journaling what it wrote.
+    /// [`RunError::ContextFull`], [`RunError::Unreadable`], [`RunError::ApprovalTransport`] and
+    /// [`RunError::Journal`] when the run fails, after journaling what it wrote and answering every call of the last
+    /// answer.
     ///
     /// # Cancel safety
     ///
     /// When `cancel` fires, the run ends [`super::Stop::Cancelled`] with what is journaled per state (the module's
     /// table): before a request nothing more; while waiting or streaming a `partial` entry; after an answer its entry,
-    /// with its calls answered `cancelled`. Dropped at any await, nothing more is written than what had been, a write
-    /// in flight lands whole, torn or not at all, and the session's next call (or the next open) repairs the journal
-    /// before it runs.
+    /// with its calls answered `cancelled`; while the host is asked, the request withdrawn and the calls `cancelled`;
+    /// while a tool runs, its process group ended and the calls `cancelled`. Dropped at any await, nothing more is
+    /// written than what had been, a write in flight lands whole, torn or not at all, a host's request is dropped and a
+    /// running command's process group is ended; the session's next call (or the next open) repairs the journal before
+    /// it runs, a call with a `started` entry settled `interrupted` and never run again.
     pub async fn prompt(
         &self,
         input: UserInput,
@@ -274,9 +303,9 @@ impl Session {
             return Err(RunError::Busy { session });
         };
         let seats = self.inner.seats.as_ref();
-        // A run future dropped inside a write left the journal unsettled: the one await of an M0 run that follows a
-        // change (design §3.3: the repair at the next call). Every other await follows no write.
-        if state.journal.is_unsettled() {
+        // A run future dropped inside a write, or while a call waited for its approval or ran, left the journal
+        // unsettled or a call without its `tool` entry (design §3.3: the repair at the next call).
+        if state.interrupted() {
             let repair = state.settle(seats).await?;
             if !repair.is_clean() {
                 self.inner.events.send(repaired(repair));

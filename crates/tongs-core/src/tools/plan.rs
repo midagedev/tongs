@@ -129,6 +129,31 @@ pub enum KeyPart {
     },
 }
 
+impl KeyPart {
+    /// Reads back the text [`KeyPart`]'s `Display` writes (`process:<command>`, `write:<tool>:<root>`, ...), as a
+    /// `policy` entry keeps it; `None` for any other text. A tool name holds no `:`, so the text after the tool is the
+    /// root, host or class whole, and a command is everything after `process:`.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let (kind, rest) = text.split_once(':')?;
+        if kind == "process" {
+            return Some(Self::Process {
+                command: rest.to_owned(),
+            });
+        }
+        let (tool, what) = rest.split_once(':')?;
+        let tool = ToolName::new(tool).ok()?;
+        let what = what.to_owned();
+        match kind {
+            "read" => Some(Self::Read { tool, root: what }),
+            "write" => Some(Self::Write { tool, root: what }),
+            "network" => Some(Self::Network { tool, host: what }),
+            "host" => Some(Self::Host { tool, class: what }),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for KeyPart {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

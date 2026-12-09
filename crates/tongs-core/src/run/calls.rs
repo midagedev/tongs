@@ -1,0 +1,511 @@
+//! The calls of one answer (design §6.2, §6.4, §7.3, D13). Each call, in order: the repeat rule; the tool looked up,
+//! its arguments checked against its schema and the call planned (the work-folder limit answers here, before any
+//! approval); the approval gate, asking the host when the policy says so; for a call with an effect beyond reading,
+//! a `started` entry, synced, before the effect; the run with the token; the `tool` entry, synced after an effect.
+//!
+//! What becomes of the rest of a turn's calls when one stops it:
+//!
+//! | the call | it gets | the later calls get | the run |
+//! |---|---|---|---|
+//! | the token fired before it, while it was asked about, or while it ran | `cancelled` (or its output, if it finished) | `cancelled` | ends `cancelled` |
+//! | rejected by the host, now or by an earlier "reject always" | `rejected` | `not_run` | goes on: the model reads both |
+//! | the approver could not be reached | `not_run` | `not_run` | fails `approval_transport` |
+//! | the same call again after the model was told it repeats | `not_run` | `not_run` | ends `repeat_limit` |
+//!
+//! A call tongs cannot run (`unknown_tool`, `bad_arguments`) is a slip; one that failed, was refused by the work
+//! folder or was rejected is the model's next input and counts for the repeat rule (design §6.4). Nothing is ever
+//! rewound (D5).
+
+use std::sync::Arc;
+
+use super::error::RunError;
+use super::input::Stop;
+use super::repeats::{Check, Repeats};
+use super::turn::Run;
+use crate::engine::{Call, CancellationToken};
+use crate::entry::{
+    Entry, EntryBody, ErrorName, NameError, PolicyEntry, PolicyEvent, StartedEntry, ToolEntry,
+    ToolResult,
+};
+use crate::events::{ApprovalAnswer, CallOutcome, Event, Refusal, Wait, preview};
+use crate::ids::EntryId;
+use crate::store::Durability;
+use crate::tools::{
+    Admission, Allowance, ApprovalError, ApprovalRequest, Effect, Judgment, Prepared, ToolError,
+    Toolbox,
+};
+use crate::units::{Bytes, Millis};
+
+/// What stops the rest of a turn's calls.
+pub(super) enum Halt {
+    /// The rest are `not_run`; the run goes on (a rejection).
+    Turn,
+    /// The run stops: the rest are `cancelled` when it was cancelled, else `not_run`.
+    Stop(Stop),
+    /// The run fails: the rest are `not_run`.
+    Fail(RunError),
+}
+
+/// What a turn's calls came to.
+pub(super) struct Calls {
+    /// The last `tool` entry.
+    pub(super) last: Arc<Entry>,
+    /// Whether any call was usable: a turn with none is a slip.
+    pub(super) usable: bool,
+    /// What stopped the rest, when something did.
+    pub(super) halt: Option<Halt>,
+}
+
+/// One call answered.
+struct Answered {
+    /// Its `tool` entry.
+    entry: Arc<Entry>,
+    /// Whether it was usable: neither `unknown_tool` nor `bad_arguments`.
+    usable: bool,
+    /// What it stopped, if anything.
+    halt: Option<Halt>,
+}
+
+impl Answered {
+    /// A call that was usable and stopped nothing.
+    const fn on(entry: Arc<Entry>) -> Self {
+        Self {
+            entry,
+            usable: true,
+            halt: None,
+        }
+    }
+}
+
+/// A named error a call is answered with: its name, the text the model reads after the name, the text a person reads.
+struct Named {
+    /// The name the `tool` entry carries.
+    name: ErrorName,
+    /// What the model reads after `<name>: ` (the tool message writes the name first).
+    for_model: String,
+    /// `<name>: <what> — <next step>`, for a person.
+    refusal: Refusal,
+}
+
+impl Named {
+    /// `error`'s name and texts.
+    fn of(error: &ToolError) -> Result<Self, NameError> {
+        let name = ErrorName::new(error.name())?;
+        let text = error.for_model();
+        let for_model = text
+            .strip_prefix(error.name())
+            .and_then(|rest| rest.strip_prefix(": "))
+            .unwrap_or(&text)
+            .to_owned();
+        Ok(Self {
+            name,
+            for_model,
+            refusal: Refusal::of(error),
+        })
+    }
+
+    /// The repeat rule's: the call was not run again (design §6.2).
+    fn repeat() -> Result<Self, NameError> {
+        Ok(Self {
+            name: ErrorName::new(REPEAT_BLOCKED)?,
+            for_model: REPEAT_FOR_MODEL.to_owned(),
+            refusal: Refusal::of(&REPEAT_FOR_PERSON),
+        })
+    }
+}
+
+/// The name of a call the repeat rule did not run.
+const REPEAT_BLOCKED: &str = "repeat_blocked";
+/// What the model reads of it.
+const REPEAT_FOR_MODEL: &str = "this call, with these arguments, gave the same result twice in a row, so it was not \
+     run again; use the result you have or change the call. The same call once more ends the run.";
+/// What a person reads of it.
+const REPEAT_FOR_PERSON: &str = "repeat_blocked: the model made the same call with the same result twice in a row, \
+     so it was not run again — the same call once more ends the run";
+
+/// A call the gate let through: the toolbox it runs in, its plan and how it was allowed.
+struct Admitted {
+    /// The session's toolbox.
+    toolbox: Arc<Toolbox>,
+    /// The planned call.
+    prepared: Prepared,
+    /// How it was let through.
+    allowance: Allowance,
+}
+
+/// How an approval request was answered, as the call goes on.
+enum Asked {
+    /// Run it.
+    Allowed(Allowance),
+    /// The host rejected it.
+    Rejected(String),
+    /// The token fired or the host withdrew the request.
+    Withdrawn,
+    /// No answer could be had.
+    Failed(String),
+}
+
+impl Run<'_, '_> {
+    /// Answers each of `calls`, which the assistant entry `assistant` made, in order (design §6.2: one at a time).
+    pub(super) async fn calls(
+        &mut self,
+        assistant: &Arc<Entry>,
+        calls: Vec<Call>,
+        cancel: &CancellationToken,
+        repeats: &mut Repeats,
+    ) -> Result<Calls, RunError> {
+        let mut last = Arc::clone(assistant);
+        let mut usable = false;
+        let mut halt = None;
+        for call in calls {
+            let answered = match &halt {
+                Some(Halt::Stop(Stop::Cancelled)) => {
+                    let outcome = CallOutcome::Cancelled { took: None };
+                    let entry = self
+                        .finish(&call, ToolResult::Cancelled, outcome, false)
+                        .await?;
+                    Answered::on(entry)
+                }
+                Some(Halt::Turn | Halt::Stop(_) | Halt::Fail(_)) => {
+                    let entry = self
+                        .finish(&call, ToolResult::NotRun, CallOutcome::NotRun, false)
+                        .await?;
+                    Answered::on(entry)
+                }
+                None => self.call(assistant.id, &call, cancel, repeats).await?,
+            };
+            last = answered.entry;
+            if halt.is_none() {
+                usable |= answered.usable;
+                halt = answered.halt;
+            }
+        }
+        Ok(Calls { last, usable, halt })
+    }
+
+    /// Answers one call: the repeat rule, the plan, the approval, then the run.
+    async fn call(
+        &mut self,
+        assistant: EntryId,
+        call: &Call,
+        cancel: &CancellationToken,
+        repeats: &mut Repeats,
+    ) -> Result<Answered, RunError> {
+        if cancel.is_cancelled() {
+            let outcome = CallOutcome::Cancelled { took: None };
+            let entry = self
+                .finish(call, ToolResult::Cancelled, outcome, false)
+                .await?;
+            return Ok(Answered {
+                halt: Some(Halt::Stop(Stop::Cancelled)),
+                ..Answered::on(entry)
+            });
+        }
+        match repeats.check(call) {
+            Check::Run => {}
+            Check::Block => {
+                repeats.told();
+                self.ctx.events.send(Event::RepeatBlocked {
+                    call: call.id.clone(),
+                    tool: call.name.clone(),
+                });
+                let entry = self.failed(call, Named::repeat()?, None, false).await?;
+                return Ok(Answered::on(entry));
+            }
+            Check::Stop => {
+                let entry = self
+                    .finish(call, ToolResult::NotRun, CallOutcome::NotRun, false)
+                    .await?;
+                return Ok(Answered {
+                    halt: Some(Halt::Stop(Stop::RepeatLimit)),
+                    ..Answered::on(entry)
+                });
+            }
+        }
+        let Some(toolbox) = self.state.tools.toolbox() else {
+            let unknown = ToolError::UnknownTool {
+                name: call.name.as_str().to_owned(),
+            };
+            return self.not_planned(call, &unknown, repeats).await;
+        };
+        let prepared = match toolbox.prepare(call.name.as_str(), &call.arguments) {
+            Ok(prepared) => prepared,
+            Err(error) => return self.not_planned(call, &error, repeats).await,
+        };
+        self.ctx.events.send(Event::CallPlanned {
+            call: call.id.clone(),
+            tool: call.name.clone(),
+            effects: prepared.plan().effects().to_vec(),
+        });
+        let allowance = match toolbox.gate().judge(prepared.plan()) {
+            Judgment::Settled(Admission::Allowed(allowance)) => allowance,
+            Judgment::Settled(Admission::Rejected { why, remembered }) => {
+                return self.rejected(call, why, remembered, repeats).await;
+            }
+            Judgment::Ask(request) => match self.ask(&toolbox, call, request, cancel).await {
+                Asked::Allowed(allowance) => allowance,
+                Asked::Rejected(why) => return self.rejected(call, why, false, repeats).await,
+                Asked::Withdrawn => {
+                    let outcome = CallOutcome::Cancelled { took: None };
+                    let entry = self
+                        .finish(call, ToolResult::Cancelled, outcome, false)
+                        .await?;
+                    return Ok(Answered {
+                        halt: Some(Halt::Stop(Stop::Cancelled)),
+                        ..Answered::on(entry)
+                    });
+                }
+                Asked::Failed(detail) => {
+                    let entry = self
+                        .finish(call, ToolResult::NotRun, CallOutcome::NotRun, false)
+                        .await?;
+                    return Ok(Answered {
+                        halt: Some(Halt::Fail(RunError::ApprovalTransport { detail })),
+                        ..Answered::on(entry)
+                    });
+                }
+            },
+        };
+        let admitted = Admitted {
+            toolbox,
+            prepared,
+            allowance,
+        };
+        self.execute(assistant, call, admitted, cancel, repeats)
+            .await
+    }
+
+    /// Asks the host about `request` (design §7.3): the request and its wait as events, then the answer.
+    async fn ask(
+        &self,
+        toolbox: &Toolbox,
+        call: &Call,
+        request: ApprovalRequest,
+        cancel: &CancellationToken,
+    ) -> Asked {
+        let request = Arc::new(request);
+        self.ctx.events.send(Event::ApprovalRequested {
+            call: call.id.clone(),
+            request: Arc::clone(&request),
+        });
+        self.ctx.events.send(Event::Waiting {
+            wait: Wait::Approval {
+                call: call.id.clone(),
+            },
+            since: self.ctx.seats.clock.now(),
+        });
+        let (asked, answer) = match toolbox.gate().ask(&request, cancel).await {
+            Ok(Admission::Allowed(allowance)) => (
+                Asked::Allowed(allowance.clone()),
+                ApprovalAnswer::Allowed(allowance),
+            ),
+            Ok(Admission::Rejected { why, .. }) => (
+                Asked::Rejected(why.clone()),
+                ApprovalAnswer::Rejected { why },
+            ),
+            Err(ApprovalError::Cancelled) => (Asked::Withdrawn, ApprovalAnswer::Withdrawn),
+            Err(ApprovalError::Transport { detail }) => {
+                let refusal = Refusal::of(&ApprovalError::Transport {
+                    detail: detail.clone(),
+                });
+                (Asked::Failed(detail), ApprovalAnswer::Failed { refusal })
+            }
+        };
+        self.ctx.events.send(Event::ApprovalDecided {
+            call: call.id.clone(),
+            answer,
+        });
+        asked
+    }
+
+    /// Runs an admitted call: its "always" key as `policy` entries, its `started` entry when it has an effect beyond
+    /// reading (both synced), the tool with the token, and its `tool` entry (synced after an effect).
+    async fn execute(
+        &mut self,
+        assistant: EntryId,
+        call: &Call,
+        admitted: Admitted,
+        cancel: &CancellationToken,
+        repeats: &mut Repeats,
+    ) -> Result<Answered, RunError> {
+        let Admitted {
+            toolbox,
+            prepared,
+            allowance,
+        } = admitted;
+        if let Allowance::Always(key) = &allowance {
+            for part in key.parts() {
+                self.append_side(EntryBody::Policy(PolicyEntry {
+                    event: PolicyEvent::Always {
+                        tool: call.name.clone(),
+                        key: part.to_string(),
+                    },
+                }))
+                .await?;
+            }
+        }
+        let effectful = prepared
+            .plan()
+            .effects()
+            .iter()
+            .any(|effect| !matches!(effect, Effect::Read(_)));
+        if effectful {
+            self.append_side(EntryBody::Started(StartedEntry {
+                entry: assistant,
+                call: call.id.clone(),
+            }))
+            .await?;
+        }
+        let since = self.ctx.seats.clock.now();
+        self.ctx.events.send(Event::CallStarted {
+            call: call.id.clone(),
+            tool: call.name.clone(),
+            allowance,
+        });
+        self.ctx.events.send(Event::Waiting {
+            wait: Wait::Tool {
+                call: call.id.clone(),
+            },
+            since,
+        });
+        let ran = toolbox.run(prepared, cancel).await;
+        let took = Millis::new(self.ctx.seats.clock.now().get().saturating_sub(since.get()));
+        match ran {
+            Ok(output) => {
+                let exit = output.exit();
+                let text = output.into_text();
+                let outcome = CallOutcome::Output {
+                    exit,
+                    bytes: Bytes::of_len(text.len()),
+                    preview: preview(&text),
+                    took,
+                };
+                let result = ToolResult::Output { text, exit };
+                repeats.record(call, &result);
+                let entry = self.finish(call, result, outcome, effectful).await?;
+                Ok(Answered::on(entry))
+            }
+            Err(ToolError::Cancelled { .. }) => {
+                let outcome = CallOutcome::Cancelled { took: Some(took) };
+                let entry = self
+                    .finish(call, ToolResult::Cancelled, outcome, effectful)
+                    .await?;
+                Ok(Answered {
+                    halt: Some(Halt::Stop(Stop::Cancelled)),
+                    ..Answered::on(entry)
+                })
+            }
+            Err(error) => {
+                let named = Named::of(&error)?;
+                repeats.record(call, &error_result(&named));
+                let entry = self.failed(call, named, Some(took), effectful).await?;
+                Ok(Answered::on(entry))
+            }
+        }
+    }
+
+    /// Answers a call refused before any approval: a slip for `unknown_tool` and `bad_arguments` (design §6.4), the
+    /// model's next input for any other refusal (`outside_work_folder`, `not_granted`, the tool's own).
+    async fn not_planned(
+        &mut self,
+        call: &Call,
+        error: &ToolError,
+        repeats: &mut Repeats,
+    ) -> Result<Answered, RunError> {
+        let named = Named::of(error)?;
+        let slip = matches!(
+            error,
+            ToolError::UnknownTool { .. } | ToolError::BadArguments { .. }
+        );
+        if slip {
+            self.ctx.events.send(Event::Slip {
+                call: call.id.clone(),
+                tool: call.name.clone(),
+                error: named.name.clone(),
+            });
+        }
+        repeats.record(call, &error_result(&named));
+        let entry = self.failed(call, named, None, false).await?;
+        Ok(Answered {
+            usable: !slip,
+            ..Answered::on(entry)
+        })
+    }
+
+    /// Answers a call the host rejected; the turn's later calls are not run (the module's table).
+    async fn rejected(
+        &mut self,
+        call: &Call,
+        why: String,
+        remembered: bool,
+        repeats: &mut Repeats,
+    ) -> Result<Answered, RunError> {
+        let result = ToolResult::Rejected {
+            why: Some(why.clone()),
+        };
+        repeats.record(call, &result);
+        let outcome = CallOutcome::Rejected { why, remembered };
+        let entry = self.finish(call, result, outcome, false).await?;
+        Ok(Answered {
+            halt: Some(Halt::Turn),
+            ..Answered::on(entry)
+        })
+    }
+
+    /// Writes a call's named error as its `tool` entry.
+    async fn failed(
+        &mut self,
+        call: &Call,
+        named: Named,
+        took: Option<Millis>,
+        synced: bool,
+    ) -> Result<Arc<Entry>, RunError> {
+        let result = error_result(&named);
+        let outcome = CallOutcome::Failed {
+            error: named.name,
+            refusal: named.refusal,
+            took,
+        };
+        self.finish(call, result, outcome, synced).await
+    }
+
+    /// Writes `call`'s `tool` entry, synced when `synced` (the call had an effect), and sends its
+    /// [`Event::CallFinished`].
+    async fn finish(
+        &mut self,
+        call: &Call,
+        result: ToolResult,
+        outcome: CallOutcome,
+        synced: bool,
+    ) -> Result<Arc<Entry>, RunError> {
+        let durability = if synced {
+            Durability::Synced
+        } else {
+            Durability::Written
+        };
+        let entry = self
+            .append_path_as(
+                EntryBody::Tool(ToolEntry {
+                    call: call.id.clone(),
+                    result,
+                }),
+                durability,
+            )
+            .await?;
+        self.ctx.events.send(Event::CallFinished {
+            call: call.id.clone(),
+            tool: call.name.clone(),
+            entry: entry.id,
+            outcome,
+        });
+        Ok(entry)
+    }
+}
+
+/// The `tool` entry's result for a named error.
+fn error_result(named: &Named) -> ToolResult {
+    ToolResult::Error {
+        name: named.name.clone(),
+        message: named.for_model.clone(),
+    }
+}

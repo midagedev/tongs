@@ -25,7 +25,7 @@ mod toolbox;
 
 pub use approval::{
     Admission, AllowAll, Allowance, ApprovalError, ApprovalGate, ApprovalPolicy, ApprovalRequest,
-    Approver, Decision, DenyAll, ReadPolicy, Scripted,
+    Approver, Decision, DenyAll, Judgment, ReadPolicy, Scripted,
 };
 pub use cx::{FileLimits, ShellConfig, ShellEnv, ToolCx};
 pub use error::ToolError;

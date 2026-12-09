@@ -6,14 +6,20 @@ use super::error::{ConfigError, SessionError};
 use super::retry::Retries;
 use super::session::{Seats, Session};
 use super::timer::{Timer, TokioTimer};
+use super::tools::SessionTools;
 use crate::clock::{Clock, SystemClock};
 use crate::engine::{Engine, EngineId};
-use crate::entry::{ErrorName, HeaderEntry, Why};
+use crate::entry::{ApproverKind, EnvName, HeaderEntry, PolicyEvent, Why};
 use crate::facts::{EngineFacts, Facts};
 use crate::ids::{Ids, SessionId};
 use crate::store::Store;
+use crate::tools::{
+    ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, Registry, ShellConfig, ToolCx,
+    Toolbox,
+};
 use crate::units::Tokens;
 use crate::wire::{RenderSettings, Temperature, WireProfile};
+use crate::workfolder::WorkFolder;
 
 /// How many events a reader may fall behind before it loses the oldest: from 1 to [`EventCapacity::MAX`]. The ring
 /// rounds it up to a power of two.
@@ -64,7 +70,8 @@ pub struct Limits {
     pub turns: u32,
     /// Turns in a row with no usable call where one was due before the run ends [`super::Stop::SlipLimit`].
     pub slips: u32,
-    /// Identical results of one identical call in a row before the call is not run again (from M2a).
+    /// Identical results of one identical call in a row before the call is not run again; the next identical call
+    /// after that ends the run [`super::Stop::RepeatLimit`].
     pub repeats: u32,
     /// The event ring's capacity.
     pub events: EventCapacity,
@@ -109,6 +116,115 @@ pub struct HarnessConfig {
     facts: Facts,
     /// The run's limits.
     limits: Limits,
+    /// The tools sessions may list, and how their calls are approved and run.
+    tools: Option<Toolset>,
+}
+
+/// The tools a harness offers its sessions and how their calls are approved and run (design §7, §11.1): the registry
+/// a session's tool names are taken from, the host's approver and policy, the executor seat `shell` starts commands
+/// on, and the tools' limits. A session lists some of the tools by name ([`SessionSpec::tools`]); each session has
+/// its own approval gate, so an "always" answer covers that session only.
+pub struct Toolset {
+    /// The tools, in the order a session's list keeps when it names them in that order.
+    registry: Registry,
+    /// Who decides what asks.
+    approver: Arc<dyn Approver>,
+    /// Which effects ask.
+    policy: ApprovalPolicy,
+    /// Where commands run.
+    executor: Arc<dyn Executor>,
+    /// The file tools' limits.
+    files: FileLimits,
+    /// The shell's environment, timeouts and output cap.
+    shell: ShellConfig,
+}
+
+impl Toolset {
+    /// The tools of `registry`, approved by `approver` under the default policy (a `Read` inside a granted root runs,
+    /// every other effect asks), commands run on `executor`, with the default limits and an empty shell environment.
+    #[must_use]
+    pub fn new(
+        registry: Registry,
+        approver: Arc<dyn Approver>,
+        executor: Arc<dyn Executor>,
+    ) -> Self {
+        Self {
+            registry,
+            approver,
+            policy: ApprovalPolicy::default(),
+            executor,
+            files: FileLimits::default(),
+            shell: ShellConfig::default(),
+        }
+    }
+
+    /// Sets which effects ask.
+    #[must_use]
+    pub fn policy(mut self, policy: ApprovalPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Sets the file tools' limits.
+    #[must_use]
+    pub fn file_limits(mut self, files: FileLimits) -> Self {
+        self.files = files;
+        self
+    }
+
+    /// Sets the shell's environment, timeouts and output cap.
+    #[must_use]
+    pub fn shell(mut self, shell: ShellConfig) -> Self {
+        self.shell = shell;
+        self
+    }
+
+    /// The registry the session's tools are taken from.
+    pub(crate) fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    /// A toolbox of `registry` over `work`, with a fresh gate: no "always" answer yet.
+    pub(crate) fn toolbox(&self, registry: Registry, work: WorkFolder) -> Toolbox {
+        let cx = ToolCx::new(work, Arc::clone(&self.executor))
+            .with_file_limits(self.files.clone())
+            .with_shell(self.shell.clone());
+        Toolbox::new(
+            registry,
+            cx,
+            ApprovalGate::new(Arc::clone(&self.approver), self.policy),
+        )
+    }
+
+    /// The `policy` entry a session's calls run under (design §3.1, §7.5): the approver, and the names, never the
+    /// values, of the variables `shell` gets.
+    fn start(&self) -> Result<PolicyEvent, ConfigError> {
+        let env = self
+            .shell
+            .env
+            .names()
+            .map(EnvName::new)
+            .collect::<Result<Vec<_>, _>>()?;
+        // The approver kinds a `policy` entry names: an allow-all approver, or one that asks the host. The label is
+        // the approver's own word for itself (`allow_all`, `terminal`, ...).
+        let approver = if self.approver.label() == ALLOW_ALL {
+            ApproverKind::AllowAll
+        } else {
+            ApproverKind::Ask
+        };
+        Ok(PolicyEvent::Start { approver, env })
+    }
+}
+
+/// The label of [`crate::tools::AllowAll`].
+const ALLOW_ALL: &str = "allow_all";
+
+/// What a harness keeps of its [`Toolset`].
+pub(crate) struct ToolSeat {
+    /// The tools and their seats.
+    pub(crate) set: Toolset,
+    /// The `policy` entry their calls run under.
+    pub(crate) start: PolicyEvent,
 }
 
 impl std::fmt::Debug for HarnessConfig {
@@ -137,7 +253,16 @@ impl HarnessConfig {
             engines: Vec::new(),
             facts: Facts::new(),
             limits: Limits::default(),
+            tools: None,
         }
+    }
+
+    /// Sets the tools sessions may list (from M2a). Without it a session lists none, and every call the model makes
+    /// is answered `unknown_tool`.
+    #[must_use]
+    pub fn tools(mut self, tools: Toolset) -> Self {
+        self.tools = Some(tools);
+        self
     }
 
     /// Adds an engine; the first added is the default a session runs on.
@@ -177,7 +302,7 @@ impl HarnessConfig {
 }
 
 /// What a new session is made with (design §6.1): the header's system text, render settings and wire profile, the
-/// engine, and the request fields every turn sends. Tools and granted roots come with M2a.
+/// engine, the request fields every turn sends, the tools it lists and the folders they may touch.
 #[derive(Clone, Debug, Default)]
 pub struct SessionSpec {
     /// The system text; empty sends no system message.
@@ -192,6 +317,10 @@ pub struct SessionSpec {
     max_tokens: Option<Tokens>,
     /// `temperature` for every request.
     temperature: Option<Temperature>,
+    /// The harness's tools the session lists, in header order.
+    tools: Vec<String>,
+    /// The granted folders; `None` grants none.
+    work: Option<WorkFolder>,
 }
 
 impl SessionSpec {
@@ -242,6 +371,26 @@ impl SessionSpec {
         self.temperature = Some(temperature);
         self
     }
+
+    /// Lists the harness's tools named `names`, in this order: the header's `tools`, fixed for the session's life
+    /// (design §7.6). A tool not listed is unknown to the model.
+    #[must_use]
+    pub fn tools<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.tools = names.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Grants `work`'s folders to the session's tools. Without it no folder is granted: a file tool's call and a
+    /// command are refused `not_granted`, listed all the same (design §7.6).
+    #[must_use]
+    pub fn work(mut self, work: WorkFolder) -> Self {
+        self.work = Some(work);
+        self
+    }
 }
 
 /// Makes and opens sessions over one set of seats and engines (design §6.1). Cloning shares them.
@@ -257,15 +406,13 @@ impl std::fmt::Debug for Harness {
     }
 }
 
-/// The name of the error a call to a tool that is not registered gets (design §6.2).
-const UNKNOWN_TOOL: &str = "unknown_tool";
-
 impl Harness {
     /// A harness over `config`.
     ///
     /// # Errors
     ///
-    /// [`ConfigError::NoEngine`]; [`ConfigError::DuplicateEngine`] when two engines share an `EngineId`.
+    /// [`ConfigError::NoEngine`]; [`ConfigError::DuplicateEngine`] when two engines share an `EngineId`;
+    /// [`ConfigError::Name`] for a shell variable name a `policy` entry cannot hold.
     pub fn new(config: HarnessConfig) -> Result<Self, ConfigError> {
         let Some(first) = config.engines.first().map(Arc::clone) else {
             return Err(ConfigError::NoEngine);
@@ -278,6 +425,13 @@ impl Harness {
                 });
             }
         }
+        let tools = match config.tools {
+            Some(set) => Some(ToolSeat {
+                start: set.start()?,
+                set,
+            }),
+            None => None,
+        };
         Ok(Self {
             seats: Arc::new(Seats {
                 store: config.store,
@@ -288,17 +442,18 @@ impl Harness {
                 engines: config.engines,
                 facts: config.facts,
                 limits: config.limits,
-                unknown_tool: ErrorName::new(UNKNOWN_TOOL)?,
+                tools,
             }),
         })
     }
 
-    /// Makes a session from `spec`: its journal holds one `header` (`why: start`), and the session holds its lock.
+    /// Makes a session from `spec`: its journal holds one `header` (`why: start`) with the listed tools' specs, and
+    /// the session holds its lock.
     ///
     /// # Errors
     ///
-    /// [`SessionError::UnknownEngine`] when the spec names an engine the harness lacks; [`SessionError::Journal`]
-    /// when the store refuses.
+    /// [`SessionError::UnknownEngine`] when the spec names an engine the harness lacks; [`SessionError::Tools`] for a
+    /// tool name the harness lacks or lists twice; [`SessionError::Journal`] when the store refuses.
     ///
     /// # Cancel safety
     ///
@@ -312,9 +467,14 @@ impl Harness {
                 .ok_or_else(|| SessionError::UnknownEngine { engine: id.clone() })?,
             None => Arc::clone(&self.seats.first),
         };
+        let tools = SessionTools::listed(
+            self.seats.tools.as_ref(),
+            &spec.tools,
+            spec.work.unwrap_or_else(WorkFolder::none),
+        )?;
         let header = HeaderEntry {
             system: spec.system,
-            tools: None,
+            tools: tools.specs()?,
             settings: spec.settings,
             wire: spec.wire,
             why: Why::Start,
@@ -326,6 +486,7 @@ impl Harness {
             header,
             engine,
             fields,
+            tools,
         )
         .await
     }
@@ -343,7 +504,27 @@ impl Harness {
     ///
     /// Dropped, the lock is released; the repair is idempotent, so the next open finishes it.
     pub async fn open_session(&self, id: &SessionId) -> Result<Session, SessionError> {
-        Session::open(&self.seats, *id).await
+        Session::open(&self.seats, *id, WorkFolder::none()).await
+    }
+
+    /// Opens session `id` as [`Harness::open_session`] does, granting `work`'s folders to its tools: a journal holds
+    /// no folder, so a host that reopens a session with tools names its folders again. The session's tools are the
+    /// ones its header lists, by name, out of the harness's (a name the harness lacks is answered `unknown_tool`);
+    /// the "always" answers its `policy` entries hold are given again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Harness::open_session`].
+    ///
+    /// # Cancel safety
+    ///
+    /// As [`Harness::open_session`]: dropped, the lock is released and nothing is granted; the repair is idempotent.
+    pub async fn open_session_with(
+        &self,
+        id: &SessionId,
+        work: WorkFolder,
+    ) -> Result<Session, SessionError> {
+        Session::open(&self.seats, *id, work).await
     }
 }
 
