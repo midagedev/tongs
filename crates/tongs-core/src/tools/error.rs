@@ -1,0 +1,340 @@
+//! `ToolError`: every way a tool call is refused or fails, by name (R3, design §12).
+//!
+//! Each variant has two texts. `Display` is for a person: `<name>: <what> — <next step>`, printed as is by the CLI and
+//! sent by ACP. [`ToolError::for_model`] is for the model: one sentence, what happened and what to do next, written
+//! so a small local model can act on it.
+
+use std::io;
+
+use thiserror::Error;
+
+use super::approval::ApprovalError;
+use super::output::ToolOutput;
+use super::seam::Bytes;
+use super::shell::ExecError;
+use crate::workfolder::WorkFolderError;
+
+/// How many line numbers an ambiguous edit names.
+// PIN(2026-12-09): design value; enough for a model to pick one place to widen, few enough to stay one line.
+pub(crate) const AMBIGUOUS_LINES_SHOWN: usize = 5;
+
+/// A refusal or failure of a tool call.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum ToolError {
+    /// No registered tool has this name.
+    #[error("unknown_tool: no tool is named {name:?} — call one of the tools listed")]
+    UnknownTool {
+        /// The name the call used, as received.
+        name: String,
+    },
+    /// Two tools were registered under one name.
+    #[error(
+        "duplicate_tool: a tool named {name:?} is already registered — give each tool one name"
+    )]
+    DuplicateTool {
+        /// The name.
+        name: String,
+    },
+    /// A tool name outside the rule.
+    #[error(
+        "bad_tool_name: {name:?} is not a tool name — use 1 to 64 lowercase letters, digits and underscores, starting with a letter"
+    )]
+    BadToolName {
+        /// The text.
+        name: String,
+    },
+    /// A tool's schema is malformed.
+    #[error(
+        "bad_schema: the schema of {tool} is unusable at {at} ({detail}) — fix the tool's schema"
+    )]
+    BadSchema {
+        /// The tool.
+        tool: String,
+        /// Where in the schema, as a JSON pointer.
+        at: String,
+        /// What is wrong.
+        detail: String,
+    },
+    /// The arguments break the tool's schema or cannot be read.
+    #[error(
+        "bad_arguments: {tool}: {detail} — send the call again with arguments that match the schema"
+    )]
+    BadArguments {
+        /// The tool.
+        tool: String,
+        /// What is wrong, as the parser found it.
+        detail: String,
+    },
+    /// The work-folder limit refused a path.
+    #[error(transparent)]
+    WorkFolder(#[from] WorkFolderError),
+    /// The approval hook failed or was cancelled.
+    #[error(transparent)]
+    Approval(#[from] ApprovalError),
+    /// The executor could not run a command.
+    #[error(transparent)]
+    Exec(#[from] ExecError),
+    /// The host or the user refused the call.
+    #[error(
+        "rejected: the call to {tool} was not allowed ({why}) — do not repeat it; ask the user or choose another way"
+    )]
+    Rejected {
+        /// The tool.
+        tool: String,
+        /// The reason the host gave, as given.
+        why: String,
+    },
+    /// A path names nothing.
+    #[error("not_found: {path} does not exist — check the name with list")]
+    NotFound {
+        /// The path as shown to the model.
+        path: String,
+    },
+    /// A directory was named where a file is needed.
+    #[error("not_a_file: {path} is not a file — name a file inside it")]
+    NotAFile {
+        /// The path as shown to the model.
+        path: String,
+    },
+    /// A file was named where a directory is needed.
+    #[error("not_a_directory: {path} is not a directory — name a directory")]
+    NotADirectory {
+        /// The path as shown to the model.
+        path: String,
+    },
+    /// The destination is taken.
+    #[error("already_exists: {path} already exists — choose another name")]
+    AlreadyExists {
+        /// The path as shown to the model.
+        path: String,
+    },
+    /// The file is not UTF-8 text.
+    #[error("not_text: {path} is not UTF-8 text — this tool works on text files only")]
+    NotText {
+        /// The path as shown to the model.
+        path: String,
+    },
+    /// The file is over the size a tool handles whole.
+    #[error(
+        "file_too_large: {path} has {bytes} and the limit is {limit} — use grep to find the part you need"
+    )]
+    FileTooLarge {
+        /// The path as shown to the model.
+        path: String,
+        /// Its size.
+        bytes: Bytes,
+        /// The limit.
+        limit: Bytes,
+    },
+    /// The content to write is over the limit.
+    #[error(
+        "content_too_large: the content has {bytes} and the limit is {limit} — write less, or split it across files"
+    )]
+    ContentTooLarge {
+        /// Its size.
+        bytes: Bytes,
+        /// The limit.
+        limit: Bytes,
+    },
+    /// An edit's old text is nowhere in the file.
+    #[error(
+        "no_match: the text to replace is not in {path} — read the file again and copy the text exactly"
+    )]
+    NoMatch {
+        /// The path as shown to the model.
+        path: String,
+    },
+    /// An edit's old text is in more than one place.
+    #[error(
+        "ambiguous_match: the text to replace is in {count} places in {path} — add surrounding lines so it matches one place"
+    )]
+    AmbiguousMatch {
+        /// The path as shown to the model.
+        path: String,
+        /// How many places.
+        count: usize,
+        /// The first lines they start on, up to five, 1-based.
+        lines: Vec<usize>,
+    },
+    /// An edit would change nothing.
+    #[error(
+        "no_change: the old and the new text are the same in {path} — send the text you want instead"
+    )]
+    NoChange {
+        /// The path as shown to the model.
+        path: String,
+    },
+    /// A search pattern that is not a regular expression.
+    #[error(
+        "bad_pattern: the pattern is not a valid regular expression ({detail}) — fix it, or set literal to search for the text as written"
+    )]
+    BadPattern {
+        /// The parser's message.
+        detail: String,
+    },
+    /// The call would change or remove a granted root itself.
+    #[error("is_root: {path} is the work folder itself — name something inside it")]
+    IsRoot {
+        /// The path as shown to the model.
+        path: String,
+    },
+    /// A move across two volumes.
+    #[error(
+        "cross_device: {from} and {to} are on different volumes — write the file at the destination instead"
+    )]
+    CrossDevice {
+        /// The source as shown to the model.
+        from: String,
+        /// The destination as shown to the model.
+        to: String,
+    },
+    /// The file system failed.
+    #[error("io_error: {op} {path} failed ({kind}) — check the path and the permissions")]
+    Io {
+        /// What was being done: `read`, `write`, `list` and so on.
+        op: &'static str,
+        /// The path as shown to the model.
+        path: String,
+        /// The kind the operating system reported.
+        kind: io::ErrorKind,
+    },
+    /// The token fired. A tool that has output so far returns it here.
+    #[error("cancelled: the call was cancelled — nothing more was done")]
+    Cancelled {
+        /// What the call had produced when it stopped.
+        partial: Option<ToolOutput>,
+    },
+    /// A feature this platform does not have.
+    #[error("unsupported: {what} is not available on {platform} — use a tool that is")]
+    Unsupported {
+        /// What was asked for.
+        what: &'static str,
+        /// The platform.
+        platform: &'static str,
+    },
+    /// A worker thread of the tool died before it answered.
+    #[error("worker_lost: the tool's worker stopped before it finished — try again")]
+    WorkerLost,
+}
+
+impl ToolError {
+    /// The stable name of the refusal, the first word of its text.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::UnknownTool { .. } => "unknown_tool",
+            Self::DuplicateTool { .. } => "duplicate_tool",
+            Self::BadToolName { .. } => "bad_tool_name",
+            Self::BadSchema { .. } => "bad_schema",
+            Self::BadArguments { .. } => "bad_arguments",
+            Self::WorkFolder(error) => error.name(),
+            Self::Approval(error) => error.name(),
+            Self::Exec(error) => error.name(),
+            Self::Rejected { .. } => "rejected",
+            Self::NotFound { .. } => "not_found",
+            Self::NotAFile { .. } => "not_a_file",
+            Self::NotADirectory { .. } => "not_a_directory",
+            Self::AlreadyExists { .. } => "already_exists",
+            Self::NotText { .. } => "not_text",
+            Self::FileTooLarge { .. } => "file_too_large",
+            Self::ContentTooLarge { .. } => "content_too_large",
+            Self::NoMatch { .. } => "no_match",
+            Self::AmbiguousMatch { .. } => "ambiguous_match",
+            Self::NoChange { .. } => "no_change",
+            Self::BadPattern { .. } => "bad_pattern",
+            Self::IsRoot { .. } => "is_root",
+            Self::CrossDevice { .. } => "cross_device",
+            Self::Io { .. } => "io_error",
+            Self::Cancelled { .. } => "cancelled",
+            Self::Unsupported { .. } => "unsupported",
+            Self::WorkerLost => "worker_lost",
+        }
+    }
+
+    /// The text the model reads: one sentence that says what happened and what to do next, with no pid, no temporary
+    /// path and no time in it, so the same failure is the same bytes.
+    #[must_use]
+    pub fn for_model(&self) -> String {
+        let name = self.name();
+        match self {
+            Self::UnknownTool { name: asked } => {
+                format!(
+                    "{name}: there is no tool named {asked:?}; call one of the tools you were given."
+                )
+            }
+            Self::DuplicateTool { .. } | Self::BadToolName { .. } | Self::BadSchema { .. } => {
+                format!("{name}: this tool cannot be used; tell the user its definition is wrong.")
+            }
+            Self::BadArguments { tool, detail } => format!(
+                "{name}: the arguments of {tool} are wrong ({detail}); send the call again with arguments that match its schema."
+            ),
+            Self::WorkFolder(error) => error.for_model(),
+            Self::Approval(error) => error.for_model(),
+            Self::Exec(error) => error.for_model(),
+            Self::Rejected { tool, why } => format!(
+                "{name}: the user did not allow this call to {tool} ({why}); do not repeat it, ask the user or choose another way."
+            ),
+            Self::NotFound { path } => {
+                format!("{name}: {path} does not exist; check the name with list.")
+            }
+            Self::NotAFile { path } => {
+                format!("{name}: {path} is a directory, not a file; name a file inside it.")
+            }
+            Self::NotADirectory { path } => {
+                format!("{name}: {path} is a file, not a directory; name a directory.")
+            }
+            Self::AlreadyExists { path } => {
+                format!("{name}: {path} already exists; choose another name.")
+            }
+            Self::NotText { path } => {
+                format!("{name}: {path} is not UTF-8 text; this tool works on text files only.")
+            }
+            Self::FileTooLarge { path, bytes, limit } => format!(
+                "{name}: {path} has {bytes} and the limit is {limit}; use grep to find the part you need."
+            ),
+            Self::ContentTooLarge { bytes, limit } => format!(
+                "{name}: the content has {bytes} and the limit is {limit}; write less, or split it across files."
+            ),
+            Self::NoMatch { path } => format!(
+                "{name}: old_text is not in {path}; read the file again and copy old_text exactly, with its spaces and line breaks."
+            ),
+            Self::AmbiguousMatch { path, count, lines } => {
+                let at = lines
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let more = if lines.len() < *count {
+                    " and more"
+                } else {
+                    ""
+                };
+                format!(
+                    "{name}: old_text is in {count} places in {path} (starting on lines {at}{more}); add the lines around the one you mean so it matches once."
+                )
+            }
+            Self::NoChange { path } => format!(
+                "{name}: old_text and new_text are the same, so {path} would not change; send the new text you want."
+            ),
+            Self::BadPattern { detail } => format!(
+                "{name}: the pattern is not a valid regular expression ({detail}); fix it, or set literal to true to search for the text as written."
+            ),
+            Self::IsRoot { path } => {
+                format!("{name}: {path} is the work folder itself; name something inside it.")
+            }
+            Self::CrossDevice { from, to } => format!(
+                "{name}: {from} and {to} are on different volumes; write the file at the destination instead."
+            ),
+            Self::Io { op, path, kind } => {
+                format!(
+                    "{name}: {op} {path} failed ({kind}); check that the path is right and may be used."
+                )
+            }
+            Self::Cancelled { .. } => format!("{name}: the call was cancelled before it finished."),
+            Self::Unsupported { what, platform } => {
+                format!("{name}: {what} is not available on {platform}; use another tool.")
+            }
+            Self::WorkerLost => format!("{name}: the tool stopped before it finished; try again."),
+        }
+    }
+}

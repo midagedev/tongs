@@ -1,0 +1,194 @@
+//! The work folder's error enum (R3): each variant has a name, the text for a person (`<name>: <what> — <next step>`,
+//! design §12) and a separate text for the model.
+
+use std::fmt;
+use std::io;
+
+use thiserror::Error;
+
+use super::lexical::PathFault;
+
+/// Why a granted root cannot be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootFault {
+    /// The root is not an absolute path.
+    NotAbsolute,
+    /// The path is not valid UTF-8.
+    NotUtf8,
+    /// The path names nothing that exists.
+    Missing,
+    /// The path names something that is not a directory.
+    NotADirectory,
+    /// The path is a form the limit refuses.
+    Form(PathFault),
+    /// The file system refused to read it.
+    Unreadable(io::ErrorKind),
+    /// Symbolic links lead in a circle.
+    Loop,
+}
+
+impl fmt::Display for RootFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAbsolute => f.write_str("it is not an absolute path"),
+            Self::NotUtf8 => f.write_str("it is not valid UTF-8"),
+            Self::Missing => f.write_str("it does not exist"),
+            Self::NotADirectory => f.write_str("it is not a directory"),
+            Self::Form(fault) => write!(f, "{fault}"),
+            Self::Unreadable(kind) => write!(f, "it cannot be read: {kind}"),
+            Self::Loop => f.write_str("its symbolic links lead in a circle"),
+        }
+    }
+}
+
+/// A refusal of the work-folder limit.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum WorkFolderError {
+    /// The session granted no folder at all.
+    #[error(
+        "not_granted: no work folder is granted — grant a folder to the session before using this tool"
+    )]
+    NotGranted,
+    /// The path resolves, symlinks followed, to a place under no granted root.
+    #[error(
+        "outside_work_folder: {requested} resolves to {resolved}, which is outside every granted folder ({}) — grant that folder or use a path inside one",
+        .roots.join(", ")
+    )]
+    Outside {
+        /// The path as the call wrote it.
+        requested: String,
+        /// Where it leads.
+        resolved: String,
+        /// The granted roots.
+        roots: Vec<String>,
+    },
+    /// The text is not a path the limit accepts.
+    #[error(
+        "bad_path: {requested:?} cannot be used as a path ({fault}) — send a plain path inside the work folder"
+    )]
+    BadPath {
+        /// The text as the call wrote it.
+        requested: String,
+        /// What is wrong with it.
+        fault: PathFault,
+    },
+    /// A symbolic link in the path points at something that is not a usable path.
+    #[error(
+        "bad_link: the link at {link} points to a form the limit refuses ({fault}) — use the real path instead"
+    )]
+    BadLink {
+        /// The link's own path.
+        link: String,
+        /// What is wrong with its target.
+        fault: PathFault,
+    },
+    /// More symbolic links than one lookup follows.
+    #[error("symlink_loop: {requested} passes through too many symbolic links — use the real path")]
+    SymlinkLoop {
+        /// The path as the call wrote it.
+        requested: String,
+    },
+    /// A file was used where the path needs a directory.
+    #[error(
+        "not_a_directory: {requested} goes through {at}, which is not a directory — fix the path"
+    )]
+    NotADirectory {
+        /// The path as the call wrote it.
+        requested: String,
+        /// The path up to the file.
+        at: String,
+    },
+    /// The path leads somewhere else than when the call was planned.
+    #[error(
+        "path_changed: {requested} leads somewhere else than when the call was approved — plan the call again"
+    )]
+    Changed {
+        /// The path as the call wrote it.
+        requested: String,
+    },
+    /// A granted root cannot be used.
+    #[error(
+        "bad_root: {root} cannot be a work folder because {why} — grant an existing directory by its absolute path"
+    )]
+    BadRoot {
+        /// The root as the host wrote it.
+        root: String,
+        /// Why not.
+        why: RootFault,
+    },
+    /// The file system refused to read a part of the path.
+    #[error(
+        "path_unreadable: {at} could not be read ({kind}) — check that it exists and may be read"
+    )]
+    Unreadable {
+        /// The path the failing call was made on.
+        at: String,
+        /// The kind the operating system reported.
+        kind: io::ErrorKind,
+    },
+}
+
+impl WorkFolderError {
+    /// The stable name of the refusal, the first word of its text.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NotGranted => "not_granted",
+            Self::Outside { .. } => "outside_work_folder",
+            Self::BadPath { .. } => "bad_path",
+            Self::BadLink { .. } => "bad_link",
+            Self::SymlinkLoop { .. } => "symlink_loop",
+            Self::NotADirectory { .. } => "not_a_directory",
+            Self::Changed { .. } => "path_changed",
+            Self::BadRoot { .. } => "bad_root",
+            Self::Unreadable { .. } => "path_unreadable",
+        }
+    }
+
+    /// The text the model reads: one sentence, what happened and what to do. It names the granted folders but not
+    /// where an outside path leads.
+    #[must_use]
+    pub fn for_model(&self) -> String {
+        let name = self.name();
+        match self {
+            Self::NotGranted => format!(
+                "{name}: no folder is available to this session; tell the user a folder must be granted."
+            ),
+            Self::Outside {
+                requested, roots, ..
+            } => format!(
+                "{name}: {requested} is outside the work folder ({}); use a path inside it.",
+                roots.join(", ")
+            ),
+            Self::BadPath { requested, fault } => {
+                format!(
+                    "{name}: {requested:?} cannot be used ({fault}); send a plain path inside the work folder."
+                )
+            }
+            Self::BadLink { link, fault } => {
+                format!(
+                    "{name}: the symbolic link {link} cannot be followed ({fault}); use the real path."
+                )
+            }
+            Self::SymlinkLoop { requested } => {
+                format!(
+                    "{name}: {requested} passes through too many symbolic links; use the real path."
+                )
+            }
+            Self::NotADirectory { requested, at } => {
+                format!(
+                    "{name}: {requested} goes through {at}, which is a file, not a directory; fix the path."
+                )
+            }
+            Self::Changed { requested } => {
+                format!(
+                    "{name}: {requested} now leads somewhere else than when you asked; send the call again."
+                )
+            }
+            Self::BadRoot { root, why } => format!("{name}: {root} cannot be used because {why}."),
+            Self::Unreadable { at, kind } => {
+                format!("{name}: {at} could not be read ({kind}); check that it exists.")
+            }
+        }
+    }
+}

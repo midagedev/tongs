@@ -1,0 +1,228 @@
+//! Plans and their effects: what a call will do, listed before it does it, for the approval hook and the work-folder
+//! limit to read (design §7.1, §7.2).
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use super::name::ToolName;
+use crate::workfolder::WorkPath;
+
+/// One thing a call will do. Paths are [`WorkPath`]s, so each was resolved under a granted root before the plan existed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// Reads a file or a directory.
+    Read(WorkPath),
+    /// Creates or changes a file.
+    Write(WorkPath),
+    /// Moves a file or a directory.
+    Move {
+        /// What moves.
+        from: WorkPath,
+        /// Where it goes.
+        to: WorkPath,
+    },
+    /// Talks to a host over the network.
+    Network {
+        /// The host name.
+        host: String,
+    },
+    /// Starts a process.
+    Process {
+        /// The command text exactly as received.
+        command: String,
+        /// The directory it starts in.
+        cwd: WorkPath,
+    },
+    /// Something only the host can judge (a desktop or app action), named by its class.
+    Host {
+        /// The class of action.
+        class: String,
+    },
+}
+
+impl Effect {
+    /// One line a person reads in an approval prompt: what, and exactly which.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Read(path) => format!("read {}", path.shown()),
+            Self::Write(path) => format!("write {}", path.shown()),
+            Self::Move { from, to } => format!("move {} to {}", from.shown(), to.shown()),
+            Self::Network { host } => format!("network access to {host}"),
+            Self::Process { command, cwd } => format!("run {command:?} in {}", cwd.shown()),
+            Self::Host { class } => format!("host action {class}"),
+        }
+    }
+
+    /// What an "always" for this effect covers, inside `tool`'s calls.
+    fn key_parts(&self, tool: &ToolName) -> Vec<KeyPart> {
+        match self {
+            Self::Read(path) => vec![KeyPart::Read {
+                tool: tool.clone(),
+                root: path.root_path().to_owned(),
+            }],
+            Self::Write(path) => vec![KeyPart::Write {
+                tool: tool.clone(),
+                root: path.root_path().to_owned(),
+            }],
+            Self::Move { from, to } => vec![
+                KeyPart::Write {
+                    tool: tool.clone(),
+                    root: from.root_path().to_owned(),
+                },
+                KeyPart::Write {
+                    tool: tool.clone(),
+                    root: to.root_path().to_owned(),
+                },
+            ],
+            Self::Network { host } => vec![KeyPart::Network {
+                tool: tool.clone(),
+                host: host.clone(),
+            }],
+            Self::Process { command, .. } => vec![KeyPart::Process {
+                command: command.clone(),
+            }],
+            Self::Host { class } => vec![KeyPart::Host {
+                tool: tool.clone(),
+                class: class.clone(),
+            }],
+        }
+    }
+}
+
+/// One thing an "always" covers (design §7.3): the exact command string for a process, never a prefix or a pattern;
+/// the tool and the granted root for a write or a move; the tool and the host for the network.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KeyPart {
+    /// Reads of one tool inside one root.
+    Read {
+        /// The tool.
+        tool: ToolName,
+        /// The granted root, as an absolute path.
+        root: String,
+    },
+    /// Writes and moves of one tool inside one root.
+    Write {
+        /// The tool.
+        tool: ToolName,
+        /// The granted root, as an absolute path.
+        root: String,
+    },
+    /// One host reached by one tool.
+    Network {
+        /// The tool.
+        tool: ToolName,
+        /// The host name.
+        host: String,
+    },
+    /// One command, spelled exactly.
+    Process {
+        /// The command text.
+        command: String,
+    },
+    /// One class of host action by one tool.
+    Host {
+        /// The tool.
+        tool: ToolName,
+        /// The class.
+        class: String,
+    },
+}
+
+impl fmt::Display for KeyPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read { tool, root } => write!(f, "read:{tool}:{root}"),
+            Self::Write { tool, root } => write!(f, "write:{tool}:{root}"),
+            Self::Network { tool, host } => write!(f, "network:{tool}:{host}"),
+            Self::Process { command } => write!(f, "process:{command}"),
+            Self::Host { tool, class } => write!(f, "host:{tool}:{class}"),
+        }
+    }
+}
+
+/// What an "always" answer covers: a sorted set of [`KeyPart`]s, so the same plan always writes the same key (R23).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AlwaysKey(BTreeSet<KeyPart>);
+
+impl AlwaysKey {
+    /// The key of `effects` inside `tool`'s calls.
+    pub(crate) fn of<'a>(tool: &ToolName, effects: impl IntoIterator<Item = &'a Effect>) -> Self {
+        Self(
+            effects
+                .into_iter()
+                .flat_map(|effect| effect.key_parts(tool))
+                .collect(),
+        )
+    }
+
+    /// The parts, in their fixed order.
+    pub fn parts(&self) -> impl Iterator<Item = &KeyPart> {
+        self.0.iter()
+    }
+
+    /// Whether the key covers nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Display for AlwaysKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut first = true;
+        for part in &self.0 {
+            if !first {
+                f.write_str("; ")?;
+            }
+            first = false;
+            write!(f, "{part}")?;
+        }
+        Ok(())
+    }
+}
+
+/// What a tool will do for one call, decided from the model's arguments and no side effect: the arguments as received
+/// (a run reads them again) and the effects the approval hook and the work-folder limit judge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    tool: ToolName,
+    arguments: String,
+    effects: Vec<Effect>,
+}
+
+impl Plan {
+    /// A plan of `tool`'s call with `arguments`, as received, and its `effects`.
+    #[must_use]
+    pub fn new(tool: ToolName, arguments: &str, effects: Vec<Effect>) -> Self {
+        Self {
+            tool,
+            arguments: arguments.to_owned(),
+            effects,
+        }
+    }
+
+    /// The tool the call is for.
+    #[must_use]
+    pub fn tool(&self) -> &ToolName {
+        &self.tool
+    }
+
+    /// The arguments exactly as the server sent them (R24).
+    #[must_use]
+    pub fn arguments(&self) -> &str {
+        &self.arguments
+    }
+
+    /// The effects, in the order the tool lists them.
+    #[must_use]
+    pub fn effects(&self) -> &[Effect] {
+        &self.effects
+    }
+
+    /// Names what an "always" answer to this plan covers (design §7.2, §7.3).
+    #[must_use]
+    pub fn always_key(&self) -> AlwaysKey {
+        AlwaysKey::of(&self.tool, &self.effects)
+    }
+}

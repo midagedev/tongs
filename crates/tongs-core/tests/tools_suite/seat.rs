@@ -1,0 +1,351 @@
+//! The `shell` tool against a scripted executor: what it asks the seat for, and what it does with the events that come
+//! back. No process starts here, so these run the same on every platform.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+use tongs_core::tools::{
+    BoxFuture, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, Millis, RunningCommand,
+    ShellConfig, ShellEnv, ShellTool, Tool, ToolCx,
+};
+use tongs_core::workfolder::WorkFolder;
+
+use crate::support::{TempDir, bounded};
+
+/// What the fake does for one command.
+#[derive(Clone)]
+struct Script {
+    first: Vec<Event>,
+    after_end: Vec<Event>,
+    exit: ExitReport,
+    /// When set, `next` has nothing to say until `end` is called.
+    hang_until_end: bool,
+}
+
+struct Fake {
+    script: Script,
+    requests: Arc<Mutex<Vec<ExecRequest>>>,
+    ends: Arc<AtomicUsize>,
+    refuse: Option<ExecError>,
+}
+
+struct FakeRunning {
+    queue: VecDeque<Event>,
+    after_end: VecDeque<Event>,
+    exit: ExitReport,
+    hang: bool,
+    ended: bool,
+    exited: bool,
+    ends: Arc<AtomicUsize>,
+}
+
+impl Executor for Fake {
+    fn spawn<'a>(
+        &'a self,
+        request: &'a ExecRequest,
+    ) -> BoxFuture<'a, Result<Box<dyn RunningCommand>, ExecError>> {
+        self.requests.lock().expect("lock").push(request.clone());
+        let result: Result<Box<dyn RunningCommand>, ExecError> = match &self.refuse {
+            Some(error) => Err(error.clone()),
+            None => Ok(Box::new(FakeRunning {
+                queue: self.script.first.clone().into(),
+                after_end: self.script.after_end.clone().into(),
+                exit: self.script.exit,
+                hang: self.script.hang_until_end,
+                ended: false,
+                exited: false,
+                ends: Arc::clone(&self.ends),
+            })),
+        };
+        Box::pin(async move { result })
+    }
+}
+
+impl RunningCommand for FakeRunning {
+    fn next(&mut self) -> BoxFuture<'_, Result<Event, ExecError>> {
+        Box::pin(async move {
+            if self.exited {
+                return Err(ExecError::Finished);
+            }
+            loop {
+                if let Some(event) = self.queue.pop_front() {
+                    return Ok(event);
+                }
+                if self.hang && !self.ended {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    continue;
+                }
+                self.exited = true;
+                return Ok(Event::Exited(self.exit));
+            }
+        })
+    }
+
+    fn end(&mut self) -> BoxFuture<'_, Result<(), ExecError>> {
+        Box::pin(async move {
+            self.ends.fetch_add(1, Ordering::SeqCst);
+            self.ended = true;
+            self.queue.extend(self.after_end.drain(..));
+            Ok(())
+        })
+    }
+}
+
+struct Rig {
+    dir: TempDir,
+    cx: ToolCx,
+    tool: ShellTool,
+    requests: Arc<Mutex<Vec<ExecRequest>>>,
+    ends: Arc<AtomicUsize>,
+}
+
+fn rig(test: &str, script: Script, refuse: Option<ExecError>, config: ShellConfig) -> Rig {
+    let dir = TempDir::new(test);
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let ends = Arc::new(AtomicUsize::new(0));
+    let fake = Fake {
+        script,
+        requests: Arc::clone(&requests),
+        ends: Arc::clone(&ends),
+        refuse,
+    };
+    let work = WorkFolder::new([dir.path()]).expect("grant the folder");
+    let cx = ToolCx::new(work, Arc::new(fake)).with_shell(config);
+    Rig {
+        dir,
+        cx,
+        tool: ShellTool::new().expect("spec"),
+        requests,
+        ends,
+    }
+}
+
+fn exits(code: i32, output: &[&[u8]]) -> Script {
+    Script {
+        first: output
+            .iter()
+            .map(|bytes| Event::Output(bytes.to_vec()))
+            .collect(),
+        after_end: Vec::new(),
+        exit: ExitReport::Code(code),
+        hang_until_end: false,
+    }
+}
+
+fn config(env: &[(&str, &str)]) -> ShellConfig {
+    ShellConfig {
+        env: ShellEnv::new(env.iter().copied()),
+        ..ShellConfig::default()
+    }
+}
+
+#[tokio::test]
+async fn the_seat_is_asked_for_sh_dash_c_in_the_planned_folder_with_exactly_the_hosts_environment()
+{
+    let rig = rig(
+        "seat_request",
+        exits(0, &[b"ok\n"]),
+        None,
+        config(&[("A", "1"), ("B", "2")]),
+    );
+    rig.dir.dir("sub");
+    let plan = rig
+        .tool
+        .plan(
+            &json!({"command": "make all", "cwd": "sub"}).to_string(),
+            &rig.cx,
+        )
+        .expect("plans");
+    let report = bounded(
+        "the command",
+        rig.tool.execute(&plan, &rig.cx, &CancellationToken::new()),
+    )
+    .await
+    .expect("runs");
+    assert_eq!(
+        report.render(),
+        "exit_code: 0\nok\n",
+        "the fake's output and exit"
+    );
+    let requests = rig.requests.lock().expect("lock");
+    let request = requests.first().expect("one request");
+    let argv: Vec<&str> = request.argv.iter().map(String::as_str).collect();
+    let want: &[&str] = if cfg!(windows) {
+        &["cmd", "/C", "make all"]
+    } else {
+        &["/bin/sh", "-c", "make all"]
+    };
+    assert_eq!(
+        argv, want,
+        "the command line is one argument to the shell, not split by tongs"
+    );
+    assert_eq!(
+        request.cwd.as_path(),
+        rig.dir.join("sub"),
+        "the directory is the planned one"
+    );
+    assert_eq!(
+        request.env.vars().collect::<Vec<_>>(),
+        [("A", "1"), ("B", "2")],
+        "the host's variables in name order, and no others"
+    );
+}
+
+#[tokio::test]
+async fn output_split_inside_a_character_is_joined_before_it_is_read() {
+    let bytes = "caf\u{e9} \u{1f600} ok\n".as_bytes();
+    let (left, right) = bytes.split_at(4); // inside the two-byte e-acute
+    let (middle, tail) = right.split_at(3); // inside the four-byte emoji
+    let rig = rig(
+        "seat_split",
+        exits(0, &[left, middle, tail]),
+        None,
+        config(&[]),
+    );
+    let plan = rig.tool.plan(r#"{"command":"x"}"#, &rig.cx).expect("plans");
+    let report = bounded(
+        "the command",
+        rig.tool.execute(&plan, &rig.cx, &CancellationToken::new()),
+    )
+    .await
+    .expect("runs");
+    assert_eq!(
+        report.render(),
+        "exit_code: 0\ncaf\u{e9} \u{1f600} ok\n",
+        "whole characters, no replacement marks"
+    );
+    assert!(!report.output.invalid_utf8, "a split is not an error");
+}
+
+#[tokio::test]
+async fn a_timeout_asks_the_seat_to_end_the_group_once_and_still_reads_what_came_after() {
+    let script = Script {
+        first: vec![Event::Output(b"before\n".to_vec())],
+        after_end: vec![Event::Output(b"during-end\n".to_vec())],
+        exit: ExitReport::Signal(15),
+        hang_until_end: true,
+    };
+    let rig = rig(
+        "seat_timeout",
+        script,
+        None,
+        ShellConfig {
+            default_timeout: Millis::new(200),
+            ..config(&[])
+        },
+    );
+    let plan = rig.tool.plan(r#"{"command":"x"}"#, &rig.cx).expect("plans");
+    let report = bounded(
+        "the command",
+        rig.tool.execute(&plan, &rig.cx, &CancellationToken::new()),
+    )
+    .await
+    .expect("runs");
+    assert_eq!(
+        report.ended,
+        Ended::TimedOut,
+        "the timeout, not the signal the fake reports, says why it ended"
+    );
+    assert_eq!(
+        rig.ends.load(Ordering::SeqCst),
+        1,
+        "end was asked for exactly once"
+    );
+    assert!(
+        report.render().ends_with("before\nduring-end\n"),
+        "bytes written while the group ended are in the result: {:?}",
+        report.render()
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_asks_the_seat_to_end_the_group_once() {
+    let script = Script {
+        first: Vec::new(),
+        after_end: Vec::new(),
+        exit: ExitReport::Signal(15),
+        hang_until_end: true,
+    };
+    let rig = rig("seat_cancel", script, None, config(&[]));
+    let plan = rig.tool.plan(r#"{"command":"x"}"#, &rig.cx).expect("plans");
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    let (result, ()) = tokio::join!(
+        bounded(
+            "the cancelled command",
+            rig.tool.execute(&plan, &rig.cx, &cancel)
+        ),
+        async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            trigger.cancel();
+        }
+    );
+    assert_eq!(
+        result.expect("reports").ended,
+        Ended::Cancelled,
+        "cancelled"
+    );
+    assert_eq!(
+        rig.ends.load(Ordering::SeqCst),
+        1,
+        "end was asked for exactly once"
+    );
+}
+
+#[tokio::test]
+async fn a_process_that_ends_by_a_signal_the_tool_did_not_send_is_named_that_way() {
+    let script = Script {
+        first: Vec::new(),
+        after_end: Vec::new(),
+        exit: ExitReport::Signal(11),
+        hang_until_end: false,
+    };
+    let rig = rig("seat_signal", script, None, config(&[]));
+    let plan = rig.tool.plan(r#"{"command":"x"}"#, &rig.cx).expect("plans");
+    let report = bounded(
+        "the command",
+        rig.tool.execute(&plan, &rig.cx, &CancellationToken::new()),
+    )
+    .await
+    .expect("runs");
+    assert_eq!(
+        report.ended,
+        Ended::Signaled { signal: 11 },
+        "a signal that was not ours"
+    );
+    assert_eq!(
+        rig.ends.load(Ordering::SeqCst),
+        0,
+        "and nothing was ended by the tool"
+    );
+}
+
+#[tokio::test]
+async fn a_seat_that_cannot_start_the_command_gives_a_named_error() {
+    let refuse = ExecError::Spawn {
+        program: "/bin/sh".to_owned(),
+        kind: std::io::ErrorKind::PermissionDenied,
+    };
+    let rig = rig("seat_refuse", exits(0, &[]), Some(refuse), config(&[]));
+    let plan = rig.tool.plan(r#"{"command":"x"}"#, &rig.cx).expect("plans");
+    let error = bounded(
+        "the command",
+        rig.tool.execute(&plan, &rig.cx, &CancellationToken::new()),
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(
+        error.name(),
+        "spawn_failed",
+        "the seat's refusal is the call's error, by name"
+    );
+    assert_eq!(
+        error.for_model(),
+        "spawn_failed: /bin/sh could not be started (permission denied); check that the program exists.",
+        "one sentence, with the kind and what to check"
+    );
+}

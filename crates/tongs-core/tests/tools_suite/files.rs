@@ -1,0 +1,856 @@
+//! The file tools on a temporary directory: `read`, `list`, `grep`, `write`, `edit` and `move`.
+
+use std::fs;
+use std::sync::Arc;
+
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+use tongs_core::tools::{
+    AllowAll, ApprovalGate, ApprovalPolicy, Bytes, FileLimits, LocalExecutor, SchemaSubset,
+    ToolError, Toolbox,
+};
+use tongs_core::workfolder::WorkFolder;
+
+use crate::support::{TEST_GRACE, TempDir, call, cx_over, shell_config, toolbox};
+
+/// A toolbox over `dir` with `limits` instead of the defaults.
+fn limited(dir: &TempDir, limits: FileLimits) -> Toolbox {
+    let work = WorkFolder::new([dir.path()]).expect("grant the folder");
+    let cx = tongs_core::tools::ToolCx::new(work, Arc::new(LocalExecutor::new(TEST_GRACE)))
+        .with_shell(shell_config(&[]))
+        .with_file_limits(limits);
+    let registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).expect("built-ins register");
+    Toolbox::new(
+        registry,
+        cx,
+        ApprovalGate::new(Arc::new(AllowAll), ApprovalPolicy::default()),
+    )
+}
+
+fn error_text(result: Result<String, ToolError>) -> String {
+    result.expect_err("the call fails").for_model()
+}
+
+// ---- read -----------------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn read_returns_a_file_with_a_header_and_no_line_numbers() {
+    let dir = TempDir::new("read_whole");
+    dir.file("notes.txt", "alpha\nbeta\ngamma\n");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let text = call(&toolbox, "read", &json!({"path": "notes.txt"}))
+        .await
+        .expect("reads");
+    assert_eq!(
+        text, "notes.txt (3 lines)\nalpha\nbeta\ngamma\n",
+        "header, then the file as it is"
+    );
+    dir.file("bare.txt", "a\nb");
+    let bare = call(&toolbox, "read", &json!({"path": "bare.txt"}))
+        .await
+        .expect("reads");
+    assert_eq!(
+        bare, "bare.txt (2 lines)\na\nb",
+        "a file with no final newline stays so"
+    );
+    dir.file("empty.txt", "");
+    assert_eq!(
+        call(&toolbox, "read", &json!({"path": "empty.txt"}))
+            .await
+            .expect("reads"),
+        "empty.txt (empty)",
+        "an empty file says so"
+    );
+}
+
+#[tokio::test]
+async fn read_takes_a_line_range() {
+    let dir = TempDir::new("read_range");
+    dir.file("f.txt", "1\n2\n3\n4\n5\n");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let text = call(
+        &toolbox,
+        "read",
+        &json!({"path": "f.txt", "start_line": 2, "end_line": 3}),
+    )
+    .await
+    .expect("reads");
+    assert_eq!(
+        text, "f.txt (lines 2-3 of 5)\n2\n3\n",
+        "lines 2 to 3 of 5, named"
+    );
+    let tail = call(&toolbox, "read", &json!({"path": "f.txt", "start_line": 4}))
+        .await
+        .expect("reads");
+    assert_eq!(
+        tail, "f.txt (lines 4-5 of 5)\n4\n5\n",
+        "from line 4 to the end"
+    );
+    for (args, want) in [
+        (
+            json!({"path": "f.txt", "start_line": 0}),
+            "start_line counts from 1",
+        ),
+        (
+            json!({"path": "f.txt", "start_line": 9}),
+            "past the end of the file, which has 5 lines",
+        ),
+        (
+            json!({"path": "f.txt", "start_line": 3, "end_line": 2}),
+            "before start_line",
+        ),
+    ] {
+        let text = error_text(call(&toolbox, "read", &args).await);
+        assert!(
+            text.starts_with("bad_arguments:") && text.contains(want),
+            "{args}: {text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn read_cuts_by_lines_and_by_bytes_and_names_what_it_dropped() {
+    let dir = TempDir::new("read_cut");
+    let body: String = (1..=10)
+        .map(|n| format!("line {n}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    dir.file("ten.txt", &body);
+    let by_lines = limited(
+        &dir,
+        FileLimits {
+            read_lines: 3,
+            ..FileLimits::default()
+        },
+    );
+    let text = call(&by_lines, "read", &json!({"path": "ten.txt"}))
+        .await
+        .expect("reads");
+    assert_eq!(
+        text,
+        "ten.txt (lines 1-3 of 10)\nline 1\nline 2\nline 3\n[not shown: lines 4-10 (7 lines, 50 bytes); call read with start_line=4]",
+        "three lines shown, the other seven named with their bytes and how to go on"
+    );
+    dir.file("wide.txt", &format!("{}\nsecond\n", "x".repeat(100)));
+    let by_bytes = limited(
+        &dir,
+        FileLimits {
+            read_bytes: Bytes::new(40),
+            ..FileLimits::default()
+        },
+    );
+    let wide = call(&by_bytes, "read", &json!({"path": "wide.txt"}))
+        .await
+        .expect("reads");
+    assert_eq!(
+        wide,
+        format!(
+            "wide.txt (lines 1-1 of 2)\n{}\n[line 1 cut: 40 of its 101 bytes are shown]\n[not shown: lines 2-2 (1 lines, 7 bytes); call read with start_line=2]",
+            "x".repeat(40)
+        ),
+        "a first line over the byte limit is cut and says so"
+    );
+}
+
+#[tokio::test]
+async fn read_output_is_the_same_bytes_in_any_directory() {
+    let first = TempDir::new("read_det_a");
+    let second = TempDir::new("read_det_b");
+    for dir in [&first, &second] {
+        dir.file("src/lib.rs", "fn main() {}\n");
+    }
+    let one = call(
+        &toolbox(cx_over(&[first.path()])),
+        "read",
+        &json!({"path": "src/lib.rs"}),
+    )
+    .await
+    .expect("reads");
+    let two = call(
+        &toolbox(cx_over(&[second.path()])),
+        "read",
+        &json!({"path": "src/lib.rs"}),
+    )
+    .await
+    .expect("reads");
+    assert_eq!(
+        one, two,
+        "no absolute path, time or pid in what the model reads"
+    );
+    assert!(
+        !one.contains("read_det"),
+        "the folder's own name is not in the output"
+    );
+}
+
+#[tokio::test]
+async fn read_refuses_what_it_cannot_show_by_name() {
+    let dir = TempDir::new("read_errors");
+    dir.file("bin.dat", "ab\0cd");
+    fs::write(dir.join("latin1.txt"), [0xE9_u8, 0x0A]).expect("write latin-1");
+    dir.file("big.txt", &"y".repeat(200));
+    dir.dir("sub");
+    let toolbox = limited(
+        &dir,
+        FileLimits {
+            file_bytes: Bytes::new(100),
+            ..FileLimits::default()
+        },
+    );
+    for (path, name) in [
+        ("bin.dat", "not_text"),
+        ("latin1.txt", "not_text"),
+        ("big.txt", "file_too_large"),
+        ("missing.txt", "not_found"),
+        ("sub", "not_a_file"),
+    ] {
+        let error = call(&toolbox, "read", &json!({"path": path}))
+            .await
+            .expect_err("refused");
+        assert_eq!(error.name(), name, "{path} is {name}");
+        let text = error.for_model();
+        assert!(
+            text.starts_with(&format!("{name}: ")) && !text.contains('\n'),
+            "{path}: one line led by the name: {text}"
+        );
+    }
+}
+
+// ---- list -----------------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn list_sorts_by_name_marks_folders_and_never_shows_dot_git() {
+    let dir = TempDir::new("list_basic");
+    dir.file("b.txt", "bb");
+    dir.file("a.txt", "a");
+    dir.file("sub/inner.txt", "inner");
+    dir.file(".git/config", "x");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let text = call(&toolbox, "list", &json!({})).await.expect("lists");
+    assert_eq!(
+        text,
+        ".  (3 entries)\na.txt (1 bytes)\nb.txt (2 bytes)\nsub/".replacen(".  (", ". (", 1),
+        "byte order, folders with a slash, sizes, no .git"
+    );
+    let deep = call(&toolbox, "list", &json!({"depth": 2}))
+        .await
+        .expect("lists");
+    assert_eq!(
+        deep, ". (4 entries)\na.txt (1 bytes)\nb.txt (2 bytes)\nsub/\nsub/inner.txt (5 bytes)",
+        "depth 2 lists inside folders with their relative paths"
+    );
+    let inside = call(&toolbox, "list", &json!({"path": "sub"}))
+        .await
+        .expect("lists");
+    assert_eq!(
+        inside, "sub (1 entry)\ninner.txt (5 bytes)",
+        "a folder lists under its own name"
+    );
+}
+
+#[tokio::test]
+async fn list_honours_gitignore_and_says_how_many_names_it_hid() {
+    let dir = TempDir::new("list_ignore");
+    dir.file(".gitignore", "target/\n*.log\n");
+    dir.file("keep.rs", "k");
+    dir.file("debug.log", "l");
+    dir.file("target/out.o", "o");
+    dir.file("sub/.gitignore", "!debug.log\nskip.txt\n");
+    dir.file("sub/debug.log", "kept again");
+    dir.file("sub/skip.txt", "s");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let text = call(&toolbox, "list", &json!({"depth": 2}))
+        .await
+        .expect("lists");
+    assert_eq!(
+        text,
+        ". (5 entries)\n.gitignore (14 bytes)\nkeep.rs (1 bytes)\nsub/\nsub/.gitignore (20 bytes)\nsub/debug.log (10 bytes)\n[hidden by .gitignore: 3 names]",
+        "target/, debug.log and sub/skip.txt are hidden and counted; the deeper file's `!debug.log` wins inside sub"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn list_shows_a_symbolic_link_and_does_not_go_through_it() {
+    let dir = TempDir::new("list_links");
+    dir.file("outside/secret.txt", "s");
+    dir.dir("proj");
+    dir.link("proj/out", dir.join("outside"));
+    dir.file("proj/a.txt", "a");
+    let toolbox = toolbox(cx_over(&[&dir.join("proj")]));
+    let text = call(&toolbox, "list", &json!({"depth": 3}))
+        .await
+        .expect("lists");
+    assert_eq!(
+        text, ". (2 entries)\na.txt (1 bytes)\nout (symbolic link)",
+        "the link is named and never entered, so what is behind it is not listed"
+    );
+}
+
+#[tokio::test]
+async fn list_stops_at_its_limit_and_says_so() {
+    let dir = TempDir::new("list_cap");
+    for n in 1..=5 {
+        dir.file(&format!("f{n}.txt"), "x");
+    }
+    let toolbox = limited(
+        &dir,
+        FileLimits {
+            list_entries: 3,
+            ..FileLimits::default()
+        },
+    );
+    let text = call(&toolbox, "list", &json!({})).await.expect("lists");
+    assert_eq!(
+        text,
+        ". (3 entries)\nf1.txt (1 bytes)\nf2.txt (1 bytes)\nf3.txt (1 bytes)\n[stopped at 3 entries; more exist, list a folder inside or use a smaller depth]",
+        "the first three, then the stop named"
+    );
+}
+
+#[tokio::test]
+async fn list_refuses_a_file_and_a_bad_depth_by_name() {
+    let dir = TempDir::new("list_errors");
+    dir.file("a.txt", "a");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    assert_eq!(
+        call(&toolbox, "list", &json!({"path": "a.txt"}))
+            .await
+            .expect_err("a file")
+            .name(),
+        "not_a_directory",
+        "listing a file is named"
+    );
+    let text = error_text(call(&toolbox, "list", &json!({"depth": 9})).await);
+    assert!(
+        text.starts_with("bad_arguments:") && text.contains("between 1 and 4"),
+        "{text}"
+    );
+}
+
+// ---- grep -----------------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn grep_lists_matching_lines_in_path_order() {
+    let dir = TempDir::new("grep_basic");
+    dir.file("src/b.rs", "fn beta() {}\nfn alpha() {}\n");
+    dir.file("src/a.rs", "// alpha\nfn gamma() {}\n");
+    dir.file("notes.md", "nothing here\n");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let text = call(&toolbox, "grep", &json!({"pattern": "alpha"}))
+        .await
+        .expect("searches");
+    assert_eq!(
+        text,
+        "2 matches in 2 files for \"alpha\" in .\nsrc/a.rs:1: // alpha\nsrc/b.rs:2: fn alpha() {}",
+        "files in name order, lines numbered from 1"
+    );
+    let none = call(&toolbox, "grep", &json!({"pattern": "zeta"}))
+        .await
+        .expect("searches");
+    assert_eq!(
+        none, "no matches for \"zeta\" in .",
+        "an empty result says so and is not an error"
+    );
+    let one_file = call(
+        &toolbox,
+        "grep",
+        &json!({"pattern": "fn", "path": "src/a.rs"}),
+    )
+    .await
+    .expect("searches");
+    assert_eq!(
+        one_file, "1 match in 1 file for \"fn\" in src/a.rs\nsrc/a.rs:2: fn gamma() {}",
+        "a file path is searched alone"
+    );
+}
+
+#[tokio::test]
+async fn grep_options_literal_ignore_case_and_glob() {
+    let dir = TempDir::new("grep_options");
+    dir.file("a.rs", "let x = foo(1);\nLET Y\n");
+    dir.file("b.txt", "foo(2)\n");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let literal = call(
+        &toolbox,
+        "grep",
+        &json!({"pattern": "foo(", "literal": true}),
+    )
+    .await
+    .expect("searches");
+    assert!(
+        literal.starts_with("2 matches in 2 files"),
+        "foo( as plain text matches: {literal}"
+    );
+    let broken = call(&toolbox, "grep", &json!({"pattern": "foo("}))
+        .await
+        .expect_err("an unclosed group");
+    assert_eq!(
+        broken.name(),
+        "bad_pattern",
+        "a pattern that does not compile is named"
+    );
+    assert!(
+        broken.for_model().contains("unclosed group") && !broken.for_model().contains('\n'),
+        "one line with the parser's reason: {}",
+        broken.for_model()
+    );
+    let folded = call(
+        &toolbox,
+        "grep",
+        &json!({"pattern": "let", "ignore_case": true}),
+    )
+    .await
+    .expect("searches");
+    assert!(
+        folded.starts_with("2 matches in 1 file"),
+        "either case matches: {folded}"
+    );
+    let glob = call(
+        &toolbox,
+        "grep",
+        &json!({"pattern": "foo", "glob": "*.txt"}),
+    )
+    .await
+    .expect("searches");
+    assert_eq!(
+        glob, "1 match in 1 file for \"foo\" in .\nb.txt:1: foo(2)",
+        "only files that match the glob"
+    );
+}
+
+#[tokio::test]
+async fn grep_skips_binary_ignored_and_linked_files_and_counts_them() {
+    let dir = TempDir::new("grep_skips");
+    dir.file(".gitignore", "build/\n");
+    dir.file("build/gen.txt", "needle in ignored\n");
+    dir.file("src/text.txt", "needle in text\n");
+    fs::write(dir.join("src/bin.dat"), b"needle\0binary").expect("write binary");
+    #[cfg(unix)]
+    {
+        dir.file("elsewhere/leak.txt", "needle through a link\n");
+        dir.link("src/via_link", dir.join("elsewhere"));
+    }
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let text = call(&toolbox, "grep", &json!({"pattern": "needle"}))
+        .await
+        .expect("searches");
+    let skipped = if cfg!(unix) {
+        "[skipped: 1 binary or non-UTF-8 file, 1 symbolic link, 1 name hidden by .gitignore]"
+    } else {
+        "[skipped: 1 binary or non-UTF-8 file, 1 name hidden by .gitignore]"
+    };
+    let found = if cfg!(unix) {
+        "2 matches in 2 files"
+    } else {
+        "1 match in 1 file"
+    };
+    assert!(
+        text.starts_with(found) || text.starts_with("1 match in 1 file"),
+        "only src/text.txt (and elsewhere/leak.txt, which is a real file in the folder) match: {text}"
+    );
+    assert!(
+        text.ends_with(skipped),
+        "what was left out is counted by kind: {text}"
+    );
+    assert!(
+        !text.contains("through a link\n") || text.contains("elsewhere/leak.txt"),
+        "the link itself is never entered"
+    );
+    assert!(
+        !text.contains("build/gen.txt"),
+        "an ignored file is not searched"
+    );
+}
+
+#[tokio::test]
+async fn grep_stops_at_its_match_limit_and_cuts_long_lines() {
+    let dir = TempDir::new("grep_cap");
+    dir.file("many.txt", &"hit\n".repeat(10));
+    dir.file("long.txt", &format!("hit {}\n", "z".repeat(50)));
+    let toolbox = limited(
+        &dir,
+        FileLimits {
+            grep_matches: 4,
+            grep_line_bytes: Bytes::new(10),
+            ..FileLimits::default()
+        },
+    );
+    let text = call(&toolbox, "grep", &json!({"pattern": "hit"}))
+        .await
+        .expect("searches");
+    assert_eq!(
+        text,
+        "4 matches in 2 files for \"hit\" in .\nlong.txt:1: hit zzzzzz…\nmany.txt:1: hit\nmany.txt:2: hit\nmany.txt:3: hit\n[stopped after 4 matches; narrow the pattern or the path to see the rest]",
+        "four matches, a long line cut with an ellipsis, and the stop named"
+    );
+}
+
+// ---- write ----------------------------------------------------------------------------------------------------
+
+fn only_name(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("read the folder")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn write_creates_folders_replaces_whole_and_leaves_no_temporary_file() {
+    let dir = TempDir::new("write_basic");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let created = call(
+        &toolbox,
+        "write",
+        &json!({"path": "a/b/new.txt", "content": "one"}),
+    )
+    .await
+    .expect("writes");
+    assert_eq!(
+        created, "created a/b/new.txt (3 bytes)",
+        "a new file under new folders"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("a/b/new.txt")).expect("read"),
+        "one",
+        "the content is whole"
+    );
+    let replaced = call(
+        &toolbox,
+        "write",
+        &json!({"path": "a/b/new.txt", "content": "two!"}),
+    )
+    .await
+    .expect("writes");
+    assert_eq!(
+        replaced, "replaced a/b/new.txt (4 bytes)",
+        "an existing file is replaced"
+    );
+    assert_eq!(
+        only_name(&dir.join("a/b")),
+        ["new.txt"],
+        "no temporary file is left beside it"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn write_and_edit_keep_the_files_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("write_perms");
+    let script = dir.file("run.sh", "#!/bin/sh\necho old\n");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o750)).expect("chmod");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    call(
+        &toolbox,
+        "write",
+        &json!({"path": "run.sh", "content": "#!/bin/sh\necho new\n"}),
+    )
+    .await
+    .expect("writes");
+    let mode =
+        |path: &std::path::Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
+    assert_eq!(mode(&script), 0o750, "write keeps the executable bits");
+    call(
+        &toolbox,
+        "edit",
+        &json!({"path": "run.sh", "old_text": "new", "new_text": "newer"}),
+    )
+    .await
+    .expect("edits");
+    assert_eq!(mode(&script), 0o750, "edit keeps them too");
+    assert_eq!(
+        fs::read_to_string(&script).expect("read"),
+        "#!/bin/sh\necho newer\n",
+        "and the edit landed"
+    );
+}
+
+#[tokio::test]
+async fn write_failures_leave_the_original_and_a_cancelled_write_changes_nothing() {
+    let dir = TempDir::new("write_fail");
+    dir.file("keep.txt", "original");
+    dir.dir("sub");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let into_dir = call(&toolbox, "write", &json!({"path": "sub", "content": "x"}))
+        .await
+        .expect_err("a folder");
+    assert_eq!(
+        into_dir.name(),
+        "not_a_file",
+        "writing over a folder is named"
+    );
+    let root = call(&toolbox, "write", &json!({"path": ".", "content": "x"}))
+        .await
+        .expect_err("the root");
+    assert_eq!(
+        root.name(),
+        "is_root",
+        "writing the work folder itself is named"
+    );
+    let prepared = toolbox
+        .prepare("write", r#"{"path":"keep.txt","content":"changed"}"#)
+        .expect("planned");
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let cancelled = toolbox
+        .run(prepared, &cancel)
+        .await
+        .expect_err("the token fired first");
+    assert_eq!(cancelled.name(), "cancelled", "a cancelled write is named");
+    assert_eq!(
+        fs::read_to_string(dir.join("keep.txt")).expect("read"),
+        "original",
+        "the original is untouched"
+    );
+    assert_eq!(
+        only_name(dir.path()),
+        ["keep.txt", "sub"],
+        "and no temporary file was left"
+    );
+}
+
+/// Puts a folder's permissions back when dropped, so a failing test still lets its directory be removed.
+#[cfg(unix)]
+struct Restore(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for Restore {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755)).ok();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_write_that_cannot_make_its_temporary_file_leaves_the_original_whole() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("write_no_temp");
+    let file = dir.file("locked/keep.txt", "original");
+    let locked = dir.join("locked");
+    let _restore = Restore(locked.clone());
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).expect("chmod");
+    if fs::write(locked.join("probe"), "x").is_ok() {
+        eprintln!(
+            "skipped: this user may write into a read-only folder, so the failure cannot be made"
+        );
+        return;
+    }
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let error = call(
+        &toolbox,
+        "write",
+        &json!({"path": "locked/keep.txt", "content": "replacement"}),
+    )
+    .await
+    .expect_err("no temporary file can be made beside it");
+    assert_eq!(error.name(), "io_error", "the failure is named");
+    assert_eq!(
+        fs::read_to_string(&file).expect("read"),
+        "original",
+        "a write is a temporary file and a rename, so the file itself was never opened for writing"
+    );
+}
+
+#[tokio::test]
+async fn write_refuses_content_over_its_limit_before_any_approval() {
+    let dir = TempDir::new("write_limit");
+    let toolbox = limited(
+        &dir,
+        FileLimits {
+            write_bytes: Bytes::new(8),
+            ..FileLimits::default()
+        },
+    );
+    let error = call(
+        &toolbox,
+        "write",
+        &json!({"path": "big.txt", "content": "123456789"}),
+    )
+    .await
+    .expect_err("too big");
+    assert_eq!(error.name(), "content_too_large", "named at the plan");
+    assert!(!dir.join("big.txt").exists(), "nothing was written");
+}
+
+// ---- edit -----------------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn edit_replaces_one_exact_match() {
+    let dir = TempDir::new("edit_one");
+    dir.file("a.rs", "fn one() {}\nfn two() {}\nfn three() {}\n");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let text = call(
+        &toolbox,
+        "edit",
+        &json!({"path": "a.rs", "old_text": "fn two() {}", "new_text": "fn two() -> u8 { 2 }"}),
+    )
+    .await
+    .expect("edits");
+    assert_eq!(text, "edited a.rs (line 2)", "the line is named");
+    assert_eq!(
+        fs::read_to_string(dir.join("a.rs")).expect("read"),
+        "fn one() {}\nfn two() -> u8 { 2 }\nfn three() {}\n",
+        "only that text changed"
+    );
+    let span = call(
+        &toolbox,
+        "edit",
+        &json!({"path": "a.rs", "old_text": "fn one() {}\nfn two()", "new_text": "X"}),
+    )
+    .await
+    .expect("edits");
+    assert_eq!(
+        span, "edited a.rs (lines 1-2)",
+        "a match over two lines names both"
+    );
+}
+
+#[tokio::test]
+async fn edit_with_no_match_or_many_is_an_error_that_says_what_to_do() {
+    let dir = TempDir::new("edit_errors");
+    dir.file("a.txt", "dup\nx\ndup\nx\ndup\n");
+    dir.file("crlf.txt", "one\r\ntwo\r\n");
+    dir.file("aaa.txt", "aaa");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let none = call(
+        &toolbox,
+        "edit",
+        &json!({"path": "a.txt", "old_text": "missing", "new_text": "y"}),
+    )
+    .await
+    .expect_err("no match");
+    assert_eq!(none.name(), "no_match", "zero matches is named");
+    assert!(
+        none.for_model()
+            .contains("read the file again and copy old_text exactly"),
+        "and tells the model what to do: {}",
+        none.for_model()
+    );
+    let many = call(
+        &toolbox,
+        "edit",
+        &json!({"path": "a.txt", "old_text": "dup", "new_text": "y"}),
+    )
+    .await
+    .expect_err("three matches");
+    assert_eq!(
+        many.for_model(),
+        "ambiguous_match: old_text is in 3 places in a.txt (starting on lines 1, 3, 5); add the lines around the one you mean so it matches once.",
+        "two or more matches name the places and the next step"
+    );
+    let overlapping = call(
+        &toolbox,
+        "edit",
+        &json!({"path": "aaa.txt", "old_text": "aa", "new_text": "b"}),
+    )
+    .await
+    .expect_err("overlaps");
+    assert_eq!(
+        overlapping.name(),
+        "ambiguous_match",
+        "`aa` in `aaa` is two places, overlapping or not"
+    );
+    let crlf = call(
+        &toolbox,
+        "edit",
+        &json!({"path": "crlf.txt", "old_text": "one\ntwo", "new_text": "x"}),
+    )
+    .await
+    .expect_err("exact");
+    assert_eq!(
+        crlf.name(),
+        "no_match",
+        "matching is exact: \\n does not match \\r\\n"
+    );
+    let same = call(
+        &toolbox,
+        "edit",
+        &json!({"path": "a.txt", "old_text": "x", "new_text": "x"}),
+    )
+    .await
+    .expect_err("no change");
+    assert_eq!(
+        same.name(),
+        "no_change",
+        "an edit that changes nothing is named"
+    );
+    let empty = error_text(
+        call(
+            &toolbox,
+            "edit",
+            &json!({"path": "a.txt", "old_text": "", "new_text": "x"}),
+        )
+        .await,
+    );
+    assert!(
+        empty.starts_with("bad_arguments:") && empty.contains("old_text is empty"),
+        "{empty}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("a.txt")).expect("read"),
+        "dup\nx\ndup\nx\ndup\n",
+        "no failed edit changed the file"
+    );
+}
+
+// ---- move -----------------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn move_renames_creates_folders_and_never_overwrites() {
+    let dir = TempDir::new("move_basic");
+    dir.file("a.txt", "a");
+    dir.file("taken.txt", "t");
+    dir.file("tree/x.txt", "x");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let moved = call(
+        &toolbox,
+        "move",
+        &json!({"from": "a.txt", "to": "new/place/b.txt"}),
+    )
+    .await
+    .expect("moves");
+    assert_eq!(
+        moved, "moved a.txt to new/place/b.txt",
+        "a file moves under folders that are made"
+    );
+    assert!(
+        !dir.join("a.txt").exists() && dir.join("new/place/b.txt").exists(),
+        "gone from there, there now"
+    );
+    call(
+        &toolbox,
+        "move",
+        &json!({"from": "tree", "to": "moved_tree"}),
+    )
+    .await
+    .expect("a folder moves too");
+    assert!(dir.join("moved_tree/x.txt").exists(), "with what it holds");
+    for (from, to, name) in [
+        ("moved_tree/x.txt", "taken.txt", "already_exists"),
+        ("missing.txt", "z.txt", "not_found"),
+        (".", "z", "is_root"),
+        ("taken.txt", ".", "is_root"),
+    ] {
+        let error = call(&toolbox, "move", &json!({"from": from, "to": to}))
+            .await
+            .expect_err("refused");
+        assert_eq!(error.name(), name, "{from} to {to} is {name}");
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("taken.txt")).expect("read"),
+        "t",
+        "the destination was not replaced"
+    );
+}

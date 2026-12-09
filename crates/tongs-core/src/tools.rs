@@ -1,1 +1,44 @@
 //! Tools: the host-registered interface and the v0 set (design §7).
+//!
+//! A tool is planned, approved and run. [`Tool::plan`] reads the arguments the server sent and lists the call's
+//! [`Effect`]s without a side effect; the [`ApprovalGate`] asks the host about every effect the policy says asks; and
+//! [`Tool::run`] does the work, resolving each path again first. The built-in tools are `read`, `list`, `grep`, `write`,
+//! `edit`, `move` and `shell`, all under the [work-folder limit](crate::workfolder).
+//!
+//! The outputs that enter the model's context are deterministic: the same input gives the same bytes, and every refusal
+//! is a [`ToolError`] with a name, a text for the model and a text for a person.
+
+mod approval;
+mod cx;
+mod error;
+mod files;
+mod name;
+mod output;
+mod plan;
+mod registry;
+mod schema;
+mod seam;
+mod shell;
+mod spec;
+mod support;
+mod toolbox;
+
+pub use approval::{
+    Admission, AllowAll, Allowance, ApprovalError, ApprovalGate, ApprovalPolicy, ApprovalRequest,
+    Approver, Decision, DenyAll, ReadPolicy, Scripted,
+};
+pub use cx::{FileLimits, ShellConfig, ShellEnv, ToolCx};
+pub use error::ToolError;
+pub use files::{EditTool, GrepTool, ListTool, MoveTool, ReadTool, WriteTool};
+pub use name::ToolName;
+pub use output::ToolOutput;
+pub use plan::{AlwaysKey, Effect, KeyPart, Plan};
+pub use registry::{Registry, Tool};
+pub use schema::{Schema, SchemaSubset};
+pub use seam::{BoxFuture, Bytes, Millis};
+pub use shell::{
+    Captured, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, LocalExecutor,
+    RunningCommand, ShellReport, ShellTool,
+};
+pub use spec::ToolSpec;
+pub use toolbox::{Executed, Prepared, Toolbox};

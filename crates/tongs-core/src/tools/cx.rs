@@ -1,0 +1,168 @@
+//! `ToolCx`: what a tool needs from its host to plan and run a call (design §7.1): the work folder, the executor seat
+//! and the limits. A host builds one per session; nothing in it is read from the environment (R18).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::seam::{Bytes, Millis};
+use super::shell::Executor;
+use crate::workfolder::WorkFolder;
+
+/// The exact environment a command gets: the variables the host lists, with their values, and nothing else (design
+/// §7.5). The host decides the values (the CLI reads its own environment for them); tongs-core reads none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellEnv(BTreeMap<String, String>);
+
+impl ShellEnv {
+    /// An environment of `vars`.
+    #[must_use]
+    pub fn new<I, K, V>(vars: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        Self(
+            vars.into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+        )
+    }
+
+    /// The variables, by name.
+    pub fn vars(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
+    /// The names, never the values: what a `policy` entry records.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+}
+
+/// How `shell` runs a command: the host's environment, timeouts and output cap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellConfig {
+    /// The variables the child gets.
+    pub env: ShellEnv,
+    /// The timeout when the call names none.
+    pub default_timeout: Millis,
+    /// The longest timeout a call may have; a model that asks for more gets this, and the result says so.
+    pub max_timeout: Millis,
+    /// The most output bytes a result keeps (head and tail); the rest is named as dropped.
+    pub output_cap: Bytes,
+}
+
+impl Default for ShellConfig {
+    fn default() -> Self {
+        Self {
+            env: ShellEnv::default(),
+            default_timeout: DEFAULT_SHELL_TIMEOUT,
+            max_timeout: MAX_SHELL_TIMEOUT,
+            output_cap: DEFAULT_SHELL_OUTPUT,
+        }
+    }
+}
+
+// PIN(2026-12-09): design values, design §7.5 ("the host's default; a default pinned in code"): a build or a test run
+// fits in two minutes, a model that needs more asks for it and is told the limit; 30 KB of output is about 8k tokens
+// at 4 bytes a token [d].
+const DEFAULT_SHELL_TIMEOUT: Millis = Millis::new(120_000);
+const MAX_SHELL_TIMEOUT: Millis = Millis::new(600_000);
+const DEFAULT_SHELL_OUTPUT: Bytes = Bytes::new(30_000);
+
+/// The limits of the file tools: every output that enters the model's context is bounded (design §7.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileLimits {
+    /// The most bytes `read` returns in one call.
+    pub read_bytes: Bytes,
+    /// The most lines `read` returns in one call.
+    pub read_lines: usize,
+    /// The largest file `read` and `edit` take whole.
+    pub file_bytes: Bytes,
+    /// The most content `write` takes.
+    pub write_bytes: Bytes,
+    /// The most entries `list` returns.
+    pub list_entries: usize,
+    /// The most matches `grep` returns.
+    pub grep_matches: usize,
+    /// The most bytes of a matching line `grep` shows.
+    pub grep_line_bytes: Bytes,
+    /// The largest file `grep` opens; a larger one is counted and skipped.
+    pub grep_file_bytes: Bytes,
+}
+
+impl Default for FileLimits {
+    fn default() -> Self {
+        Self {
+            read_bytes: Bytes::new(30_000),
+            read_lines: 2_000,
+            file_bytes: Bytes::new(8 * 1024 * 1024),
+            write_bytes: Bytes::new(1024 * 1024),
+            list_entries: 200,
+            grep_matches: 100,
+            grep_line_bytes: Bytes::new(300),
+            grep_file_bytes: Bytes::new(4 * 1024 * 1024),
+        }
+    }
+}
+
+/// What a tool reads while it plans and runs: the folder it may touch, where commands run, and the limits.
+#[derive(Clone)]
+pub struct ToolCx {
+    work: WorkFolder,
+    executor: Arc<dyn Executor>,
+    files: FileLimits,
+    shell: ShellConfig,
+}
+
+impl ToolCx {
+    /// A context with the default limits and an empty shell environment.
+    #[must_use]
+    pub fn new(work: WorkFolder, executor: Arc<dyn Executor>) -> Self {
+        Self {
+            work,
+            executor,
+            files: FileLimits::default(),
+            shell: ShellConfig::default(),
+        }
+    }
+
+    /// This context with `files` as the file tools' limits.
+    #[must_use]
+    pub fn with_file_limits(mut self, files: FileLimits) -> Self {
+        self.files = files;
+        self
+    }
+
+    /// This context with `shell` as the shell configuration.
+    #[must_use]
+    pub fn with_shell(mut self, shell: ShellConfig) -> Self {
+        self.shell = shell;
+        self
+    }
+
+    /// The folder the tools may touch.
+    #[must_use]
+    pub fn work(&self) -> &WorkFolder {
+        &self.work
+    }
+
+    /// The seat that starts commands.
+    #[must_use]
+    pub fn executor(&self) -> &Arc<dyn Executor> {
+        &self.executor
+    }
+
+    /// The file tools' limits.
+    #[must_use]
+    pub fn files(&self) -> &FileLimits {
+        &self.files
+    }
+
+    /// The shell configuration.
+    #[must_use]
+    pub fn shell(&self) -> &ShellConfig {
+        &self.shell
+    }
+}

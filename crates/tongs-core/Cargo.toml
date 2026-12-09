@@ -25,7 +25,16 @@ serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std", "raw_value"] }
 # tokio: MIT. `time::timeout` for the connect and first-byte limits (AGENTS.md: async is tokio).
 # Also `rt` for `spawn_blocking` (DirStore's file work) and `sync` for the per-session gate that orders it.
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
+# For the tools: child processes and their pipe, `select!` of a run against its token, `spawn_blocking` for file work.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+# ignore: Unlicense OR MIT (taken as MIT). Its `gitignore` matcher is the one place `.gitignore` rules (negation, anchors,
+# directory-only patterns, `**`) are implemented correctly; `grep` and `list` use the matcher and walk the tree
+# themselves, so order, symlink policy and counts stay tongs's own (design §7.1).
+ignore = { version = "0.4", default-features = false }
+# regex: MIT OR Apache-2.0. The `grep` tool's patterns; linear-time matching, so a model's pattern cannot stall a run.
+regex = { version = "1", default-features = false, features = ["perf", "std", "unicode"] }
+# tokio-util: MIT. `CancellationToken`, the token every `run` takes (design §4.1, §6.2).
+tokio-util = { version = "0.7", default-features = false }
 # hyper-rustls: Apache-2.0 OR ISC OR MIT. The `https` connector over rustls; ring and the platform verifier only, so no
 # aws-lc, no webpki-roots (R35). Chosen over reqwest: `cargo tree | wc -l` on a spike (host target) is 59 for the server-side stack alone, 123 with
 # hyper-rustls and 235 with reqwest.
@@ -41,6 +50,11 @@ tower-service = "0.3"
 ring.workspace = true
 # thiserror: MIT OR Apache-2.0. The error enums' Display and source.
 thiserror = { workspace = true, features = ["std"] }
+
+[target.'cfg(unix)'.dependencies]
+# nix: MIT. `killpg`: ending a process group is a signal to a group id, which std exposes only through `unsafe` libc
+# calls (R1 sends that need to a dependency).
+nix = { version = "0.32", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
 # proptest: MIT OR Apache-2.0. The projection's properties.
