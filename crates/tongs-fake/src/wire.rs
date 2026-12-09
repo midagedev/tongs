@@ -1,49 +1,54 @@
-//! The JSON the fake writes: a chat completion, its stream chunks and the error object. The answers are structs, so
-//! field order is the wire order; the error object is a `json!` map with sorted keys. Both are deterministic (R23).
+//! The JSON the fake writes: a chat completion, its stream chunks, the model list and the error object. The answers are
+//! structs, so field order is the wire order; the error object and the model list are `json!` maps with sorted keys.
+//! Both are deterministic (R23).
+
+use std::time::Duration;
 
 use bytes::Bytes;
 use hyper::StatusCode;
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::prefix::{Counts, Tokens};
-use crate::script::ToolCallReply;
+use crate::answer::{Answer, Piece};
+use crate::config::{CountsMode, DEFAULT_MODEL};
+use crate::held::Measured;
+use crate::script::{ErrorCode, ErrorObject};
+use crate::units::Tokens;
 
 /// The `created` field of every answer: fixed, so recorded answers are byte-deterministic (R18: no clock here).
 const CREATED: u64 = 0;
 
-/// Characters of a text or an argument string sent in one stream event.
-// PIN(2026-12-09): design value; small enough that a short reply spans several events, so a cut lands mid-answer.
-const PIECE_CHARS: usize = 8;
+/// The `owned_by` of a listed model.
+const OWNER: &str = "tongs-fake";
 
 /// An error answer: the status and the OpenAI-style `{"error": {...}}` body it carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ApiError {
     pub(crate) status: StatusCode,
-    kind: &'static str,
-    code: Option<&'static str>,
-    message: String,
+    error: ErrorObject,
     /// The `Allow` header of a 405.
     pub(crate) allow: Option<&'static str>,
+    /// The `Retry-After` header of a scripted refusal.
+    pub(crate) retry_after: Option<Duration>,
 }
 
 impl ApiError {
     /// 400: the request is not a chat request.
     pub(crate) fn invalid_request(message: String) -> Self {
-        Self::new(
+        Self::named(
             StatusCode::BAD_REQUEST,
             "invalid_request_error",
-            Some("invalid_request"),
+            "invalid_request",
             message,
         )
     }
 
     /// 404: no route at this path.
     pub(crate) fn not_found(path: &str) -> Self {
-        Self::new(
+        Self::named(
             StatusCode::NOT_FOUND,
             "invalid_request_error",
-            Some("not_found"),
+            "not_found",
             format!("no route {path}"),
         )
     }
@@ -53,10 +58,10 @@ impl ApiError {
         let message = format!("{method} is not allowed here, use {allow}");
         Self {
             allow: Some(allow),
-            ..Self::new(
+            ..Self::named(
                 StatusCode::METHOD_NOT_ALLOWED,
                 "invalid_request_error",
-                Some("method_not_allowed"),
+                "method_not_allowed",
                 message,
             )
         }
@@ -65,10 +70,10 @@ impl ApiError {
     /// 500: a chat request arrived after the script's last reply.
     pub(crate) fn script_exhausted(answered: usize) -> Self {
         let message = format!("the script holds {answered} replies and all are used");
-        Self::new(
+        Self::named(
             StatusCode::INTERNAL_SERVER_ERROR,
             "tongs_fake_error",
-            Some("script_exhausted"),
+            "script_exhausted",
             message,
         )
     }
@@ -76,47 +81,76 @@ impl ApiError {
     /// 500: the fake could not write its own answer.
     pub(crate) fn internal(source: &serde_json::Error) -> Self {
         let message = format!("the fake could not serialise its answer: {source}");
-        Self::new(
+        Self::named(
             StatusCode::INTERNAL_SERVER_ERROR,
             "tongs_fake_error",
-            Some("serialisation_failed"),
+            "serialisation_failed",
             message,
         )
     }
 
-    /// The error a script asked for: this status and message, no code.
-    pub(crate) fn scripted(status: StatusCode, message: String) -> Self {
-        Self::new(status, "scripted_error", None, message)
-    }
-
-    fn new(
+    /// The error a script asked for.
+    pub(crate) fn scripted(
         status: StatusCode,
-        kind: &'static str,
-        code: Option<&'static str>,
-        message: String,
+        error: ErrorObject,
+        retry_after: Option<Duration>,
     ) -> Self {
         Self {
             status,
-            kind,
-            code,
-            message,
+            error,
             allow: None,
+            retry_after,
         }
     }
 
-    /// The JSON body of this error: OpenAI's `{"error": {"message", "type", "param", "code"}}`, keys in sorted order.
-    pub(crate) fn body(&self) -> Bytes {
-        let body = json!({
-            "error": {
-                "message": self.message,
-                "type": self.kind,
-                "param": null,
-                "code": self.code,
-            }
-        });
-        // `Value`'s `Display` cannot fail on a `String`, so unlike the typed answers this needs no error path.
-        Bytes::from(body.to_string())
+    fn named(status: StatusCode, kind: &str, code: &str, message: String) -> Self {
+        Self::scripted(
+            status,
+            ErrorObject::new(kind, message).with_code(ErrorCode::Text(code.to_owned())),
+            None,
+        )
     }
+
+    /// The JSON body of this error.
+    pub(crate) fn body(&self) -> Bytes {
+        error_json(&self.error)
+    }
+}
+
+/// `{"error": {"code", "message", "param", "type"}}` with keys in sorted order.
+fn error_json(error: &ErrorObject) -> Bytes {
+    let code = match error.code() {
+        Some(ErrorCode::Text(text)) => json!(text),
+        Some(ErrorCode::Number(number)) => json!(number),
+        None => Value::Null,
+    };
+    let body = json!({
+        "error": {
+            "code": code,
+            "message": error.message(),
+            "param": null,
+            "type": error.kind(),
+        }
+    });
+    // `Value`'s `Display` cannot fail on a `String`, so unlike the typed answers this needs no error path.
+    Bytes::from(body.to_string())
+}
+
+/// The event that ends a stream that failed after it began.
+pub(crate) fn error_event(error: &ErrorObject) -> Bytes {
+    let mut event = b"data: ".to_vec();
+    event.extend_from_slice(&error_json(error));
+    event.extend_from_slice(b"\n\n");
+    Bytes::from(event)
+}
+
+/// The body of `GET /v1/models`: the models the server lists.
+pub(crate) fn models_json(models: &[String]) -> Bytes {
+    let data: Vec<Value> = models
+        .iter()
+        .map(|id| json!({"created": CREATED, "id": id, "object": "model", "owned_by": OWNER}))
+        .collect();
+    Bytes::from(json!({"data": data, "object": "list"}).to_string())
 }
 
 /// What every answer of one request shares.
@@ -126,26 +160,38 @@ pub(crate) struct Meta {
     /// The model name echoed from the request.
     pub(crate) model: String,
     /// The prompt's counts.
-    pub(crate) counts: Counts,
+    pub(crate) measured: Measured,
     /// The tokens of the answer.
     pub(crate) completion: Tokens,
+    /// Which counts reach the client.
+    pub(crate) counts: CountsMode,
 }
 
-/// The finish reason of an answer: `tool_calls` when it holds calls, else `stop`.
-fn finish_reason(calls: &[ToolCallReply]) -> &'static str {
-    if calls.is_empty() {
-        "stop"
-    } else {
-        "tool_calls"
+impl Meta {
+    /// The model name of an answer whose request named none.
+    pub(crate) fn model_or_default(model: Option<&str>) -> String {
+        model.unwrap_or(DEFAULT_MODEL).to_owned()
     }
-}
 
-/// The tokens of an answer: its text and, for each call, its name and arguments.
-pub(crate) fn completion_tokens(content: &str, calls: &[ToolCallReply]) -> Tokens {
-    let calls = calls
-        .iter()
-        .map(|call| Tokens::of_render(&call.name) + Tokens::of_render(&call.arguments));
-    Tokens::of_render(content) + calls.sum::<Tokens>()
+    fn usage(&self) -> Option<Usage> {
+        self.counts.has_usage().then(|| Usage {
+            prompt_tokens: self.measured.prompt,
+            completion_tokens: self.completion,
+            total_tokens: self.measured.prompt + self.completion,
+            prompt_tokens_details: PromptDetails {
+                cached_tokens: self.measured.cached,
+            },
+        })
+    }
+
+    /// `prompt_n` is what the server read again, so the prompt is `prompt_n + cache_n` (design §4.1).
+    fn timings(&self) -> Option<Timings> {
+        self.counts.has_timings().then(|| Timings {
+            prompt_n: self.measured.prompt.saturating_sub(self.measured.cached),
+            predicted_n: self.completion,
+            cache_n: self.measured.cached,
+        })
+    }
 }
 
 #[derive(Serialize, Clone, Copy)]
@@ -161,17 +207,15 @@ struct PromptDetails {
     cached_tokens: Tokens,
 }
 
-impl Usage {
-    fn of(meta: &Meta) -> Self {
-        Self {
-            prompt_tokens: meta.counts.prompt,
-            completion_tokens: meta.completion,
-            total_tokens: meta.counts.prompt + meta.completion,
-            prompt_tokens_details: PromptDetails {
-                cached_tokens: meta.counts.cached,
-            },
-        }
-    }
+#[derive(Serialize, Clone, Copy)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "the field names are llama.cpp's own timings keys"
+)]
+struct Timings {
+    prompt_n: Tokens,
+    predicted_n: Tokens,
+    cache_n: Tokens,
 }
 
 // ---- the non-stream answer ----
@@ -183,7 +227,10 @@ struct Completion<'a> {
     created: u64,
     model: &'a str,
     choices: [Choice<'a>; 1],
-    usage: Usage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage: Option<Usage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timings: Option<Timings>,
 }
 
 #[derive(Serialize)]
@@ -197,6 +244,8 @@ struct Choice<'a> {
 struct Message<'a> {
     role: &'static str,
     content: Option<&'a str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    reasoning_content: &'a str,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     tool_calls: Vec<ToolCallOut<'a>>,
 }
@@ -216,12 +265,9 @@ struct FunctionOut<'a> {
 }
 
 /// The JSON of a non-stream answer. `content` is `null` when the answer is calls with no text.
-pub(crate) fn completion_json(
-    meta: &Meta,
-    content: &str,
-    calls: &[ToolCallReply],
-) -> Result<Bytes, serde_json::Error> {
-    let tool_calls = calls
+pub(crate) fn completion_json(meta: &Meta, answer: &Answer) -> Result<Bytes, serde_json::Error> {
+    let tool_calls = answer
+        .calls()
         .iter()
         .map(|call| ToolCallOut {
             id: &call.id,
@@ -233,7 +279,8 @@ pub(crate) fn completion_json(
         })
         .collect();
     // OpenAI sends `null`, not an empty string, for an answer that is calls with no text.
-    let content = (!content.is_empty() || calls.is_empty()).then_some(content);
+    let content =
+        (!answer.content().is_empty() || answer.calls().is_empty()).then_some(answer.content());
     let completion = Completion {
         id: &meta.id,
         object: "chat.completion",
@@ -244,11 +291,13 @@ pub(crate) fn completion_json(
             message: Message {
                 role: "assistant",
                 content,
+                reasoning_content: answer.reasoning(),
                 tool_calls,
             },
-            finish_reason: finish_reason(calls),
+            finish_reason: answer.finish_reason(),
         }],
-        usage: Usage::of(meta),
+        usage: meta.usage(),
+        timings: meta.timings(),
     };
     serde_json::to_vec(&completion).map(Bytes::from)
 }
@@ -264,6 +313,8 @@ struct Chunk<'a> {
     choices: Vec<ChunkChoice<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     usage: Option<Usage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timings: Option<Timings>,
 }
 
 #[derive(Serialize)]
@@ -279,6 +330,8 @@ struct Delta<'a> {
     role: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     content: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_content: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_calls: Option<[ToolCallDelta<'a>; 1]>,
 }
@@ -305,6 +358,7 @@ fn event(
     meta: &Meta,
     choices: Vec<ChunkChoice<'_>>,
     usage: Option<Usage>,
+    timings: Option<Timings>,
 ) -> Result<Bytes, serde_json::Error> {
     let chunk = Chunk {
         id: &meta.id,
@@ -313,6 +367,7 @@ fn event(
         model: &meta.model,
         choices,
         usage,
+        timings,
     };
     let json = serde_json::to_string(&chunk)?;
     Ok(Bytes::from(format!("data: {json}\n\n")))
@@ -326,102 +381,77 @@ fn choice<'a>(delta: Delta<'a>, finish_reason: Option<&'static str>) -> Vec<Chun
     }]
 }
 
-/// `text` in pieces of [`PIECE_CHARS`] characters, split on character boundaries.
-fn pieces(text: &str) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    chars
-        .chunks(PIECE_CHARS)
-        .map(|piece| piece.iter().collect())
-        .collect()
-}
-
-/// The events of an answer from its role chunk to its last delta: the text in pieces, then each call as a header delta
-/// and argument pieces. A stream cut on purpose ends here.
-pub(crate) fn stream_opening(
-    meta: &Meta,
-    content: &str,
-    calls: &[ToolCallReply],
-) -> Result<Vec<Bytes>, serde_json::Error> {
+/// The first event of a stream: the role, with an empty content.
+pub(crate) fn stream_role(meta: &Meta) -> Result<Bytes, serde_json::Error> {
     let first = Delta {
         role: Some("assistant"),
         content: Some(""),
         ..Delta::default()
     };
-    let mut events = vec![event(meta, choice(first, None), None)?];
-    for piece in pieces(content) {
-        events.push(event(
-            meta,
-            choice(
-                Delta {
-                    content: Some(&piece),
-                    ..Delta::default()
-                },
-                None,
-            ),
-            None,
-        )?);
-    }
-    for (index, call) in calls.iter().enumerate() {
-        let header = ToolCallDelta {
-            index,
-            id: Some(&call.id),
-            kind: Some("function"),
-            function: FunctionDelta {
-                name: Some(&call.name),
-                arguments: "",
-            },
-        };
-        events.push(event(
-            meta,
-            choice(
-                Delta {
-                    tool_calls: Some([header]),
-                    ..Delta::default()
-                },
-                None,
-            ),
-            None,
-        )?);
-        for piece in pieces(&call.arguments) {
-            let part = ToolCallDelta {
-                index,
-                id: None,
-                kind: None,
-                function: FunctionDelta {
-                    name: None,
-                    arguments: &piece,
-                },
-            };
-            events.push(event(
-                meta,
-                choice(
-                    Delta {
-                        tool_calls: Some([part]),
-                        ..Delta::default()
-                    },
-                    None,
-                ),
-                None,
-            )?);
-        }
-    }
-    Ok(events)
+    event(meta, choice(first, None), None, None)
 }
 
-/// The events that end an answer: the finish chunk, the usage chunk when asked for, and `[DONE]`.
-pub(crate) fn stream_closing(
-    meta: &Meta,
-    calls: &[ToolCallReply],
-    include_usage: bool,
-) -> Result<Vec<Bytes>, serde_json::Error> {
-    let mut events = vec![event(
-        meta,
-        choice(Delta::default(), Some(finish_reason(calls))),
-        None,
-    )?];
-    if include_usage {
-        events.push(event(meta, Vec::new(), Some(Usage::of(meta)))?);
+/// The event of one delta of the answer.
+pub(crate) fn stream_piece(meta: &Meta, piece: &Piece) -> Result<Bytes, serde_json::Error> {
+    let delta = match piece {
+        Piece::Reasoning(text) => Delta {
+            reasoning_content: Some(text),
+            ..Delta::default()
+        },
+        Piece::Text(text) => Delta {
+            content: Some(text),
+            ..Delta::default()
+        },
+        Piece::CallStart { index, id, name } => call_delta(ToolCallDelta {
+            index: *index,
+            id: Some(id),
+            kind: Some("function"),
+            function: FunctionDelta {
+                name: Some(name),
+                arguments: "",
+            },
+        }),
+        Piece::CallArgs { index, piece } => call_delta(ToolCallDelta {
+            index: *index,
+            id: None,
+            kind: None,
+            function: FunctionDelta {
+                name: None,
+                arguments: piece,
+            },
+        }),
+    };
+    event(meta, choice(delta, None), None, None)
+}
+
+fn call_delta(call: ToolCallDelta<'_>) -> Delta<'_> {
+    Delta {
+        tool_calls: Some([call]),
+        ..Delta::default()
     }
-    events.push(Bytes::from_static(b"data: [DONE]\n\n"));
-    Ok(events)
+}
+
+/// The finish chunk, which carries `timings` when no usage chunk follows it.
+pub(crate) fn stream_finish(
+    meta: &Meta,
+    answer: &Answer,
+    usage_chunk: bool,
+) -> Result<Bytes, serde_json::Error> {
+    let timings = if usage_chunk { None } else { meta.timings() };
+    event(
+        meta,
+        choice(Delta::default(), Some(answer.finish_reason())),
+        None,
+        timings,
+    )
+}
+
+/// The chunk with no choices that carries `usage` (and `timings` when the server sends them), after the finish chunk.
+pub(crate) fn stream_usage(meta: &Meta) -> Result<Bytes, serde_json::Error> {
+    event(meta, Vec::new(), meta.usage(), meta.timings())
+}
+
+/// `[DONE]`.
+pub(crate) fn stream_done() -> Bytes {
+    Bytes::from_static(b"data: [DONE]\n\n")
 }

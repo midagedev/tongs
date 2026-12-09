@@ -1,109 +1,152 @@
 //! What a scripted reply delivers and how that becomes an HTTP response.
 
-use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
+use bytes::Bytes;
+use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, RETRY_AFTER};
 use hyper::{Response, StatusCode};
 
-use crate::body::ScriptedBody;
-use crate::prefix::Counts;
+use crate::answer::Answer;
+use crate::body::{ScriptedBody, Segment};
+use crate::held::Progress;
 use crate::request::ChatRequest;
-use crate::script::{Reply, ToolCallReply};
+use crate::script::ErrorObject;
+use crate::state::Tap;
 use crate::wire::{self, ApiError, Meta};
 
-/// The model name of an answer whose request named none.
-const DEFAULT_MODEL: &str = "tongs-fake";
-
 /// How an answer ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ending {
-    /// The answer is sent whole.
-    Complete,
-    /// The answer is cut off after its first bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ending {
+    /// The answer is sent whole, with its finish chunk and `[DONE]`.
+    Finish,
+    /// The answer's pieces are sent and then the connection is dropped.
     Cut,
+    /// The answer's pieces are sent and then nothing more.
+    Stall,
+    /// The answer's pieces are sent and then an `error` event ends the body.
+    StreamError(ErrorObject),
 }
 
-/// The content of an answer that is not an error: its text, its calls and how it ends.
-#[derive(Debug)]
-pub(crate) struct Delivery {
-    content: String,
-    calls: Vec<ToolCallReply>,
+/// The 200 response for `request`: a JSON body or a server-sent event stream, ending as `ending` says.
+pub(crate) fn answer_response(
+    request: &ChatRequest,
+    meta: &Meta,
+    answer: &Answer,
     ending: Ending,
-}
-
-impl Delivery {
-    /// What `reply` delivers. A scripted error delivers nothing: it comes back as the error to answer with.
-    pub(crate) fn of(reply: Reply) -> Result<Self, ApiError> {
-        match reply {
-            Reply::Text(content) => Ok(Self::new(content, Vec::new(), Ending::Complete)),
-            Reply::ToolCalls { content, calls } => Ok(Self::new(content, calls, Ending::Complete)),
-            Reply::Cut(content) => Ok(Self::new(content, Vec::new(), Ending::Cut)),
-            Reply::Error { status, message } => Err(ApiError::scripted(status, message)),
-        }
-    }
-
-    fn new(content: String, calls: Vec<ToolCallReply>, ending: Ending) -> Self {
-        Self {
-            content,
-            calls,
-            ending,
-        }
-    }
-
-    /// The 200 response for `request`: a JSON body or a server-sent event stream, whole or cut, reporting `counts`.
-    pub(crate) fn response(
-        &self,
-        request: &ChatRequest,
-        id: String,
-        counts: Counts,
-    ) -> Result<Response<ScriptedBody>, serde_json::Error> {
-        let model = request.model.as_deref().unwrap_or(DEFAULT_MODEL).to_owned();
-        let completion = wire::completion_tokens(&self.content, &self.calls);
-        let meta = Meta {
-            id,
-            model,
-            counts,
-            completion,
-        };
-        let (body, content_type) = if request.stream {
-            (
-                self.stream_body(&meta, request.stream_options.include_usage)?,
-                "text/event-stream",
-            )
-        } else {
-            (self.json_body(&meta)?, "application/json")
-        };
-        let mut response = Response::new(body);
-        *response.status_mut() = StatusCode::OK;
-        response
-            .headers_mut()
-            .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
-        if request.stream {
-            response
-                .headers_mut()
-                .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-        }
-        Ok(response)
-    }
-
-    fn stream_body(
-        &self,
-        meta: &Meta,
-        include_usage: bool,
-    ) -> Result<ScriptedBody, serde_json::Error> {
-        let mut events = wire::stream_opening(meta, &self.content, &self.calls)?;
-        match self.ending {
-            Ending::Cut => Ok(ScriptedBody::chunked_then_abort(events)),
-            Ending::Complete => {
-                events.extend(wire::stream_closing(meta, &self.calls, include_usage)?);
-                Ok(ScriptedBody::chunked(events))
+    tap: Tap,
+) -> Result<Response<ScriptedBody>, serde_json::Error> {
+    let (body, content_type) = if request.stream {
+        let include_usage = request.stream_options.include_usage;
+        (
+            stream_body(meta, answer, ending, include_usage, tap)?,
+            "text/event-stream",
+        )
+    } else {
+        match ending {
+            // A server fails a request that is not a stream with a status, not an event.
+            Ending::StreamError(error) => {
+                let error = ApiError::scripted(StatusCode::INTERNAL_SERVER_ERROR, error, None);
+                return Ok(error_response(&error, tap));
+            }
+            Ending::Finish | Ending::Cut | Ending::Stall => {
+                (json_body(meta, answer, &ending, tap)?, "application/json")
             }
         }
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = StatusCode::OK;
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    if request.stream {
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     }
+    Ok(response)
+}
 
-    fn json_body(&self, meta: &Meta) -> Result<ScriptedBody, serde_json::Error> {
-        let json = wire::completion_json(meta, &self.content, &self.calls)?;
-        Ok(match self.ending {
-            Ending::Cut => ScriptedBody::cut_whole(&json),
-            Ending::Complete => ScriptedBody::whole(json),
-        })
+fn stream_body(
+    meta: &Meta,
+    answer: &Answer,
+    ending: Ending,
+    include_usage: bool,
+    tap: Tap,
+) -> Result<ScriptedBody, serde_json::Error> {
+    let mut frames = vec![Segment::new(wire::stream_role(meta)?, Progress::Nothing)];
+    for piece in answer.pieces() {
+        frames.push(Segment::new(
+            wire::stream_piece(meta, &piece)?,
+            Progress::Delta,
+        ));
     }
+    Ok(match ending {
+        Ending::Cut => ScriptedBody::chunked_then_abort(frames, tap),
+        Ending::Stall => ScriptedBody::chunked_then_hold(frames, tap),
+        Ending::StreamError(error) => {
+            frames.push(Segment::new(wire::error_event(&error), Progress::Nothing));
+            ScriptedBody::chunked(frames, tap)
+        }
+        Ending::Finish => {
+            // `usage` rides in a chunk of its own, when the request asked for it; `timings` ride in the last chunk.
+            let usage_chunk = meta.counts.has_usage() && include_usage;
+            frames.push(Segment::new(
+                wire::stream_finish(meta, answer, usage_chunk)?,
+                Progress::Finished,
+            ));
+            if usage_chunk {
+                frames.push(Segment::new(wire::stream_usage(meta)?, Progress::Nothing));
+            }
+            frames.push(Segment::new(wire::stream_done(), Progress::Nothing));
+            ScriptedBody::chunked(frames, tap)
+        }
+    })
+}
+
+fn json_body(
+    meta: &Meta,
+    answer: &Answer,
+    ending: &Ending,
+    tap: Tap,
+) -> Result<ScriptedBody, serde_json::Error> {
+    let json = wire::completion_json(meta, answer)?;
+    Ok(match ending {
+        Ending::Cut => ScriptedBody::cut_whole(&json, tap),
+        Ending::Stall => ScriptedBody::held_whole(&json, tap),
+        Ending::Finish | Ending::StreamError(_) => {
+            ScriptedBody::whole(json, Progress::Finished, tap)
+        }
+    })
+}
+
+/// The response of an error: its status, its JSON body, and the headers a refusal carries.
+pub(crate) fn error_response(error: &ApiError, tap: Tap) -> Response<ScriptedBody> {
+    json_response(error.status, error.body(), tap, |headers| {
+        if let Some(allow) = error.allow {
+            headers.insert(ALLOW, HeaderValue::from_static(allow));
+        }
+        if let Some(after) = error.retry_after {
+            // Whole seconds, rounded up: a server that says 0 would invite an immediate retry.
+            let seconds = after.as_secs() + u64::from(after.subsec_nanos() > 0);
+            headers.insert(RETRY_AFTER, HeaderValue::from(seconds));
+        }
+    })
+}
+
+/// A 200 response with a JSON body that nothing about the answer rides on: `GET /v1/models`.
+pub(crate) fn json_ok(body: Bytes, tap: Tap) -> Response<ScriptedBody> {
+    json_response(StatusCode::OK, body, tap, |_| {})
+}
+
+fn json_response(
+    status: StatusCode,
+    body: Bytes,
+    tap: Tap,
+    headers: impl FnOnce(&mut hyper::HeaderMap),
+) -> Response<ScriptedBody> {
+    let mut response = Response::new(ScriptedBody::whole(body, Progress::Nothing, tap));
+    *response.status_mut() = status;
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    headers(response.headers_mut());
+    response
 }

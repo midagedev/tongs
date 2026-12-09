@@ -1,87 +1,141 @@
 //! The scripted replies a test hands the fake server.
 
+use std::time::Duration;
+
 use hyper::StatusCode;
 
-/// One tool call the model "made", exactly as a server returns it: the arguments are a string and stay one (R24).
+use crate::answer::{Answer, ToolCallReply};
+
+/// How an error names its `code`: a string (OpenAI's `"rate_limit_exceeded"`) or a number (bloomery sends the HTTP
+/// status, `503`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolCallReply {
-    /// The call id the client answers with in its `tool` message.
-    pub id: String,
-    /// The tool's name.
-    pub name: String,
-    /// The arguments as the server returns them: a JSON text the client must not rewrite.
-    pub arguments: String,
+pub enum ErrorCode {
+    /// A JSON string.
+    Text(String),
+    /// A JSON number.
+    Number(u16),
 }
 
-impl ToolCallReply {
-    /// A call with this id, tool name and argument text.
+/// The `error` object of an answer that failed, as an engine writes it: `{"error": {"message", "type", "param",
+/// "code"}}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorObject {
+    kind: String,
+    message: String,
+    code: Option<ErrorCode>,
+}
+
+impl ErrorObject {
+    /// An error of this `type` and `message`, with `code` null until [`ErrorObject::with_code`] sets one.
     #[must_use]
-    pub fn new(
-        id: impl Into<String>,
-        name: impl Into<String>,
-        arguments: impl Into<String>,
-    ) -> Self {
+    pub fn new(kind: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
-            id: id.into(),
-            name: name.into(),
-            arguments: arguments.into(),
+            kind: kind.into(),
+            message: message.into(),
+            code: None,
         }
+    }
+
+    /// This error with its `code` set.
+    #[must_use]
+    pub fn with_code(mut self, code: ErrorCode) -> Self {
+        self.code = Some(code);
+        self
+    }
+
+    /// The error's `type`.
+    pub(crate) fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    /// The error's `message`.
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// The error's `code`, when it has one.
+    pub(crate) fn code(&self) -> Option<&ErrorCode> {
+        self.code.as_ref()
     }
 }
 
 /// One scripted answer to one chat request.
+///
+/// Every reply that carries an [`Answer`] streams it in pieces and then ends the way the variant says; a request that
+/// does not stream gets the same answer as one JSON body (see each variant for what that means). The prompt is read,
+/// counted and held for every variant but [`Reply::Error`]; the held answer is the pieces sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
-    /// An assistant text answer; `finish_reason` is `stop`.
-    Text(String),
-    /// Tool calls, with the text the assistant wrote before them (possibly empty); `finish_reason` is `tool_calls`.
-    ToolCalls {
-        /// The text before the calls; when empty and calls follow, the answer's `content` is `null`.
-        content: String,
-        /// The calls, in order.
-        calls: Vec<ToolCallReply>,
+    /// The answer, then the finish chunk, the usage chunk when asked for, and `[DONE]`.
+    Answer(Answer),
+    /// The answer's pieces, then the connection is dropped: no finish chunk, no usage, no `[DONE]`, no closing chunk of
+    /// the HTTP body. A non-stream request gets its JSON body cut in half under its full `Content-Length`.
+    Cut(Answer),
+    /// The answer's pieces, then silence: the connection stays open and nothing more is sent until the client leaves.
+    /// It gives a client a stream to cancel or drop at a known point: after exactly these pieces. A non-stream request
+    /// gets the head and no body.
+    Stall(Answer),
+    /// The answer's pieces, then an `error` event in place of the rest, and the body ends cleanly with no `[DONE]`
+    /// (bloomery's shape for a failure after the stream began). A non-stream request gets a 500 with the error.
+    StreamError {
+        /// The pieces sent before the error.
+        answer: Answer,
+        /// The error event's object.
+        error: ErrorObject,
     },
-    /// A text answer cut off after its first bytes: a stream sends its chunks and then the connection is dropped (no
-    /// finish chunk, no usage, no `[DONE]`, no closing chunk of the HTTP body); a non-stream answer is its JSON body
-    /// cut in half under its full `Content-Length`.
-    Cut(String),
-    /// An HTTP error: this status and an OpenAI-style `{"error": {...}}` body carrying the message.
+    /// An HTTP error before any stream. The prompt is not read: nothing is counted or held.
     Error {
         /// The HTTP status.
         status: StatusCode,
-        /// The error's `message`.
-        message: String,
+        /// The body's `error` object.
+        error: ErrorObject,
+        /// The `Retry-After` header, in whole seconds, rounded up.
+        retry_after: Option<Duration>,
     },
 }
 
 impl Reply {
-    /// A text answer.
+    /// A finished text answer.
     #[must_use]
     pub fn text(content: impl Into<String>) -> Self {
-        Self::Text(content.into())
+        Self::Answer(Answer::text(content))
     }
 
-    /// A single tool call with no text before it.
+    /// A finished answer of a single tool call with no text.
     #[must_use]
     pub fn tool_call(call: ToolCallReply) -> Self {
-        Self::ToolCalls {
-            content: String::new(),
-            calls: vec![call],
+        Self::Answer(Answer::tool_call(call))
+    }
+
+    /// An answer cut off after its pieces ([`Reply::Cut`]).
+    #[must_use]
+    pub fn cut(answer: impl Into<Answer>) -> Self {
+        Self::Cut(answer.into())
+    }
+
+    /// An answer that goes silent after its pieces ([`Reply::Stall`]).
+    #[must_use]
+    pub fn stall(answer: impl Into<Answer>) -> Self {
+        Self::Stall(answer.into())
+    }
+
+    /// An answer that ends in an error event ([`Reply::StreamError`]).
+    #[must_use]
+    pub fn stream_error(answer: impl Into<Answer>, error: ErrorObject) -> Self {
+        Self::StreamError {
+            answer: answer.into(),
+            error,
         }
     }
 
-    /// A text answer cut off after its first bytes.
-    #[must_use]
-    pub fn cut(content: impl Into<String>) -> Self {
-        Self::Cut(content.into())
-    }
-
-    /// An HTTP error answer.
+    /// An HTTP error with this status and message, type `scripted_error`, a null code and no `Retry-After`. For the rest,
+    /// build [`Reply::Error`] with an [`ErrorObject`].
     #[must_use]
     pub fn error(status: StatusCode, message: impl Into<String>) -> Self {
         Self::Error {
             status,
-            message: message.into(),
+            error: ErrorObject::new("scripted_error", message),
+            retry_after: None,
         }
     }
 }

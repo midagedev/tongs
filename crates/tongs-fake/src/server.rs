@@ -3,78 +3,113 @@
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
+use std::time::Instant;
 
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
-use hyper::header::{ALLOW, CONTENT_TYPE, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::{Method, Request, Response};
 use hyper_util::rt::TokioIo;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::body::ScriptedBody;
-use crate::delivery::Delivery;
+use crate::config::{Config, CountsMode, Echo, Profile};
+use crate::delivery::{self, Ending};
 use crate::error::FakeError;
-use crate::prefix::{Counts, PrefixModel, Prompt, Tokens};
+use crate::held::Measured;
+use crate::record::RecordedRequest;
 use crate::request::ChatRequest;
+use crate::reuse::ReuseModel;
 use crate::script::Reply;
-use crate::wire::ApiError;
+use crate::state::{Shared, State, Tap};
+use crate::units::Prompt;
+use crate::wire::{self, ApiError, Meta};
 
-/// The one route the fake serves.
+/// The chat route.
 const CHAT_PATH: &str = "/v1/chat/completions";
 
-/// What the fake saw of one request and how it answered.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecordedRequest {
-    /// The HTTP method.
-    pub method: String,
-    /// The request path, without the query.
-    pub path: String,
-    /// The body as received. A body that is not UTF-8 is recorded with replacement characters (it is answered 400).
-    pub body: String,
-    /// The HTTP status of the answer (a cut reply records the 200 it started with).
-    pub status: StatusCode,
-    /// The prompt's tokens by the prefix model; `None` when no prompt was read or the answer was a scripted error.
-    pub prompt_tokens: Option<Tokens>,
-    /// The prompt's tokens already held by the prefix model; `None` exactly when `prompt_tokens` is.
-    pub cached_tokens: Option<Tokens>,
-}
+/// The route that lists the models.
+const MODELS_PATH: &str = "/v1/models";
 
-/// The state every connection shares: what is left of the script, the prefix model and the record.
-#[derive(Debug)]
-struct State {
+/// Builds a [`FakeServer`]: start from a [`Profile`], override single settings, give the script, and
+/// [`start`](FakeBuilder::start).
+#[derive(Debug, Clone)]
+#[must_use = "a builder does nothing until it is started"]
+pub struct FakeBuilder {
+    config: Config,
     replies: VecDeque<Reply>,
-    scripted: usize,
-    prefix: PrefixModel,
-    requests: Vec<RecordedRequest>,
 }
 
-/// An answer ready to send, with the counts it reported.
-struct Served {
-    response: Response<ScriptedBody>,
-    counts: Option<Counts>,
-}
+impl FakeBuilder {
+    /// Reuses with `model` instead of the profile's.
+    pub fn reuse(mut self, model: ReuseModel) -> Self {
+        self.config.reuse = Some(model);
+        self
+    }
 
-impl Served {
-    fn error(error: &ApiError) -> Self {
-        let mut response = Response::new(ScriptedBody::whole(error.body()));
-        *response.status_mut() = error.status;
-        response
-            .headers_mut()
-            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        if let Some(allow) = error.allow {
-            response
-                .headers_mut()
-                .insert(ALLOW, HeaderValue::from_static(allow));
+    /// Reuses nothing: every request is read whole and `cached_tokens` is 0, whatever the profile said.
+    pub fn no_reuse(mut self) -> Self {
+        self.config.reuse = None;
+        self
+    }
+
+    /// Reports `mode`'s counts instead of the profile's.
+    pub fn counts(mut self, mode: CountsMode) -> Self {
+        self.config.counts = mode;
+        self
+    }
+
+    /// Renders an answer sent back as `echo` says, instead of exactly.
+    pub fn echo(mut self, echo: Echo) -> Self {
+        self.config.echo = echo;
+        self
+    }
+
+    /// Lists these model ids at `GET /v1/models`, instead of the one default.
+    pub fn models(mut self, ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.config.models = ids.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Adds `replies` to the script, one per chat request, in order.
+    pub fn replies(mut self, replies: impl IntoIterator<Item = Reply>) -> Self {
+        self.replies.extend(replies);
+        self
+    }
+
+    /// Binds `127.0.0.1:0` and starts serving.
+    ///
+    /// # Errors
+    ///
+    /// [`FakeError::InvalidReuse`] when the reuse model is one the fake cannot run (a doubling grid from 0 tokens, a
+    /// granular step of 0), [`FakeError::Bind`] when the listener cannot bind or report its address.
+    ///
+    /// # Cancel safety
+    ///
+    /// Cancel safe: nothing is spawned before the last await, so a dropped future leaves nothing running.
+    pub async fn start(self) -> Result<FakeServer, FakeError> {
+        if let Some(reuse) = self.config.reuse
+            && let Some(reason) = reuse.invalid()
+        {
+            return Err(FakeError::InvalidReuse { reuse, reason });
         }
-        Self {
-            response,
-            counts: None,
-        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(FakeError::Bind)?;
+        let addr = listener.local_addr().map_err(FakeError::Bind)?;
+        let shared = Arc::new(Shared::new(self.config, self.replies));
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(serve(listener, Arc::clone(&shared), stopped));
+        Ok(FakeServer {
+            addr,
+            shared,
+            stop,
+            task,
+        })
     }
 }
 
@@ -85,13 +120,22 @@ impl Served {
 #[derive(Debug)]
 pub struct FakeServer {
     addr: SocketAddr,
-    state: Arc<Mutex<State>>,
+    shared: Arc<Shared>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<Result<(), FakeError>>,
 }
 
 impl FakeServer {
-    /// Binds `127.0.0.1:0` and starts serving; each chat request takes the next of `replies`.
+    /// A builder that starts from `profile`.
+    pub fn builder(profile: Profile) -> FakeBuilder {
+        FakeBuilder {
+            config: Config::of(profile),
+            replies: VecDeque::new(),
+        }
+    }
+
+    /// Starts a [`Profile::Slot`] server; each chat request takes the next of `replies`. A shorthand for
+    /// `FakeServer::builder(Profile::Slot).replies(replies).start()`.
     ///
     /// # Errors
     ///
@@ -101,26 +145,10 @@ impl FakeServer {
     ///
     /// Cancel safe: nothing is spawned before the last await, so a dropped future leaves nothing running.
     pub async fn start(replies: impl IntoIterator<Item = Reply>) -> Result<Self, FakeError> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        Self::builder(Profile::default())
+            .replies(replies)
+            .start()
             .await
-            .map_err(FakeError::Bind)?;
-        let addr = listener.local_addr().map_err(FakeError::Bind)?;
-        let replies: VecDeque<Reply> = replies.into_iter().collect();
-        let scripted = replies.len();
-        let state = Arc::new(Mutex::new(State {
-            replies,
-            scripted,
-            prefix: PrefixModel::default(),
-            requests: Vec::new(),
-        }));
-        let (stop, stopped) = oneshot::channel();
-        let task = tokio::spawn(serve(listener, Arc::clone(&state), stopped));
-        Ok(Self {
-            addr,
-            state,
-            stop,
-            task,
-        })
     }
 
     /// The address the server listens on.
@@ -135,10 +163,16 @@ impl FakeServer {
         format!("http://{}", self.addr)
     }
 
-    /// Every request received so far, oldest first, whatever its answer was.
+    /// Every request received so far, oldest first, whatever its route or answer was.
     #[must_use]
     pub fn requests(&self) -> Vec<RecordedRequest> {
-        lock(&self.state).requests.clone()
+        self.shared.lock().requests.clone()
+    }
+
+    /// Drops the held sequence, as another client's request would take the slot: the next request finds nothing held,
+    /// and a stream still open no longer adds to what was held.
+    pub fn displace(&self) {
+        self.shared.lock().held.displace();
     }
 
     /// Stops the server and returns how its task ended.
@@ -159,15 +193,10 @@ impl FakeServer {
     }
 }
 
-/// Locks the state; a poisoned lock still holds a consistent record (nothing panics while it is held).
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// The accept loop: one task a connection, all owned by this task's `JoinSet` and aborted when it ends.
 async fn serve(
     listener: TcpListener,
-    state: Arc<Mutex<State>>,
+    shared: Arc<Shared>,
     mut stopped: oneshot::Receiver<()>,
 ) -> Result<(), FakeError> {
     let mut connections = JoinSet::new();
@@ -177,7 +206,7 @@ async fn serve(
             _ = &mut stopped => return Ok(()),
             accepted = listener.accept() => {
                 let (stream, _peer) = accepted.map_err(FakeError::Accept)?;
-                connections.spawn(serve_connection(stream, Arc::clone(&state)));
+                connections.spawn(serve_connection(stream, Arc::clone(&shared)));
             }
             // Reap finished connections so the set does not grow with the number served.
             Some(_) = connections.join_next() => {}
@@ -186,10 +215,12 @@ async fn serve(
 }
 
 /// Serves one connection until it ends.
-async fn serve_connection(stream: TcpStream, state: Arc<Mutex<State>>) {
+async fn serve_connection(stream: TcpStream, shared: Arc<Shared>) {
     let service = service_fn(move |request| {
-        let state = Arc::clone(&state);
-        async move { Ok::<_, Infallible>(respond(&state, request).await) }
+        // First thing, before the body is read or parsed: the fake's own work stays out of the gap a test measures.
+        let arrived = Instant::now();
+        let shared = Arc::clone(&shared);
+        async move { Ok::<_, Infallible>(respond(&shared, request, arrived).await) }
     });
     // R20 reason: a cut reply ends its connection with an error on purpose and a client may hang up at any time;
     // neither is the fake's to report.
@@ -202,58 +233,119 @@ async fn serve_connection(stream: TcpStream, state: Arc<Mutex<State>>) {
 /// Reads one request to its end and answers it.
 ///
 /// A request whose body cannot be read (the client went away) is not recorded: there is no one to answer.
-async fn respond(state: &Mutex<State>, request: Request<Incoming>) -> Response<ScriptedBody> {
+async fn respond(
+    shared: &Arc<Shared>,
+    request: Request<Incoming>,
+    arrived: Instant,
+) -> Response<ScriptedBody> {
     let (head, body) = request.into_parts();
     let body = match body.collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(source) => {
-            return Served::error(&ApiError::invalid_request(format!(
-                "the body could not be read: {source}"
-            )))
-            .response;
+            let error = ApiError::invalid_request(format!("the body could not be read: {source}"));
+            let tap = Tap::new(Arc::clone(shared), usize::MAX, 0);
+            return delivery::error_response(&error, tap);
         }
     };
-    let mut state = lock(state);
-    let served = serve_request(&mut state, &head.method, head.uri.path(), &body);
+    let mut state = shared.lock();
+    let served = serve_request(shared, &mut state, &head.method, head.uri.path(), &body);
     state.requests.push(RecordedRequest {
         method: head.method.to_string(),
         path: head.uri.path().to_owned(),
         body: String::from_utf8_lossy(&body).into_owned(),
         status: served.response.status(),
-        prompt_tokens: served.counts.map(|counts| counts.prompt),
-        cached_tokens: served.counts.map(|counts| counts.cached),
+        prompt_tokens: served.measured.map(|measured| measured.prompt),
+        cached_tokens: served.measured.map(|measured| measured.cached),
+        answer: Vec::new(),
+        first_byte_at: arrived,
+        answer_last_byte_at: None,
     });
     served.response
 }
 
-/// Routes one request and builds its answer, taking a scripted reply for a valid chat request.
-fn serve_request(state: &mut State, method: &Method, path: &str, body: &[u8]) -> Served {
-    if path != CHAT_PATH {
-        return Served::error(&ApiError::not_found(path));
+/// An answer ready to send, with the counts it was given.
+struct Served {
+    response: Response<ScriptedBody>,
+    measured: Option<Measured>,
+}
+
+impl Served {
+    fn of(response: Response<ScriptedBody>) -> Self {
+        Self {
+            response,
+            measured: None,
+        }
     }
-    if method != Method::POST {
-        return Served::error(&ApiError::method_not_allowed(method.as_str(), "POST"));
+}
+
+/// Routes one request and builds its answer.
+fn serve_request(
+    shared: &Arc<Shared>,
+    state: &mut State,
+    method: &Method,
+    path: &str,
+    body: &[u8],
+) -> Served {
+    // This request's record is pushed at the end of the list, under the lock that is held here.
+    let tap = Tap::new(Arc::clone(shared), state.requests.len(), state.held.epoch());
+    match path {
+        CHAT_PATH if method == Method::POST => chat(shared, state, body, tap),
+        MODELS_PATH if method == Method::GET => Served::of(delivery::json_ok(
+            wire::models_json(&shared.config.models),
+            tap,
+        )),
+        CHAT_PATH => refuse(&ApiError::method_not_allowed(method.as_str(), "POST"), tap),
+        MODELS_PATH => refuse(&ApiError::method_not_allowed(method.as_str(), "GET"), tap),
+        _ => refuse(&ApiError::not_found(path), tap),
     }
+}
+
+fn refuse(error: &ApiError, tap: Tap) -> Served {
+    Served::of(delivery::error_response(error, tap))
+}
+
+/// Answers a chat request with the next scripted reply.
+fn chat(shared: &Arc<Shared>, state: &mut State, body: &[u8], tap: Tap) -> Served {
     let request = match ChatRequest::parse(body) {
         Ok(request) => request,
-        Err(error) => return Served::error(&error),
+        Err(error) => return refuse(&error, tap),
     };
     let Some(reply) = state.replies.pop_front() else {
-        return Served::error(&ApiError::script_exhausted(state.scripted));
+        return refuse(&ApiError::script_exhausted(state.scripted), tap);
     };
-    let delivery = match Delivery::of(reply) {
-        Ok(delivery) => delivery,
-        Err(scripted_error) => return Served::error(&scripted_error),
+    let (answer, ending) = match reply {
+        Reply::Error {
+            status,
+            error,
+            retry_after,
+        } => return refuse(&ApiError::scripted(status, error, retry_after), tap),
+        Reply::Answer(answer) => (answer, Ending::Finish),
+        Reply::Cut(answer) => (answer, Ending::Cut),
+        Reply::Stall(answer) => (answer, Ending::Stall),
+        Reply::StreamError { answer, error } => (answer, Ending::StreamError(error)),
     };
-    let prompt = Prompt::of(&request);
-    let counts = state.prefix.count(&prompt);
-    state.prefix.remember(prompt);
-    let id = format!("chatcmpl-fake-{}", state.requests.len() + 1);
-    match delivery.response(&request, id, counts) {
+    let config = &shared.config;
+    let prompt = Prompt::of(&request, config.echo.past_reasoning);
+    let measured = state.held.measure(&prompt, config);
+    let answer = Arc::new(answer);
+    // The prompt is held from here on; the answer joins it as its frames go out.
+    let epoch = state.held.replace(prompt, Arc::clone(&answer));
+    let tap = Tap::new(Arc::clone(shared), state.requests.len(), epoch);
+    let meta = Meta {
+        id: format!("chatcmpl-fake-{}", state.requests.len() + 1),
+        model: Meta::model_or_default(request.model.as_deref()),
+        measured,
+        completion: answer.completion_tokens(),
+        counts: config.counts,
+    };
+    match delivery::answer_response(&request, &meta, &answer, ending, tap) {
         Ok(response) => Served {
             response,
-            counts: Some(counts),
+            measured: Some(measured),
         },
-        Err(source) => Served::error(&ApiError::internal(&source)),
+        Err(source) => {
+            let tap = Tap::new(Arc::clone(shared), state.requests.len(), epoch);
+            refuse(&ApiError::internal(&source), tap)
+        }
     }
 }
