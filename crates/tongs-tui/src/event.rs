@@ -73,7 +73,7 @@ pub enum UiVerdict {
 
 /// What it costs to move to a node: tokens the engine would re-read, and seconds once the engine's rate is a fact.
 /// A price is an upper bound: the engine re-reads at most this many and may keep more than the core can prove, so the
-/// UI writes it `≤ 14k`; zero is exact ("warm"). `reread` is `None` when the core has no reuse fact for the node (the
+/// UI writes it `up to 14k`; zero is exact ("warm"). `reread` is `None` when the core has no reuse fact for the node (the
 /// root, or an engine that does not report): the UI shows `?` and "price unknown", never a number it made up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Price {
@@ -121,16 +121,17 @@ pub struct SessionCard {
     pub id: SessionId,
     /// Its title (the first prompt's words, or a name it was given).
     pub title: String,
-    /// The work folder, as the person would type it (`~/src/parser`).
+    /// The work folder, as the person would type it (`~/src/parser`); empty where the host does not know it (a
+    /// journal holds no folder), and then not drawn.
     pub folder: String,
-    /// The model it last ran on.
+    /// The model it last ran on; empty before its first request, and then not drawn.
     pub model: String,
     /// Seconds since it last changed, counted by the core when it listed the sessions (the UI has no wall clock).
     pub age_secs: u64,
     /// Turns on its active path.
     pub turns: u32,
-    /// Tokens on its active path.
-    pub tokens: Tokens,
+    /// Tokens on its active path; `None` where no count the engine reported covers it.
+    pub tokens: Option<Tokens>,
     /// What resuming it costs: zero re-read when the engine still holds it.
     pub price: Price,
 }

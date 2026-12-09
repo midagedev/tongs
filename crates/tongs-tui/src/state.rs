@@ -551,12 +551,14 @@ impl State {
     /// so.
     fn tree_changed(&mut self, tree: TreeSnapshot) {
         let old = self.tree.active();
+        // An edit's branch was drawn, glow and all, when it was sent: the tree read after it is no second move.
+        let drawn = self.tree.is_ahead();
         let stepped = tree
             .nodes
             .iter()
             .find(|node| node.id == tree.active)
             .is_some_and(|node| node.parent == Some(old));
-        if !self.tree.is_empty() && tree.active != old && !stepped {
+        if !self.tree.is_empty() && tree.active != old && !stepped && !drawn {
             self.moved_at = Some(self.now);
             // A move to a node that was already there is a switch; a new one is a branch, and its fork
             // rule says so.
@@ -768,6 +770,10 @@ impl State {
             let note = ForkNote::Shares(editing.shares);
             lines.extend(fork_rows(editing.from_turn, note, self.cols, self.palette));
             self.fork_drawn = Some(editing.from_turn);
+            // The conversation is on the new branch from here: the breadcrumb says so now, glowing for the move, and
+            // the tree read after the run takes over.
+            self.tree.follow_edit(editing.node, text);
+            self.moved_at = Some(self.now);
             Effect::Edit {
                 node: editing.node,
                 text: text.to_owned(),
@@ -2209,6 +2215,25 @@ mod tests {
             "the session's title last: {:?}",
             hint(&s)
         );
+        event(
+            &mut s,
+            UiEvent::SessionTitled {
+                title: "cargo test가 실패해. 원인을 찾아 고쳐 줘".to_owned(),
+            },
+        );
+        s.cols = 200;
+        assert!(
+            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx · 68% warm"),
+            "a title over the status line's budget is left out, never cut mid-word, however wide the row: {:?}",
+            hint(&s)
+        );
+        s.cols = 100;
+        event(
+            &mut s,
+            UiEvent::SessionTitled {
+                title: "fix parser".to_owned(),
+            },
+        );
         s.cols = 80;
         let row = hint(&s);
         assert!(
@@ -2469,6 +2494,79 @@ mod tests {
             ],
             active: NodeId(3),
         }
+    }
+
+    #[test]
+    fn an_edit_s_breadcrumb_follows_its_branch_when_sent_and_glows_once() {
+        let mut s = state(80, 20);
+        let tree = tree_with_prompts();
+        event(&mut s, UiEvent::TreeChanged { tree: tree.clone() });
+        let crumb = |s: &State| {
+            let (rows, _) = screen(s);
+            rows.into_iter()
+                .find(|r| r.ends_with(" ─") && r.contains(" › "))
+                .unwrap_or_default()
+        };
+        assert!(crumb(&s).ends_with("start › fix parser › add test ─"));
+        reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+        reduce(&mut s, Msg::Key(Key::char('e')));
+        type_text(&mut s, " with nom\nand a test");
+        enter(&mut s);
+        assert!(
+            crumb(&s).ends_with("start › fix parser please with nom ─"),
+            "on the new branch from the send, the message's first line: {}",
+            crumb(&s)
+        );
+        assert_eq!(s.crumb_heat(), Some(6), "the move glows when it is drawn");
+        at(&mut s, 3_000);
+        assert_eq!(s.crumb_heat(), None, "and cools");
+        let mut after = tree;
+        after.nodes.push(TreeNode {
+            id: NodeId(4),
+            parent: Some(NodeId(1)),
+            label: "fix parser please with nom".to_owned(),
+            turn: 2,
+            tokens: Some(Tokens(5_000)),
+            price: Price::default(),
+            prompt: None,
+        });
+        after.active = NodeId(4);
+        event(&mut s, UiEvent::TreeChanged { tree: after });
+        assert_eq!(
+            s.crumb_heat(),
+            None,
+            "the tree read after the run is no second move"
+        );
+        assert!(crumb(&s).ends_with("start › fix parser please with nom ─"));
+    }
+
+    #[test]
+    fn the_edit_rule_uses_the_row_before_the_breadcrumb_takes_what_is_left() {
+        let mut s = state(100, 20);
+        let mut tree = tree_with_prompts();
+        for node in &mut tree.nodes {
+            node.label = format!("{} and then a good deal more and more", node.label);
+            node.price.reread = None;
+        }
+        event(&mut s, UiEvent::TreeChanged { tree });
+        reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+        reduce(&mut s, Msg::Key(Key::char('e')));
+        let (rows, _) = screen(&s);
+        let rule = rows
+            .iter()
+            .find(|r| r.starts_with("editing "))
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            rule.starts_with("editing turn 2 · branch from turn 1 · price unknown ─"),
+            "the state whole: {rule}"
+        );
+        assert!(
+            rule.ends_with(" add test and then a good deal more and more ─"),
+            "and the breadcrumb in what is left (44 cells: its last label whole, the path before it gone): {rule}"
+        );
     }
 
     #[test]
@@ -2775,7 +2873,7 @@ mod tests {
             model: "m".to_owned(),
             age_secs: 60,
             turns: 2,
-            tokens: Tokens(900),
+            tokens: Some(Tokens(900)),
             price: Price::default(),
         };
         event(
@@ -2833,7 +2931,7 @@ mod tests {
         assert_eq!(
             committed(&mut s),
             [
-                "↪ switched to turn 2 · fix parser · next turn re-reads ≤ 2.0k",
+                "↪ switched to turn 2 · fix parser · next turn re-reads up to 2.0k",
                 ""
             ],
             "and the transcript says where it went and what the next turn re-reads"

@@ -49,6 +49,38 @@ pub(crate) fn asked(call: &str, command: &str) -> Event {
     }
 }
 
+/// The effect of a file tool's call on `path`, in a work folder at the temporary folder.
+fn write_effects(path: &str) -> Vec<Effect> {
+    let work = WorkFolder::new([std::env::temp_dir()]).unwrap();
+    vec![Effect::Write(work.resolve(path).unwrap())]
+}
+
+/// `tool` (`write`, `edit`) planned on `path` with `arguments`.
+pub(crate) fn planned_file(call: &str, tool_name: &str, path: &str) -> Event {
+    Event::CallPlanned {
+        call: CallId::new(call),
+        tool: tool(tool_name),
+        effects: write_effects(path),
+    }
+}
+
+/// `tool` (`write`, `edit`) on `path` with `arguments`, asked under the default policy.
+pub(crate) fn asked_file(call: &str, tool_name: &str, path: &str, arguments: &str) -> Event {
+    let gate = ApprovalGate::new(Arc::new(AllowAll), ApprovalPolicy::default());
+    let plan = Plan::new(
+        tongs_core::tools::ToolName::new(tool_name).unwrap(),
+        arguments,
+        write_effects(path),
+    );
+    let Judgment::Ask(request) = gate.judge(&plan) else {
+        panic!("the default policy asks for a write");
+    };
+    Event::ApprovalRequested {
+        call: CallId::new(call),
+        request: Arc::new(request),
+    }
+}
+
 pub(crate) fn finished(call: &str, outcome: CallOutcome) -> Event {
     Event::CallFinished {
         call: CallId::new(call),

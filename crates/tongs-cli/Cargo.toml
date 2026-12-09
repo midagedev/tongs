@@ -27,6 +27,9 @@ crossterm = { version = "0.29", default-features = false, features = ["events", 
 serde = { workspace = true, features = ["std"] }
 # serde_json: MIT OR Apache-2.0. Writes the `--events` JSON lines (sorted keys, so a line is the same bytes each run).
 serde_json = { workspace = true, features = ["std"] }
+# similar: Apache-2.0; already in the tree under insta (tongs-tui's snapshots). The approval card of a `write` or `edit`
+# call shows the file as it is against what the call would leave, as a unified diff with a time limit on the search.
+similar = { version = "2.7", default-features = false, features = ["text"] }
 # tokio: MIT. The runtime `main` builds (current thread: the run is one task and its reader), the task that holds the
 # run beside the events it is read from, and `select!` over the two; `signal` lets `tongs chat` hear SIGINT, SIGTERM and
 # SIGHUP and give the terminal back before it ends.

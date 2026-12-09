@@ -7,7 +7,7 @@
 //!    an approval card, and the UI is never fed a key it would read as a decision.
 //!
 //! Every other key goes to the UI, whose rule is: an open overlay first (the tree: arrows move, Enter goes to the
-//! node, `e` edits its turn's message; Esc closes), then an open prompt (`y` allows once, `a` always, `n` or Esc
+//! node, `e` edits its turn's message; the session list: arrows move, Enter resumes the session; Esc closes), then an open prompt (`y` allows once, `a` always, `n` or Esc
 //! rejects, after a short arming), then the running turn (Esc or Ctrl-C stops it, Enter queues the composer's text,
 //! which is sent when the turn ends), then the composer.
 //!
@@ -16,7 +16,7 @@
 use tongs_tui::{Key, KeyCode, NodeId};
 
 /// The keys `tongs chat --help` lists.
-pub(crate) const KEYS: [(&str, &str); 12] = [
+pub(crate) const KEYS: [(&str, &str); 13] = [
     (
         "Ctrl-T",
         "the tree: arrows move, Enter goes there, Esc closes",
@@ -26,6 +26,10 @@ pub(crate) const KEYS: [(&str, &str); 12] = [
         "the tree: edit the turn's message and send it as a branch",
     ),
     ("r", "the tree: retry the answer at the node"),
+    (
+        "Ctrl-O",
+        "the saved sessions: arrows move, Enter resumes one in this chat's place, Esc closes",
+    ),
     ("y", "an approval: allow this call once"),
     (
         "a",

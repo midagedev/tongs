@@ -630,7 +630,7 @@ fn measure_moments(config: Config, out: &mut impl Write) -> Result<(), DemoError
                 model: "model q4".to_owned(),
                 age_secs: id * 3_600,
                 turns: 12,
-                tokens: Tokens(id * 2_000),
+                tokens: Some(Tokens(id * 2_000)),
                 price: Price::default(),
             })
             .collect(),

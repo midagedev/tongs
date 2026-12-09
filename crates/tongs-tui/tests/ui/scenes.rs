@@ -173,7 +173,7 @@ fn session(
         model: "qwen3.8-27b q4".to_owned(),
         age_secs,
         turns,
-        tokens: Tokens(tokens),
+        tokens: Some(Tokens(tokens)),
         price: Price {
             reread: Some(Tokens(reread)),
             seconds: (reread > 0).then_some(u32::try_from(reread / 2_300).unwrap_or(u32::MAX)),

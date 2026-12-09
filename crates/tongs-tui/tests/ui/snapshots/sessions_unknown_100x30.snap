@@ -10,10 +10,10 @@ tongs · sessions                                                        ↑↓ 
   ~/src/parser · qwen3.8-27b q4 · 3 h ago                                            ? price unknown
 
   벤치마크 정리                                                                       5 turns · 9.6k
-  ~/src/parser · qwen3.8-27b q4 · yesterday                           ○ cold · re-reads ≤ 9.6k ≈ 4 s
+  ~/src/parser · qwen3.8-27b q4 · yesterday                       ○ cold · re-reads up to 9.6k ≈ 4 s
 
   README pass                                                                         2 turns · 4.1k
-  ~/src/parser · qwen3.8-27b q4 · 4 days ago                          ○ cold · re-reads ≤ 4.1k ≈ 1 s
+  ~/src/parser · qwen3.8-27b q4 · 4 days ago                      ○ cold · re-reads up to 4.1k ≈ 1 s
 
 
 
@@ -44,9 +44,9 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  5: [0..2) hot+bold [2..23) bold [87..94) ash [94..97) faint
  6: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..41) ash [85..100) ash
  8: [86..93) ash [93..96) faint
- 9: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..43) ash [70..72) cold [72..76) cold+bold [76..100) cold
+ 9: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..43) ash [66..68) cold [68..72) cold+bold [72..100) cold
 11: [86..93) ash [93..96) faint
-12: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..44) ash [70..72) cold [72..76) cold+bold [76..100) cold
+12: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..44) ash [66..68) cold [68..72) cold+bold [72..100) cold
 29: [2..9) ash [31..34) faint [34..47) ash
 
 == styles, light ==
@@ -59,7 +59,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  5: [0..2) hot+bold [2..23) bold [87..94) ash [94..97) faint
  6: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..41) ash [85..100) ash
  8: [86..93) ash [93..96) faint
- 9: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..43) ash [70..72) cold [72..76) cold+bold [76..100) cold
+ 9: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..43) ash [66..68) cold [68..72) cold+bold [72..100) cold
 11: [86..93) ash [93..96) faint
-12: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..44) ash [70..72) cold [72..76) cold+bold [76..100) cold
+12: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..44) ash [66..68) cold [68..72) cold+bold [72..100) cold
 29: [2..9) ash [31..34) faint [34..47) ash

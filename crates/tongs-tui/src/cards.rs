@@ -239,7 +239,7 @@ pub(crate) fn stopped_line(
 }
 
 /// The mark left when the conversation moves to another node: where it went and what its next turn will re-read
-/// (`↪ switched to turn 4 · fix parser · next turn re-reads ≤ 14k ≈ 7 s`). It shrinks by pieces: the price's words, then
+/// (`↪ switched to turn 4 · fix parser · next turn re-reads up to 14k ≈ 7 s`). It shrinks by pieces: the price's words, then
 /// the label, then all but the turn.
 pub(crate) fn switched_line(
     turn: u32,
@@ -388,8 +388,8 @@ fn tool_end_marks(end: &ToolEnd) -> (&'static str, Role, String) {
     }
 }
 
-/// How long a call took. A time the core measured shows to the millisecond under a second (`12 ms`); the UI's own
-/// clock moves in ticks, so it shows nothing under a second.
+/// How long a call took. A time the core measured shows to the millisecond under a second (`12 ms`, `<1 ms`); the UI's
+/// own clock moves in ticks, so it shows nothing under a second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Took {
     /// Measured by the core.
@@ -403,6 +403,8 @@ pub(crate) enum Took {
 impl Took {
     fn words(self) -> String {
         match self {
+            // Under a whole millisecond the core's count is 0: never a "0 ms" that ran in no time.
+            Took::Measured(0) => "<1 ms".to_owned(),
             Took::Measured(ms) if ms < 1_000 => format!("{ms} ms"),
             Took::Measured(ms) | Took::Clock(ms) if ms >= 1_000 => elapsed(ms),
             Took::Measured(_) | Took::Clock(_) | Took::None => String::new(),
@@ -670,10 +672,13 @@ mod tests {
         let at = |width| switched_line(4, "fix parser", cold, width, palette()).plain();
         assert_eq!(
             at(80),
-            "↪ switched to turn 4 · fix parser · next turn re-reads ≤ 14k ≈ 7 s"
+            "↪ switched to turn 4 · fix parser · next turn re-reads up to 14k ≈ 7 s"
         );
-        assert_eq!(at(50), "↪ switched to turn 4 · fix parser · re-reads ≤ 14k");
-        assert_eq!(at(40), "↪ switched to turn 4 · re-reads ≤ 14k");
+        assert_eq!(
+            at(54),
+            "↪ switched to turn 4 · fix parser · re-reads up to 14k"
+        );
+        assert_eq!(at(44), "↪ switched to turn 4 · re-reads up to 14k");
         assert_eq!(at(22), "↪ switched to turn 4");
         assert_eq!(at(10).chars().last(), Some('…'), "cut, and says so");
         let warm = Price {
@@ -725,7 +730,7 @@ mod tests {
             cold,
             [
                 "↺ resumed · 1 turn",
-                "  engine cold · will re-read ≤ 14k tokens (≈ 6 s)"
+                "  engine cold · will re-read up to 14k tokens (≈ 6 s)"
             ],
             "a cold engine says what it will re-read and how long"
         );
@@ -768,6 +773,12 @@ mod tests {
             quick.plain(),
             "✓ read  12 ms",
             "a time the core measured shows in ms"
+        );
+        let instant = tool_done("read", None, &done, Took::Measured(0), 20, palette());
+        assert_eq!(
+            instant.plain(),
+            "✓ read  <1 ms",
+            "under a whole millisecond is less than one, never zero"
         );
         let cut = tool_done(
             "shell",

@@ -90,14 +90,24 @@ fn key_and_word(decision: Decision) -> (&'static str, &'static str) {
 fn diff_size(diff: &str) -> (usize, usize) {
     let mut added = 0;
     let mut removed = 0;
-    for line in diff.lines() {
-        if line.starts_with('+') && !line.starts_with("+++") {
+    for line in diff_lines(diff) {
+        if line.starts_with('+') {
             added += 1;
-        } else if line.starts_with('-') && !line.starts_with("---") {
+        } else if line.starts_with('-') {
             removed += 1;
         }
     }
     (added, removed)
+}
+
+/// A diff's lines without its file header: the `---` and `+++` lines before the first hunk. Inside a hunk a line
+/// that starts with them is a removed `--…` line or an added `++…` one.
+fn diff_lines(diff: &str) -> impl Iterator<Item = &str> {
+    let mut in_hunk = false;
+    diff.lines().filter(move |line| {
+        in_hunk |= line.starts_with("@@");
+        in_hunk || !(line.starts_with("---") || line.starts_with("+++"))
+    })
 }
 
 fn bracket(palette: Palette) -> Style {
@@ -159,10 +169,7 @@ fn body(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
             }
         }
         Ask::Diff { diff, .. } => {
-            for source in diff.lines() {
-                if source.starts_with("+++") || source.starts_with("---") {
-                    continue;
-                }
+            for source in diff_lines(diff) {
                 let role = match source.chars().next() {
                     Some('+') => Role::Ok,
                     Some('-') => Role::Error,
@@ -510,6 +517,23 @@ mod tests {
                 .map(String::as_str),
             Some("╭─ edit wants to change src/parse.rs  +1"),
             "a side with no lines is left out"
+        );
+        let mut dashes = diff();
+        dashes.ask = Ask::Diff {
+            path: "src/parse.rs".to_owned(),
+            diff: "--- a/src/parse.rs\n+++ b/src/parse.rs\n@@ -1,2 +1 @@\n--- a comment\n x"
+                .to_owned(),
+        };
+        assert_eq!(
+            plain(&approval_rows(&dashes, 20, 60, palette())),
+            [
+                "╭─ edit wants to change src/parse.rs  −1",
+                "│  @@ -1,2 +1 @@",
+                "│  --- a comment",
+                "│   x",
+                "╰─ y allow once   n reject",
+            ],
+            "the file header goes; a removed line that starts with dashes is a line of the change"
         );
     }
 

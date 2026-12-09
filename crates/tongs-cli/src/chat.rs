@@ -6,6 +6,7 @@
 //! then does [`runtime::run`] take the terminal; it gives it back on every way out.
 //!
 //! - [`map`]: the core's events in the UI's words (pure).
+//! - [`listing`]: the saved sessions as the session list's cards (pure).
 //! - [`keys`]: who gets a key: the open prompt, then the running turn's cancel, then the composer (pure).
 //! - [`controller`]: the chat's state and rules, no I/O.
 //! - [`restore`]: a reopened session's transcript, replayed into the UI.
@@ -14,8 +15,10 @@
 //! - [`runtime`]: the loop that joins them.
 
 mod approver;
+mod change;
 mod controller;
 mod keys;
+mod listing;
 mod map;
 mod restore;
 mod runtime;
@@ -34,7 +37,6 @@ use tokio::task::JoinError;
 use tongs_core::engine::Engine;
 use tongs_core::engine::openai::OpenAi;
 use tongs_core::ids::{RandomIds, SessionId};
-use tongs_core::journal::Journal;
 use tongs_core::run::{Harness, HarnessConfig, SessionSpec, Toolset};
 use tongs_core::store::DirStore;
 use tongs_core::tools::{LocalExecutor, SchemaSubset, ShellConfig, ShellEnv, Toolbox};
@@ -270,36 +272,39 @@ pub(crate) fn chat(
         let harness = Harness::new(harness).map_err(Failure::Config)?;
         let (session, replay) = match resume {
             None => {
-                let spec = SessionSpec::new().engine(engine_id).tools(names).work(work);
+                let spec = SessionSpec::new()
+                    .engine(engine_id.clone())
+                    .tools(names)
+                    .work(work.clone());
                 let session = harness.new_session(spec).await.map_err(Failure::Session)?;
                 (session, restore::Replay::default())
             }
-            Some(id) => {
-                let session = harness
-                    .open_session_with(&id, work)
-                    .await
-                    .map_err(Failure::Open)?;
-                let tree = Journal::view(&*store, id)
-                    .await
-                    .map_err(|error| Failure::Open(error.into()))?;
-                (session, restore::replay(&tree))
-            }
+            Some(id) => runtime::open(&harness, id, work.clone())
+                .await
+                .map_err(Failure::Open)?,
         };
-        let id = session.id();
         let live = runtime::Live {
-            session,
-            asks,
-            config: ui,
             opening: controller::Opening {
+                session: session.id(),
                 opened,
                 home,
                 replay,
                 resumed: resume.is_some(),
             },
+            session,
+            asks,
+            config: ui,
+            saved: runtime::Saved {
+                harness,
+                store,
+                engine: engine_id,
+                work,
+            },
         };
-        Ok::<_, Failure>((id, runtime::run(live).await))
+        Ok::<_, Failure>(runtime::run(live).await)
     })?;
-    // The id is printed whatever the chat's end, so a chat that failed can be reopened where it stopped.
+    // The id is printed whatever the chat's end, so a chat that failed can be reopened where it stopped; it is the
+    // session open at the end, which one chosen in the list may have taken the first's place as.
     writeln!(
         out,
         "session {id}: resume it with `tongs chat --session {id}`"

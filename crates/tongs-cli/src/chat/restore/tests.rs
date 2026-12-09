@@ -2,69 +2,23 @@
 //! allows, in a temporary work folder; no command is run), read back and drawn.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
-use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
-use tongs_core::engine::{CancellationToken, Engine};
+use tongs_core::engine::CancellationToken;
 use tongs_core::entry::Ended;
-use tongs_core::ids::{RandomIds, SessionId};
+use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
-use tongs_core::run::{Harness, HarnessConfig, SessionSpec, Toolset, UserInput};
+use tongs_core::run::{SessionSpec, UserInput};
 use tongs_core::store::DirStore;
-use tongs_core::tools::{AllowAll, LocalExecutor, SchemaSubset, Toolbox};
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
 use tongs_tui::{Config, Depth, Mono, Motion, Msg, Stop, Theme, ToolOutcome, UiEvent};
 
 use super::{call_view, partial_end, replay};
 use crate::chat::controller::{Controller, FRAME_MS, Opening};
+use crate::chat::tests::journals::{Dir, harness};
 use crate::chat::tests::screen::Screen;
-
-/// A directory of its own under the system's temporary one, removed at the end.
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("tongs-chat-{name}-{}", std::process::id()));
-        // R4 reason: a directory left by an earlier run of this test is replaced.
-        fs::remove_dir_all(&dir).ok();
-        fs::create_dir_all(dir.join("work")).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        // R4 reason: a leftover directory in the temp directory is harmless.
-        fs::remove_dir_all(&self.0).ok();
-    }
-}
-
-/// A harness over the journals in `dir/sessions`, its tools allowed without asking, talking to `fake`.
-async fn harness(dir: &Path, fake: &FakeServer) -> (Harness, Arc<DirStore>) {
-    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&fake.url()).unwrap()))
-        .await
-        .unwrap();
-    let id = engine.id().clone();
-    let store = Arc::new(DirStore::new(dir.join("sessions")));
-    let tools = Toolset::new(
-        Toolbox::builtin_registry(SchemaSubset::BLOOMERY).unwrap(),
-        Arc::new(AllowAll),
-        Arc::new(LocalExecutor::default()),
-    );
-    let harness = Harness::new(
-        HarnessConfig::new(Arc::clone(&store) as _, Arc::new(RandomIds::new().unwrap()))
-            .engine(Arc::new(engine))
-            .facts(
-                id,
-                tongs_core::facts::EngineFacts::from_flags(None, None).unwrap(),
-            )
-            .tools(tools),
-    )
-    .unwrap();
-    (harness, store)
-}
 
 /// Runs "write a note" in a new session: the model writes `note.txt`, then answers.
 async fn written(dir: &Path) -> (SessionId, Arc<DirStore>, FakeServer) {
@@ -80,7 +34,7 @@ async fn written(dir: &Path) -> (SessionId, Arc<DirStore>, FakeServer) {
         .start()
         .await
         .unwrap();
-    let (harness, store) = harness(dir, &fake).await;
+    let (harness, store, _) = harness(dir, &fake, None).await;
     let session = harness
         .new_session(
             SessionSpec::new()
@@ -98,15 +52,21 @@ async fn written(dir: &Path) -> (SessionId, Arc<DirStore>, FakeServer) {
 
 /// Draws `tree`'s replay on an 80×24 terminal and returns the text.
 fn drawn(tree: &tongs_core::tree::Tree) -> String {
+    drawn_in(tree, Motion::Reduced)
+}
+
+/// [`drawn`] with `motion`: the first frame after the replay.
+fn drawn_in(tree: &tongs_core::tree::Tree, motion: Motion) -> String {
     let replay = replay(tree);
     let mut chat = Controller::new(Config {
         cols: 80,
         rows: 24,
         theme: Theme::Dark,
         depth: Depth::Ansi16,
-        motion: Motion::Reduced,
+        motion,
     });
     chat.open(Opening {
+        session: SessionId::from_bytes([0; 16]),
         opened: UiEvent::Opened {
             model: "m".to_owned(),
             engine: "e".to_owned(),
@@ -170,6 +130,26 @@ async fn a_reopened_session_shows_its_prompts_its_calls_and_its_answers() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replayed_meter_is_drawn_at_its_final_value_never_filling_from_zero() {
+    let dir = Dir::new("replay-meter");
+    let (id, store, _fake) = written(&dir.0).await;
+    let tree = Journal::view(&*store, id).await.unwrap();
+    let meter = |text: &str| {
+        text.lines()
+            .find(|line| line.contains(" reused"))
+            .map(str::to_owned)
+    };
+    let still = drawn_in(&tree, Motion::Reduced);
+    assert!(meter(&still).is_some(), "the replay has a meter:\n{still}");
+    let moving = drawn_in(&tree, Motion::Full);
+    assert_eq!(
+        meter(&moving),
+        meter(&still),
+        "with motion, the first frame after the replay shows the meter as it ended:\n{moving}"
+    );
+}
+
 /// The UI events of `tree`'s replay.
 fn events_of(tree: &tongs_core::tree::Tree) -> Vec<UiEvent> {
     replay(tree)
@@ -202,7 +182,7 @@ async fn a_journal_of_three_runs_replays_each_closed_once_as_it_ended() {
         .start()
         .await
         .unwrap();
-    let (harness, store) = harness(&dir.0, &fake).await;
+    let (harness, store, _) = harness(&dir.0, &fake, None).await;
     let session = harness
         .new_session(
             SessionSpec::new()
@@ -288,7 +268,7 @@ async fn a_call_a_dead_run_left_started_shows_as_interrupted() {
     let end = cut + text[cut..].find('\n').unwrap() + 1;
     fs::write(&journal, &text[..end]).unwrap();
 
-    let (harness, store) = harness(&dir.0, &fake).await;
+    let (harness, store, _) = harness(&dir.0, &fake, None).await;
     let session = harness
         .open_session_with(&id, WorkFolder::new([dir.0.join("work")]).unwrap())
         .await

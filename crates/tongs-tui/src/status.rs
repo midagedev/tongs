@@ -231,14 +231,12 @@ pub(crate) fn status_rule(
     width: u16,
     palette: Palette,
 ) -> Line {
+    let room = right_room(left, width);
     let mut line = left.map_or_else(Line::new, |left| left.truncated(width));
     if !line.is_empty() && line.width() < width {
         line.push_text(" ", Style::DEFAULT);
     }
-    let right = right.filter(|right| {
-        let used = line.width().saturating_add(right.width()).saturating_add(4);
-        used <= width
-    });
+    let right = right.filter(|right| right.width() <= room);
     let tail = right.map_or(0, |right| right.width() + 3);
     let fill = width.saturating_sub(line.width()).saturating_sub(tail);
     // One span per run of a heat level, not one per cell: a span is cleaned and allocated, and this row is drawn
@@ -262,6 +260,14 @@ pub(crate) fn status_rule(
         line.push_text(" ─", palette.style(Role::Faint));
     }
     line
+}
+
+/// The cells the status rule has for its right piece beside `left`: the row less the left and the space after it, a
+/// space before the piece, a cell of rule and the ` ─` after it.
+pub(crate) fn right_room(left: Option<&Line>, width: u16) -> u16 {
+    let left = left.map_or(0, |left| left.width().min(width));
+    let gap = u16::from(left > 0 && left < width);
+    width.saturating_sub(left + gap).saturating_sub(4)
 }
 
 /// The rule's glow at an instant: the ember's own heat, breathing, while a turn runs.

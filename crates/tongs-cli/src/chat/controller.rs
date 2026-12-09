@@ -20,6 +20,11 @@
 //!   follows it. A move (switch, branch) starts only with no run, move or refresh out. An edit or a retry runs at once
 //!   on the head its move made; a switch or a branch waits for the refresh that draws it (the UI's switch line, then
 //!   the path it went to past where it parts from the one on screen), and a message sent meanwhile waits with it.
+//! - **Other sessions** (Ctrl-O): the list is read with nothing out and opens unless a run started meanwhile; Enter
+//!   opens the chosen session in place of this one (its header, transcript and resume card, as `--session` draws
+//!   them), and a refusal leaves this one as it was. What the terminal sends while it opens waits for it, so a message
+//!   typed meanwhile follows the opened transcript and goes to the opened session. The chat remembers whose request it sent the engine last: once
+//!   that is another session's, the open session's floors are gone ([`super::tree::elsewhere`]).
 //! - **The clock**: the UI's instants are the runtime's plus a shift that grows by each replayed transcript's span, so
 //!   a transcript played into the live UI keeps its own durations and the clock never goes back.
 
@@ -29,19 +34,20 @@ use tokio::sync::oneshot;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::HeadName;
 use tongs_core::events::{Event, Refusal};
-use tongs_core::ids::EntryId;
+use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::run::{RunEnd, RunError, SessionError};
 use tongs_core::tools::Decision;
 use tongs_tui::{
-    Config, Decision as UiDecision, Effect, Key, KeyCode, Mono, Msg, NodeId, Pacer, Stop, Ui,
-    UiEvent, copy_to_clipboard,
+    Config, Decision as UiDecision, Effect, Key, KeyCode, Mono, Msg, NodeId, Pacer,
+    SessionId as CardId, Stop, Ui, UiEvent, copy_to_clipboard,
 };
 
 use super::approver::Ask;
 use super::keys::{self, Facts, Route, Turn};
+use super::listing::Listing;
 use super::map::{Mapper, Now, refusal_of};
 use super::restore::Replay;
-use super::tree::{Moved, Refreshed, Shown, Target, kept};
+use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, kept};
 use crate::exit::Exit;
 
 /// The shortest time between two frames: about 60 a second (design §11.4).
@@ -84,6 +90,20 @@ pub(crate) enum Action {
         moved: Option<Moved>,
         /// Whether the resume card is wanted.
         card: bool,
+        /// Whether the engine may still hold what the journal says (else every floor is gone).
+        held: bool,
+    },
+    /// Read the saved sessions but `current` for the list.
+    List {
+        /// The session open now, which the list leaves out.
+        current: SessionId,
+        /// The session whose request the chat sent the engine last, if any.
+        sent: Option<SessionId>,
+    },
+    /// Open `session` in place of the one open now (`Harness::open_session_with`), with its transcript.
+    Open {
+        /// The session.
+        session: SessionId,
     },
     /// Write these bytes outside a frame: the bell, a clipboard copy.
     Bytes(Vec<u8>),
@@ -164,6 +184,8 @@ struct Question {
 /// What the chat opens with.
 #[derive(Debug)]
 pub(crate) struct Opening {
+    /// The session.
+    pub(crate) session: SessionId,
     /// The header: the model, the engine, the work folder.
     pub(crate) opened: UiEvent,
     /// The person's home folder, which folders on approval cards are written under as `~`.
@@ -208,6 +230,23 @@ pub(crate) struct Controller {
     refreshing: Option<Request>,
     /// A refresh asked for while one was out, or refused while a run was on.
     stale: Option<Request>,
+    /// The header the chat opened with, drawn again above a session opened from the list.
+    header: Option<UiEvent>,
+    /// The person's home folder, which folders on approval cards are written under as `~`.
+    home: Option<String>,
+    /// The session open now.
+    current: Option<SessionId>,
+    /// The session whose request the chat sent the engine last: the engine holds no other session's floor.
+    sent: Option<SessionId>,
+    /// The session of each card of the last list, by card id.
+    listed: Vec<SessionId>,
+    /// The list's read is out.
+    listing: bool,
+    /// A session chosen in the list is being opened.
+    opening: bool,
+    /// What the terminal sent while a session opened: handed to the UI once it is in, so a message typed meanwhile is
+    /// drawn below the opened session's transcript and sent to it.
+    waiting: Vec<Msg>,
 }
 
 impl Controller {
@@ -231,17 +270,36 @@ impl Controller {
             moved: None,
             refreshing: None,
             stale: None,
+            header: None,
+            home: None,
+            current: None,
+            sent: None,
+            listed: Vec::new(),
+            listing: false,
+            opening: false,
+            waiting: Vec::new(),
         }
     }
 
     /// Opens the chat: the header, a reopened session's transcript, and the tree asked for (with the resume card for
     /// a reopened session).
     pub(crate) fn open(&mut self, opening: Opening) {
-        self.mapper = Mapper::new(opening.home);
-        self.show(opening.opened);
-        self.play(opening.replay, Mono(0));
+        self.home = opening.home;
+        self.header = Some(opening.opened);
+        self.enter(opening.session, opening.replay, opening.resumed, Mono(0));
+    }
+
+    /// Draws `session` as open: the header, its transcript played at `at`, and its tree asked for (with the resume
+    /// card for a reopened one). The one way in for the session the chat starts with and one chosen in the list.
+    fn enter(&mut self, session: SessionId, replay: Replay, resumed: bool, at: Mono) {
+        self.current = Some(session);
+        self.mapper = Mapper::new(self.home.clone());
+        if let Some(header) = self.header.clone() {
+            self.show(header);
+        }
+        self.play(replay, at);
         self.refresh(Request {
-            card: opening.resumed,
+            card: resumed,
             ..Request::default()
         });
     }
@@ -296,6 +354,10 @@ impl Controller {
 
     /// A message from the terminal: a key, a paste, a resize or a focus change.
     pub(crate) fn input(&mut self, message: Msg) {
+        if self.opening {
+            self.waiting.push(message);
+            return;
+        }
         let route = match &message {
             Msg::Key(key) => keys::route(*key, self.facts()),
             Msg::Event(_)
@@ -335,7 +397,13 @@ impl Controller {
             run.started = true;
         }
         if let Some(moved) = Moved::of(event, self.tip) {
-            self.moved = Some(moved);
+            self.moved = Some(match moved {
+                Moved::Branched { price, from } if !self.held() => Moved::Branched {
+                    price: elsewhere(price),
+                    from,
+                },
+                moved @ (Moved::Branched { .. } | Moved::Switched { .. }) => moved,
+            });
         }
         let mut mapped = mem::take(&mut self.scratch);
         self.mapper.map(event, now, &mut mapped);
@@ -415,8 +483,16 @@ impl Controller {
                 });
                 self.begin(None);
             }
-            // A refusal row; for an edit, it also ends the turn the UI showed for the text it drew.
-            (Err(error), _) => self.show(refusal_of(&Refusal::of(&error))),
+            // A refusal row; for an edit, it also ends the turn the UI showed for the text it drew, and the breadcrumb
+            // that went ahead to its branch comes back to the tree as it is.
+            (Err(error), then) => {
+                if matches!(then, Then::Send(_)) {
+                    self.show(UiEvent::TreeChanged {
+                        tree: self.shown.snapshot.clone(),
+                    });
+                }
+                self.show(refusal_of(&Refusal::of(&error)));
+            }
         }
         self.next_message();
         self.pacer.mark_dirty();
@@ -444,6 +520,63 @@ impl Controller {
             self.refresh(stale);
         }
         self.next_message();
+        self.pacer.mark_dirty();
+    }
+
+    /// The saved sessions are read: the list opens with them, unless a run, a move or a refresh started meanwhile
+    /// (the list would take its keys), when the bell rings; a journal that could not be read is counted on a row.
+    pub(crate) fn listed(&mut self, result: Result<Listing, SessionError>) {
+        if !mem::take(&mut self.listing) {
+            return;
+        }
+        match result {
+            Ok(_) if self.busy() => self.bell(),
+            Ok(listing) => {
+                if listing.unreadable > 0 {
+                    self.show(UiEvent::Refusal {
+                        reason: format!(
+                            "unreadable_sessions: {} saved {} could not be read",
+                            listing.unreadable,
+                            if listing.unreadable == 1 {
+                                "session"
+                            } else {
+                                "sessions"
+                            }
+                        ),
+                        next_step: "`tongs sessions list` names each and why".to_owned(),
+                    });
+                }
+                self.listed = listing.ids;
+                self.show(UiEvent::SessionsListed {
+                    sessions: listing.cards,
+                });
+            }
+            Err(error) => self.show(refusal_of(&Refusal::of(&error))),
+        }
+        self.pacer.mark_dirty();
+    }
+
+    /// The session chosen in the list is open (`Ok`: its id and transcript; the runtime holds it now), or it was
+    /// refused and the one open stays as it was. What belonged to the session left goes: its tree, its question.
+    pub(crate) fn opened(&mut self, result: Result<(SessionId, Replay), SessionError>) {
+        if !mem::take(&mut self.opening) {
+            return;
+        }
+        match result {
+            Ok((session, replay)) => {
+                self.question = Question::default();
+                self.shown = Shown::default();
+                self.tip = None;
+                self.moved = None;
+                self.stale = None;
+                self.listed.clear();
+                self.enter(session, replay, true, self.last);
+            }
+            Err(error) => self.show(refusal_of(&Refusal::of(&error))),
+        }
+        for message in mem::take(&mut self.waiting) {
+            self.input(message);
+        }
         self.pacer.mark_dirty();
     }
 
@@ -506,9 +639,15 @@ impl Controller {
             || self.stale.as_ref().is_some_and(Request::holds)
     }
 
-    /// Whether a move cannot start now: a run, a move or a refresh is out.
+    /// Whether a move, the list or an opening cannot start now: a run, a move, a refresh or an opening is out.
     const fn busy(&self) -> bool {
-        self.run.is_some() || self.moving.is_some() || self.refreshing.is_some()
+        self.run.is_some() || self.moving.is_some() || self.refreshing.is_some() || self.opening
+    }
+
+    /// Whether the engine may still hold what the open session's journal says: the chat sent it no other session's
+    /// request.
+    fn held(&self) -> bool {
+        self.sent.is_none() || self.sent == self.current
     }
 
     /// Asks for a refresh, or for one after the refresh that is out; a refresh asked earlier and not yet sent goes with
@@ -525,6 +664,7 @@ impl Controller {
         self.actions.push(Action::Refresh {
             moved: request.moved.clone(),
             card: request.card,
+            held: self.held(),
         });
         self.refreshing = Some(request);
     }
@@ -659,12 +799,8 @@ impl Controller {
                     },
                 }),
                 Effect::SwitchTo { node } => self.go(node),
-                // The session list is not drawn in the chat: the CLI lists sessions and opens one by its id.
-                Effect::ListSessions | Effect::Resume { .. } => self.show(UiEvent::Refusal {
-                    reason: "no_session_list: the chat does not list sessions".to_owned(),
-                    next_step: "`tongs sessions` lists them; `tongs chat --session ID` opens one"
-                        .to_owned(),
-                }),
+                Effect::ListSessions => self.list(),
+                Effect::Resume { session } => self.resume(session),
                 Effect::Copy { text } => self.actions.push(Action::Bytes(copy_to_clipboard(&text))),
                 Effect::Bell => self.bell(),
                 Effect::Quit => self.quit(Exit::Ok),
@@ -672,9 +808,38 @@ impl Controller {
         }
     }
 
+    /// Ctrl-O: the saved sessions are read for the list, unless something is out or the read already is.
+    fn list(&mut self) {
+        match self.current {
+            Some(current) if !self.busy() && !self.listing => {
+                self.actions.push(Action::List {
+                    current,
+                    sent: self.sent,
+                });
+                self.listing = true;
+            }
+            Some(_) | None => self.bell(),
+        }
+    }
+
+    /// Enter on a card of the list: its session is opened in place of this one; with something out, the bell.
+    fn resume(&mut self, card: CardId) {
+        let chosen = usize::try_from(card.0)
+            .ok()
+            .and_then(|place| self.listed.get(place).copied());
+        match chosen {
+            Some(session) if !self.busy() => {
+                self.actions.push(Action::Open { session });
+                self.opening = true;
+            }
+            Some(_) | None => self.bell(),
+        }
+    }
+
     /// Starts a run: a prompt of `text` (the UI echoed it), or, `None`, the active path's last request sent again
-    /// (the UI is told a turn started, as nothing was echoed).
+    /// (the UI is told a turn started, as nothing was echoed). Its requests go to the engine: it holds this session's.
     fn begin(&mut self, text: Option<String>) {
+        self.sent = self.current;
         let cancel = CancellationToken::new();
         self.run = Some(Run {
             cancel: cancel.clone(),

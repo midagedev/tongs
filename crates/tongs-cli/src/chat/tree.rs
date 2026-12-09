@@ -12,7 +12,8 @@
 //!   retries it: a new head where its request ended, and the request sent again.
 //! - **Prices.** Each node carries what a move to it would read again, an upper bound (the engine may keep more than
 //!   the reuse fact backs); a price the core does not know is shown as unknown, never as a number ([`ui_price`]), and
-//!   its node stays listed and reachable.
+//!   its node stays listed and reachable. Once this chat has sent the engine another session's request, the floors
+//!   the journal backs are gone ([`elsewhere`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -149,6 +150,16 @@ pub(crate) fn ui_price(price: &Price) -> TreePrice {
     TreePrice {
         reread: reread.map(|tokens| Tokens(tokens.get())),
         seconds: time.map(seconds),
+    }
+}
+
+/// `price` once the engine holds another session's request (this chat sent it one since): the journal's floor is
+/// gone, so all of the prompt may be read again. The time is dropped with the floor (it was the floor's re-read);
+/// a price with no floor or no count stays as it is.
+pub(crate) const fn elsewhere(price: Price) -> Price {
+    match price {
+        Price::Floor { prompt, .. } => Price::NoFloor { prompt, time: None },
+        Price::NoFloor { .. } | Price::NotReported | Price::Unknown { .. } => price,
     }
 }
 

@@ -14,13 +14,14 @@ use tongs_core::run::{Price, RunError, SessionError, Stop};
 use tongs_core::tools::Decision;
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::{
-    Config, Depth, Key, KeyCode, Mono, Motion, Msg, NodeId, Price as TreePrice, Stop as UiStop,
-    Theme, Tokens, TreeNode, TreeSnapshot, UiEvent,
+    Config, Depth, Key, KeyCode, Mono, Motion, Msg, NodeId, Price as TreePrice, SessionCard,
+    SessionId as CardId, Stop as UiStop, Theme, Tokens, TreeNode, TreeSnapshot, UiEvent,
 };
 
 use super::{Action, Controller, FRAME_MS, Opening};
 use crate::chat::approver::Ask;
 use crate::chat::keys::Turn;
+use crate::chat::listing::Listing;
 use crate::chat::map::Now;
 use crate::chat::restore::Replay;
 use crate::chat::tests::fixtures::{asked, planned, reported, run_end, turn_ended};
@@ -104,6 +105,8 @@ impl Rig {
                     Action::Resume { .. }
                     | Action::Branch { .. }
                     | Action::Switch { .. }
+                    | Action::List { .. }
+                    | Action::Open { .. }
                     | Action::Bytes(_) => {}
                 }
             }
@@ -643,8 +646,16 @@ fn no_floor() -> Price {
     }
 }
 
+/// The session numbered `n`.
+fn session(n: u8) -> SessionId {
+    let mut bytes = [0; 16];
+    bytes[15] = n;
+    SessionId::from_bytes(bytes)
+}
+
 fn opening(resumed: bool) -> Opening {
     Opening {
+        session: session(1),
         opened: UiEvent::Opened {
             model: "m".into(),
             engine: "fake".into(),
@@ -667,7 +678,8 @@ impl Rig {
                 actions.as_slice(),
                 [Action::Refresh {
                     moved: None,
-                    card: false
+                    card: false,
+                    held: true
                 }]
             ),
             "the chat reads the tree first: {actions:?}"
@@ -718,7 +730,8 @@ fn enter_on_a_turn_goes_there_and_the_ui_says_so_once_the_tree_after_it_is_read(
             actions.as_slice(),
             [Action::Refresh {
                 moved: Some(Moved::Branched { from: Some(tip), .. }),
-                card: false
+                card: false,
+                held: true
             }] if *tip == entry(20)
         ),
         "the tree after the move is read, with the path on screen it left: {actions:?}"
@@ -764,6 +777,11 @@ fn e_on_a_turn_sends_the_edited_message_on_a_branch_with_one_rule() {
         matches!(actions.as_slice(), [Action::Prompt { text, .. }] if text == "one again"),
         "the edited text is sent at once, with no read of the tree first: {actions:?}"
     );
+    let text = rig.draw();
+    assert!(
+        crumb(&text, "start › one again"),
+        "the breadcrumb is on the new branch while its run is on:\n{text}"
+    );
     rig.core(&Event::RunStarted {
         how: RunStart::Prompt,
         engine: engine(),
@@ -791,6 +809,36 @@ fn e_on_a_turn_sends_the_edited_message_on_a_branch_with_one_rule() {
         text.find("branch from turn 0") < text.find("one again")
             && text.find("one again") < text.find("Edited answer."),
         "the rule, the edited message, its answer:\n{text}"
+    );
+}
+
+/// Whether the status rule ends with the breadcrumb `crumb`.
+fn crumb(text: &str, crumb: &str) -> bool {
+    text.lines()
+        .any(|line| line.trim_end_matches(['─', ' ']).ends_with(crumb) && line.contains('─'))
+}
+
+#[test]
+fn an_edit_whose_branch_is_refused_brings_the_breadcrumb_back() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+    let text = rig.draw();
+    assert!(crumb(&text, "start › one › two"), "{text}");
+    rig.choose(1, Key::char('e'));
+    rig.typed(" again");
+    rig.key(Key::plain(KeyCode::Enter));
+    let text = rig.draw();
+    assert!(
+        crumb(&text, "start › one again"),
+        "ahead to the branch the edit asked for:\n{text}"
+    );
+    rig.chat.move_done(Err(SessionError::HeadExists {
+        head: head("b1"),
+        at: entry(8),
+    }));
+    let text = rig.draw();
+    assert!(
+        crumb(&text, "start › one › two"),
+        "refused: back where the conversation is:\n{text}"
     );
 }
 
@@ -1002,4 +1050,262 @@ fn a_refresh_asked_while_one_is_out_is_asked_once_when_it_comes_back() {
     );
     rig.chat.refreshed(Ok(Refreshed::default()));
     assert!(rig.chat.actions().is_empty(), "and only once");
+}
+
+/// A list of the sessions numbered `numbers`, newest first, each card titled by its number.
+fn listing_of(numbers: &[u8]) -> Listing {
+    Listing {
+        cards: numbers
+            .iter()
+            .enumerate()
+            .map(|(place, n)| SessionCard {
+                id: CardId(u64::try_from(place).unwrap()),
+                title: format!("session number {n}"),
+                folder: String::new(),
+                model: "m".into(),
+                age_secs: 60,
+                turns: 1,
+                tokens: Some(Tokens(10)),
+                price: TreePrice::default(),
+            })
+            .collect(),
+        ids: numbers.iter().map(|&n| session(n)).collect(),
+        unreadable: 0,
+    }
+}
+
+const BELL: &[u8] = b"\x07";
+
+/// Whether the actions are the bell alone.
+fn rang(actions: &[Action]) -> bool {
+    matches!(actions, [Action::Bytes(bytes)] if bytes == BELL)
+}
+
+impl Rig {
+    /// Ctrl-O, and the list's read it asks for: the session it leaves out and the one sent last.
+    fn list(&mut self) -> (SessionId, Option<SessionId>) {
+        self.key(Key::ctrl('o'));
+        let actions = self.chat.actions();
+        match actions.as_slice() {
+            [Action::List { current, sent }] => (*current, *sent),
+            other => panic!("Ctrl-O reads the list: {other:?}"),
+        }
+    }
+
+    /// The list of `numbers` lands, and Enter on its card at `place` asks to open that session.
+    fn pick(&mut self, numbers: &[u8], place: usize) -> SessionId {
+        self.chat.listed(Ok(listing_of(numbers)));
+        for _ in 0..place {
+            self.key(Key::plain(KeyCode::Down));
+        }
+        self.key(Key::plain(KeyCode::Enter));
+        let actions = self.chat.actions();
+        match actions.as_slice() {
+            [Action::Open { session }] => *session,
+            other => panic!("Enter opens the card's session: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn ctrl_o_lists_the_other_sessions_and_enter_opens_one_in_this_one_s_place() {
+    let mut rig = Rig::with_tree(Shown::default());
+    assert_eq!(
+        rig.list(),
+        (session(1), None),
+        "the open session is left out, and nothing was sent"
+    );
+    rig.key(Key::ctrl('o'));
+    assert!(
+        rang(&rig.chat.actions()),
+        "a second Ctrl-O while the read is out rings the bell"
+    );
+    rig.chat.listed(Ok(listing_of(&[3, 2])));
+    let text = rig.draw();
+    assert!(
+        text.contains("session number 3") && text.contains("session number 2"),
+        "the list is open on the cards:\n{text}"
+    );
+    rig.key(Key::plain(KeyCode::Down));
+    rig.key(Key::plain(KeyCode::Enter));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Open { session: chosen }] if *chosen == session(2)),
+        "Enter opens the selected card's session: {actions:?}"
+    );
+    // A message sent while it opens waits for it, and goes to it, drawn below its transcript.
+    rig.typed("hi");
+    rig.key(Key::plain(KeyCode::Enter));
+    assert!(
+        rig.chat.actions().is_empty(),
+        "nothing starts while the session opens"
+    );
+    let transcript = Replay {
+        messages: vec![
+            Msg::Event(UiEvent::UserMessage {
+                text: "an earlier question".into(),
+            }),
+            Msg::Event(UiEvent::TextDelta {
+                text: "An earlier answer.".into(),
+            }),
+            Msg::Event(UiEvent::TurnEnded { stop: UiStop::Done }),
+        ],
+        end: Mono(5),
+    };
+    rig.chat.opened(Ok((session(2), transcript)));
+    let text = rig.draw();
+    let at = |what: &str| {
+        text.find(what)
+            .unwrap_or_else(|| panic!("{what:?} on screen:\n{text}"))
+    };
+    assert!(
+        at("an earlier question") < at("An earlier answer.")
+            && at("An earlier answer.") < at("› hi"),
+        "the opened session's transcript, then the message sent while it opened:\n{text}"
+    );
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [
+                Action::Refresh {
+                    moved: None,
+                    card: true,
+                    held: true
+                },
+                Action::Prompt { text, .. }
+            ] if text == "hi"
+        ),
+        "its tree with the resume card, then the message: {actions:?}"
+    );
+    rig.chat.refreshed(Ok(Refreshed::default()));
+    rig.end(Stop::EndTurn);
+    drop(rig.prompts());
+    assert_eq!(
+        rig.list(),
+        (session(2), Some(session(2))),
+        "the session opened is the open one now, and its request was sent last"
+    );
+}
+
+#[test]
+fn a_list_that_lands_after_a_run_started_rings_and_a_refused_opening_keeps_this_session() {
+    let mut rig = Rig::with_tree(Shown::default());
+    rig.list();
+    drop(rig.send("x"));
+    rig.chat.listed(Ok(listing_of(&[2])));
+    assert!(
+        rang(&rig.chat.actions()),
+        "the list would take the run's keys: the bell instead"
+    );
+    assert!(
+        !rig.draw().contains("session number 2"),
+        "and no list is drawn"
+    );
+    rig.end(Stop::EndTurn);
+    drop(rig.prompts());
+    assert_eq!(rig.list(), (session(1), Some(session(1))));
+    assert_eq!(rig.pick(&[2], 0), session(2));
+    rig.chat.opened(Err(SessionError::Locked {
+        session: session(2),
+    }));
+    assert!(
+        rig.draw().contains("locked: session"),
+        "the refusal is a row:\n{}",
+        rig.screen.text()
+    );
+    assert!(rig.chat.actions().is_empty(), "nothing else is asked");
+    assert_eq!(
+        rig.list(),
+        (session(1), Some(session(1))),
+        "this session is still the open one"
+    );
+}
+
+#[test]
+fn a_journal_the_list_could_not_read_is_counted_on_a_row_of_its_own() {
+    let mut rig = Rig::with_tree(Shown::default());
+    rig.list();
+    rig.chat.listed(Ok(Listing {
+        unreadable: 2,
+        ..listing_of(&[2])
+    }));
+    let text = rig.draw();
+    assert!(
+        text.contains("session number 2"),
+        "the list opens on what could be read:\n{text}"
+    );
+    rig.key(Key::plain(KeyCode::Esc));
+    let text = rig.draw();
+    assert!(
+        text.contains("unreadable_sessions: 2 saved sessions could not be read"),
+        "and the transcript under it counts what could not:\n{text}"
+    );
+}
+
+#[test]
+fn once_another_session_s_request_was_sent_the_opened_one_s_floors_are_gone() {
+    let mut rig = Rig::with_tree(Shown::default());
+    drop(rig.send("x"));
+    rig.end(Stop::EndTurn);
+    drop(rig.prompts());
+    rig.list();
+    rig.pick(&[2], 0);
+    rig.chat.opened(Ok((session(2), Replay::default())));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [Action::Refresh {
+                card: true,
+                held: false,
+                ..
+            }]
+        ),
+        "the engine holds session 1's request: its tree is priced without floors: {actions:?}"
+    );
+    rig.chat.refreshed(Ok(Refreshed::default()));
+    let floor = Price::Floor {
+        prompt: CoreTokens::new(40),
+        floor: CoreTokens::new(30),
+        reread: CoreTokens::new(10),
+        time: None,
+    };
+    rig.core(&Event::Branched {
+        head: head("b1"),
+        at: entry(12),
+        entry: entry(13),
+        price: floor,
+    });
+    assert!(
+        matches!(
+            rig.chat.moved,
+            Some(Moved::Branched {
+                price: Price::NoFloor { prompt, time: None },
+                ..
+            }) if prompt == CoreTokens::new(40)
+        ),
+        "a branch's price loses its floor too: {:?}",
+        rig.chat.moved
+    );
+    rig.chat.moved = None;
+    drop(rig.send("y"));
+    rig.end(Stop::EndTurn);
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Refresh { held: true, .. }]),
+        "its own request sent, the floors are back: {actions:?}"
+    );
+}
+
+#[test]
+fn ctrl_o_while_the_tree_is_read_rings_the_bell() {
+    let mut rig = Rig::new();
+    rig.chat.open(opening(false));
+    drop(rig.chat.actions());
+    rig.key(Key::ctrl('o'));
+    assert!(
+        rang(&rig.chat.actions()),
+        "a refresh is out: no list is read beside it"
+    );
 }

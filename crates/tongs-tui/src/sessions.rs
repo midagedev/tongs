@@ -8,7 +8,7 @@
 //!   ~/src/parser · qwen3.8-27b · 2 min ago                ● warm · resumes at once
 //!
 //!   port the lexer to nom                                              7 turns · 18k
-//!   ~/src/parser · qwen3.8-27b · yesterday            ○ cold · re-reads ≤ 18k ≈ 8 s
+//!   ~/src/parser · qwen3.8-27b · yesterday            ○ cold · re-reads up to 18k ≈ 8 s
 //! ```
 
 use crate::buffer::Buffer;
@@ -150,12 +150,16 @@ impl SessionsModel {
             palette.style(Role::Dim),
         );
         size.push_text(" · ", palette.style(Role::Faint));
-        size.push_text(&format_tokens(card.tokens), palette.style(Role::Text));
+        size.push_text(
+            &card.tokens.map_or_else(|| "?".to_owned(), format_tokens),
+            palette.style(Role::Text),
+        );
         put_pair(buf, y, &title, Some(&size));
         let mut facts = Line::styled("  ", Style::DEFAULT);
         let dim = palette.style(Role::Dim);
         for (i, part) in [clean(&card.folder), clean(&card.model), age(card.age_secs)]
             .iter()
+            .filter(|part| !part.is_empty())
             .enumerate()
         {
             if i > 0 {
@@ -264,7 +268,7 @@ mod tests {
             model: "qwen3.8-27b".to_owned(),
             age_secs,
             turns: 12,
-            tokens: Tokens(41_200),
+            tokens: Some(Tokens(41_200)),
             price: Price {
                 reread: Some(Tokens(reread)),
                 seconds: (reread > 0).then_some(8),
@@ -308,6 +312,27 @@ mod tests {
     }
 
     #[test]
+    fn a_card_draws_no_fact_the_host_does_not_know() {
+        let bare = SessionCard {
+            folder: String::new(),
+            model: String::new(),
+            tokens: None,
+            ..card(1, "a session never run", 120, 0)
+        };
+        let rows = screen(&SessionsModel::new(vec![bare]), 90, 12);
+        assert!(
+            rows[2].ends_with("12 turns · ?"),
+            "a size no count covers is unknown, never zero: {:?}",
+            rows[2]
+        );
+        assert!(
+            rows[3].starts_with("  2 min ago") && !rows[3].contains(" · 2 min"),
+            "no folder and no model, and no separator left for them: {:?}",
+            rows[3]
+        );
+    }
+
+    #[test]
     fn a_card_says_what_resuming_costs() {
         let rows = screen(&model(), 90, 12);
         assert!(
@@ -323,7 +348,7 @@ mod tests {
             rows[3]
         );
         assert!(
-            rows[6].ends_with("○ cold · re-reads ≤ 18k ≈ 8 s"),
+            rows[6].ends_with("○ cold · re-reads up to 18k ≈ 8 s"),
             "a cold session names its price: {:?}",
             rows[6]
         );

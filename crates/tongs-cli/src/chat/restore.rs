@@ -18,7 +18,7 @@ use tongs_core::entry::{Class, Ended, Entry, EntryBody, Origin, ToolResult};
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::tree::Tree;
-use tongs_tui::{Mono, Msg, Stop, ToolOutcome, UiEvent};
+use tongs_tui::{Mono, Msg, SETTLE_MS, Stop, ToolOutcome, UiEvent};
 
 use super::map::{unreadable, usage_event};
 
@@ -307,6 +307,13 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
         }
     }
     player.close(Stop::Done);
+    // Replayed turns are drawn as they ended: the replay ends past its last entry by the longest animation the UI
+    // starts, so the live clock starts after it and the last meter is final, not filling from zero.
+    if !player.out.messages.is_empty() {
+        let settled = Mono(player.out.end.0.saturating_add(SETTLE_MS));
+        player.out.messages.push(Msg::Tick { at: settled });
+        player.out.end = settled;
+    }
     player.out
 }
 

@@ -15,7 +15,7 @@ use tongs_core::store::DirStore;
 use tongs_fake::{FakeServer, Profile, Reply};
 use tongs_tui::{Msg, Price, UiEvent};
 
-use super::{Moved, Target, refreshed, resume_card, shown};
+use super::{Moved, Target, elsewhere, refreshed, resume_card, shown};
 
 /// A directory of its own under the system's temporary one, removed at the end.
 struct Dir(PathBuf);
@@ -337,4 +337,33 @@ async fn a_move_replays_the_path_it_went_to_past_the_parting_and_a_branch_back_r
         switched.used.is_some(),
         "the active path's tokens are counted"
     );
+}
+
+#[test]
+fn a_price_once_the_engine_holds_another_session_s_request_is_the_whole_prompt_with_no_time() {
+    use tongs_core::run::Price as CorePrice;
+    use tongs_core::units::{Millis, Tokens as CoreTokens};
+    let floor = CorePrice::Floor {
+        prompt: CoreTokens::new(40),
+        floor: CoreTokens::new(30),
+        reread: CoreTokens::new(10),
+        time: Some(Millis::new(500)),
+    };
+    assert_eq!(
+        elsewhere(floor),
+        CorePrice::NoFloor {
+            prompt: CoreTokens::new(40),
+            time: None
+        },
+        "the floor goes, and the time it was the re-read of goes with it"
+    );
+    for kept in [
+        CorePrice::NoFloor {
+            prompt: CoreTokens::new(40),
+            time: Some(Millis::new(900)),
+        },
+        CorePrice::NotReported,
+    ] {
+        assert_eq!(elsewhere(kept), kept, "a price with no floor stays");
+    }
 }

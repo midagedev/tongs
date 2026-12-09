@@ -348,7 +348,6 @@ fn spread(mut samples: Vec<Duration>) -> (u128, u128) {
     (median, largest)
 }
 
-/// Fails unless `text` holds each of `order`, in that order.
 /// Every journal under the state directory `state`, one after another.
 fn journals(state: &Path) -> Res<String> {
     let mut all = String::new();
@@ -381,6 +380,7 @@ fn armed(text: &str) -> bool {
     })
 }
 
+/// Fails unless `text` holds each of `order`, in that order.
 fn in_order(text: &str, order: &[&str]) -> Res<()> {
     let mut from = 0;
     for wanted in order {
@@ -505,11 +505,14 @@ fn a_chat_streams_asks_cancels_and_quits_and_gives_the_terminal_back() -> Res<()
     // A call the person approves after reading it.
     chat.keys(b"write a note\r")?;
     chat.expect("y allow once")?;
-    chat.expect("note.txt")?;
+    // The card is the diff of the file as it is (none: a new file, all added) against what the call leaves.
+    chat.expect("write wants to change note.txt  +1")?;
+    chat.expect("│  +hi")?;
     // The card ignores its deciding keys for a moment after it shows; the screen says when that is past.
     chat.until("the approval armed", armed)?;
     chat.keys(b"y")?;
     chat.expect("Wrote note.txt.")?;
+    chat.expect("✓ write note.txt +1  ")?;
     assert_eq!(
         fs::read_to_string(dir.0.join("work").join("note.txt"))?,
         "hi\n",
@@ -938,5 +941,179 @@ fn the_tree_key_the_hint_names_opens_the_tree_before_any_turn_and_without_a_fact
     }
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[test]
+fn a_chat_that_never_asked_anything_is_not_listed() -> Res<()> {
+    let dir = Tmp::new("never")?;
+    let (_runtime, server) = fake(vec![Reply::text("First.")])?;
+    let start = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &start)?;
+    chat.expect("send")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit before asking");
+    let list = || -> Res<String> {
+        let listed = Command::new(env!("CARGO_BIN_EXE_tongs"))
+            .args(["sessions", "list", "--state-dir"])
+            .arg(dir.0.join("state"))
+            .env_clear()
+            .output()?;
+        Ok(String::from_utf8(listed.stdout)?)
+    };
+    assert_eq!(list()?, "", "nothing asked, nothing to go back to");
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &start)?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit after asking");
+    let listed = list()?;
+    assert!(
+        listed.lines().count() == 1 && listed.contains("  1 turn  "),
+        "the session that asked is listed, alone: {listed}"
+    );
+    Ok(())
+}
+
+/// The price the open session list's one card shows: what follows its `·` on the card's second line.
+fn card_price(text: &str) -> Option<String> {
+    text.lines()
+        .find(|line| line.contains("re-reads") || line.contains("warm") || line.contains("unknown"))
+        .and_then(|line| {
+            line.rsplit_once(" · ")
+                .map(|(_, price)| price.trim().to_owned())
+        })
+}
+
+/// The number of tokens a bound on `line` names: the word after "up to".
+fn bound(line: &str) -> Option<&str> {
+    line.split_once("up to ")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+}
+
+/// The session id the chat's last line names.
+fn last_id(text: &str) -> Res<String> {
+    let at = text.rfind("\nsession ").ok_or("no session line")? + "\nsession ".len();
+    Ok(text
+        .get(at..at + 32)
+        .ok_or("a short session id")?
+        .to_owned())
+}
+
+#[test]
+fn ctrl_o_lists_the_other_sessions_and_enter_resumes_one_in_the_chat_s_place() -> Res<()> {
+    let dir = Tmp::new("list")?;
+    let (_runtime, server) = fake(vec![
+        Reply::text("First."),
+        Reply::text("Second."),
+        Reply::text("Third."),
+    ])?;
+    let how = Start {
+        more: &["--no-tools", "--reuse", "live-append:1", "--exclusive"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let first = last_id(&chat.text())?;
+
+    // A new chat lists the first session, priced as its journal says while this chat has sent nothing.
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("^O sessions")?;
+    chat.keys(b"\x0f")?;
+    chat.until("the list on the first session", |text| {
+        text.contains("esc close") && text.contains("one") && card_price(text).is_some()
+    })?;
+    let text = chat.text();
+    assert!(
+        !text.contains("(nothing asked yet)"),
+        "the chat's own session is not listed:\n{text}"
+    );
+    let held = card_price(&text).ok_or("a price")?;
+    chat.keys(b"\x1b")?;
+    chat.until("the list closed", |text| !text.contains("esc close"))?;
+
+    // This chat's request goes to the engine: the first session's floor is gone from its card.
+    chat.keys(b"two\r")?;
+    chat.expect("Second.")?;
+    chat.until("the tree read after the run", |text| {
+        crumb(text, "start › two")
+    })?;
+    chat.keys(b"\x0f")?;
+    chat.until("the list again", |text| {
+        text.contains("esc close") && card_price(text).is_some()
+    })?;
+    let gone = card_price(&chat.text()).ok_or("a price")?;
+    assert_ne!(
+        gone, held,
+        "the floor this chat's own request took away is not shown"
+    );
+
+    // Enter resumes the first session here: its transcript, and its card priced as the list priced it.
+    chat.keys(b"\r")?;
+    chat.expect("resumed · 1 turn")?;
+    chat.until("the first session's transcript replayed", |text| {
+        text.contains("› one") && text.contains("First.")
+    })?;
+    let text = chat.text();
+    let card = text
+        .lines()
+        .find(|line| line.contains("will re-read"))
+        .ok_or("the resume card's price")?;
+    assert_eq!(
+        bound(card),
+        bound(&gone),
+        "the card after Enter says what the list said: {card:?} against {gone:?}"
+    );
+    // The next message goes to it.
+    chat.keys(b"three\r")?;
+    chat.expect("Third.")?;
+
+    // Back and forth: a session this chat left can be opened again (its lock went with it).
+    chat.until("the tree read after the run", |text| {
+        crumb(text, "start › one › three")
+    })?;
+    for (other, resumed) in [("two", 2), ("one", 3)] {
+        chat.keys(b"\x0f")?;
+        chat.until(&format!("the list on the session of {other:?}"), |text| {
+            text.contains("esc close") && text.contains(other)
+        })?;
+        chat.keys(b"\r")?;
+        chat.until("the list closed", |text| !text.contains("esc close"))?;
+        chat.expect_n("resumed ·", resumed)?;
+    }
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let text = chat.text();
+    assert_eq!(
+        last_id(&text)?,
+        first,
+        "the last line names the session open at the end, not the one the chat began with"
+    );
+    let journal = |id: &str| {
+        fs::read_to_string(
+            dir.0
+                .join("state")
+                .join("sessions")
+                .join(id)
+                .join("journal.jsonl"),
+        )
+    };
+    let second = fs::read_dir(dir.0.join("state").join("sessions"))?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .find(|name| *name != first && name.len() == 32)
+        .ok_or("the second chat's session")?;
+    assert!(
+        journal(&first)?.contains("three") && journal(&second)?.contains("two"),
+        "each message went to the session open when it was sent"
+    );
+    assert!(!journal(&second)?.contains("three"), "and to no other");
     Ok(())
 }

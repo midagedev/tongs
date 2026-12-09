@@ -12,9 +12,9 @@ use tongs_tui::{
     UiVerdict, WaitKind,
 };
 
-use super::{Mapper, Now};
+use super::{Mapper, Now, Reader};
 use crate::chat::tests::fixtures::{
-    asked, finished, output, planned, refusal, reported, tool, turn_ended,
+    asked, asked_file, finished, output, planned, planned_file, refusal, reported, tool, turn_ended,
 };
 use crate::chat::tests::screen::Screen;
 
@@ -169,13 +169,8 @@ fn a_call_is_asked_started_and_finished_on_one_row_named_by_its_command() {
                 since: UnixMillis::new(NOW.unix)
             }
         ),
-        [UiEvent::Wait {
-            kind: WaitKind::Approval {
-                what: "shell ls".into()
-            },
-            since: NOW.mono
-        }],
-        "the wait names the call"
+        [],
+        "the card is the wait: the UI times it from the card, in one form"
     );
     assert_eq!(
         map(
@@ -585,4 +580,137 @@ fn a_meter_with_no_floor_shows_the_measured_counts_and_no_word() {
         "the counts:\n{text}"
     );
     assert!(!text.contains("floor"), "no verdict word:\n{text}");
+}
+
+/// The file every file-tool test reads: one line.
+const ONE_LINE: Reader = |_| Ok(Some("fn a() {}\n".to_owned()));
+
+/// No file there.
+const NO_FILE: Reader = |_| Ok(None);
+
+/// `events` drawn by a UI of `cols` by `rows`.
+fn drawn(events: Vec<UiEvent>, cols: u16, rows: u16) -> String {
+    let mut ui = Ui::new(Config {
+        cols,
+        rows,
+        theme: Theme::Dark,
+        depth: Depth::Ansi16,
+        motion: Motion::Reduced,
+    });
+    drop(ui.apply(Msg::Event(UiEvent::TurnStarted)));
+    for event in events {
+        drop(ui.apply(Msg::Event(event)));
+    }
+    let mut screen = Screen::new(cols, rows);
+    screen.feed(&ui.render());
+    screen.text()
+}
+
+#[test]
+fn a_file_tool_s_card_is_the_diff_of_the_file_as_it_is_and_its_row_says_how_big() {
+    const EDIT: &str =
+        r#"{"path":"src/lib.rs","old_text":"fn a() {}\n","new_text":"fn a() {\n    b();\n}\n"}"#;
+    let mut mapper = Mapper::reading(None, ONE_LINE);
+    assert_eq!(
+        map(&mut mapper, &planned_file("c1", "edit", "src/lib.rs")),
+        []
+    );
+    let card = map(&mut mapper, &asked_file("c1", "edit", "src/lib.rs", EDIT));
+    assert!(
+        matches!(
+            card.as_slice(),
+            [UiEvent::ApprovalRequested {
+                tool,
+                ask: Ask::Diff { path, diff },
+                always: Some(always),
+                ..
+            }] if tool == "edit"
+                && path == "src/lib.rs"
+                && diff == "@@ -1 +1,3 @@\n-fn a() {}\n+fn a() {\n+    b();\n+}\n"
+                && always.starts_with("edit writing in ")
+        ),
+        "the card is the file as it is against what the call leaves: {card:?}"
+    );
+    let text = drawn(card, 80, 12);
+    assert!(
+        text.contains("╭─ edit wants to change src/lib.rs  +3 −1"),
+        "the title names the tool, the file and the size:\n{text}"
+    );
+    assert!(
+        text.contains("│  +    b();") && text.contains("│  -fn a() {}"),
+        "and the diff's lines:\n{text}"
+    );
+    let started = map(
+        &mut mapper,
+        &Event::CallStarted {
+            call: CallId::new("c1"),
+            tool: tool("edit"),
+            allowance: Allowance::Once,
+        },
+    );
+    let done = map(&mut mapper, &finished("c1", output(None)));
+    let text = drawn([started, done].concat(), 80, 6);
+    assert!(
+        text.contains("✓ edit src/lib.rs +3 −1  12 ms"),
+        "the finished row names the same tool and says how big the change was:\n{text}"
+    );
+
+    // A rejected call reads the same name on its card and its row.
+    let mut mapper = Mapper::reading(None, ONE_LINE);
+    map(&mut mapper, &planned_file("c2", "edit", "src/lib.rs"));
+    let card = map(&mut mapper, &asked_file("c2", "edit", "src/lib.rs", EDIT));
+    let rejected = map(
+        &mut mapper,
+        &finished(
+            "c2",
+            CallOutcome::Rejected {
+                why: "no".into(),
+                remembered: false,
+            },
+        ),
+    );
+    let text = drawn([card, rejected].concat(), 80, 6);
+    assert!(
+        text.contains("⊘ edit src/lib.rs +3 −1  rejected") && !text.contains("write"),
+        "one name for the tool:\n{text}"
+    );
+}
+
+#[test]
+fn a_new_file_is_all_added_and_a_call_the_core_would_refuse_says_why_there_is_no_diff() {
+    let mut mapper = Mapper::reading(None, NO_FILE);
+    let card = map(
+        &mut mapper,
+        &asked_file(
+            "c1",
+            "write",
+            "new.rs",
+            r#"{"path":"new.rs","content":"a\nb\n"}"#,
+        ),
+    );
+    assert!(
+        matches!(
+            card.as_slice(),
+            [UiEvent::ApprovalRequested { ask: Ask::Diff { diff, .. }, .. }] if diff == "@@ -0,0 +1,2 @@\n+a\n+b\n"
+        ),
+        "a new file is all added lines: {card:?}"
+    );
+    let mut mapper = Mapper::reading(None, ONE_LINE);
+    let card = map(
+        &mut mapper,
+        &asked_file(
+            "c1",
+            "edit",
+            "src/lib.rs",
+            r#"{"path":"src/lib.rs","old_text":"nowhere","new_text":"x"}"#,
+        ),
+    );
+    assert!(
+        matches!(
+            card.as_slice(),
+            [UiEvent::ApprovalRequested { ask: Ask::Other { summary }, .. }]
+                if summary == "change src/lib.rs · no diff: old_text is not in the file"
+        ),
+        "no diff of a guess, and why: {card:?}"
+    );
 }

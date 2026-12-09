@@ -14,6 +14,15 @@ use crate::status::TICK_MS;
 use crate::style::Palette;
 use crate::text::Line;
 
+/// The longest any settling piece moves, in milliseconds: a tick this long after a piece began finds it in its end
+/// state and commits it. A transcript replayed into the UI ends with such a tick, so a replayed meter is drawn at its
+/// final value and never counts up again.
+pub const SETTLE_MS: u64 = if SETTLE_TICKS > HEADER_TICKS {
+    SETTLE_TICKS
+} else {
+    HEADER_TICKS
+} * TICK_MS;
+
 /// What is settling.
 #[derive(Debug)]
 pub(crate) enum Settling {

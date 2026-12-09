@@ -7,10 +7,10 @@
 //!   ● start                                                1.2k  warm
 //!   ├─● fix parser                                         4.8k  warm
 //!   │ ├─◉ add test                                         8.8k  here
-//!   │ └─○ use a table                                      7.1k  re-read ≤ 2.3k ≈ 1 s
-//! ▸ └─○ try nom                                            3.0k  re-read ≤ 14k ≈ 6 s
+//!   │ └─○ use a table                                      7.1k  re-read up to 2.3k ≈ 1 s
+//! ▸ └─○ try nom                                            3.0k  re-read up to 14k ≈ 6 s
 //!
-//! ⏎ switches to turn 2 · try nom · re-reads ≤ 14k tokens ≈ 6 s
+//! ⏎ switches to turn 2 · try nom · re-reads up to 14k tokens ≈ 6 s
 //! ```
 //!
 //! The path from the root to where the conversation is runs hot (ember); the rest of the tree is cold iron.
@@ -45,8 +45,18 @@ pub(crate) struct TreeModel {
     rows: Vec<TreeRow>,
     /// The active path's labels, root first, cleaned, with their widths.
     crumbs: Vec<(String, u16)>,
+    /// The crumbs went ahead of the snapshot to a branch an edit sent (see [`TreeModel::follow_edit`]); the next
+    /// snapshot replaces them.
+    ahead: bool,
     /// The widths of the size and price columns.
     columns: (u16, u16),
+}
+
+/// A label as the breadcrumb holds it: cleaned, with its width.
+fn crumb(label: &str) -> (String, u16) {
+    let label = clean(label);
+    let width = display_width(&label);
+    (label, width)
 }
 
 impl TreeModel {
@@ -60,14 +70,11 @@ impl TreeModel {
         self.snapshot = snapshot;
         self.rows = self.derive_rows();
         self.crumbs = self
-            .path()
+            .path_to(self.snapshot.active)
             .iter()
-            .map(|node| {
-                let label = clean(&node.label);
-                let width = display_width(&label);
-                (label, width)
-            })
+            .map(|node| crumb(&node.label))
             .collect();
+        self.ahead = false;
         self.columns = self.rows.iter().fold((0u16, 0u16), |(tw, pw), row| {
             self.snapshot.nodes.get(row.node).map_or((tw, pw), |node| {
                 let active = node.id == self.snapshot.active;
@@ -86,8 +93,38 @@ impl TreeModel {
         self.snapshot.nodes.get(row.node).map(|node| node.id)
     }
 
-    /// The nodes from the root to the active one.
-    fn path(&self) -> Vec<&TreeNode> {
+    /// The breadcrumb follows an edit sent as a branch before the tree after it is read (the run holds the session):
+    /// the path to the edited node's parent, then the edited message's first line, as the core labels a turn. The
+    /// snapshot read after the run replaces it. Nothing happens for a node the tree does not hold.
+    pub(crate) fn follow_edit(&mut self, node: NodeId, text: &str) {
+        let Some(edited) = self.node(node) else {
+            return;
+        };
+        let mut crumbs: Vec<(String, u16)> = match edited.parent {
+            Some(parent) => self
+                .path_to(parent)
+                .iter()
+                .map(|node| crumb(&node.label))
+                .collect(),
+            None => Vec::new(),
+        };
+        let first = text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default();
+        crumbs.push(crumb(first));
+        self.crumbs = crumbs;
+        self.ahead = true;
+    }
+
+    /// Whether the breadcrumb went ahead of the snapshot ([`TreeModel::follow_edit`]).
+    pub(crate) const fn is_ahead(&self) -> bool {
+        self.ahead
+    }
+
+    /// The nodes from the root to `id`.
+    fn path_to(&self, id: NodeId) -> Vec<&TreeNode> {
         let by_id: BTreeMap<NodeId, &TreeNode> = self
             .snapshot
             .nodes
@@ -95,7 +132,7 @@ impl TreeModel {
             .map(|node| (node.id, node))
             .collect();
         let mut path = Vec::new();
-        let mut at = by_id.get(&self.snapshot.active).copied();
+        let mut at = by_id.get(&id).copied();
         while let Some(node) = at {
             if path.len() > self.snapshot.nodes.len() {
                 break;
@@ -120,7 +157,11 @@ impl TreeModel {
             let parent = node.parent.filter(|p| ids.contains_key(p));
             children.entry(parent).or_default().push(i);
         }
-        let on_path: Vec<NodeId> = self.path().iter().map(|node| node.id).collect();
+        let on_path: Vec<NodeId> = self
+            .path_to(self.snapshot.active)
+            .iter()
+            .map(|node| node.id)
+            .collect();
         let mut rows = Vec::new();
         let roots = children.get(&None).cloned().unwrap_or_default();
         let mut stack: Vec<(usize, String, bool, bool)> = roots
@@ -437,7 +478,7 @@ fn tokens_text(tokens: Option<Tokens>) -> String {
     tokens.map_or_else(|| "?".to_owned(), format_tokens)
 }
 
-/// The price column's words and role: `here`, `warm`, `re-read ≤ 6.2k`, `re-read ≤ 6.2k ≈ 3 s`, or `re-read ?` when the
+/// The price column's words and role: `here`, `warm`, `re-read up to 6.2k`, `re-read up to 6.2k ≈ 3 s`, or `re-read ?` when the
 /// core has no reuse fact for the node (it stays in the tree, reachable; the footer says "price unknown").
 fn price_text(price: Price, active: bool) -> (String, Role) {
     if active {
@@ -573,7 +614,7 @@ mod tests {
         let text: Vec<String> = (0..9).map(|y| buf.row_text(y)).collect();
         assert!(
             text.iter()
-                .any(|l| l.contains("try a") && l.contains("re-read ≤ 6.2k")),
+                .any(|l| l.contains("try a") && l.contains("re-read up to 6.2k")),
             "the row of a cold node shows its price: {text:?}"
         );
         assert!(
@@ -583,7 +624,7 @@ mod tests {
         );
         assert_eq!(
             text.last().map(String::as_str),
-            Some("⏎ switches to turn 3 · try a · re-reads ≤ 6.2k tokens"),
+            Some("⏎ switches to turn 3 · try a · re-reads up to 6.2k tokens"),
             "the selected move is said in words"
         );
         let footer = |width: u16| {
@@ -592,10 +633,10 @@ mod tests {
             buf.row_text(8)
         };
         assert_eq!(
-            footer(40),
-            "⏎ switches to turn 3 · re-reads ≤ 6.2k",
+            footer(44),
+            "⏎ switches to turn 3 · re-reads up to 6.2k",
             "a narrow footer drops the label and the price's words, never cuts a number"
         );
-        assert_eq!(footer(26), "⏎ turn 3 · re-reads ≤ 6.2k");
+        assert_eq!(footer(30), "⏎ turn 3 · re-reads up to 6.2k");
     }
 }

@@ -24,10 +24,11 @@ use crate::present::Frame;
 use crate::sessions::hints;
 use crate::state::{Overlay, Phase, State};
 use crate::status::{
-    Motion, elapsed, ember, rule_glow, status_rule, thinking_line, wait_line, working_line,
+    Motion, elapsed, ember, right_room, rule_glow, status_rule, thinking_line, wait_line,
+    working_line,
 };
 use crate::style::{Role, Style};
-use crate::text::Line;
+use crate::text::{Line, first_fitting};
 use crate::width::{clean, display_width};
 
 /// How the rows of the live region are shared out.
@@ -170,11 +171,13 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
         &format!("turn {}", editing.from_turn + 1),
         palette.style(Role::Accent).bold(),
     );
+    let turn = line.clone();
     line.push_text(" · ", palette.style(Role::Faint));
     line.push_text(
         &format!("branch from turn {}", editing.from_turn),
         palette.style(Role::Dim),
     );
+    let branch = line.clone();
     line.push_text(" · ", palette.style(Role::Faint));
     match editing.price.reread {
         Some(crate::event::Tokens(0)) => line.push_text("warm", palette.style(Role::Accent)),
@@ -184,13 +187,17 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
         ),
         None => line.push_text("price unknown", palette.style(Role::Dim)),
     }
-    Some(line.truncated(width))
+    // Whole pieces go from the end as the row narrows: the price, then where the branch starts.
+    Some(first_fitting([line, branch, turn], width))
 }
 
+/// The status rule: what is happening at the left, whole when the row holds it, and the breadcrumb in what the row
+/// has left (at most half of it and 48 cells; none under 8).
 fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
     let width = buf.width();
+    let left = status_left(state, width);
     let crumb_room = if width >= 30 && !state.tree.is_empty() {
-        (width / 2).min(48)
+        (width / 2).min(48).min(right_room(left.as_ref(), width))
     } else {
         0
     };
@@ -201,8 +208,6 @@ fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
                 .breadcrumb(crumb_room, state.palette, state.crumb_heat())
         })
         .filter(|crumb| !crumb.is_empty());
-    let room = width.saturating_sub(crumb.as_ref().map_or(0, |crumb| crumb.width() + 4));
-    let left = status_left(state, room.max(width.min(12)));
     let glow = (state.is_running() && state.stopping.is_none() && state.motion == Motion::Full)
         .then(|| rule_glow(state.now, state.motion));
     let line = status_rule(left.as_ref(), crumb.as_ref(), glow, width, state.palette);
@@ -288,11 +293,13 @@ fn gauge_forms(state: &State) -> Vec<(Line, bool)> {
         }
         line
     };
-    // The session's title, cut to a glance: it goes first when room is short.
+    // The session's title, whole or not at all (a cut one ends mid-word, and the breadcrumb already says where the chat
+    // is): it shows only when it fits a glance, and goes first when room is short.
     let title = state
         .title
         .as_deref()
-        .map(|title| Line::styled(&clean(title), palette.style(Role::Dim)).truncated(TITLE_CELLS));
+        .map(|title| Line::styled(&clean(title), palette.style(Role::Dim)))
+        .filter(|title| title.width() <= TITLE_CELLS);
     // The title is the least of it: it shows only beside every key.
     let mut forms = Vec::new();
     if title.is_some() {

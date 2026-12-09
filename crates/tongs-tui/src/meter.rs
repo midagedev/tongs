@@ -14,9 +14,9 @@ use crate::event::{Tokens, UiVerdict};
 use crate::style::{EMBER_HEAT, Palette, Role, Style};
 use crate::text::Line;
 
-/// A re-read price as people read it: `≤ 14k`. A price is an upper bound (see [`crate::Price`]), and says so.
+/// A re-read price as people read it: `up to 14k`. A price is an upper bound (see [`crate::Price`]), and says so.
 pub(crate) fn at_most(tokens: Tokens) -> String {
-    format!("≤ {}", format_tokens(tokens))
+    format!("up to {}", format_tokens(tokens))
 }
 
 /// Tokens as people read them: `999`, `8.8k`, `12k`, `123k`, `1.2M`.

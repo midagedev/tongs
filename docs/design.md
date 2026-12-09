@@ -579,6 +579,9 @@ no global state, reads no environment variable and takes every path from the hos
   the common ones pull an MPL-2.0 dependency (`option-ext`, under `dirs-sys`).
 - **Exit codes** come from one enum, each named in `--help`; a refusal prints `tongs: <name>: <what> — <next step>`.
 - **`tongs chat`** (M1): `--endpoint` or `TONGS_ENDPOINT`; the v0 tools over `--work DIR`, asked in the terminal.
+  Ctrl-O lists the other saved sessions, priced against the chat's engine; Enter opens one in the chat's place.
+  A `write` or `edit` approval shows the file as it is against what the call would leave, as a unified diff.
+  A session that never asked anything is left out of both session lists.
 - **`tongs sessions [list]`** (M1): one line a session, read as `Harness::sessions` reads it, with no engine.
 
 ### 11.3 ACP (M2b)

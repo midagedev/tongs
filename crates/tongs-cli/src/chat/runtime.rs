@@ -6,31 +6,42 @@
 //!   input thread ──Msg──▶┐                         ┌─▶ Session::prompt / resume_run (JoinSet task, its token)
 //!   session events ─────▶│                         ├─▶ Session::branch / switch (JoinSet task)
 //!   approver's asks ────▶├─▶ Controller ─actions──▶┼─▶ Session::tree + prices (JoinSet blocking task)
-//!   tasks' ends ────────▶│     (no I/O)            └─▶ bytes ─▶ Terminal (one write a frame)
-//!   signals, timers ────▶┘
+//!   tasks' ends ────────▶│     (no I/O)            ├─▶ the saved sessions read, one opened (JoinSet task)
+//!   signals, timers ────▶┘                         └─▶ bytes ─▶ Terminal (one write a frame)
 //! ```
+//!
+//! A session opened from the list takes the open one's place: the loop reads its events from then on, and the one it
+//! left is dropped with its lock (nothing of it is out: the list opens only then).
 //!
 //! The run is a task beside the loop on the runtime's one thread: the loop reads its events as they come and fires
 //! its token, and nothing the loop does waits on the network. Every event the run sent before its future returned is
 //! read before its end is handled, so the last row is on screen before the turn is called over.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::select;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
+use tongs_core::engine::EngineId;
 use tongs_core::events::EventStream;
-use tongs_core::run::{RunEnd, RunError, Session, SessionError, UserInput};
+use tongs_core::ids::SessionId;
+use tongs_core::journal::JournalError;
+use tongs_core::run::{Harness, RunEnd, RunError, Session, SessionError, UserInput};
+use tongs_core::store::{DirStore, Store as _};
+use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{Config, Mono};
 
 use super::ChatError;
 use super::approver::Ask;
 use super::controller::{Action, Controller, Opening};
 use super::keys::Turn;
+use super::listing::{Listing, listing};
 use super::map::Now;
+use super::restore::{self, Replay};
 use super::term::{Input, Read, Terminal};
-use super::tree::{Moved, Refreshed, refreshed};
+use super::tree::{Moved, Refreshed, elsewhere, refreshed};
 use crate::exit::Exit;
 
 /// How long a quit waits for the cancelled run to end before its future is dropped (the journal is repaired at the
@@ -52,17 +63,73 @@ struct Clock {
 impl Clock {
     fn now(&self) -> Now {
         let elapsed = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        // R4 reason: a wall clock before the epoch is a broken machine; its waits are then stamped as at the epoch.
-        let unix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| {
-                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-            });
         Now {
             mono: Mono(self.base.0.saturating_add(elapsed)),
-            unix,
+            unix: unix_now(),
         }
     }
+}
+
+/// Milliseconds since the epoch by the wall clock.
+fn unix_now() -> u64 {
+    // R4 reason: a wall clock before the epoch is a broken machine; its waits are then stamped as at the epoch.
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// The saved sessions: what lists them and opens one.
+#[derive(Clone)]
+pub(crate) struct Saved {
+    /// The harness the chat's sessions are opened through.
+    pub(crate) harness: Harness,
+    /// The journals' store.
+    pub(crate) store: Arc<DirStore>,
+    /// The chat's engine, which the list's prices are against.
+    pub(crate) engine: EngineId,
+    /// The folders a reopened session's tools are granted.
+    pub(crate) work: WorkFolder,
+}
+
+impl Saved {
+    /// Every saved session but `current`, each read once, as the list shows them; `sent` as [`listing`] takes it.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Journal`] when the store cannot list its sessions or the engine's facts cannot be read; a
+    /// journal that cannot be read is counted, not an error.
+    async fn list(
+        &self,
+        current: SessionId,
+        sent: Option<SessionId>,
+    ) -> Result<Listing, SessionError> {
+        let facts = self.harness.facts(&self.engine).await?;
+        let ids = self.store.list().await.map_err(JournalError::from)?;
+        let mut read = Vec::with_capacity(ids.len());
+        for id in ids.into_iter().filter(|id| *id != current) {
+            read.push((id, self.harness.view_session(&id).await));
+        }
+        Ok(listing(read, sent, &self.engine, &facts, unix_now()))
+    }
+}
+
+/// Opens session `id` with `work`'s folders granted, and the transcript it replays: the same for `--session` and for a
+/// session chosen in the list.
+///
+/// # Errors
+///
+/// What [`Harness::open_session_with`] refuses: [`SessionError::Locked`] while another client has it open, its
+/// journal's errors.
+pub(crate) async fn open(
+    harness: &Harness,
+    id: SessionId,
+    work: WorkFolder,
+) -> Result<(Session, Replay), SessionError> {
+    let session = harness.open_session_with(&id, work).await?;
+    let replay = restore::replay(session.tree()?.tree());
+    Ok((session, replay))
 }
 
 /// What the loop runs on.
@@ -75,6 +142,8 @@ pub(crate) struct Live {
     pub(crate) config: Config,
     /// What the chat opens with.
     pub(crate) opening: Opening,
+    /// The saved sessions, for the list.
+    pub(crate) saved: Saved,
 }
 
 /// A task's end.
@@ -85,16 +154,27 @@ enum Done {
     Move(Result<(), SessionError>),
     /// A refresh's.
     Refresh(Result<Refreshed, SessionError>),
+    /// The list's read.
+    Listed(Result<Listing, SessionError>),
+    /// An opening's: the session and its transcript.
+    Opened(Result<(Session, Replay), SessionError>),
 }
 
-/// Reads the tree and its prices, and what the screen gets from them (a blocking task: prices walk the journal).
+/// Reads the tree and its prices, and what the screen gets from them (a blocking task: prices walk the journal);
+/// without `held`, every floor is gone.
 fn refresh(
     session: &Session,
     moved: Option<&Moved>,
     card: bool,
+    held: bool,
 ) -> Result<Refreshed, SessionError> {
     let view = session.tree()?;
-    let prices = session.prices()?;
+    let mut prices = session.prices()?;
+    if !held {
+        for (_, price) in &mut prices {
+            *price = elsewhere(*price);
+        }
+    }
     Ok(refreshed(&view, &prices, moved, card))
 }
 
@@ -158,7 +238,8 @@ fn drain(events: &mut EventStream, controller: &mut Controller, clock: &Clock) {
     }
 }
 
-/// Runs the chat until it is quit or a signal ends it; the terminal is given back on every way out.
+/// Runs the chat until it is quit or a signal ends it; the terminal is given back on every way out. Returns the
+/// session open at the end (one chosen in the list may have taken the first's place) and how the chat ended.
 ///
 /// # Errors
 ///
@@ -169,13 +250,26 @@ fn drain(events: &mut EventStream, controller: &mut Controller, clock: &Clock) {
 ///
 /// Not meant to be dropped: `main` blocks on it. Dropped, the terminal and the input thread are given back by their
 /// guards and a run's future is dropped with its task set (the journal is repaired at the next open).
-pub(crate) async fn run(live: Live) -> Result<Exit, ChatError> {
+pub(crate) async fn run(live: Live) -> (SessionId, Result<Exit, ChatError>) {
     let Live {
-        session,
+        mut session,
         mut asks,
         config,
         opening,
+        saved,
     } = live;
+    let exit = chat(&mut session, &mut asks, config, opening, &saved).await;
+    (session.id(), exit)
+}
+
+/// The loop of [`run`], on `session` until one chosen in the list takes its place.
+async fn chat(
+    session: &mut Session,
+    asks: &mut mpsc::Receiver<Ask>,
+    config: Config,
+    opening: Opening,
+    saved: &Saved,
+) -> Result<Exit, ChatError> {
     let clock = Clock {
         start: Instant::now(),
         base: Mono(0),
@@ -193,7 +287,7 @@ pub(crate) async fn run(live: Live) -> Result<Exit, ChatError> {
     let ended = loop {
         // First in the pass, so what the controller asked before the first wake (the tree's first read, and with it a
         // reopened session's card) does not wait for a key.
-        if let Err(error) = act(&mut controller, &mut terminal, &mut tasks, &session) {
+        if let Err(error) = act(&mut controller, &mut terminal, &mut tasks, session, saved) {
             break Err(error);
         }
         let now = clock.now();
@@ -238,6 +332,12 @@ pub(crate) async fn run(live: Live) -> Result<Exit, ChatError> {
                     Some(Ok(Done::Run(result))) => controller.run_done(Some(&result)),
                     Some(Ok(Done::Move(result))) => controller.move_done(result),
                     Some(Ok(Done::Refresh(result))) => controller.refreshed(result),
+                    Some(Ok(Done::Listed(result))) => controller.listed(result),
+                    Some(Ok(Done::Opened(result))) => controller.opened(result.map(|(opened, replay)| {
+                        *session = opened;
+                        events = session.events();
+                        (session.id(), replay)
+                    })),
                     // Aborted after its grace: dropped, not ended.
                     Some(Err(error)) if error.is_cancelled() => controller.dropped(),
                     Some(Err(error)) => break Err(ChatError::Task(error)),
@@ -268,6 +368,7 @@ fn act(
     terminal: &mut Terminal,
     tasks: &mut JoinSet<Done>,
     session: &Session,
+    saved: &Saved,
 ) -> Result<(), ChatError> {
     for action in controller.actions() {
         let session = session.clone();
@@ -286,9 +387,20 @@ fn act(
             Action::Switch { head } => {
                 tasks.spawn(async move { Done::Move(session.switch(&head).await) });
             }
-            Action::Refresh { moved, card } => {
-                tasks
-                    .spawn_blocking(move || Done::Refresh(refresh(&session, moved.as_ref(), card)));
+            Action::Refresh { moved, card, held } => {
+                tasks.spawn_blocking(move || {
+                    Done::Refresh(refresh(&session, moved.as_ref(), card, held))
+                });
+            }
+            Action::List { current, sent } => {
+                let saved = saved.clone();
+                tasks.spawn(async move { Done::Listed(saved.list(current, sent).await) });
+            }
+            Action::Open { session: id } => {
+                let saved = saved.clone();
+                tasks.spawn(async move {
+                    Done::Opened(open(&saved.harness, id, saved.work.clone()).await)
+                });
             }
             Action::Bytes(bytes) => terminal.write(&bytes).map_err(ChatError::Terminal)?,
         }

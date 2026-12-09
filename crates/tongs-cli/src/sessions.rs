@@ -14,6 +14,9 @@ use crate::exit::Exit;
 use crate::failure::Failure;
 use crate::state_dir::{self, Os};
 
+/// The title of a session nothing was asked in yet.
+pub(crate) const NOTHING_ASKED: &str = "(nothing asked yet)";
+
 /// Lists the sessions under the state directory.
 ///
 /// # Errors
@@ -33,7 +36,11 @@ pub(crate) fn list(
         .build()
         .map_err(Failure::Runtime)?;
     let listed = runtime.block_on(read(&state.join(SESSIONS)))?;
-    for session in &listed {
+    // A session that never asked anything has nothing to go back to: it is not listed (an unreadable one is, by name).
+    for session in listed
+        .iter()
+        .filter(|listed| !matches!(&listed.card, Ok(card) if card.turns == 0))
+    {
         writeln!(out, "{}", line(session)).map_err(Failure::Output)?;
     }
     Ok(Exit::Ok)
@@ -63,7 +70,7 @@ pub(crate) fn line(listed: &Listed) -> String {
                 .as_ref()
                 .map_or("-", |verdict| verdict.name());
             let title = if card.title.is_empty() {
-                "(nothing asked yet)"
+                NOTHING_ASKED
             } else {
                 &card.title
             };

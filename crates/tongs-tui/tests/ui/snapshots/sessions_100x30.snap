@@ -7,13 +7,13 @@ tongs · sessions                                                        ↑↓ 
   ~/src/parser · qwen3.8-27b q4 · 5 min ago                                 ● warm · resumes at once
 
 ▸ port the lexer to nom                                                                7 turns · 18k
-  ~/src/parser · qwen3.8-27b q4 · 3 h ago                              ○ cold · re-reads ≤ 18k ≈ 7 s
+  ~/src/parser · qwen3.8-27b q4 · 3 h ago                          ○ cold · re-reads up to 18k ≈ 7 s
 
   벤치마크 정리                                                                       5 turns · 9.6k
-  ~/src/parser · qwen3.8-27b q4 · yesterday                           ○ cold · re-reads ≤ 9.6k ≈ 4 s
+  ~/src/parser · qwen3.8-27b q4 · yesterday                       ○ cold · re-reads up to 9.6k ≈ 4 s
 
   README pass                                                                         2 turns · 4.1k
-  ~/src/parser · qwen3.8-27b q4 · 4 days ago                          ○ cold · re-reads ≤ 4.1k ≈ 1 s
+  ~/src/parser · qwen3.8-27b q4 · 4 days ago                      ○ cold · re-reads up to 4.1k ≈ 1 s
 
 
 
@@ -30,9 +30,9 @@ tongs · sessions                                                        ↑↓ 
 
 
 
-⏎ resumes port the lexer to nom · the engine re-reads ≤ 18k tokens first
+⏎ resumes port the lexer to nom · the engine re-reads up to 18k tokens first
 --
-cursor (72, 29) hidden
+cursor (76, 29) hidden
 
 == styles, dark ==
 TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
@@ -42,12 +42,12 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [87..94) ash [94..97) faint
  3: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..43) ash [76..78) accent [78..82) accent+bold [82..100) ash
  5: [0..2) hot+bold [2..23) bold [87..94) ash [94..97) faint
- 6: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..41) ash [71..73) cold [73..77) cold+bold [77..100) cold
+ 6: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..41) ash [67..69) cold [69..73) cold+bold [73..100) cold
  8: [86..93) ash [93..96) faint
- 9: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..43) ash [70..72) cold [72..76) cold+bold [76..100) cold
+ 9: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..43) ash [66..68) cold [68..72) cold+bold [72..100) cold
 11: [86..93) ash [93..96) faint
-12: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..44) ash [70..72) cold [72..76) cold+bold [76..100) cold
-29: [2..9) ash [31..34) faint [34..72) cold
+12: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..44) ash [66..68) cold [68..72) cold+bold [72..100) cold
+29: [2..9) ash [31..34) faint [34..76) cold
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -57,9 +57,9 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [87..94) ash [94..97) faint
  3: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..43) ash [76..78) accent [78..82) accent+bold [82..100) ash
  5: [0..2) hot+bold [2..23) bold [87..94) ash [94..97) faint
- 6: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..41) ash [71..73) cold [73..77) cold+bold [77..100) cold
+ 6: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..41) ash [67..69) cold [69..73) cold+bold [73..100) cold
  8: [86..93) ash [93..96) faint
- 9: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..43) ash [70..72) cold [72..76) cold+bold [76..100) cold
+ 9: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..43) ash [66..68) cold [68..72) cold+bold [72..100) cold
 11: [86..93) ash [93..96) faint
-12: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..44) ash [70..72) cold [72..76) cold+bold [76..100) cold
-29: [2..9) ash [31..34) faint [34..72) cold
+12: [2..14) ash [14..17) faint [17..31) ash [31..34) faint [34..44) ash [66..68) cold [68..72) cold+bold [72..100) cold
+29: [2..9) ash [31..34) faint [34..76) cold

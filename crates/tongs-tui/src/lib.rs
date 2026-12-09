@@ -127,6 +127,7 @@ pub use log::{LogError, decode, encode};
 pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg};
 pub use pacer::Pacer;
 pub use present::{Frame, Presenter};
+pub use settle::SETTLE_MS;
 pub use state::{Config, State, commit, reduce};
 pub use status::Motion;
 pub use style::{Attrs, Color, Depth, Palette, Role, Style, Theme};

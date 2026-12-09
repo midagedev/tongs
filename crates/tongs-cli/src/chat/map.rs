@@ -1,9 +1,11 @@
 //! The core's events in the UI's words: the one place a [`tongs_core::events::Event`] becomes [`tongs_tui::UiEvent`]s
 //! (design §11.4: the UI is a pure function of the core's events, and the CLI maps them in one place).
 //!
-//! The mapping is pure: an event and the two clocks' readings in, UI events out. It keeps only what the events
-//! themselves name later by reference: the calls of the run, so a `CallFinished` can name the row its `CallStarted`
-//! opened.
+//! The mapping is pure but for one read: an event and the two clocks' readings in, UI events out. The one read is the
+//! file a `write` or `edit` call would change, when its approval is asked (the core waits for the decision, so it is the
+//! file the call would change), for the card's diff; the reader is a field, so a test gives its own. It keeps only what
+//! the events themselves name later by reference: the calls of the run, so a `CallFinished` can name the row its
+//! `CallStarted` opened, and the size of an approved file change for that row.
 //!
 //! A core turn is one request; a UI turn is the run that answers one message. So each request's end is a `Usage` (the
 //! UI counts them and draws one meter a run), and the run's end is the one `TurnEnded` (or the refusal row that ends
@@ -12,16 +14,18 @@
 //! | core | UI |
 //! |---|---|
 //! | `TurnStarted` | `TurnStarted` |
-//! | `Waiting` | `Wait` (request sent: first token, or the engine re-reading the estimate; retry; approval; tool) |
+//! | `Waiting` | `Wait` (request sent: first token, or the engine re-reading the estimate; retry; tool); an approval's wait is the card's, which the UI times itself |
 //! | `FirstToken`, `ApprovalDecided` | `WaitEnded` |
 //! | `TextDelta`, `ThoughtDelta` | `TextDelta`, `ReasoningDelta` |
 //! | `TurnEnded` | `Usage`, its counts and verdict each absent when the core has none; a refusal row for an answer the engine could not read (the run asks once more) |
-//! | `ApprovalRequested` | `ApprovalRequested`: the command and its folder, or what the effects would do; what "always" covers |
+//! | `ApprovalRequested` | `ApprovalRequested`: the command and its folder; for `write` and `edit`, the file's diff (or why there is none); else what the effects would do; what "always" covers |
 //! | `CallStarted` | `ToolStarted` |
 //! | `CallFinished` | `ToolFinished` with the outcome and the measured time; a call that never started gets its row first |
 //! | `RunEnded` | `TurnEnded`: done, cancelled, or cut (the length or the turn limit); a refusal row for the slip and repeat limits |
 //! | `RunFailed`, `Lagged` | a refusal row naming the error (after `Lagged` the run goes on; the controller shows its turn again) |
 //! | `RunStarted`, `CallStart`, `CallArgs`, `CallPlanned`, `Slip`, `RepeatBlocked`, `JournalRepaired`, `Branched`, `HeadSwitched` | nothing seen: each is shown by the event that follows it, by the restored transcript, or by the tree read after a move |
+
+use std::path::Path;
 
 use tongs_core::engine::{CallId, ServerError};
 use tongs_core::events::{CallOutcome, Event, Refusal, TurnEnd, Wait};
@@ -31,6 +35,11 @@ use tongs_core::tools::{AlwaysKey, ApprovalRequest, Effect, KeyPart};
 use tongs_core::units::Millis;
 use tongs_core::workfolder::WorkPath;
 use tongs_tui::{Ask, Mono, Stop, Tokens, ToolOutcome, UiEvent, UiVerdict, WaitKind};
+
+use super::change::{self, Change, NoDiff};
+
+/// Reads a file as it is, for a file tool's card: [`change::current`], or a test's own.
+pub(crate) type Reader = fn(&Path) -> Result<Option<String>, NoDiff>;
 
 /// The two clocks at the instant an event is mapped: the UI's monotonic one and the wall clock the core stamps its
 /// waits with, so a wait's start lands on the UI's clock where it really began.
@@ -60,14 +69,12 @@ struct Call {
     tool: String,
     /// What its row shows beside the tool: the command, or the first path it names.
     detail: Option<String>,
-    /// What it would do, in a few words: the command, or each effect described.
-    summary: String,
     /// Its row is open (`ToolStarted` was sent).
     started: bool,
 }
 
 /// The mapping and the little it remembers.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Mapper {
     /// The calls planned and not yet finished, in order.
     calls: Vec<Call>,
@@ -75,15 +82,23 @@ pub(crate) struct Mapper {
     next: u64,
     /// The person's home folder, which a folder on an approval card is written under as `~`.
     home: Option<String>,
+    /// How a file tool's card reads the file.
+    read: Reader,
 }
 
 impl Mapper {
     /// A mapper that has seen nothing; `home` is the person's home folder, when known.
     pub(crate) const fn new(home: Option<String>) -> Self {
+        Self::reading(home, change::current)
+    }
+
+    /// [`Mapper::new`] whose file tools' cards read a file with `read`.
+    pub(crate) const fn reading(home: Option<String>, read: Reader) -> Self {
         Self {
             calls: Vec::new(),
             next: 0,
             home,
+            read,
         }
     }
 
@@ -134,12 +149,23 @@ impl Mapper {
                 effects,
             } => self.plan(call, tool.as_str(), effects),
             Event::ApprovalRequested { call, request } => {
-                let id = match self.call(call) {
-                    Some(call) => call.ui,
+                let preview = preview(request, self.read);
+                let id = match self.calls.iter_mut().rev().find(|open| &open.core == call) {
+                    Some(open) => {
+                        // The row says how big the change it runs is: `edit src/lib.rs +4 −1`.
+                        if let Some((_, Ok(change))) = &preview
+                            && let Some(detail) = open.detail.as_mut()
+                            && !change.size().is_empty()
+                        {
+                            detail.push(' ');
+                            detail.push_str(&change.size());
+                        }
+                        open.ui
+                    }
                     // A request for a call no `CallPlanned` named: shown from the request itself.
                     None => self.fresh(),
                 };
-                out.push(approval(id, request, self.home.as_deref()));
+                out.push(approval(id, request, preview, self.home.as_deref()));
             }
             Event::CallStarted { call, .. } => {
                 if let Some(call) = self.calls.iter_mut().rev().find(|open| &open.core == call) {
@@ -165,7 +191,6 @@ impl Mapper {
                         ui: self.fresh(),
                         tool: tool.as_str().to_owned(),
                         detail: None,
-                        summary: String::new(),
                         started: false,
                     },
                 };
@@ -212,14 +237,12 @@ impl Mapper {
             }
             Effect::Process { .. } | Effect::Network { .. } | Effect::Host { .. } => None,
         });
-        let summary = command.clone().unwrap_or_else(|| described(effects));
         let ui = self.fresh();
         self.calls.push(Call {
             core: call.clone(),
             ui,
             tool: tool.to_owned(),
             detail: command.or(path),
-            summary,
             started: false,
         });
     }
@@ -239,12 +262,8 @@ impl Mapper {
             Wait::Retry { attempt, .. } => WaitKind::Retry {
                 attempt: attempt.saturating_add(1),
             },
-            Wait::Approval { call } => {
-                let call = self.call(call)?;
-                WaitKind::Approval {
-                    what: format!("{} {}", call.tool, call.summary),
-                }
-            }
+            // The card says what the call would do, and the UI times the wait from the card: one form, `approval (15s)`.
+            Wait::Approval { .. } => return None,
             Wait::Tool { call } => WaitKind::Tool {
                 name: self.call(call)?.tool.clone(),
             },
@@ -296,9 +315,30 @@ fn always_words(key: &AlwaysKey, home: Option<&str>) -> String {
         .join(", ")
 }
 
-/// The UI's card for an approval request: the command and the folder it starts in for a process, else what the
-/// effects would do; and what an "always" would cover, in words, when the request offers one.
-fn approval(id: u64, request: &ApprovalRequest, home: Option<&str>) -> UiEvent {
+/// The diff a file tool's card shows: the file the call writes, and its change or why there is none. `None` for any
+/// other call.
+fn preview(request: &ApprovalRequest, read: Reader) -> Option<(&WorkPath, Result<Change, NoDiff>)> {
+    let tool = request.tool().as_str();
+    let [Effect::Write(path)] = request.effects() else {
+        return None;
+    };
+    if !change::previews(tool) {
+        return None;
+    }
+    let change = read(path.as_path())
+        .and_then(|before| change::change(tool, request.arguments(), before.as_deref()));
+    Some((path, change))
+}
+
+/// The UI's card for an approval request: the command and the folder it starts in for a process, the diff for a file
+/// tool (or what it would do and why no diff), else what the effects would do; and what an "always" would cover, in
+/// words, when the request offers one.
+fn approval(
+    id: u64,
+    request: &ApprovalRequest,
+    preview: Option<(&WorkPath, Result<Change, NoDiff>)>,
+    home: Option<&str>,
+) -> UiEvent {
     let process = request.effects().iter().find_map(|effect| match effect {
         Effect::Process { command, cwd } => Some((command.clone(), folder(cwd, home))),
         Effect::Read(_)
@@ -307,12 +347,20 @@ fn approval(id: u64, request: &ApprovalRequest, home: Option<&str>) -> UiEvent {
         | Effect::Network { .. }
         | Effect::Host { .. } => None,
     });
-    let ask = match process {
-        Some((command, folder)) => Ask::Command {
+    let ask = match (process, preview) {
+        (Some((command, folder)), _) => Ask::Command {
             command,
             folder: Some(folder),
         },
-        None => Ask::Other {
+        (None, Some((path, Ok(change)))) => Ask::Diff {
+            path: path.shown().to_owned(),
+            diff: change.diff,
+        },
+        // The effect's own word would be `write`, a tool's name too: the card names the tool once, in its title.
+        (None, Some((path, Err(why)))) => Ask::Other {
+            summary: format!("change {} · no diff: {}", path.shown(), why.words()),
+        },
+        (None, None) => Ask::Other {
             summary: described(request.effects()),
         },
     };
