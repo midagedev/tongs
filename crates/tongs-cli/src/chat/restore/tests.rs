@@ -105,8 +105,8 @@ fn drawn(tree: &tongs_core::tree::Tree) -> String {
         depth: Depth::Ansi16,
         motion: Motion::Reduced,
     });
-    chat.restore(replay.messages);
-    let now = Mono(replay.end.0 + FRAME_MS + 1);
+    chat.open(replay, false);
+    let now = Mono(FRAME_MS + 1);
     chat.clock(now);
     let mut screen = Screen::new(80, 24);
     if let Some(bytes) = chat.frame(now) {

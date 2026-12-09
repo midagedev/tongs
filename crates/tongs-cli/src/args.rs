@@ -24,6 +24,8 @@ pub(crate) enum Verb {
     Run,
     /// `tongs chat`.
     Chat,
+    /// `tongs sessions list`.
+    Sessions,
 }
 
 impl Verb {
@@ -32,6 +34,7 @@ impl Verb {
         match self {
             Self::Run => "run",
             Self::Chat => "chat",
+            Self::Sessions => "sessions",
         }
     }
 
@@ -40,6 +43,7 @@ impl Verb {
         match self {
             Self::Run => &RUN_FLAGS,
             Self::Chat => &CHAT_FLAGS,
+            Self::Sessions => &SESSIONS_FLAGS,
         }
     }
 }
@@ -190,6 +194,21 @@ pub(crate) const CHAT_FLAGS: [Flag; 12] = [
     },
 ];
 
+/// The flags of `tongs sessions list`.
+pub(crate) const SESSIONS_FLAGS: [Flag; 1] = [Flag {
+    name: "--state-dir",
+    value: Some("DIR"),
+    required: false,
+    about: "where the journals live (default as for tongs run)",
+}];
+
+/// The arguments of `tongs sessions list`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SessionsArgs {
+    /// `--state-dir`.
+    pub(crate) state_dir: Option<PathBuf>,
+}
+
 /// What both commands ask of the server, borrowed from either one's arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Server<'a> {
@@ -280,6 +299,8 @@ pub(crate) enum Topic {
     Run,
     /// `tongs chat --help`.
     Chat,
+    /// `tongs sessions --help`.
+    Sessions,
 }
 
 /// What the command line asks for.
@@ -293,6 +314,8 @@ pub(crate) enum Command {
     Run(RunArgs),
     /// Chat in the terminal.
     Chat(ChatArgs),
+    /// List the sessions.
+    Sessions(SessionsArgs),
 }
 
 /// Why a command line is not accepted; every variant names the flag or word it is about.
@@ -409,6 +432,14 @@ impl fmt::Display for ArgError {
             } => write!(
                 f,
                 "`{}` is not a flag, and `tongs chat` takes flags only — start the chat and type the prompt there",
+                quoted(given)
+            ),
+            Self::UnexpectedArgument {
+                verb: Verb::Sessions,
+                given,
+            } => write!(
+                f,
+                "`{}` is not `list` or a flag — `tongs sessions list` lists the sessions, and `tongs chat --session ID` opens one",
                 quoted(given)
             ),
             Self::ConflictingFlags { first, second } => {
@@ -623,6 +654,19 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, ArgError> {
             Ok(Command::Help(Topic::Chat))
         }
         "chat" => parse_chat(rest).map(Command::Chat),
+        "sessions" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
+            Ok(Command::Help(Topic::Sessions))
+        }
+        "sessions" => {
+            // `list` is the one listing there is; it may be left out.
+            let flags = rest
+                .strip_prefix(&[OsString::from("list")][..])
+                .unwrap_or(rest);
+            let given = parse_flags(Verb::Sessions, flags)?;
+            Ok(Command::Sessions(SessionsArgs {
+                state_dir: given.value("--state-dir").map(PathBuf::from),
+            }))
+        }
         other => Err(ArgError::UnknownCommand {
             given: other.to_owned(),
         }),

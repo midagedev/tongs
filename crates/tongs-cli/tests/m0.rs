@@ -368,3 +368,125 @@ async fn show_puts_each_answer_before_its_line_and_events_are_json_lines_on_stde
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_lists_each_session_with_its_turns_its_head_and_its_title() -> Res<()> {
+    let tmp = common::Tmp::new()?;
+    let state = tmp.path().join("state");
+    let list: [&std::ffi::OsStr; 4] = [
+        "sessions".as_ref(),
+        "list".as_ref(),
+        "--state-dir".as_ref(),
+        state.as_os_str(),
+    ];
+    let empty = common::tongs(common::DEADLINE, &list, &[]).await?;
+    assert_eq!(empty.code, Some(0), "{}", empty.stderr);
+    assert!(empty.stdout.is_empty(), "no session yet: {}", empty.stdout);
+    let script = tmp.path().join("s.txt");
+    std::fs::write(&script, "user Say hi.\nuser And again.\n")?;
+    let server =
+        tongs_fake::FakeServer::start([Reply::text("Hi."), Reply::text("Hi again.")]).await?;
+    let url = server.url();
+    let ran = common::tongs(
+        common::DEADLINE,
+        &[
+            "run".as_ref(),
+            "--endpoint".as_ref(),
+            url.as_ref(),
+            "--script".as_ref(),
+            script.as_os_str(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+        ],
+        &[],
+    )
+    .await?;
+    server.shutdown().await?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let listed = common::tongs(common::DEADLINE, &list, &[]).await?;
+    assert_eq!(listed.code, Some(0), "{}", listed.stderr);
+    let lines: Vec<&str> = listed.stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "one session: {}", listed.stdout);
+    let line = lines.first().copied().unwrap_or_default();
+    assert!(
+        line.contains("  2 turns  1 head (main)  no_floor  Say hi."),
+        "its turns, its head, its last verdict and its title: {line}"
+    );
+    // `list` may be left out.
+    let bare = common::tongs(common::DEADLINE, &[list[0], list[2], list[3]], &[]).await?;
+    assert_eq!(bare.stdout, listed.stdout, "{}", bare.stderr);
+    // A journal that does not read is listed by its id with why; the others still are.
+    let broken = "0123456789abcdef0123456789abcdef";
+    let dir = state.join("sessions").join(broken);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("journal.jsonl"), "not a journal\n")?;
+    let listed = common::tongs(common::DEADLINE, &list, &[]).await?;
+    assert_eq!(listed.code, Some(0), "{}", listed.stderr);
+    assert!(
+        listed
+            .stdout
+            .lines()
+            .any(|line| line.starts_with(&format!("{broken}  unreadable: "))),
+        "the broken journal is named: {}",
+        listed.stdout
+    );
+    assert_eq!(listed.stdout.lines().count(), 2, "{}", listed.stdout);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reuse_fact_recorded_in_the_state_directory_backs_the_floor_without_the_flag() -> Res<()>
+{
+    use tongs_core::engine::Engine as _;
+    use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
+    use tongs_core::facts::EngineFacts;
+    use tongs_core::store::{DirStore, FactStore as _};
+
+    let server = tongs_fake::FakeServer::builder(tongs_fake::Profile::Bloomery)
+        .reuse(ReuseModel::LiveAppend { slack: tokens(1) })
+        .counts(CountsMode::UsageAndTimings)
+        .echo(tongs_fake::Echo::default())
+        .models([m0_fixture::MODEL])
+        .replies([Reply::text("Hi."), Reply::text("Hi again.")])
+        .start()
+        .await?;
+    let url = server.url();
+    let tmp = common::Tmp::new()?;
+    let state = tmp.path().join("state");
+    // The facts a probe would record, under the id the binary's engine will have.
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&url)?)).await?;
+    let facts = EngineFacts::from_flags(Some("live-append:1"), None)?;
+    DirStore::new(state.join("sessions"))
+        .write_facts(engine.id(), &facts)
+        .await?;
+    let script = tmp.path().join("s.txt");
+    std::fs::write(&script, "user Say hi.\nuser And again.\n")?;
+    let ran = common::tongs(
+        common::DEADLINE,
+        &[
+            "run".as_ref(),
+            "--endpoint".as_ref(),
+            url.as_ref(),
+            "--script".as_ref(),
+            script.as_os_str(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+        ],
+        &[],
+    )
+    .await?;
+    server.shutdown().await?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let lines = ran.lines();
+    let second: Vec<&str> = lines
+        .get(1)
+        .copied()
+        .unwrap_or_default()
+        .split(' ')
+        .collect();
+    assert!(
+        matches!(second.as_slice(), [_, _, _, _, floor, "met", _] if *floor != "-"),
+        "the second turn has the recorded fact's floor and meets it, with no --reuse: {lines:?}"
+    );
+    Ok(())
+}

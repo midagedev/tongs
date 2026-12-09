@@ -22,6 +22,7 @@ mod runtime;
 mod term;
 #[cfg(test)]
 mod tests;
+mod tree;
 
 use std::fmt;
 use std::io::{self, Write};
@@ -230,7 +231,8 @@ pub(crate) fn chat(
         let (asks_sent, asks) = mpsc::channel(ASKS);
         let mut harness = HarnessConfig::new(Arc::clone(&store) as _, Arc::new(ids))
             .engine(Arc::new(engine))
-            .facts(engine_id.clone(), facts);
+            .facts(engine_id.clone(), facts)
+            .fact_store(Arc::clone(&store) as _);
         let mut names = Vec::new();
         if !args.no_tools {
             let registry =
@@ -272,6 +274,7 @@ pub(crate) fn chat(
             asks,
             config: ui,
             replay,
+            resumed: resume.is_some(),
         };
         Ok::<_, Failure>((id, runtime::run(live).await))
     })?;

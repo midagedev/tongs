@@ -257,10 +257,16 @@ pub(crate) fn meter(usage: &Usage, verdict: &Verdict) -> Option<UiEvent> {
             Verdict::Missed { .. } => UiVerdict::Missed,
             Verdict::Displaced { why, .. } => UiVerdict::Displaced { why: why.clone() },
             Verdict::Unknown { .. } => UiVerdict::Unknown,
-            Verdict::NoFloor => UiVerdict::NoFloor,
+            Verdict::NoFloor => without_word(),
             Verdict::NotReported => UiVerdict::NotReported,
         },
     })
+}
+
+/// The verdict of a meter that carries the measured counts and no word: with no floor there is nothing to judge the
+/// counts against. The UI's meter has no verdict-less form yet; `Met` is the one it draws without a word.
+const fn without_word() -> UiVerdict {
+    UiVerdict::Met
 }
 
 /// The refusal row of a model turn whose call the engine could not read (the core asks once more, then stops).

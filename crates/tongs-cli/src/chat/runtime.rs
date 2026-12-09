@@ -3,10 +3,10 @@
 //! the [`Controller`], carries out the actions it returns and draws at most one frame a turn of the loop.
 //!
 //! ```text
-//!   input thread ──Msg──▶┐
-//!   session events ─────▶│                         ┌─▶ Session::prompt (JoinSet task, its token)
-//!   approver's asks ────▶├─▶ Controller ─actions──▶┤
-//!   run task's end ─────▶│     (no I/O)            └─▶ bytes ─▶ Terminal (one write a frame)
+//!   input thread ──Msg──▶┐                         ┌─▶ Session::prompt / resume_run (JoinSet task, its token)
+//!   session events ─────▶│                         ├─▶ Session::branch / switch (JoinSet task)
+//!   approver's asks ────▶├─▶ Controller ─actions──▶┼─▶ Session::tree + prices (JoinSet blocking task)
+//!   tasks' ends ────────▶│     (no I/O)            └─▶ bytes ─▶ Terminal (one write a frame)
 //!   signals, timers ────▶┘
 //! ```
 //!
@@ -21,15 +21,17 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 use tongs_core::events::EventStream;
-use tongs_core::run::{RunEnd, RunError, Session, UserInput};
+use tongs_core::run::{RunEnd, RunError, Session, SessionError, UserInput};
 use tongs_tui::{Config, Mono};
 
 use super::ChatError;
 use super::approver::Ask;
 use super::controller::{Action, Controller};
+use super::keys::Turn;
 use super::map::Now;
 use super::restore::Replay;
 use super::term::{Input, Read, Terminal};
+use super::tree::{Moved, Refreshed, refreshed};
 use crate::exit::Exit;
 
 /// How long a quit waits for the cancelled run to end before its future is dropped (the journal is repaired at the
@@ -74,6 +76,29 @@ pub(crate) struct Live {
     pub(crate) config: Config,
     /// The reopened session's transcript; empty for a new one.
     pub(crate) replay: Replay,
+    /// The session was reopened: its resume card is shown.
+    pub(crate) resumed: bool,
+}
+
+/// A task's end.
+enum Done {
+    /// A run's.
+    Run(Result<RunEnd, RunError>),
+    /// A move's.
+    Move(Result<(), SessionError>),
+    /// A refresh's.
+    Refresh(Result<Refreshed, SessionError>),
+}
+
+/// Reads the tree and its prices, and what the screen gets from them (a blocking task: prices walk the journal).
+fn refresh(
+    session: &Session,
+    moved: Option<&Moved>,
+    card: bool,
+) -> Result<Refreshed, SessionError> {
+    let view = session.tree()?;
+    let prices = session.prices()?;
+    Ok(refreshed(&view, &prices, moved, card))
 }
 
 /// The signals that end the chat, each with its exit.
@@ -153,19 +178,20 @@ pub(crate) async fn run(live: Live) -> Result<Exit, ChatError> {
         mut asks,
         config,
         replay,
+        resumed,
     } = live;
     let clock = Clock {
         start: Instant::now(),
-        base: Mono(replay.end.0.saturating_add(1)),
+        base: Mono(0),
     };
     let mut controller = Controller::new(config);
-    controller.restore(replay.messages);
+    controller.open(replay, resumed);
     let mut signals = Signals::new()?;
     let mut events = session.events();
     let mut terminal = Terminal::take().map_err(ChatError::Terminal)?;
     let (sent, mut keys) = mpsc::channel::<Read>(INPUT_QUEUE);
     let input = Input::start(sent);
-    let mut tasks: JoinSet<Result<RunEnd, RunError>> = JoinSet::new();
+    let mut tasks: JoinSet<Done> = JoinSet::new();
     let mut asks_open = true;
     let mut deadline: Option<Instant> = None;
     let ended = loop {
@@ -179,7 +205,7 @@ pub(crate) async fn run(live: Live) -> Result<Exit, ChatError> {
         if let Some(exit) = controller.ending() {
             break Ok(exit);
         }
-        if controller.facts().cancelling && deadline.is_none() && controller.running() {
+        if controller.facts().turn == Turn::Cancelling && deadline.is_none() {
             deadline = Some(Instant::now() + QUIT_GRACE);
         }
         let wait = controller.wait(now.mono).map(Duration::from_millis);
@@ -203,12 +229,16 @@ pub(crate) async fn run(live: Live) -> Result<Exit, ChatError> {
                 None => asks_open = false,
             },
             joined = tasks.join_next(), if !tasks.is_empty() => {
+                // The core sends a move's `Branched` or `HeadSwitched` before the move returns, so this drain hands it
+                // to the controller before `move_done` reads it.
                 drain(&mut events, &mut controller, &clock);
                 deadline = None;
                 match joined {
-                    Some(Ok(result)) => controller.run_done(Some(&result)),
+                    Some(Ok(Done::Run(result))) => controller.run_done(Some(&result)),
+                    Some(Ok(Done::Move(result))) => controller.move_done(result),
+                    Some(Ok(Done::Refresh(result))) => controller.refreshed(result),
                     // Aborted after its grace: dropped, not ended.
-                    Some(Err(error)) if error.is_cancelled() => controller.run_done(None),
+                    Some(Err(error)) if error.is_cancelled() => controller.dropped(),
                     Some(Err(error)) => break Err(ChatError::Task(error)),
                     None => {}
                 }
@@ -238,14 +268,29 @@ pub(crate) async fn run(live: Live) -> Result<Exit, ChatError> {
 fn act(
     controller: &mut Controller,
     terminal: &mut Terminal,
-    tasks: &mut JoinSet<Result<RunEnd, RunError>>,
+    tasks: &mut JoinSet<Done>,
     session: &Session,
 ) -> Result<(), ChatError> {
     for action in controller.actions() {
+        let session = session.clone();
         match action {
             Action::Prompt { text, cancel } => {
-                let session = session.clone();
-                tasks.spawn(async move { session.prompt(UserInput::typed(text), cancel).await });
+                tasks.spawn(async move {
+                    Done::Run(session.prompt(UserInput::typed(text), cancel).await)
+                });
+            }
+            Action::Resume { cancel } => {
+                tasks.spawn(async move { Done::Run(session.resume_run(cancel).await) });
+            }
+            Action::Branch { at, name } => {
+                tasks.spawn(async move { Done::Move(session.branch(at, name).await) });
+            }
+            Action::Switch { head } => {
+                tasks.spawn(async move { Done::Move(session.switch(&head).await) });
+            }
+            Action::Refresh { moved, card } => {
+                tasks
+                    .spawn_blocking(move || Done::Refresh(refresh(&session, moved.as_ref(), card)));
             }
             Action::Bytes(bytes) => terminal.write(&bytes).map_err(ChatError::Terminal)?,
         }

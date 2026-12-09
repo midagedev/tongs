@@ -1,20 +1,31 @@
 use std::sync::Arc;
 
+use std::collections::BTreeMap;
 use tokio::sync::oneshot;
 use tongs_core::engine::{CancellationToken, EngineId, ModelName};
 use tongs_core::entry::Ended;
 use tongs_core::events::{Event, RunStart, TurnEnd};
 use tongs_core::ids::SessionId;
 use tongs_core::outcome::{Reused, Usage, Verdict};
-use tongs_core::run::{RunError, Stop};
+
+use tongs_core::entry::HeadName;
+use tongs_core::ids::EntryId;
+use tongs_core::run::{Price, RunError, SessionError, Stop};
 use tongs_core::tools::Decision;
-use tongs_tui::{Config, Depth, Key, KeyCode, Mono, Motion, Msg, Theme};
+use tongs_core::units::Tokens as CoreTokens;
+use tongs_tui::{
+    Config, Depth, Key, KeyCode, Mono, Motion, Msg, NodeId, Price as TreePrice, Theme, Tokens,
+    TreeNode, TreeSnapshot, UiEvent,
+};
 
 use super::{Action, Controller, FRAME_MS};
 use crate::chat::approver::Ask;
+use crate::chat::keys::Turn;
 use crate::chat::map::Now;
+use crate::chat::restore::Replay;
 use crate::chat::tests::fixtures::{asked, planned, reported, run_end, turn_ended};
 use crate::chat::tests::screen::Screen;
+use crate::chat::tree::{Choice, Drawn, Moved, Refreshed, Shown, Target};
 use crate::exit::Exit;
 
 const COLS: u16 = 80;
@@ -75,15 +86,28 @@ impl Rig {
     }
 
     /// The prompts the controller asked to run since the last call, with their tokens.
+    /// A refresh the controller asked for is answered with an empty tree.
     fn prompts(&mut self) -> Vec<(String, CancellationToken)> {
-        self.chat
-            .actions()
-            .into_iter()
-            .filter_map(|action| match action {
-                Action::Prompt { text, cancel } => Some((text, cancel)),
-                Action::Bytes(_) => None,
-            })
-            .collect()
+        let mut prompts = Vec::new();
+        loop {
+            let mut refreshes = 0;
+            for action in self.chat.actions() {
+                match action {
+                    Action::Prompt { text, cancel } => prompts.push((text, cancel)),
+                    Action::Refresh { .. } => refreshes += 1,
+                    Action::Resume { .. }
+                    | Action::Branch { .. }
+                    | Action::Switch { .. }
+                    | Action::Bytes(_) => {}
+                }
+            }
+            if refreshes == 0 {
+                return prompts;
+            }
+            for _ in 0..refreshes {
+                self.chat.refreshed(Ok(Refreshed::default()));
+            }
+        }
     }
 
     /// Types `text`, sends it, and returns the token of the run it started.
@@ -161,7 +185,7 @@ fn enter_sends_and_the_answer_and_its_meter_reach_the_scrollback() {
         "the answer is on screen:\n{text}"
     );
     assert!(text.contains("100"), "the reused count is shown:\n{text}");
-    assert!(!rig.chat.running(), "the run is over");
+    assert!(!(rig.chat.facts().turn != Turn::Idle), "the run is over");
 }
 
 #[test]
@@ -172,7 +196,7 @@ fn esc_cancels_the_running_turn_by_its_token_and_the_partial_answer_stays_marked
     rig.key(Key::plain(KeyCode::Esc));
     assert!(cancel.is_cancelled(), "Esc fires the run's token");
     assert!(
-        rig.chat.running(),
+        (rig.chat.facts().turn != Turn::Idle),
         "the run is on until the core says it ended"
     );
     rig.core(&cancelled_turn());
@@ -373,7 +397,10 @@ fn a_run_refused_before_it_began_is_a_named_row_and_the_chat_goes_on() {
         text.contains("busy: a run is on in session"),
         "named:\n{text}"
     );
-    assert!(!rig.chat.running(), "the chat takes a new message");
+    assert!(
+        !(rig.chat.facts().turn != Turn::Idle),
+        "the chat takes a new message"
+    );
 }
 
 #[test]
@@ -396,4 +423,341 @@ fn a_burst_of_deltas_is_one_frame_and_the_next_waits_for_the_frame_cap() {
         Some(FRAME_MS),
         "until one frame's time has passed"
     );
+}
+
+fn entry(n: u8) -> EntryId {
+    EntryId::from_bytes([n; 16])
+}
+
+fn head(name: &str) -> HeadName {
+    HeadName::new(name).unwrap()
+}
+
+fn node(id: u64, parent: Option<u64>, label: &str, turn: u32) -> TreeNode {
+    TreeNode {
+        id: NodeId(id),
+        parent: parent.map(NodeId),
+        label: label.into(),
+        turn,
+        price: TreePrice {
+            reread: Tokens(40),
+            seconds: None,
+        },
+    }
+}
+
+/// The tree after two turns: the first answer (Enter: `first`; `r`: a retry from entry 9), the second message
+/// (Enter: edit it, branching at entry 10), and the second answer, where the conversation is.
+fn two_turns(first: Target) -> Shown {
+    Shown {
+        snapshot: TreeSnapshot {
+            nodes: vec![
+                node(0, None, "First.", 1),
+                node(1, Some(0), "you: two", 2),
+                node(2, Some(1), "Second.", 2),
+            ],
+            active: NodeId(2),
+        },
+        choices: BTreeMap::from([
+            (
+                NodeId(0),
+                Choice {
+                    target: first,
+                    retry: Some(entry(9)),
+                },
+            ),
+            (
+                NodeId(1),
+                Choice {
+                    target: Target::Edit {
+                        at: entry(10),
+                        text: "two".into(),
+                    },
+                    retry: None,
+                },
+            ),
+        ]),
+        unused: Some(head("b1")),
+    }
+}
+
+fn no_floor() -> Price {
+    Price::NoFloor {
+        prompt: CoreTokens::new(40),
+        time: None,
+    }
+}
+
+impl Rig {
+    /// A rig whose first refresh brought `shown`.
+    fn with_tree(shown: Shown) -> Self {
+        let mut rig = Self::new();
+        rig.chat.open(Replay::default(), false);
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [Action::Refresh {
+                    moved: None,
+                    card: false
+                }]
+            ),
+            "the chat reads the tree first: {actions:?}"
+        );
+        rig.chat.refreshed(Ok(Refreshed {
+            shown,
+            ..Refreshed::default()
+        }));
+        rig
+    }
+
+    /// Opens the tree, moves `up` rows up from the active node, and presses `key` there.
+    fn choose(&mut self, up: usize, key: Key) {
+        self.key(Key::ctrl('t'));
+        for _ in 0..up {
+            self.key(Key::plain(KeyCode::Up));
+        }
+        self.key(key);
+    }
+}
+
+#[test]
+fn enter_on_a_message_in_the_tree_branches_before_it_and_puts_it_back_in_the_composer() {
+    let mut rig = Rig::with_tree(two_turns(Target::Branch(entry(10))));
+    rig.choose(1, Key::plain(KeyCode::Enter));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Branch { at, name }] if *at == entry(10) && *name == head("b1")),
+        "a new head at the edit point: {actions:?}"
+    );
+    rig.typed("held");
+    rig.key(Key::plain(KeyCode::Enter));
+    assert!(
+        rig.prompts().is_empty(),
+        "a message sent while the move is out waits for it"
+    );
+    rig.core(&Event::Branched {
+        head: head("b1"),
+        at: entry(10),
+        entry: entry(11),
+        price: no_floor(),
+    });
+    rig.chat.move_done(Ok(()));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [Action::Refresh {
+                moved: Some(Moved::Branched { .. }),
+                card: false
+            }]
+        ),
+        "the tree after the move is read: {actions:?}"
+    );
+    rig.chat.refreshed(Ok(Refreshed {
+        shown: two_turns(Target::Branch(entry(10))),
+        drawn: Some(Drawn {
+            rule: Some(UiEvent::Forked {
+                from_turn: 1,
+                kept_tokens: Tokens(0),
+            }),
+            replay: Replay::default(),
+        }),
+        card: None,
+    }));
+    let prompts = rig.prompts();
+    assert_eq!(
+        prompts.first().map(|(text, _)| text.as_str()),
+        Some("held"),
+        "the held message goes once the move is drawn"
+    );
+    let text = rig.draw();
+    assert!(text.contains("forked from turn 1"), "the rule:\n{text}");
+    assert!(
+        text.lines().any(|line| line.starts_with("› two")),
+        "the edited message is back in the composer:\n{text}"
+    );
+}
+
+#[test]
+fn r_on_an_answer_in_the_tree_branches_where_its_request_ended_and_sends_it_again() {
+    let mut rig = Rig::with_tree(two_turns(Target::Branch(entry(10))));
+    rig.choose(2, Key::char('r'));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Branch { at, .. }] if *at == entry(9)),
+        "a new head at the retry point: {actions:?}"
+    );
+    rig.core(&Event::Branched {
+        head: head("b1"),
+        at: entry(9),
+        entry: entry(12),
+        price: no_floor(),
+    });
+    rig.chat.move_done(Ok(()));
+    assert_eq!(rig.chat.actions().len(), 1, "the refresh");
+    rig.chat.refreshed(Ok(Refreshed::default()));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Resume { .. }]),
+        "the request is sent again: {actions:?}"
+    );
+    assert!((rig.chat.facts().turn != Turn::Idle), "a run is on");
+}
+
+#[test]
+fn the_open_tree_takes_esc_before_the_cancel_and_moves_nothing_while_a_run_is_on() {
+    let mut rig = Rig::with_tree(two_turns(Target::Branch(entry(10))));
+    let cancel = rig.send("hi");
+    rig.key(Key::ctrl('t'));
+    rig.key(Key::plain(KeyCode::Esc));
+    assert!(!cancel.is_cancelled(), "Esc closes the tree first");
+    rig.choose(1, Key::plain(KeyCode::Enter));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Bytes(bell)] if bell == b"\x07"),
+        "a move while a run is on rings the bell: {actions:?}"
+    );
+    rig.key(Key::plain(KeyCode::Esc));
+    assert!(cancel.is_cancelled(), "with the tree closed, Esc cancels");
+}
+
+#[test]
+fn a_refused_move_is_a_named_row_and_moves_nothing() {
+    let mut rig = Rig::with_tree(two_turns(Target::Branch(entry(10))));
+    rig.choose(2, Key::plain(KeyCode::Enter));
+    assert_eq!(rig.chat.actions().len(), 1, "the branch");
+    rig.chat.move_done(Err(SessionError::HeadExists {
+        head: head("b1"),
+        at: entry(10),
+    }));
+    assert!(rig.chat.actions().is_empty(), "no refresh");
+    let text = rig.draw();
+    assert!(text.contains("head_exists"), "named:\n{text}");
+}
+
+#[test]
+fn a_switch_replays_the_other_path_unless_the_composer_may_hold_text() {
+    for draft in [false, true] {
+        let mut rig = Rig::with_tree(two_turns(Target::Switch(head("b1"))));
+        if draft {
+            rig.typed("half a thought");
+        }
+        rig.choose(2, Key::plain(KeyCode::Enter));
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Switch { head: to }] if *to == head("b1")),
+            "a switch to the head that names the node: {actions:?}"
+        );
+        rig.core(&Event::HeadSwitched {
+            from: head("main"),
+            head: head("b1"),
+            to: entry(13),
+            entry: entry(14),
+            price: no_floor(),
+        });
+        rig.chat.move_done(Ok(()));
+        assert_eq!(rig.chat.actions().len(), 1, "the refresh");
+        rig.chat.refreshed(Ok(Refreshed {
+            shown: two_turns(Target::Branch(entry(10))),
+            drawn: Some(Drawn {
+                rule: Some(UiEvent::Forked {
+                    from_turn: 1,
+                    kept_tokens: Tokens(0),
+                }),
+                replay: Replay {
+                    messages: vec![
+                        Msg::Event(UiEvent::TurnEnded),
+                        Msg::Paste {
+                            text: "other two".into(),
+                        },
+                        Msg::Key(Key::plain(KeyCode::Enter)),
+                        Msg::Event(UiEvent::TurnStarted),
+                        Msg::Event(UiEvent::TextDelta {
+                            text: "Other second.".into(),
+                        }),
+                        Msg::Event(UiEvent::TurnEnded),
+                    ],
+                    end: Mono(5),
+                },
+            }),
+            card: None,
+        }));
+        assert!(
+            rig.prompts().is_empty(),
+            "a replayed message is not sent again"
+        );
+        let text = rig.draw();
+        assert!(text.contains("forked from turn 1"), "the rule:\n{text}");
+        if draft {
+            assert!(
+                text.contains("not_shown") && !text.contains("Other second."),
+                "the replay would go through the composer:\n{text}"
+            );
+            assert!(text.contains("half a thought"), "the text stays:\n{text}");
+        } else {
+            assert!(
+                text.contains("other two") && text.contains("Other second."),
+                "b1's turn past the parting:\n{text}"
+            );
+            assert!(
+                text.find("forked from turn 1") < text.find("other two"),
+                "the rule comes before the turns past it:\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_reopened_session_asks_for_its_card_and_shows_it() {
+    let mut rig = Rig::new();
+    rig.chat.open(Replay::default(), true);
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Refresh { card: true, .. }]),
+        "{actions:?}"
+    );
+    rig.chat.refreshed(Ok(Refreshed {
+        card: Some(UiEvent::Resumed {
+            turns: 2,
+            warm: Tokens(0),
+            will_reread: Tokens(1_400),
+            seconds: None,
+        }),
+        ..Refreshed::default()
+    }));
+    let text = rig.draw();
+    assert!(text.contains("resumed · 2 turns"), "the card:\n{text}");
+    assert!(text.contains("1.4k"), "what it will re-read:\n{text}");
+}
+
+#[test]
+fn a_refresh_asked_while_one_is_out_is_asked_once_when_it_comes_back() {
+    let mut rig = Rig::new();
+    rig.chat.open(Replay::default(), false);
+    assert_eq!(rig.chat.actions().len(), 1, "the first read of the tree");
+    rig.typed("hi");
+    rig.key(Key::plain(KeyCode::Enter));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Prompt { .. }]),
+        "{actions:?}"
+    );
+    rig.core(&Event::RunStarted {
+        how: RunStart::Prompt,
+        engine: engine(),
+    });
+    rig.end(Stop::EndTurn);
+    assert!(
+        rig.chat.actions().is_empty(),
+        "the run's end waits for the read that is out"
+    );
+    rig.chat.refreshed(Ok(Refreshed::default()));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Refresh { .. }]),
+        "the tree after the run is read once: {actions:?}"
+    );
+    rig.chat.refreshed(Ok(Refreshed::default()));
+    assert!(rig.chat.actions().is_empty(), "and only once");
 }

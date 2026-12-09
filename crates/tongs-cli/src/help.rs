@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use crate::args::{CHAT_FLAGS, Flag, RUN_FLAGS};
+use crate::args::{CHAT_FLAGS, Flag, RUN_FLAGS, SESSIONS_FLAGS};
 use crate::chat::KEYS;
 use crate::eventlog::EVENTS;
 use crate::exit::Exit;
@@ -114,6 +114,10 @@ pub(crate) fn top(version: &str) -> String {
             "tongs run --endpoint URL --script FILE [flags]",
             "run a script (every flag, the script format and the output: tongs run --help)",
         ),
+        (
+            "tongs sessions [list] [--state-dir DIR]",
+            "the sessions, one line each (tongs sessions --help)",
+        ),
         ("tongs --help, -h, help", "this text"),
         ("tongs --version, -V", "the version"),
     ]
@@ -186,7 +190,8 @@ pub(crate) fn chat(version: &str) -> String {
     out.push_str("                  [--key-env NAME]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &CHAT_FLAGS);
-    out.push_str("\nkeys (an open prompt takes its keys first, then a running turn its cancel, then the composer the rest):\n");
+    out.push_str("\nkeys (the open tree takes its keys first, then an open prompt, then a running turn its cancel, then the\n");
+    out.push_str("composer the rest):\n");
     let rows: Vec<(String, String)> = KEYS
         .iter()
         .map(|(keys, what)| ((*keys).to_owned(), (*what).to_owned()))
@@ -197,6 +202,39 @@ pub(crate) fn chat(version: &str) -> String {
     out.push_str("and covers the exact same command, or the same tool writing in the same folder. The work folder is a limit\n");
     out.push_str("on paths, not a sandbox: a command you allow runs as you.\n\n");
     out.push_str("state directory: as for tongs run (tongs run --help). The session's id is printed when the chat ends.\n\n");
+    exit_codes(&mut out);
+    out
+}
+
+/// `tongs sessions --help`.
+pub(crate) fn sessions(version: &str) -> String {
+    let mut out = format!(
+        "tongs {version} sessions: the sessions in the state directory, read without their locks (one may be open in a chat)
+
+"
+    );
+    out.push_str(
+        "usage: tongs sessions [list] [--state-dir DIR]
+
+",
+    );
+    out.push_str(
+        "flags (a value is the next argument or follows `=`):
+",
+    );
+    flag_rows(&mut out, &SESSIONS_FLAGS);
+    out.push_str(
+        "
+output: one line a session, in the order they were made:
+",
+    );
+    out.push_str(
+        "  ID  LAST-ACTIVITY (UTC)  TURNS  HEADS (the active one)  LAST-VERDICT  TITLE
+",
+    );
+    out.push_str("a session whose journal cannot be read is listed with why; `tongs chat --session ID` opens one.
+
+");
     exit_codes(&mut out);
     out
 }

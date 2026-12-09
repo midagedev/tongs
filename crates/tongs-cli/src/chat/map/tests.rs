@@ -7,12 +7,15 @@ use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop;
 use tongs_core::tools::Allowance;
 use tongs_core::units::{Millis, Tokens as CoreTokens, UnixMillis};
-use tongs_tui::{Mono, Tokens, UiEvent, UiVerdict, WaitKind};
+use tongs_tui::{
+    Config, Depth, Mono, Motion, Msg, Theme, Tokens, Ui, UiEvent, UiVerdict, WaitKind,
+};
 
 use super::{Mapper, Now, partial_end};
 use crate::chat::tests::fixtures::{
     asked, finished, output, planned, refusal, reported, tool, turn_ended,
 };
+use crate::chat::tests::screen::Screen;
 
 /// The instant every test maps at: the UI's clock at 10 s, the wall clock at 1 000 000 ms.
 const NOW: Now = Now {
@@ -440,4 +443,37 @@ fn an_unfinished_answer_in_a_journal_names_how_it_ended() {
         ),
         "a cancel reads as it did live"
     );
+}
+
+#[test]
+fn a_meter_with_no_floor_shows_the_measured_counts_and_no_word() {
+    let mut mapper = Mapper::new();
+    let events = map(
+        &mut mapper,
+        &turn_ended(
+            reported(120, 20),
+            Verdict::NoFloor,
+            TurnEnd::Answered {
+                finish: Some("stop".into()),
+            },
+        ),
+    );
+    let mut ui = Ui::new(Config {
+        cols: 80,
+        rows: 6,
+        theme: Theme::Dark,
+        depth: Depth::Ansi16,
+        motion: Motion::Reduced,
+    });
+    for event in events {
+        drop(ui.apply(Msg::Event(event)));
+    }
+    let mut screen = Screen::new(80, 6);
+    screen.feed(&ui.render());
+    let text = screen.text();
+    assert!(
+        text.contains("20 reused · 100 re-read"),
+        "the counts:\n{text}"
+    );
+    assert!(!text.contains("floor"), "no verdict word:\n{text}");
 }

@@ -108,6 +108,8 @@ pub(crate) enum Failure {
     Tools(ToolError),
     /// The session `--session` names could not be opened.
     Open(SessionError),
+    /// The state directory's sessions could not be listed.
+    List(StoreError),
     /// Standard input or output is not a terminal.
     NotATerminal,
     /// The chat failed after it took the terminal.
@@ -215,7 +217,7 @@ impl Failure {
                 | SessionError::Busy { .. }
                 | SessionError::NoFactStore,
             ) => Exit::Internal,
-            Self::Session(SessionError::Journal(_)) => Exit::CantCreate,
+            Self::Session(SessionError::Journal(_)) | Self::List(_) => Exit::CantCreate,
             Self::Play { error, .. } => match &**error {
                 PlayError::Run { error, .. } => of_run(error),
                 PlayError::Output(_) => Exit::Output,
@@ -285,6 +287,7 @@ impl fmt::Display for Failure {
             Self::Ids(error) => error.fmt(f),
             Self::Config(error) => error.fmt(f),
             Self::Session(error) | Self::Open(error) => error.fmt(f),
+            Self::List(error) => write!(f, "{error} — check the state directory (--state-dir)"),
             Self::Play { path, error } => match &**error {
                 PlayError::Run {
                     line,

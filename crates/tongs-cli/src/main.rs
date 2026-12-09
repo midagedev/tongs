@@ -18,6 +18,7 @@ mod help;
 mod lines;
 mod player;
 mod script;
+mod sessions;
 mod state_dir;
 
 use std::ffi::OsString;

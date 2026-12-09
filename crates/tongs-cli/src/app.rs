@@ -23,7 +23,7 @@ use crate::failure::{Failure, KeyError};
 use crate::player::{self, Printer};
 use crate::script::{self, Script};
 use crate::state_dir::{self, Os};
-use crate::{chat, eventlog, help};
+use crate::{chat, eventlog, help, sessions};
 
 /// The version line and the version in the help texts.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -65,8 +65,10 @@ fn command(
         Command::Help(Topic::Top) => help::top(VERSION),
         Command::Help(Topic::Run) => help::run(VERSION),
         Command::Help(Topic::Chat) => help::chat(VERSION),
+        Command::Help(Topic::Sessions) => help::sessions(VERSION),
         Command::Run(args) => return run(&args, env, os, out, err).map(|()| Exit::Ok),
         Command::Chat(args) => return chat::chat(&args, env, os, out),
+        Command::Sessions(args) => return sessions::list(&args, env, os, out),
     };
     out.write_all(text.as_bytes()).map_err(Failure::Output)?;
     Ok(Exit::Ok)
@@ -154,11 +156,14 @@ fn run(
         let engine = OpenAi::connect(config).await.map_err(Failure::Connect)?;
         let id = engine.id().clone();
         let journal = state.join(SESSIONS);
+        // One directory holds the journals and the facts a probe records; the run reads both.
+        let store = Arc::new(DirStore::new(&journal));
         let ids = RandomIds::new().map_err(Failure::Ids)?;
         let harness = Harness::new(
-            HarnessConfig::new(Arc::new(DirStore::new(&journal)), Arc::new(ids))
+            HarnessConfig::new(Arc::clone(&store) as _, Arc::new(ids))
                 .engine(Arc::new(engine))
-                .facts(id.clone(), facts),
+                .facts(id.clone(), facts)
+                .fact_store(store),
         )
         .map_err(Failure::Config)?;
         let mut spec = SessionSpec::new().engine(id);

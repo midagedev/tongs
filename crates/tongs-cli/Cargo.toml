@@ -18,8 +18,11 @@ tongs-core = { path = "../tongs-core" }
 # tongs-tui: the workspace's own (MIT). `tongs chat` is its runtime: the pure UI takes messages and returns terminal bytes.
 tongs-tui = { path = "../tongs-tui" }
 # crossterm: MIT. `tongs chat`'s terminal: raw mode and the input events (keys, bracketed paste, resize, focus). The
-# drawing is tongs-tui's own bytes, so no drawing feature is taken.
-crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste"] }
+# drawing is tongs-tui's own bytes, so no drawing feature is taken. `use-dev-tty` reads the terminal with poll(2), which
+# reports a ready descriptor again until it is read: the default mio source is edge-triggered and returns after the
+# first key of a read, so a resize signal ready in the same poll was lost (the terminal kept its old width). It adds
+# filedescriptor (MIT) and its thiserror 1 (MIT OR Apache-2.0).
+crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste", "use-dev-tty"] }
 # serde: MIT OR Apache-2.0. Only the `Serialize` bound of the one helper that turns a core value (usage, verdict) into JSON.
 serde = { workspace = true, features = ["std"] }
 # serde_json: MIT OR Apache-2.0. Writes the `--events` JSON lines (sorted keys, so a line is the same bytes each run).

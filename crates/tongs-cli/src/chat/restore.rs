@@ -228,11 +228,15 @@ impl Player<'_> {
     }
 }
 
-/// The messages that put `tree`'s active path on screen: each path entry, then the off-path entries that hang off it
-/// (a cancelled or cut answer, an answer tongs could not use), in the order they were written; they never render to
-/// the model, but the person saw them.
+/// The messages that put `tree`'s active path on screen (see [`replay_entries`]).
 pub(crate) fn replay(tree: &Tree) -> Replay {
-    let path = tree.path();
+    replay_entries(tree, &tree.path())
+}
+
+/// The messages that put `path`, a run of one path's entries, on screen: each entry, then the off-path entries that
+/// hang off it (a cancelled or cut answer, an answer tongs could not use), in the order they were written; they never
+/// render to the model, but the person saw them. The clock starts at 0 at the first entry.
+pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
     let origin = path.first().map_or(0, |entry| entry.at.get());
     let mut player = Player {
         tree,
@@ -243,7 +247,7 @@ pub(crate) fn replay(tree: &Tree) -> Replay {
         last: None,
     };
     let mut answer = None;
-    for entry in &path {
+    for entry in path {
         player.entry(entry, &mut answer);
         for off in tree
             .entries()

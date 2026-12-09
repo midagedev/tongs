@@ -220,13 +220,25 @@ impl Chat {
 
     /// Waits until the scrollback and screen hold `wanted`; returns when it first did.
     fn expect(&mut self, wanted: &str) -> Res<Instant> {
+        self.expect_n(wanted, 1)
+    }
+
+    /// Waits until the screen shows `wanted` `n` times; returns when the bytes that drew it arrived.
+    fn expect_n(&mut self, wanted: &str, n: usize) -> Res<Instant> {
+        self.until(&format!("{wanted:?} {n} times"), |text| {
+            text.matches(wanted).count() >= n
+        })
+    }
+
+    /// Waits until the screen's text passes `test`; returns when the bytes that drew it arrived.
+    fn until(&mut self, what: &str, test: impl Fn(&str) -> bool) -> Res<Instant> {
         let until = Instant::now() + STEP;
         loop {
-            if self.text().contains(wanted) {
+            if test(&self.text()) {
                 return Ok(self.seen.last().map_or_else(Instant::now, |(at, _)| *at));
             }
             if !self.pump(until) && Instant::now() >= until {
-                return Err(format!("the screen never showed {wanted:?}:\n{}", self.text()).into());
+                return Err(format!("the screen never showed {what}:\n{}", self.text()).into());
             }
         }
     }
@@ -623,19 +635,21 @@ fn without_tools_by_the_variable_a_paste_and_a_resize_reach_the_composer() -> Re
     };
     assert_eq!(chats(), 0, "a pasted line break sends nothing");
 
-    // A narrower window: the composer is laid out again at its width.
+    // A narrower window: the composer is laid out again at its width. Under load the signal and the keys can wait for
+    // the same read; a reader that takes one and drops the other's readiness loses the resize (crossterm's default,
+    // edge-triggered source did: 2 runs in 25 of this file beside its other tests; the poll(2) source it uses now, 0).
     chat.resize(40, ROWS)?;
     chat.keys(b" and a third line long enough to wrap twice at forty columns")?;
-    chat.expect("forty")?;
-    let text = chat.text();
-    println!("after the resize:\n{text}");
-    // Laid out at 80 columns, the terminal would break the row itself and the next would start without the
-    // composer's indent.
-    assert!(
-        text.lines()
-            .any(|line| line.starts_with("  ") && line.contains("forty columns")),
-        "the composer wraps at 40 columns with its indent:\n{text}"
-    );
+    // The keys may be drawn once at 80 columns before the chat reads the new size; the frame after it is the one
+    // that counts. Laid out at 80 columns, the terminal breaks the row itself and the next starts without the
+    // composer's indent, so the wait times out on a composer that never follows the window.
+    chat.until(
+        "the composer wrapped at 40 columns with its indent",
+        |text| {
+            text.lines()
+                .any(|line| line.starts_with("  ") && line.contains("forty columns"))
+        },
+    )?;
 
     chat.keys(b"\r")?;
     chat.expect("Two lines read.")?;
@@ -654,6 +668,140 @@ fn without_tools_by_the_variable_a_paste_and_a_resize_reach_the_composer() -> Re
         "the paste's line break is in the prompt: {}",
         request.body
     );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[test]
+fn a_message_edited_from_the_tree_forks_and_a_switch_brings_the_other_path_back() -> Res<()> {
+    let dir = Tmp::new("fork")?;
+    let (_runtime, server) = fake(vec![
+        Reply::text("First."),
+        Reply::text("Second."),
+        Reply::text("Edited second."),
+    ])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools", "--reuse", "live-append:1", "--exclusive"],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"two\r")?;
+    // The tree is read again after the run, off the loop's thread; the status line's breadcrumb shows it arrived.
+    chat.expect("you: two › Second.")?;
+
+    // The tree, one row up from the last answer: the second message. Enter edits it.
+    chat.keys(b"\x14\x1b[A")?;
+    let chosen = chat.keys(b"\r")?;
+    let ruled = chat.expect("forked from turn 1")?;
+    let edit = ruled.saturating_duration_since(chosen);
+    chat.keys(b" again\r")?;
+    chat.expect("Edited second.")?;
+    let chats: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .collect();
+    let edited = chats.last().ok_or("no chat request")?;
+    assert!(
+        edited.body.contains("two again") && !edited.body.contains("Second."),
+        "the edited message is sent where the old one was, without the old answer: {}",
+        edited.body
+    );
+    chat.expect("you: two again › Edited second.")?;
+
+    // Two rows up from the new answer: main's answer. Enter switches back to main.
+    chat.keys(b"\x14\x1b[A\x1b[A")?;
+    let chosen = chat.keys(b"\r")?;
+    let ruled = chat.expect_n("forked from turn 1", 2)?;
+    let switch = ruled.saturating_duration_since(chosen);
+    chat.expect_n("Second.", 2)?;
+    let text = chat.text();
+    assert!(
+        text.matches("Second.").count() >= 2,
+        "main's answer is drawn again past the rule:\n{text}"
+    );
+    let past = text
+        .rfind("forked from turn 1")
+        .and_then(|rule| text.get(rule..))
+        .unwrap_or_default();
+    assert!(
+        past.lines()
+            .any(|line| line.contains("Second.") && !line.contains('›')),
+        "the rule comes before the turn it brings back (the status line's breadcrumb is not that turn):\n{text}"
+    );
+    println!(
+        "move to frame ({} build, the fake on loopback, 3 turns on 2 heads): edit {} µs, switch {} µs",
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        },
+        edit.as_micros(),
+        switch.as_micros()
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+
+    let listed = Command::new(env!("CARGO_BIN_EXE_tongs"))
+        .args(["sessions", "list", "--state-dir"])
+        .arg(dir.0.join("state"))
+        .env_clear()
+        .output()?;
+    let listed = String::from_utf8(listed.stdout)?;
+    assert!(
+        listed.contains("  2 turns  2 heads (main)  "),
+        "main is active again, beside the edit's head: {listed}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_reuse_fact_recorded_in_the_state_directory_prices_the_tree_without_the_flag() -> Res<()> {
+    use tongs_core::engine::Engine as _;
+    use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
+    use tongs_core::facts::EngineFacts;
+    use tongs_core::store::{DirStore, FactStore as _};
+
+    let dir = Tmp::new("facts")?;
+    let (runtime, server) = fake(vec![Reply::text("First."), Reply::text("Second.")])?;
+    // The facts a probe would record, under the id the chat's engine will have.
+    runtime.block_on(async {
+        let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
+        let facts = EngineFacts::from_flags(Some("live-append:1"), None)?;
+        DirStore::new(dir.0.join("state").join("sessions"))
+            .write_facts(engine.id(), &facts)
+            .await?;
+        Res::Ok(())
+    })?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools"],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"two\r")?;
+    chat.expect("you: two › Second.")?;
+    // Priced, the earlier message is a place the tree lists; unpriced, it lists only where the conversation is.
+    chat.keys(b"\x14")?;
+    chat.until("the tree listing the second message with a price", |text| {
+        text.lines()
+            .any(|line| line.contains("you: two") && line.contains("re-read"))
+    })?;
+    // Esc alone: written together with the next key, the two read as one Alt-chord.
+    chat.keys(b"\x1b")?;
+    chat.until("the tree closed", |text| !text.contains("esc close"))?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())
