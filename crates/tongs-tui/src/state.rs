@@ -8,8 +8,8 @@
 use crate::approval::Approval;
 use crate::approval::{whole_max_top, whole_page};
 use crate::cards::{
-    ForkNote, MoveRead, Took, ToolEnd, fork_rows, move_read_row, prompt_echo, reasoning_done,
-    refusal_rows, resume_card, stopped_line, switched_line, tool_done,
+    ForkNote, MoveRead, SPLASH_COLS, Took, ToolEnd, fork_rows, header, move_read_row, prompt_echo,
+    reasoning_done, refusal_rows, resume_card, splash, stopped_line, switched_line, tool_done,
 };
 use crate::composer::{Composer, Outcome};
 use crate::event::{
@@ -680,6 +680,21 @@ impl State {
         self.push_spaced(lines);
     }
 
+    /// Writes the session's opening: the drawing, or on a narrow terminal the one-row header. It does not move, so
+    /// it is final at once.
+    fn open(&mut self, model: &str, engine: &str, folder: &str) {
+        self.commit_settle();
+        let rows = if self.cols >= SPLASH_COLS {
+            splash(model, engine, folder, self.cols, self.palette)
+        } else {
+            vec![
+                header(model, engine, folder, self.cols, self.palette),
+                Line::new(),
+            ]
+        };
+        self.pending.extend(rows);
+    }
+
     fn on_event(&mut self, event: UiEvent) -> Vec<Effect> {
         match event {
             UiEvent::Opened {
@@ -688,11 +703,7 @@ impl State {
                 folder,
             } => {
                 self.model = Some(model.clone());
-                self.settle(Settling::Header {
-                    model,
-                    engine,
-                    folder,
-                });
+                self.open(&model, &engine, &folder);
             }
             UiEvent::SessionsListed { sessions } => {
                 self.overlay = Some(Overlay::Sessions(SessionsModel::new(sessions)));

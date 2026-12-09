@@ -1,7 +1,7 @@
 //! The screen as a function of the state.
 //!
 //! Inline, the live region reaches from the transcript's end to the terminal's last row. Its top is stacked downward:
-//! a settling piece (the header or the reuse meter while it animates), the tail of the streaming message with its
+//! a settling piece (the reuse meter while it fills), the tail of the streaming message with its
 //! cursor, the thinking row, running tools, the approval card. Its last rows are the status rule, the composer and
 //! the hint row, there from the first frame; the rows between are blank (`State::held`). A terminal with few rows
 //! keeps the pieces in order of importance: the composer and the status rule first, then the approval card, running

@@ -43,8 +43,8 @@
 //! drawn twice. While a block is open, an inline marker whose closer has not arrived (`**`, a backtick) is hidden from
 //! the tail, so raw markup never flashes; such a row is not committed before it closes.
 //!
-//! **3. One clock, and an ember for a spinner.** Every moving thing (the spinner, the streaming cursor, the opening's
-//! tongs heating a billet beside the wordmark, the reuse meter's fill, the breadcrumb's glow after a move, every elapsed counter) is a function of the
+//! **3. One clock, and an ember for a spinner.** Every moving thing (the spinner, the streaming cursor, the reuse
+//! meter's fill, the breadcrumb's glow after a move, every elapsed counter) is a function of the
 //! latest tick, so a replay is byte-identical and a test can name any instant. The spinner is an ember that warms,
 //! glows and cools like metal held in tongs, and heat is the one metaphor: a seven-step scale from cold iron through
 //! cherry red to white heat colours what is alive. An animation that ends in final lines holds them in the live

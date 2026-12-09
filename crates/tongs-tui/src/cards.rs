@@ -13,28 +13,16 @@ use crate::width::{clean, display_width, wrap_words};
 
 /// The wordmark.
 const WORDMARK: &str = "tongs";
-/// Ticks from the header's arrival to its commit: the opening's last letter is the ember by then (the wordmark's last
-/// starts on tick 11 and ignites for seven), and the one-row header's well before.
-pub(crate) const HEADER_TICKS: u64 = 18;
-/// The heat of a letter over the ticks after it starts: up through the scale to white heat, back down to the ember.
-const IGNITION: [u8; 7] = [1, 2, 3, 5, 6, 6, 5];
-
-/// The session's header: `tongs  <model> · <engine> · <folder>`. The wordmark heats letter by letter `tick` ticks
-/// after the header arrived (`None`: settled, the ember); the rest is there from the first frame. Pieces drop from
-/// the right as the row narrows; the wordmark stays.
+/// The session's header on a narrow terminal: `tongs  <model> · <engine> · <folder>`. Pieces drop from the right as
+/// the row narrows; the wordmark stays.
 pub(crate) fn header(
     model: &str,
     engine: &str,
     folder: &str,
-    tick: Option<u64>,
     width: u16,
     palette: Palette,
 ) -> Line {
-    let mut line = Line::new();
-    for (i, letter) in WORDMARK.chars().enumerate() {
-        let level = ignition(tick, u64::try_from(i).unwrap_or(0));
-        line.push_text(letter.encode_utf8(&mut [0; 4]), palette.heat(level).bold());
-    }
+    let mut line = Line::styled(WORDMARK, palette.heat(EMBER_HEAT).bold());
     push_served(&mut line, "  ", model, engine, folder, width, palette);
     line.truncated(width)
 }
@@ -75,14 +63,12 @@ fn push_served(
 
 /// The narrowest terminal that gets the opening's drawing; a narrower one gets the one-row [`header`].
 pub(crate) const SPLASH_COLS: u16 = 40;
-/// The opening's rows: a row the sparks fly in, three of the drawing, a blank one.
+/// The opening's rows: a blank row, three of the drawing, a blank one.
 const SPLASH_ROWS: usize = 5;
 /// The tongs: two handles that cross at the rivet, and the jaws.
 const TONGS: [&str; 3] = [" ─────╲ ╱──", "       ╳", " ─────╱ ╲──"];
 /// The billet the jaws hold: its row of the drawing, its first column, its cells.
 const BILLET: (usize, usize, &str) = (2, 9, "████");
-/// The billet's heat over the ticks: cold in the jaws, up to white heat, down to the ember.
-const BILLET_HEAT: [u8; 14] = [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 6, 6, 5, 5];
 /// The wordmark's first column, and under it the row that says what serves the session.
 const WORD_COL: usize = 16;
 /// The wordmark's letters, each two rows of half blocks.
@@ -93,47 +79,13 @@ const LETTERS: [[&str; 2]; 5] = [
     ["█▀▀", "█▄█"],
     ["█▀", "▄█"],
 ];
-/// The tick the wordmark's first letter starts to heat on, as the billet reaches white heat; each next letter starts a
-/// tick later.
-const WORD_START: u64 = 7;
-/// The sparks: the tick each is seen on, its row, its column, its heat.
-const SPARKS: [(u64, usize, usize, u8); 12] = [
-    (8, 1, 13, 6),
-    (9, 0, 14, 6),
-    (9, 3, 13, 5),
-    (10, 0, 16, 6),
-    (10, 1, 14, 5),
-    (10, 3, 14, 5),
-    (11, 0, 18, 5),
-    (11, 0, 13, 5),
-    (12, 0, 20, 3),
-    (12, 0, 12, 3),
-    (13, 0, 22, 2),
-    (14, 0, 23, 1),
-];
-
-/// The heat of a thing that starts to ignite on tick `start`: cold before, the ember after (and when settled).
-fn ignition(tick: Option<u64>, start: u64) -> u8 {
-    tick.map_or(EMBER_HEAT, |tick| match tick.checked_sub(start) {
-        None => 0,
-        Some(step) => usize::try_from(step)
-            .ok()
-            .and_then(|step| IGNITION.get(step).copied())
-            .unwrap_or(EMBER_HEAT),
-    })
-}
-
-/// The session's opening on a terminal of [`SPLASH_COLS`] or more: tongs that hold a billet, the wordmark beside
-/// them and under it what serves the session (`<model> · <engine> · <folder>`, pieces dropping from the right).
-///
-/// `tick` ticks after it arrived (`None`: settled): the tongs come in from the left, the billet heats from cold iron
-/// to white heat and throws a few sparks, the heat runs through the wordmark letter by letter, and all of it cools
-/// to the ember. Every frame has the settled rows' number; a spark or a cell not yet drawn is a blank cell.
+/// The session's opening on a terminal of [`SPLASH_COLS`] or more: tongs that hold a billet at the ember's heat, the
+/// wordmark beside them and under it what serves the session (`<model> · <engine> · <folder>`, pieces dropping from
+/// the right). It does not move: it is drawn once, final.
 pub(crate) fn splash(
     model: &str,
     engine: &str,
     folder: &str,
-    tick: Option<u64>,
     width: u16,
     palette: Palette,
 ) -> Vec<Line> {
@@ -148,52 +100,31 @@ pub(crate) fn splash(
             }
         }
     };
-    // A column of the tongs and the billet is drawn from the tick that reaches it: two columns a tick.
-    let drawn =
-        |col: usize| tick.is_none_or(|tick| u64::try_from(col).unwrap_or(u64::MAX) <= tick * 2 + 1);
     let steel = palette.style(Role::Cold);
     for (index, row) in TONGS.iter().enumerate() {
         for (col, cell) in row.chars().enumerate() {
-            if cell != ' ' && drawn(col) {
+            if cell != ' ' {
                 put(index + 1, col, cell, steel);
             }
         }
     }
+    let ember = palette.heat(EMBER_HEAT);
     let (billet_row, billet_col, billet) = BILLET;
-    let billet_heat = tick.map_or(EMBER_HEAT, |tick| {
-        usize::try_from(tick)
-            .ok()
-            .and_then(|tick| BILLET_HEAT.get(tick).copied())
-            .unwrap_or(EMBER_HEAT)
-    });
     for (offset, cell) in billet.chars().enumerate() {
-        if drawn(billet_col + offset) {
-            put(
-                billet_row,
-                billet_col + offset,
-                cell,
-                palette.heat(billet_heat),
-            );
-        }
+        put(billet_row, billet_col + offset, cell, ember);
     }
     let mut col = WORD_COL;
-    for (letter, rows) in (0u64..).zip(LETTERS) {
-        let style = palette.heat(ignition(tick, WORD_START + letter)).bold();
+    for rows in LETTERS {
         let mut wide = 0;
         for (index, row) in rows.iter().enumerate() {
             for (offset, cell) in row.chars().enumerate() {
                 if cell != ' ' {
-                    put(index + 1, col + offset, cell, style);
+                    put(index + 1, col + offset, cell, ember.bold());
                 }
                 wide = wide.max(offset + 1);
             }
         }
         col += wide + 1;
-    }
-    for (at, row, col, heat) in SPARKS {
-        if tick == Some(at) {
-            put(row, col, '·', palette.heat(heat));
-        }
     }
     let mut lines: Vec<Line> = grid
         .iter()
@@ -705,7 +636,6 @@ pub(crate) fn reasoning_done(
 mod tests {
     use super::*;
     use crate::style::{Depth, Theme};
-    use crate::text::Span;
 
     fn palette() -> Palette {
         Palette::new(Theme::Dark, Depth::TrueColor)
@@ -809,21 +739,11 @@ mod tests {
     }
 
     #[test]
-    fn the_opening_draws_tongs_a_billet_and_the_wordmark_and_ends_as_it_settles() {
-        let at = |w, tick| {
-            splash(
-                "qwen3.8-27b",
-                "bloomery",
-                "~/src/parser",
-                tick,
-                w,
-                palette(),
-            )
-        };
+    fn the_opening_draws_tongs_a_billet_and_the_wordmark() {
+        let at = |w| splash("qwen3.8-27b", "bloomery", "~/src/parser", w, palette());
         let plain = |rows: &[Line]| rows.iter().map(Line::plain).collect::<Vec<_>>();
-        let settled = at(80, None);
         assert_eq!(
-            plain(&settled),
+            plain(&at(80)),
             [
                 "",
                 " ─────╲ ╱──     ▀█▀ █▀█ █▄ █ █▀▀ █▀",
@@ -831,91 +751,34 @@ mod tests {
                 " ─────╱ ╲──     qwen3.8-27b · bloomery · ~/src/parser",
                 "",
             ],
-            "a row for the sparks, the tongs with the billet and the wordmark, what serves under it, a blank row"
+            "a blank row, the tongs with the billet and the wordmark, what serves under it, a blank row"
         );
         assert_eq!(
-            at(80, Some(HEADER_TICKS)),
-            settled,
-            "the tick the header is committed on is the settled drawing"
-        );
-        assert_eq!(
-            plain(&at(SPLASH_COLS, None))[3],
+            plain(&at(SPLASH_COLS))[3],
             " ─────╱ ╲──     qwen3.8-27b · bloomery",
             "the folder goes first on the narrowest terminal that gets the drawing"
         );
-        let first = at(80, Some(0));
-        assert!(
-            !first[2].plain().contains('╳') && first[1].plain().contains("▀█▀"),
-            "the tongs come in from the left; the wordmark is there, cold, from the first frame: {:?}",
-            plain(&first)
-        );
-        let mut sparks = 0;
-        for tick in 0..=HEADER_TICKS {
-            let rows = at(80, Some(tick));
-            assert_eq!(
-                rows.len(),
-                settled.len(),
-                "tick {tick}: the settled rows' number"
-            );
-            sparks += rows.iter().filter(|row| row.plain().contains('·')).count()
-                - usize::from(rows[3].plain().contains('·'));
-            for width in SPLASH_COLS..120 {
-                for row in at(width, Some(tick)) {
-                    assert!(
-                        row.width() <= width,
-                        "tick {tick}, width {width}: every row fits"
-                    );
-                }
+        for width in SPLASH_COLS..120 {
+            for row in at(width) {
+                assert!(row.width() <= width, "width {width}: every row fits");
             }
         }
-        assert!(sparks > 0, "the billet throws sparks while it is hot");
-        assert_ne!(
-            at(80, Some(9))[2].spans().last().map(Span::style),
-            settled[2].spans().last().map(Span::style),
-            "heat is colour: the last letter is not the ember yet while the billet is white"
-        );
     }
 
     #[test]
     fn the_header_names_what_serves_and_keeps_the_wordmark() {
-        let at = |w, tick| {
-            header(
-                "qwen3.8-27b",
-                "bloomery",
-                "~/src/parser",
-                tick,
-                w,
-                palette(),
-            )
-        };
+        let at = |w| header("qwen3.8-27b", "bloomery", "~/src/parser", w, palette());
         assert_eq!(
-            at(80, None).plain(),
+            at(80).plain(),
             "tongs  qwen3.8-27b · bloomery · ~/src/parser",
             "the wordmark, the model, the engine, the folder"
         );
         assert_eq!(
-            at(30, None).plain(),
+            at(30).plain(),
             "tongs  qwen3.8-27b · bloomery",
             "the folder goes first"
         );
-        assert_eq!(at(6, None).plain(), "tongs", "the wordmark stays");
-        let settled = at(80, None);
-        assert_eq!(
-            at(80, Some(HEADER_TICKS)),
-            settled,
-            "the last frame of the ignition is the settled header"
-        );
-        let cold = at(80, Some(0));
-        assert_eq!(
-            cold.plain(),
-            settled.plain(),
-            "heat is colour only: every frame has the same text"
-        );
-        assert_ne!(
-            cold.spans()[1].style(),
-            settled.spans()[1].style(),
-            "the second letter is still cold on the first tick"
-        );
+        assert_eq!(at(6).plain(), "tongs", "the wordmark stays");
     }
 
     #[test]
