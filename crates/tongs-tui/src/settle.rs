@@ -7,7 +7,7 @@
 //! in its end state, so the order of the transcript never depends on timing. With reduced motion nothing waits: the
 //! end state is committed at once.
 
-use crate::cards::{HEADER_TICKS, header};
+use crate::cards::{HEADER_TICKS, MoveRead, header, move_read_row};
 use crate::event::{Mono, Tokens, UiVerdict};
 use crate::meter::{SETTLE_TICKS, meter_frame, meter_rows};
 use crate::status::TICK_MS;
@@ -39,6 +39,8 @@ pub(crate) enum Settling {
         verdict: Option<UiVerdict>,
         /// How many requests the turn made (the counts are the last one's).
         requests: u32,
+        /// What the first request after a move re-read: a row under the meter, still while the meter fills.
+        read: Option<MoveRead>,
     },
 }
 
@@ -87,6 +89,7 @@ impl Settle {
                 reread,
                 verdict,
                 requests,
+                read,
             } => {
                 let verdict = verdict.as_ref();
                 let meter = match tick {
@@ -97,6 +100,7 @@ impl Settle {
                 };
                 let mut rows = vec![Line::new()];
                 rows.extend(meter);
+                rows.extend(read.map(|read| move_read_row(read, width, palette)));
                 rows.push(Line::new());
                 rows
             }

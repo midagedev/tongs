@@ -1,9 +1,10 @@
 //! The transcript's furniture: the lines that are not the model's prose. The header, the prompt echo, the fork rule,
-//! the resume card, a finished tool call, a collapsed reasoning and the mark of a stopped answer. Each is a pure
+//! the resume card, what a move's first request re-read, a finished tool call, a collapsed reasoning and the mark of a
+//! stopped answer. Each is a pure
 //! function of its facts and a width; at every width it shrinks in whole pieces and keeps what a person needs (the
 //! exit code, the turn number).
 
-use crate::event::{Price, Tokens, ToolOutcome};
+use crate::event::{MoveKind, Price, Tokens, ToolOutcome};
 use crate::meter::{at_most, format_tokens};
 use crate::status::elapsed;
 use crate::style::{EMBER_HEAT, Palette, Role, Style};
@@ -291,6 +292,61 @@ pub(crate) fn switched_line(
         .map(build)
         .find(|line| line.width() <= width)
         .unwrap_or_else(|| build((&head, None, None)).truncated(width))
+}
+
+/// What a move's first request re-read, held for the row under the turn's meter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MoveRead {
+    /// The move.
+    pub(crate) what: MoveKind,
+    /// Tokens the request re-read, as the engine counted them.
+    pub(crate) reread: Tokens,
+    /// The bound the screen quoted for the move; `None` when it quoted none.
+    pub(crate) quoted: Option<Tokens>,
+}
+
+/// The row under a turn's meter after a move: what the move's first request re-read, as the engine counted it, beside
+/// the bound the screen quoted for the move (`↪ the switch re-read 21 · quoted up to 874`). The count is a fact and the
+/// quote a bound it may fall under, so the row sets them side by side and judges neither. It shrinks in whole pieces:
+/// the quote goes first, then the move's word; the count stays.
+pub(crate) fn move_read_row(read: MoveRead, width: u16, palette: Palette) -> Line {
+    let word = match read.what {
+        MoveKind::Switch => "the switch",
+        MoveKind::Branch => "the branch",
+        MoveKind::Retry => "the retry",
+        MoveKind::Resume => "the resume",
+    };
+    let count = format_tokens(read.reread);
+    let quote = read.quoted.map(|quoted| {
+        if quoted.0 == 0 {
+            "quoted warm".to_owned()
+        } else {
+            format!("quoted {}", at_most(quoted))
+        }
+    });
+    let build = |word: Option<&str>, quote: Option<&str>| {
+        let mut line = Line::styled("↪ ", palette.style(Role::Accent));
+        if let Some(word) = word {
+            line.push_text(word, palette.style(Role::Text));
+            line.push_text(" ", palette.style(Role::Text));
+        }
+        line.push_text("re-read ", palette.style(Role::Dim));
+        line.push_text(&count, palette.style(Role::Cold));
+        if let Some(quote) = quote {
+            line.push_text(" · ", palette.style(Role::Faint));
+            line.push_text(quote, palette.style(Role::Dim));
+        }
+        line
+    };
+    [
+        (Some(word), quote.as_deref()),
+        (Some(word), None),
+        (None, None),
+    ]
+    .into_iter()
+    .map(|(word, quote)| build(word, quote))
+    .find(|line| line.width() <= width)
+    .unwrap_or_else(|| build(None, None).truncated(width))
 }
 
 /// The card shown when a session is opened again: what was restored and whether the engine is warm.
@@ -694,6 +750,40 @@ mod tests {
             switched_line(2, "plan", Price::default(), 80, palette()).plain(),
             "↪ switched to turn 2 · plan · price unknown",
             "no reuse fact: no number, and no claim it is free"
+        );
+    }
+
+    #[test]
+    fn a_move_s_first_request_says_what_it_re_read_beside_the_quote_in_whole_pieces() {
+        let read = |what, reread, quoted: Option<u64>| MoveRead {
+            what,
+            reread: Tokens(reread),
+            quoted: quoted.map(Tokens),
+        };
+        let switch = read(MoveKind::Switch, 21, Some(874));
+        let at = |width| move_read_row(switch, width, palette()).plain();
+        assert_eq!(at(80), "↪ the switch re-read 21 · quoted up to 874");
+        assert_eq!(at(42), "↪ the switch re-read 21 · quoted up to 874");
+        assert_eq!(at(41), "↪ the switch re-read 21", "the quote goes first");
+        assert_eq!(at(22), "↪ re-read 21", "then the move's word");
+        assert_eq!(at(12), "↪ re-read 21");
+        assert_eq!(at(8).chars().last(), Some('…'), "cut, and says so");
+        let words: Vec<String> = [
+            read(MoveKind::Branch, 3_163, None),
+            read(MoveKind::Retry, 0, None),
+            read(MoveKind::Resume, 12_400, Some(0)),
+        ]
+        .into_iter()
+        .map(|read| move_read_row(read, 80, palette()).plain())
+        .collect();
+        assert_eq!(
+            words,
+            [
+                "↪ the branch re-read 3.2k",
+                "↪ the retry re-read 0",
+                "↪ the resume re-read 12k · quoted warm",
+            ],
+            "each move by its word; no quote says nothing of one; a zero quote is the card's \"warm\""
         );
     }
 

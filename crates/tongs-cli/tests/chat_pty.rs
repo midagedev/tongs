@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
-use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
+use tongs_fake::{FakeServer, Profile, RecordedRequest, Reply, ToolCallReply};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -889,6 +889,144 @@ fn a_message_edited_from_the_tree_forks_and_a_switch_brings_the_other_path_back(
         listed.contains("  2 turns  2 heads (main)  "),
         "main is active again, beside the edit's head: {listed}"
     );
+    Ok(())
+}
+
+/// Tokens as the meter writes them (`999`, `8.8k`, `12k`), for the counts a test reads off the fake's record.
+fn shown_tokens(n: usize) -> String {
+    if n < 1_000 {
+        n.to_string()
+    } else if n < 9_950 {
+        let tenths = (n + 50) / 100;
+        format!("{}.{}k", tenths / 10, tenths % 10)
+    } else {
+        format!("{}k", (n + 500) / 1_000)
+    }
+}
+
+/// What a chat request re-read, as the fake counted it: its prompt less what it kept.
+fn reread_of(request: &RecordedRequest) -> Res<usize> {
+    let prompt = request.prompt_tokens.ok_or("a prompt count")?;
+    let cached = request.cached_tokens.ok_or("a cached count")?;
+    Ok(prompt.get().saturating_sub(cached.get()))
+}
+
+#[test]
+fn the_first_request_after_a_move_shows_what_it_re_read_beside_the_bound_the_screen_quoted()
+-> Res<()> {
+    let dir = Tmp::new("paid")?;
+    let work = dir.0.join("work");
+    fs::create_dir_all(&work)?;
+    fs::write(work.join("a.txt"), "alpha\n")?;
+    // A read inside the work folder runs without asking; no command is run.
+    let read = |id: &str| Reply::tool_call(ToolCallReply::new(id, "read", r#"{"path":"a.txt"}"#));
+    let (_runtime, server) = fake(vec![
+        Reply::text("First."),
+        Reply::text("Second."),
+        Reply::text("Edited second."),
+        read("r1"),
+        read("r2"),
+        Reply::text("Read it twice."),
+    ])?;
+    let how = Start {
+        more: &["--reuse", "live-append:1", "--exclusive"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"two\r")?;
+    chat.until("the breadcrumb of two turns", |text| {
+        crumb(text, "start › one › two")
+    })?;
+
+    // An edit: a new branch, its fork rule quoting what it shares, no re-read bound.
+    chat.keys(b"\x14")?;
+    chat.until("the tree open", |text| text.contains("esc close"))?;
+    chat.keys(b"e")?;
+    chat.until("the message back in the composer", |text| {
+        text.lines().any(|line| line.starts_with("› two"))
+    })?;
+    chat.keys(b" again\r")?;
+    chat.expect("Edited second.")?;
+    chat.until("the breadcrumb of the branch", |text| {
+        crumb(text, "start › one › two again")
+    })?;
+
+    // A switch back to main: its line quotes a bound, and the run after it makes three requests.
+    chat.keys(b"\x14")?;
+    chat.until("the tree open", |text| text.contains("esc close"))?;
+    chat.keys(b"\x1b[A")?;
+    chat.keys(b"\r")?;
+    chat.expect("switched to turn 2")?;
+    chat.until("the breadcrumb of main", |text| {
+        crumb(text, "start › one › two")
+    })?;
+    chat.keys(b"three\r")?;
+    chat.expect("Read it twice.")?;
+    chat.expect("last of 3 requests")?;
+
+    let chats: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .collect();
+    assert_eq!(chats.len(), 6, "two turns, the edit, three requests");
+    let [_, _, edited, switched, _, last] = chats.as_slice() else {
+        return Err("six chat requests".into());
+    };
+    let (edited, switched, last) = (reread_of(edited)?, reread_of(switched)?, reread_of(last)?);
+    assert_ne!(
+        switched, last,
+        "the run's first and last requests re-read different counts, so the screen can tell them apart"
+    );
+    let text = chat.text();
+    let quoted = text
+        .lines()
+        .find(|line| line.contains("switched to turn 2"))
+        .and_then(bound)
+        .ok_or_else(|| format!("the switch line quotes a bound:\n{text}"))?
+        .to_owned();
+    let switch_row = format!(
+        "↪ the switch re-read {} · quoted up to {quoted}",
+        shown_tokens(switched)
+    );
+    let branch_row = format!("↪ the branch re-read {}", shown_tokens(edited));
+    assert!(
+        text.lines().any(|line| line.trim_end() == switch_row),
+        "the switch's first request, beside the bound its line quoted ({switch_row:?}):\n{text}"
+    );
+    assert!(
+        text.lines().any(|line| line.trim_end() == branch_row),
+        "the edit's first request, alone: its fork rule quoted no bound ({branch_row:?}):\n{text}"
+    );
+    assert_eq!(
+        text.matches("↪ the ").count(),
+        2,
+        "one row a move, none for the turns a switch brings back:\n{text}"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+
+    // Reopened, the path is replayed from the journal: the count is there; the bound depended on what the engine held
+    // then, which the journal does not keep, so it is not.
+    let id = last_id(&chat.text())?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--session", &id, "--reuse", "live-append:1", "--exclusive"],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("Read it twice.")?;
+    let replayed = format!("↪ the switch re-read {}", shown_tokens(switched));
+    chat.until("the replayed row", |text| {
+        text.lines().any(|line| line.trim_end() == replayed)
+    })?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())
 }
 

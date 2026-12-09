@@ -8,8 +8,8 @@
 use crate::approval::Approval;
 use crate::approval::{whole_max_top, whole_page};
 use crate::cards::{
-    ForkNote, Took, ToolEnd, fork_rows, prompt_echo, reasoning_done, refusal_rows, resume_card,
-    stopped_line, switched_line, tool_done,
+    ForkNote, MoveRead, Took, ToolEnd, fork_rows, move_read_row, prompt_echo, reasoning_done,
+    refusal_rows, resume_card, stopped_line, switched_line, tool_done,
 };
 use crate::composer::{Composer, Outcome};
 use crate::event::{
@@ -179,6 +179,9 @@ pub struct State {
     usage: Option<Reuse>,
     /// Requests the running turn has reported usage for.
     requests: u32,
+    /// What the running turn's first request re-read after a move, for the row under its meter; the turn's end (its
+    /// meter, or a refusal row) always takes it.
+    read: Option<MoveRead>,
     /// Messages sent while a turn ran, in order: each goes when the turn before it ends.
     pub(crate) queued: Vec<String>,
     /// The served model, from the header, for the status line.
@@ -224,6 +227,7 @@ impl State {
             wait: None,
             usage: None,
             requests: 0,
+            read: None,
             queued: Vec::new(),
             model: None,
             context: None,
@@ -484,7 +488,14 @@ impl State {
         self.flush_reasoning();
         self.flush_stream();
         self.finish_tools();
-        let mut lines = refusal_rows(reason, next_step, self.cols, self.palette);
+        // A move's first request that reported before the refusal: its row stands above it, as it would under a meter.
+        let mut lines: Vec<Line> = self
+            .read
+            .take()
+            .map(|read| move_read_row(read, self.cols, self.palette))
+            .into_iter()
+            .collect();
+        lines.extend(refusal_rows(reason, next_step, self.cols, self.palette));
         lines.push(Line::new());
         self.push_spaced(lines);
         self.phase = Phase::Idle;
@@ -530,12 +541,18 @@ impl State {
             // One meter per run, after the answer: the last request's counts, and how many requests there were.
             if let Some(reuse) = self.usage.take() {
                 self.last_usage = Some(reuse.clone());
+                let read = self.read.take();
                 self.settle(Settling::Meter {
                     reused: reuse.reused,
                     reread: reuse.reread,
                     verdict: reuse.verdict,
                     requests: self.requests,
+                    read,
                 });
+            } else if let Some(read) = self.read.take() {
+                // No meter (the last request came without counts): the move's row stands alone, spaced as a meter.
+                let row = move_read_row(read, self.cols, self.palette);
+                self.push_lines([Line::new(), row, Line::new()]);
             } else if self.pending.last().is_some_and(|line| !line.is_empty()) {
                 self.push_lines([Line::new()]);
             }
@@ -600,6 +617,17 @@ impl State {
             lines.push(Line::new());
             self.last_usage = Some(reuse);
             self.push_spaced(lines);
+        }
+    }
+
+    /// What a move's first request re-read: a running turn holds it for the row under its meter; outside a turn the
+    /// row is drawn at once.
+    fn move_read(&mut self, read: MoveRead) {
+        if self.is_running() {
+            self.read = Some(read);
+        } else {
+            let row = move_read_row(read, self.cols, self.palette);
+            self.push_spaced([row, Line::new()]);
         }
     }
 
@@ -722,6 +750,15 @@ impl State {
                 reread,
                 verdict,
             } => self.usage_reported(reused, reread, verdict),
+            UiEvent::MoveRead {
+                what,
+                reread,
+                quoted,
+            } => self.move_read(MoveRead {
+                what,
+                reread,
+                quoted,
+            }),
             UiEvent::Context { used, window } => self.context = Some((used, window)),
             UiEvent::SessionTitled { title } => self.title = Some(title),
             UiEvent::Forked {
@@ -1081,7 +1118,9 @@ pub fn commit(state: &mut State) -> Vec<Line> {
 mod tests {
     use super::*;
     use crate::buffer::Buffer;
-    use crate::event::{Ask, NodeId, Price, SessionCard, SessionId, TreeNode, TreeSnapshot};
+    use crate::event::{
+        Ask, MoveKind, NodeId, Price, SessionCard, SessionId, TreeNode, TreeSnapshot,
+    };
     use crate::msg::Mods;
     use crate::testutil::Lcg;
     use crate::view::view;
@@ -2041,6 +2080,117 @@ mod tests {
                 node: target.unwrap_or(NodeId(0))
             }],
             "and Enter still moves there"
+        );
+    }
+
+    fn move_read(s: &mut State, what: MoveKind, reread: u64, quoted: Option<u64>) {
+        event(
+            s,
+            UiEvent::MoveRead {
+                what,
+                reread: Tokens(reread),
+                quoted: quoted.map(Tokens),
+            },
+        );
+    }
+
+    #[test]
+    fn a_move_s_first_request_is_drawn_under_the_meter_of_the_last() {
+        let mut s = reduced(100, 20);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        request(&mut s, Some(3_163), Some(21), Some(UiVerdict::Met));
+        move_read(&mut s, MoveKind::Switch, 21, Some(874));
+        request(&mut s, Some(3_900), Some(128), None);
+        event(&mut s, delta("Done.\n\n"));
+        let mid = committed(&mut s);
+        assert!(
+            !mid.iter().any(|l| l.contains('↪')),
+            "held for the turn's end: {mid:?}"
+        );
+        ended(&mut s, Stop::Done);
+        let end = committed(&mut s);
+        let meter = end
+            .iter()
+            .position(|l| l.ends_with("last of 2 requests"))
+            .unwrap_or(end.len());
+        assert_eq!(
+            end.get(meter + 1).map(String::as_str),
+            Some("↪ the switch re-read 21 · quoted up to 874"),
+            "the row under the meter: the first request's count, the meter's are the last's: {end:?}"
+        );
+        assert_eq!(
+            end.get(meter + 2).map(String::as_str),
+            Some(""),
+            "spaced as the meter: {end:?}"
+        );
+        type_text(&mut s, "again");
+        enter(&mut s);
+        request(&mut s, Some(40_000), Some(100), None);
+        event(&mut s, delta("Done."));
+        ended(&mut s, Stop::Done);
+        let next = committed(&mut s);
+        assert!(
+            !next.iter().any(|l| l.contains('↪')),
+            "the next run owes nothing: {next:?}"
+        );
+    }
+
+    #[test]
+    fn a_move_s_row_stands_without_a_meter_above_a_refusal_and_outside_a_turn() {
+        let mut s = reduced(100, 20);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        request(&mut s, Some(3_163), Some(21), None);
+        move_read(&mut s, MoveKind::Branch, 21, None);
+        request(&mut s, None, None, None);
+        event(&mut s, delta("Done."));
+        ended(&mut s, Stop::Done);
+        let alone = committed(&mut s);
+        assert!(
+            !alone.iter().any(|l| l.contains("warm ·")),
+            "the last request came without counts: no meter: {alone:?}"
+        );
+        let row = alone
+            .iter()
+            .position(|l| l == "↪ the branch re-read 21")
+            .ok_or_else(|| format!("{alone:?}"));
+        assert!(
+            row.is_ok_and(|row| {
+                alone.get(row.wrapping_sub(1)).is_some_and(String::is_empty)
+                    && alone.get(row + 1).is_some_and(String::is_empty)
+            }),
+            "the row alone, spaced as a meter: {alone:?}"
+        );
+
+        type_text(&mut s, "again");
+        enter(&mut s);
+        committed(&mut s);
+        request(&mut s, Some(3_163), Some(21), None);
+        move_read(&mut s, MoveKind::Retry, 21, None);
+        event(
+            &mut s,
+            UiEvent::Refusal {
+                reason: "unreadable_call: x".to_owned(),
+                next_step: "y".to_owned(),
+            },
+        );
+        let refused = committed(&mut s);
+        let row = refused.iter().position(|l| l == "↪ the retry re-read 21");
+        let refusal = refused.iter().position(|l| l.contains("unreadable_call"));
+        assert!(
+            row.zip(refusal).is_some_and(|(row, refusal)| row < refusal),
+            "a refusal ends the turn: the row stands above it: {refused:?}"
+        );
+
+        move_read(&mut s, MoveKind::Resume, 9, Some(0));
+        let idle = committed(&mut s);
+        assert_eq!(
+            idle,
+            ["↪ the resume re-read 9 · quoted warm", ""],
+            "outside a turn, at once"
         );
     }
 

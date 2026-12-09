@@ -1,8 +1,8 @@
 //! Scripted sessions: the messages a runtime would send, with the clock the runtime would stamp.
 
 use tongs_tui::{
-    Ask, Key, KeyCode, Mono, Msg, NodeId, Price, SessionCard, SessionId, Stop, Tokens, ToolOutcome,
-    TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
+    Ask, Key, KeyCode, Mono, MoveKind, Msg, NodeId, Price, SessionCard, SessionId, Stop, Tokens,
+    ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
 };
 
 pub(crate) struct Script {
@@ -314,6 +314,37 @@ pub(crate) fn meter_switch() -> Vec<Msg> {
     s.msgs
 }
 
+/// The run after a switch makes three requests: the meter is the last one's, and the row under it is what the switch's
+/// first request re-read, beside the bound the switch line quoted.
+pub(crate) fn meter_move() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("and the tests?").enter().wait(160);
+    s.usage(3_163, 21, UiVerdict::Met);
+    s.ev(UiEvent::MoveRead {
+        what: MoveKind::Switch,
+        reread: Tokens(21),
+        quoted: Some(Tokens(874)),
+    });
+    for id in 1..=2 {
+        s.ev(UiEvent::ToolStarted {
+            id,
+            name: "read".to_owned(),
+            command: Some("tests/parse.rs".to_owned()),
+        })
+        .wait(40);
+        s.ev(UiEvent::ToolFinished {
+            id,
+            outcome: ToolOutcome::Done { exit: None },
+            took_ms: Some(3),
+        });
+        s.usage(3_700 + 100 * id, 128, UiVerdict::Met);
+    }
+    s.stream("The tests cover the empty input now.", 40)
+        .ended(Stop::Done)
+        .wait(SETTLED_MS);
+    s.msgs
+}
+
 pub(crate) fn waiting_engine() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("continue").enter().wait(160);
@@ -519,6 +550,7 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("meter_good", meter_good()),
         ("meter_settling", meter_settling()),
         ("meter_switch", meter_switch()),
+        ("meter_move", meter_move()),
         ("waiting_engine", waiting_engine()),
         ("refusal", refusal()),
         ("approval", approval()),

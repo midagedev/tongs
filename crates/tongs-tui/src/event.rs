@@ -212,6 +212,21 @@ pub enum ToolOutcome {
     NotRun,
 }
 
+/// What moved the conversation before a run, in the word the row under the run's meter names it by. The word comes
+/// from what a journal keeps, so a replayed turn names its move as the live one did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveKind {
+    /// Another head was made active (`switch`).
+    Switch,
+    /// A new branch whose run a message opened: an edit, or a message sent from a turn picked in the tree.
+    Branch,
+    /// A new branch whose run asks a turn's message again (`r` in the tree).
+    Retry,
+    /// The session was opened again.
+    Resume,
+}
+
 /// The conversation tree as the core sees it now. Parents come before their children.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TreeSnapshot {
@@ -309,6 +324,19 @@ pub enum UiEvent {
         reread: Option<Tokens>,
         /// How that compares with the floor; `None` when there is no floor to compare with.
         verdict: Option<UiVerdict>,
+    },
+    /// What the first request after a move re-read, as the engine counted it (`prompt − cached`), beside the bound the
+    /// screen quoted for the move. Sent once a move, after that request's [`UiEvent::Usage`], and only when that request
+    /// came with counts: never derived, never for a request cancelled before its counts. The row goes under the turn's
+    /// meter, whose counts are the last request's.
+    MoveRead {
+        /// The move.
+        what: MoveKind,
+        /// Tokens the request re-read.
+        reread: Tokens,
+        /// The bound the screen quoted for the move (`up to 874`; zero is "warm"); `None` when it quoted none, and
+        /// the row says nothing of one.
+        quoted: Option<Tokens>,
     },
     /// How much of the context window the conversation fills now, for the status line.
     Context {

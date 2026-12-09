@@ -27,6 +27,10 @@
 //!   that is another session's, the open session's floors are gone ([`super::tree::elsewhere`]).
 //! - **The clock**: the UI's instants are the runtime's plus a shift that grows by each replayed transcript's span, so
 //!   a transcript played into the live UI keeps its own durations and the clock never goes back.
+//! - **What a move cost**: a move that is done (a switch, a branch, an edit, a retry) or a session opened again with
+//!   its resume card owes one row: the next request's re-read from its own counts, beside the bound the screen quoted
+//!   for the move (the switch line's, the resume card's; none for a fork rule). The next request's end pays it, with
+//!   counts or without.
 
 use std::mem;
 
@@ -38,14 +42,14 @@ use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::run::{RunEnd, RunError, SessionError};
 use tongs_core::tools::Decision;
 use tongs_tui::{
-    Config, Decision as UiDecision, Effect, Key, KeyCode, Mono, Msg, NodeId, Pacer,
-    SessionId as CardId, Stop, Ui, UiEvent, copy_to_clipboard,
+    Config, Decision as UiDecision, Effect, Key, KeyCode, Mono, MoveKind, Msg, NodeId, Pacer,
+    SessionId as CardId, Stop, Tokens, Ui, UiEvent, copy_to_clipboard,
 };
 
 use super::approver::Ask;
 use super::keys::{self, Facts, Route, Turn};
 use super::listing::Listing;
-use super::map::{Mapper, Now, refusal_of};
+use super::map::{Mapper, Now, move_read_event, refusal_of};
 use super::restore::Replay;
 use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, kept};
 use crate::exit::Exit;
@@ -121,6 +125,13 @@ enum Then {
         /// The turn the retried request ended in.
         from_turn: u32,
     },
+}
+
+/// The row a move owes: the move's word and the bound the screen quoted for it (`None`: it quoted none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Owed {
+    what: MoveKind,
+    quoted: Option<Tokens>,
 }
 
 /// What the person sent that waits for the run, the move or the refresh that is out.
@@ -224,6 +235,10 @@ pub(crate) struct Controller {
     tip: Option<EntryId>,
     /// The move that is out, and what follows it.
     moving: Option<Then>,
+    /// The row the move that is out owes once it is done (the next move's start replaces it).
+    owing: Option<Owed>,
+    /// The row a done move owes: the next request's end draws it.
+    paying: Option<Owed>,
     /// The last move the session announced, until its job returns.
     moved: Option<Moved>,
     /// The refresh that is out.
@@ -267,6 +282,8 @@ impl Controller {
             shown: Shown::default(),
             tip: None,
             moving: None,
+            owing: None,
+            paying: None,
             moved: None,
             refreshing: None,
             stale: None,
@@ -405,8 +422,21 @@ impl Controller {
                 moved @ (Moved::Branched { .. } | Moved::Switched { .. }) => moved,
             });
         }
+        // The first request's end after a move pays its row, from that request's own counts or with none. Lost events
+        // may have held that end: a later request never stands in for it.
+        if matches!(event, Event::Lagged { .. }) {
+            self.paying = None;
+        }
+        let read = if let Event::TurnEnded { usage, .. } = event {
+            self.paying
+                .take()
+                .and_then(|owed| move_read_event(owed.what, owed.quoted, usage))
+        } else {
+            None
+        };
         let mut mapped = mem::take(&mut self.scratch);
         self.mapper.map(event, now, &mut mapped);
+        mapped.extend(read);
         // A refusal row ends the UI's turn, but an unreadable call or lost events do not end the core's run: it asks
         // the model again. The turn goes on on screen too, so Esc still stops it and Enter still queues.
         let survives = self.run.is_some()
@@ -469,6 +499,10 @@ impl Controller {
             return;
         };
         let moved = self.moved.take();
+        let owed = self.owing.take();
+        if result.is_ok() {
+            self.paying = owed;
+        }
         match (result, then) {
             (Ok(()), Then::Stand) => self.refresh(Request { moved, card: false }),
             (Ok(()), Then::Send(text)) => self.begin(Some(text)),
@@ -568,6 +602,7 @@ impl Controller {
                 self.shown = Shown::default();
                 self.tip = None;
                 self.moved = None;
+                self.paying = None;
                 self.stale = None;
                 self.listed.clear();
                 self.enter(session, replay, true, self.last);
@@ -595,6 +630,17 @@ impl Controller {
     /// context.
     fn take_tree(&mut self, refreshed: Refreshed) {
         if let Some(card) = refreshed.card {
+            // A reopened session owes the row too, beside the bound its card printed (none when it printed
+            // "engine state unknown").
+            if let UiEvent::Resumed {
+                warm, will_reread, ..
+            } = &card
+            {
+                self.paying = Some(Owed {
+                    what: MoveKind::Resume,
+                    quoted: warm.and(*will_reread),
+                });
+            }
             self.show(card);
         }
         self.show(UiEvent::TreeChanged {
@@ -669,10 +715,11 @@ impl Controller {
         self.refreshing = Some(request);
     }
 
-    /// Starts a move and remembers what follows it.
-    fn start_move(&mut self, action: Action, then: Then) {
+    /// Starts a move and remembers what follows it and the row it owes.
+    fn start_move(&mut self, action: Action, then: Then, owed: Owed) {
         self.actions.push(action);
         self.moving = Some(then);
+        self.owing = Some(owed);
     }
 
     /// Rings the bell: a key the chat cannot act on now.
@@ -691,16 +738,36 @@ impl Controller {
             .choices
             .get(&node)
             .map(|choice| choice.target.clone());
+        let quoted = self.quoted(node);
         match (target, self.shown.unused.clone()) {
             _ if self.busy() => self.bell(),
             (Some(Target::Switch(head)), _) => {
-                self.start_move(Action::Switch { head }, Then::Stand);
+                let owed = Owed {
+                    what: MoveKind::Switch,
+                    quoted,
+                };
+                self.start_move(Action::Switch { head }, Then::Stand, owed);
             }
             (Some(Target::Branch(at)), Some(name)) => {
-                self.start_move(Action::Branch { at, name }, Then::Stand);
+                let owed = Owed {
+                    what: MoveKind::Branch,
+                    quoted,
+                };
+                self.start_move(Action::Branch { at, name }, Then::Stand, owed);
             }
             (Some(Target::Branch(_)), None) | (None, _) => self.bell(),
         }
+    }
+
+    /// The bound the switch line will quote for a move to `node`: its price in the tree on screen, which the UI's line
+    /// reads too. `None` where no line is drawn (a node one step past where the conversation is) or it quotes none.
+    fn quoted(&self, node: NodeId) -> Option<Tokens> {
+        let tree = &self.shown.snapshot;
+        tree.nodes
+            .iter()
+            .find(|candidate| candidate.id == node)
+            .filter(|to| to.parent != Some(tree.active))
+            .and_then(|to| to.price.reread)
     }
 
     /// An edit of `node`'s prompt to `text`: a new head where the turn's messages began, and the text sent there. The
@@ -714,7 +781,11 @@ impl Controller {
         let at = self.shown.choices.get(&node).and_then(|choice| choice.edit);
         match (at, self.shown.unused.clone()) {
             (Some(at), Some(name)) => {
-                self.start_move(Action::Branch { at, name }, Then::Send(text));
+                let owed = Owed {
+                    what: MoveKind::Branch,
+                    quoted: None,
+                };
+                self.start_move(Action::Branch { at, name }, Then::Send(text), owed);
             }
             (None, _) | (_, None) => self.show(UiEvent::Refusal {
                 reason: "no_branch: the turn cannot be branched before its message".to_owned(),
@@ -733,7 +804,15 @@ impl Controller {
         match (retry, self.shown.unused.clone()) {
             _ if self.busy() => self.bell(),
             (Some((at, from_turn)), Some(name)) => {
-                self.start_move(Action::Branch { at, name }, Then::Resume { from_turn });
+                let owed = Owed {
+                    what: MoveKind::Retry,
+                    quoted: None,
+                };
+                self.start_move(
+                    Action::Branch { at, name },
+                    Then::Resume { from_turn },
+                    owed,
+                );
             }
             (None, _) | (_, None) => self.bell(),
         }

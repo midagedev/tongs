@@ -1021,6 +1021,290 @@ fn a_reopened_session_shows_its_card_title_and_context_known_or_not() {
     }
 }
 
+/// The rows under the meters that say what a move's first request re-read.
+fn move_rows(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim_end)
+        .filter(|line| line.starts_with("↪ the "))
+        .collect()
+}
+
+impl Rig {
+    /// A run of `requests` on the open move's next prompt: each request's counts, tool calls between them, then its
+    /// end.
+    fn requests(&mut self, requests: &[Usage]) {
+        for (n, usage) in requests.iter().enumerate() {
+            let finish = if n + 1 == requests.len() {
+                "stop"
+            } else {
+                "tool_calls"
+            };
+            self.core(&turn_ended(
+                *usage,
+                Verdict::NoFloor,
+                TurnEnd::Answered {
+                    finish: Some(finish.into()),
+                },
+            ));
+        }
+        self.core(&delta("done"));
+        self.end(Stop::EndTurn);
+    }
+}
+
+fn unreported() -> Usage {
+    Usage {
+        reused: Reused::NotReported,
+        completion: None,
+    }
+}
+
+#[test]
+fn the_first_request_after_a_switch_is_drawn_beside_the_bound_its_line_quoted_never_the_last() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+    rig.choose(1, Key::plain(KeyCode::Enter));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Switch { head: to }] if *to == head("b1")),
+        "{actions:?}"
+    );
+    rig.chat.move_done(Ok(()));
+    rig.chat.actions();
+    rig.chat.refreshed(Ok(Refreshed {
+        shown: at_one(&Target::Switch(head("b1"))),
+        ..Refreshed::default()
+    }));
+    let text = rig.draw();
+    assert!(
+        text.contains("switched to turn 1 · one · next turn re-reads up to 40"),
+        "the switch line's bound:\n{text}"
+    );
+    rig.send("next");
+    rig.requests(&[reported(100, 73), reported(120, 110), reported(130, 111)]);
+    let text = rig.draw();
+    assert!(
+        text.contains("last of 3 requests"),
+        "the meter, the last request's:\n{text}"
+    );
+    assert_eq!(
+        move_rows(&text),
+        ["↪ the switch re-read 27 · quoted up to 40"],
+        "the first request's count, beside the line's bound:\n{text}"
+    );
+    rig.send("again");
+    rig.requests(&[reported(140, 130)]);
+    assert_eq!(
+        move_rows(&rig.draw()).len(),
+        1,
+        "a move owes one row: the next run owes none"
+    );
+}
+
+#[test]
+fn enter_on_a_turn_mid_path_branches_there_and_its_row_names_the_branch_beside_the_line_s_bound() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+    rig.choose(1, Key::plain(KeyCode::Enter));
+    rig.core(&Event::Branched {
+        head: head("b1"),
+        at: entry(12),
+        entry: entry(13),
+        price: no_floor(),
+    });
+    rig.chat.move_done(Ok(()));
+    rig.chat.actions();
+    rig.chat.refreshed(Ok(Refreshed {
+        shown: at_one(&Target::Branch(entry(12))),
+        ..Refreshed::default()
+    }));
+    let text = rig.draw();
+    assert!(
+        text.contains("switched to turn 1 · one · next turn re-reads up to 40"),
+        "{text}"
+    );
+    rig.send("next");
+    rig.requests(&[reported(100, 73), reported(130, 111)]);
+    let text = rig.draw();
+    assert_eq!(
+        move_rows(&text),
+        ["↪ the branch re-read 27 · quoted up to 40"],
+        "a new head the message opens a run on, as a replay names it, beside the switch line's bound:\n{text}"
+    );
+}
+
+#[test]
+fn lost_events_leave_the_move_unpaid_rather_than_paid_by_a_later_request() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+    rig.choose(1, Key::plain(KeyCode::Enter));
+    rig.chat.move_done(Ok(()));
+    rig.chat.actions();
+    rig.chat.refreshed(Ok(Refreshed {
+        shown: at_one(&Target::Switch(head("b1"))),
+        ..Refreshed::default()
+    }));
+    rig.send("next");
+    rig.core(&Event::Lagged { dropped: 4 });
+    rig.requests(&[reported(130, 111)]);
+    let text = rig.draw();
+    assert!(
+        move_rows(&text).is_empty(),
+        "the first request's end may have been lost: no row:\n{text}"
+    );
+}
+
+#[test]
+fn a_switch_one_step_on_draws_no_line_so_its_row_quotes_no_bound() {
+    let mut rig = Rig::with_tree(at_one(&Target::Branch(entry(12))));
+    rig.key(Key::ctrl('t'));
+    rig.key(Key::plain(KeyCode::Down));
+    rig.key(Key::plain(KeyCode::Enter));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Switch { head: to }] if *to == head("main")),
+        "the turn after the one the conversation is at, on main: {actions:?}"
+    );
+    rig.chat.move_done(Ok(()));
+    rig.chat.actions();
+    rig.chat.refreshed(Ok(Refreshed {
+        shown: two_turns(&Target::Branch(entry(12))),
+        ..Refreshed::default()
+    }));
+    assert!(
+        !rig.draw().contains("switched to"),
+        "a step forward is no switch line"
+    );
+    rig.send("next");
+    rig.requests(&[reported(100, 73)]);
+    let text = rig.draw();
+    assert_eq!(
+        move_rows(&text),
+        ["↪ the switch re-read 27"],
+        "no line quoted a bound, so the row has none:\n{text}"
+    );
+}
+
+#[test]
+fn a_first_request_without_counts_pays_the_move_with_nothing_and_a_refused_move_owes_nothing() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+    rig.choose(1, Key::plain(KeyCode::Enter));
+    rig.chat.move_done(Ok(()));
+    rig.chat.actions();
+    rig.chat.refreshed(Ok(Refreshed {
+        shown: at_one(&Target::Switch(head("b1"))),
+        ..Refreshed::default()
+    }));
+    rig.send("next");
+    rig.requests(&[unreported(), reported(120, 110)]);
+    rig.send("again");
+    rig.requests(&[reported(140, 120)]);
+    let text = rig.draw();
+    assert!(
+        move_rows(&text).is_empty(),
+        "no counts on the first request: no row, and no later request stands in for it:\n{text}"
+    );
+
+    let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+    rig.choose(1, Key::plain(KeyCode::Enter));
+    rig.chat.move_done(Err(SessionError::UnknownHead {
+        session: session(1),
+        head: head("b1"),
+    }));
+    rig.send("next");
+    rig.requests(&[reported(100, 73)]);
+    let text = rig.draw();
+    assert!(
+        move_rows(&text).is_empty(),
+        "a refused move moved nothing:\n{text}"
+    );
+}
+
+#[test]
+fn a_session_opened_from_the_list_owes_nothing_for_a_move_made_in_the_one_it_left() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+    rig.choose(1, Key::plain(KeyCode::Enter));
+    rig.chat.move_done(Ok(()));
+    rig.chat.actions();
+    rig.chat.refreshed(Ok(Refreshed {
+        shown: at_one(&Target::Switch(head("b1"))),
+        ..Refreshed::default()
+    }));
+    rig.list();
+    let chosen = rig.pick(&[2], 0);
+    rig.chat.opened(Ok((chosen, Replay::default())));
+    rig.chat.actions();
+    // Its tree cannot be read, so no resume card owes a row of its own.
+    rig.chat.refreshed(Err(SessionError::UnknownHead {
+        session: chosen,
+        head: head("main"),
+    }));
+    rig.send("next");
+    rig.requests(&[reported(100, 73)]);
+    let text = rig.draw();
+    assert!(
+        move_rows(&text).is_empty(),
+        "the switch was the other session's:\n{text}"
+    );
+}
+
+#[test]
+fn an_edit_and_a_retry_draw_their_first_request_alone_and_a_reopen_beside_its_card() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+    rig.choose(1, Key::char('e'));
+    rig.typed(" again");
+    rig.key(Key::plain(KeyCode::Enter));
+    rig.chat.move_done(Ok(()));
+    assert_eq!(rig.prompts().len(), 1, "the edited text is sent");
+    rig.core(&Event::RunStarted {
+        how: RunStart::Prompt,
+        engine: engine(),
+    });
+    rig.requests(&[reported(90, 60), reported(95, 90)]);
+    let text = rig.draw();
+    assert_eq!(
+        move_rows(&text),
+        ["↪ the branch re-read 30"],
+        "a fork rule quotes no bound, so the row has none:\n{text}"
+    );
+
+    let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+    rig.choose(1, Key::char('r'));
+    rig.chat.move_done(Ok(()));
+    rig.core(&Event::RunStarted {
+        how: RunStart::Resume,
+        engine: engine(),
+    });
+    rig.requests(&[reported(80, 72)]);
+    assert_eq!(move_rows(&rig.draw()), ["↪ the retry re-read 8"]);
+
+    for (warm, quoted) in [
+        (
+            Some(Tokens(0)),
+            "↪ the resume re-read 12 · quoted up to 1.4k",
+        ),
+        (None, "↪ the resume re-read 12"),
+    ] {
+        let mut rig = Rig::new();
+        rig.chat.open(opening(true));
+        rig.chat.actions();
+        rig.chat.refreshed(Ok(Refreshed {
+            card: Some(UiEvent::Resumed {
+                turns: 2,
+                warm,
+                will_reread: Some(Tokens(1_400)),
+                seconds: None,
+            }),
+            ..Refreshed::default()
+        }));
+        rig.send("next");
+        rig.requests(&[reported(100, 88)]);
+        let text = rig.draw();
+        assert_eq!(
+            move_rows(&text),
+            [quoted],
+            "the card's bound, or none where it said the engine state is unknown:\n{text}"
+        );
+    }
+}
+
 #[test]
 fn a_refresh_asked_while_one_is_out_is_asked_once_when_it_comes_back() {
     let mut rig = Rig::new();

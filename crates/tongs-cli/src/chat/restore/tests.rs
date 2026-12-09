@@ -6,16 +6,18 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tongs_core::engine::CancellationToken;
-use tongs_core::entry::Ended;
+use tongs_core::entry::{Ended, Entry, EntryBody, HeadName};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
 use tongs_core::run::{SessionSpec, UserInput};
 use tongs_core::store::DirStore;
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
-use tongs_tui::{Config, Depth, Mono, Motion, Msg, Stop, Theme, ToolOutcome, UiEvent};
+use tongs_tui::{
+    Config, Depth, Mono, Motion, MoveKind, Msg, Stop, Theme, Tokens, ToolOutcome, UiEvent,
+};
 
-use super::{call_view, partial_end, replay};
+use super::{call_view, firsts, partial_end, replay, replay_entries};
 use crate::chat::controller::{Controller, FRAME_MS, Opening};
 use crate::chat::tests::journals::{Dir, harness};
 use crate::chat::tests::screen::Screen;
@@ -304,4 +306,136 @@ fn a_calls_row_shows_a_shell_command_or_the_path_it_names() {
         "a move's source"
     );
     assert_eq!(call_view("odd", "not json"), None, "else nothing");
+}
+
+/// The answer text of each request entry `firsts` names, with the move's word, in journal order.
+fn named_firsts(tree: &tongs_core::tree::Tree) -> Vec<(String, MoveKind)> {
+    let firsts = firsts(tree);
+    tree.entries()
+        .iter()
+        .filter_map(|entry| {
+            let text = if let EntryBody::Assistant(assistant) = &entry.body {
+                assistant.answer.text.clone()
+            } else if let EntryBody::Partial(partial) = &entry.body {
+                format!("partial: {}", partial.answer.text)
+            } else {
+                return None;
+            };
+            firsts.get(&entry.id).map(|what| (text, *what))
+        })
+        .collect()
+}
+
+/// The move rows a replay of `path` sends, with the counts of the request each follows.
+fn move_reads(tree: &tongs_core::tree::Tree, path: &[Arc<Entry>]) -> Vec<UiEvent> {
+    replay_entries(tree, path)
+        .messages
+        .into_iter()
+        .filter_map(|message| {
+            if let Msg::Event(event @ UiEvent::MoveRead { .. }) = message {
+                Some(event)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_request_after_each_move_replays_its_own_count_by_the_move_s_word() {
+    let dir = Dir::new("moves");
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([
+            Reply::text("First."),
+            Reply::text("Second."),
+            Reply::text("Edited."),
+            Reply::text("Third."),
+            Reply::text("Third again."),
+            Reply::stall("Once upon"),
+            Reply::text("Fourth."),
+        ])
+        .start()
+        .await
+        .unwrap();
+    let (harness, store, _) = harness(&dir.0, &fake, None).await;
+    let session = harness.new_session(SessionSpec::new()).await.unwrap();
+    let ask = |text: &'static str| session.prompt(UserInput::typed(text), CancellationToken::new());
+    let name = |name: &str| HeadName::new(name).unwrap();
+    ask("one").await.unwrap();
+    let first = session.tree().unwrap().tree().active_entry();
+    ask("two").await.unwrap();
+    // An edit: a new head before the second turn's message, and a message on it.
+    session.branch(first, name("b1")).await.unwrap();
+    ask("two again").await.unwrap();
+    // A switch back, and a turn on it.
+    session.switch(&HeadName::main()).await.unwrap();
+    ask("three").await.unwrap();
+    // A retry of that turn: a new head where its request ended, and the request again.
+    let third = session.tree().unwrap().tree().active_entry();
+    let at = session.tree().unwrap().tree().retry_point(third).unwrap();
+    session.branch(at, name("b2")).await.unwrap();
+    session.resume_run(CancellationToken::new()).await.unwrap();
+    // A switch whose first request is cancelled before its counts, then a turn that is no move's first.
+    session.switch(&HeadName::main()).await.unwrap();
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let stopper = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        stop.cancel();
+    });
+    session
+        .prompt(UserInput::typed("a story"), cancel)
+        .await
+        .unwrap();
+    stopper.await.unwrap();
+    ask("four").await.unwrap();
+    let tree = Journal::view(&*store, session.id()).await.unwrap();
+
+    assert_eq!(
+        named_firsts(&tree),
+        [
+            ("Edited.".to_owned(), MoveKind::Branch),
+            ("Third.".to_owned(), MoveKind::Switch),
+            ("Third again.".to_owned(), MoveKind::Retry),
+            ("partial: Once upon".to_owned(), MoveKind::Switch),
+        ],
+        "each move's first request, by the move's word; the cancelled one pays its move, so \"Fourth.\" is none"
+    );
+
+    // Main's path holds the switch's first request: its row, from its own counts, with no bound.
+    let reread = |text: &str| {
+        tree.entries().iter().find_map(|entry| {
+            if let EntryBody::Assistant(assistant) = &entry.body
+                && assistant.answer.text == text
+            {
+                assistant
+                    .usage
+                    .reused
+                    .reread()
+                    .map(|tokens| Tokens(tokens.get()))
+            } else {
+                None
+            }
+        })
+    };
+    let third = reread("Third.").expect("the fake reports counts");
+    assert_eq!(
+        move_reads(&tree, &tree.path()),
+        [UiEvent::MoveRead {
+            what: MoveKind::Switch,
+            reread: third,
+            quoted: None,
+        }],
+        "the switch's row on main, found by the head entry off the path; none for the cancelled request or after it"
+    );
+    let retried = reread("Third again.").expect("the fake reports counts");
+    assert_eq!(
+        move_reads(&tree, &tree.head_path(&name("b2")).unwrap()),
+        [UiEvent::MoveRead {
+            what: MoveKind::Retry,
+            reread: retried,
+            quoted: None,
+        }],
+        "the retry's row on its own path"
+    );
 }

@@ -582,6 +582,7 @@ no global state, reads no environment variable and takes every path from the hos
   Ctrl-O lists the other saved sessions, priced against the chat's engine; Enter opens one in the chat's place.
   A `write` or `edit` approval shows the file as it is against what the call would leave, as a unified diff.
   A session that never asked anything is left out of both session lists.
+  After a move, a row under the next run's meter says what its first request re-read, beside the bound quoted for it.
 - **`tongs sessions [list]`** (M1): one line a session, read as `Harness::sessions` reads it, with no engine.
 
 ### 11.3 ACP (M2b)

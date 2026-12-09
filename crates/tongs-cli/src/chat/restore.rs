@@ -9,18 +9,22 @@
 //!
 //! A call a dead run left `started` was answered `interrupted` by the repair at open; its row closes as interrupted
 //! and a refusal row says its effect is unknown.
+//!
+//! The first request after a move (a `head` entry) gets its row under the meter again: what it re-read, from its own
+//! counts. The bound the screen quoted for the move is not drawn again, since it depended on what the engine held then.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::Value;
 use tongs_core::engine::{Answer, CallId};
-use tongs_core::entry::{Class, Ended, Entry, EntryBody, Origin, ToolResult};
+use tongs_core::entry::{Class, Ended, Entry, EntryBody, HeadName, Origin, ToolResult};
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::tree::Tree;
-use tongs_tui::{Mono, Msg, SETTLE_MS, Stop, ToolOutcome, UiEvent};
+use tongs_tui::{Mono, MoveKind, Msg, SETTLE_MS, Stop, ToolOutcome, UiEvent};
 
-use super::map::{unreadable, usage_event};
+use super::map::{move_read_event, unreadable, usage_event};
 
 /// The transcript's messages, and the UI instant its last one was played at (the live clock starts after it).
 #[derive(Debug, Default)]
@@ -50,9 +54,62 @@ pub(crate) fn call_view(tool: &str, arguments: &str) -> Option<String> {
     field("path").or_else(|| field("from"))
 }
 
+/// A move whose first request is not written yet, as the journal shows it.
+#[derive(Clone, Copy)]
+struct Open {
+    /// Its head is one the journal names for the first time: a new branch.
+    new: bool,
+    /// A typed message opened the run after it.
+    typed: bool,
+}
+
+/// The first request after each move, by its entry, with the move's word. A `head` entry moves the conversation, and
+/// the first request written after it, on whatever path, is that move's first. A head the journal names for the first
+/// time (`main` is named from the start) is a new branch: a branch when a typed message opens its run, a retry when
+/// none does; a head it named before is a switch. The live chat names its moves by the same facts.
+fn firsts(tree: &Tree) -> HashMap<EntryId, MoveKind> {
+    let mut named = HashSet::from([HeadName::main()]);
+    let mut open: Option<Open> = None;
+    let mut firsts = HashMap::new();
+    for entry in tree.entries() {
+        match &entry.body {
+            EntryBody::Head(head) => {
+                open = Some(Open {
+                    new: named.insert(head.name.clone()),
+                    typed: false,
+                });
+            }
+            EntryBody::User(user) if user.origin == Origin::Typed => {
+                if let Some(open) = open.as_mut() {
+                    open.typed = true;
+                }
+            }
+            EntryBody::Assistant(_) | EntryBody::Partial(_) | EntryBody::Refused(_) => {
+                if let Some(open) = open.take() {
+                    let what = match (open.new, open.typed) {
+                        (false, _) => MoveKind::Switch,
+                        (true, true) => MoveKind::Branch,
+                        (true, false) => MoveKind::Retry,
+                    };
+                    firsts.insert(entry.id, what);
+                }
+            }
+            EntryBody::Header(_)
+            | EntryBody::User(_)
+            | EntryBody::Tool(_)
+            | EntryBody::Started(_)
+            | EntryBody::Fact(_)
+            | EntryBody::Policy(_) => {}
+        }
+    }
+    firsts
+}
+
 /// The replay being built.
 struct Player<'a> {
     tree: &'a Tree,
+    /// The first request after each move, and the move's word.
+    firsts: HashMap<EntryId, MoveKind>,
     /// The session's first instant, in the clock seat's milliseconds.
     origin: u64,
     out: Replay,
@@ -208,6 +265,13 @@ impl Player<'_> {
             EntryBody::Assistant(assistant) => {
                 self.at(at);
                 self.answer(&assistant.answer, &assistant.usage, &assistant.verdict);
+                if let Some(read) = self
+                    .firsts
+                    .get(&entry.id)
+                    .and_then(|what| move_read_event(*what, None, &assistant.usage))
+                {
+                    self.event(read);
+                }
                 *answer = Some(entry.id);
             }
             EntryBody::Partial(partial) => {
@@ -288,6 +352,7 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
     let origin = path.first().map_or(0, |entry| entry.at.get());
     let mut player = Player {
         tree,
+        firsts: firsts(tree),
         origin,
         out: Replay::default(),
         calls: Vec::new(),

@@ -34,7 +34,7 @@ use tongs_core::run::Stop as CoreStop;
 use tongs_core::tools::{AlwaysKey, ApprovalRequest, Effect, KeyPart};
 use tongs_core::units::Millis;
 use tongs_core::workfolder::WorkPath;
-use tongs_tui::{Ask, Mono, Stop, Tokens, ToolOutcome, UiEvent, UiVerdict, WaitKind};
+use tongs_tui::{Ask, Mono, MoveKind, Stop, Tokens, ToolOutcome, UiEvent, UiVerdict, WaitKind};
 
 use super::change::{self, Change, NoDiff};
 
@@ -391,6 +391,22 @@ pub(crate) fn usage_event(usage: &Usage, verdict: &Verdict) -> UiEvent {
             Verdict::NoFloor | Verdict::NotReported => None,
         },
     }
+}
+
+/// What the first request after a move re-read, from its own counts (`prompt − cached` as the engine reported them),
+/// beside the bound the screen quoted for the move; `None` for a request that came without counts (cancelled before
+/// them, refused, or an engine that does not report), which says nothing.
+pub(crate) fn move_read_event(
+    what: MoveKind,
+    quoted: Option<Tokens>,
+    usage: &Usage,
+) -> Option<UiEvent> {
+    let reread = usage.reused.reread()?;
+    Some(UiEvent::MoveRead {
+        what,
+        reread: Tokens(reread.get()),
+        quoted,
+    })
 }
 
 /// The refusal row of a model turn whose call the engine could not read (the core asks once more, then stops).
