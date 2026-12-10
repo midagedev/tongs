@@ -46,6 +46,16 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   judged by when each key was typed, so type-ahead never answers a card you had not seen. Keys typed while a
   session opens or a move is drawn wait and are played on it when it is there; an Enter that would run a command is
   kept back, and when the opening fails they all come back as a draft, with nothing sent.
+- **Your own editor.** `Ctrl-G` (or `/edit`, on an empty file) hands the terminal to the editor named by `$VISUAL`, then
+  `$EDITOR`, on a private file holding the composer's text, and puts back what you saved: nothing is sent, Enter
+  sends. With neither variable set the key says so by name and guesses no editor. An editor that fails, saves an empty
+  or oversized file or ends on a signal leaves the composer as it was, with a row that says why. It opens only where
+  the composer takes keys: not on an approval card, in the tree or the session list, or while a session opens. The
+  rules are in `docs/commands.md`.
+- **A call back when you are away.** In a terminal that reports focus, a turn that ends, and an approval card that
+  shows (once while you are away, not again for the next card of the turn), ring the bell when the window is out of
+  focus; `notify` in the config file picks `bell` (the default), `osc9` (a desktop notification, with fixed text) or
+  `off`. `TONGS_REDUCED_MOTION` does not silence it.
 - **Approval before effect.** A write shows the diff it would make and a command shows itself; `y` allows once, `a`
   allows that kind for the branch, `n` rejects. Nothing is written or run before the answer.
 - **The reuse meter.** After every run: how many prompt tokens the server reused and how many it read again, as the
@@ -68,6 +78,7 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   | `/sessions` | the saved sessions of this folder; Enter opens one (Ctrl-O) |
   | `/tree` | the conversation's tree; Enter goes to a node (Ctrl-T) |
   | `/new` | a new session in this folder, here; this one stays saved |
+  | `/edit` | write the message in your editor (Ctrl-G) |
   | `/model [NAME]` | the model and engine in use; another one starts a new chat |
   | `/quit` | leave the chat (Ctrl-D) |
 
@@ -131,7 +142,8 @@ $ tongs config                                       # its last line says whethe
     "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "TOKEN_ENV": "value" } }
   },
   "theme": "dark",
-  "reduced_motion": false
+  "reduced_motion": false,
+  "notify": "bell"
 }
 ```
 
@@ -155,6 +167,10 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   motion on, `0`, `false`, `off` or `no` turns it off (any case), empty is as unset, and any other value is refused by
   name (exit code 78). The flag wins over it and it wins over the file, whichever engine is named; `tongs config`
   shows what set it as `reduced_motion_source`.
+- **`notify`** is `bell` (the default), `osc9` or `off`: how `tongs chat` calls you back to a window you left. `osc9`
+  writes `ESC ] 9 ; <text> BEL` with the fixed text `tongs: turn ended` or `tongs: approval needed`, for terminals
+  that show it as a desktop notification; tongs does not detect the terminal. Another word is refused by key path.
+  `tongs config` prints the value as `notify`.
 - **No secret in the file.** `key_env` names the environment variable that holds the key. The file's keys are checked
   strictly: an unknown key, a wrong type, a repeated key or invalid JSON is refused by its key path (or line and
   column) with exit code 78, before the server is asked.

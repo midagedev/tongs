@@ -163,6 +163,7 @@ impl Rig {
                     | Action::List { .. }
                     | Action::Open { .. }
                     | Action::New
+                    | Action::Edit { .. }
                     | Action::Bytes(_) => {}
                 }
             }
@@ -3245,7 +3246,9 @@ fn a_quit_key_typed_behind_held_text_waits_with_it_and_is_judged_on_the_screen_i
 fn a_quit_key_before_any_held_text_ends_the_chat_as_it_comes() {
     for (before, what) in [
         (None, "nothing"),
-        (Some(Key::plain(KeyCode::Up)), "a key that does not type"),
+        // 2026-12-11: Up left this case. It may recall text (`KeyUse::Recalls`), so a quit waits behind it, as it does
+        // behind typing (the next test); Left moves the caret and nothing else.
+        (Some(Key::plain(KeyCode::Left)), "a key that does not type"),
     ] {
         let mut rig = Rig::with_tree(Shown::default());
         rig.opening_two();
@@ -3279,6 +3282,7 @@ fn branched_at(actions: &[Action]) -> Option<EntryId> {
         | Action::Refresh { .. }
         | Action::List { .. }
         | Action::Open { .. }
+        | Action::Edit { .. }
         | Action::New => None,
     })
 }
@@ -3437,15 +3441,23 @@ fn each_kind_of_held_input_is_given_back_or_dropped_as_its_place_reads_it() {
     let enter = plain(KeyCode::Enter);
     assert_eq!(drafted(&enter, composer), (Drafted::Send, composer));
     let dropped = [
-        key(Key::ctrl('c')),
         key(Key::ctrl('d')),
         key(Key::ctrl('o')),
-        plain(KeyCode::Esc),
+        key(Key::ctrl('g')),
     ];
     for message in dropped {
         assert_eq!(
             drafted(&message, composer),
             (Drafted::Dropped, composer),
+            "{message:?}"
+        );
+    }
+    // 2026-12-11: Esc and Ctrl-C left the dropped keys. They are replayed when a turn runs by the time they are
+    // replayed ([`Drafted::Interrupt`]) and dropped when none does: the controller decides that, against the screen.
+    for message in [key(Key::ctrl('c')), plain(KeyCode::Esc)] {
+        assert_eq!(
+            drafted(&message, composer),
+            (Drafted::Interrupt, composer),
             "{message:?}"
         );
     }
@@ -4256,9 +4268,12 @@ fn a_new_session_that_cannot_be_made_is_refused_and_what_was_typed_comes_back_as
         &"project_file_unreadable: AGENTS.md is a directory — fix it and send /new again",
     )));
     assert_eq!(rig.chat.ending(), None, "the held command did not run");
+    // 2026-12-11: the held `/quit` Enter has nothing after it and goes nowhere, which rings the bell once (it vanished
+    // silently before); nothing else is asked, and the session open stays as it is.
+    let actions = rig.chat.actions();
     assert!(
-        rig.chat.actions().is_empty(),
-        "nothing more is asked: the session open stays as it is"
+        matches!(actions.as_slice(), [Action::Bytes(bell)] if bell == b"\x07"),
+        "nothing more is asked but the one bell: the session open stays as it is: {actions:?}"
     );
     let text = rig.draw();
     assert!(
@@ -4402,9 +4417,10 @@ fn a_message_held_before_a_command_is_sent_and_the_command_stays_for_the_person(
     command(&mut rig, "/quit");
     rig.chat.made(Ok((session(2), Replay::default())));
     let actions = rig.chat.actions();
+    // 2026-12-11: the kept-back `/quit` Enter has nothing after it and rings the bell once, after the message's send.
     assert!(
-        matches!(actions.as_slice(), [Action::Refresh { .. }, Action::Prompt { text, .. }] if text == "hello"),
-        "the message is sent to the new session: {actions:?}"
+        matches!(actions.as_slice(), [Action::Refresh { .. }, Action::Prompt { text, .. }, Action::Bytes(bell)] if text == "hello" && bell == b"\x07"),
+        "the message is sent to the new session, and the command's vanished Enter rings once: {actions:?}"
     );
     assert_eq!(rig.chat.ending(), None, "the command did not run");
     let text = rig.draw();
@@ -4509,4 +4525,685 @@ fn model_names_the_engine_of_the_config_the_chat_is_on_and_says_nothing_for_a_ch
 /// `text` with every run of white space one space, so a command the screen wrapped reads as it was written.
 fn one_row(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The person's editor: Ctrl-G and `/edit` hand the terminal over and take it back, through the controller alone.
+mod editing {
+    use super::*;
+    use crate::chat::editor::{CommandLine, Editor, Outcome, Unusable, Variable};
+
+    /// A rig whose person has the editor `ed`.
+    fn rig() -> Rig {
+        let mut rig = Rig::new();
+        let line = CommandLine::split("ed -x")
+            .expect("readable")
+            .expect("a word");
+        rig.chat.editor(Editor::Set(Variable::Editor, line));
+        rig
+    }
+
+    /// The edit the controller asked for since the last call: what the composer held and the bytes that took the region
+    /// off the screen; `None` when it asked for none.
+    fn edit(rig: &mut Rig) -> Option<(String, Vec<u8>)> {
+        rig.chat
+            .actions()
+            .into_iter()
+            .find_map(|action| match action {
+                Action::Edit { given, erase, .. } => Some((given, erase)),
+                Action::Prompt { .. }
+                | Action::Resume { .. }
+                | Action::Branch { .. }
+                | Action::Switch { .. }
+                | Action::Refresh { .. }
+                | Action::List { .. }
+                | Action::Open { .. }
+                | Action::New
+                | Action::Bytes(_) => None,
+            })
+    }
+
+    /// The editor ends at the rig's clock, with `outcome`; the terminal is the chat's again.
+    fn back(rig: &mut Rig, outcome: Outcome) {
+        let now = rig.at();
+        rig.chat.wake(
+            Wake::Edited {
+                outcome,
+                size: None,
+            },
+            now,
+        );
+    }
+
+    #[test]
+    fn ctrl_g_lends_the_terminal_with_the_composer_text_and_the_region_taken_off_the_screen() {
+        let mut rig = rig();
+        rig.keyed("my draft");
+        rig.draw();
+        rig.key(Key::ctrl('g'));
+        let (given, erase) = edit(&mut rig).expect("the editor is asked for");
+        assert_eq!(
+            given, "my draft",
+            "the file's text is what the composer held"
+        );
+        assert!(
+            erase.windows(3).any(|window| window == b"\x1b[J"),
+            "the live region is erased: {erase:?}"
+        );
+        assert!(
+            erase.ends_with(b"\x1b[?25h"),
+            "and the cursor shown: {erase:?}"
+        );
+    }
+
+    #[test]
+    fn while_the_editor_has_the_terminal_nothing_is_drawn_no_clock_is_asked_for_and_a_quit_waits() {
+        let mut rig = rig();
+        rig.keyed("draft");
+        rig.draw();
+        rig.key(Key::ctrl('g'));
+        edit(&mut rig);
+        rig.core(&Event::TurnStarted { turn: 1 });
+        rig.now += 10_000;
+        assert_eq!(
+            rig.chat.frame(Mono(rig.now)),
+            None,
+            "no frame is drawn over the editor"
+        );
+        assert_eq!(rig.chat.wait(Mono(rig.now)), None, "no tick is asked for");
+        rig.signal(Exit::Interrupted);
+        assert_eq!(
+            rig.chat.ending(),
+            None,
+            "an interrupt is the editor's: the terminal sent it to the editor too"
+        );
+        rig.signal(Exit::Terminated);
+        assert_eq!(
+            rig.chat.ending(),
+            None,
+            "any other signal waits for the editor to end"
+        );
+        back(&mut rig, Outcome::Unchanged);
+        assert_eq!(
+            rig.chat.ending(),
+            Some(Exit::Terminated),
+            "and ends the chat once the editor has: the interrupt was dropped, the termination kept"
+        );
+    }
+
+    #[test]
+    fn an_interrupt_while_the_editor_runs_ends_nothing_when_it_returns() {
+        let mut rig = rig();
+        rig.key(Key::ctrl('g'));
+        edit(&mut rig);
+        rig.signal(Exit::Interrupted);
+        back(&mut rig, Outcome::Unchanged);
+        assert_eq!(rig.chat.ending(), None);
+    }
+
+    #[test]
+    fn keys_the_input_thread_read_before_the_return_are_dropped_and_the_return_instant_is_the_first_that_counts()
+     {
+        let mut rig = rig();
+        rig.key(Key::ctrl('g'));
+        edit(&mut rig);
+        let returned = rig.now + 1_000;
+        // Read during the editor's time (while lent), taken later.
+        rig.read(Msg::Key(Key::char('a')), rig.now + 500);
+        rig.now = returned;
+        back(&mut rig, Outcome::Replaced("T".to_owned()));
+        // Read before the return instant but taken after it (the thread had them when it was parked).
+        rig.read(Msg::Key(Key::char('b')), returned - 1);
+        rig.read(
+            Msg::Paste {
+                text: "p".to_owned(),
+            },
+            returned - 1,
+        );
+        // Read at the return instant: the person's.
+        rig.read(Msg::Key(Key::char('c')), returned);
+        let text = rig.draw();
+        assert!(
+            text.contains("› Tc") || text.contains("Tc"),
+            "the text the editor brought, then only the key read at the return:\n{text}"
+        );
+        assert!(
+            !text.contains("Tb") && !text.contains("Tp"),
+            "nothing older got in:\n{text}"
+        );
+    }
+
+    #[test]
+    fn the_outcomes_put_the_text_back_or_say_why_by_name_and_the_composer_never_loses_text() {
+        for (outcome, words) in [
+            (Outcome::Replaced("new text".to_owned()), vec!["new text"]),
+            (Outcome::Unchanged, vec!["old text"]),
+            (Outcome::Empty, vec!["old text", "edit_empty"]),
+            (
+                Outcome::TooLarge { bytes: 2_000_000 },
+                vec!["old text", "edit_too_large"],
+            ),
+            (Outcome::NotText, vec!["old text", "edit_not_text"]),
+            (
+                Outcome::Failed {
+                    program: "ed".to_owned(),
+                    status: 3,
+                },
+                vec!["old text", "editor_failed", "status 3"],
+            ),
+            (
+                Outcome::Killed {
+                    program: "ed".to_owned(),
+                    signal: Some(9),
+                },
+                vec!["old text", "editor_killed", "signal 9"],
+            ),
+            (
+                Outcome::NotStarted {
+                    program: "ed".to_owned(),
+                    reason: "No such file or directory".to_owned(),
+                    missing: true,
+                },
+                vec!["old text", "editor_not_started", "installed"],
+            ),
+            (
+                Outcome::File {
+                    what: "making the folder",
+                    reason: "denied".to_owned(),
+                },
+                vec!["old text", "edit_file", "denied"],
+            ),
+        ] {
+            let mut rig = rig();
+            rig.keyed("old text");
+            rig.key(Key::ctrl('g'));
+            edit(&mut rig).expect("asked");
+            back(&mut rig, outcome.clone());
+            let text = rig.draw();
+            for word in words {
+                assert!(
+                    text.contains(word),
+                    "{outcome:?}: {word:?} on screen:\n{text}"
+                );
+            }
+            assert!(
+                !rig.chat
+                    .actions()
+                    .iter()
+                    .any(|action| matches!(action, Action::Prompt { .. })),
+                "{outcome:?}: nothing is sent"
+            );
+        }
+    }
+
+    #[test]
+    fn with_no_editor_or_one_that_cannot_be_read_the_key_says_so_by_name_and_hands_nothing_over() {
+        for (editor, word) in [
+            (Editor::Unset, "no_editor"),
+            (
+                Editor::Unusable(Variable::Visual, Unusable::NotText),
+                "editor_unusable",
+            ),
+        ] {
+            let mut rig = Rig::new();
+            rig.chat.editor(editor);
+            rig.keyed("kept");
+            rig.key(Key::ctrl('g'));
+            assert_eq!(
+                edit(&mut rig),
+                None,
+                "{word}: the terminal is not handed over"
+            );
+            let text = rig.draw();
+            assert!(text.contains(word), "{word} is named:\n{text}");
+            assert!(
+                text.contains("kept"),
+                "{word}: the composer keeps its text:\n{text}"
+            );
+            rig.keyed("!");
+            assert!(
+                rig.draw().contains("kept!"),
+                "{word}: and the keys are still the composer's"
+            );
+        }
+    }
+
+    #[test]
+    fn an_approval_that_arrives_while_the_editor_is_out_is_armed_only_from_the_return_in_both_orders()
+     {
+        // The card arrives (its question and its event, in either order) while the editor has the terminal, and is
+        // armed by the clock long before the person is back. A `y` read at the return instant is no decision; one read
+        // ARMING_MS after it is. Both orders of the approver's question and the core's event.
+        for question_first in [true, false] {
+            let mut rig = rig();
+            rig.send("run it");
+            rig.key(Key::ctrl('g'));
+            edit(&mut rig).expect("asked");
+            let (reply, mut answer) = oneshot::channel();
+            if question_first {
+                rig.chat.ask(Ask { reply });
+                rig.core(&planned("c1", "ls"));
+                rig.core(&asked("c1", "ls"));
+            } else {
+                rig.core(&planned("c1", "ls"));
+                rig.core(&asked("c1", "ls"));
+                rig.chat.ask(Ask { reply });
+            }
+            rig.now += 5 * ARMING_MS;
+            let returned = rig.now;
+            back(&mut rig, Outcome::Unchanged);
+            rig.read(Msg::Key(Key::char('y')), returned);
+            assert!(
+                answer.try_recv().is_err(),
+                "question first {question_first}: the key read at the return decides nothing"
+            );
+            rig.now = returned + ARMING_MS;
+            rig.chat.clock(Mono(rig.now));
+            rig.read(Msg::Key(Key::char('y')), returned + ARMING_MS);
+            assert_eq!(
+                answer.try_recv().ok(),
+                Some(Decision::AllowOnce),
+                "question first {question_first}: armed ARMING_MS after the return"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wake_of_the_editors_return_moves_the_clock_to_its_instant() {
+        let mut rig = rig();
+        rig.now += 5_000;
+        let now = rig.at();
+        rig.chat.wake(
+            Wake::Edited {
+                outcome: Outcome::Unchanged,
+                size: None,
+            },
+            now,
+        );
+        assert_eq!(
+            rig.chat.last, now.mono,
+            "the clock reads the instant the loop took the wake at"
+        );
+    }
+
+    #[test]
+    fn ctrl_g_held_back_while_a_session_opens_is_dropped_by_name_of_the_bell_and_never_opens_an_editor()
+     {
+        let mut rig = Rig::with_tree(Shown::default());
+        rig.chat.editor(Editor::Set(
+            Variable::Editor,
+            CommandLine::split("ed").expect("readable").expect("a word"),
+        ));
+        rig.keyed("/new");
+        rig.key(Key::plain(KeyCode::Enter));
+        drop(rig.chat.actions());
+        rig.key(Key::ctrl('g'));
+        rig.chat.made(Ok((session(2), Replay::default())));
+        assert_eq!(
+            edit(&mut rig),
+            None,
+            "a Ctrl-G typed behind a session's opening opens no editor"
+        );
+    }
+}
+
+/// What is held while a session opens is replayed, with an Enter that would run a command kept back: the interrupt
+/// rule, the bell of an Enter that goes nowhere, and the Ctrl-G that is never replayed.
+mod held {
+    use super::*;
+
+    /// A rig whose `/new` is out (the session is being made), so what is typed next is held; `held` types it, and the
+    /// session is made.
+    fn replayed(held: impl FnOnce(&mut Rig)) -> (Rig, Vec<Action>) {
+        let mut rig = Rig::with_tree(Shown::default());
+        command(&mut rig, "/new");
+        drop(rig.chat.actions());
+        held(&mut rig);
+        rig.chat.made(Ok((session(2), Replay::default())));
+        let actions = rig.chat.actions();
+        (rig, actions)
+    }
+
+    /// The token of the run the replay started, when it started one.
+    fn started(actions: &[Action]) -> Option<&CancellationToken> {
+        actions.iter().find_map(|action| match action {
+            Action::Prompt { cancel, .. } => Some(cancel),
+            Action::Resume { .. }
+            | Action::Branch { .. }
+            | Action::Switch { .. }
+            | Action::Refresh { .. }
+            | Action::List { .. }
+            | Action::Open { .. }
+            | Action::New
+            | Action::Edit { .. }
+            | Action::Bytes(_) => None,
+        })
+    }
+
+    fn bells(actions: &[Action]) -> usize {
+        actions
+            .iter()
+            .filter(|action| matches!(action, Action::Bytes(bytes) if bytes == b"\x07"))
+            .count()
+    }
+
+    /// The rule: an interrupt held behind what did not happen is replayed when a turn runs by the time it is replayed,
+    /// whatever else was held, and dropped when none does. Both orders against the kept-back Enter.
+    #[test]
+    fn an_interrupt_held_stops_the_turn_a_held_message_started_before_or_after_a_kept_back_command()
+    {
+        for (order, esc_first) in [
+            ("Esc before the command", true),
+            ("Esc after the command", false),
+        ] {
+            let (rig, actions) = replayed(|rig| {
+                command(rig, "hello");
+                if esc_first {
+                    rig.key(Key::plain(KeyCode::Esc));
+                }
+                command(rig, "/quit");
+                if !esc_first {
+                    rig.key(Key::plain(KeyCode::Esc));
+                }
+            });
+            let cancel = started(&actions)
+                .unwrap_or_else(|| panic!("{order}: the message is sent: {actions:?}"));
+            assert!(
+                cancel.is_cancelled(),
+                "{order}: the held Esc stops the turn the message started"
+            );
+            assert_eq!(rig.chat.ending(), None, "{order}: the command did not run");
+            assert_eq!(
+                bells(&actions),
+                1,
+                "{order}: the kept-back Enter rings once"
+            );
+        }
+    }
+
+    #[test]
+    fn with_nothing_to_interrupt_a_held_ctrl_c_or_esc_after_a_kept_back_command_is_dropped_and_the_draft_stays()
+     {
+        for key in [Key::ctrl('c'), Key::plain(KeyCode::Esc)] {
+            let (mut rig, actions) = replayed(|rig| {
+                command(rig, "/quit");
+                rig.key(key);
+            });
+            assert!(
+                started(&actions).is_none(),
+                "{key:?}: nothing is sent: {actions:?}"
+            );
+            assert_eq!(rig.chat.ending(), None, "{key:?}: nothing quits");
+            let text = rig.draw();
+            assert!(
+                text.contains("› /quit"),
+                "{key:?}: the draft keeps its line:\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_enter_that_goes_nowhere_rings_the_bell_once_however_many_go() {
+        let (rig, actions) = replayed(|rig| {
+            command(rig, "/quit");
+            rig.key(Key::plain(KeyCode::Enter));
+            rig.key(Key::plain(KeyCode::Enter));
+        });
+        assert_eq!(bells(&actions), 1, "once, not per Enter: {actions:?}");
+        drop(rig);
+        let (_, none) = replayed(|rig| {
+            rig.keyed("a");
+            rig.key(Key::plain(KeyCode::Enter));
+            rig.keyed("b");
+        });
+        assert_eq!(
+            bells(&none),
+            0,
+            "an Enter with text after it is a new line, and rings nothing: {none:?}"
+        );
+    }
+
+    #[test]
+    fn a_held_ctrl_g_opens_no_editor_and_rings_the_bell_once() {
+        let (_, actions) = replayed(|rig| {
+            rig.keyed("draft");
+            rig.key(Key::ctrl('g'));
+            rig.key(Key::ctrl('g'));
+        });
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::Edit { .. })),
+            "no editor from a key typed before the screen was seen: {actions:?}"
+        );
+        assert_eq!(
+            bells(&actions),
+            1,
+            "it was dropped with a sign, once: {actions:?}"
+        );
+    }
+
+    /// The keys a list asked for holds are replayed with the instants they were read, as every held key is: the list
+    /// lands later, and the instant is what an approval card's arming judges a key by.
+    #[test]
+    fn a_key_held_for_the_list_keeps_the_instant_it_was_read() {
+        use super::super::job::{ForList, List, Typed};
+        let down = Key::plain(KeyCode::Down);
+        let end = Key::plain(KeyCode::End);
+        let (list, keyed) = List::Asked(Vec::new()).key(ForList::Browses(down), Mono(40));
+        let (list, _) = list.key(ForList::Browses(end), Mono(75));
+        assert_eq!(
+            keyed,
+            super::super::job::Keyed::Held,
+            "a key that moves waits"
+        );
+        let stamped = |key, at| Typed {
+            message: Msg::Key(key),
+            at: Mono(at),
+        };
+        assert_eq!(
+            list,
+            List::Asked(vec![stamped(down, 40), stamped(end, 75)]),
+            "each is kept with its own instant, in order"
+        );
+    }
+
+    #[test]
+    fn a_quit_waits_behind_a_held_up_because_up_may_recall_text_and_not_behind_left() {
+        for (key, waits) in [
+            (Key::plain(KeyCode::Up), true),
+            (Key::plain(KeyCode::Left), false),
+        ] {
+            let mut rig = Rig::with_tree(Shown::default());
+            rig.opening_two();
+            rig.key(key);
+            rig.key(Key::ctrl('d'));
+            assert_eq!(
+                rig.chat.ending(),
+                if waits { None } else { Some(Exit::Ok) },
+                "{key:?}: Ctrl-D waits behind a key that may change the text: {waits}"
+            );
+        }
+    }
+}
+
+/// The notice a person away from the window gets, as the frame's bytes: window (focus) x event x `notify` setting, under
+/// both motions. The rule itself is the UI's ([`tongs_tui`]'s window table); what is held here is that the controller
+/// writes the setting's bytes, in the frame's one write, for exactly the cells that ring.
+mod notices {
+    use super::*;
+    use tongs_tui::Notify;
+
+    /// What the person was doing about the window when the event came.
+    #[derive(Clone, Copy, Debug)]
+    enum Focus {
+        /// The terminal reported nothing: the window is read as seen.
+        Unreported,
+        /// The terminal reported that focus was lost.
+        Lost,
+        /// Focus was lost and then gained.
+        Regained,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Event2 {
+        TurnEnd,
+        Card,
+    }
+
+    /// The bytes of the frame drawn after `event` came while the window stood as `focus` says.
+    fn frame_after(motion: Motion, notify: Notify, focus: Focus, event: Event2) -> Vec<u8> {
+        let mut rig = Rig::with_motion(motion);
+        rig.chat.notify(notify);
+        match focus {
+            Focus::Unreported => {}
+            Focus::Lost => rig.read(Msg::Focus { focused: false }, rig.now),
+            Focus::Regained => {
+                rig.read(Msg::Focus { focused: false }, rig.now);
+                rig.read(Msg::Focus { focused: true }, rig.now);
+            }
+        }
+        rig.send("go");
+        // What the send drew is not the event's.
+        drop(rig.draw());
+        match event {
+            Event2::TurnEnd => {
+                rig.core(&delta("done"));
+                rig.core(&turn_ended(reported(10, 0), Verdict::NoFloor, answered()));
+                rig.end(Stop::EndTurn);
+            }
+            Event2::Card => drop(ask(&mut rig)),
+        }
+        rig.now += FRAME_MS + 1;
+        rig.chat.clock(Mono(rig.now));
+        rig.chat.frame(Mono(rig.now)).unwrap_or_default()
+    }
+
+    /// What the setting writes for a notice: nothing, a bell or an OSC 9 text.
+    fn written(notify: Notify, event: Event2) -> Vec<u8> {
+        match (notify, event) {
+            (Notify::Off, Event2::TurnEnd | Event2::Card) => Vec::new(),
+            (Notify::Bell, Event2::TurnEnd | Event2::Card) => b"\x07".to_vec(),
+            (Notify::Osc9, Event2::TurnEnd) => b"\x1b]9;tongs: turn ended\x07".to_vec(),
+            (Notify::Osc9, Event2::Card) => b"\x1b]9;tongs: approval needed\x07".to_vec(),
+        }
+    }
+
+    /// Whether the rule rings for the event with the window as `focus` left it: the UI's table, read as the person
+    /// sees it (away rings, a window in view or one that never said otherwise is quiet).
+    const fn rings(focus: Focus) -> bool {
+        match focus {
+            Focus::Lost => true,
+            Focus::Unreported | Focus::Regained => false,
+        }
+    }
+
+    fn count(bytes: &[u8], needle: &[u8]) -> usize {
+        if needle.is_empty() {
+            return 0;
+        }
+        bytes
+            .windows(needle.len())
+            .filter(|window| *window == needle)
+            .count()
+    }
+
+    #[test]
+    fn every_cell_of_focus_event_and_setting_writes_the_settings_bytes_once_or_nothing() {
+        for motion in [Motion::Full, Motion::Reduced] {
+            for notify in [Notify::Bell, Notify::Osc9, Notify::Off] {
+                for focus in [Focus::Unreported, Focus::Lost, Focus::Regained] {
+                    for event in [Event2::TurnEnd, Event2::Card] {
+                        let bytes = frame_after(motion, notify, focus, event);
+                        let wanted = if rings(focus) {
+                            written(notify, event)
+                        } else {
+                            Vec::new()
+                        };
+                        let cell = format!("{motion:?} {notify:?} {focus:?} {event:?}");
+                        if wanted.is_empty() {
+                            // No frame can hold the setting's bytes of a quiet cell: none of them is in it.
+                            assert_eq!(
+                                count(&bytes, b"\x1b]9;"),
+                                0,
+                                "{cell}: a quiet cell writes no OSC 9: {bytes:?}"
+                            );
+                            assert_eq!(
+                                count(&bytes, b"\x07"),
+                                0,
+                                "{cell}: a quiet cell rings no bell: {bytes:?}"
+                            );
+                        } else {
+                            assert!(
+                                bytes.ends_with(&wanted),
+                                "{cell}: the notice is the frame's last bytes: {bytes:?}"
+                            );
+                            assert_eq!(
+                                count(&bytes, &wanted),
+                                1,
+                                "{cell}: and it is there once: {bytes:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_notice_is_drawn_with_the_frame_in_one_write_and_waits_for_it_when_the_cap_holds_the_frame_back()
+     {
+        let mut rig = Rig::new();
+        rig.read(Msg::Focus { focused: false }, rig.now);
+        rig.send("go");
+        drop(rig.draw());
+        rig.core(&delta("done"));
+        rig.core(&turn_ended(reported(10, 0), Verdict::NoFloor, answered()));
+        rig.end(Stop::EndTurn);
+        // The frame cap has not passed since the last frame: nothing is written, the notice included.
+        assert_eq!(
+            rig.chat.frame(Mono(rig.now)),
+            None,
+            "inside the cap neither a frame nor the notice is written"
+        );
+        rig.now += FRAME_MS + 1;
+        rig.chat.clock(Mono(rig.now));
+        let bytes = rig.chat.frame(Mono(rig.now)).unwrap_or_default();
+        assert!(
+            bytes.ends_with(b"\x07") && count(&bytes, b"\x07") == 1,
+            "the frame that was due carries the notice, once: {bytes:?}"
+        );
+        assert_eq!(
+            rig.chat.frame(Mono(rig.now + 2 * FRAME_MS)),
+            None,
+            "and nothing is rung again for the same event"
+        );
+    }
+
+    #[test]
+    fn a_card_rings_once_while_away_and_the_turn_end_after_it_rings_again() {
+        let mut rig = Rig::new();
+        rig.read(Msg::Focus { focused: false }, rig.now);
+        rig.send("go");
+        drop(rig.draw());
+        let mut rings = Vec::new();
+        let mut take = |rig: &mut Rig| {
+            rig.now += FRAME_MS + 1;
+            rig.chat.clock(Mono(rig.now));
+            let bytes = rig.chat.frame(Mono(rig.now)).unwrap_or_default();
+            rings.push(count(&bytes, b"\x07"));
+        };
+        drop(ask(&mut rig));
+        take(&mut rig);
+        rig.core(&planned("c2", "pwd"));
+        rig.core(&asked("c2", "pwd"));
+        take(&mut rig);
+        rig.core(&turn_ended(reported(10, 0), Verdict::NoFloor, answered()));
+        rig.end(Stop::EndTurn);
+        take(&mut rig);
+        assert_eq!(
+            rings,
+            [1, 0, 1],
+            "the first card rings, the next card of the turn does not, the turn's end does"
+        );
+    }
 }

@@ -2,12 +2,18 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 
+/// Whether `error` is the refusal of a write to a terminal that is handed over.
+fn is_handed_over(error: &io::Error) -> bool {
+    matches!(error.get_ref(), Some(inner) if inner.is::<HandedOver>())
+}
+
 /// What a fake terminal was asked, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Asked {
     Wrote(Vec<u8>),
     RawOn,
     RawOff,
+    FlushInput,
 }
 
 /// A terminal that records, and can be told to fail its writes.
@@ -27,7 +33,7 @@ impl Fake {
             .into_iter()
             .flat_map(|asked| match asked {
                 Asked::Wrote(bytes) => bytes,
-                Asked::RawOn | Asked::RawOff => Vec::new(),
+                Asked::RawOn | Asked::RawOff | Asked::FlushInput => Vec::new(),
             })
             .collect()
     }
@@ -58,6 +64,13 @@ impl Tty for Fake {
     fn raw_off(&self) -> io::Result<()> {
         if let Ok(mut log) = self.log.lock() {
             log.push(Asked::RawOff);
+        }
+        Ok(())
+    }
+
+    fn flush_input(&self) -> io::Result<()> {
+        if let Ok(mut log) = self.log.lock() {
+            log.push(Asked::FlushInput);
         }
         Ok(())
     }
@@ -425,5 +438,158 @@ fn a_first_write_that_fails_is_the_error_and_leaves_raw_mode_off_again() {
         log.lock().map(|log| log.clone()).unwrap_or_default(),
         [Asked::RawOn, Asked::RawOff],
         "raw mode was entered and is left again"
+    );
+}
+
+/// What the editor finds when it is handed the terminal: the UI's erase of its region, then the modes undone in the order
+/// a give back has them (the keyboard level popped first), then cooked. What the chat finds when it takes it back: raw
+/// mode, the unread input thrown away, then the modes set as they were.
+#[test]
+fn handing_the_terminal_over_undoes_the_modes_in_the_order_of_a_give_back_and_taking_it_back_sets_them_once()
+ {
+    for (keys, pushed) in [(Keys::Disambiguated, true), (Keys::Legacy, false)] {
+        let shared = held(keys);
+        shared.write(b"frame").expect("held");
+        shared.hand_over(b"erase").expect("handed over");
+        shared.take_back().expect("taken back");
+        let mut out = vec![
+            Asked::Wrote(b"frame".to_vec()),
+            Asked::Wrote(b"erase".to_vec()),
+        ];
+        let mut off = Vec::new();
+        if pushed {
+            off.extend_from_slice(POP);
+        }
+        off.extend_from_slice(MODES_OFF);
+        out.push(Asked::Wrote(off));
+        out.push(Asked::RawOff);
+        out.push(Asked::RawOn);
+        out.push(Asked::FlushInput);
+        let mut on = MODES_ON.to_vec();
+        if pushed {
+            on.extend_from_slice(PUSH);
+        }
+        out.push(Asked::Wrote(on));
+        assert_eq!(
+            shared.tty.log(),
+            out,
+            "{keys:?}: erase, modes off, cooked; then raw, flush, modes on: each once, in that order"
+        );
+        // Held again: a frame is drawn, and the terminal can be handed over a second time (a second edit).
+        shared.write(b"again").expect("held again");
+        shared.hand_over(&[]).expect("handed over a second time");
+        shared.take_back().expect("taken back a second time");
+    }
+}
+
+#[test]
+fn a_hand_over_that_is_asked_twice_and_a_take_back_that_is_asked_without_one_are_refused_by_name_and_write_nothing()
+ {
+    let shared = held(Keys::Legacy);
+    assert!(
+        matches!(shared.take_back(), Err(Handover::NotHandedOver)),
+        "a held terminal has nothing to take back"
+    );
+    shared.hand_over(&[]).expect("handed over");
+    let handed = shared.tty.log();
+    assert!(
+        matches!(shared.hand_over(b"again"), Err(Handover::NotHeld)),
+        "one editor at a time"
+    );
+    assert_eq!(
+        shared.tty.log(),
+        handed,
+        "the refusal wrote and changed nothing"
+    );
+    assert!(
+        matches!(shared.write(b"frame"), Err(ref error) if is_handed_over(error)),
+        "a frame written to a terminal that is handed over is refused (not drawn under the editor)"
+    );
+    assert_eq!(shared.tty.log(), handed, "and nothing was written for it");
+    shared.take_back().expect("taken back");
+    let given = held(Keys::Legacy);
+    given.give_back(&[], &[]).expect("given back");
+    assert!(
+        matches!(given.hand_over(&[]), Err(Handover::NotHeld)),
+        "a terminal that was given back is not handed over"
+    );
+    assert!(
+        matches!(given.take_back(), Err(Handover::NotHandedOver)),
+        "and not taken back"
+    );
+}
+
+#[test]
+fn a_hand_over_from_the_alternate_screen_is_refused_and_writes_nothing() {
+    let shared = held(Keys::Legacy);
+    shared.write(ALT_ON).expect("held");
+    let before = shared.tty.log();
+    assert!(
+        matches!(shared.hand_over(b"erase"), Err(Handover::OnAltScreen)),
+        "the editor's return could not put an overlay back"
+    );
+    assert_eq!(
+        shared.tty.log(),
+        before,
+        "nothing was written and the phase is held"
+    );
+    shared.write(b"frame").expect("still held");
+}
+
+/// A panic, a signal's end or a drop while the editor has the terminal: the terminal is as the shell expects already,
+/// so the give back writes no second undoing and does not leave raw mode again; what it writes is what the caller asked
+/// to be written (the UI's last bytes, the panic hook's fresh line), once.
+#[test]
+fn a_give_back_while_the_terminal_is_handed_over_undoes_nothing_twice_and_still_writes_what_the_caller_asked()
+ {
+    let shared = held(Keys::Disambiguated);
+    shared.hand_over(&[]).expect("handed over");
+    let handed = shared.tty.log();
+    shared.give_back(&[], FRESH).expect("the hook's give back");
+    let mut want = handed;
+    want.push(Asked::Wrote(FRESH.to_vec()));
+    assert_eq!(
+        shared.tty.log(),
+        want,
+        "the hook's fresh line is written, and no modes' undoing and no raw off beside it"
+    );
+    shared.give_back(b"last", &[]).expect("the loop's end");
+    assert_eq!(
+        shared.tty.log(),
+        want,
+        "the second give back finds it given back and writes nothing"
+    );
+    assert!(
+        matches!(shared.take_back(), Err(Handover::NotHandedOver)),
+        "a terminal given back while handed over is not taken back after"
+    );
+    assert_eq!(
+        shared
+            .tty
+            .log()
+            .iter()
+            .filter(|asked| **asked == Asked::RawOff)
+            .count(),
+        1,
+        "raw mode was left once, by the hand over"
+    );
+}
+
+#[test]
+fn a_hand_over_whose_write_fails_gives_the_terminal_back_and_the_error_is_returned() {
+    let shared = Shared::new(
+        Fake {
+            fails: true,
+            ..Fake::default()
+        },
+        Keys::Legacy,
+    );
+    assert!(
+        matches!(shared.hand_over(b"erase"), Err(Handover::Terminal(_))),
+        "the terminal's own error"
+    );
+    assert!(
+        matches!(shared.hand_over(&[]), Err(Handover::NotHeld)),
+        "it is given back, not held and not handed over: the chat ends"
     );
 }

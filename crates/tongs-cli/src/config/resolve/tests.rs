@@ -769,3 +769,49 @@ fn a_variable_that_is_not_text_is_not_read_when_an_engine_is_named() {
         ))
     );
 }
+
+#[test]
+fn notify_is_the_files_word_or_the_bell_and_reduced_motion_does_not_touch_it() {
+    use tongs_tui::Notify;
+    let notify = |text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]| {
+        resolve(&loaded(text), flags, &env(vars))
+            .unwrap_or_else(|error| panic!("{error}"))
+            .notify
+    };
+    assert_eq!(
+        notify("{}", &Flags::default(), &[]),
+        Notify::Bell,
+        "a file that says nothing"
+    );
+    let none = resolve(&Loaded::default(), &Flags::default(), &env(&[]))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(none.notify, Notify::Bell, "no file");
+    for (word, want) in [
+        ("bell", Notify::Bell),
+        ("osc9", Notify::Osc9),
+        ("off", Notify::Off),
+    ] {
+        assert_eq!(
+            notify(
+                &format!(r#"{{"notify": "{word}"}}"#),
+                &Flags::default(),
+                &[]
+            ),
+            want,
+            "{word}"
+        );
+    }
+    let calm = Flags {
+        reduced_motion: true,
+        ..Flags::default()
+    };
+    assert_eq!(
+        notify(
+            r#"{"notify": "osc9", "reduced_motion": true}"#,
+            &calm,
+            &[("TONGS_REDUCED_MOTION", "1")]
+        ),
+        Notify::Osc9,
+        "the flag, the variable and the file's reduced_motion do not silence the notice"
+    );
+}

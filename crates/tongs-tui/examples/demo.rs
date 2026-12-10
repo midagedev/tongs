@@ -28,9 +28,10 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tongs_tui::{
-    Buffer, Config, Depth, Effect, Key, KeyCode, Keys, LeftOut, LogError, Mods, Mono, Motion, Msg,
-    NodeId, Pacer, Price, Script, SessionCard, SessionId, Stop, Theme, Tokens, TreeNode,
-    TreeSnapshot, Ui, UiEvent, UiVerdict, copy_to_clipboard, decode, setup, teardown, view,
+    Buffer, Config, Depth, Edited, Effect, Key, KeyCode, Keys, LeftOut, LogError, Mods, Mono,
+    Motion, Msg, NodeId, Pacer, Price, Script, SessionCard, SessionId, Stop, Theme, Tokens,
+    TreeNode, TreeSnapshot, Ui, UiEvent, UiVerdict, copy_to_clipboard, decode, setup, teardown,
+    view,
 };
 
 const BUNDLED_LOG: &str = include_str!("../demo/session.jsonl");
@@ -252,7 +253,7 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
     while let Some((effect, scripted)) = pending.pop_front() {
         let answer = match effect {
             Effect::Quit => return Ok(true),
-            Effect::Bell | Effect::ListSessions | Effect::NewSession => {
+            Effect::Bell | Effect::Notice(_) | Effect::ListSessions | Effect::NewSession => {
                 out.write_all(b"\x07")?;
                 Vec::new()
             }
@@ -263,6 +264,13 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
             // The stand-in host has a tree to open whenever the UI has one: it lets the key through, as a real one does.
             Effect::OpenTree => ui.apply(Msg::Key(Key::ctrl('t'))),
             _ if scripted => Vec::new(),
+            // The stand-in host has no editor to hand the terminal to: it says so, and the composer keeps its text.
+            Effect::OpenEditor { .. } => ui.apply(Msg::Event(UiEvent::Edited {
+                edited: Edited::Kept {
+                    reason: "no_editor: the demo has no editor to open".to_owned(),
+                    next_step: "run tongs chat, which opens $VISUAL or $EDITOR".to_owned(),
+                },
+            })),
             Effect::Submit { text } | Effect::Edit { text, .. } => {
                 ui.apply(Msg::Event(UiEvent::TextDelta {
                     text: format!("(demo) you sent: {text}"),

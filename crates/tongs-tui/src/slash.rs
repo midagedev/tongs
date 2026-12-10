@@ -123,6 +123,9 @@ table! {
     New: "new", Shape::NoArgument,
         "a new session in this folder, here; this one stays saved",
         "a new session in this folder, once no turn is running and no card is waiting";
+    Edit: "edit", Shape::NoArgument,
+        "write the message in your editor (Ctrl-G)",
+        "the editor opened on an empty file, once the terminal is handed over: what the file holds when the editor ends is the composer's text, and nothing is sent";
     Model: "model", Shape::OptionalWord("NAME"),
         "the model and engine in use; another one starts a new chat",
         "nothing: it is answered from what the screen holds, and a name is refused with the command that starts a new chat on that engine";
@@ -171,6 +174,8 @@ pub(crate) enum Command {
     Tree,
     /// `/new`.
     New,
+    /// `/edit`.
+    Edit,
     /// `/model` with the engine or model asked for, when one was.
     Model(Option<Word>),
     /// `/quit`.
@@ -185,6 +190,7 @@ impl Command {
             Name::Sessions => Command::Sessions,
             Name::Tree => Command::Tree,
             Name::New => Command::New,
+            Name::Edit => Command::Edit,
             Name::Model => Command::Model(argument.map(|word| Word(word.to_owned()))),
             Name::Quit => Command::Quit,
         }
@@ -361,7 +367,7 @@ pub(crate) enum Offer {
 }
 
 /// The fewest letters typed before the hint offers a near name for them. One or two letters are within [`NEAR`] edits of
-/// most names, so a name offered for them is a guess made while the person is still typing (`/e` is not `/new`); the
+/// most names, so a name offered for them is a guess made while the person is still typing (`/x` is not `/new`); the
 /// refusal after Enter offers the nearest name for any word, because the word is then whole.
 const SUGGEST_FROM: usize = 3;
 

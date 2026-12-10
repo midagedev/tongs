@@ -20,6 +20,7 @@
 mod approver;
 mod change;
 mod controller;
+mod editor;
 mod facts;
 mod keys;
 mod listing;
@@ -46,7 +47,7 @@ use tongs_core::run::{Harness, HarnessConfig, Session, SessionSpec, Toolset};
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{LocalExecutor, SchemaSubset, ShellConfig, ShellEnv, Toolbox};
 use tongs_core::workfolder::WorkFolder;
-use tongs_tui::{Held, Motion, Theme};
+use tongs_tui::{Held, Motion, Notify, Theme};
 
 pub(crate) use keys::KEYS;
 pub(crate) use map::under_home;
@@ -81,6 +82,9 @@ const SHELL_VARS: [&str; 7] = [
 
 /// How many questions of the approver may wait for the loop: the gate asks one at a time.
 const ASKS: usize = 4;
+
+/// The folder of the state directory the editor's files are made in.
+const EDITOR_DIR: &str = "tmp";
 
 /// Why the chat stopped after it took the terminal.
 #[derive(Debug)]
@@ -384,10 +388,17 @@ pub(crate) fn chat(
     let placed = start.placing();
     let home = home(env);
     let folder = map::under_home(&root, home.as_deref());
-    let look = look_of(env, theme, settings.reduced_motion)?;
+    let look = look_of(env, theme, settings.reduced_motion, settings.notify)?;
     // The debug build's seam for the panic hook's pty test, read here with the rest of the environment.
     #[cfg(debug_assertions)]
     let seam = term::Seam::new(env(term::SEAM_VAR));
+    // The person's editor: `$VISUAL`, then `$EDITOR`, read once here with the rest of the environment, and the folder of
+    // the chat's own that its files are made in.
+    let editing = editor::Editing {
+        editor: editor::Editor::of(env("VISUAL"), env("EDITOR")),
+        dir: state.join(EDITOR_DIR),
+        pid: holder.pid(),
+    };
     let shell = ShellConfig {
         env: shell_env(env),
         ..ShellConfig::default()
@@ -438,6 +449,7 @@ pub(crate) fn chat(
             session,
             asks,
             look,
+            editing,
             #[cfg(debug_assertions)]
             seam,
             saved: runtime::Saved {
@@ -471,7 +483,12 @@ pub(crate) fn chat(
 /// What the UI looks like on the terminal this process has: refused by name when standard input and output are not both
 /// one, or when `TERM` names one that cannot move the cursor; else its size, the colours its environment allows, and
 /// `theme` and the motion the person asked for. Nothing is written to the terminal and it is not taken.
-fn look_of(env: Env<'_>, theme: Theme, reduced_motion: bool) -> Result<runtime::Look, Failure> {
+fn look_of(
+    env: Env<'_>,
+    theme: Theme,
+    reduced_motion: bool,
+    notify: Notify,
+) -> Result<runtime::Look, Failure> {
     if !term::is_terminal() {
         return Err(Failure::NotATerminal);
     }
@@ -492,6 +509,7 @@ fn look_of(env: Env<'_>, theme: Theme, reduced_motion: bool) -> Result<runtime::
         } else {
             Motion::Full
         },
+        notify,
     })
 }
 

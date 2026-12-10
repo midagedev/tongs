@@ -1,10 +1,14 @@
 //! What the chat holds of the terminal while it holds it, one value shared by the loop, the drop and the panic hook.
 //!
-//! The phase is [`Phase`]: held (with how keys are encoded and which screen the UI is on) or given back. The one
-//! transition from the first to the second is [`Phase::give_back`]; whoever makes it first writes the undoing of what
-//! was set, and everyone after finds the terminal already given back and writes nothing. Writes and the transition
-//! take one lock, so a frame is never cut by the undoing, and a frame written after the terminal was given back is
-//! refused by name instead of being drawn on a cooked terminal.
+//! The phase is [`Phase`]: held (with how keys are encoded and which screen the UI is on), handed over to a program
+//! that needs the terminal (the person's editor), or given back. The transition from held to given back is
+//! [`Phase::give_back`]; whoever makes it first writes the undoing of what was set, and everyone after finds the
+//! terminal already given back and writes nothing. The two between held and handed over are [`Shared::hand_over`] and
+//! [`Shared::take_back`]: the first undoes the modes in the order a give back does and keeps what it undid, the second
+//! sets exactly that again. A give back that finds the terminal handed over has nothing to undo, since the modes are
+//! off already. Writes and the transitions take one lock, so a frame is never cut by the undoing, and a frame
+//! written while the terminal is not held is refused by name instead of being drawn on a cooked terminal or under an
+//! editor.
 
 use std::fmt;
 use std::io;
@@ -23,6 +27,8 @@ pub(super) trait Tty {
     fn raw_on(&self) -> io::Result<()>;
     /// Leaves raw mode.
     fn raw_off(&self) -> io::Result<()>;
+    /// Throws away what the terminal has received and nobody has read.
+    fn flush_input(&self) -> io::Result<()>;
 }
 
 /// The terminal on standard output's descriptor.
@@ -53,6 +59,19 @@ impl Tty for Real {
 
     fn raw_off(&self) -> io::Result<()> {
         crossterm::terminal::disable_raw_mode()
+    }
+
+    #[cfg(unix)]
+    fn flush_input(&self) -> io::Result<()> {
+        rustix::termios::tcflush(io::stdin(), rustix::termios::QueueSelector::IFlush)
+            .map_err(io::Error::from)
+    }
+
+    #[cfg(not(unix))]
+    fn flush_input(&self) -> io::Result<()> {
+        // No such call on a console through crossterm: what a console holds unread is read and dropped by the input
+        // thread when it resumes.
+        Ok(())
     }
 }
 
@@ -112,6 +131,25 @@ pub(crate) fn is_given_back(error: &io::Error) -> bool {
     matches!(error.get_ref(), Some(inner) if inner.is::<GivenBack>())
 }
 
+/// What a write to a terminal that is handed over to the editor fails with: the frame is not drawn under the program that
+/// has the screen. A value of its own, as [`GivenBack`] is: the loop draws nothing while the editor is out, so this is
+/// a defect of the loop's, named.
+#[derive(Debug)]
+struct HandedOver;
+
+impl fmt::Display for HandedOver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the terminal is handed over to the editor, and nothing is drawn on it until it is taken back")
+    }
+}
+
+impl std::error::Error for HandedOver {}
+
+/// The refusal of a write to a terminal that is handed over.
+pub(crate) fn handed_over() -> io::Error {
+    io::Error::other(HandedOver)
+}
+
 /// What the chat has set on the terminal, and so what giving it back has to undo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Held {
@@ -136,20 +174,69 @@ impl Held {
 enum Phase {
     /// The modes are on and raw mode is on.
     Held(Held),
+    /// Lent to a program that needs the terminal as the shell gave it (the editor): the modes are undone and raw mode
+    /// is off, and the value is what was set, so that taking the terminal back sets it again and nothing else.
+    HandedOver(Held),
     /// Given back: nothing more is written.
     GivenBack,
 }
 
+/// What the one transition to given back found to undo.
+enum Undo {
+    /// The terminal was held: this is what to undo.
+    Modes(Held),
+    /// The terminal was handed over: its modes were undone when it was, and raw mode is off.
+    Nothing,
+    /// The terminal was given back already.
+    Done,
+}
+
 impl Phase {
-    /// The one transition: from held to given back, handing the undoing's facts to the caller that made it. `None`
-    /// when the terminal was given back already.
-    fn give_back(&mut self) -> Option<Held> {
+    /// The transition to given back, handing the caller what is left to undo. The first caller gets [`Undo::Modes`] or
+    /// [`Undo::Nothing`]; every caller after it gets [`Undo::Done`].
+    fn give_back(&mut self) -> Undo {
         match mem::replace(self, Phase::GivenBack) {
-            Phase::Held(held) => Some(held),
-            Phase::GivenBack => None,
+            Phase::Held(held) => Undo::Modes(held),
+            Phase::HandedOver(_) => Undo::Nothing,
+            Phase::GivenBack => Undo::Done,
         }
     }
 }
+
+/// Why the terminal was not handed over or taken back: a phase it is not in, or the terminal's own error.
+#[derive(Debug)]
+pub(crate) enum Handover {
+    /// The terminal is not held: it is handed over already (one editor at a time) or given back.
+    NotHeld,
+    /// The terminal is not handed over: there is nothing to take back.
+    NotHandedOver,
+    /// The UI is on the alternate screen, which the editor's return could not put back: only the main screen's inline
+    /// region is erased and drawn again.
+    OnAltScreen,
+    /// The terminal failed; it is given back (as far as it could be) and the chat ends with this error.
+    Terminal(io::Error),
+}
+
+impl fmt::Display for Handover {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Handover::NotHeld => {
+                f.write_str("the terminal is not held: it is handed over already or given back")
+            }
+            Handover::NotHandedOver => {
+                f.write_str("the terminal is not handed over: there is nothing to take back")
+            }
+            Handover::OnAltScreen => {
+                f.write_str("the terminal is on the alternate screen, which cannot be handed over")
+            }
+            Handover::Terminal(error) => {
+                write!(f, "the terminal failed while it changed hands: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Handover {}
 
 /// The terminal and its phase, shared by the chat's loop and the panic hook.
 pub(super) struct Shared<T: Tty> {
@@ -211,30 +298,111 @@ impl<T: Tty> Shared<T> {
                 held.surface = held.surface.after(bytes);
                 Ok(())
             }
+            Phase::HandedOver(_) => Err(handed_over()),
             Phase::GivenBack => Err(given_back()),
         }
     }
 
-    /// Gives the terminal back if it is held: `last` is written first, then the undoing of the modes, then raw mode is
-    /// left, then `after` is written (into a cooked terminal). Every step is tried whatever an earlier one did. Writes
-    /// nothing, and is `Ok`, when the terminal was given back already.
+    /// Gives the terminal back if it is held or handed over: `last` is written first, then the undoing of the modes
+    /// (none when the terminal was handed over: they are undone), then raw mode is left (not when it was handed over:
+    /// it is off), then `after` is written (into a cooked terminal). Every step is tried whatever an earlier one did.
+    /// Writes nothing, and is `Ok`, when the terminal was given back already.
     ///
     /// # Errors
     ///
     /// The first error of the steps.
     pub(super) fn give_back(&self, last: &[u8], after: &[u8]) -> io::Result<()> {
         let mut phase = self.lock();
-        let Some(mut held) = phase.give_back() else {
-            return Ok(());
+        match phase.give_back() {
+            Undo::Done => Ok(()),
+            Undo::Nothing => {
+                let wrote = self.tty.write_all(last);
+                let tail = self.tty.write_all(after);
+                wrote.and(tail)
+            }
+            Undo::Modes(mut held) => {
+                let wrote = self.tty.write_all(last);
+                if wrote.is_ok() {
+                    held.surface = held.surface.after(last);
+                }
+                let undone = self.tty.write_all(&held.undo());
+                let cooked = self.tty.raw_off();
+                let tail = self.tty.write_all(after);
+                wrote.and(undone).and(cooked).and(tail)
+            }
+        }
+    }
+
+    /// Hands the terminal to a program that needs it as the shell gave it, in the order a give back has: `last` (what
+    /// leaves the UI's region as the editor finds the screen: it is erased), the modes undone, raw mode off. The phase
+    /// is then [`Phase::HandedOver`], and a write is refused until [`Shared::take_back`]. Every step is tried; a step
+    /// that failed gives the terminal back instead, and the first error is returned.
+    ///
+    /// # Errors
+    ///
+    /// [`Handover::NotHeld`] when the terminal is handed over or given back, and [`Handover::OnAltScreen`] when the UI
+    /// is on the alternate screen (nothing is written in either case); [`Handover::Terminal`] for a step's own error.
+    pub(super) fn hand_over(&self, last: &[u8]) -> Result<(), Handover> {
+        let mut phase = self.lock();
+        let mut held = match &*phase {
+            Phase::Held(held) => *held,
+            Phase::HandedOver(_) | Phase::GivenBack => return Err(Handover::NotHeld),
         };
+        if held.surface == Surface::Alternate {
+            return Err(Handover::OnAltScreen);
+        }
         let wrote = self.tty.write_all(last);
         if wrote.is_ok() {
             held.surface = held.surface.after(last);
         }
         let undone = self.tty.write_all(&held.undo());
         let cooked = self.tty.raw_off();
-        let tail = self.tty.write_all(after);
-        wrote.and(undone).and(cooked).and(tail)
+        match wrote.and(undone).and(cooked) {
+            Ok(()) => {
+                *phase = Phase::HandedOver(held);
+                Ok(())
+            }
+            Err(error) => {
+                *phase = Phase::GivenBack;
+                Err(Handover::Terminal(error))
+            }
+        }
+    }
+
+    /// Takes the terminal back from the program it was handed to: raw mode on, what the terminal received meanwhile and
+    /// nobody read thrown away, then the modes set again exactly as they were set (the first keyboard level only if it
+    /// was pushed). The flush is before the modes' bytes, so an answer the terminal gives to them is read. The phase is
+    /// then held, on the main screen.
+    ///
+    /// # Errors
+    ///
+    /// [`Handover::NotHandedOver`] when the terminal is held or given back (nothing is done);
+    /// [`Handover::Terminal`] for a step's own error, after which the terminal is given back.
+    pub(super) fn take_back(&self) -> Result<(), Handover> {
+        let mut phase = self.lock();
+        let held = match &*phase {
+            Phase::HandedOver(held) => *held,
+            Phase::Held(_) | Phase::GivenBack => return Err(Handover::NotHandedOver),
+        };
+        let taken = self
+            .tty
+            .raw_on()
+            .and_then(|()| self.tty.flush_input())
+            .and_then(|()| self.tty.write_all(&setup(held.keys)));
+        match taken {
+            Ok(()) => {
+                *phase = Phase::Held(held);
+                Ok(())
+            }
+            Err(error) => {
+                *phase = Phase::GivenBack;
+                // R4 reason: the first error is the one reported; the terminal is left as the shell expects, as far
+                // as it can be.
+                self.tty.write_all(&held.undo()).ok();
+                self.tty.raw_off().ok();
+                Err(Handover::Terminal(error))
+            }
+        }
     }
 }
 

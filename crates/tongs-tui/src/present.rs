@@ -215,6 +215,33 @@ impl Presenter {
         out
     }
 
+    /// The bytes that leave the terminal to another program (the person's editor): the live region erased from its top
+    /// down, the cursor at the start of the row where it was, shown. The next frame draws the region again from where the
+    /// cursor is then, with the lines committed meanwhile written above it. On the alternate screen it writes nothing
+    /// and changes nothing: an overlay is not put back by a return, so the host does not hand the terminal over then.
+    pub fn suspend(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.screen = match mem::take(&mut self.screen) {
+            Screen::Main { region, .. } => {
+                match &region {
+                    Region::Empty => {}
+                    Region::Shown(_) | Region::Stale { .. } => {
+                        move_rows(&mut out, region.row(), 0);
+                        out.push(b'\r');
+                        out.extend_from_slice(esc::ERASE_BELOW);
+                        out.extend_from_slice(esc::CURSOR_SHOW);
+                    }
+                }
+                Screen::Main {
+                    region: Region::Empty,
+                    cursor: Visibility::Shown,
+                }
+            }
+            alt @ Screen::Alt { .. } => alt,
+        };
+        out
+    }
+
     /// The bytes that end the session: the overlay closed and the lines committed under it written, the cursor below
     /// the region and shown, attributes reset.
     pub fn finish(&mut self) -> Vec<u8> {

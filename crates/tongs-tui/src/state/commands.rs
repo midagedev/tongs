@@ -128,10 +128,7 @@ impl State {
                 self.put_notice(rows);
                 Answered::Used(Vec::new())
             }
-            Command::Model(None) => {
-                self.say_model();
-                Answered::Used(Vec::new())
-            }
+            Command::Model(None) => self.say_model(),
             Command::Model(Some(word)) => self.refuse(&model_refusal(word.as_str(), &self.engines)),
             Command::Sessions => match self.sessions_ask() {
                 Some(effect) => Answered::Used(vec![effect]),
@@ -147,6 +144,9 @@ impl State {
                     Answered::Used(vec![Effect::NewSession])
                 }
             }
+            // The editor opens on an empty file: the line that ran the command leaves the composer, and the composer is lent
+            // as it will be then, empty. Whether there is an editor, and how it ended, is the host's to say.
+            Command::Edit => Answered::Used(vec![self.lend_empty()]),
             Command::Quit => Answered::Used(vec![Effect::Quit]),
         }
     }
@@ -167,25 +167,33 @@ impl State {
         self.try_open(Overlay::Tree)
     }
 
-    /// The `/model` answer: what serves this chat, from what the header said.
-    fn say_model(&mut self) {
-        let rows = match (&self.model, &self.engine) {
-            (Some(model), Some(engine)) => model_rows(
-                model,
-                engine,
-                self.chosen.as_deref(),
-                &self.engines,
-                self.cols,
-                self.palette,
+    /// The `/model` answer: what serves this chat, from what the header said. With no header yet it is a refusal, and
+    /// the line stays in the composer like every refused line ([`Answered::Refused`]).
+    fn say_model(&mut self) -> Answered {
+        let (rows, answered) = match (&self.model, &self.engine) {
+            (Some(model), Some(engine)) => (
+                model_rows(
+                    model,
+                    engine,
+                    self.chosen.as_deref(),
+                    &self.engines,
+                    self.cols,
+                    self.palette,
+                ),
+                Answered::Used(Vec::new()),
             ),
-            (None, _) | (_, None) => refusal_rows(
-                "no session is open yet",
-                "the header names the model once the session has opened",
-                self.cols,
-                self.palette,
+            (None, _) | (_, None) => (
+                refusal_rows(
+                    "no session is open yet",
+                    "the header names the model once the session has opened",
+                    self.cols,
+                    self.palette,
+                ),
+                Answered::Refused,
             ),
         };
         self.put_notice(rows);
+        answered
     }
 
     /// A refusal in the refusal grammar, in the transcript beside whatever runs: it ends nothing (a refusal of the core's
@@ -200,7 +208,7 @@ impl State {
     /// Rows the person asked for, in the transcript. They go in at once, even in the middle of an answer: the open
     /// block of the answer is not cut, it finishes below them, so the answer reads whole and the rows sit where they
     /// were asked. A blank row sets them off from prose above and from what comes after.
-    fn put_notice(&mut self, rows: Vec<Line>) {
+    pub(super) fn put_notice(&mut self, rows: Vec<Line>) {
         let mut lines = Vec::with_capacity(rows.len() + 2);
         if self.last == Last::Prose && self.ends_with_text() {
             lines.push(Line::new());

@@ -577,9 +577,16 @@ mod tests {
         // for a frame); what the input asked for is flagged by whether the script was still playing when it was read.
         let (scripted, asked): (Vec<_>, Vec<_>) =
             second.into_iter().partition(|(_, replayed)| *replayed);
-        assert!(
-            scripted.iter().all(|(effect, _)| *effect == Effect::Redraw),
-            "the script's own messages ask for nothing but a frame: {scripted:?}"
+        // 2026-12-11: the script opens with a focus loss and its turn ends in that window, which calls the person back
+        // now (`Effect::Notice`, the window rule of `state::window`); before there was no such effect. Derivation: a
+        // turn's end out of focus is one notice, the tick that changed the view is one frame, and nothing else is asked.
+        assert_eq!(
+            scripted,
+            [
+                (Effect::Redraw, true),
+                (Effect::Notice(crate::msg::Notice::TurnEnded), true)
+            ],
+            "the script's own messages ask for a frame, and the turn that ended out of focus for its notice"
         );
         assert_eq!(
             asked,

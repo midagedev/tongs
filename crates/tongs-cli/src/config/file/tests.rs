@@ -69,6 +69,20 @@ fn the_example_of_the_design_reads_into_every_field() {
     );
     assert_eq!(file.theme.as_deref(), Some("dark"), "theme");
     assert!(!file.reduced_motion, "reduced_motion");
+    assert_eq!(file.notify, None, "notify: the example does not set it");
+}
+
+#[test]
+fn notify_is_one_of_three_words_and_the_file_keeps_which() {
+    use tongs_tui::Notify;
+    for word in Notify::WORDS {
+        let file = parse(&format!(r#"{{"notify": "{word}"}}"#)).expect("a word of the setting");
+        assert_eq!(
+            file.notify.map(Notify::name),
+            Some(word),
+            "{word}: kept as the setting it names"
+        );
+    }
 }
 
 #[test]
@@ -187,6 +201,7 @@ fn a_value_of_the_wrong_type_names_its_key_what_was_wanted_and_what_was_found() 
             "a number",
         ),
         (r#"{"theme": true}"#, "theme", "a string", "a boolean"),
+        (r#"{"notify": true}"#, "notify", "a string", "a boolean"),
         (r#"{"default": {}}"#, "default", "a string", "an object"),
         (
             r#"{"mcpServers": {"f": {"command": "c", "args": "x"}}}"#,
@@ -257,6 +272,17 @@ fn a_value_that_cannot_be_used_names_its_key_and_why() {
             "holds a control character",
         ),
         (r#"{"theme": ""}"#, "theme", "is empty"),
+        (r#"{"notify": ""}"#, "notify", "is empty"),
+        (
+            r#"{"notify": "Bell"}"#,
+            "notify",
+            "is not bell, osc9 or off",
+        ),
+        (
+            r#"{"notify": "beep"}"#,
+            "notify",
+            "is not bell, osc9 or off",
+        ),
         (
             r#"{"mcpServers": {"f": {"command": ""}}}"#,
             "mcpServers.f.command",

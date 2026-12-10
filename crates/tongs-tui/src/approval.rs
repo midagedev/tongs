@@ -95,6 +95,13 @@ impl Approval {
         }
     }
 
+    /// The person was away from the keys (in their editor) and is back at `now`: the card counts its arming from here,
+    /// as if it had just shown, so a key pressed leaving the editor is no decision.
+    pub(crate) fn rearm(&mut self, now: Mono) {
+        self.since = now;
+        self.arm = Arm::Arming;
+    }
+
     /// The clock reads `now`: a card up for `ARM_MS` arms.
     pub(crate) fn tick(&mut self, now: Mono) {
         self.arm = match self.arm {

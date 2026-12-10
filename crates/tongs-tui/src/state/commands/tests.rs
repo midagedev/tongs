@@ -598,7 +598,7 @@ fn a_bare_slash_lists_every_name_and_tab_chooses_none_of_them() {
     let mut s = opened_state(100, 24);
     type_text(&mut s, "/");
     assert!(
-        hint_row(&s).starts_with("  /help  /sessions  /tree  /new  /model  /quit"),
+        hint_row(&s).starts_with("  /help  /sessions  /tree  /new  /edit  /model  /quit"),
         "every command, in the table's order: {:?}",
         hint_row(&s)
     );
@@ -847,7 +847,8 @@ fn a_refused_line_given_back_is_run_by_enter_once_the_refusal_no_longer_holds() 
 
 #[test]
 fn a_near_name_is_offered_only_from_three_letters_and_the_refusal_after_enter_still_suggests() {
-    for text in ["/e", "/w", "/me", "/hx"] {
+    // 2026-12-11: `/e` left this list (it starts `/edit` now, which the row offers); `/x` replaces it.
+    for text in ["/x", "/w", "/me", "/hx"] {
         let mut s = opened_state(100, 24);
         type_text(&mut s, text);
         let row = hint_row(&s);
@@ -864,7 +865,7 @@ fn a_near_name_is_offered_only_from_three_letters_and_the_refusal_after_enter_st
         hint_row(&s)
     );
     let mut s = opened_state(120, 24);
-    run_line(&mut s, "/e");
+    run_line(&mut s, "/w");
     assert!(
         committed(&mut s).join(" ").contains("did you mean /new?"),
         "the refusal after Enter has the whole word and still suggests"

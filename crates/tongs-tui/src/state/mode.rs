@@ -353,6 +353,14 @@ impl Run {
         }
     }
 
+    /// The person is back from their editor at `now`: a card waiting for them counts its arming from here.
+    pub(crate) fn rearm(&mut self, now: Mono) {
+        match &mut self.activity {
+            Activity::Deciding { card, .. } => card.rearm(now),
+            Activity::Free { .. } => {}
+        }
+    }
+
     /// The card waiting for the person, and how it is shown.
     pub(crate) const fn card(&self) -> Option<(&Approval, CardView)> {
         match &self.activity {
@@ -1030,6 +1038,13 @@ impl Mode {
                 run.activity = mem::take(&mut run.activity).stage(Stage::wait_ended);
                 Mode::Running(run)
             }
+        }
+    }
+
+    /// The person is back from their editor at `now`: a card waiting for them counts its arming from here.
+    pub(crate) fn rearm(&mut self, now: Mono) {
+        if let Mode::Running(run) = self {
+            run.rearm(now);
         }
     }
 

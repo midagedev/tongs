@@ -61,6 +61,10 @@ pub(crate) const LINES: &[(&str, &str)] = &[
         "reduced_motion_source",
         "$TONGS_REDUCED_MOTION (1, true, on or yes for on; 0, false, off or no for off; empty for not given), or the key of the file it came from; - when nothing set it",
     ),
+    (
+        "notify",
+        "bell, osc9 or off, for tongs chat: how it calls you back to a window you left (the file's notify; bell when it says nothing)",
+    ),
     ("mcp_servers", "how many MCP servers the file lists"),
     ("mcp.NAME.command", "the program to start"),
     (
@@ -256,6 +260,7 @@ fn report(loaded: &Loaded, resolved: &Resolved, env: Env<'_>) -> String {
             .map(source)
             .as_deref(),
     );
+    line(&mut out, "notify", resolved.notify.name());
     line(
         &mut out,
         "mcp_servers",

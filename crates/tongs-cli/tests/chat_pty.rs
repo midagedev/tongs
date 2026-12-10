@@ -2632,3 +2632,214 @@ fn new_starts_an_empty_session_in_place_and_the_one_it_leaves_stays_saved_whole(
     );
     Ok(())
 }
+
+/// A tiny editor, written into the test's folder: it writes its pid, records the file it is given, what it was given
+/// and the terminal's mode, says it started, reads one line from the keyboard it was handed, and then saves two lines.
+const EDITOR: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+echo $$ > "$dir/pid"
+printf '%s' "$1" > "$dir/path.txt"
+cp "$1" "$dir/given.txt"
+stty -a > "$dir/stty.txt" 2>&1
+: > "$dir/started"
+IFS= read -r typed
+printf '%s\n' "$typed" > "$dir/typed.txt"
+printf 'from the editor\nsecond line\n' > "$1"
+"#;
+
+/// Ends the editor a failing test left holding the terminal: the editor has the pseudo-terminal's slave as its own, so
+/// the reader that [`Chat`]'s drop joins would never see the end of input. The pid is the one the editor wrote.
+struct Holding(PathBuf);
+
+impl Drop for Holding {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let pid = fs::read_to_string(&self.0)
+            .ok()
+            .and_then(|text| text.trim().parse::<i32>().ok())
+            .and_then(Pid::from_raw);
+        if let Some(pid) = pid {
+            kill_process(pid, Signal::KILL).ok();
+        }
+    }
+}
+
+/// The bytes the chat writes to hand the terminal over, in this order: the live region erased and the cursor shown (the
+/// UI's), then the modes undone (the same bytes a give back writes).
+const HANDED_OVER: &[u8] = b"\x1b[J\x1b[?25h\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m";
+
+/// The bytes that set the modes again when the editor is done: bracketed paste and focus reports (a terminal without the
+/// keyboard protocol has no level to push).
+const SET_AGAIN: &[u8] = b"\x1b[?2004h\x1b[?1004h";
+
+/// Waits, pumping the terminal, until `path` exists.
+fn exists(chat: &mut Chat, path: &Path) -> Res<()> {
+    let until = Instant::now() + STEP;
+    while !path.exists() {
+        if Instant::now() >= until {
+            return Err(format!("{} never appeared:\n{}", path.display(), chat.text()).into());
+        }
+        chat.pump(Instant::now() + Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+#[test]
+fn ctrl_g_hands_the_terminal_to_a_real_editor_and_puts_what_it_saved_back_for_enter_to_send()
+-> Res<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Tmp::new("editor")?;
+    let editor = dir.0.join("ed.sh");
+    fs::write(&editor, EDITOR)?;
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o755))?;
+    let (_runtime, server) = fake(vec![Reply::text("Got it.")])?;
+    let editor_path = editor.display().to_string();
+    let how = Start {
+        more: &["--no-tools"],
+        env: &[("EDITOR", &editor_path)],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    // Declared after the chat, so it is dropped before it.
+    let _holding = Holding(dir.0.join("pid"));
+    chat.expect("send")?;
+    chat.keys(b"draft")?;
+    chat.expect("› draft")?;
+    // Ctrl-G: the editor starts on the composer's text, in a cooked terminal.
+    chat.keys(b"\x07")?;
+    exists(&mut chat, &dir.0.join("started"))?;
+    let bytes = chat.bytes();
+    assert_eq!(
+        count(&bytes, HANDED_OVER),
+        1,
+        "the region is erased and the modes undone, in that order, once, before the editor starts"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.0.join("given.txt"))?,
+        "draft\n",
+        "the editor was given the composer's text and a final newline"
+    );
+    let stty = fs::read_to_string(dir.0.join("stty.txt"))?;
+    let modes: Vec<&str> = stty.split_whitespace().collect();
+    assert!(
+        ["icanon", "echo", "isig", "icrnl", "opost"]
+            .iter()
+            .all(|mode| modes.contains(mode)),
+        "the editor has the terminal as the shell gave it, cooked and echoing:\n{stty}"
+    );
+    // The editor has the keyboard: what is typed now is read by the editor, and not by the chat's input thread.
+    chat.keys(b"ZZZ\n")?;
+    chat.until("the saved text in the composer", |text| {
+        text.contains("› from the editor") && text.contains("second line")
+    })?;
+    let bytes = chat.bytes();
+    assert_eq!(
+        count(&bytes, SET_AGAIN),
+        2,
+        "the modes are set at the start and once more when the editor is done"
+    );
+    let chats = || {
+        server
+            .requests()
+            .iter()
+            .filter(|request| request.path.ends_with("/chat/completions"))
+            .count()
+    };
+    assert_eq!(
+        chats(),
+        0,
+        "nothing was sent: the text came back to the composer"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.0.join("typed.txt"))?,
+        "ZZZ\n",
+        "the keys typed while the editor had the terminal were the editor's"
+    );
+    let path = fs::read_to_string(dir.0.join("path.txt"))?;
+    assert!(
+        Path::new(&path).extension().is_some_and(|ext| ext == "md") && !Path::new(&path).exists(),
+        "the file was a markdown name in a folder of the chat's own, and it is gone: {path}"
+    );
+    chat.keys(b"\r")?;
+    chat.expect("Got it.")?;
+    let requests = chat_requests(&server);
+    let body = &requests.first().ok_or("a request")?.body;
+    assert_eq!(requests.len(), 1, "Enter sends it, once: {requests:?}");
+    assert!(
+        body.contains("from the editor\\nsecond line")
+            && !body.contains("ZZZ")
+            && !body.contains("draft"),
+        "the message is what the editor saved, and none of what was typed meanwhile: {body}"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    assert_eq!(
+        count(&chat.bytes(), TEARDOWN),
+        2,
+        "the modes are undone once for the editor and once at the end"
+    );
+    gave_back(&chat)?;
+    Ok(())
+}
+
+#[test]
+fn an_editor_that_fails_leaves_the_composer_as_it_was_says_why_and_the_terminal_is_the_chat_s_again()
+-> Res<()> {
+    let dir = Tmp::new("editor-fails")?;
+    let (_runtime, server) = fake(Vec::new())?;
+    let how = Start {
+        more: &["--no-tools"],
+        env: &[("EDITOR", "sh -c 'exit 3' ed")],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"keep me")?;
+    chat.expect("› keep me")?;
+    chat.keys(b"\x07")?;
+    chat.until("the failure named", |text| {
+        text.contains("editor_failed") && text.contains("status 3")
+    })?;
+    assert!(
+        chat.screen().iter().any(|row| row.starts_with("› keep me")),
+        "the composer keeps its text:\n{}",
+        chat.text()
+    );
+    chat.keys(b"!")?;
+    chat.expect("› keep me!")?;
+    chat.keys(b"\x03")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    gave_back(&chat)?;
+    Ok(())
+}
+
+#[test]
+fn ctrl_g_with_no_editor_set_says_so_by_name_and_hands_nothing_over() -> Res<()> {
+    let dir = Tmp::new("editor-none")?;
+    let (_runtime, server) = fake(Vec::new())?;
+    let how = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"keep me")?;
+    chat.expect("› keep me")?;
+    chat.keys(b"\x07")?;
+    chat.until("no_editor named", |text| {
+        text.contains("no_editor") && text.contains("EDITOR")
+    })?;
+    assert_eq!(
+        count(&chat.bytes(), TEARDOWN),
+        0,
+        "no editor, so the terminal was never handed over"
+    );
+    chat.keys(b"\x03")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    gave_back(&chat)?;
+    Ok(())
+}

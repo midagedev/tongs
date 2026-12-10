@@ -14,13 +14,13 @@ Size: S is a day or less, M a few days, L a project.
 | Switch model mid-session | change model without leaving the chat | 7 | no | S |
 | Compaction | summarize old history to free context | 7 | no | L |
 | Resume a session | reopen an earlier session | 7 | yes (a session belongs to the folder it was started in; `--here` opens another's) | - |
-| External editor for the prompt | open `$EDITOR` for a long prompt | 7 | no | S |
+| External editor for the prompt | open `$EDITOR` for a long prompt | 7 | yes (`Ctrl-G` or `/edit`: `$VISUAL`, then `$EDITOR`; the saved text comes back to the composer and is sent only by Enter) | - |
 | One-shot headless prompt | run one prompt, print, exit | 7 | yes (`tongs run -p`) | - |
 | Login and provider keys | sign in or set a key per provider | 7 | partial | M |
 | Themes | colour theme choice | 7 | partial | S |
-| Notifications | alert when a turn ends or needs approval | 7 | no | S |
+| Notifications | alert when a turn ends or needs approval | 7 | yes (a bell or an OSC 9 notification, only while the window is out of focus; `notify` in the config file, `off` silences it) | - |
 | Logs and debug | a debug log or flag to find what went wrong | 7 | partial | S |
-| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/model`, `/quit`, one typed table; no commands from files or skills) | M |
+| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/model`, `/quit`, one typed table; no commands from files or skills) | M |
 | MCP client | use tools from MCP servers | 6 | in progress | L |
 | Clear or new conversation | start empty context in place | 6 | yes (`/new`: a session in this folder, here; the one open stays saved) | - |
 | Continue the last session | one flag resumes the most recent | 6 | yes (`tongs chat -c`, the last one of this folder) | - |

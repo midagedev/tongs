@@ -10,10 +10,10 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   /sessions      the saved sessions of this folder; Enter opens one (Ctrl-O)
   /tree          the conversation's tree; Enter goes to a node (Ctrl-T)
   /new           a new session in this folder, here; this one stays saved
+  /edit          write the message in your editor (Ctrl-G)
   /model [NAME]  the model and engine in use; another one starts a new chat
   /quit          leave the chat (Ctrl-D)
   //WORD         send /WORD as a message, not as a command
-
 
 
 
@@ -39,9 +39,10 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  6: [17..76) ash
  7: [17..71) ash
  8: [17..73) ash
- 9: [17..75) ash
-10: [17..40) ash
-11: [17..58) ash
+ 9: [17..58) ash
+10: [17..75) ash
+11: [17..40) ash
+12: [17..58) ash
 21: [0..80) faint
 22: [0..2) accent+bold
 23: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [51..65) ash [65..68) faint [71..72) faint [72..80) ash
@@ -57,9 +58,10 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  6: [17..76) ash
  7: [17..71) ash
  8: [17..73) ash
- 9: [17..75) ash
-10: [17..40) ash
-11: [17..58) ash
+ 9: [17..58) ash
+10: [17..75) ash
+11: [17..40) ash
+12: [17..58) ash
 21: [0..80) faint
 22: [0..2) accent+bold
 23: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [51..65) ash [65..68) faint [71..72) faint [72..80) ash

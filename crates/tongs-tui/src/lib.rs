@@ -120,14 +120,14 @@ mod view;
 mod width;
 
 pub use buffer::{Buffer, Cell};
-pub use composer::{KeyUse, key_use};
+pub use composer::{KeyUse, is_interrupt_key, key_use, opens_editor};
 pub use esc::{Keys, Newline, Surface, copy_to_clipboard, fresh_line, setup, teardown};
 pub use event::{
-    Ask, Engine, Held, LeftOut, Mono, MoveKind, NodeId, Price, SessionCard, SessionId, Stop,
-    Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
+    Ask, Edited, Engine, Held, LeftOut, Mono, MoveKind, NodeId, Price, SessionCard, SessionId,
+    Stop, Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
 };
 pub use log::{LogError, decode, encode};
-pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg};
+pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg, Notice, Notify};
 pub use pacer::{Pacer, Script};
 pub use present::{Frame, Presenter};
 pub use settle::SETTLE_MS;

@@ -10,7 +10,8 @@
 //!   "engines": { "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true } },
 //!   "mcpServers": { "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "TOKEN": "x" } } },
 //!   "theme": "dark",
-//!   "reduced_motion": false
+//!   "reduced_motion": false,
+//!   "notify": "bell"
 //! }
 //! ```
 
@@ -20,6 +21,8 @@ use std::fmt;
 use std::path::Path;
 
 use serde_json::{Map, Value};
+
+use tongs_tui::Notify;
 
 use super::error::Error;
 use super::json;
@@ -67,6 +70,10 @@ pub(crate) const TOP: Shape = Shape {
         (
             "reduced_motion",
             "true turns --reduced-motion on, for tongs chat",
+        ),
+        (
+            "notify",
+            "how tongs chat calls you back to a window you left when a turn ends or an approval waits: bell (the default), osc9 (a desktop notification by the terminal's OSC 9) or off; reduced_motion does not silence it",
         ),
     ],
 };
@@ -220,6 +227,8 @@ pub(crate) struct File {
     pub(crate) mcp_servers: Vec<McpServer>,
     pub(crate) theme: Option<String>,
     pub(crate) reduced_motion: bool,
+    /// How the chat calls the person back; `None` when the file says nothing, which is the bell.
+    pub(crate) notify: Option<Notify>,
 }
 
 impl File {
@@ -228,7 +237,7 @@ impl File {
     /// # Errors
     ///
     /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `theme`, `reduced_motion`, the first key that is unknown, of the wrong
+    /// `engines`, `default`, `mcpServers`, `theme`, `reduced_motion`, `notify`, the first key that is unknown, of the wrong
     /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         // A byte order mark is what some Windows editors put before UTF-8 text.
@@ -403,12 +412,20 @@ impl Reader<'_> {
             .map(|value| self.flag(value, &root_key.child("reduced_motion")))
             .transpose()?
             .unwrap_or(false);
+        let notify = self.optional_text(map, "notify", &root_key)?;
+        let notify = notify
+            .map(|word| {
+                Notify::word(&word)
+                    .ok_or_else(|| self.bad(&root_key.child("notify"), "is not bell, osc9 or off"))
+            })
+            .transpose()?;
         Ok(File {
             default,
             engines,
             mcp_servers,
             theme,
             reduced_motion,
+            notify,
         })
     }
 

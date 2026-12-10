@@ -1,0 +1,159 @@
+//! The leftovers of the UI's earlier rounds: `/model` before a header, the history after a returned queue, the keys a
+//! host holding keys back counts as changing the text.
+
+use super::super::*;
+use super::{committed, delta, enter, event, state, type_text};
+use crate::composer::KeyUse;
+use crate::msg::Mods;
+
+#[test]
+fn model_before_a_header_is_refused_and_the_line_stays_in_the_composer() {
+    let mut s = state(80, 12);
+    type_text(&mut s, "/model");
+    let effects = enter(&mut s);
+    assert!(
+        effects.is_empty(),
+        "nothing is asked of the host: {effects:?}"
+    );
+    assert_eq!(
+        s.composer.text(),
+        "/model",
+        "a refused line stays exactly as typed (docs/commands.md: a refused line stays in the composer)"
+    );
+    let rows = committed(&mut s).join("\n");
+    assert!(
+        rows.contains("no session is open yet"),
+        "the refusal is named:\n{rows}"
+    );
+}
+
+#[test]
+fn model_after_a_header_is_used_and_leaves_the_composer() {
+    let mut s = state(80, 12);
+    event(
+        &mut s,
+        UiEvent::Opened {
+            model: "m".to_owned(),
+            engine: "e".to_owned(),
+            folder: "~/f".to_owned(),
+            held: crate::event::Held::Empty,
+        },
+    );
+    committed(&mut s);
+    type_text(&mut s, "/model");
+    enter(&mut s);
+    assert!(
+        s.composer.is_empty(),
+        "an answered command leaves the composer"
+    );
+}
+
+#[test]
+fn a_queue_given_back_does_not_put_the_unsent_draft_in_the_history() {
+    // A turn runs; one message is queued behind it; the person has an unsent draft when the turn is stopped. Both go back
+    // to the composer, and the history holds only what was sent or queued: the draft was never used.
+    let mut s = state(60, 12);
+    type_text(&mut s, "go");
+    enter(&mut s);
+    type_text(&mut s, "later");
+    enter(&mut s);
+    type_text(&mut s, "unsent draft");
+    event(&mut s, delta("x"));
+    event(
+        &mut s,
+        UiEvent::TurnEnded {
+            stop: Stop::Cancelled,
+        },
+    );
+    assert_eq!(
+        s.composer.text(),
+        "later\nunsent draft",
+        "both are back, the queue first"
+    );
+    s.composer.clear();
+    reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+    assert_eq!(
+        s.composer.text(),
+        "later",
+        "the newest history entry is the last message used, not the draft that was never sent"
+    );
+}
+
+#[test]
+fn up_and_down_are_keys_that_recall_and_a_host_counts_them_as_changing_the_text() {
+    for code in [KeyCode::Up, KeyCode::Down] {
+        let key = Key::plain(code);
+        assert_eq!(
+            key_use(key),
+            Some(KeyUse::Recalls),
+            "{code:?} walks the history"
+        );
+        assert!(
+            State::recalls(key),
+            "{code:?} may change the text where it lands, so a held one counts"
+        );
+        assert!(
+            !State::edits(key),
+            "{code:?} is no typing or sending: a list it is held for moves by it"
+        );
+    }
+    for code in [KeyCode::Left, KeyCode::Right, KeyCode::Home, KeyCode::End] {
+        let key = Key::plain(code);
+        assert_eq!(
+            key_use(key),
+            Some(KeyUse::Moves),
+            "{code:?} moves the caret"
+        );
+        assert!(
+            !State::edits(key) && !State::recalls(key),
+            "{code:?} changes no text"
+        );
+    }
+}
+
+#[test]
+fn enter_sends_by_the_composers_table_and_nothing_else_does() {
+    let mut s = state(80, 24);
+    type_text(&mut s, "hi");
+    for (key, sends) in [
+        (Key::plain(KeyCode::Enter), true),
+        (
+            Key {
+                code: KeyCode::Enter,
+                mods: Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+            },
+            false,
+        ),
+        (Key::ctrl('j'), false),
+        (Key::char('x'), false),
+    ] {
+        assert_eq!(
+            s.sends(key),
+            sends && key_use(key) == Some(KeyUse::Sends),
+            "{key:?}: `State::sends` is the table's Sends and the screen's say"
+        );
+        assert_eq!(s.sends(key), sends, "{key:?}");
+    }
+}
+
+#[test]
+fn an_interrupt_key_interrupts_only_while_a_turn_runs_and_the_composer_has_the_keys() {
+    let mut s = state(80, 24);
+    for key in [Key::plain(KeyCode::Esc), Key::ctrl('c')] {
+        assert!(!s.interrupts(key), "{key:?}: nothing runs");
+    }
+    type_text(&mut s, "go");
+    enter(&mut s);
+    for key in [Key::plain(KeyCode::Esc), Key::ctrl('c')] {
+        assert!(s.interrupts(key), "{key:?}: a turn runs");
+    }
+    assert!(!s.interrupts(Key::char('c')), "a letter interrupts nothing");
+    reduce(&mut s, Msg::Key(Key::ctrl('t')));
+    assert!(
+        !s.interrupts(Key::plain(KeyCode::Esc)),
+        "with an overlay up the key is the overlay's"
+    );
+}

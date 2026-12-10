@@ -44,7 +44,10 @@ use tokio::sync::oneshot;
 use tongs_core::engine::CancellationToken;
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::tools::Decision;
-use tongs_tui::{Key, KeyCode, KeyUse, Mono, MoveKind, Msg, NodeId, State, Stop, Tokens, key_use};
+use tongs_tui::{
+    Key, KeyCode, KeyUse, Mono, MoveKind, Msg, NodeId, State, Stop, Tokens, is_interrupt_key,
+    key_use,
+};
 
 use crate::chat::keys::Turn;
 use crate::chat::tree::{Moved, Target};
@@ -352,7 +355,7 @@ pub(super) struct Owed {
 
 /// A message from the terminal and the instant the input thread read it, on the runtime's clock: the instant a key was
 /// typed, which an approval card's arming judges it by however long the message waited.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Typed {
     /// The message.
     pub(super) message: Msg,
@@ -396,9 +399,13 @@ pub(super) enum Drafted {
     Send,
     /// Not input to the composer but the terminal's own state (a resize, a focus change, a tick): handed on as it is.
     Terminal,
-    /// Not replayed: a key the composer does not use (a quit key: Ctrl-C would clear the text given back, Ctrl-D end the
-    /// chat; Ctrl-O, Esc, Tab, Page Up, Page Down, the chords it has no meaning for), and every key meant for the tree:
-    /// the Ctrl-T that would open it, what would be typed into it, and the key that would close it.
+    /// Esc or Ctrl-C typed behind what did not happen, for the composer: replayed when a turn runs by the time it is
+    /// replayed (it stops it, as the person typed it to), and dropped when none does (Ctrl-C would clear the text given
+    /// back or end the chat, which they did not see).
+    Interrupt,
+    /// Not replayed: a key the composer does not use (Ctrl-D, which ends the chat; Ctrl-O, Tab, Page Up, Page Down, Ctrl-G,
+    /// the chords it has no meaning for), and every key meant for the tree: the Ctrl-T that would open it, what would be
+    /// typed into it, and the key that would close it.
     Dropped,
 }
 
@@ -435,8 +442,9 @@ fn in_composer(key: Key) -> (Drafted, Place) {
     }
     let drafted = match key_use(key) {
         Some(KeyUse::Edits) => Drafted::Text,
-        Some(KeyUse::Moves) => Drafted::Cursor,
+        Some(KeyUse::Moves | KeyUse::Recalls) => Drafted::Cursor,
         Some(KeyUse::Sends) => Drafted::Send,
+        None if is_interrupt_key(key) => Drafted::Interrupt,
         None => Drafted::Dropped,
     };
     (drafted, Place::Composer)
@@ -465,12 +473,12 @@ fn in_tree(key: Key) -> Place {
     }
 }
 
-/// Whether `message` changes or sends the composer's text: a paste, or a key the composer types, deletes or sends
-/// with ([`State::edits`]).
+/// Whether `message` changes, sends or may recall the composer's text: a paste, a key the composer types, deletes or
+/// sends with ([`State::edits`]), or one that walks its history and takes a queued message back ([`State::recalls`]).
 pub(super) fn edits(message: &Msg) -> bool {
     match message {
         Msg::Paste { .. } => true,
-        Msg::Key(key) => State::edits(*key),
+        Msg::Key(key) => State::edits(*key) || State::recalls(*key),
         Msg::Event(_) | Msg::Resize { .. } | Msg::Tick { .. } | Msg::Focus { .. } => false,
     }
 }
@@ -594,8 +602,8 @@ pub(super) enum List {
     #[default]
     Idle,
     /// It is out, and opens when it lands, then takes these keys (↑ ↓ Page Up, Page Down, Home, End pressed since
-    /// Ctrl-O), in order.
-    Asked(Vec<Key>),
+    /// Ctrl-O), in order, each with the instant it was read.
+    Asked(Vec<Typed>),
     /// It is out, and is dropped when it lands: a key that types came after Ctrl-O.
     Withdrawn,
 }
@@ -621,14 +629,17 @@ pub(super) enum Keyed {
 }
 
 impl List {
-    /// A key that is `what` to a list not yet on screen came.
+    /// A key that is `what` to a list not yet on screen came, read at `at`.
     #[must_use]
-    pub(super) fn key(self, what: ForList) -> (Self, Keyed) {
+    pub(super) fn key(self, what: ForList, at: Mono) -> (Self, Keyed) {
         match (self, what) {
             // The keys it held were meant for a list the person then left: they go with it.
             (List::Asked(_), ForList::Withdraws) => (List::Withdrawn, Keyed::Passes),
             (List::Asked(mut keys), ForList::Browses(key)) => {
-                keys.push(key);
+                keys.push(Typed {
+                    message: Msg::Key(key),
+                    at,
+                });
                 (List::Asked(keys), Keyed::Held)
             }
             (asked @ List::Asked(_), ForList::Passes) => (asked, Keyed::Passes),

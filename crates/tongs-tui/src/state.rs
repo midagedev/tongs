@@ -10,22 +10,26 @@
 //! whatever the mode (the transcript's tail, the composer, the tree, the gauge).
 
 mod commands;
+mod lent;
 mod mode;
+mod window;
 
 use std::mem;
 
+use self::lent::{Lent, Put};
+use self::window::Window;
 use crate::approval::{Approval, Arm, CardView};
 use crate::cards::{
     ForkNote, MoveRead, SPLASH_COLS, Took, ToolEnd, fork_rows, header, move_read_row, prompt_echo,
     reasoning_done, refusal_rows, resume_card, splash, stopped_line, switched_line, tool_done,
 };
-use crate::composer::{Composer, KeyUse, Outcome, key_use};
+use crate::composer::{Composer, KeyUse, Outcome, is_interrupt_key, key_use, opens_editor};
 use crate::esc::Keys;
 use crate::event::{
-    Engine, Held, Mono, NodeId, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiVerdict,
+    Edited, Engine, Held, Mono, NodeId, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiVerdict,
 };
 use crate::meter::meter_rows;
-use crate::msg::{Effect, Key, KeyCode, Msg};
+use crate::msg::{Effect, Key, KeyCode, Msg, Notice};
 use crate::sessions::SessionsModel;
 use crate::settle::{Settle, Settling};
 use crate::slash;
@@ -184,7 +188,11 @@ pub struct State {
     /// How the terminal reports keys, which decides the words for the key that adds a line.
     pub(crate) keys: Keys,
     pub(crate) now: Mono,
-    pub(crate) focused: bool,
+    /// Whether the person sees the window, and whether a card has called them since they looked away
+    /// ([`Window`]): what the clock's pace and the notices read.
+    window: Window,
+    /// Whether the composer is lent to the person's editor, and what it held then ([`Lent`]).
+    lent: Lent,
     /// What the UI is doing: the one phase every key, frame and event reads.
     pub(crate) mode: Mode,
     pub(crate) stream: Stream,
@@ -229,7 +237,8 @@ impl State {
             motion: config.motion,
             keys: config.keys,
             now: Mono(0),
-            focused: true,
+            window: Window::Seen,
+            lent: Lent::Held,
             mode: Mode::default(),
             stream: Stream::default(),
             model: None,
@@ -348,7 +357,7 @@ impl State {
         if !moving {
             return None;
         }
-        if self.motion == Motion::Full && self.focused {
+        if self.motion == Motion::Full && self.window.seen() {
             return Some(TICK_MS);
         }
         Some(run.map_or(COUNTER_MS, |run| self.to_next_second(run)))
@@ -558,20 +567,42 @@ impl State {
     /// Whether `key`, given to the composer, changes or sends its text: a character, Enter (a send, or a new line with
     /// Shift or Alt), Backspace, Delete, and the chords that insert or delete (Ctrl-J, Ctrl-U, Ctrl-K, Ctrl-W). A host
     /// that holds keys back asks it of what it holds (a paste changes the text too), without the screen: it says what
-    /// the key is, not what it does where it lands. The composer's own table answers ([`key_use`]).
+    /// the key is, not what it does where it lands. The composer's own table answers ([`key_use`]). Up and Down are not
+    /// here (they move in a list as well); [`State::recalls`] says them.
     #[must_use]
     pub fn edits(key: Key) -> bool {
         matches!(key_use(key), Some(KeyUse::Edits | KeyUse::Sends))
     }
 
-    /// Whether `key` sends the composer's text if it comes now: Enter without Shift or Alt while the composer has the
-    /// keys (no overlay up, no card waiting) and holds text. It starts a turn, or is queued behind the one running.
+    /// Whether `key`, given to the composer, may put another text in it: Up and Down, which walk the prompt history and
+    /// take a queued message back where the text has no row to move to. Where the key lands decides, and a host that
+    /// holds keys back does not know that, so a quit it judged against the screen waits behind one
+    /// ([`KeyUse::Recalls`]).
+    #[must_use]
+    pub fn recalls(key: Key) -> bool {
+        key_use(key) == Some(KeyUse::Recalls)
+    }
+
+    /// Whether `key` sends the composer's text if it comes now: the key the composer's table says sends ([`key_use`]:
+    /// Enter without Shift or Alt) while the composer has the keys (no overlay up, no card waiting) and holds text. It
+    /// starts a turn, or is queued behind the one running.
     #[must_use]
     pub fn sends(&self, key: Key) -> bool {
-        let plain_enter = key.code == KeyCode::Enter && !key.mods.shift && !key.mods.alt;
-        plain_enter
+        key_use(key) == Some(KeyUse::Sends)
             && matches!(self.mode.overlay(), Some(Overlay::Closed))
             && !self.composer.is_empty()
+    }
+
+    /// Whether `key` interrupts something if it comes now: an interrupt key ([`is_interrupt_key`]) while a turn runs and
+    /// the composer has the keys (no overlay up, no card waiting). With nothing running Esc does nothing and Ctrl-C
+    /// clears the text or quits, which a key typed before the screen was seen must not do.
+    #[must_use]
+    pub fn interrupts(&self, key: Key) -> bool {
+        is_interrupt_key(key)
+            && matches!(
+                &self.mode,
+                Mode::Running(run) if matches!(run.activity, Activity::Free { overlay: Overlay::Closed, .. })
+            )
     }
 
     /// The node the tree overlay has selected, while the tree overlay is open: a host that adds a key of its own to
@@ -660,13 +691,14 @@ impl State {
     /// A refusal ends the turn: the transcript gets it in its grammar, wrapped, where the person is already looking.
     /// Messages queued behind the turn go back to the composer, never sent into a refusal. With no turn running it is
     /// only the rows: an edit in progress and an open overlay stay.
-    fn refused(&mut self, reason: &str, next_step: &str) {
+    fn refused(&mut self, reason: &str, next_step: &str) -> Vec<Effect> {
         let (mode, ending) = mem::take(&mut self.mode).end();
         self.mode = mode;
         match ending {
             Ending::Nothing => {
                 self.flush_stream();
                 self.refusal_rows(None, reason, next_step);
+                Vec::new()
             }
             Ending::Ran(finished) => {
                 let Finished {
@@ -685,6 +717,8 @@ impl State {
                 self.refusal_rows(read, reason, next_step);
                 self.last_answer = answer;
                 self.return_queue(&queued);
+                // The turn ended, in a refusal: the person is called back to it as to any turn's end.
+                self.notice(Notice::TurnEnded).into_iter().collect()
             }
         }
     }
@@ -708,7 +742,9 @@ impl State {
             return;
         }
         let mut text = queued.join("\n");
-        if let Some(draft) = self.composer.take_submit() {
+        // The draft is taken as text, not as a sent line: it was never sent, so the history does not get it.
+        if let Some(draft) = self.composer.submission().map(str::to_owned) {
+            self.composer.clear();
             text.push('\n');
             text.push_str(&draft);
         }
@@ -792,17 +828,17 @@ impl State {
             let motion = self.motion;
             self.step(|mode, now| mode.done(took, now, motion));
         }
+        // The turn ended: the person who looked away is called back before whatever the queue starts.
+        let mut effects: Vec<Effect> = self.notice(Notice::TurnEnded).into_iter().collect();
         match (stop, wanted) {
             (Stop::Cancelled, Wanted::Answer | Wanted::Stop)
-            | (Stop::Done | Stop::Cut { .. }, Wanted::Stop) => {
-                self.return_queue(&queued);
-                Vec::new()
-            }
+            | (Stop::Done | Stop::Cut { .. }, Wanted::Stop) => self.return_queue(&queued),
             // The first queued message goes as if the person pressed Enter, and the rest wait behind its turn.
             (Stop::Done | Stop::Cut { .. }, Wanted::Answer) => {
-                queued.iter().filter_map(|text| self.send(text)).collect()
+                effects.extend(queued.iter().filter_map(|text| self.send(text)));
             }
         }
+        effects
     }
 
     /// A new tree from the core. A turn that steps forward is no move; a branch or a switch is, and the breadcrumb says
@@ -1003,13 +1039,17 @@ impl State {
                 let (mode, asked) = mem::take(&mut self.mode).ask(card, self.now);
                 self.mode = mode;
                 match asked {
-                    Asked::Shown => self.card_follows(),
+                    Asked::Shown => {
+                        self.card_follows();
+                        return self.notice(Notice::ApprovalNeeded).into_iter().collect();
+                    }
                     Asked::Dropped => {}
                 }
             }
             UiEvent::Wait { kind, since } => self.step(|mode, now| mode.wait(kind, since, now)),
             UiEvent::WaitEnded => self.step(|mode, _| mode.wait_ended()),
-            UiEvent::Refusal { reason, next_step } => self.refused(&reason, &next_step),
+            UiEvent::Refusal { reason, next_step } => return self.refused(&reason, &next_step),
+            UiEvent::Edited { edited } => self.edited(edited),
             UiEvent::Usage {
                 reused,
                 reread,
@@ -1133,6 +1173,14 @@ impl State {
     /// Who has a key: the card waiting for the person, an open overlay, or the composer. Each holder is a variant of
     /// the mode, and the mode routes the key ([`Mode::key`]), so the key goes where the screen says it does.
     fn on_key(&mut self, key: Key, at: Mono) -> Vec<Effect> {
+        // A composer lent to the editor takes no key: the person's keys are the editor's, and one that reaches here
+        // (read before the editor started) is dropped, not kept for after.
+        if self.lent.is_out() {
+            return Vec::new();
+        }
+        if opens_editor(key) && self.holds_keys() {
+            return self.editor_unavailable();
+        }
         let screen = (self.cols, self.rows);
         let (mode, keyed) =
             mem::take(&mut self.mode).key((key, at), &mut self.tree, screen, self.palette);
@@ -1153,6 +1201,10 @@ impl State {
     fn composer_key(&mut self, key: Key) -> Vec<Effect> {
         if self.quits(key) {
             return vec![Effect::Quit];
+        }
+        // The composer's text, as typed, goes to the editor: from a plain message composer and from a branch edit's.
+        if opens_editor(key) {
+            return vec![self.lend()];
         }
         let ctrl = key.mods.ctrl;
         match key.code {
@@ -1222,6 +1274,87 @@ impl State {
         }
     }
 
+    /// Ctrl-G where the composer is not the one taking keys: a card waits for the person's answer, or the tree or the
+    /// session list is open. The editor is not opened (there is no text of the person's to give it, and the answer or
+    /// the list is what the keys are for); the transcript says so, by name.
+    fn editor_unavailable(&mut self) -> Vec<Effect> {
+        let (what, next) = match self.mode.overlay() {
+            Some(Overlay::Tree) => (
+                "the tree is open",
+                "close it with Esc, then press Ctrl-G in the composer",
+            ),
+            Some(Overlay::Sessions(_)) => (
+                "the session list is open",
+                "close it with Esc, then press Ctrl-G in the composer",
+            ),
+            Some(Overlay::Closed) | None => (
+                "a tool call is waiting for your answer",
+                "answer it, then press Ctrl-G in the composer",
+            ),
+        };
+        let rows = refusal_rows(
+            &format!("edit_unavailable: the editor does not open while {what}"),
+            next,
+            self.cols,
+            self.palette,
+        );
+        self.put_notice(rows);
+        Vec::new()
+    }
+
+    /// The composer's text goes to the person's editor ([`Effect::OpenEditor`]): from here the composer is lent, and
+    /// what it held is what it is given back against ([`Lent`]).
+    fn lend(&mut self) -> Effect {
+        let text = self.composer.text().to_owned();
+        self.lent = Lent::lend(&text);
+        Effect::OpenEditor { text }
+    }
+
+    /// `/edit`: the editor opens on an empty file (the command's own line left the composer), and the composer is lent as
+    /// it is now, empty.
+    pub(super) fn lend_empty(&mut self) -> Effect {
+        self.lent = Lent::lend("");
+        Effect::OpenEditor {
+            text: String::new(),
+        }
+    }
+
+    /// The editor is done ([`UiEvent::Edited`]): the composer is the person's again, holding what the editor brought
+    /// or what it had, and a card that came up while the person was in the editor counts its arming from now.
+    fn edited(&mut self, edited: Edited) {
+        let now = self.now;
+        let (text, kept) = match edited {
+            Edited::Text { text } => (Some(text), None),
+            Edited::Unchanged => (None, None),
+            Edited::Kept { reason, next_step } => (None, Some((reason, next_step))),
+        };
+        match mem::take(&mut self.lent).take_back(self.composer.text(), text) {
+            Put::Stray => return,
+            Put::Replace(text) => {
+                self.composer.clear();
+                self.composer.insert(&text);
+            }
+            Put::After(text) => {
+                let held = self.composer.text().to_owned();
+                self.composer.clear();
+                self.composer.insert(&format!("{held}\n{text}"));
+            }
+            Put::Keep => {}
+        }
+        self.mode.rearm(now);
+        if let Some((reason, next_step)) = kept {
+            let rows = refusal_rows(&reason, &next_step, self.cols, self.palette);
+            self.put_notice(rows);
+        }
+    }
+
+    /// A notice happened (a turn ended, a card showed): whether it rings is the window's rule, which also moves with it.
+    fn notice(&mut self, notice: Notice) -> Option<Effect> {
+        let (window, rings) = self.window.notice(notice);
+        self.window = window;
+        rings.then_some(Effect::Notice(notice))
+    }
+
     /// Ctrl-Y: the running turn's answer so far, or the last turn's; the bell when there is none.
     fn copy(&self) -> Vec<Effect> {
         let answer = match &self.mode {
@@ -1245,7 +1378,8 @@ impl State {
             Msg::Event(event) => self.on_event(event),
             Msg::Key(key) => self.on_key(key, at),
             Msg::Paste { text } => {
-                if !self.holds_keys() {
+                // A composer lent to the editor takes nothing: what is pasted now is not the text the editor brings back.
+                if !self.holds_keys() && !self.lent.is_out() {
                     self.composer.insert(&text);
                 }
                 Vec::new()
@@ -1270,7 +1404,7 @@ impl State {
                 Ticked::Same => Vec::new(),
             },
             Msg::Focus { focused } => {
-                self.focused = focused;
+                self.window = self.window.focus(focused);
                 Vec::new()
             }
         };
@@ -3505,7 +3639,7 @@ mod tests {
         ] {
             let mut s = state(60, 12);
             s.motion = motion;
-            s.focused = focused;
+            s.window = Window::Seen.focus(focused);
             type_text(&mut s, "go");
             enter(&mut s);
             long_diff_approval(&mut s);
@@ -3547,7 +3681,7 @@ mod tests {
         ] {
             let mut s = state(60, 12);
             s.motion = motion;
-            s.focused = focused;
+            s.window = Window::Seen.focus(focused);
             type_text(&mut s, "go");
             enter(&mut s);
             long_diff_approval(&mut s);
@@ -4526,4 +4660,7 @@ mod tests {
         reduce(&mut s, Msg::Key(Key::ctrl('t')));
         assert!(!s.sends(enter), "with the tree up, Enter is the tree's");
     }
+
+    mod editor;
+    mod leftover;
 }

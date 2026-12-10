@@ -37,19 +37,20 @@ use tongs_core::journal::JournalError;
 use tongs_core::run::{Harness, RunEnd, RunError, Session, SessionError, Snapshot, UserInput};
 use tongs_core::store::{DirStore, Store as _};
 use tongs_core::workfolder::WorkFolder;
-use tongs_tui::{Config, Depth, Held, Keys, Mono, Motion, Theme};
+use tongs_tui::{Config, Depth, Held, Keys, Mono, Motion, Notify, Theme};
 
 use self::grace::{Graced, with_grace};
 use self::tasks::Tasks;
 use super::approver::Ask;
 use super::controller::{Action, Controller, Opening, Wake};
+use super::editor::{self, Editing, Outcome, Spawn};
 use super::listing::{Listing, listing};
 use super::map::Now;
 use super::restore::{self, Replay};
 use super::resume::Placement;
 #[cfg(debug_assertions)]
 use super::term::Seam;
-use super::term::{Input, Read, Stamped, Terminal};
+use super::term::{self, Handover, Input, Parked, Read, Stamped, Terminal};
 use super::tree::{Moved, Refreshed, elsewhere, refreshed, reopened_held};
 use super::{ChatError, Start};
 use crate::app::project::{self, Project};
@@ -66,6 +67,11 @@ const QUIT_GRACE: Duration = Duration::from_secs(5);
 /// How many terminal messages may wait for the loop: the input thread blocks when the loop falls this far behind.
 // PIN(2026-12-09): design value; a paste is one message, so 256 is seconds of the fastest typing.
 const INPUT_QUEUE: usize = 256;
+
+/// How long the loop waits for the input thread to answer a request to park before it takes one message from the queue
+/// (a thread blocked in a send to a full queue answers only then). PIN(2026-12-11): a design value, a tenth of the
+/// thread's own poll (`term::POLL`, 50 ms), which is the longest an answering thread takes; no measurement behind it.
+const PARK_STEP: Duration = Duration::from_millis(5);
 
 /// The chat's two clocks: the UI's, counted from `base` at the loop's start, and the wall clock.
 struct Clock {
@@ -236,6 +242,8 @@ pub(crate) struct Look {
     pub(crate) depth: Depth,
     /// Whether things move.
     pub(crate) motion: Motion,
+    /// How the person wants to be called back to the window.
+    pub(crate) notify: Notify,
 }
 
 impl Look {
@@ -260,6 +268,8 @@ pub(crate) struct Live {
     pub(crate) asks: mpsc::Receiver<Ask>,
     /// The UI's size, theme, colours and motion.
     pub(crate) look: Look,
+    /// The person's editor and where its file goes.
+    pub(crate) editing: Editing,
     /// The debug build's seam for the panic hook's pty test.
     #[cfg(debug_assertions)]
     pub(crate) seam: Seam,
@@ -283,6 +293,9 @@ enum Done {
     Opened(Result<(Session, Replay, Held), SessionError>),
     /// A new session's making: the session and its (empty) transcript, or why none was made.
     Made(Result<(Session, Replay), Refusal>),
+    /// The person's editor session: what the file came back with. The terminal is still handed over; the loop takes it
+    /// back.
+    Edited(Outcome),
 }
 
 /// What the screen gets from one state of the journal: the tree, its prices and the card, all read off `snapshot`
@@ -407,12 +420,22 @@ pub(crate) async fn run(live: Live) -> (SessionId, Result<Exit, ChatError>) {
         seam,
         opening,
         saved,
+        editing,
     } = live;
     // The seam is a parameter of the debug build only, so the call is written for each build.
     #[cfg(debug_assertions)]
-    let exit = chat(&mut session, &mut asks, look, seam, opening, &saved).await;
+    let exit = chat(
+        &mut session,
+        &mut asks,
+        look,
+        seam,
+        opening,
+        &saved,
+        &editing,
+    )
+    .await;
     #[cfg(not(debug_assertions))]
-    let exit = chat(&mut session, &mut asks, look, opening, &saved).await;
+    let exit = chat(&mut session, &mut asks, look, opening, &saved, &editing).await;
     (session.id(), exit)
 }
 
@@ -424,6 +447,7 @@ async fn chat(
     #[cfg(debug_assertions)] seam: Seam,
     opening: Opening,
     saved: &Saved,
+    editing: &Editing,
 ) -> Result<Exit, ChatError> {
     let mut signals = Signals::new()?;
     let mut events = session.events();
@@ -439,6 +463,8 @@ async fn chat(
         saved.fixed.chosen.clone(),
         &saved.fixed.placement,
     );
+    controller.editor(editing.editor.clone());
+    controller.notify(look.notify);
     controller.open(opening);
     let clock = Clock {
         start: Instant::now(),
@@ -451,7 +477,20 @@ async fn chat(
     let ended = loop {
         // First in the pass, so what the controller asked before the first wake (the tree's first read, and with it a
         // reopened session's card) does not wait for a key.
-        if let Err(error) = act(&mut controller, &mut terminal, &mut tasks, session, saved) {
+        let mut lend = Lend {
+            input: &input,
+            keys: &mut keys,
+            clock: &clock,
+            editing,
+        };
+        if let Err(error) = act(
+            &mut controller,
+            &mut terminal,
+            &mut lend,
+            &mut tasks,
+            session,
+            saved,
+        ) {
             break Err(error);
         }
         let now = clock.now();
@@ -506,6 +545,17 @@ async fn chat(
                         events = session.events();
                         (session.id(), replay)
                     })), now),
+                    Some(Ok(Done::Edited(outcome))) => {
+                        // The instant is taken before the terminal is: a key read after the input thread resumes is later than it.
+                        let now = clock.now();
+                        match terminal.take_back() {
+                            Ok(())
+                            | Err(Handover::NotHandedOver | Handover::NotHeld | Handover::OnAltScreen) => {}
+                            Err(Handover::Terminal(error)) => break Err(ChatError::Terminal(error)),
+                        }
+                        input.resume();
+                        controller.wake(Wake::Edited { outcome, size: term::size().ok() }, now);
+                    }
                     // Nothing aborts a task while the loop runs: a join error is a task that failed inside.
                     Some(Err(error)) => break Err(ChatError::Task(error)),
                     None => {}
@@ -515,6 +565,9 @@ async fn chat(
         }
     };
     let ended = first_cause(ended, &mut tasks);
+    // Tasks go first: an editor still running (the chat ends on an error while it has the terminal) is killed before the
+    // UI's last bytes are written to a terminal it is not drawing on.
+    drop(tasks);
     let last = controller.finish();
     let given = terminal.give_back(&last).map_err(ChatError::Terminal);
     // Closed first, so the input thread is never left blocked on a full queue while it is joined.
@@ -541,6 +594,7 @@ fn first_cause(ended: Result<Exit, ChatError>, tasks: &mut Tasks) -> Result<Exit
 fn act(
     controller: &mut Controller,
     terminal: &mut Terminal,
+    lend: &mut Lend<'_>,
     tasks: &mut Tasks,
     session: &Session,
     saved: &Saved,
@@ -595,9 +649,87 @@ fn act(
                 tasks.spawn(async move { Done::Made(make(&saved).await) });
             }
             Action::Bytes(bytes) => terminal.write(&bytes).map_err(ChatError::Terminal)?,
+            Action::Edit { given, line, erase } => {
+                if hand_over(terminal, lend, tasks, controller, &erase)? {
+                    let (dir, stem) = (
+                        lend.editing.dir.clone(),
+                        format!("tongs-{}", lend.editing.pid),
+                    );
+                    tasks.spawn(async move {
+                        Done::Edited(editor::session(&Spawn, &line, dir, stem, given).await)
+                    });
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// What handing the terminal over needs besides the terminal and the tasks.
+struct Lend<'a> {
+    /// The input thread, parked while the editor has the terminal.
+    input: &'a Input,
+    /// The queue the input thread sends into. It is drained while the thread is asked to park: a thread blocked in a send
+    /// to a full queue only reaches its checkpoint when the loop, which waits for it, takes a message.
+    keys: &'a mut mpsc::Receiver<Read>,
+    /// The clock the messages taken that way are stamped by.
+    clock: &'a Clock,
+    /// The person's editor and where its file goes.
+    editing: &'a Editing,
+}
+
+/// Hands the terminal over for the editor: the UI's region is off the screen already (the controller's bytes, `erase`),
+/// the modes are undone ([`Terminal::hand_over`]), then the input thread is parked, in that order, so that when the
+/// editor starts nothing of the chat's is on the screen or reads the keys. A hand-over the terminal refuses by name (not
+/// held, on the alternate screen) is not the chat's end: it is an editor session that came back at once, `File`, and
+/// the controller says so.
+///
+/// # Errors
+///
+/// [`ChatError::Terminal`] when the terminal failed, which has given it back; [`ChatError::Input`] when the input
+/// thread has ended or failed.
+fn hand_over(
+    terminal: &mut Terminal,
+    lend: &mut Lend<'_>,
+    tasks: &mut Tasks,
+    controller: &mut Controller,
+    erase: &[u8],
+) -> Result<bool, ChatError> {
+    match terminal.hand_over(erase) {
+        Ok(()) => {}
+        Err(Handover::Terminal(error)) => return Err(ChatError::Terminal(error)),
+        Err(refused @ (Handover::NotHeld | Handover::NotHandedOver | Handover::OnAltScreen)) => {
+            let outcome = Outcome::File {
+                what: "handing the terminal over to the editor",
+                reason: refused.to_string(),
+            };
+            tasks.spawn(async move { Done::Edited(outcome) });
+            return Ok(false);
+        }
+    }
+    loop {
+        match lend.input.park_within(PARK_STEP) {
+            Some(Parked::Yes) => return Ok(true),
+            Some(Parked::Ended) => {
+                return Err(ChatError::Input(std::io::Error::other(
+                    "the input thread ended",
+                )));
+            }
+            None => match lend.keys.try_recv() {
+                Ok(Ok(Stamped { message, at })) => {
+                    let at = lend.clock.mono_at(at);
+                    controller.wake(Wake::Input { message, at }, lend.clock.now());
+                }
+                Ok(Err(error)) => return Err(ChatError::Input(error)),
+                Err(mpsc::error::TryRecvError::Empty) => {}
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    return Err(ChatError::Input(std::io::Error::other(
+                        "the input thread ended",
+                    )));
+                }
+            },
+        }
+    }
 }
 
 mod grace;

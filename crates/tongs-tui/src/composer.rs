@@ -28,15 +28,18 @@ pub(crate) enum Outcome {
 }
 
 /// What a key is to the composer, as far as a host that holds keys back needs to know: whether it changes the text,
-/// moves the caret or asks to send. The composer's own key handling reads the same table (its private `Binding`), so the two
+/// moves the caret, recalls an earlier text or asks to send. The composer's own key handling reads the same table (its private `Binding`), so the two
 /// cannot disagree about a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyUse {
     /// It changes the text: a character, a new line, a deletion.
     Edits,
-    /// It moves the caret, and changes no text of its own: the arrows, Home, End, the line and word chords. Up and Down
-    /// move a row where the text has one and walk the history where it has not, as the composer does with them.
+    /// It moves the caret and changes no text: Left, Right, Home, End, the line and word chords.
     Moves,
+    /// Up and Down. They move a row where the text has one; where it has not they walk the prompt history, and Up on an
+    /// empty composer takes back the message queued behind a running turn. Where the key lands decides, and a host that
+    /// holds keys back does not know that, so it counts it as a key that may change the text.
+    Recalls,
     /// It asks to send the text (Enter without Shift or Alt); the host decides whether it may.
     Sends,
 }
@@ -115,9 +118,8 @@ impl Binding {
             | Binding::WordLeft
             | Binding::WordRight
             | Binding::Left
-            | Binding::Right
-            | Binding::Up
-            | Binding::Down => KeyUse::Moves,
+            | Binding::Right => KeyUse::Moves,
+            Binding::Up | Binding::Down => KeyUse::Recalls,
             Binding::Submit => KeyUse::Sends,
         }
     }
@@ -129,6 +131,21 @@ impl Binding {
 #[must_use]
 pub fn key_use(key: Key) -> Option<KeyUse> {
     Binding::of(key).map(Binding::uses)
+}
+
+/// Whether `key` is one that interrupts: Esc, and Ctrl-C. What it interrupts is the screen's to say
+/// ([`crate::State::interrupts`]); this is only which keys they are, for a host that holds keys back and replays them.
+#[must_use]
+pub fn is_interrupt_key(key: Key) -> bool {
+    key.code == KeyCode::Esc || (key.code == KeyCode::Char('c') && key.mods.ctrl)
+}
+
+/// Whether `key` asks for the person's editor: Ctrl-G. The one place that says which key it is: the UI binds it in the
+/// composer ([`crate::Effect::OpenEditor`]), and a host that holds keys back drops it from what it replays, since an
+/// editor opened from a screen the person did not see is not what they asked for.
+#[must_use]
+pub fn opens_editor(key: Key) -> bool {
+    key.code == KeyCode::Char('g') && key.mods.ctrl && !key.mods.alt
 }
 
 /// One row of the composer as drawn: a byte range of the text.
@@ -283,13 +300,6 @@ impl Composer {
         (!self.text.trim().is_empty()).then_some(self.text.as_str())
     }
 
-    /// The text was used (sent, queued or run as a command): it is remembered in the history and the composer empties.
-    /// Returns the text. A line that was refused is not used: [`Composer::kept`] leaves it.
-    pub(crate) fn used(&mut self) -> String {
-        let line = self.text.clone();
-        self.used_as(line)
-    }
-
     /// The text was used, and `line` is what the history remembers for it: the line that, typed into a plain composer,
     /// does again what this text did. They differ where the composer's text was not a line (a branch edit sends its
     /// text as it is, whatever a line of that text would mean). Returns the text.
@@ -310,12 +320,6 @@ impl Composer {
     /// not sent). A walk through the history is not ended: the text is still the entry it was.
     pub(crate) fn kept(&mut self) {
         self.cursor = self.text.len();
-    }
-
-    /// Takes the text to send, remembers it in the history and clears the composer. `None` when there is nothing but
-    /// white space.
-    pub(crate) fn take_submit(&mut self) -> Option<String> {
-        self.submission().is_some().then(|| self.used())
     }
 
     fn prev_boundary(&self, at: usize) -> usize {
@@ -541,6 +545,22 @@ impl Composer {
 
 #[cfg(test)]
 mod tests {
+
+    // The tests' shorthands for what the state does in two steps: it says what the history remembers for each use
+    // ([`Composer::used_as`]) and takes a text only once it has sent it.
+    impl Composer {
+        /// The text was used (sent, queued or run as a command) as the line it is: remembered, and the composer empties.
+        fn used(&mut self) -> String {
+            let line = self.text.clone();
+            self.used_as(line)
+        }
+
+        /// Takes the text to send, remembers it in the history and clears the composer. `None` when there is nothing
+        /// but white space.
+        fn take_submit(&mut self) -> Option<String> {
+            self.submission().is_some().then(|| self.used())
+        }
+    }
     use super::*;
     use crate::testutil::Lcg;
 

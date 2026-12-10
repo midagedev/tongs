@@ -135,6 +135,74 @@ pub enum Decision {
     Reject,
 }
 
+/// Why the person is called back to the window: the two things that need them, said in fixed words (a host never puts
+/// model or tool text into a notification).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// A turn ended.
+    TurnEnded,
+    /// An approval card is waiting for a decision.
+    ApprovalNeeded,
+}
+
+/// How the person wants to be called back to the window (the `notify` setting).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Notify {
+    /// The terminal's bell: one BEL.
+    #[default]
+    Bell,
+    /// A desktop notification by the terminal's OSC 9 (`ESC ] 9 ; <text> BEL`) with fixed, inert text: what happened, in
+    /// words of the chat's own, never model or tool text.
+    Osc9,
+    /// Nothing.
+    Off,
+}
+
+impl Notify {
+    /// The words the setting is written in, in the order the help lists them.
+    pub const WORDS: [&'static str; 3] = ["bell", "osc9", "off"];
+
+    /// The setting a word names, when it names one.
+    #[must_use]
+    pub fn word(word: &str) -> Option<Notify> {
+        match word {
+            "bell" => Some(Notify::Bell),
+            "osc9" => Some(Notify::Osc9),
+            "off" => Some(Notify::Off),
+            _ => None,
+        }
+    }
+
+    /// The word of this setting: the inverse of [`Notify::word`].
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Notify::Bell => "bell",
+            Notify::Osc9 => "osc9",
+            Notify::Off => "off",
+        }
+    }
+
+    /// The bytes a host writes for `notice`: they go in the frame's one write.
+    #[must_use]
+    pub fn bytes(self, notice: Notice) -> Vec<u8> {
+        match self {
+            Notify::Bell => b"\x07".to_vec(),
+            Notify::Osc9 => {
+                let text = match notice {
+                    Notice::TurnEnded => "tongs: turn ended",
+                    Notice::ApprovalNeeded => "tongs: approval needed",
+                };
+                let mut out = b"\x1b]9;".to_vec();
+                out.extend_from_slice(text.as_bytes());
+                out.push(0x07);
+                out
+            }
+            Notify::Off => Vec::new(),
+        }
+    }
+}
+
 /// What the runtime must do after a `reduce`: the UI never acts on the world itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -184,8 +252,20 @@ pub enum Effect {
         /// The text.
         text: String,
     },
-    /// Ring the terminal bell (a turn ended while the window was not in focus).
+    /// Ring the terminal bell: a key the chat cannot act on now, or a held Enter that left nothing. Not a notice: what
+    /// calls the person back to a window they left is [`Effect::Notice`], which the person's `notify` setting decides.
     Bell,
+    /// Tell the person, who has the window out of focus, that the chat needs them ([`Notice`]): the host writes it in
+    /// the frame it draws next, as the person's `notify` setting says (a bell, a desktop notification, or nothing).
+    Notice(Notice),
+    /// The person asked to write the composer's text in their editor (Ctrl-G, `/edit`): the host hands the terminal
+    /// over, and answers with [`UiEvent::Edited`] when the editor is done, whatever came of it. Until then the composer
+    /// is the editor's: it takes no key, and nothing the person typed meanwhile is kept. The text is what the composer
+    /// holds now, as typed (an empty text for `/edit`, whose line the command consumed).
+    OpenEditor {
+        /// What the file the editor gets holds.
+        text: String,
+    },
     /// Leave the program.
     Quit,
     /// A recorded [`Msg::Tick`] changed what the view shows, the last frame of a movement included: draw a frame. The

@@ -296,6 +296,28 @@ pub struct Engine {
     pub start: String,
 }
 
+/// What the editor the composer was lent to came back with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "edited", rename_all = "snake_case")]
+pub enum Edited {
+    /// The person saved this text, other than what the composer was given: the composer holds it, the caret at its end.
+    /// When the composer changed meanwhile (a stopped turn gave its queued messages back) the text goes after what it
+    /// holds now, on a line of its own, so nothing the composer had is lost.
+    Text {
+        /// The text.
+        text: String,
+    },
+    /// The person saved the text as it was given: the composer is as it was.
+    Unchanged,
+    /// The composer keeps what it had, and the transcript says why in the refusal grammar.
+    Kept {
+        /// Why (`editor_failed`).
+        reason: String,
+        /// What the person can do about it.
+        next_step: String,
+    },
+}
+
 /// One thing the core tells the UI.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -323,6 +345,14 @@ pub enum UiEvent {
         /// file. Absent from a log made before `/model` said it, and not written when none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chosen: Option<String>,
+    },
+    /// The editor the composer was lent to ([`crate::Effect::OpenEditor`]) is done: the composer has its text back, as
+    /// the editor left it or as it was, and a card that came up meanwhile counts its arming from now, as if it had
+    /// just shown (the card's arming time): a key the person pressed leaving the editor is no decision. Without
+    /// an editor out the event does nothing.
+    Edited {
+        /// What came of it.
+        edited: Edited,
     },
     /// The saved sessions of this folder, newest first: the session list opens with them.
     SessionsListed {

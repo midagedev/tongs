@@ -80,6 +80,7 @@ key_env_status -
 theme dark
 reduced_motion false
 reduced_motion_source -
+notify bell
 mcp_servers 1
 mcp.files.command some-mcp-server
 mcp.files.args 2
@@ -101,6 +102,24 @@ fn reduced_motion_shows_what_set_it_as_the_address_does() {
             .contains("reduced_motion false\nreduced_motion_source $TONGS_REDUCED_MOTION\n"),
         "a 0 is a setting too, and names itself:\n{off_by_variable}"
     );
+}
+
+#[test]
+fn notify_is_the_files_word_and_the_bell_when_the_file_says_nothing() {
+    for (text, shown_word) in [
+        (r#"{"notify": "osc9"}"#, "osc9"),
+        (r#"{"notify": "off"}"#, "off"),
+        (r#"{"notify": "bell"}"#, "bell"),
+        ("{}", "bell"),
+    ] {
+        let out = shown(text, &Flags::default(), &[]);
+        assert!(
+            out.contains(&format!(
+                "reduced_motion_source -\nnotify {shown_word}\nmcp_servers"
+            )),
+            "{text}: the line follows the motion's:\n{out}"
+        );
+    }
 }
 
 #[test]
@@ -208,6 +227,7 @@ key_env_status -
 theme -
 reduced_motion false
 reduced_motion_source -
+notify bell
 mcp_servers 0
 "
     );

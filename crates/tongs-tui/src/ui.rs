@@ -77,6 +77,13 @@ impl Ui {
         bytes
     }
 
+    /// The bytes that leave the terminal to another program for a while (see [`Presenter::suspend`]): the live region
+    /// erased, nothing else changed. What the UI has not drawn yet (lines committed, a streaming tail) stays in the state
+    /// and is drawn by the first frame after.
+    pub fn suspend(&mut self) -> Vec<u8> {
+        self.presenter.suspend()
+    }
+
     /// The UI's clock: the latest instant it was told, never earlier than one it was told before.
     #[must_use]
     pub fn now(&self) -> Mono {

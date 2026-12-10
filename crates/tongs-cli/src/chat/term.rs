@@ -16,14 +16,19 @@
 //!   draws on standard output, so its size is read there.
 //! - **Input on its own thread**, which only reads, converts and sends ([`Input`]): a slow frame never delays a key.
 //!   It polls with a short timeout so it can be told to stop and be joined.
+//! - **A terminal lent to the editor** ([`Terminal::hand_over`], [`Terminal::take_back`]): the modes are undone in the
+//!   order a give back has them and raw mode is off while the person's editor has the screen, and set again once, in
+//!   the order `take` has them, when it is back. The input thread is parked first ([`Input::park_within`], answered by the
+//!   thread at its next checkpoint, so it is never inside a read when the editor starts) and resumed last
+//!   ([`Input::resume`]), after what the terminal received meanwhile was thrown away and what the thread itself had
+//!   already parsed is dropped: bytes typed while the editor closes are not the chat's.
 
 mod hold;
 
 #[cfg(debug_assertions)]
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -33,7 +38,7 @@ use tongs_tui::{Key, KeyCode, Keys, Mods, Msg};
 
 #[cfg(test)]
 pub(crate) use self::hold::given_back;
-pub(crate) use self::hold::is_given_back;
+pub(crate) use self::hold::{Handover, is_given_back};
 use self::hold::{Previous, Real, Shared};
 
 /// How long the input thread waits for input before it looks at its stop flag: the longest a quit waits for it.
@@ -144,6 +149,27 @@ impl Terminal {
         self.shared.write(bytes)
     }
 
+    /// Hands the terminal to the person's editor: `last` (the UI's erase of its region), the modes' undoing, raw mode
+    /// off. Until [`Terminal::take_back`] nothing is drawn on it ([`Handover`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Handover::NotHeld`] or [`Handover::OnAltScreen`] (nothing was done), or the terminal's own error, after which
+    /// the terminal is given back.
+    pub(crate) fn hand_over(&mut self, last: &[u8]) -> Result<(), Handover> {
+        self.shared.hand_over(last)
+    }
+
+    /// Takes the terminal back from the editor: raw mode on, the unread input thrown away, the modes set again.
+    ///
+    /// # Errors
+    ///
+    /// [`Handover::NotHandedOver`] (nothing was done), or the terminal's own error, after which the terminal is given
+    /// back.
+    pub(crate) fn take_back(&mut self) -> Result<(), Handover> {
+        self.shared.take_back()
+    }
+
     /// Gives the terminal back: `last` (the UI's last frame and its end), the modes' undoing, raw mode off.
     ///
     /// # Errors
@@ -232,22 +258,157 @@ pub(crate) struct Stamped {
 /// What the input thread sends: a message for the UI, or the error that ended the reading.
 pub(crate) type Read = Result<Stamped, io::Error>;
 
+/// What the loop wants of the input thread, which the thread answers at the top of each of its turns (its checkpoint).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    /// Read.
+    Read,
+    /// The loop asked the thread to stop reading, and the thread has not answered yet.
+    Asked,
+    /// The thread answered: it waits here, and reads nothing until it is resumed or stopped.
+    Parked,
+    /// End the thread.
+    Stop,
+}
+
+/// What the thread does after its checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Checkpoint {
+    /// Poll and read.
+    Read,
+    /// It was parked and is resumed: what it has parsed already is the editor's time's and is dropped, then it reads.
+    Drain,
+    /// End.
+    Stop,
+}
+
+/// Whether the thread answered a request to park.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Parked {
+    /// It is waiting at its checkpoint: it is not in a read and will not start one until it is resumed.
+    Yes,
+    /// It has ended (its reader failed or the loop's channel is gone): there is nothing to park.
+    Ended,
+}
+
+/// The loop's word to the input thread and the thread's answer, under one lock so there is no gap between asking and
+/// being answered where the thread could be reading: [`Gate::park_within`] answers only once the thread is at its checkpoint.
+struct Gate {
+    turn: Mutex<Turn>,
+    changed: Condvar,
+}
+
+impl Gate {
+    fn new() -> Self {
+        Self {
+            turn: Mutex::new(Turn::Read),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// The word. A thread that panicked holding the lock left it consistent (nothing under it can panic), so a
+    /// poisoned lock is taken as it is.
+    fn lock(&self) -> MutexGuard<'_, Turn> {
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait<'a>(&self, turn: MutexGuard<'a, Turn>) -> MutexGuard<'a, Turn> {
+        self.changed
+            .wait(turn)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The thread's checkpoint: a request to park is answered here and waited out; what is returned says what to do.
+    fn checkpoint(&self) -> Checkpoint {
+        let mut turn = self.lock();
+        let mut was_parked = false;
+        loop {
+            match *turn {
+                Turn::Read if was_parked => return Checkpoint::Drain,
+                Turn::Read => return Checkpoint::Read,
+                Turn::Stop => return Checkpoint::Stop,
+                Turn::Asked => {
+                    *turn = Turn::Parked;
+                    was_parked = true;
+                    self.changed.notify_all();
+                }
+                Turn::Parked => turn = self.wait(turn),
+            }
+        }
+    }
+
+    /// Asks the thread to stop reading and waits up to `wait` for its answer: `None` when it has not answered, which is
+    /// a thread still inside its poll or blocked sending to a queue only the caller drains; ask again.
+    fn park_within(&self, wait: Duration) -> Option<Parked> {
+        let mut turn = self.lock();
+        match *turn {
+            Turn::Read => {
+                *turn = Turn::Asked;
+                self.changed.notify_all();
+            }
+            Turn::Parked => return Some(Parked::Yes),
+            Turn::Asked => {}
+            Turn::Stop => return Some(Parked::Ended),
+        }
+        let (turn, _) = self
+            .changed
+            .wait_timeout_while(turn, wait, |turn| *turn == Turn::Asked)
+            .unwrap_or_else(PoisonError::into_inner);
+        match *turn {
+            Turn::Parked => Some(Parked::Yes),
+            Turn::Stop => Some(Parked::Ended),
+            Turn::Read | Turn::Asked => None,
+        }
+    }
+
+    /// Lets a parked thread read again.
+    fn resume(&self) {
+        let mut turn = self.lock();
+        if *turn == Turn::Parked {
+            *turn = Turn::Read;
+            self.changed.notify_all();
+        }
+    }
+
+    /// Ends the thread, whether it reads or is parked, and wakes anyone waiting on it.
+    fn stop(&self) {
+        *self.lock() = Turn::Stop;
+        self.changed.notify_all();
+    }
+}
+
 /// The input thread: reads the terminal and sends what it read, until it is stopped or the reader is gone.
 pub(crate) struct Input {
-    stop: Arc<AtomicBool>,
+    gate: Arc<Gate>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Input {
     /// Starts reading into `sent`.
     pub(crate) fn start(sent: mpsc::Sender<Read>) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&stop);
-        let thread = std::thread::spawn(move || read(&flag, &sent));
+        let gate = Arc::new(Gate::new());
+        let own = Arc::clone(&gate);
+        let thread = std::thread::spawn(move || {
+            read(&own, &sent);
+            // However the thread ended, a loop that asks it to park is answered.
+            own.stop();
+        });
         Self {
-            stop,
+            gate,
             thread: Some(thread),
         }
+    }
+
+    /// Asks the thread to stop reading, for the editor's time, and waits up to `wait` for it to be waiting at its
+    /// checkpoint: from then no key of the editor's is read by it. `None` is no answer yet. What it had read before is
+    /// already sent.
+    pub(crate) fn park_within(&self, wait: Duration) -> Option<Parked> {
+        self.gate.park_within(wait)
+    }
+
+    /// Lets the parked thread read again. It first drops what its reader parsed before (the editor's time), then reads.
+    pub(crate) fn resume(&self) {
+        self.gate.resume();
     }
 
     /// Stops the thread and waits for it: at most one poll's wait.
@@ -256,7 +417,7 @@ impl Input {
     }
 
     fn halt(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.gate.stop();
         if let Some(thread) = self.thread.take() {
             // R4 reason: the thread only reads and sends; a panic in it has nothing to hand back here.
             thread.join().ok();
@@ -270,9 +431,14 @@ impl Drop for Input {
     }
 }
 
-/// The thread's loop: poll, read, convert, send.
-fn read(stop: &AtomicBool, sent: &mpsc::Sender<Read>) {
-    while !stop.load(Ordering::Relaxed) {
+/// The thread's loop: checkpoint, poll, read, convert, send.
+fn read(gate: &Gate, sent: &mpsc::Sender<Read>) {
+    loop {
+        match gate.checkpoint() {
+            Checkpoint::Stop => return,
+            Checkpoint::Drain => drain(),
+            Checkpoint::Read => {}
+        }
         let message = match event::poll(POLL) {
             Ok(false) => continue,
             Ok(true) => match event::read() {
@@ -293,6 +459,16 @@ fn read(stop: &AtomicBool, sent: &mpsc::Sender<Read>) {
             return;
         }
         if failed {
+            return;
+        }
+    }
+}
+
+/// Reads and drops every event the reader has already parsed: what the person typed while the editor closed, and the
+/// terminal's replies to it, are not the chat's. A reader that fails here fails again at the next read, which reports it.
+fn drain() {
+    while event::poll(Duration::ZERO).unwrap_or(false) {
+        if event::read().is_err() {
             return;
         }
     }

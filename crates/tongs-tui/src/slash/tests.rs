@@ -30,6 +30,7 @@ fn name_of(command: &Command) -> Name {
         Command::Sessions => Name::Sessions,
         Command::Tree => Name::Tree,
         Command::New => Name::New,
+        Command::Edit => Name::Edit,
         Command::Model(_) => Name::Model,
         Command::Quit => Name::Quit,
     }
@@ -321,7 +322,9 @@ fn an_offer_with_no_name_that_starts_it_is_the_nearest_or_nothing() {
 
 #[test]
 fn a_near_name_is_offered_from_three_letters_and_never_from_one_or_two() {
-    for typed in ["/e", "/w", "/me", "/hx", "/zz"] {
+    // 2026-12-11: `/e` left this list: `/edit` is a command, so `/e` starts a name and offers it (the limit below is on
+    // guesses, not on prefixes). `/x` is the one letter that starts no command that took its place.
+    for typed in ["/x", "/w", "/me", "/hx", "/zz"] {
         assert_eq!(
             offer(typed),
             None,
@@ -340,12 +343,17 @@ fn a_near_name_is_offered_from_three_letters_and_never_from_one_or_two() {
     );
     // The refusal after Enter has the whole word and keeps suggesting, as it did.
     assert_eq!(
-        classify("/e"),
+        classify("/w"),
         Line::Unknown {
-            name: "e".to_owned(),
+            name: "w".to_owned(),
             near: Some("new")
         },
         "after Enter the nearest name is still said"
+    );
+    assert_eq!(
+        offer("/e"),
+        Some(Offer::Names(vec![Name::Edit])),
+        "a letter that starts a name offers it, as `/ne` offers /new"
     );
 }
 

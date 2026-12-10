@@ -1012,6 +1012,7 @@ key_env_status -
 theme dark
 reduced_motion false
 reduced_motion_source -
+notify bell
 mcp_servers 1
 mcp.files.command some-mcp-server
 mcp.files.args 2

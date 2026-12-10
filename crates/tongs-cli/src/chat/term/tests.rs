@@ -237,3 +237,178 @@ fn the_lock_keys_are_no_modifiers() {
         Some(key(KeyCode::Char('c'), false, true, false))
     );
 }
+
+// The input thread's gate, with a thread of the tests' own in place of the terminal's reader: what the editor's
+// hand-over relies on is that a park is answered only at the thread's checkpoint, that the thread reads nothing between
+// the answer and the resume, and that a thread blocked in a send is not a deadlock for the loop that waits for it.
+
+/// What the stand-in thread did, in order.
+#[derive(Debug, PartialEq, Eq)]
+enum Did {
+    /// It came out of its checkpoint to read.
+    Read,
+    /// It came out of its checkpoint after a park, to drop what it had parsed and then read.
+    Drained,
+    /// The test's own mark, sent while the thread was parked.
+    Mark,
+}
+
+/// A thread that does what the real one does at its checkpoint, and then waits for the test's `step` before it goes
+/// round again (standing for a read in progress). It reports each turn on `did`.
+fn thread_at(
+    gate: &Arc<Gate>,
+    did: std::sync::mpsc::Sender<Did>,
+    step: std::sync::mpsc::Receiver<()>,
+) -> JoinHandle<()> {
+    let gate = Arc::clone(gate);
+    std::thread::spawn(move || {
+        loop {
+            match gate.checkpoint() {
+                Checkpoint::Stop => return,
+                Checkpoint::Drain => {
+                    if did.send(Did::Drained).is_err() {
+                        return;
+                    }
+                }
+                Checkpoint::Read => {
+                    if did.send(Did::Read).is_err() {
+                        return;
+                    }
+                }
+            }
+            if step.recv().is_err() {
+                return;
+            }
+        }
+    })
+}
+
+/// A wait the tests give a thread that must answer: it is a bound for a broken gate, never what decides a test.
+const ANSWER: Duration = Duration::from_secs(30);
+
+#[test]
+fn a_park_is_answered_at_the_checkpoint_and_the_thread_reads_nothing_until_it_is_resumed() {
+    let gate = Arc::new(Gate::new());
+    let (did, log) = std::sync::mpsc::channel();
+    let (step, steps) = std::sync::mpsc::channel();
+    let thread = thread_at(&gate, did.clone(), steps);
+    assert_eq!(log.recv().expect("the first turn"), Did::Read);
+    // The thread is inside its turn (waiting for the test's step): it cannot answer.
+    assert_eq!(
+        gate.park_within(Duration::ZERO),
+        None,
+        "a thread in the middle of a read has not answered"
+    );
+    step.send(()).expect("the thread waits for a step");
+    assert_eq!(
+        gate.park_within(ANSWER),
+        Some(Parked::Yes),
+        "it answers at its next checkpoint"
+    );
+    assert_eq!(
+        gate.park_within(Duration::ZERO),
+        Some(Parked::Yes),
+        "a second ask of a parked thread is the same answer"
+    );
+    did.send(Did::Mark).expect("the log is open");
+    assert_eq!(
+        log.recv().expect("the mark"),
+        Did::Mark,
+        "nothing the thread did sits between its answer and the mark: it reads nothing while parked"
+    );
+    gate.resume();
+    assert_eq!(
+        log.recv().expect("the resumed turn"),
+        Did::Drained,
+        "after a park the thread drops what it had parsed before it reads again"
+    );
+    step.send(()).expect("a step");
+    assert_eq!(
+        log.recv().expect("the next turn"),
+        Did::Read,
+        "and then reads as before"
+    );
+    gate.stop();
+    drop(step);
+    thread.join().expect("the thread ends");
+}
+
+#[test]
+fn a_park_of_a_thread_that_has_ended_says_so_and_a_resume_of_one_that_reads_does_nothing() {
+    let gate = Arc::new(Gate::new());
+    let (did, log) = std::sync::mpsc::channel();
+    let (step, steps) = std::sync::mpsc::channel();
+    let thread = thread_at(&gate, did, steps);
+    assert_eq!(log.recv().expect("the first turn"), Did::Read);
+    gate.resume();
+    assert_eq!(
+        gate.park_within(Duration::ZERO),
+        None,
+        "a resume of a thread that was never parked changed nothing: it is still in its read"
+    );
+    drop(step);
+    thread
+        .join()
+        .expect("the thread ends when its step is gone");
+    gate.stop();
+    assert_eq!(
+        gate.park_within(Duration::ZERO),
+        Some(Parked::Ended),
+        "an ended thread cannot be parked"
+    );
+}
+
+#[test]
+fn a_thread_blocked_sending_to_a_full_queue_reaches_its_checkpoint_when_the_loop_takes_a_message() {
+    // The loop that parks the thread is the queue's only reader: a park that waited without reading would never be
+    // answered by a thread blocked in a send. The runtime's loop takes one message between its asks.
+    let gate = Arc::new(Gate::new());
+    let (sent, mut queue) = mpsc::channel::<u32>(1);
+    let (about_to_block, announced) = std::sync::mpsc::channel();
+    let own = Arc::clone(&gate);
+    let thread = std::thread::spawn(move || {
+        loop {
+            match own.checkpoint() {
+                Checkpoint::Stop => return,
+                Checkpoint::Drain | Checkpoint::Read => {}
+            }
+            // The queue holds one: the first send fills it, and the second cannot return until the loop takes one.
+            if sent.blocking_send(1).is_err()
+                || about_to_block.send(()).is_err()
+                || sent.blocking_send(2).is_err()
+            {
+                return;
+            }
+        }
+    });
+    announced
+        .recv()
+        .expect("the thread is about to send into the full queue");
+    assert_eq!(
+        gate.park_within(Duration::ZERO),
+        None,
+        "a thread that cannot finish its send cannot answer: it is not at its checkpoint"
+    );
+    assert_eq!(
+        queue.try_recv().ok(),
+        Some(1),
+        "the loop takes the first message"
+    );
+    assert_eq!(
+        gate.park_within(ANSWER),
+        Some(Parked::Yes),
+        "the send went through, and the thread answered at its checkpoint"
+    );
+    assert_eq!(
+        queue.try_recv().ok(),
+        Some(2),
+        "and it read nothing after: what it sent last is the last thing in the queue"
+    );
+    assert!(
+        queue.try_recv().is_err(),
+        "nothing more was sent while it is parked"
+    );
+    gate.stop();
+    drop(queue);
+    thread.join().expect("the thread ends");
+}
