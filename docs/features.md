@@ -9,7 +9,7 @@ Size: S is a day or less, M a few days, L a project.
 
 | feature | what it is | of seven | tongs | size |
 |---|---|---:|---|---|
-| Config file | user and project settings file | 7 | in progress | M |
+| Config file | user and project settings file | 7 | partial (a user file; no project file) | M |
 | Project instruction file | repo file the agent reads first (AGENTS.md, CLAUDE.md, GEMINI.md, CONVENTIONS.md) | 7 | no | S |
 | Switch model mid-session | change model without leaving the chat | 7 | no | S |
 | Compaction | summarize old history to free context | 7 | no | L |
