@@ -5,7 +5,8 @@
 //! ([`help`]); [`script`] reads a script; [`app`] builds the harness and [`player`] runs the script on it, writing the
 //! outcome lines ([`lines`]) and, on request, the text and the event log ([`eventlog`]); [`chat`] runs the terminal
 //! chat; [`config`] reads the config file and combines it with the flags and the environment into the settings both
-//! commands run with; [`failure`] is the one enum every refusal is, and [`exit`] the one enum of exit codes.
+//! commands run with; [`failure`] is the one enum every refusal is, and [`exit`] the one enum of exit codes; [`printed`]
+//! is how a path from a journal or the disk is written in a line or in a command.
 
 #![forbid(unsafe_code)]
 
@@ -19,6 +20,7 @@ mod failure;
 mod help;
 mod lines;
 mod player;
+mod printed;
 mod script;
 mod sessions;
 mod state_dir;

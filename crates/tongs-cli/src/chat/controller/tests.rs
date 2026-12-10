@@ -27,8 +27,9 @@ use crate::chat::map::Now;
 use crate::chat::restore::Replay;
 use crate::chat::tests::fixtures::{asked, planned, reported, run_end, turn_ended};
 use crate::chat::tests::screen::Screen;
-use crate::chat::tree::{Choice, Moved, Refreshed, Shown, Target, held_by_engine};
+use crate::chat::tree::{Choice, Moved, Refreshed, Shown, Target};
 use crate::exit::Exit;
+use crate::sessions::Admitted;
 
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
@@ -1395,7 +1396,10 @@ fn listing_of(numbers: &[u8]) -> Listing {
                 price: TreePrice::default(),
             })
             .collect(),
-        ids: numbers.iter().map(|&n| session(n)).collect(),
+        ids: numbers
+            .iter()
+            .map(|&n| Admitted::anyway(session(n)))
+            .collect(),
         unreadable: 0,
         left_out: LeftOut::default(),
     }
@@ -1432,7 +1436,7 @@ impl Rig {
         self.key(Key::plain(KeyCode::Enter));
         let actions = self.chat.actions();
         match actions.as_slice() {
-            [Action::Open { session, .. }] => *session,
+            [Action::Open { session, .. }] => session.session(),
             other => panic!("Enter opens the card's session: {other:?}"),
         }
     }
@@ -1446,7 +1450,7 @@ impl Rig {
         self.key(Key::plain(KeyCode::Enter));
         let actions = self.chat.actions();
         match actions.as_slice() {
-            [Action::Open { session, .. }] => *session,
+            [Action::Open { session, .. }] => session.session(),
             other => panic!("Enter opens the card's session: {other:?}"),
         }
     }
@@ -1475,7 +1479,7 @@ fn ctrl_o_lists_the_other_sessions_and_enter_opens_one_in_this_one_s_place() {
     rig.key(Key::plain(KeyCode::Enter));
     let actions = rig.chat.actions();
     assert!(
-        matches!(actions.as_slice(), [Action::Open { session: chosen, .. }] if *chosen == session(2)),
+        matches!(actions.as_slice(), [Action::Open { session: chosen, .. }] if chosen.session() == session(2)),
         "Enter opens the selected card's session: {actions:?}"
     );
     // A message sent while it opens waits for it, and goes to it, drawn below its transcript.
@@ -2555,7 +2559,7 @@ fn enter_on_a_card_while_the_tree_is_read_opens_once_it_lands() {
             actions = rig.chat.actions();
         }
         assert!(
-            matches!(actions.as_slice(), [Action::Open { session: chosen, .. }] if *chosen == session(2)),
+            matches!(actions.as_slice(), [Action::Open { session: chosen, .. }] if chosen.session() == session(2)),
             "the card's session opens (landed first: {landed_first}): {actions:?}"
         );
         rig.chat
@@ -2584,7 +2588,7 @@ fn keys_after_ctrl_o_are_the_composer_s_until_the_list_is_on_screen() {
         let text = rig.draw();
         if list_first {
             assert!(
-                matches!(typed.as_slice(), [Action::Open { session: chosen, .. }] if *chosen == session(2)),
+                matches!(typed.as_slice(), [Action::Open { session: chosen, .. }] if chosen.session() == session(2)),
                 "the list on screen takes the keys: Enter opens its card: {typed:?}"
             );
         } else {
@@ -3119,7 +3123,7 @@ fn keys_that_move_in_the_list_pressed_before_it_shows_move_in_it_in_both_orders(
         rig.key(Key::plain(KeyCode::Enter));
         let actions = rig.chat.actions();
         assert!(
-            matches!(actions.as_slice(), [Action::Open { session: chosen, .. }] if *chosen == session(3)),
+            matches!(actions.as_slice(), [Action::Open { session: chosen, .. }] if chosen.session() == session(3)),
             "↓ moved to the second card (listed first: {listed_first}): {actions:?}"
         );
     }
@@ -3147,7 +3151,7 @@ fn ctrl_o_and_a_key_that_moves_typed_behind_a_switch_show_the_list_moved() {
     rig.key(Key::plain(KeyCode::Enter));
     let actions = rig.chat.actions();
     assert!(
-        matches!(actions.as_slice(), [Action::Open { session: chosen, .. }] if *chosen == session(3)),
+        matches!(actions.as_slice(), [Action::Open { session: chosen, .. }] if chosen.session() == session(3)),
         "on the card ↓ moved to: {actions:?}"
     );
 }
@@ -3746,18 +3750,21 @@ fn the_opening_and_the_resume_card_of_a_session_read_one_engine_state_whichever_
         let [
             Action::Open {
                 session: opened,
-                sent,
+                engine_holds,
             },
         ] = actions.as_slice()
         else {
             panic!("Enter opens the card's session: {actions:?}");
         };
+        // Changed with the decision's move (2026-12-10): the action carried `sent`, the session whose request
+        // the chat sent last, and the runtime decided; it now carries the decision, made here, and the runtime only
+        // passes it on. The same two rows, the same answers: warm where nothing was sent, cold once it was.
         assert_eq!(
-            (*opened, *sent),
-            (session(2), sent_first.then(|| session(1))),
-            "the action names the session the engine holds, or none when nothing was sent: the opening's header reads it"
+            (opened.session(), *engine_holds),
+            (session(2), engine_holds_two),
+            "the action carries whether the engine still holds the opened session (nothing sent: it does; another's request sent: it does not), which the opening's header reads as it is"
         );
-        let header = held_by_engine(*sent, Some(*opened));
+        let header = *engine_holds;
         rig.chat
             .opened(Ok((session(2), Replay::default(), Held::Empty)));
         let actions = rig.chat.actions();

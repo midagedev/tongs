@@ -2,9 +2,10 @@
 //! resume card would price it after Enter.
 //!
 //! - **Only this folder's.** Enter opens a card's session with the tools granted to the folder the chat works in, so
-//!   the list offers only the sessions whose journal records that folder ([`Standing::Here`]); sessions of other
+//!   the list offers only the sessions whose journal records that folder (`Standing::Here`); sessions of other
 //!   folders and ones whose journal records none are counted, never offered, and the UI says how many exist and
-//!   where to find them (`tongs sessions`).
+//!   where to find them (`tongs sessions`). What a card opens is an [`Admitted`], made by the one check that
+//!   `--session` and `--continue` make too.
 //! - **Price.** What a request on the session's active head reads again, by the core's [`price`] against what the
 //!   session's journal says the engine holds: the resume card's price. A journal knows only its own requests, so once
 //!   this chat has sent the engine a request of another session, the floor it backs is gone ([`elsewhere`]) and the
@@ -18,7 +19,6 @@
 use std::cmp::Reverse;
 
 use tongs_core::engine::EngineId;
-use tongs_core::entry::Standing;
 use tongs_core::facts::EngineFacts;
 use tongs_core::ids::SessionId;
 use tongs_core::run::{Cached, Price, SessionError, price};
@@ -27,15 +27,15 @@ use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{LeftOut, Price as UiPrice, SessionCard, SessionId as CardId, Tokens};
 
 use super::tree::{elsewhere, held_by_engine, ui_price};
-use crate::sessions::NOTHING_ASKED;
+use crate::sessions::{Admitted, NOTHING_ASKED, Refused};
 
 /// The session list as the UI shows it, and the session each card opens.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Listing {
     /// The cards, newest first; a card's id is its place here.
     pub(crate) cards: Vec<SessionCard>,
-    /// The session of each card, by place.
-    pub(crate) ids: Vec<SessionId>,
+    /// The session of each card, by place, admitted to this folder.
+    pub(crate) ids: Vec<Admitted>,
     /// How many journals could not be read.
     pub(crate) unreadable: usize,
     /// The sessions with turns the list does not offer: another folder's, and those that record no folder.
@@ -58,14 +58,14 @@ pub(crate) fn listing(
     let mut unreadable = 0;
     let mut left_out = LeftOut::default();
     let mut views = Vec::with_capacity(read.len());
-    for (id, view) in read {
+    for (_, view) in read {
         match view {
             // A session that never asked anything has nothing to go back to: it is not listed.
             Ok(view) if view.card().turns == 0 => {}
-            Ok(view) => match view.card().folder.standing(work) {
-                Standing::Here => views.push((id, view)),
-                Standing::Elsewhere(_) => left_out.other_folders += 1,
-                Standing::Unrecorded => left_out.unrecorded += 1,
+            Ok(view) => match Admitted::of(view.card(), work) {
+                Ok(admitted) => views.push((admitted, view)),
+                Err(Refused::Elsewhere(_)) => left_out.other_folders += 1,
+                Err(Refused::Unrecorded) => left_out.unrecorded += 1,
             },
             Err(_) => unreadable += 1,
         }
@@ -78,12 +78,12 @@ pub(crate) fn listing(
         unreadable,
         left_out,
     };
-    for (place, (id, view)) in views.into_iter().enumerate() {
-        let held = held_by_engine(sent, Some(id));
+    for (place, (admitted, view)) in views.into_iter().enumerate() {
+        let held = held_by_engine(sent, Some(admitted.session()));
         listing
             .cards
             .push(card(&view, place, held, engine, facts, now));
-        listing.ids.push(id);
+        listing.ids.push(admitted);
     }
     listing
 }

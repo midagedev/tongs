@@ -2,8 +2,12 @@
 //! `Harness::sessions` reads them but with no engine to connect to; the one rule that says which session
 //! `tongs chat --continue` goes on from, made from the same reading; and the check that a session `--session` names
 //! belongs to the folder the chat works in. A session belongs to the folder its journal records
-//! ([`Folder::standing`]); one of another folder, or one whose journal records none, is never taken for this one's.
+//! ([`Folder::standing`]); one of another folder, or one whose journal records none, is never taken for this one's,
+//! and the check's result is an [`Admitted`], the one value an opening path takes.
 
+mod admitted;
+
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::io::Write;
 use std::path::Path;
@@ -11,15 +15,19 @@ use std::path::Path;
 use tongs_core::entry::{Folder, Standing};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
+use tongs_core::run::SessionError;
 use tongs_core::store::{DirStore, Store};
 use tongs_core::tree::{Listed, SessionCard};
 use tongs_core::workfolder::WorkFolder;
 
-use crate::app::{self, Env, Here, SESSIONS};
+pub(crate) use self::admitted::{Admitted, Refused};
+use crate::app::current::Current;
+use crate::app::{Env, Here, SESSIONS};
 use crate::args::SessionsArgs;
 use crate::chat;
 use crate::exit::Exit;
 use crate::failure::Failure;
+use crate::printed::inert;
 use crate::state_dir::{self, Os};
 
 /// The title of a session nothing was asked in yet.
@@ -38,9 +46,9 @@ pub(crate) struct Viewpoint<'a> {
 ///
 /// # Errors
 ///
-/// [`Failure::StateDir`] when no state directory resolves; [`Failure::Work`] when the folder it is run in is there and
-/// cannot be granted (a folder that cannot be read is no failure: the list goes without its marks);
-/// [`Failure::List`] when the state directory cannot be read; [`Failure::Output`] when a line cannot be written.
+/// [`Failure::StateDir`] when no state directory resolves; [`Failure::List`] when the state directory cannot be read;
+/// [`Failure::Output`] when a line cannot be written. A folder it is run in that cannot be read or granted is no
+/// failure: the list goes without its `(here)` marks ([`Current::work`]).
 pub(crate) fn list(
     args: &SessionsArgs,
     env: Env<'_>,
@@ -50,10 +58,10 @@ pub(crate) fn list(
 ) -> Result<Exit, Failure> {
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
-    let work = here().ok().map(|cwd| app::grant_here(&cwd)).transpose()?;
+    let current = Current::read(here);
     let home = chat::home(env);
     let viewpoint = Viewpoint {
-        work: work.as_ref(),
+        work: current.work(),
         home: home.as_deref(),
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -96,25 +104,25 @@ fn is_listed(session: &Listed) -> bool {
 ///
 /// [`Failure::NoSessionToContinue`] when none is left, with how many sessions with turns belong to other folders, how
 /// many record no folder, and how many journals could not be read.
-pub(crate) fn latest(listed: &[Listed], work: &WorkFolder) -> Result<SessionId, Failure> {
-    let asked: Vec<(&SessionCard, Standing<'_>)> = listed
-        .iter()
-        .filter_map(|session| match &session.card {
-            Ok(card) if has_turns(card) => Some((card, card.folder.standing(work))),
-            Ok(_) | Err(_) => None,
-        })
-        .collect();
-    let counted =
-        |is: fn(&Standing<'_>) -> bool| asked.iter().filter(|(_, standing)| is(standing)).count();
-    asked
-        .iter()
-        .filter(|(_, standing)| *standing == Standing::Here)
-        .map(|(card, _)| card)
-        .min_by_key(|card| (Reverse(card.last_activity), card.session))
-        .map(|card| card.session)
+pub(crate) fn latest(listed: &[Listed], work: &WorkFolder) -> Result<Admitted, Failure> {
+    let (mut elsewhere, mut unrecorded) = (0, 0);
+    let mut here = Vec::new();
+    for card in listed.iter().filter_map(|session| match &session.card {
+        Ok(card) if has_turns(card) => Some(card),
+        Ok(_) | Err(_) => None,
+    }) {
+        match Admitted::of(card, work) {
+            Ok(admitted) => here.push((card, admitted)),
+            Err(Refused::Elsewhere(_)) => elsewhere += 1,
+            Err(Refused::Unrecorded) => unrecorded += 1,
+        }
+    }
+    here.into_iter()
+        .min_by_key(|(card, _)| (Reverse(card.last_activity), card.session))
+        .map(|(_, admitted)| admitted)
         .ok_or_else(|| Failure::NoSessionToContinue {
-            elsewhere: counted(|standing| matches!(standing, Standing::Elsewhere(_))),
-            unrecorded: counted(|standing| matches!(standing, Standing::Unrecorded)),
+            elsewhere,
+            unrecorded,
             unreadable: listed
                 .iter()
                 .filter(|session| session.card.is_err())
@@ -122,37 +130,37 @@ pub(crate) fn latest(listed: &[Listed], work: &WorkFolder) -> Result<SessionId, 
         })
 }
 
-/// Whether session `id`, which `--session` names, may be opened in `work`'s folder without being asked for: its journal
-/// records that folder.
+/// Session `id`, which `--session` names, admitted to `work`'s folder: its journal records that folder.
 ///
 /// # Errors
 ///
 /// [`Failure::OtherFolder`] for a session started in another folder; [`Failure::FolderNotRecorded`] for one whose
-/// journal records none. A journal that cannot be read is not refused here: it is not known to belong anywhere, and
-/// the open that follows says why it cannot be read.
+/// journal records none; [`Failure::Open`] for one whose journal cannot be read, which is not known to belong anywhere
+/// and so is refused with the reason the open would give.
 pub(crate) async fn belongs_here(
     journal: &Path,
     id: SessionId,
     work: &WorkFolder,
-) -> Result<(), Failure> {
+) -> Result<Admitted, Failure> {
     let store = DirStore::new(journal);
-    let Ok((tree, pending)) = Journal::peek(&store, id).await else {
-        return Ok(());
-    };
+    let (tree, pending) = Journal::peek(&store, id)
+        .await
+        .map_err(|error| Failure::Open(SessionError::from(error)))?;
     let card = SessionCard::read(id, &tree, pending);
-    // Every folder the chat is handed was granted a root; the words stay true for a work folder with none.
-    let here = work
-        .start()
-        .map_or_else(|| "this folder".to_owned(), |root| root.to_string());
-    match card.folder.standing(work) {
-        Standing::Here => Ok(()),
-        Standing::Elsewhere(recorded) => Err(Failure::OtherFolder {
-            session: id,
-            recorded: recorded.to_string(),
-            here,
-        }),
-        Standing::Unrecorded => Err(Failure::FolderNotRecorded { session: id, here }),
-    }
+    Admitted::of(&card, work).map_err(|refused| {
+        // Every folder the chat is handed was granted a root; the words stay true for a work folder with none.
+        let here = work
+            .start()
+            .map_or_else(|| "this folder".to_owned(), ToString::to_string);
+        match refused {
+            Refused::Elsewhere(recorded) => Failure::OtherFolder {
+                session: id,
+                recorded: recorded.to_string(),
+                here,
+            },
+            Refused::Unrecorded => Failure::FolderNotRecorded { session: id, here },
+        }
+    })
 }
 
 /// Every session of the journals under `root`, with its card or why it could not be read.
@@ -180,10 +188,11 @@ pub(crate) fn line(listed: &Listed, viewpoint: &Viewpoint<'_>) -> String {
                 .last_verdict
                 .as_ref()
                 .map_or("-", |verdict| verdict.name());
+            // A title is the first line of what was typed: one line, but any text, so it is written inert.
             let title = if card.title.is_empty() {
-                NOTHING_ASKED
+                Cow::Borrowed(NOTHING_ASKED)
             } else {
-                &card.title
+                inert(&card.title)
             };
             let left = if card.left_started {
                 "  (a call was running when its run ended)"
@@ -211,7 +220,7 @@ fn folder_cell(folder: &Folder, viewpoint: &Viewpoint<'_>) -> String {
     match folder {
         Folder::Unrecorded => "-".to_owned(),
         Folder::At(path) => {
-            let shown = chat::under_home(path.as_str(), viewpoint.home);
+            let shown = inert(&chat::under_home(path.as_str(), viewpoint.home)).into_owned();
             match viewpoint.work.map(|work| folder.standing(work)) {
                 Some(Standing::Here) => format!("{shown} (here)"),
                 Some(Standing::Elsewhere(_) | Standing::Unrecorded) | None => shown,

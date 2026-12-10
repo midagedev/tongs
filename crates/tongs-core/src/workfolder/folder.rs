@@ -86,6 +86,25 @@ impl WorkPath {
 struct Root {
     canonical: Lexical,
     case: CaseRule,
+    /// `canonical` as a journal records a session's folder: made once, by the checking constructor, so a folder that
+    /// is written reads back.
+    folder: FolderPath,
+}
+
+impl Root {
+    /// A root at `canonical`, which is absolute with its links followed.
+    ///
+    /// # Errors
+    ///
+    /// [`RootFault::Unrecordable`] when the text `canonical` renders as is not a [`FolderPath`].
+    fn new(canonical: Lexical, case: CaseRule) -> Result<Self, RootFault> {
+        let folder = FolderPath::new(canonical.render()).map_err(|_| RootFault::Unrecordable)?;
+        Ok(Self {
+            canonical,
+            case,
+            folder,
+        })
+    }
 }
 
 /// The folders a session may touch, each resolved once: symlinks followed, so a root that is itself a link is the
@@ -108,7 +127,8 @@ impl WorkFolder {
     ///
     /// # Errors
     ///
-    /// [`WorkFolderError::BadRoot`] for a root that is relative, not UTF-8, missing, not a directory or unreadable.
+    /// [`WorkFolderError::BadRoot`] for a root that is relative, not UTF-8, missing, not a directory or unreadable, or
+    /// whose folder a journal could not record ([`RootFault::Unrecordable`]).
     pub fn new<I, P>(roots: I) -> Result<Self, WorkFolderError>
     where
         I: IntoIterator<Item = P>,
@@ -129,7 +149,7 @@ impl WorkFolder {
     pub fn roots(&self) -> Vec<String> {
         self.roots
             .iter()
-            .map(|root| root.canonical.render())
+            .map(|root| root.folder.as_str().to_owned())
             .collect()
     }
 
@@ -137,10 +157,8 @@ impl WorkFolder {
     /// and a command start; `None` when no root is granted. It is what a journal's first header records
     /// ([`crate::entry::Folder`]).
     #[must_use]
-    pub fn start(&self) -> Option<FolderPath> {
-        self.roots
-            .first()
-            .map(|root| FolderPath::granted(root.canonical.render()))
+    pub fn start(&self) -> Option<&FolderPath> {
+        self.roots.first().map(|root| &root.folder)
     }
 
     /// Places `requested` under a granted root.
@@ -202,7 +220,7 @@ fn grant<P: Probe>(probe: &P, given: &Path) -> Result<Root, WorkFolderError> {
         Err(error) => return Err(bad(RootFault::Unreadable(error.kind))),
     }
     let case = detect_case(&canonical);
-    Ok(Root { canonical, case })
+    Root::new(canonical, case).map_err(bad)
 }
 
 /// The resolver itself, over any `Probe`: the real disk in `WorkFolder::resolve`, a map of names in tests.
@@ -356,10 +374,8 @@ mod tests {
     use crate::workfolder::fake::{Entry, Fake};
 
     fn root_of(text: &str, style: PathStyle, case: CaseRule) -> Root {
-        Root {
-            canonical: Lexical::parse(style, text).expect("root text parses"),
-            case,
-        }
+        Root::new(Lexical::parse(style, text).expect("root text parses"), case)
+            .expect("root text is a folder path")
     }
 
     fn posix_roots() -> Vec<Root> {
@@ -600,5 +616,125 @@ mod tests {
             Err(WorkFolderError::NotGranted),
             "nothing granted, nothing usable"
         );
+    }
+
+    /// A folder as a journal records it, written and read once: the text a header holds.
+    fn written_and_read(folder: &FolderPath) -> FolderPath {
+        let text = serde_json::to_string(folder).expect("a folder path serializes");
+        serde_json::from_str(&text).expect("what was written reads back")
+    }
+
+    #[test]
+    fn every_absolute_path_either_grammar_reads_renders_as_a_folder_path_that_reads_back() {
+        // The anchors of both grammars, with and without a drive, a share or a verbatim prefix, over tails of names,
+        // dots, parents, spaces and non-ASCII; the pure parser reads the Windows forms on any host, so they are held
+        // here whatever the host is. A tail the grammar refuses is not a root and is skipped by `parse`.
+        let anchors = [
+            "/",
+            "//",
+            "\\",
+            "\\\\",
+            "C:\\",
+            "c:/",
+            "C:",
+            "\\\\server\\share\\",
+            "\\\\server\\share",
+            "\\\\?\\C:\\",
+            "\\\\?\\UNC\\server\\share\\",
+            "",
+        ];
+        let tails = [
+            "", "a", "a/b", "a\\b", ".", "..", "a/..", "x y", "é", "a\nb", "-x",
+        ];
+        let mut absolute = 0_usize;
+        for style in [PathStyle::Posix, PathStyle::Windows] {
+            for anchor in anchors {
+                for tail in tails {
+                    let text = format!("{anchor}{tail}");
+                    let Ok(lexical) = Lexical::parse(style, &text) else {
+                        continue;
+                    };
+                    if !lexical.is_absolute() {
+                        continue;
+                    }
+                    absolute += 1;
+                    let root = Root::new(lexical, CaseRule::Sensitive).unwrap_or_else(|fault| {
+                        panic!("{style:?} {text:?} is absolute and must be recordable: {fault}")
+                    });
+                    assert_eq!(
+                        written_and_read(&root.folder),
+                        root.folder,
+                        "{style:?} {text:?}: the folder a header writes is the one it reads"
+                    );
+                    assert_eq!(
+                        root.folder.as_str(),
+                        root.canonical.render(),
+                        "{style:?} {text:?}: the recorded text is the root's own"
+                    );
+                }
+            }
+        }
+        // Measured on 2026-12-10 (a run of this test with the count in the failure): 82 of the 264 texts are absolute
+        // under their grammar. A new anchor or tail changes it on purpose: the count is how a table that silently
+        // stopped reaching the forms (a parser that refuses them all) is seen.
+        assert_eq!(
+            absolute, 82,
+            "the table reaches both grammars' absolute forms, not a handful"
+        );
+    }
+
+    #[test]
+    fn a_root_whose_rendered_text_would_not_read_back_is_refused_by_name() {
+        // A NUL in a component is the one way a parsed absolute path renders as no folder path; `parse` refuses a NUL
+        // in a whole text, so the component is put in by hand.
+        let base = Lexical::parse(PathStyle::Posix, "/a").expect("parses");
+        let broken = base.with_names(vec!["b\0c".to_owned()]);
+        assert_eq!(
+            Root::new(broken, CaseRule::Sensitive),
+            Err(RootFault::Unrecordable),
+            "no folder is made that a journal could not read"
+        );
+        assert_eq!(
+            RootFault::Unrecordable.to_string(),
+            "the folder it leads to would not read back from a journal as a folder path",
+            "the refusal says why a root that exists and is a directory is refused"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_a_real_work_folder_records_reads_back_whatever_its_name_holds() {
+        let base = std::env::temp_dir().join(format!("tongs-folder-names-{}", std::process::id()));
+        fs::create_dir_all(&base).expect("create the base directory");
+        let names = [
+            "plain",
+            "with space",
+            "-leading dash",
+            "quo\"te'and`tick",
+            "new\nline",
+            "esc\x1b[2Jseq",
+            "tab\there",
+            "\u{c9}t\u{e9} \u{d55c}\u{ae00}",
+            "back\\slash",
+        ];
+        for name in names {
+            let dir = base.join(name);
+            fs::create_dir_all(&dir).expect("create a directory of that name");
+            let work = WorkFolder::new([&dir]).unwrap_or_else(|error| {
+                panic!("{name:?} is a directory and must be granted: {error}")
+            });
+            let folder = work.start().expect("one root is granted");
+            assert_eq!(
+                &written_and_read(folder),
+                folder,
+                "{name:?}: the folder a session of it writes is the one its journal reads"
+            );
+            assert_eq!(
+                work.roots(),
+                [folder.as_str().to_owned()],
+                "{name:?}: the roots and the recorded folder are one text"
+            );
+        }
+        fs::remove_dir_all(&base).expect("remove the base directory");
     }
 }

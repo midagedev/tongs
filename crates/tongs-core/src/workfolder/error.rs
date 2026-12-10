@@ -25,6 +25,9 @@ pub enum RootFault {
     Unreadable(io::ErrorKind),
     /// Symbolic links lead in a circle.
     Loop,
+    /// The folder it leads to, written as a journal records a session's folder, would not read back as a folder
+    /// path ([`crate::entry::FolderPath`]), so a session started in it would leave a journal nothing can read.
+    Unrecordable,
 }
 
 impl fmt::Display for RootFault {
@@ -37,6 +40,9 @@ impl fmt::Display for RootFault {
             Self::Form(fault) => write!(f, "{fault}"),
             Self::Unreadable(kind) => write!(f, "it cannot be read: {kind}"),
             Self::Loop => f.write_str("its symbolic links lead in a circle"),
+            Self::Unrecordable => f.write_str(
+                "the folder it leads to would not read back from a journal as a folder path",
+            ),
         }
     }
 }

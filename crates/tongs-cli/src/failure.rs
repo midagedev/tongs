@@ -22,6 +22,7 @@ use crate::chat::ChatError;
 use crate::config::{self, ENDPOINT_VAR, Origin};
 use crate::exit::Exit;
 use crate::player::PlayError;
+use crate::printed::{Shell, argument, inert};
 use crate::script::ScriptError;
 use crate::state_dir::NoStateDir;
 
@@ -107,8 +108,9 @@ pub(crate) enum Failure {
     Theme { given: String, origin: Origin },
     /// `--session` is not a session id.
     SessionId(ParseIdError),
-    /// The current directory, the default work folder, cannot be read.
-    CurrentDir(io::Error),
+    /// The current directory, the default work folder, cannot be read; `asker` is the command that needed it, which says
+    /// what that command can do instead.
+    CurrentDir { error: io::Error, asker: Asker },
     /// The work folder cannot be granted.
     Work(WorkFolderError),
     /// The built-in tools could not be made.
@@ -141,6 +143,31 @@ pub(crate) enum Failure {
     DumbTerminal { term: Option<String> },
     /// The chat failed after it took the terminal.
     Chat(ChatError),
+}
+
+/// The command that needed the current directory, so that a refusal offers what that command can do: not every one has
+/// a `--work`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asker {
+    /// `tongs chat`: `--work DIR` names another folder.
+    Chat,
+    /// `tongs run -p`: `--no-project-file` leaves the folder's project file unread.
+    Prompt,
+    /// `tongs config`: it reports on the folder it is run in, and nothing names another.
+    Config,
+}
+
+impl Asker {
+    /// What the person can do about a current directory that cannot be read.
+    const fn way_out(self) -> &'static str {
+        match self {
+            Self::Chat => "cd into a folder, or pass --work DIR",
+            Self::Prompt => {
+                "cd into a folder, or pass --no-project-file to run without reading its project file"
+            }
+            Self::Config => "cd into a folder",
+        }
+    }
 }
 
 /// `no_session_to_continue`: the state directory holds no session of this folder to go on from. The sessions that exist
@@ -288,7 +315,7 @@ impl Failure {
             | Self::FolderNotRecorded { .. } => Exit::Usage,
             Self::StateDir(_)
             | Self::Key(_)
-            | Self::CurrentDir(_)
+            | Self::CurrentDir { .. }
             | Self::NotATerminal
             | Self::DumbTerminal { .. } => Exit::Config,
             Self::ScriptRead { .. } => Exit::NoScript,
@@ -354,6 +381,22 @@ const fn of_open(error: &SessionError) -> Exit {
         | SessionError::UnknownHead { .. }
         | SessionError::HeadExists { .. } => Exit::Internal,
     }
+}
+
+/// The `session_in_another_folder` refusal. A folder is any text: written inert in the sentence, and as one word of the
+/// command it names.
+fn other_folder(
+    f: &mut fmt::Formatter<'_>,
+    session: SessionId,
+    recorded: &str,
+    here: &str,
+) -> fmt::Result {
+    let work = argument(recorded, Shell::HOST);
+    let (recorded, here) = (inert(recorded), inert(here));
+    write!(
+        f,
+        "session_in_another_folder: session {session} was started in {recorded}, not in {here} — run it from {recorded} (or pass --work {work}), or pass --here to open it in {here} on purpose"
+    )
 }
 
 /// The `dumb_terminal` refusal: what `TERM` held, and the way that works.
@@ -422,13 +465,11 @@ impl fmt::Display for Failure {
                 session,
                 recorded,
                 here,
-            } => write!(
-                f,
-                "session_in_another_folder: session {session} was started in {recorded}, not in {here} — run it from {recorded} (or pass --work {recorded}), or pass --here to open it in {here} on purpose"
-            ),
+            } => other_folder(f, *session, recorded, here),
             Self::FolderNotRecorded { session, here } => write!(
                 f,
-                "session_folder_not_recorded: session {session} is older than the record of a session's folder, so it is not known to belong to {here} — pass --here to open it in {here} on purpose, or start a new session with `tongs chat`"
+                "session_folder_not_recorded: session {session} is older than the record of a session's folder, so it is not known to belong to {here} — pass --here to open it in {here} on purpose, or start a new session with `tongs chat`",
+                here = inert(here)
             ),
             Self::Play(error) => match &**error {
                 PlayError::Run {
@@ -486,11 +527,12 @@ impl fmt::Display for Failure {
                 ),
             },
             Self::SessionId(error) => f.write_str(&with_flag(&error.to_string(), "--session")),
-            Self::CurrentDir(error) => write!(
+            Self::CurrentDir { error, asker } => write!(
                 f,
-                "no_work_folder: the current directory cannot be read: {error} — cd into a folder, or pass --work DIR"
+                "no_work_folder: the current directory cannot be read: {error} — {}",
+                asker.way_out()
             ),
-            Self::Work(error) => f.write_str(&with_flag(&error.to_string(), "--work")),
+            Self::Work(error) => f.write_str(&inert(&with_flag(&error.to_string(), "--work"))),
             Self::Tools(error) => write!(f, "internal: the built-in tools could not be made: {error} — this is a defect in tongs; report it"),
             Self::NotATerminal => f.write_str(
                 "not_a_terminal: tongs chat draws on a terminal, and standard input or output is not one — run it in a terminal, or use tongs run for a script",

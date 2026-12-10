@@ -11,9 +11,14 @@ use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply};
 use tongs_tui::{LeftOut, SessionId as CardId, UiEvent};
 
-use super::listing;
+use super::{Listing, listing};
 use crate::chat::tests::journals::{Dir, harness};
 use crate::chat::tree::{elsewhere, resume_card, ui_price};
+
+/// The sessions the cards of `list` open, by place.
+fn sessions_of(list: &Listing) -> Vec<SessionId> {
+    list.ids.iter().map(|admitted| admitted.session()).collect()
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_list_is_newest_first_priced_as_each_resume_card_and_says_nothing_it_does_not_know() {
@@ -51,7 +56,7 @@ async fn the_list_is_newest_first_priced_as_each_resume_card_and_says_nothing_it
 
     let list = listing(read().await, None, &work, &engine, &facts, now);
     assert_eq!(
-        (list.ids.as_slice(), list.unreadable),
+        (sessions_of(&list).as_slice(), list.unreadable),
         ([asked.id()].as_slice(), 1),
         "a session that never asked anything is not listed, and the journal that cannot be read is counted, not \
          carded"
@@ -175,7 +180,7 @@ async fn the_list_offers_only_this_folder_s_sessions_and_counts_the_others_by_ki
     };
     let now = u64::MAX / 4;
     let list = listing(read().await, None, &here, &engine, &facts, now);
-    let mut offered = list.ids.clone();
+    let mut offered = sessions_of(&list);
     offered.sort();
     let mut mine = vec![made[0], made[3]];
     mine.sort();
@@ -201,7 +206,7 @@ async fn the_list_offers_only_this_folder_s_sessions_and_counts_the_others_by_ki
     // From the other folder the same journals give that folder's one session, and the two of this folder are the others.
     let from_there = listing(read().await, None, &there, &engine, &facts, now);
     assert_eq!(
-        (from_there.ids.as_slice(), from_there.left_out),
+        (sessions_of(&from_there).as_slice(), from_there.left_out),
         (
             [made[1]].as_slice(),
             LeftOut {

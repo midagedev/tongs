@@ -2195,3 +2195,149 @@ fn ctrl_o_in_another_folder_offers_none_of_the_first_folder_s_sessions_and_says_
     assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())
 }
+
+/// The words of the command the chat's last line says opens its session again: the last `session` line, its rows
+/// joined where the terminal wrapped it, and what is between its backticks.
+fn resume_words(text: &str) -> Res<Vec<String>> {
+    let start = text.rfind("\nsession ").ok_or("no session line")? + 1;
+    let mut line = String::new();
+    for row in text[start..].lines() {
+        line.push_str(row);
+        if row.chars().count() < usize::from(COLS) {
+            break;
+        }
+    }
+    let command = line.split('`').nth(1).ok_or("no command in backticks")?;
+    Ok(command.split_whitespace().map(str::to_owned).collect())
+}
+
+/// `words` (the printed command, `tongs` first) run from `cwd` against `url` and the state directory of `state`, with
+/// no terminal: a command that gets past the folder check ends in `not_a_terminal`, one that does not, in the refusal.
+fn typed(words: &[String], url: &str, state: &Path, cwd: &Path) -> Res<(Option<i32>, String)> {
+    let ran = Command::new(env!("CARGO_BIN_EXE_tongs"))
+        .args(words.iter().skip(1))
+        .args(["--endpoint", url, "--state-dir"])
+        .arg(state)
+        .current_dir(cwd)
+        .env_clear()
+        .output()?;
+    Ok((ran.status.code(), String::from_utf8(ran.stderr)?))
+}
+
+#[test]
+fn the_line_a_chat_ends_with_is_a_command_that_opens_its_session_from_where_it_is_typed() -> Res<()>
+{
+    // Review item 2 (2026-12-10). The line named `tongs chat --session ID`, which is refused from any folder but the
+    // session's own when the chat ran with `--work`, and for a session opened with `--here`, from the folder that is not
+    // its own. Now the line repeats what placed the chat. Each command is typed from a folder that is neither, with
+    // the state directory and endpoint a person's configuration would give: it must get as far as the terminal, which
+    // this run has none of (`not_a_terminal`, 78), and the same command without what the line added is refused (64).
+    let dir = Tmp::new("resume-line")?;
+    let other = dir.0.join("other");
+    fs::create_dir_all(&other)?;
+    let (_runtime, server) = fake(vec![Reply::text("First."), Reply::text("Second.")])?;
+    let url = server.url();
+    let state = dir.0.join("state");
+    let work = fs::canonicalize(dir.0.join("work"))?;
+    let work = work.to_str().ok_or("a temporary path that is not UTF-8")?;
+    let new = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    // A session made by a chat with `--work`: the line repeats the folder.
+    let mut chat = Chat::start_with(&url, &dir.0, &new)?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let id = last_id(&chat.text())?;
+    let words = resume_words(&chat.text())?;
+    assert_eq!(
+        words,
+        ["tongs", "chat", "--session", id.as_str(), "--work", work],
+        "the chat ran with `--work`: the line says where the session belongs"
+    );
+    let (code, stderr) = typed(&words, &url, &state, &other)?;
+    assert_eq!(
+        (code, stderr.starts_with("tongs: not_a_terminal: ")),
+        (Some(78), true),
+        "typed from another folder the line's command passes the folder check: {stderr}"
+    );
+    let bare = &words[..4];
+    let (code, stderr) = typed(bare, &url, &state, &other)?;
+    assert_eq!(
+        (
+            code,
+            stderr.starts_with("tongs: session_in_another_folder: ")
+        ),
+        (Some(64), true),
+        "and the line without `--work` (what it used to say) is refused there: {stderr}"
+    );
+
+    // A session of another folder, opened here with `--here`: the line repeats `--here` as well.
+    let made = Command::new(env!("CARGO_BIN_EXE_tongs"))
+        .args(["run", "--endpoint", &url, "--state-dir"])
+        .arg(&state)
+        .args(["-p", "two"])
+        .current_dir(&other)
+        .env_clear()
+        .output()?;
+    assert_eq!(
+        made.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let listed = Command::new(env!("CARGO_BIN_EXE_tongs"))
+        .args(["sessions", "list", "--state-dir"])
+        .arg(&state)
+        .current_dir(&other)
+        .env_clear()
+        .output()?;
+    let listed = String::from_utf8(listed.stdout)?;
+    let theirs = listed
+        .lines()
+        .find(|line| line.contains("(here)"))
+        .and_then(|line| line.split_whitespace().next())
+        .ok_or("the session made from the other folder, marked as that folder's")?
+        .to_owned();
+    let here = Start {
+        more: &["--no-tools", "--session", &theirs, "--here"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&url, &dir.0, &here)?;
+    chat.expect("resumed · 1 turn")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let words = resume_words(&chat.text())?;
+    assert_eq!(
+        words,
+        [
+            "tongs",
+            "chat",
+            "--session",
+            theirs.as_str(),
+            "--work",
+            work,
+            "--here"
+        ],
+        "the session was opened with `--here`: the line says so"
+    );
+    let (code, stderr) = typed(&words, &url, &state, &dir.0)?;
+    assert_eq!(
+        (code, stderr.starts_with("tongs: not_a_terminal: ")),
+        (Some(78), true),
+        "the line's command opens it again where it is typed: {stderr}"
+    );
+    let (code, stderr) = typed(&words[..6], &url, &state, &dir.0)?;
+    assert_eq!(
+        (
+            code,
+            stderr.starts_with("tongs: session_in_another_folder: ")
+        ),
+        (Some(64), true),
+        "and without `--here` it is refused: {stderr}"
+    );
+    Ok(())
+}

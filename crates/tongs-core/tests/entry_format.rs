@@ -492,7 +492,7 @@ fn everything_else_that_is_not_an_entry_is_malformed() {
 }
 
 #[test]
-fn a_folder_belongs_to_the_first_header_only_and_an_unrecorded_one_is_never_written_as_a_value() {
+fn a_folder_belongs_to_the_first_header_only_and_an_unrecorded_one_writes_no_field() {
     let later = r#"{"v":1,"id":"00000000000000000000000000000009","parent":"00000000000000000000000000000008","at":1,"kind":"header","system":"","wire":{"version":1,"reasoning":"send"},"why":"tools","folder":"/work/a"}"#;
     match read(later) {
         Err(FormatError::Malformed { line: 7, detail }) => assert!(
@@ -506,9 +506,29 @@ fn a_folder_belongs_to_the_first_header_only_and_an_unrecorded_one_is_never_writ
         read(&without).is_ok(),
         "the same header without the folder reads: only the folder was refused"
     );
+    // An unrecorded folder is the absent field, not a value that fails to write: the entry writes, and the line holds
+    // no `folder`. (`Folder` itself has no `Serialize`: the rule lives on the header's field, so there is no value of
+    // the type whose writing can fail.)
+    let unrecorded = entry(
+        1,
+        None,
+        EntryBody::Header(HeaderEntry {
+            system: String::new(),
+            tools: None,
+            settings: None,
+            wire: WireProfile::default(),
+            why: Why::Start,
+            folder: Folder::Unrecorded,
+        }),
+    );
+    let mut written = Vec::new();
+    unrecorded
+        .write_line(&mut written)
+        .expect("an unrecorded folder is the absent field: the entry writes");
+    let line = String::from_utf8(written).unwrap();
     assert!(
-        serde_json::to_string(&Folder::Unrecorded).is_err(),
-        "an unrecorded folder has no value: the header leaves the field out, and asking for the value is an error"
+        !line.contains("folder"),
+        "an unrecorded folder leaves the field out: {line}"
     );
 }
 

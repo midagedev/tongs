@@ -7,7 +7,9 @@
 //!
 //! - [`input`]: the prompt of `tongs run -p`, with the standard input that goes with it.
 //! - [`project`]: the project's instruction file, which a new session's system text is made from.
+//! - [`current`]: the folder the command is run in, or none and why.
 
+pub(crate) mod current;
 pub(crate) mod input;
 pub(crate) mod project;
 
@@ -24,14 +26,14 @@ use tongs_core::facts::{EngineFacts, Tenancy};
 use tongs_core::ids::RandomIds;
 use tongs_core::run::{Harness, HarnessConfig, SessionSpec};
 use tongs_core::store::DirStore;
-use tongs_core::workfolder::WorkFolder;
 
+use self::current::Current;
 use self::input::{Input, Prompt};
 use self::project::{Presence, Project};
 use crate::args::{self, Command, ProjectFile, RunArgs, RunSource, Topic};
 use crate::config::{self, Origin, Resolved, Setting};
 use crate::exit::Exit;
-use crate::failure::{Failure, KeyError};
+use crate::failure::{Asker, Failure, KeyError};
 use crate::player::{self, Lines, Printer};
 use crate::script::{self, Script};
 use crate::state_dir::{self, Os};
@@ -193,25 +195,13 @@ pub(crate) fn engine_config(
     Ok((facts, config))
 }
 
-/// `cwd`, the current directory, granted as the work folder of a command that has no `--work`: the folder a new session
-/// is recorded as started in.
-///
-/// # Errors
-///
-/// [`Failure::Work`] when the directory cannot be granted.
-pub(crate) fn grant_here(cwd: &Path) -> Result<WorkFolder, Failure> {
-    WorkFolder::new([cwd]).map_err(Failure::Work)
-}
-
 /// The project file as a new session of `policy` meets it: not looked for, or what the current directory's root holds
-/// under its name. A directory that cannot be read is a failure only when the file is looked for.
-fn read_project(policy: ProjectFile, cwd: &io::Result<PathBuf>) -> Result<Project, Failure> {
+/// under its name. A directory that cannot be used is a failure only when the file is looked for.
+fn read_project(policy: ProjectFile, cwd: &Current) -> Result<Project, Failure> {
     match policy {
         ProjectFile::Skip => Ok(Project::Skipped),
         ProjectFile::Read => {
-            let folder = cwd.as_ref().map_err(|error| {
-                Failure::CurrentDir(io::Error::new(error.kind(), error.to_string()))
-            })?;
+            let (folder, _) = cwd.required(Asker::Prompt)?;
             Presence::look(folder)
                 .map(Project::Looked)
                 .map_err(Failure::ProjectFile)
@@ -219,11 +209,7 @@ fn read_project(policy: ProjectFile, cwd: &io::Result<PathBuf>) -> Result<Projec
     }
 }
 
-fn load_source(
-    source: &RunSource,
-    input: Input<'_>,
-    cwd: &io::Result<PathBuf>,
-) -> Result<Script, Failure> {
+fn load_source(source: &RunSource, input: Input<'_>, cwd: &Current) -> Result<Script, Failure> {
     match source {
         RunSource::Script(path) => load_script(path),
         RunSource::Prompt {
@@ -263,13 +249,14 @@ fn run(
     }
     // Asked for once: for the project file a prompt reads, and for the folder the session records as the one it was
     // started in. A script never reads a file from it, so what a script sends does not depend on it; a directory that
-    // cannot be read stops only a run that needs it, and a run that does not records no folder (never a guess).
-    let cwd = here();
+    // cannot be used stops only a run that needs it, and a run that does not records no folder (R4 reason: the
+    // journal's absent folder is the named state `-` of `tongs sessions`, never a guess).
+    let cwd = Current::read(here);
     let script = load_source(&args.source, input, &cwd)?;
     let (facts, config) = engine_config(&settings, env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
-    let work = cwd.as_deref().ok().map(grant_here).transpose()?;
+    let work = cwd.work().cloned();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -47,7 +47,12 @@ memory, skills, plugins, schedules; launching an engine (the host does that and 
   the cost this design lowers. **Floor**: the cached tokens a fact backs; **verdict**: the floor beside what the engine
   reported (§4.3).
 
-## 3. Data model (journal format v1, frozen at M0)
+## 3. Data model (journal format v1)
+
+Format v1 grows by optional fields: a field a build knows reads as its default when the line has none (`tools`,
+`settings` and the first header's `folder` are such fields), and a build reads a field it does not know as an error by
+name (`unknown_field`), so a journal written with a later field asks for the newer tongs. A change that cannot be an
+optional field moves `v`, which a build that does not read it refuses as `unknown_version`.
 
 ### 3.1 Entries
 
@@ -73,8 +78,10 @@ are never on a path, so no branch reaches one.
 
 **The folder.** The first header (the root, `why: start`) records the work folder the session was started in, as
 `"folder":"<absolute path>"` after `why`: the first root of the work folder the host granted, which is absolute with its
-symlinks followed. It is written once, with the session; a reopen appends and never rewrites it, and a later header
-carries none (a journal that holds one on a header with a parent does not read: `malformed`). A session made with no
+symlinks followed. A journal's first line therefore holds the absolute path; the `~` that `tongs sessions` writes for the
+home folder is display only, never read back and never written. It is written once, with the session; a reopen appends
+and never rewrites it, and a later header carries none (a journal that holds one on a header with a parent does not
+read: `malformed`). A session made with no
 folder granted writes no key. A journal written before the field existed has no key, which reads as *unrecorded*
 (`Folder::Unrecorded`): never an empty text and never a folder guessed from where the journal lies. The folder is not
 part of any request, so no wire byte and no prefix digest moves. Format v1 stays v1: the field is optional on read,

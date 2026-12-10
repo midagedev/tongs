@@ -12,6 +12,7 @@
 //! - [`keys`]: who gets a key: the open prompt, then the running turn's cancel, then the composer (pure).
 //! - [`controller`]: the chat's state and rules, no I/O.
 //! - [`restore`]: a reopened session's transcript, replayed into the UI.
+//! - [`resume`]: the line the chat ends with, naming the command that opens its session again.
 //! - [`approver`]: the approver that asks the person through the UI.
 //! - [`term`]: the terminal's modes, size and input thread.
 //! - [`runtime`]: the loop that joins them.
@@ -24,6 +25,7 @@ mod keys;
 mod listing;
 mod map;
 mod restore;
+mod resume;
 mod runtime;
 mod term;
 #[cfg(test)]
@@ -49,13 +51,15 @@ use tongs_tui::{Held, Motion, Theme};
 pub(crate) use keys::KEYS;
 pub(crate) use map::under_home;
 
+use self::resume::Resume;
 use crate::app::project::Project;
 use crate::app::{Env, SESSIONS, engine_config};
 use crate::args::{ChatArgs, Opening, Placing, ProjectFile};
 use crate::config::{self, Setting};
 use crate::exit::Exit;
-use crate::failure::Failure;
-use crate::sessions;
+use crate::failure::{Asker, Failure};
+use crate::printed::Shell;
+use crate::sessions::{self, Admitted};
 use crate::state_dir::{self, Os};
 
 /// The variables a `shell` command gets, where set (design §7.5): never the whole environment.
@@ -170,7 +174,10 @@ pub(crate) fn home(env: Env<'_>) -> Option<String> {
 fn work_folder(given: Option<&Path>) -> Result<WorkFolder, Failure> {
     let path = match given {
         Some(path) => path.to_path_buf(),
-        None => std::env::current_dir().map_err(Failure::CurrentDir)?,
+        None => std::env::current_dir().map_err(|error| Failure::CurrentDir {
+            error,
+            asker: Asker::Chat,
+        })?,
     };
     WorkFolder::new([&path]).map_err(Failure::Work)
 }
@@ -179,9 +186,9 @@ fn work_folder(given: Option<&Path>) -> Result<WorkFolder, Failure> {
 enum Start {
     /// A new session, whose header's system text the project file may give.
     New(Project),
-    /// A session saved before: its header is in its journal and is not made again, so no project file is read for it
-    /// and this variant has nowhere to hold one.
-    Reopen(SessionId),
+    /// A session saved before, admitted to the work folder: its header is in its journal and is not made again, so no
+    /// project file is read for it and this variant has nowhere to hold one.
+    Reopen(Admitted),
 }
 
 /// How the session `opening` asks for begins: the project file read for a new one, the id parsed for a saved one and
@@ -191,8 +198,8 @@ enum Start {
 ///
 /// [`Failure::ProjectFile`] for a project file that is there and cannot be used; [`Failure::SessionId`] for an id that
 /// is not one; [`Failure::OtherFolder`] or [`Failure::FolderNotRecorded`] for a saved session that was not started in
-/// `work`'s folder, unless `--here` says to open it anyway; [`Failure::List`] or [`Failure::NoSessionToContinue`] for
-/// `--continue`.
+/// `work`'s folder, unless `--here` says to open it anyway, and [`Failure::Open`] for one whose journal cannot be read;
+/// [`Failure::List`] or [`Failure::NoSessionToContinue`] for `--continue`.
 fn start(
     opening: &Opening,
     project: ProjectFile,
@@ -208,10 +215,11 @@ fn start(
         Opening::Resume { id, placing } => {
             let id = id.parse::<SessionId>().map_err(Failure::SessionId)?;
             match placing {
-                Placing::HereAnyway => {}
-                Placing::OnlyHere => runtime.block_on(sessions::belongs_here(journal, id, work))?,
+                Placing::HereAnyway => Ok(Start::Reopen(Admitted::anyway(id))),
+                Placing::OnlyHere => runtime
+                    .block_on(sessions::belongs_here(journal, id, work))
+                    .map(Start::Reopen),
             }
-            Ok(Start::Reopen(id))
         }
         Opening::Continue => {
             let listed = runtime.block_on(sessions::read(journal))?;
@@ -221,6 +229,15 @@ fn start(
 }
 
 impl Start {
+    /// How the session was placed in the work folder: a new one is made in it, and a saved one was checked against it
+    /// or opened with `--here`.
+    const fn placing(&self) -> Placing {
+        match self {
+            Self::New(_) => Placing::OnlyHere,
+            Self::Reopen(admitted) => admitted.how(),
+        }
+    }
+
     /// The session this start gives on `harness`: a new one made with the project file's system text, or a saved one
     /// opened. With it, the transcript to replay and whether the session was reopened.
     ///
@@ -247,11 +264,13 @@ impl Start {
                 let session = harness.new_session(spec).await.map_err(Failure::Session)?;
                 Ok((session, restore::Replay::default(), Began::New))
             }
-            Self::Reopen(id) => {
+            Self::Reopen(admitted) => {
                 // The chat has sent the engine no request yet: it holds what the journal says.
-                let (session, replay, held) = runtime::open(harness, id, work.clone(), None)
-                    .await
-                    .map_err(Failure::Open)?;
+                let engine_holds = tree::held_by_engine(None, Some(admitted.session()));
+                let (session, replay, held) =
+                    runtime::open(harness, admitted, work.clone(), engine_holds)
+                        .await
+                        .map_err(Failure::Open)?;
                 Ok((session, replay, Began::Reopened(held)))
             }
         }
@@ -306,6 +325,8 @@ pub(crate) fn chat(
         &journal,
         &runtime,
     )?;
+    // How the session is placed in the work folder, for the line the chat ends with.
+    let placed = start.placing();
     let home = home(env);
     let folder = map::under_home(&root, home.as_deref());
     let look = look_of(env, theme, settings.reduced_motion)?;
@@ -316,7 +337,7 @@ pub(crate) fn chat(
         env: shell_env(env),
         ..ShellConfig::default()
     };
-    let (id, exit) = runtime.block_on(async {
+    let (first, (id, exit)) = runtime.block_on(async {
         let engine = OpenAi::connect(config).await.map_err(Failure::Connect)?;
         let engine_id = engine.id().clone();
         let store = Arc::new(DirStore::new(&journal));
@@ -347,6 +368,7 @@ pub(crate) fn chat(
         let (session, replay, began) = start.begin(&harness, &engine_id, names, &work).await?;
         // The tongs hold what the reopened session's own price says, the one its resume card says; a new session's hold
         // nothing.
+        let first = session.id();
         let (resumed, held) = match began {
             Began::New => (false, Held::Empty),
             Began::Reopened(held) => (true, held),
@@ -377,15 +399,19 @@ pub(crate) fn chat(
                 work,
             },
         };
-        Ok::<_, Failure>(runtime::run(live).await)
+        Ok::<_, Failure>((first, runtime::run(live).await))
     })?;
     // The id is printed whatever the chat's end, so a chat that failed can be reopened where it stopped; it is the
-    // session open at the end, which one chosen in the list may have taken the first's place as.
-    writeln!(
-        out,
-        "session {id}: resume it with `tongs chat --session {id}`"
-    )
-    .map_err(Failure::Output)?;
+    // session open at the end, which one chosen in the list may have taken the first's place as. A session chosen in
+    // the list is the work folder's own, so `--here` is repeated only for the one this chat opened with it.
+    let resume = Resume::after(
+        id,
+        first,
+        placed,
+        args.work.as_ref().map(|_| root.as_str()),
+        Shell::HOST,
+    );
+    writeln!(out, "{resume}").map_err(Failure::Output)?;
     exit.map_err(Failure::Chat)
 }
 

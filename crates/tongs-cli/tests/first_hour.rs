@@ -1234,3 +1234,175 @@ async fn a_session_written_before_folders_were_recorded_is_never_taken_for_this_
     );
     Ok(())
 }
+
+// ---- the current folder: what only records it does not need, and what reads it still names ----
+
+/// The request bodies of the chat requests `server` got, in order.
+fn bodies(server: &FakeServer) -> Vec<String> {
+    server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .map(|request| request.body)
+        .collect()
+}
+
+/// A script run from `dir` against `url` with the state directory of `place`.
+async fn script_from(place: &Place, url: &str, dir: &Path, more: &[&str]) -> Res<Ran> {
+    let (script, state) = (
+        at(place.tmp.path(), "s.txt")?,
+        at(place.tmp.path(), "state")?,
+    );
+    let mut words = vec![
+        "run",
+        "--endpoint",
+        url,
+        "--script",
+        &script,
+        "--state-dir",
+        &state,
+    ];
+    words.extend_from_slice(more);
+    run_in(
+        &words,
+        Setup {
+            dir: Some(dir),
+            ..Setup::default()
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn the_same_script_run_from_two_folders_sends_the_same_bytes_whether_or_not_one_holds_a_project_file()
+-> Res<()> {
+    // Review item 7 (2026-12-10): a script is the measuring tool, so its request must not depend on the folder it is run
+    // from. The two runs differ in the folder only: one holds an AGENTS.md (which a prompt would put in the system
+    // message), the other holds nothing; the bodies the server received are compared whole, byte for byte.
+    let server = FakeServer::start([Reply::text("ok"), Reply::text("ok")]).await?;
+    let place = Place::new()?;
+    place.project("House rules.\nBe terse.\n")?;
+    let bare = elsewhere(&place)?;
+    let with_file = place.work();
+    for dir in [&with_file, &bare] {
+        let ran = script_from(&place, &server.url(), dir, &[]).await?;
+        assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    }
+    let sent = bodies(&server);
+    assert_eq!(sent.len(), 2, "one request from each folder: {sent:?}");
+    assert!(
+        !sent[0].contains("House rules") && sent[0] == sent[1],
+        "the two folders' requests are the same bytes:\n{}\n{}",
+        sent[0],
+        sent[1]
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+/// A folder whose name is not UTF-8: a current directory that exists and cannot be a work folder (a work folder is
+/// recorded in a journal, and a journal is UTF-8 text).
+#[cfg(unix)]
+fn not_utf8_folder(place: &Place) -> Res<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let name = std::ffi::OsString::from_vec(b"not-utf8-\xff".to_vec());
+    let dir = place.tmp.path().join(name);
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// The first line of every journal in the place's state directory.
+#[cfg(unix)]
+fn first_lines(place: &Place) -> Res<Vec<String>> {
+    let mut lines = Vec::new();
+    for entry in fs::read_dir(place.tmp.path().join("state").join("sessions"))? {
+        let journal = fs::read_to_string(entry?.path().join("journal.jsonl"))?;
+        lines.push(journal.lines().next().ok_or("an empty journal")?.to_owned());
+    }
+    Ok(lines)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_current_folder_that_cannot_be_granted_stops_nothing_that_only_records_it_and_a_prompt_still_names_it()
+-> Res<()> {
+    // Review item 1 (2026-12-10): the current folder was read and granted by every command, so a directory with a name
+    // that is not UTF-8 made `tongs sessions` and a script run fail for a fact they only record or mark. Now: the list
+    // shows the sessions and marks none; a script run and a prompt with `--no-project-file` run and record no folder; a
+    // prompt that reads the folder's project file still refuses by name, and the server is not asked.
+    let server = FakeServer::start([Reply::text("a"), Reply::text("b"), Reply::text("c")]).await?;
+    let place = Place::new()?;
+    let bad = not_utf8_folder(&place)?;
+    let ran = place.prompt(&server.url(), "one", None, &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    let folder = canonical(&place.work())?;
+    let listed = sessions_from(&place, &bad).await?;
+    assert_eq!(listed.code, Some(0), "stderr: {}", listed.stderr);
+    assert!(
+        listed.stdout.contains(&format!("  {folder}  ")) && !listed.stdout.contains("(here)"),
+        "the list names the session's folder and marks nothing, where it cannot be known: {}",
+        listed.stdout
+    );
+    let ran = script_from(&place, &server.url(), &bad, &[]).await?;
+    assert_eq!(ran.code, Some(0), "a script run: stderr: {}", ran.stderr);
+    let ran = run_in(
+        &[
+            "run",
+            "--endpoint",
+            &server.url(),
+            "--state-dir",
+            &at(place.tmp.path(), "state")?,
+            "--no-project-file",
+            "-p",
+            "two",
+        ],
+        Setup {
+            dir: Some(&bad),
+            ..Setup::default()
+        },
+    )
+    .await?;
+    assert_eq!(ran.code, Some(0), "no project file: stderr: {}", ran.stderr);
+    let lines = first_lines(&place)?;
+    assert_eq!(lines.len(), 3, "three sessions: {lines:?}");
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.contains(r#""folder""#))
+            .count(),
+        1,
+        "only the run from a folder that could be granted recorded one; the two from the other record none: {lines:?}"
+    );
+    let before = bodies(&server).len();
+    let refused = place_prompt_from(&place, &server.url(), &bad).await?;
+    refusal(&refused, 64, "bad_root");
+    assert_eq!(
+        bodies(&server).len(),
+        before,
+        "a prompt that needs the folder is refused before the server is asked"
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+/// `tongs run -p` from `dir`, which reads the folder's project file.
+#[cfg(unix)]
+async fn place_prompt_from(place: &Place, url: &str, dir: &Path) -> Res<Ran> {
+    let state = at(place.tmp.path(), "state")?;
+    run_in(
+        &[
+            "run",
+            "--endpoint",
+            url,
+            "--state-dir",
+            &state,
+            "-p",
+            "three",
+        ],
+        Setup {
+            dir: Some(dir),
+            ..Setup::default()
+        },
+    )
+    .await
+}

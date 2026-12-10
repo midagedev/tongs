@@ -18,7 +18,8 @@ use crate::app::project::Presence;
 use crate::app::{Env, Here};
 use crate::args::ConfigArgs;
 use crate::exit::Exit;
-use crate::failure::Failure;
+use crate::failure::{Asker, Failure};
+use crate::printed::inert;
 use crate::state_dir::Os;
 
 /// The lines of `tongs config`, in order, with what each says; `mcp.NAME.…` repeats for each server. The table also
@@ -102,7 +103,10 @@ pub(crate) fn show(
             ..Flags::default()
         };
         let resolved = resolve(&loaded, &flags, env).map_err(Failure::ConfigFile)?;
-        let folder = here().map_err(Failure::CurrentDir)?;
+        let folder = here().map_err(|error| Failure::CurrentDir {
+            error,
+            asker: Asker::Config,
+        })?;
         let mut text = report(&loaded, &resolved, env);
         project_line(&mut text, &folder);
         text
@@ -111,21 +115,11 @@ pub(crate) fn show(
     Ok(Exit::Ok)
 }
 
-/// One `key value` line; `text` with a control character in it is written with that character escaped, so a line is
-/// always one line.
+/// One `key value` line; `text` with a control character in it is written with that character escaped
+/// ([`inert`]), so a line is always one line.
 fn line(out: &mut String, key: &str, text: &str) {
-    let shown: String = text
-        .chars()
-        .flat_map(|c| {
-            if c.is_control() {
-                c.escape_default().collect::<Vec<_>>()
-            } else {
-                vec![c]
-            }
-        })
-        .collect();
     // Writing to a `String` cannot fail.
-    writeln!(out, "{key} {shown}").ok();
+    writeln!(out, "{key} {}", inert(text)).ok();
 }
 
 /// The `project_file` line for the work folder `folder`: where its project file is, and what a new session would find:

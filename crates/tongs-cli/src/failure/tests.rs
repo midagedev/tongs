@@ -13,8 +13,9 @@ use tongs_core::ids::{EntryId, IdsError, SessionId};
 use tongs_core::run::{ConfigError, RunError, SessionError, Stop};
 use tongs_core::tools::ToolError;
 use tongs_core::units::Millis;
+use tongs_core::workfolder::{RootFault, WorkFolderError};
 
-use super::{Failure, KeyError, attributed, of_engine, of_status, with_flag};
+use super::{Asker, Failure, KeyError, attributed, of_engine, of_status, with_flag};
 use crate::app::{input, project};
 use crate::args::ArgError;
 use crate::config::{self, Origin, Var};
@@ -474,6 +475,13 @@ fn first_hour_failures() -> Vec<(Failure, Exit)> {
                 here: "/work/b".to_owned(),
             },
             Exit::Usage,
+        ),
+        (
+            Failure::CurrentDir {
+                error: io::Error::other("gone"),
+                asker: Asker::Prompt,
+            },
+            Exit::Config,
         ),
         (Failure::DumbTerminal { term: None }, Exit::Config),
         (
@@ -980,4 +988,88 @@ fn a_session_of_another_folder_or_of_none_is_refused_by_name_with_both_folders_a
             "session_folder_not_recorded: session {session} is older than the record of a session's folder, so it is not known to belong to /work/b — pass --here to open it in /work/b on purpose, or start a new session with `tongs chat`"
         )
     );
+}
+
+/// A folder as the disk can hold it: a line break, an escape sequence and a space in one name.
+const WILD: &str = "/work/a\nb\x1b[2J c";
+
+#[test]
+fn a_folder_in_a_refusal_is_one_inert_line_and_one_quoted_word_where_it_is_typed() {
+    let session = SessionId::from_bytes([0x0a; 16]);
+    let text = Failure::OtherFolder {
+        session,
+        recorded: WILD.to_owned(),
+        here: "/work/b\x07".to_owned(),
+    }
+    .to_string();
+    assert!(
+        !text.chars().any(char::is_control),
+        "a newline would end the one-line refusal and an escape would reach the terminal: {text:?}"
+    );
+    assert!(
+        text.contains("was started in /work/a\\nb\\u{1b}[2J c, not in /work/b\\u{7} —"),
+        "in the sentence the folders are written out: {text}"
+    );
+    assert!(
+        text.contains("(or pass --work $'/work/a\\nb\\x1b[2J c')"),
+        "and in the command the folder is one word the shell reads back whole: {text}"
+    );
+    let unrecorded = Failure::FolderNotRecorded {
+        session,
+        here: WILD.to_owned(),
+    }
+    .to_string();
+    assert!(
+        !unrecorded.chars().any(char::is_control) && unrecorded.contains("/work/a\\nb\\u{1b}[2J c"),
+        "the same for the session that records none: {unrecorded:?}"
+    );
+}
+
+#[test]
+fn a_folder_with_a_space_is_quoted_in_the_command_and_plain_in_the_sentence() {
+    let text = Failure::OtherFolder {
+        session: SessionId::from_bytes([0x0a; 16]),
+        recorded: "/work/my proj".to_owned(),
+        here: "/work/b".to_owned(),
+    }
+    .to_string();
+    assert!(
+        text.contains("run it from /work/my proj (or pass --work '/work/my proj'),"),
+        "a space would split the word of the command, not the sentence: {text}"
+    );
+}
+
+#[test]
+fn a_work_folder_refusal_with_a_control_character_in_the_folder_is_one_inert_line() {
+    let text = Failure::Work(WorkFolderError::BadRoot {
+        root: WILD.to_owned(),
+        why: RootFault::Missing,
+    })
+    .to_string();
+    assert!(
+        !text.chars().any(char::is_control) && text.contains("/work/a\\nb\\u{1b}[2J c"),
+        "the folder is written out, not printed raw: {text:?}"
+    );
+}
+
+#[test]
+fn a_current_directory_that_cannot_be_read_offers_what_the_command_that_asked_can_do() {
+    for (asker, offers, lacks) in [
+        (Asker::Chat, "pass --work DIR", "--no-project-file"),
+        (Asker::Prompt, "pass --no-project-file", "--work"),
+        (Asker::Config, "cd into a folder", "--work"),
+    ] {
+        let text = Failure::CurrentDir {
+            error: io::Error::other("gone"),
+            asker,
+        }
+        .to_string();
+        assert!(
+            text.starts_with("no_work_folder: ")
+                && text.contains("gone")
+                && text.contains(offers)
+                && !text.contains(lacks),
+            "{asker:?}: {text}"
+        );
+    }
 }

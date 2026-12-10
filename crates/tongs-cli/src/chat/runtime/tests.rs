@@ -85,3 +85,73 @@ fn a_panic_is_not_a_given_back_refusal_and_a_refusal_is_one_only_by_its_own_type
     );
     assert!(!ChatError::Input(given_back()).is_given_back());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_session_opens_only_as_an_admitted_one_with_its_replay_and_the_held_the_caller_decided()
+ {
+    use tongs_core::engine::CancellationToken;
+    use tongs_core::run::{SessionSpec, UserInput};
+    use tongs_fake::{FakeServer, Profile, Reply};
+
+    use crate::chat::tests::journals::{Dir, harness};
+
+    // Written before the run: with the reuse fact `live-append:1` the tip of a one-turn session re-reads its answer, so the
+    // picture is cold whether or not the engine still holds the session (the two rows measured at the start of the round
+    // that moved the decision here: a count above zero is cold under both); with no reuse fact the core reports no count,
+    // and the picture is unknown under both. What the decision (`engine_holds`) changes is pinned where it is made: the
+    // controller's test of the opening action, and `held_by_price`'s table for the warm row.
+    // One session for each row: a session just opened is still held (its lock is let go on a later turn of the
+    // runtime), so it is not opened twice in one test.
+    for (name, reuse, engine_holds, expected) in [
+        ("open-cold-held", Some("live-append:1"), true, Held::Cold),
+        (
+            "open-cold-elsewhere",
+            Some("live-append:1"),
+            false,
+            Held::Cold,
+        ),
+        ("open-unknown-held", None, true, Held::Unknown),
+        ("open-unknown-elsewhere", None, false, Held::Unknown),
+    ] {
+        let dir = Dir::new(name);
+        let fake = FakeServer::builder(Profile::Slot)
+            .replies([Reply::text("First.")])
+            .start()
+            .await
+            .unwrap();
+        let (harness, _store, _engine) = harness(&dir.0, &fake, reuse).await;
+        let work = WorkFolder::new([dir.0.join("work")]).unwrap();
+        let made = harness
+            .new_session(SessionSpec::new().work(work.clone()))
+            .await
+            .unwrap();
+        made.prompt(UserInput::typed("one"), CancellationToken::new())
+            .await
+            .unwrap();
+        let id = made.id();
+        drop(made);
+        // The session that asked is let go by the tasks of its turn on a later turn of the runtime, so the open waits
+        // for the lock (bounded: two seconds) and refuses with whatever else it meets.
+        let mut opened = None;
+        for _ in 0..200 {
+            match open(&harness, Admitted::anyway(id), work.clone(), engine_holds).await {
+                Err(SessionError::Locked { .. }) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                other => {
+                    opened = Some(other);
+                    break;
+                }
+            }
+        }
+        let (opened, replay, held) = opened
+            .unwrap_or_else(|| panic!("{name}: the session was still locked after two seconds"))
+            .unwrap_or_else(|error| panic!("{name}: the open is refused: {error}"));
+        assert_eq!(opened.id(), id, "{name}: the session the admission names");
+        assert!(
+            !replay.messages.is_empty(),
+            "{name}: the transcript it replays holds the turn"
+        );
+        assert_eq!(held, expected, "{name}: the opening's picture");
+    }
+}

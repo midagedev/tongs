@@ -101,6 +101,7 @@ use super::map::{Mapper, Now, move_read_event, refusal_of};
 use super::restore::Replay;
 use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
 use crate::exit::Exit;
+use crate::sessions::Admitted;
 
 /// The shortest time between two frames: about 60 a second (design §11.4).
 // PIN(2026-12-09): design value, design §11.4 ("capped near 60 a second"); the same cap as tongs-tui's demo runtime.
@@ -159,11 +160,12 @@ pub(crate) enum Action {
     /// Open `session` in place of the one open now (`Harness::open_session_with`), with its transcript and what the
     /// engine holds of it.
     Open {
-        /// The session.
-        session: SessionId,
-        /// The session whose request the chat sent the engine last, if any: once that is another session's, the
-        /// opened one's floor is gone.
-        sent: Option<SessionId>,
+        /// The session, admitted to this folder: no opening takes a bare id.
+        session: Admitted,
+        /// Whether the engine may still hold what the session's journal says ([`held_by_engine`]): false once the
+        /// chat sent the engine another session's request, when the opened one's floor is gone. Decided here, where
+        /// the tests pin it; the runtime carries it into the opening's picture.
+        engine_holds: bool,
     },
     /// Write these bytes outside a frame: the bell, a clipboard copy.
     Bytes(Vec<u8>),
@@ -273,8 +275,8 @@ struct Here {
     tip: Option<EntryId>,
     /// The row a done move owes: the next request's end draws it.
     paying: Option<Owed>,
-    /// The session of each card of the last list, by card id.
-    listed: Vec<SessionId>,
+    /// The session of each card of the last list, by card id, admitted to this folder by the list's own check.
+    listed: Vec<Admitted>,
     /// Whether a tree was read in this session.
     read: TreeRead,
 }
@@ -1276,16 +1278,27 @@ impl Controller {
                 Some((at, from_turn)) => self.retry(at, from_turn, waiting),
                 None => self.refuse(waiting),
             },
-            Want::Open(session) => match &mut self.out {
-                Out::Live(_) => {
-                    self.actions.push(Action::Open {
-                        session,
-                        sent: self.sent,
-                    });
-                    self.out = Out::Open(waiting);
+            // The press bound a session by its id; an opening takes only one of the admitted list, found again as it is
+            // now (as a node is for `Want::Go`): one the list no longer holds means nothing now.
+            Want::Open(session) => {
+                let admitted = self
+                    .here
+                    .listed
+                    .iter()
+                    .copied()
+                    .find(|admitted| admitted.session() == session);
+                match (&self.out, admitted) {
+                    (Out::Live(_), Some(admitted)) => {
+                        self.actions.push(Action::Open {
+                            session: admitted,
+                            engine_holds: held_by_engine(self.sent, Some(admitted.session())),
+                        });
+                        self.out = Out::Open(waiting);
+                    }
+                    (Out::Live(_), None) => self.refuse(waiting),
+                    (Out::Open(_) | Out::Ended(_), Some(_) | None) => {}
                 }
-                Out::Open(_) | Out::Ended(_) => {}
-            },
+            }
         }
     }
 
@@ -1574,7 +1587,7 @@ impl Controller {
             .ok()
             .and_then(|place| self.here.listed.get(place).copied());
         match chosen {
-            Some(session) => self.ask_for(Want::Open(session)),
+            Some(admitted) => self.ask_for(Want::Open(admitted.session())),
             None => self.bell(),
         }
     }

@@ -5,7 +5,9 @@ use tongs_core::tree::{Listed, SessionCard};
 use tongs_core::units::{Bytes, UnixMillis};
 use tongs_core::workfolder::WorkFolder;
 
-use super::{Viewpoint, latest, line, utc};
+use super::{Admitted, Refused, Viewpoint, belongs_here, latest, line, utc};
+use crate::app::tests::dir::TempDir;
+use crate::args::Placing;
 use crate::exit::Exit;
 use crate::failure::Failure;
 
@@ -94,21 +96,23 @@ const fn counts(elsewhere: usize, unrecorded: usize, unreadable: usize) -> Count
 
 /// The session `latest` picks, or the counts its refusal carries.
 fn picked(listed: &[Listed]) -> Result<SessionId, Counts> {
-    latest(listed, &here()).map_err(|failure| {
-        let Failure::NoSessionToContinue {
-            elsewhere,
-            unrecorded,
-            unreadable,
-        } = failure
-        else {
-            panic!("another failure: {failure}")
-        };
-        Counts {
-            elsewhere,
-            unrecorded,
-            unreadable,
-        }
-    })
+    latest(listed, &here())
+        .map(Admitted::session)
+        .map_err(|failure| {
+            let Failure::NoSessionToContinue {
+                elsewhere,
+                unrecorded,
+                unreadable,
+            } = failure
+            else {
+                panic!("another failure: {failure}")
+            };
+            Counts {
+                elsewhere,
+                unrecorded,
+                unreadable,
+            }
+        })
 }
 
 /// Every order the `n` places can be taken in.
@@ -341,4 +345,110 @@ fn a_list_run_where_the_current_folder_cannot_be_read_names_the_folders_and_mark
 /// The text of the folder `mine()` records.
 fn mine_text() -> String {
     here().start().unwrap().to_string()
+}
+
+/// The card of a session `listed` holds.
+fn card_of(listed: &Listed) -> &SessionCard {
+    listed.card.as_ref().expect("a readable session")
+}
+
+#[test]
+fn a_session_is_admitted_by_its_own_folder_and_by_nothing_else_but_here() {
+    let work = here();
+    let mine = used(1, 1_000, 1);
+    let admitted =
+        Admitted::of(card_of(&mine), &work).expect("a session of this folder is admitted");
+    assert_eq!(
+        (admitted.session(), admitted.how()),
+        (id(1), Placing::OnlyHere),
+        "the check admits the session its card names, as checked"
+    );
+    let elsewhere = started_in(other(), 2, 1_000, 1);
+    assert_eq!(
+        Admitted::of(card_of(&elsewhere), &work),
+        Err(Refused::Elsewhere(&FolderPath::new("/work/other").unwrap())),
+        "another folder's session is refused, naming the folder it was started in"
+    );
+    let unrecorded = started_in(Folder::Unrecorded, 3, 1_000, 1);
+    assert_eq!(
+        Admitted::of(card_of(&unrecorded), &work),
+        Err(Refused::Unrecorded),
+        "a journal that records no folder is not known to belong here"
+    );
+    let anyway = Admitted::anyway(id(2));
+    assert_eq!(
+        (anyway.session(), anyway.how()),
+        (id(2), Placing::HereAnyway),
+        "`--here` is the one way round the check, and it says so in what it builds"
+    );
+    assert_ne!(
+        anyway,
+        Admitted::of(card_of(&started_in(mine_folder_of(&work), 2, 1, 1)), &work)
+            .expect("admitted"),
+        "the same session admitted by the check and by `--here` are not the same value: how it was admitted is part of it"
+    );
+}
+
+/// The folder `work` starts in, as a journal records it.
+fn mine_folder_of(work: &WorkFolder) -> Folder {
+    Folder::started_in(work)
+}
+
+#[test]
+fn continue_admits_the_session_it_found_as_checked() {
+    let found = latest(&[used(1, 1_000, 1), used(2, 5_000, 1)], &here()).expect("a session");
+    assert_eq!(
+        (found.session(), found.how()),
+        (id(2), Placing::OnlyHere),
+        "`--continue` hands the opening a session admitted by the check, never a bare id"
+    );
+}
+
+#[tokio::test]
+async fn a_journal_that_cannot_be_read_is_the_opens_named_failure_and_not_a_pass() {
+    let dir = TempDir::new("belongs-unreadable");
+    let sessions = dir.path().join("sessions");
+    let empty = id(7);
+    std::fs::create_dir_all(sessions.join(empty.to_string())).unwrap();
+    std::fs::write(sessions.join(empty.to_string()).join("journal.jsonl"), "").unwrap();
+    for (what, session, expected) in [
+        ("a journal with no whole line", empty, Exit::CantCreate),
+        ("no journal at all", id(8), Exit::Usage),
+    ] {
+        let refused = belongs_here(&sessions, session, &here()).await;
+        assert!(
+            matches!(refused, Err(Failure::Open(_))),
+            "{what}: the check cannot say the session belongs here, so the open's own refusal is the answer: {refused:?}"
+        );
+        assert_eq!(
+            refused.err().map(|failure| failure.exit()),
+            Some(expected),
+            "{what}: and it is the exit code the open gives for the same journal ({expected:?})"
+        );
+    }
+}
+
+#[test]
+fn the_list_line_is_one_inert_line_whatever_the_folder_and_the_title_hold() {
+    let wild = Folder::At(FolderPath::new("/work/a\nb\x1b[2Jc").unwrap());
+    let mut listed = started_in(wild, 1, 1_000, 1);
+    if let Ok(card) = &mut listed.card {
+        card.title = "red \x1b[31mtitle\x07".to_owned();
+    }
+    let work = here();
+    let text = line(
+        &listed,
+        &Viewpoint {
+            work: Some(&work),
+            home: None,
+        },
+    );
+    assert!(
+        !text.chars().any(char::is_control),
+        "a line break would make two lines of one session and an escape would reach the terminal: {text:?}"
+    );
+    assert!(
+        text.contains("  /work/a\\nb\\u{1b}[2Jc  red \\u{1b}[31mtitle\\u{7}"),
+        "the folder and the title are written out, through the one owner of that: {text}"
+    );
 }

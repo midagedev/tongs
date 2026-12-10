@@ -122,7 +122,8 @@ name_type!(
 name_type!(
     /// A work folder as a journal records it (design §3.1): the absolute path a session's tools were rooted at when it
     /// was made, as [`crate::workfolder::WorkFolder`] holds it (symlinks followed). The text is kept as recorded and
-    /// compared as text: the folder it names may no longer exist.
+    /// compared as text: the folder it names may no longer exist. [`FolderPath::new`] is the one way to make one, for
+    /// a journal read and for a work folder granted alike, so a folder that is written reads back.
     FolderPath,
     "folder path",
     "an absolute path: it starts with `/` or `\\`, or with a drive letter, `:` and a separator, and holds no NUL",
@@ -134,14 +135,6 @@ name_type!(
         (text.starts_with(['/', '\\']) || drive) && !text.contains('\0')
     }
 );
-
-impl FolderPath {
-    /// The path of a granted root, which is absolute by the grant's own check: the proof is the
-    /// [`crate::workfolder::WorkFolder`] that holds it, so nothing checks it again.
-    pub(crate) const fn granted(root: String) -> Self {
-        Self(root)
-    }
-}
 
 #[cfg(test)]
 mod tests {

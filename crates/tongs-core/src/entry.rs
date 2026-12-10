@@ -226,7 +226,11 @@ pub struct HeaderEntry {
     /// one: it is written once, with the session, and a later header leaves the field out. A journal written before
     /// the field existed has none and reads as [`Folder::Unrecorded`]; a journal that holds a folder on a header with a
     /// parent does not read ([`FormatError::Malformed`]).
-    #[serde(default, skip_serializing_if = "Folder::is_unrecorded")]
+    #[serde(
+        default,
+        skip_serializing_if = "Folder::is_unrecorded",
+        with = "folder::wire"
+    )]
     pub folder: Folder,
 }
 

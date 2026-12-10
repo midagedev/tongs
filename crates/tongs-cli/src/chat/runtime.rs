@@ -46,10 +46,9 @@ use super::restore::{self, Replay};
 #[cfg(debug_assertions)]
 use super::term::Seam;
 use super::term::{Input, Read, Terminal};
-use super::tree::{
-    Moved, Refreshed, elsewhere, held_by_engine, one_state, refreshed, reopened_held,
-};
+use super::tree::{Moved, Refreshed, elsewhere, one_state, refreshed, reopened_held};
 use crate::exit::Exit;
+use crate::sessions::Admitted;
 
 /// How long a run whose token fired (a stop, a quit) may take to end before its future is dropped (the journal is
 /// repaired at the next open, design §6.2).
@@ -129,8 +128,10 @@ impl Saved {
     }
 }
 
-/// Opens session `id` with `work`'s folders granted, and the transcript it replays: the same for `--session` and for a
-/// session chosen in the list.
+/// Opens the admitted session with `work`'s folders granted, and the transcript it replays: the same for `--session` and
+/// for a session chosen in the list. It takes no bare id: the folder check is the type of its argument. `engine_holds`
+/// is whether the engine may still hold what the session's journal says; the caller decides it
+/// ([`held_by_engine`](super::tree::held_by_engine)) and this only carries it into the opening's picture.
 ///
 /// # Errors
 ///
@@ -138,15 +139,15 @@ impl Saved {
 /// journal's errors.
 pub(crate) async fn open(
     harness: &Harness,
-    id: SessionId,
+    admitted: Admitted,
     work: WorkFolder,
-    sent: Option<SessionId>,
+    engine_holds: bool,
 ) -> Result<(Session, Replay, Held), SessionError> {
-    let session = harness.open_session_with(&id, work).await?;
+    let session = harness.open_session_with(&admitted.session(), work).await?;
     let replay = restore::replay(session.tree()?.tree());
     // The opening's picture and its resume card read one price: what the engine holds of this session now, with its
     // floor gone once the chat sent the engine another session's request.
-    let held = reopened_held(&session, held_by_engine(sent, Some(id)))?;
+    let held = reopened_held(&session, engine_holds)?;
     Ok((session, replay, held))
 }
 
@@ -484,10 +485,15 @@ fn act(
                 let saved = saved.clone();
                 tasks.spawn(async move { Done::Listed(saved.list(current, sent).await) });
             }
-            Action::Open { session: id, sent } => {
+            Action::Open {
+                session: admitted,
+                engine_holds,
+            } => {
                 let saved = saved.clone();
                 tasks.spawn(async move {
-                    Done::Opened(open(&saved.harness, id, saved.work.clone(), sent).await)
+                    Done::Opened(
+                        open(&saved.harness, admitted, saved.work.clone(), engine_holds).await,
+                    )
                 });
             }
             Action::Bytes(bytes) => terminal.write(&bytes).map_err(ChatError::Terminal)?,
