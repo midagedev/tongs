@@ -20,21 +20,30 @@
 //!   unreadable call, lost events) ends the UI's turn, so the turn is shown again after it: the run stays stoppable
 //!   and a message sent meanwhile is queued, not sent beside it.
 //! - **Quitting** fires the run's token and ends the chat only when the run has ended, so the journal is whole; with
-//!   no run on, the chat ends at once and reads nothing more.
+//!   no run on (or one asked that the runtime has not taken, which is withdrawn), the chat ends at once and reads
+//!   nothing more. A quit key is never held behind what waits: it is judged against the screen as it stands.
+//! - **No key is lost to timing.** A move or an opening asked while something is out that it must not start beside
+//!   (a tree read, a run whose end is drawn and whose future has not returned, an opening) waits in one slot and goes
+//!   once nothing is out, checked against the tree and the list as they are then; what the terminal sends after it
+//!   waits with it. The bell rings for a request wrong in itself (a turn running on screen, nowhere to go, nothing to
+//!   retry), never for one that came a moment early.
 //! - **Frames**: every message marks the screen dirty, and a frame is drawn at most once per [`FRAME_MS`]: a burst of
 //!   deltas or keys costs one frame.
 //! - **The tree** is read again after every run and after a move that stands somewhere (a refresh, off the loop's
 //!   thread: prices are a walk of the whole journal); one read is out at a time, and one asked for meanwhile follows
-//!   it. A move (switch, branch) starts only with nothing out. An edit runs at once on the head its move made; a retry
-//!   sends its request again there, and a switch or a branch waits for the read that draws it (the UI's switch line,
-//!   then the path it went to past where it parts from the one on screen). What the terminal sends while a switch, a
-//!   branch or a retry is out waits until it is drawn, so a message typed meanwhile is drawn below it.
-//! - **Other sessions** (Ctrl-O): the list is read with nothing out and opens unless something started meanwhile;
-//!   Enter opens the chosen session in place of this one (its header, transcript and resume card, as `--session`
-//!   draws them), and a refusal leaves this one as it was. What the terminal sends while it opens waits for it, so a
-//!   message typed meanwhile follows the opened transcript and goes to the opened session. The chat remembers whose
-//!   request it sent the engine last: once that is another session's, the open session's floors are gone
-//!   ([`super::tree::elsewhere`]).
+//!   it; one asked while a run or a move holds the session is owed to its end, so a read never races a move for the
+//!   session (an edit sent behind a run branches first, and the read follows the branch). A move (switch, branch)
+//!   starts only with nothing out. An edit runs at once on the head its move made; a retry sends its request again
+//!   there, and a switch or a branch waits for the read that draws it (the UI's switch line, then the path it went to
+//!   past where it parts from the one on screen). What the terminal sends while a switch, a branch or a retry is out
+//!   waits until it is drawn, so a message typed meanwhile is drawn below it.
+//! - **Other sessions** (Ctrl-O): the list is read at once, beside whatever is out (it reads only other sessions),
+//!   and opens when it lands unless a key came after the Ctrl-O: until the list is on screen the keys are the
+//!   composer's. Enter opens the chosen session in place of this one once nothing is out (its header, transcript and
+//!   resume card, as `--session` draws them), and a refusal leaves this one as it was. What the terminal sends while
+//!   it opens waits for it, so a message typed meanwhile follows the opened transcript and goes to the opened
+//!   session. The chat remembers whose request it sent the engine last: once that is another session's, the open
+//!   session's floors are gone ([`super::tree::elsewhere`]).
 //! - **The clock**: the UI's instants are the runtime's plus a shift that grows by each replayed transcript's span, so
 //!   a transcript played into the live UI keeps its own durations and the clock never goes back.
 //! - **What a move cost**: a move that is done (a switch, a branch, an edit, a retry) or a session opened again with
@@ -58,8 +67,8 @@ use tongs_tui::{
 };
 
 use self::job::{
-    Cancel, Draw, Edit, Job, List, Move, Out, Owed, Question, Reads, Request, Run, Shows, Start,
-    Then, Waiting,
+    Cancel, Draw, Edit, Job, Lanes, List, Move, Out, Owed, Pending, Question, Reads, Request, Run,
+    Shows, Start, Then, Waiting, Want,
 };
 use super::approver::Ask;
 use super::keys::{self, Facts, Route};
@@ -128,6 +137,21 @@ pub(crate) enum Action {
     Bytes(Vec<u8>),
 }
 
+impl Action {
+    /// Whether this starts a run.
+    const fn runs(&self) -> bool {
+        match self {
+            Action::Prompt { .. } | Action::Resume { .. } => true,
+            Action::Branch { .. }
+            | Action::Switch { .. }
+            | Action::Refresh { .. }
+            | Action::List { .. }
+            | Action::Open { .. }
+            | Action::Bytes(_) => false,
+        }
+    }
+}
+
 /// How a run's task ended.
 #[derive(Debug)]
 pub(crate) enum Finish {
@@ -144,6 +168,15 @@ enum Begin {
     Message(String),
     /// The active path's last request, sent again (a retry): the UI is told a turn started, as nothing was echoed.
     Again,
+}
+
+/// What becomes of an edit that waited for a tree read once it lands.
+#[derive(Clone, Copy)]
+enum Edits {
+    /// It goes on: its branch starts, or it waits again for a read asked again.
+    Go,
+    /// The read failed and its refusal row ended the edit's turn on screen: it is dropped, unsent.
+    Drop,
 }
 
 /// Where what the terminal sends goes now.
@@ -171,12 +204,41 @@ pub(crate) struct Opening {
     pub(crate) resumed: bool,
 }
 
+/// What belongs to the session open now: made whole when one opens, so nothing of the one it replaces stays.
+#[derive(Debug)]
+struct Here {
+    /// What the session's events become on screen.
+    mapper: Mapper,
+    /// The tree the overlay shows, and what its nodes do.
+    shown: Shown,
+    /// The tip of the path on screen, as the last refresh read it: where a move starts from.
+    tip: Option<EntryId>,
+    /// The row a done move owes: the next request's end draws it.
+    paying: Option<Owed>,
+    /// The session of each card of the last list, by card id.
+    listed: Vec<SessionId>,
+}
+
+impl Here {
+    /// A session nothing of which is on screen yet; folders on its approval cards are written under `home` as `~`.
+    fn new(home: Option<String>) -> Self {
+        Self {
+            mapper: Mapper::new(home),
+            shown: Shown::default(),
+            tip: None,
+            paying: None,
+            listed: Vec::new(),
+        }
+    }
+}
+
 /// The chat's state and rules.
 #[derive(Debug)]
 pub(crate) struct Controller {
     ui: Ui,
     pacer: Pacer,
-    mapper: Mapper,
+    /// What belongs to the session open now.
+    here: Here,
     /// What is out: the live session's lanes, an opening, or the chat's end.
     out: Out,
     /// What the runtime must do.
@@ -187,12 +249,6 @@ pub(crate) struct Controller {
     shift: u64,
     /// The runtime's last instant.
     last: Mono,
-    /// The tree the overlay shows, and what its nodes do.
-    shown: Shown,
-    /// The tip of the path on screen, as the last refresh read it: where a move starts from.
-    tip: Option<EntryId>,
-    /// The row a done move owes: the next request's end draws it.
-    paying: Option<Owed>,
     /// The header the chat opened with, drawn again above a session opened from the list.
     header: Option<UiEvent>,
     /// The person's home folder, which folders on approval cards are written under as `~`.
@@ -201,8 +257,6 @@ pub(crate) struct Controller {
     current: Option<SessionId>,
     /// The session whose request the chat sent the engine last: the engine holds no other session's floor.
     sent: Option<SessionId>,
-    /// The session of each card of the last list, by card id.
-    listed: Vec<SessionId>,
 }
 
 impl Controller {
@@ -211,20 +265,16 @@ impl Controller {
         Self {
             ui: Ui::new(config),
             pacer: Pacer::new(FRAME_MS),
-            mapper: Mapper::new(None),
+            here: Here::new(None),
             out: Out::default(),
             actions: Vec::new(),
             scratch: Vec::new(),
             shift: 0,
             last: Mono(0),
-            shown: Shown::default(),
-            tip: None,
-            paying: None,
             header: None,
             home: None,
             current: None,
             sent: None,
-            listed: Vec::new(),
         }
     }
 
@@ -240,7 +290,7 @@ impl Controller {
     /// card for a reopened one). The one way in for the session the chat starts with and one chosen in the list.
     fn enter(&mut self, session: SessionId, replay: Replay, resumed: bool, at: Mono) {
         self.current = Some(session);
-        self.mapper = Mapper::new(self.home.clone());
+        self.here = Here::new(self.home.clone());
         if let Some(header) = self.header.clone() {
             self.show(header);
         }
@@ -293,28 +343,35 @@ impl Controller {
     }
 
     /// Where what the terminal sends goes now: it waits while a session opens, while a switch, a branch or a retry is
-    /// out, and while the read that draws a switch or a branch is; after the chat's end it goes nowhere.
+    /// out, while the read that draws a switch or a branch is, and while a move or an opening the person asked waits
+    /// to start; after the chat's end it goes nowhere.
     fn inbox(&mut self) -> Inbox<'_> {
         let lanes = match &mut self.out {
             Out::Live(lanes) => lanes,
             Out::Open(waiting) => return Inbox::Waits(waiting),
             Out::Ended(_) => return Inbox::Shut,
         };
-        let waiting = match &mut lanes.job {
+        let Lanes {
+            job,
+            reads,
+            list: _,
+            pending,
+        } = &mut **lanes;
+        let waiting = match job {
             Job::Move(Move {
                 then: Then::Stand(waiting) | Then::Resume { waiting, .. },
                 ..
             }) => Some(waiting),
-            Job::Run(run) => match run.owed.as_mut().and_then(Request::waiting) {
-                Some(waiting) => Some(waiting),
-                None => lanes.reads.waiting(),
-            },
             Job::Idle
+            | Job::Run(_)
             | Job::Edit(_)
             | Job::Move(Move {
                 then: Then::Send(_),
                 ..
-            }) => lanes.reads.waiting(),
+            }) => match reads.waiting() {
+                Some(waiting) => Some(waiting),
+                None => pending.waiting(),
+            },
         };
         match waiting {
             Some(waiting) => Inbox::Waits(waiting),
@@ -322,23 +379,34 @@ impl Controller {
         }
     }
 
-    /// A message from the terminal: a key, a paste, a resize or a focus change.
+    /// A message from the terminal: a key, a paste, a resize or a focus change. A quit is never held behind what
+    /// waits: it is judged against the screen as it stands (which shows none of what waits) and ends the chat as a
+    /// signal does. A key or a paste withdraws a list not yet on screen: until it is, keys are the composer's.
     pub(crate) fn input(&mut self, message: Msg) {
-        match self.inbox() {
-            Inbox::Now => {}
-            Inbox::Waits(waiting) => {
+        let quits = self.quits(&message);
+        match (self.inbox(), quits) {
+            (Inbox::Now, false | true) => {}
+            (Inbox::Waits(waiting), false) => {
                 waiting.push(message);
                 return;
             }
-            Inbox::Shut => return,
+            (Inbox::Waits(_), true) => {
+                self.quit(Exit::Ok);
+                self.pacer.mark_dirty();
+                return;
+            }
+            (Inbox::Shut, false | true) => return,
         }
         let route = match &message {
-            Msg::Key(key) => keys::route(*key, self.facts()),
-            Msg::Event(_)
-            | Msg::Paste { .. }
-            | Msg::Resize { .. }
-            | Msg::Tick { .. }
-            | Msg::Focus { .. } => Route::Ui,
+            Msg::Key(key) => {
+                self.withdraw_list();
+                keys::route(*key, self.facts())
+            }
+            Msg::Paste { .. } => {
+                self.withdraw_list();
+                Route::Ui
+            }
+            Msg::Event(_) | Msg::Resize { .. } | Msg::Tick { .. } | Msg::Focus { .. } => Route::Ui,
         };
         match route {
             Route::Ui => {
@@ -348,11 +416,34 @@ impl Controller {
             Route::Retry(node) => {
                 // The tree is open (the route read its selection): Esc closes it and decides nothing.
                 drop(self.ui.apply(Msg::Key(Key::plain(KeyCode::Esc))));
-                self.retry(node);
+                self.ask_for(Want::Retry(node));
             }
             Route::Quit => self.quit(Exit::Ok),
         }
         self.pacer.mark_dirty();
+    }
+
+    /// Whether `message` ends the chat as it comes: a second Ctrl-C while a cancel lands, or a key the UI quits on as
+    /// the screen stands (Ctrl-D, or Ctrl-C, on the empty composer it shows).
+    fn quits(&self, message: &Msg) -> bool {
+        match message {
+            Msg::Key(key) => {
+                keys::route(*key, self.facts()) == Route::Quit || self.ui.state().quits(*key)
+            }
+            Msg::Event(_)
+            | Msg::Paste { .. }
+            | Msg::Resize { .. }
+            | Msg::Tick { .. }
+            | Msg::Focus { .. } => false,
+        }
+    }
+
+    /// A key came: a list asked for and not yet on screen is not shown when it lands.
+    fn withdraw_list(&mut self) {
+        match &mut self.out {
+            Out::Live(lanes) => lanes.list = lanes.list.key(),
+            Out::Open(_) | Out::Ended(_) => {}
+        }
     }
 
     /// Hands what the terminal sent while a job drew to the UI, in order, as if it came now.
@@ -383,7 +474,7 @@ impl Controller {
         // The core sends a move's event only between runs, from the move's job; with no move out it has nothing to
         // tell.
         let held = self.held();
-        if let (Some(moved), Out::Live(lanes)) = (Moved::of(event, self.tip), &mut self.out)
+        if let (Some(moved), Out::Live(lanes)) = (Moved::of(event, self.here.tip), &mut self.out)
             && let Job::Move(out) = &mut lanes.job
         {
             out.moved = Some(match moved {
@@ -397,17 +488,18 @@ impl Controller {
         // The first request's end after a move pays its row, from that request's own counts or with none. Lost events
         // may have held that end: a later request never stands in for it.
         if matches!(event, Event::Lagged { .. }) {
-            self.paying = None;
+            self.here.paying = None;
         }
         let read = if let Event::TurnEnded { usage, .. } = event {
-            self.paying
+            self.here
+                .paying
                 .take()
                 .and_then(|owed| move_read_event(owed.what, owed.quoted, usage))
         } else {
             None
         };
         let mut mapped = mem::take(&mut self.scratch);
-        self.mapper.map(event, now, &mut mapped);
+        self.here.mapper.map(event, now, &mut mapped);
         mapped.extend(read);
         // A refusal row ends the UI's turn, but an unreadable call or lost events do not end the core's run: it asks
         // the model again. The turn goes on on screen too, so Esc still stops it and Enter still queues.
@@ -461,14 +553,14 @@ impl Controller {
     }
 
     /// The run is over and every event it sent has been read: its future returned, or it was dropped at the end of
-    /// its grace. The UI's turn ends, or what the person sent after it starts; the tree is read again.
+    /// its grace. The UI's turn ends, or what the person sent after it starts; the tree is read again once nothing
+    /// holds the session (after the edit's branch, or the next message's run), and then what waited for it goes.
     pub(crate) fn run_done(&mut self, finish: Finish) {
         let Run {
             start,
             cancel,
             question: _,
             shows,
-            owed,
         } = match &mut self.out {
             Out::Live(lanes) => match mem::take(&mut lanes.job) {
                 Job::Run(run) => run,
@@ -491,16 +583,20 @@ impl Controller {
             Cancel::Armed(_) | Cancel::Fired => false,
         };
         match (finish, start) {
-            // Refused before the run began (busy, a journal that cannot be read): no event says so.
-            (Finish::Returned(Err(error)), Start::Spawned) => {
+            // Refused before the run began (busy, a journal that cannot be read): no event says so. (The runtime
+            // reports the end of a run it took, so one still asked is one it spawned.)
+            (Finish::Returned(Err(error)), Start::Asked | Start::Spawned) => {
                 self.show(refusal_of(&Refusal::of(&error)));
             }
-            (Finish::Returned(Ok(_)), Start::Spawned | Start::Started)
+            (Finish::Returned(Ok(_)), Start::Asked | Start::Spawned | Start::Started)
             | (Finish::Returned(Err(_)), Start::Started) => {}
-            (Finish::Dropped, Start::Spawned | Start::Started) => self.show(UiEvent::Refusal {
-                reason: "dropped: the run did not end after its cancel and was dropped".to_owned(),
-                next_step: "the session's next message repairs its journal first".to_owned(),
-            }),
+            (Finish::Dropped, Start::Asked | Start::Spawned | Start::Started) => {
+                self.show(UiEvent::Refusal {
+                    reason: "dropped: the run did not end after its cancel and was dropped"
+                        .to_owned(),
+                    next_step: "the session's next message repairs its journal first".to_owned(),
+                });
+            }
         }
         match (leaving, shows) {
             // The run's end: a UI whose turn its events ended already draws nothing.
@@ -510,7 +606,8 @@ impl Controller {
             (false, Shows::Prompt(text)) => self.begin(Begin::Message(text)),
             (false, Shows::Edit(edit)) => self.edit(edit),
         }
-        self.refresh(Request::plain(false).after(owed));
+        self.refresh(Request::plain(false));
+        self.settle();
         self.pacer.mark_dirty();
     }
 
@@ -530,18 +627,18 @@ impl Controller {
         };
         match (result, then) {
             (Ok(()), Then::Stand(waiting)) => {
-                self.paying = Some(owed);
+                self.here.paying = Some(owed);
                 self.refresh(Request {
                     draws: Some(Draw { moved, waiting }),
                     card: false,
                 });
             }
             (Ok(()), Then::Send(text)) => {
-                self.paying = Some(owed);
+                self.here.paying = Some(owed);
                 self.begin(Begin::Message(text));
             }
             (Ok(()), Then::Resume { from_turn, waiting }) => {
-                self.paying = Some(owed);
+                self.here.paying = Some(owed);
                 let kept_tokens = match &moved {
                     Some(Moved::Branched { price, .. }) => kept(price),
                     Some(Moved::Switched { .. }) | None => None,
@@ -553,49 +650,55 @@ impl Controller {
                 self.begin(Begin::Again);
                 self.release(waiting);
             }
-            // A refusal row; for an edit, it also ends the turn the UI showed for the text it drew, and the breadcrumb
-            // that went ahead to its branch comes back to the tree as it is.
-            (Err(error), Then::Send(_)) => {
+            // A refusal row, and the tree as it is back on screen: a breadcrumb that went ahead to an edit's branch
+            // comes back, whether the edit is still to be sent or was stopped since. For an edit still to be sent the
+            // row also ends the turn the UI showed for its text.
+            (Err(error), then) => {
                 self.show(UiEvent::TreeChanged {
-                    tree: self.shown.snapshot.clone(),
+                    tree: self.here.shown.snapshot.clone(),
                 });
                 self.show(refusal_of(&Refusal::of(&error)));
-            }
-            (Err(error), Then::Stand(waiting) | Then::Resume { waiting, .. }) => {
-                self.show(refusal_of(&Refusal::of(&error)));
-                self.release(waiting);
+                match then {
+                    Then::Send(_) => {}
+                    Then::Stand(waiting) | Then::Resume { waiting, .. } => self.release(waiting),
+                }
             }
         }
+        self.settle();
         self.pacer.mark_dirty();
     }
 
     /// The tree is read again: the overlay takes the tree, and what the move does on screen is drawn, then what the
-    /// terminal sent while it waited for that. A read refused while a run was on is asked again when it ends; an edit
-    /// that waited for the read goes on.
+    /// terminal sent while it waited for that. A read refused busy is asked again (once whatever holds the session
+    /// ends); an edit that waited for the read goes on, unless the read failed otherwise: the refusal row ended the
+    /// edit's turn on screen, and the edit goes with it, unsent. Then what waited for the session to be free goes.
     pub(crate) fn refreshed(&mut self, result: Result<Refreshed, SessionError>) {
         let (request, then) = match &mut self.out {
             Out::Live(lanes) => match mem::take(&mut lanes.reads) {
                 Reads::Out { request, then } => (request, then),
                 // The runtime reports a read's end only for the read it started, and the lane leaves `Out` only here.
-                Reads::Idle => return,
+                reads @ (Reads::Idle | Reads::Owed(_)) => {
+                    lanes.reads = reads;
+                    return;
+                }
             },
             Out::Open(_) | Out::Ended(_) => return,
         };
-        let (then, waiting) = match result {
+        let (then, waiting, edits) = match result {
             Ok(refreshed) => {
                 self.take_tree(refreshed);
-                (then, request.draws.map(|draw| draw.waiting))
+                (then, request.draws.map(|draw| draw.waiting), Edits::Go)
             }
             Err(SessionError::Busy { .. }) => {
                 let again = match then {
                     Some(then) => request.merge(then),
                     None => request,
                 };
-                (Some(again), None)
+                (Some(again), None, Edits::Go)
             }
             Err(error) => {
                 self.show(refusal_of(&Refusal::of(&error)));
-                (then, request.draws.map(|draw| draw.waiting))
+                (then, request.draws.map(|draw| draw.waiting), Edits::Drop)
             }
         };
         if let Some(then) = then {
@@ -612,30 +715,31 @@ impl Controller {
             },
             Out::Open(_) | Out::Ended(_) => None,
         };
-        if let Some(edit) = edit {
-            self.edit(edit);
+        match (edit, edits) {
+            (Some(edit), Edits::Go) => self.edit(edit),
+            (Some(_), Edits::Drop) | (None, Edits::Go | Edits::Drop) => {}
         }
         if let Some(waiting) = waiting {
             self.release(waiting);
         }
+        self.settle();
         self.pacer.mark_dirty();
     }
 
-    /// The saved sessions are read: the list opens with them, unless something started meanwhile (the list would take
-    /// its keys), when the bell rings; a journal that could not be read is counted on a row.
+    /// The saved sessions are read: the list opens with them when no key came since the Ctrl-O that asked it (a
+    /// journal that could not be read is counted on a row); after one, the composer had the keys, and the list, or
+    /// why it could not be read, is not shown.
     pub(crate) fn listed(&mut self, result: Result<Listing, SessionError>) {
-        match &mut self.out {
-            Out::Live(lanes) => match mem::take(&mut lanes.list) {
-                List::Out => {}
-                // The runtime reports the list's read only for the read it started, and the lane leaves `Out` only
-                // here.
-                List::Idle => return,
-            },
+        let list = match &mut self.out {
+            Out::Live(lanes) => mem::take(&mut lanes.list),
             // An opening starts with the list's lane idle, and the end reads nothing.
             Out::Open(_) | Out::Ended(_) => return,
-        }
-        match result {
-            Ok(listing) if self.free() => {
+        };
+        match (list, result) {
+            // The runtime reports the list's read only for the read it started, and the lane leaves `Asked` and
+            // `Withdrawn` only here.
+            (List::Idle | List::Withdrawn, Ok(_) | Err(_)) => {}
+            (List::Asked, Ok(listing)) => {
                 if listing.unreadable > 0 {
                     self.show(UiEvent::Refusal {
                         reason: format!(
@@ -650,13 +754,12 @@ impl Controller {
                         next_step: "`tongs sessions list` names each and why".to_owned(),
                     });
                 }
-                self.listed = listing.ids;
+                self.here.listed = listing.ids;
                 self.show(UiEvent::SessionsListed {
                     sessions: listing.cards,
                 });
             }
-            Ok(_) => self.bell(),
-            Err(error) => self.show(refusal_of(&Refusal::of(&error))),
+            (List::Asked, Err(error)) => self.show(refusal_of(&Refusal::of(&error))),
         }
         self.pacer.mark_dirty();
     }
@@ -675,13 +778,7 @@ impl Controller {
             }
         };
         match result {
-            Ok((session, replay)) => {
-                self.shown = Shown::default();
-                self.tip = None;
-                self.paying = None;
-                self.listed.clear();
-                self.enter(session, replay, true, self.last);
-            }
+            Ok((session, replay)) => self.enter(session, replay, true, self.last),
             Err(error) => self.show(refusal_of(&Refusal::of(&error))),
         }
         self.release(waiting);
@@ -698,7 +795,7 @@ impl Controller {
                 warm, will_reread, ..
             } = &card
             {
-                self.paying = Some(Owed {
+                self.here.paying = Some(Owed {
                     what: MoveKind::Resume,
                     quoted: warm.and(*will_reread),
                 });
@@ -721,19 +818,20 @@ impl Controller {
         if let Some(used) = refreshed.used {
             self.show(UiEvent::Context { used, window: None });
         }
-        self.shown = refreshed.shown;
-        self.tip = refreshed.tip;
+        self.here.shown = refreshed.shown;
+        self.here.tip = refreshed.tip;
     }
 
-    /// Whether a move, the list or an opening may start: no job is out and no tree read is.
+    /// Whether a move or an opening may start: no job is out and no tree read is out or owed.
     fn free(&self) -> bool {
         match &self.out {
             Out::Live(lanes) => match (&lanes.job, &lanes.reads) {
                 (Job::Idle, Reads::Idle) => true,
-                (Job::Idle, Reads::Out { .. })
-                | (Job::Run(_) | Job::Edit(_) | Job::Move(_), Reads::Idle | Reads::Out { .. }) => {
-                    false
-                }
+                (Job::Idle, Reads::Out { .. } | Reads::Owed(_))
+                | (
+                    Job::Run(_) | Job::Edit(_) | Job::Move(_),
+                    Reads::Idle | Reads::Out { .. } | Reads::Owed(_),
+                ) => false,
             },
             Out::Open(_) | Out::Ended(_) => false,
         }
@@ -745,30 +843,101 @@ impl Controller {
         self.sent.is_none() || self.sent == self.current
     }
 
-    /// Asks for a tree read: now, or after the read that is out, or once the run that is on has returned (a read
-    /// beside it is refused busy). A read asked earlier and not yet sent goes with it.
+    /// Asks for a tree read: after the read that is out, or owed until no job holds the session (a read beside a run
+    /// is refused busy, one beside a move races it), which is now when none does. A read asked earlier and not yet
+    /// sent goes with it.
     fn refresh(&mut self, request: Request) {
-        let held = self.held();
         match &mut self.out {
-            Out::Live(lanes) => match &mut lanes.reads {
-                Reads::Out { then, .. } => *then = Some(request.after(then.take())),
-                Reads::Idle => match &mut lanes.job {
-                    Job::Run(run) => run.owed = Some(request.after(run.owed.take())),
-                    Job::Idle | Job::Edit(_) | Job::Move(_) => {
-                        self.actions.push(Action::Refresh {
-                            moved: request.draws.as_ref().and_then(|draw| draw.moved.clone()),
-                            card: request.card,
-                            held,
-                        });
-                        lanes.reads = Reads::Out {
-                            request,
-                            then: None,
-                        };
-                    }
-                },
-            },
+            Out::Live(lanes) => {
+                lanes.reads = match mem::take(&mut lanes.reads) {
+                    Reads::Out { request: out, then } => Reads::Out {
+                        request: out,
+                        then: Some(request.after(then)),
+                    },
+                    Reads::Owed(owed) => Reads::Owed(request.after(Some(owed))),
+                    Reads::Idle => Reads::Owed(request),
+                };
+            }
             // An opening asks its session's first read once it lands, and the end reads nothing.
             Out::Open(_) | Out::Ended(_) => {}
+        }
+        self.start_owed();
+    }
+
+    /// Starts the owed tree read once no job holds the session.
+    fn start_owed(&mut self) {
+        let held = self.held();
+        match &mut self.out {
+            Out::Live(lanes) => match (lanes.job.holds(), mem::take(&mut lanes.reads)) {
+                (false, Reads::Owed(request)) => {
+                    self.actions.push(Action::Refresh {
+                        moved: request.draws.as_ref().and_then(|draw| draw.moved.clone()),
+                        card: request.card,
+                        held,
+                    });
+                    lanes.reads = Reads::Out {
+                        request,
+                        then: None,
+                    };
+                }
+                (true, reads) | (false, reads @ (Reads::Idle | Reads::Out { .. })) => {
+                    lanes.reads = reads;
+                }
+            },
+            Out::Open(_) | Out::Ended(_) => {}
+        }
+    }
+
+    /// What a job's or a read's end lets go: the owed read once no job holds the session, then, once nothing is out,
+    /// the move or the opening that waited for it.
+    fn settle(&mut self) {
+        self.start_owed();
+        if !self.free() {
+            return;
+        }
+        let pending = match &mut self.out {
+            Out::Live(lanes) => mem::take(&mut lanes.pending),
+            Out::Open(_) | Out::Ended(_) => return,
+        };
+        match pending {
+            Pending::Nothing => {}
+            Pending::Waits { want, waiting } => self.start(want, waiting),
+        }
+    }
+
+    /// A move or an opening the person asked: with a turn running on screen, the bell (the screen says what holds the
+    /// session); with nothing out, it starts; else it waits in the one slot until nothing is, and what the terminal
+    /// sends meanwhile waits with it.
+    fn ask_for(&mut self, want: Want) {
+        if self.ui.state().is_running() {
+            self.bell();
+            return;
+        }
+        if self.free() {
+            self.start(want, Waiting::default());
+            return;
+        }
+        match &mut self.out {
+            Out::Live(lanes) => lanes.pending = mem::take(&mut lanes.pending).put(want),
+            // What the terminal sends waits while a session opens, and goes nowhere after the end.
+            Out::Open(_) | Out::Ended(_) => {}
+        }
+    }
+
+    /// Starts what the person asked, with nothing out, checked against the tree and the list as they are now: the bell
+    /// where it is wrong in itself (nowhere to go, nothing to retry); then what the terminal sent since it was asked
+    /// waits for the move to be drawn, or is handed on at once when nothing starts.
+    fn start(&mut self, want: Want, waiting: Waiting) {
+        match want {
+            Want::Go(node) => self.go_now(node, waiting),
+            Want::Retry(node) => self.retry_now(node, waiting),
+            Want::Open(session) => match &mut self.out {
+                Out::Live(_) => {
+                    self.actions.push(Action::Open { session });
+                    self.out = Out::Open(waiting);
+                }
+                Out::Open(_) | Out::Ended(_) => {}
+            },
         }
     }
 
@@ -793,53 +962,46 @@ impl Controller {
         self.actions.push(Action::Bytes(b"\x07".to_vec()));
     }
 
-    /// Enter on `node` in the tree: go there.
-    fn go(&mut self, node: NodeId) {
-        if node == self.shown.snapshot.active {
+    /// Enter on `node` in the tree, with nothing out: go there.
+    fn go_now(&mut self, node: NodeId, waiting: Waiting) {
+        if node == self.here.shown.snapshot.active {
             // The node the conversation is at: there is nowhere to go.
-            return;
-        }
-        if !self.free() {
-            self.bell();
+            self.release(waiting);
             return;
         }
         let target = self
+            .here
             .shown
             .choices
             .get(&node)
             .map(|choice| choice.target.clone());
         let quoted = self.quoted(node);
-        match (target, self.shown.unused.clone()) {
+        match (target, self.here.shown.unused.clone()) {
             (Some(Target::Switch(head)), _) => {
                 let owed = Owed {
                     what: MoveKind::Switch,
                     quoted,
                 };
-                self.start_move(
-                    Action::Switch { head },
-                    Then::Stand(Waiting::default()),
-                    owed,
-                );
+                self.start_move(Action::Switch { head }, Then::Stand(waiting), owed);
             }
             (Some(Target::Branch(at)), Some(name)) => {
                 let owed = Owed {
                     what: MoveKind::Branch,
                     quoted,
                 };
-                self.start_move(
-                    Action::Branch { at, name },
-                    Then::Stand(Waiting::default()),
-                    owed,
-                );
+                self.start_move(Action::Branch { at, name }, Then::Stand(waiting), owed);
             }
-            (Some(Target::Branch(_)), None) | (None, _) => self.bell(),
+            (Some(Target::Branch(_)), None) | (None, Some(_) | None) => {
+                self.bell();
+                self.release(waiting);
+            }
         }
     }
 
     /// The bound the switch line will quote for a move to `node`: its price in the tree on screen, which the UI's line
     /// reads too. `None` where no line is drawn (a node one step past where the conversation is) or it quotes none.
     fn quoted(&self, node: NodeId) -> Option<Tokens> {
-        let tree = &self.shown.snapshot;
+        let tree = &self.here.shown.snapshot;
         tree.nodes
             .iter()
             .find(|candidate| candidate.id == node)
@@ -869,16 +1031,17 @@ impl Controller {
     fn edit(&mut self, edit: Edit) {
         match &mut self.out {
             Out::Live(lanes) => match (&mut lanes.job, &lanes.reads) {
-                (Job::Run(run), Reads::Idle | Reads::Out { .. }) => {
+                (Job::Run(run), Reads::Idle | Reads::Out { .. } | Reads::Owed(_)) => {
                     run.shows = Shows::Edit(edit);
                 }
                 (Job::Idle | Job::Edit(_), Reads::Out { .. }) => lanes.job = Job::Edit(edit),
-                (Job::Idle | Job::Edit(_), Reads::Idle) => {
-                    // A waiting edit the person replaced, or one whose read came back: this one goes now.
+                // A waiting edit the person replaced, or one whose read came back, or one sent behind a run whose read
+                // is owed: this one goes now, and an owed read follows its branch.
+                (Job::Idle | Job::Edit(_), Reads::Idle | Reads::Owed(_)) => {
                     lanes.job = Job::Idle;
                     self.branch_for(edit);
                 }
-                (Job::Move(_), Reads::Idle | Reads::Out { .. }) => self.not_sent(),
+                (Job::Move(_), Reads::Idle | Reads::Out { .. } | Reads::Owed(_)) => self.not_sent(),
             },
             Out::Open(_) => self.not_sent(),
             // The chat has ended: nothing more starts.
@@ -889,11 +1052,12 @@ impl Controller {
     /// Starts an edit's move with nothing out, or refuses it where the turn cannot be branched.
     fn branch_for(&mut self, edit: Edit) {
         let at = self
+            .here
             .shown
             .choices
             .get(&edit.node)
             .and_then(|choice| choice.edit);
-        match (at, self.shown.unused.clone()) {
+        match (at, self.here.shown.unused.clone()) {
             (Some(at), Some(name)) => {
                 let owed = Owed {
                     what: MoveKind::Branch,
@@ -917,33 +1081,28 @@ impl Controller {
         });
     }
 
-    /// `r` on `node` in the tree: retry its answer.
-    fn retry(&mut self, node: NodeId) {
-        if !self.free() {
-            self.bell();
-            return;
-        }
+    /// `r` on `node` in the tree, with nothing out: retry its answer.
+    fn retry_now(&mut self, node: NodeId, waiting: Waiting) {
         let retry = self
+            .here
             .shown
             .choices
             .get(&node)
             .and_then(|choice| choice.retry);
-        match (retry, self.shown.unused.clone()) {
-            (Some((at, from_turn)), Some(name)) => {
-                let owed = Owed {
-                    what: MoveKind::Retry,
-                    quoted: None,
-                };
-                self.start_move(
-                    Action::Branch { at, name },
-                    Then::Resume {
-                        from_turn,
-                        waiting: Waiting::default(),
-                    },
-                    owed,
-                );
-            }
-            (None, _) | (_, None) => self.bell(),
+        if let (Some((at, from_turn)), Some(name)) = (retry, self.here.shown.unused.clone()) {
+            let owed = Owed {
+                what: MoveKind::Retry,
+                quoted: None,
+            };
+            self.start_move(
+                Action::Branch { at, name },
+                Then::Resume { from_turn, waiting },
+                owed,
+            );
+        } else {
+            // Not an answer, or no head name free: nothing to retry.
+            self.bell();
+            self.release(waiting);
         }
     }
 
@@ -968,8 +1127,15 @@ impl Controller {
         self.pacer.wait(self.local(now), self.ui.tick_interval())
     }
 
-    /// What the runtime must do, in order; each is returned once.
+    /// What the runtime must do, in order; each is returned once. A run asked is the runtime's from here on.
     pub(crate) fn actions(&mut self) -> Vec<Action> {
+        match &mut self.out {
+            Out::Live(lanes) => match &mut lanes.job {
+                Job::Run(run) => run.start = run.start.taken(),
+                Job::Idle | Job::Edit(_) | Job::Move(_) => {}
+            },
+            Out::Open(_) | Out::Ended(_) => {}
+        }
         mem::take(&mut self.actions)
     }
 
@@ -998,7 +1164,7 @@ impl Controller {
                         why: REJECTED.to_owned(),
                     },
                 }),
-                Effect::SwitchTo { node } => self.go(node),
+                Effect::SwitchTo { node } => self.ask_for(Want::Go(node)),
                 Effect::ListSessions => self.list(),
                 Effect::Resume { session } => self.resume(session),
                 Effect::Copy { text } => self.actions.push(Action::Bytes(copy_to_clipboard(&text))),
@@ -1008,46 +1174,31 @@ impl Controller {
         }
     }
 
-    /// Ctrl-O: the saved sessions are read for the list, unless something is out or the read already is.
+    /// Ctrl-O: the saved sessions are read for the list, beside whatever is out (the read touches only other
+    /// sessions); a read already out serves.
     fn list(&mut self) {
-        if !self.free() {
-            self.bell();
-            return;
-        }
         let sent = self.sent;
         match (&mut self.out, self.current) {
-            (Out::Live(lanes), Some(current)) => match lanes.list {
-                List::Idle => {
-                    self.actions.push(Action::List { current, sent });
-                    lanes.list = List::Out;
+            (Out::Live(lanes), Some(current)) => {
+                match lanes.list {
+                    List::Idle => self.actions.push(Action::List { current, sent }),
+                    List::Asked | List::Withdrawn => {}
                 }
-                List::Out => self.bell(),
-            },
+                lanes.list = List::Asked;
+            }
             // Free is live; the current session is known from `open` on.
             (Out::Live(_), None) | (Out::Open(_) | Out::Ended(_), Some(_) | None) => self.bell(),
         }
     }
 
-    /// Enter on a card of the list: its session is opened in place of this one; with something out, the bell.
+    /// Enter on a card of the list: its session is opened in place of this one, once nothing is out.
     fn resume(&mut self, card: CardId) {
         let chosen = usize::try_from(card.0)
             .ok()
-            .and_then(|place| self.listed.get(place).copied());
-        if !self.free() {
-            self.bell();
-            return;
-        }
-        // An opening takes the session's place with every lane idle: the list's read is not out either.
-        let list = match &self.out {
-            Out::Live(lanes) => lanes.list,
-            Out::Open(_) | Out::Ended(_) => List::Out,
-        };
-        match (list, chosen) {
-            (List::Idle, Some(session)) => {
-                self.actions.push(Action::Open { session });
-                self.out = Out::Open(Waiting::default());
-            }
-            (List::Out, Some(_)) | (List::Idle | List::Out, None) => self.bell(),
+            .and_then(|place| self.here.listed.get(place).copied());
+        match chosen {
+            Some(session) => self.ask_for(Want::Open(session)),
+            None => self.bell(),
         }
     }
 
@@ -1097,8 +1248,8 @@ impl Controller {
             Job::Move(Move { then, owed, moved }) => {
                 let (then, stopped) = match then {
                     Then::Send(_) => (Then::Stand(Waiting::default()), true),
-                    Then::Resume { waiting, .. } => (Then::Stand(waiting), true),
-                    stand @ Then::Stand(_) => (stand, false),
+                    // What the terminal sends waits while these are out, so no stop reaches them.
+                    then @ (Then::Stand(_) | Then::Resume { .. }) => (then, false),
                 };
                 lanes.job = Job::Move(Move { then, owed, moved });
                 stopped
@@ -1113,14 +1264,21 @@ impl Controller {
     }
 
     /// Asks the chat to end with `exit` (the first reason given stands): with a run on, its token fires and the chat
-    /// ends once it has returned; else at once.
+    /// ends once it has returned; with a run asked that the runtime has not taken, the run is withdrawn and the chat
+    /// ends at once, as with none.
     fn quit(&mut self, exit: Exit) {
         match &mut self.out {
             Out::Live(lanes) => match mem::take(&mut lanes.job) {
-                Job::Run(mut run) => {
-                    run.cancel = run.cancel.leave(exit);
-                    lanes.job = Job::Run(run);
-                }
+                Job::Run(mut run) => match run.start {
+                    Start::Asked => {
+                        self.actions.retain(|action| !action.runs());
+                        self.out = Out::Ended(exit);
+                    }
+                    Start::Spawned | Start::Started => {
+                        run.cancel = run.cancel.leave(exit);
+                        lanes.job = Job::Run(run);
+                    }
+                },
                 Job::Idle | Job::Edit(_) | Job::Move(_) => self.out = Out::Ended(exit),
             },
             Out::Open(_) => self.out = Out::Ended(exit),

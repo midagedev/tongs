@@ -1,5 +1,5 @@
-//! The run's grace, driven by channels: each test decides which future is ready and polls once, so no test waits a
-//! length of time and none depends on the scheduler.
+//! The run's grace, driven by channels: each test decides which future is ready and waits for that, so no test waits
+//! a length of time and none depends on the scheduler.
 
 use std::future::{pending, ready};
 use std::pin::pin;
@@ -8,9 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::select;
 use tokio::sync::oneshot;
-use tongs_core::run::{RunEnd, RunError, Stop};
+use tokio::task::JoinSet;
+use tongs_core::engine::CancellationToken;
+use tongs_core::ids::SessionId;
+use tongs_core::run::{RunEnd, RunError, SessionError, Stop};
 
-use super::{given_up, graced};
+use super::{Done, given_up, graced};
 use crate::chat::controller::Finish;
 use crate::chat::tests::fixtures::run_end;
 
@@ -114,4 +117,84 @@ async fn once_the_token_fired_the_run_is_given_up_when_its_grace_ends_and_not_be
     assert!(built.load(Ordering::SeqCst), "built at the fire");
     end.send(()).unwrap();
     assert!(now(&mut giving_up).await.is_some(), "given up at its end");
+}
+
+/// A task of the loop's set that ends with `done` once `go` is sent.
+fn lands(set: &mut JoinSet<Done>, done: Done) -> oneshot::Sender<()> {
+    let (go, gone) = oneshot::channel::<()>();
+    set.spawn(async move {
+        drop(gone.await);
+        done
+    });
+    go
+}
+
+fn busy() -> SessionError {
+    SessionError::Busy {
+        session: SessionId::from_bytes([1; 16]),
+    }
+}
+
+#[tokio::test]
+async fn a_run_given_up_after_its_grace_ends_its_own_task_and_the_list_read_and_opening_still_land()
+{
+    let mut tasks: JoinSet<Done> = JoinSet::new();
+    let cancel = CancellationToken::new();
+    let (end, ended) = oneshot::channel::<()>();
+    let fired = cancel.clone();
+    // The run's task as the runtime spawns it, with its grace a channel instead of a sleep.
+    tasks.spawn(async move {
+        let grace = move || async move { drop(ended.await) };
+        Done::Run(graced(stuck(), given_up(fired.cancelled_owned(), grace)).await)
+    });
+    let list = lands(&mut tasks, Done::Listed(Err(busy())));
+    let read = lands(&mut tasks, Done::Refresh(Err(busy())));
+    let open = lands(&mut tasks, Done::Opened(Err(busy())));
+    cancel.cancel();
+    end.send(()).unwrap();
+    assert!(
+        matches!(
+            tasks.join_next().await,
+            Some(Ok(Done::Run(Finish::Dropped)))
+        ),
+        "the run is given up at the end of its grace, by its own task"
+    );
+    for go in [list, read, open] {
+        go.send(()).unwrap();
+    }
+    let mut landed = Vec::new();
+    while let Some(joined) = tasks.join_next().await {
+        landed.push(joined.expect("no task of the set is aborted"));
+    }
+    assert!(
+        matches!(
+            landed.as_slice(),
+            [
+                Done::Listed(Err(_)),
+                Done::Refresh(Err(_)),
+                Done::Opened(Err(_))
+            ] | [
+                Done::Listed(Err(_)),
+                Done::Opened(Err(_)),
+                Done::Refresh(Err(_))
+            ] | [
+                Done::Refresh(Err(_)),
+                Done::Listed(Err(_)),
+                Done::Opened(Err(_))
+            ] | [
+                Done::Refresh(Err(_)),
+                Done::Opened(Err(_)),
+                Done::Listed(Err(_))
+            ] | [
+                Done::Opened(Err(_)),
+                Done::Listed(Err(_)),
+                Done::Refresh(Err(_))
+            ] | [
+                Done::Opened(Err(_)),
+                Done::Refresh(Err(_)),
+                Done::Listed(Err(_))
+            ]
+        ),
+        "the list's read, the tree's and the opening land after it, each once"
+    );
 }

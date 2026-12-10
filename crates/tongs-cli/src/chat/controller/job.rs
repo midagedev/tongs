@@ -1,35 +1,39 @@
 //! What the chat has out, and the transitions of each part that need no screen.
 //!
 //! [`Out`] is one of three: the session is live, a session chosen in the list opens in its place, or the chat has
-//! ended. While it is live, three lanes, each one enum, run beside each other ([`Lanes`]):
+//! ended. While it is live, four lanes, each one enum, run beside each other ([`Lanes`]):
 //!
 //! - **[`Job`]**: what acts on the session, at most one at a time: a run, an edit that waits for the tree, a move, or
 //!   none. Each variant owns what exists only while it is out: a run its token, its question and what was sent after
-//!   its turn ended on screen; a move what follows it, the row it owes and what the session said it did.
-//! - **[`Reads`]**: the tree read, off the loop's thread; one at a time, and one asked meanwhile follows it. It runs
-//!   beside a run (a message sent while the tree after the last run is read starts at once; a read asked while the run
-//!   is on waits for it, as one beside it is refused busy) and beside an edit, which waits for it.
-//! - **[`List`]**: the saved sessions' read. A run, a move or a tree read may start while it is out; it opens only on a
-//!   chat with nothing else out, else the bell rings.
+//!   its turn ended on screen; a move what follows it, the row it owes and what the session said it did. A run and a
+//!   move hold the session ([`Job::holds`]); an edit that waits holds nothing.
+//! - **[`Reads`]**: the tree read, off the loop's thread; one at a time, and one asked meanwhile follows it. A read
+//!   never starts while a job holds the session (beside a run it is refused busy, beside a move it races it): it is
+//!   owed to the job's end. One already out when a run starts may be refused busy, and is owed to the run's end.
+//! - **[`List`]**: the saved sessions' read. It reads only other sessions, so it starts beside anything; it is shown
+//!   when it lands only if no key came after the Ctrl-O that asked it (until it is on screen, keys are the composer's).
+//! - **[`Pending`]**: a move or an opening the person asked while something was out that it must not start beside:
+//!   one slot, checked against the state when the session is free. What the terminal sends after it waits with it.
 //!
-//! An opening has no lanes: it starts with all three idle, and what the terminal sends meanwhile waits in it. The end
+//! An opening has no lanes: it starts with all four idle, and what the terminal sends meanwhile waits in it. The end
 //! has none either: nothing more is read or started.
 //!
 //! ```text
 //!          submit, a queued message                         run_done
 //!   Idle ─────────────────────────────▶ Run ──────────────────────────────▶ Idle (or Run: what waited)
 //!    │ ▲  edit (a read is out)   ▲         interrupt: fire · quit: Leaving ─▶ Out::Ended once it returns
-//!    │ └──────────── Edit ───────┘ read back: the edit's move
-//!    │ go, retry, edit                      move_done
-//!    ├──────────────────────────▶ Move ─────────────▶ Idle + the read that draws it (Stand), Run (Send, Resume)
-//!    │ resume (all lanes idle)              opened
-//!    ├──────────────────────────▶ Out::Open ────────▶ Idle + the opened session's first read
+//!    │ └──────────── Edit ───────┘ read back: the edit's move    quit before it is taken ─▶ Out::Ended
+//!    │ go, retry, edit (or the pending one, once free)  move_done
+//!    ├──────────────────────────────────────────────▶ Move ───▶ Idle + the read that draws it (Stand), Run (Send, Resume)
+//!    │ resume (or the pending one, once free)                     opened
+//!    ├──────────────────────────────────────────────▶ Out::Open ─▶ Idle + the opened session's first read
 //!    │ quit, a signal
 //!    └──────────────────────────▶ Out::Ended
 //! ```
 
 use tokio::sync::oneshot;
 use tongs_core::engine::CancellationToken;
+use tongs_core::ids::SessionId;
 use tongs_core::tools::Decision;
 use tongs_tui::{MoveKind, Msg, NodeId, Stop, Tokens};
 
@@ -83,6 +87,8 @@ pub(super) struct Lanes {
     pub(super) reads: Reads,
     /// The saved sessions' read.
     pub(super) list: List,
+    /// What the person asked that waits for the session to be free.
+    pub(super) pending: Pending,
 }
 
 /// What acts on the session.
@@ -110,6 +116,14 @@ impl Job {
             Job::Idle | Job::Edit(_) | Job::Move(_) => Turn::Idle,
         }
     }
+
+    /// Whether the job holds the session: a run or a move has its lock, so a tree read waits for it.
+    pub(super) const fn holds(&self) -> bool {
+        match self {
+            Job::Run(_) | Job::Move(_) => true,
+            Job::Idle | Job::Edit(_) => false,
+        }
+    }
 }
 
 /// The run that is on.
@@ -123,30 +137,41 @@ pub(super) struct Run {
     pub(super) question: Question,
     /// Whose turn the UI shows: the run's own, or that of what the person sent after the run's turn ended on screen.
     pub(super) shows: Shows,
-    /// A tree read asked while it runs (a read beside a run is refused busy): asked when it returns.
-    pub(super) owed: Option<Request>,
 }
 
 impl Run {
-    /// A run that its token `cancel` stops, spawned and not yet started.
+    /// A run that its token `cancel` stops, asked of the runtime and not yet taken.
     pub(super) const fn new(cancel: CancellationToken) -> Self {
         Self {
-            start: Start::Spawned,
+            start: Start::Asked,
             cancel: Cancel::Armed(cancel),
             question: Question::Closed,
             shows: Shows::Run,
-            owed: None,
         }
     }
 }
 
-/// Whether a run's core said it started (`RunStarted`).
+/// How far a run got: asked of the runtime, spawned by it, or started by the core (`RunStarted`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Start {
-    /// Not yet: a run that ends now was refused before it began, and sent no event of its end.
+    /// Asked, and the runtime has not taken the action yet: nothing runs, so a quit withdraws it and ends the chat.
+    Asked,
+    /// Spawned, and the core has not said it started: a run that ends now was refused before it began, and sent no
+    /// event of its end.
     Spawned,
     /// It did: its events say how it ends.
     Started,
+}
+
+impl Start {
+    /// The runtime took the run's action: it is spawned (a run the core started stays started).
+    #[must_use]
+    pub(super) const fn taken(self) -> Self {
+        match self {
+            Start::Asked | Start::Spawned => Start::Spawned,
+            Start::Started => Start::Started,
+        }
+    }
 }
 
 /// A run's token, until it fires.
@@ -325,7 +350,7 @@ impl Waiting {
 /// The tree read's lane.
 #[derive(Debug, Default)]
 pub(super) enum Reads {
-    /// None is out.
+    /// None is out or owed.
     #[default]
     Idle,
     /// One is out; `then` is asked when it comes back.
@@ -335,6 +360,8 @@ pub(super) enum Reads {
         /// One asked meanwhile.
         then: Option<Request>,
     },
+    /// One is asked while a job holds the session: it starts when the job ends.
+    Owed(Request),
 }
 
 impl Reads {
@@ -345,6 +372,7 @@ impl Reads {
                 Some(waiting) => Some(waiting),
                 None => then.as_mut().and_then(Request::waiting),
             },
+            Reads::Owed(request) => request.waiting(),
             Reads::Idle => None,
         }
     }
@@ -407,12 +435,75 @@ pub(super) struct Draw {
     pub(super) waiting: Waiting,
 }
 
-/// The saved sessions' read.
+/// The saved sessions' read: until the list is on screen, keys are the composer's, so a key after Ctrl-O withdraws it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum List {
     /// None is out.
     #[default]
     Idle,
-    /// It is out.
-    Out,
+    /// It is out, and opens when it lands: no key came since Ctrl-O.
+    Asked,
+    /// It is out, and is dropped when it lands: a key came after Ctrl-O.
+    Withdrawn,
+}
+
+impl List {
+    /// A key came: a list not yet on screen is no longer wanted.
+    #[must_use]
+    pub(super) const fn key(self) -> Self {
+        match self {
+            List::Asked | List::Withdrawn => List::Withdrawn,
+            List::Idle => List::Idle,
+        }
+    }
+}
+
+/// A move or an opening the person asked while something was out that it must not start beside (a tree read, a run
+/// whose end is drawn and whose future has not returned): it goes once the session is free, checked against the
+/// tree and the list as they are then. One slot: what the terminal sends after it waits with it, so the next thing
+/// the person asks comes after it is drawn; a request put in the slot while one waits takes its place.
+#[derive(Debug, Default)]
+pub(super) enum Pending {
+    /// Nothing waits.
+    #[default]
+    Nothing,
+    /// `want` waits, and what the terminal sent since with it.
+    Waits {
+        /// What the person asked.
+        want: Want,
+        /// What the terminal sent since.
+        waiting: Waiting,
+    },
+}
+
+/// What a pending request asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Want {
+    /// Enter on this node in the tree: go there.
+    Go(NodeId),
+    /// `r` on this node in the tree: retry its answer.
+    Retry(NodeId),
+    /// Enter on a card of the list: open its session in this one's place.
+    Open(SessionId),
+}
+
+impl Pending {
+    /// `want` waits: in the slot's place when it is empty, else in the place of the one waiting, and what the terminal
+    /// sent while that one waited waits for this one, in order.
+    #[must_use]
+    pub(super) fn put(self, want: Want) -> Self {
+        let waiting = match self {
+            Pending::Nothing => Waiting::default(),
+            Pending::Waits { waiting, .. } => waiting,
+        };
+        Pending::Waits { want, waiting }
+    }
+
+    /// Where what the terminal sends waits for it; `None` when nothing waits.
+    pub(super) fn waiting(&mut self) -> Option<&mut Waiting> {
+        match self {
+            Pending::Waits { waiting, .. } => Some(waiting),
+            Pending::Nothing => None,
+        }
+    }
 }

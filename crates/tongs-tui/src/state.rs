@@ -373,6 +373,45 @@ impl State {
         }
     }
 
+    /// Whether `key` ends the chat if it comes now: Ctrl-D on an empty composer, or Ctrl-C on an empty composer with
+    /// no turn running and no edit open, while the composer has the keys (no overlay up, no card waiting). The
+    /// composer quits by this rule; a host that holds keys back while it waits for something asks it, so a quit is
+    /// never held behind them.
+    #[must_use]
+    pub fn quits(&self, key: Key) -> bool {
+        let empty =
+            matches!(self.mode.overlay(), Some(Overlay::Closed)) && self.composer.is_empty();
+        let idle = match self.mode {
+            Mode::Idle {
+                compose: Compose::Message,
+                ..
+            } => true,
+            Mode::Idle {
+                compose: Compose::Branch(_),
+                ..
+            }
+            | Mode::Running(_) => false,
+        };
+        match key.code {
+            KeyCode::Char('d') if key.mods.ctrl => empty,
+            KeyCode::Char('c') if key.mods.ctrl => empty && idle,
+            KeyCode::Char(_)
+            | KeyCode::Enter
+            | KeyCode::Esc
+            | KeyCode::Backspace
+            | KeyCode::Delete
+            | KeyCode::Tab
+            | KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Home
+            | KeyCode::End
+            | KeyCode::PageUp
+            | KeyCode::PageDown => false,
+        }
+    }
+
     /// The node the tree overlay has selected, while the tree overlay is open: a host that adds a key of its own to
     /// the tree (a retry) reads which node it names here, and never feeds the UI a key to find out.
     #[must_use]
@@ -850,10 +889,7 @@ impl State {
                 run.interrupt();
                 vec![Effect::Interrupt]
             }
-            Mode::Idle {
-                compose: Compose::Message,
-                ..
-            } if self.composer.is_empty() => vec![Effect::Quit],
+            // On an empty one it quit ([`State::quits`]).
             Mode::Idle {
                 compose: Compose::Message,
                 ..
@@ -898,10 +934,12 @@ impl State {
     /// A key the composer holds: the global keys first (stop, quit, the tree, the sessions, a copy, an edit's way
     /// out, a queued message taken back), then the composer's own.
     fn composer_key(&mut self, key: Key) -> Vec<Effect> {
+        if self.quits(key) {
+            return vec![Effect::Quit];
+        }
         let ctrl = key.mods.ctrl;
         match key.code {
             KeyCode::Char('c') if ctrl => return self.ctrl_c(),
-            KeyCode::Char('d') if ctrl && self.composer.is_empty() => return vec![Effect::Quit],
             KeyCode::Char('t') if ctrl => {
                 if self.tree.is_empty() {
                     return vec![Effect::Bell];
@@ -2047,6 +2085,75 @@ mod tests {
             rows.iter()
                 .any(|r| r.contains("working") && !r.starts_with(' ')),
             "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_turn_s_end_sends_the_queue_only_when_the_person_let_it_run_and_the_core_did_not_stop_it() {
+        let ends = || {
+            [
+                Stop::Done,
+                Stop::Cut {
+                    why: "length limit".to_owned(),
+                },
+                Stop::Cancelled,
+            ]
+        };
+        for stopped in [false, true] {
+            for stop in ends() {
+                let mut s = state(60, 12);
+                type_text(&mut s, "first");
+                enter(&mut s);
+                type_text(&mut s, "second");
+                enter(&mut s);
+                if stopped {
+                    reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc)));
+                }
+                let sends = !stopped && stop != Stop::Cancelled;
+                let effects = event(&mut s, UiEvent::TurnEnded { stop: stop.clone() });
+                let expected = if sends {
+                    vec![Effect::Submit {
+                        text: "second".to_owned(),
+                    }]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(
+                    effects, expected,
+                    "stopped {stopped}, the core's end {stop:?}"
+                );
+                if !sends {
+                    let (rows, _) = screen(&s);
+                    assert_eq!(
+                        rows.get(composer_row(&rows)).map(String::as_str),
+                        Some("› second"),
+                        "the queue is the person's again (stopped {stopped}, {stop:?})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_d_quits_on_an_empty_composer_and_ctrl_c_only_with_no_turn_or_edit_open() {
+        let ctrl_d = Key::ctrl('d');
+        let ctrl_c = Key::ctrl('c');
+        let mut s = state(60, 12);
+        assert!(
+            s.quits(ctrl_d) && s.quits(ctrl_c),
+            "an idle, empty composer"
+        );
+        assert!(!s.quits(Key::char('d')), "a plain d is typing");
+        type_text(&mut s, "x");
+        assert!(!s.quits(ctrl_d) && !s.quits(ctrl_c), "a composer with text");
+        enter(&mut s);
+        assert!(s.is_running(), "a turn runs");
+        assert!(s.quits(ctrl_d), "Ctrl-D quits during a turn too");
+        assert!(!s.quits(ctrl_c), "Ctrl-C stops the turn instead");
+        assert_eq!(
+            reduce(&mut s, Msg::Key(ctrl_d)),
+            [Effect::Quit],
+            "the composer quits by the same rule"
         );
     }
 

@@ -1163,6 +1163,43 @@ mod tests {
         );
     }
 
+    /// What the person asked of the turn `mode` ends.
+    fn wanted(mode: Mode) -> Wanted {
+        match mode.end() {
+            (_, Ending::Ran(finished)) => finished.wanted,
+            (mode, Ending::Nothing) => panic!("no turn ran in {mode:?}"),
+        }
+    }
+
+    #[test]
+    fn a_turn_ends_wanting_its_answer_unless_the_person_asked_it_to_stop() {
+        assert_eq!(wanted(running()), Wanted::Answer, "they let it run");
+        let mut stopped = running();
+        if let Mode::Running(run) = &mut stopped {
+            run.interrupt();
+        }
+        assert_eq!(wanted(stopped), Wanted::Stop, "they asked it to stop");
+        let (deciding, _) = running().ask(card(1), Mono(0));
+        assert_eq!(
+            wanted(deciding),
+            Wanted::Answer,
+            "a card still waiting is no stop"
+        );
+        let mut stopped_on_card = running().ask(card(1), Mono(0)).0;
+        if let Mode::Running(run) = &mut stopped_on_card {
+            run.interrupt();
+        }
+        assert_eq!(
+            wanted(stopped_on_card),
+            Wanted::Stop,
+            "a stop asked on a card is a stop"
+        );
+        assert!(
+            matches!(Mode::default().end(), (Mode::Idle { .. }, Ending::Nothing)),
+            "an idle mode ends nothing"
+        );
+    }
+
     #[test]
     fn a_send_starts_a_turn_owing_an_edit_s_echo_and_a_send_while_one_runs_is_queued() {
         let (mode, sent) = Mode::branch(editing()).submit("again", Mono(3));

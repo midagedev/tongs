@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use std::collections::BTreeMap;
+use std::mem;
 use tokio::sync::oneshot;
 use tongs_core::engine::{CancellationToken, EngineId, ModelName, ServerError};
 use tongs_core::entry::Ended;
@@ -887,15 +888,12 @@ fn the_open_tree_takes_esc_before_the_cancel_and_moves_nothing_while_a_run_is_on
     rig.choose(1, Key::plain(KeyCode::Enter));
     let actions = rig.chat.actions();
     assert!(
-        matches!(actions.as_slice(), [Action::Bytes(bell)] if bell == b"\x07"),
+        rang(&actions),
         "a move while a run is on rings the bell: {actions:?}"
     );
     rig.choose(1, Key::char('r'));
     let actions = rig.chat.actions();
-    assert!(
-        matches!(actions.as_slice(), [Action::Bytes(bell)] if bell == b"\x07"),
-        "and so does a retry: {actions:?}"
-    );
+    assert!(rang(&actions), "and so does a retry: {actions:?}");
     rig.key(Key::plain(KeyCode::Esc));
     assert!(cancel.is_cancelled(), "with the tree closed, Esc cancels");
 }
@@ -1403,8 +1401,8 @@ fn ctrl_o_lists_the_other_sessions_and_enter_opens_one_in_this_one_s_place() {
     );
     rig.key(Key::ctrl('o'));
     assert!(
-        rang(&rig.chat.actions()),
-        "a second Ctrl-O while the read is out rings the bell"
+        rig.chat.actions().is_empty(),
+        "a second Ctrl-O while the read is out asks nothing more: the read out serves, and no bell"
     );
     rig.chat.listed(Ok(listing_of(&[3, 2])));
     let text = rig.draw();
@@ -1475,14 +1473,14 @@ fn ctrl_o_lists_the_other_sessions_and_enter_opens_one_in_this_one_s_place() {
 }
 
 #[test]
-fn a_list_that_lands_after_a_run_started_rings_and_a_refused_opening_keeps_this_session() {
+fn a_list_a_key_came_after_is_not_shown_and_a_refused_opening_keeps_this_session() {
     let mut rig = Rig::with_tree(Shown::default());
     rig.list();
     drop(rig.send("x"));
     rig.chat.listed(Ok(listing_of(&[2])));
     assert!(
-        rang(&rig.chat.actions()),
-        "the list would take the run's keys: the bell instead"
+        rig.chat.actions().is_empty(),
+        "keys typed after Ctrl-O were the composer's: the list is withdrawn, with no bell"
     );
     assert!(
         !rig.draw().contains("session number 2"),
@@ -1602,15 +1600,34 @@ fn once_another_session_s_request_was_sent_the_opened_one_s_floors_are_gone() {
 }
 
 #[test]
-fn ctrl_o_while_the_tree_is_read_rings_the_bell() {
-    let mut rig = Rig::new();
-    rig.chat.open(opening(false));
-    drop(rig.chat.actions());
-    rig.key(Key::ctrl('o'));
-    assert!(
-        rang(&rig.chat.actions()),
-        "a refresh is out: no list is read beside it"
-    );
+fn ctrl_o_while_the_tree_is_read_lists_beside_the_read_whichever_lands_first() {
+    // The pty test's order: a new chat draws `^O sessions` while its first tree read is out.
+    for list_first in [false, true] {
+        let mut rig = Rig::new();
+        rig.chat.open(opening(false));
+        drop(rig.chat.actions());
+        assert_eq!(
+            rig.list(),
+            (session(1), None),
+            "the list's read starts beside the tree's: it reads only other sessions"
+        );
+        if !list_first {
+            rig.chat.refreshed(Ok(Refreshed::default()));
+        }
+        rig.chat.listed(Ok(listing_of(&[2])));
+        if list_first {
+            rig.chat.refreshed(Ok(Refreshed::default()));
+        }
+        assert!(
+            rig.chat.actions().is_empty(),
+            "nothing more is asked, and no bell"
+        );
+        let text = rig.draw();
+        assert!(
+            text.contains("session number 2"),
+            "the list is open (list first: {list_first}):\n{text}"
+        );
+    }
 }
 
 #[test]
@@ -1931,23 +1948,23 @@ fn a_run_dropped_at_the_end_of_its_grace_leaves_the_list_s_read_to_land() {
 }
 
 #[test]
-fn what_the_terminal_sent_after_a_quit_while_a_session_opened_starts_nothing() {
+fn a_quit_key_while_a_session_opens_ends_the_chat_at_once_and_the_late_opening_asks_nothing() {
     let mut rig = Rig::with_tree(Shown::default());
     rig.list();
     rig.pick(&[2], 0);
     rig.key(Key::ctrl('d'));
+    assert_eq!(
+        rig.chat.ending(),
+        Some(Exit::Ok),
+        "a quit is never held behind the opening"
+    );
     rig.typed("x");
     rig.key(Key::plain(KeyCode::Enter));
-    assert_eq!(rig.chat.ending(), None, "the quit waits for the opening");
     rig.chat.opened(Ok((session(2), Replay::default())));
-    let actions = rig.chat.actions();
     assert!(
-        !actions
-            .iter()
-            .any(|action| matches!(action, Action::Prompt { .. })),
-        "nothing runs after the quit: {actions:?}"
+        rig.chat.actions().is_empty(),
+        "nothing is read or run after the end"
     );
-    assert_eq!(rig.chat.ending(), Some(Exit::Ok), "the chat ends");
 }
 
 #[test]
@@ -2184,4 +2201,576 @@ fn esc_while_an_edit_s_branch_is_made_ends_its_turn_and_the_branch_stands_drawn(
         "the branch stands and is drawn; the edited text is not sent: {actions:?}"
     );
     assert!(rig.chat.facts().turn == Turn::Idle, "no run is on");
+}
+
+// A key the person pressed is never dropped because something else happened to be out: a move or an opening asked
+// while a tree read, a run's end or an opening is out waits in one slot and goes once the session is free, checked
+// against the state then; the bell is for a request wrong in itself. Each pair is written in both orders.
+
+/// The tree after a run: turn one's Enter switches to head `b1`.
+fn switched() -> Refreshed {
+    Refreshed {
+        shown: two_turns(&Target::Switch(head("b1"))),
+        tip: Some(entry(20)),
+        ..Refreshed::default()
+    }
+}
+
+impl Rig {
+    /// A run whose end the UI has drawn and whose future has not returned.
+    fn run_end_drawn(&mut self) {
+        drop(self.send("x"));
+        self.core(&Event::RunEnded {
+            stop: Stop::EndTurn,
+            turns: 1,
+        });
+        assert!(
+            self.chat.actions().is_empty(),
+            "nothing is asked before the run returns"
+        );
+    }
+
+    /// A run that has returned, whose tree read is out.
+    fn run_read_out(&mut self) {
+        drop(self.send("x"));
+        self.end(Stop::EndTurn);
+        let read = self.chat.actions();
+        assert!(
+            matches!(read.as_slice(), [Action::Refresh { .. }]),
+            "the tree after the run is read: {read:?}"
+        );
+    }
+
+    /// The switch to `b1` lands, and the read that draws it: what waited for it is handed on.
+    fn switch_lands(&mut self) {
+        self.core(&Event::HeadSwitched {
+            from: head("main"),
+            head: head("b1"),
+            to: entry(13),
+            entry: entry(14),
+            price: no_floor(),
+        });
+        self.chat.move_done(Ok(()));
+        let read = self.chat.actions();
+        assert!(
+            matches!(read.as_slice(), [Action::Refresh { moved: Some(_), .. }]),
+            "the read that draws the switch: {read:?}"
+        );
+        self.chat.refreshed(Ok(Refreshed {
+            shown: at_one(&Target::Switch(head("b1"))),
+            ..Refreshed::default()
+        }));
+    }
+}
+
+#[test]
+fn enter_in_the_tree_while_the_tree_is_read_goes_once_it_lands_against_the_tree_it_brings() {
+    for landed_first in [false, true] {
+        let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+        rig.run_read_out();
+        if landed_first {
+            rig.chat.refreshed(Ok(switched()));
+            assert!(rig.chat.actions().is_empty());
+        }
+        rig.choose(1, Key::plain(KeyCode::Enter));
+        let mut actions = rig.chat.actions();
+        rig.typed("held");
+        rig.key(Key::plain(KeyCode::Enter));
+        assert!(
+            rig.chat.actions().is_empty(),
+            "what is typed after the Enter waits for its move"
+        );
+        if !landed_first {
+            assert!(
+                actions.is_empty(),
+                "no bell: the move waits for the read that is out: {actions:?}"
+            );
+            rig.chat.refreshed(Ok(switched()));
+            actions = rig.chat.actions();
+        }
+        assert!(
+            matches!(actions.as_slice(), [Action::Switch { head: to }] if *to == head("b1")),
+            "turn one's Enter as the tree read says it (landed first: {landed_first}): {actions:?}"
+        );
+        rig.switch_lands();
+        let prompts = rig.prompts();
+        assert_eq!(
+            prompts
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>(),
+            ["held"],
+            "the message typed after the Enter goes once the switch is drawn"
+        );
+    }
+}
+
+#[test]
+fn enter_and_r_in_the_tree_after_a_run_s_end_is_drawn_go_once_its_future_and_its_read_are_back() {
+    for (retry, what) in [(false, "the switch"), (true, "the retry's branch")] {
+        let key = if retry {
+            Key::char('r')
+        } else {
+            Key::plain(KeyCode::Enter)
+        };
+        let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+        rig.run_end_drawn();
+        rig.choose(1, key);
+        assert!(
+            rig.chat.actions().is_empty(),
+            "{what} waits for the run's future, no bell"
+        );
+        rig.chat
+            .run_done(Finish::Returned(Ok(run_end(Stop::EndTurn))));
+        let read = rig.chat.actions();
+        assert!(
+            matches!(read.as_slice(), [Action::Refresh { .. }]),
+            "then for the tree read after it: {read:?}"
+        );
+        rig.chat.refreshed(Ok(switched()));
+        let actions = rig.chat.actions();
+        let moved = if retry {
+            matches!(actions.as_slice(), [Action::Branch { at, .. }] if *at == entry(9))
+        } else {
+            matches!(actions.as_slice(), [Action::Switch { head: to }] if *to == head("b1"))
+        };
+        assert!(moved, "{what} goes once the read lands: {actions:?}");
+    }
+}
+
+#[test]
+fn r_in_the_tree_while_the_tree_is_read_retries_once_it_lands_and_the_retried_turn_runs() {
+    for landed_first in [false, true] {
+        let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+        rig.run_read_out();
+        if landed_first {
+            rig.chat.refreshed(Ok(switched()));
+        }
+        rig.choose(1, Key::char('r'));
+        let mut actions = rig.chat.actions();
+        if !landed_first {
+            assert!(actions.is_empty(), "no bell: {actions:?}");
+            rig.chat.refreshed(Ok(switched()));
+            actions = rig.chat.actions();
+        }
+        assert!(
+            matches!(actions.as_slice(), [Action::Branch { at, .. }] if *at == entry(9)),
+            "the retry's branch (landed first: {landed_first}): {actions:?}"
+        );
+        rig.core(&Event::Branched {
+            head: head("b1"),
+            at: entry(9),
+            entry: entry(15),
+            price: no_floor(),
+        });
+        rig.chat.move_done(Ok(()));
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Resume { cancel }] if !cancel.is_cancelled()),
+            "the request is sent again: {actions:?}"
+        );
+    }
+}
+
+#[test]
+fn a_waiting_move_wrong_once_its_turn_comes_rings_then_and_hands_on_what_waited() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+    rig.run_read_out();
+    rig.choose(2, Key::plain(KeyCode::Enter));
+    rig.typed("after");
+    rig.key(Key::plain(KeyCode::Enter));
+    assert!(
+        rig.chat.actions().is_empty(),
+        "the branch to the root waits"
+    );
+    // The read brings no free head name: there is nowhere to branch to.
+    let mut shown = two_turns(&Target::Branch(entry(12)));
+    shown.unused = None;
+    rig.chat.refreshed(Ok(Refreshed {
+        shown,
+        ..Refreshed::default()
+    }));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Bytes(bell), Action::Prompt { text, .. }] if bell == BELL && text == "after"),
+        "the bell now, then the message typed after it: {actions:?}"
+    );
+}
+
+#[test]
+fn a_request_put_in_the_slot_while_one_waits_takes_its_place_and_keeps_what_waited() {
+    use super::job::{Pending, Want};
+    let mut first = Pending::Nothing.put(Want::Go(NodeId(1)));
+    first
+        .waiting()
+        .expect("a request waits")
+        .push(Msg::Paste { text: "a".into() });
+    let mut second = first.put(Want::Retry(NodeId(2)));
+    match &second {
+        Pending::Waits { want, .. } => {
+            assert_eq!(*want, Want::Retry(NodeId(2)), "the later stands");
+        }
+        Pending::Nothing => panic!("a request waits"),
+    }
+    let waited = mem::take(second.waiting().expect("a request waits")).into_messages();
+    assert!(
+        matches!(waited.as_slice(), [Msg::Paste { text }] if text == "a"),
+        "what the terminal sent while the first waited waits for the second: {waited:?}"
+    );
+    assert!(Pending::Nothing.waiting().is_none(), "nothing waits");
+}
+
+#[test]
+fn ctrl_o_after_a_run_s_end_is_drawn_lists_whether_its_future_or_the_list_comes_first() {
+    for list_first in [false, true] {
+        let mut rig = Rig::with_tree(Shown::default());
+        rig.run_end_drawn();
+        assert_eq!(
+            rig.list(),
+            (session(1), Some(session(1))),
+            "the list's read starts beside the run's end: no bell"
+        );
+        if list_first {
+            rig.chat.listed(Ok(listing_of(&[2])));
+        }
+        rig.chat
+            .run_done(Finish::Returned(Ok(run_end(Stop::EndTurn))));
+        if !list_first {
+            rig.chat.listed(Ok(listing_of(&[2])));
+        }
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Refresh { .. }]),
+            "the tree after the run, and no bell: {actions:?}"
+        );
+        let text = rig.draw();
+        assert!(
+            text.contains("session number 2"),
+            "the list is open (list first: {list_first}):\n{text}"
+        );
+    }
+}
+
+#[test]
+fn ctrl_o_typed_while_a_session_opens_lists_beside_the_opened_one_s_first_read() {
+    let mut rig = Rig::with_tree(Shown::default());
+    rig.list();
+    rig.pick(&[2], 0);
+    rig.key(Key::ctrl('o'));
+    assert!(rig.chat.actions().is_empty(), "held while it opens");
+    rig.chat.opened(Ok((session(2), Replay::default())));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [Action::Refresh { card: true, .. }, Action::List { current, .. }] if *current == session(2)
+        ),
+        "the opened session's first read and, beside it, the list of the others: {actions:?}"
+    );
+    rig.chat.listed(Ok(listing_of(&[1])));
+    let text = rig.draw();
+    assert!(
+        text.contains("session number 1"),
+        "the list is open:\n{text}"
+    );
+}
+
+#[test]
+fn enter_on_a_card_while_the_tree_is_read_opens_once_it_lands() {
+    for landed_first in [false, true] {
+        let mut rig = Rig::new();
+        rig.chat.open(opening(false));
+        drop(rig.chat.actions());
+        rig.list();
+        rig.chat.listed(Ok(listing_of(&[2])));
+        if landed_first {
+            rig.chat.refreshed(Ok(Refreshed::default()));
+        }
+        rig.key(Key::plain(KeyCode::Enter));
+        let mut actions = rig.chat.actions();
+        rig.typed("hi");
+        rig.key(Key::plain(KeyCode::Enter));
+        if !landed_first {
+            assert!(
+                actions.is_empty() && rig.chat.actions().is_empty(),
+                "the opening and what is typed after it wait for the read: {actions:?}"
+            );
+            rig.chat.refreshed(Ok(Refreshed::default()));
+            actions = rig.chat.actions();
+        }
+        assert!(
+            matches!(actions.as_slice(), [Action::Open { session: chosen }] if *chosen == session(2)),
+            "the card's session opens (landed first: {landed_first}): {actions:?}"
+        );
+        rig.chat.opened(Ok((session(2), Replay::default())));
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Refresh { .. }, Action::Prompt { text, .. }] if text == "hi"),
+            "the message goes to the opened session: {actions:?}"
+        );
+    }
+}
+
+#[test]
+fn keys_after_ctrl_o_are_the_composer_s_until_the_list_is_on_screen() {
+    for list_first in [true, false] {
+        let mut rig = Rig::with_tree(Shown::default());
+        rig.list();
+        if list_first {
+            rig.chat.listed(Ok(listing_of(&[2])));
+        }
+        rig.typed("hi");
+        rig.key(Key::plain(KeyCode::Enter));
+        let typed = rig.chat.actions();
+        rig.chat.listed(Ok(listing_of(&[2])));
+        let landed = rig.chat.actions();
+        let text = rig.draw();
+        if list_first {
+            assert!(
+                matches!(typed.as_slice(), [Action::Open { session: chosen }] if *chosen == session(2)),
+                "the list on screen takes the keys: Enter opens its card: {typed:?}"
+            );
+        } else {
+            assert!(
+                matches!(typed.as_slice(), [Action::Prompt { text, .. }] if text == "hi"),
+                "the composer takes them: the text is sent: {typed:?}"
+            );
+            assert!(
+                landed.is_empty() && !text.contains("session number 2"),
+                "and the list that lands after is not shown, with no bell: {landed:?}\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_edit_sent_after_a_run_s_end_is_drawn_branches_alone_and_the_tree_is_read_after_the_branch() {
+    for refused in [false, true] {
+        let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+        rig.run_end_drawn();
+        rig.choose(0, Key::char('e'));
+        rig.typed(" again");
+        rig.key(Key::plain(KeyCode::Enter));
+        assert!(rig.chat.actions().is_empty(), "the edit waits for the run");
+        rig.chat
+            .run_done(Finish::Returned(Ok(run_end(Stop::EndTurn))));
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Branch { at, .. }] if *at == entry(10)),
+            "the edit's branch alone: no read races it for the session: {actions:?}"
+        );
+        if refused {
+            rig.chat.move_done(Err(SessionError::HeadExists {
+                head: head("b1"),
+                at: entry(10),
+            }));
+            let actions = rig.chat.actions();
+            assert!(
+                matches!(actions.as_slice(), [Action::Refresh { moved: None, .. }]),
+                "the read owed to the branch goes when it ends: {actions:?}"
+            );
+            continue;
+        }
+        rig.core(&Event::Branched {
+            head: head("b1"),
+            at: entry(10),
+            entry: entry(15),
+            price: no_floor(),
+        });
+        rig.chat.move_done(Ok(()));
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Prompt { text, .. }] if text == "two again"),
+            "the edited text runs on the branch, and the read waits for its run: {actions:?}"
+        );
+        rig.core(&Event::RunStarted {
+            how: RunStart::Prompt,
+            engine: engine(),
+        });
+        rig.end(Stop::EndTurn);
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Refresh { .. }]),
+            "one read, after the edit's run: {actions:?}"
+        );
+    }
+}
+
+#[test]
+fn esc_then_a_refused_edit_branch_brings_the_breadcrumb_back() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+    rig.choose(1, Key::char('e'));
+    rig.typed(" again");
+    rig.key(Key::plain(KeyCode::Enter));
+    drop(rig.chat.actions());
+    let text = rig.draw();
+    assert!(crumb(&text, "start › one again"), "ahead:\n{text}");
+    rig.key(Key::plain(KeyCode::Esc));
+    rig.chat.move_done(Err(SessionError::HeadExists {
+        head: head("b1"),
+        at: entry(8),
+    }));
+    let text = rig.draw();
+    assert!(
+        crumb(&text, "start › one › two"),
+        "refused after a stop: back where the conversation is, as without one:\n{text}"
+    );
+}
+
+#[test]
+fn a_quit_key_while_a_move_is_out_ends_the_chat_at_once_and_its_end_starts_nothing() {
+    for key in [Key::char('r'), Key::plain(KeyCode::Enter)] {
+        let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+        rig.choose(1, key);
+        assert!(matches!(
+            rig.chat.actions().as_slice(),
+            [Action::Branch { .. }]
+        ));
+        rig.key(Key::ctrl('d'));
+        assert_eq!(
+            rig.chat.ending(),
+            Some(Exit::Ok),
+            "a quit is never held behind a move ({key:?})"
+        );
+        rig.core(&Event::Branched {
+            head: head("b1"),
+            at: entry(9),
+            entry: entry(15),
+            price: no_floor(),
+        });
+        rig.chat.move_done(Ok(()));
+        assert!(
+            rig.chat.actions().is_empty(),
+            "no retried request is spawned, nothing is read"
+        );
+    }
+}
+
+#[test]
+fn a_key_that_does_not_quit_on_the_screen_as_it_stands_waits_in_order() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+    rig.typed("draft");
+    rig.choose(1, Key::plain(KeyCode::Enter));
+    drop(rig.chat.actions());
+    rig.key(Key::ctrl('d'));
+    assert_eq!(
+        rig.chat.ending(),
+        None,
+        "Ctrl-D on the composer the screen shows with text does not quit"
+    );
+    rig.key(Key::ctrl('c'));
+    assert_eq!(rig.chat.ending(), None, "nor does Ctrl-C there");
+    rig.switch_lands();
+    assert_eq!(rig.chat.ending(), None, "handed on in order: no quit");
+    let text = rig.draw();
+    assert!(
+        !text.contains("› draft"),
+        "Ctrl-C cleared the composer once the switch was drawn:\n{text}"
+    );
+}
+
+#[test]
+fn a_quit_handed_on_after_a_retried_request_was_asked_withdraws_it_and_ends_at_once() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+    rig.typed("x");
+    rig.choose(1, Key::char('r'));
+    drop(rig.chat.actions());
+    rig.key(Key::plain(KeyCode::Backspace));
+    rig.key(Key::ctrl('d'));
+    assert_eq!(
+        rig.chat.ending(),
+        None,
+        "the screen shows text: Ctrl-D waits behind the Backspace"
+    );
+    rig.core(&Event::Branched {
+        head: head("b1"),
+        at: entry(9),
+        entry: entry(15),
+        price: no_floor(),
+    });
+    rig.chat.move_done(Ok(()));
+    assert_eq!(rig.chat.ending(), Some(Exit::Ok), "handed on, it quits");
+    assert!(
+        rig.chat.actions().is_empty(),
+        "and the retried request it came after is withdrawn, never spawned"
+    );
+}
+
+#[test]
+fn a_failed_read_ends_a_waiting_edit_with_its_row_and_the_edit_s_branch_never_goes() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+    rig.run_read_out();
+    rig.choose(0, Key::char('e'));
+    rig.typed(" again");
+    rig.key(Key::plain(KeyCode::Enter));
+    assert!(rig.chat.actions().is_empty(), "the edit waits for the read");
+    rig.chat.refreshed(Err(SessionError::Locked {
+        session: session(1),
+    }));
+    let actions = rig.chat.actions();
+    assert!(actions.is_empty(), "no branch after the row: {actions:?}");
+    let text = rig.draw();
+    assert!(text.contains("locked"), "the row:\n{text}");
+    rig.typed("y");
+    rig.key(Key::plain(KeyCode::Enter));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Prompt { text, .. }] if text == "y"),
+        "the turn on screen is over: Enter sends: {actions:?}"
+    );
+}
+
+#[test]
+fn a_signal_after_a_run_s_end_is_drawn_waits_for_its_future_and_one_after_it_ends_at_once() {
+    let mut rig = Rig::new();
+    let cancel = rig.send("go");
+    rig.core(&Event::RunEnded {
+        stop: Stop::EndTurn,
+        turns: 1,
+    });
+    rig.chat.signal(Exit::Terminated);
+    assert!(cancel.is_cancelled(), "the run's token fires");
+    assert_eq!(rig.chat.ending(), None, "and the chat waits for its future");
+    rig.chat
+        .run_done(Finish::Returned(Ok(run_end(Stop::EndTurn))));
+    assert_eq!(
+        rig.chat.ending(),
+        Some(Exit::Terminated),
+        "then ends with the signal's exit"
+    );
+
+    let mut rig = Rig::new();
+    drop(rig.send("go"));
+    rig.end(Stop::EndTurn);
+    rig.chat.signal(Exit::HungUp);
+    assert_eq!(
+        rig.chat.ending(),
+        Some(Exit::HungUp),
+        "after the run returned: at once"
+    );
+}
+
+#[test]
+fn a_quit_after_the_runtime_took_the_run_waits_for_it_even_before_the_core_says_it_started() {
+    let mut rig = Rig::new();
+    rig.typed("go");
+    rig.key(Key::plain(KeyCode::Enter));
+    let actions = rig.chat.actions();
+    let cancel = match actions.as_slice() {
+        [Action::Prompt { cancel, .. }] => cancel.clone(),
+        other => panic!("the run is asked: {other:?}"),
+    };
+    rig.chat.signal(Exit::Terminated);
+    assert!(
+        cancel.is_cancelled(),
+        "the runtime took the run: its token fires"
+    );
+    assert_eq!(
+        rig.chat.ending(),
+        None,
+        "and the chat waits for its future, though the core said nothing yet"
+    );
+    rig.chat
+        .run_done(Finish::Returned(Ok(run_end(Stop::Cancelled))));
+    assert_eq!(rig.chat.ending(), Some(Exit::Terminated));
 }
