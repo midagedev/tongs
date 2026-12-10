@@ -510,6 +510,19 @@ mod unix {
         }
     }
 
+    /// One `read(2)` on the read end, made now: the kernel's answer for the pipe at this moment. A read through the
+    /// runtime (`Receiver::try_read`) answers `WouldBlock` from its cache of readiness, without a system call, until its
+    /// driver has run since the bytes were written, so it can say "empty" about a pipe that holds bytes or is closed.
+    /// The descriptor is non-blocking, so an empty pipe that is held is `WouldBlock` and a closed one is 0.
+    fn read_now(reader: &Receiver, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match nix::unistd::read(reader, buffer) {
+                Err(Errno::EINTR) => {}
+                result => return result.map_err(io::Error::from),
+            }
+        }
+    }
+
     impl Draining {
         /// One step of reading the pipe out: the next bytes, the end of the output, or the deadline over an empty pipe
         /// that is still held. What is in the pipe is read at once, whatever the clock says: the clock governs only the
@@ -520,10 +533,12 @@ mod unix {
         /// A count, not a clock, bounds the bytes: `room` is spent by what is read, so a writer that keeps the pipe
         /// full cannot keep the call open. The clock is read here, in the step that waits, and never in a transition.
         ///
-        /// What a type cannot hold here: the runtime reads a pipe only after its driver reported it readable, and the
-        /// driver reports a pipe's bytes before it fires a timer in the same turn (tokio's order). So the bytes that
-        /// were in the pipe at the reap are seen when the clock rings. Were that order ever to change, the cut would
-        /// still not be silent: the exit says [`OutputEnd::HeldOpen`].
+        /// What the step reports is a fact of the pipe, read from the kernel at the moment of the look ([`read_now`]),
+        /// never from the runtime's cache of readiness: that cache says "empty" until the runtime's driver has run
+        /// since the bytes were written, so a starved runtime whose clock had passed would otherwise cut, or call
+        /// held, a pipe that holds bytes or is closed, by scheduling. The runtime's readiness only wakes the step
+        /// ([`Self::more`]), and when the deadline rings the verdict is one more look: bytes are handed over (the room
+        /// still bounds them), the end is the end, and only an empty pipe that is held is [`Drained::Expired`].
         ///
         /// # Cancel safety
         ///
@@ -543,15 +558,18 @@ mod unix {
                 match self.more().await {
                     More::Readable => {}
                     More::Failed(kind) => return Drained::Read(Read::Failed(kind)),
-                    More::Deadline => return Drained::Expired,
+                    More::Deadline => return self.take(buffer).unwrap_or(Drained::Expired),
                 }
             }
         }
 
         /// What is in the pipe now, without waiting: bytes, the end of the output, a failure, or `None` for a pipe that
-        /// is empty and still held. A read that uses the last of the room is [`Drained::Spent`].
+        /// is empty and still held. A read that uses the last of the room is [`Drained::Spent`]. It is one `read(2)` on
+        /// the descriptor ([`read_now`]), preceded by dropping the runtime's cached readiness, so that a wait that
+        /// follows an empty look wakes on bytes that arrive after it.
         fn take(&mut self, buffer: &mut [u8]) -> Option<Drained> {
-            match self.reader.try_read(buffer) {
+            self.forget_readiness();
+            match read_now(&self.reader, buffer) {
                 Ok(0) => Some(Drained::Read(Read::Closed)),
                 Ok(count) => Some(match self.room.after(count) {
                     Some(room) => {
@@ -565,9 +583,24 @@ mod unix {
             }
         }
 
-        /// Waits until the pipe is readable or the deadline passes. The pipe is polled before the deadline at every
-        /// poll, so a pipe that became readable by the time the clock ran out is the winner, by the order of the two
-        /// polls below and not by scheduling.
+        /// Drops the readiness the runtime has cached for the pipe. [`Self::more`] waits on that cache and the look
+        /// does not read it, so a cache that stays set (the runtime clears it only through its own reads) would wake
+        /// every wait at once. Clearing comes before the look: bytes that arrive after it raise the readiness again,
+        /// and bytes that arrived before it are seen by the look.
+        fn forget_readiness(&self) {
+            // Either answer is the point: the runtime clears a set cache when the closure says WouldBlock, and answers
+            // WouldBlock itself, without calling it, when the cache is empty.
+            match self
+                .reader
+                .try_io(|| Err::<(), io::Error>(io::ErrorKind::WouldBlock.into()))
+            {
+                Ok(()) | Err(_) => {}
+            }
+        }
+
+        /// Waits until the runtime reports the pipe readable or the deadline passes: a wake-up, not a verdict. Both
+        /// outcomes are followed by a look at the pipe ([`Self::take`]), which is what decides. The pipe is polled
+        /// before the deadline at every poll, so the common order is the bytes first.
         async fn more(&self) -> More {
             let mut readable = pin!(self.reader.readable());
             let mut deadline = pin!(sleep_until(self.until));
@@ -748,6 +781,41 @@ mod unix {
             }
         }
 
+        /// A fork copies every descriptor of the process into the child until its exec, so a child another test is
+        /// starting holds a copy of the write end of a pipe this test has just made, and the pipe is held for as long as
+        /// the copy lives: the kernel then says "held", and says it truly. A test that needs a pipe whose writer is
+        /// closed makes it while holding this lock (`closed_with`), and the one place a test starts a process holds it
+        /// for the start (`Held::running`), so the two never interleave. Which test forks first is not what a test
+        /// asserts on.
+        static FORKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        /// Takes [`FORKS`]. A guard whose holder panicked is as good as any other: the lock guards no data.
+        fn forks() -> std::sync::MutexGuard<'static, ()> {
+            FORKS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+
+        /// The read end of a pipe whose writer wrote `bytes` and closed, and which no process outside the test holds:
+        /// made in one step with no await, under [`FORKS`]. The write is blocking, so `bytes` fit the pipe.
+        fn closed_with(bytes: &[u8]) -> Receiver {
+            let reader = {
+                let _forks = forks();
+                let (reader, mut writer) = std::io::pipe().expect("a pipe");
+                std::io::Write::write_all(&mut writer, bytes).expect("the write");
+                reader
+            };
+            Receiver::from_owned_fd(OwnedFd::from(reader)).expect("a read end")
+        }
+
+        /// The read end of a pipe whose writer wrote `bytes` and keeps the pipe open, and the writer.
+        fn held_with(bytes: &[u8]) -> (Receiver, std::io::PipeWriter) {
+            let (reader, mut writer) = std::io::pipe().expect("a pipe");
+            std::io::Write::write_all(&mut writer, bytes).expect("the write");
+            let receiver = Receiver::from_owned_fd(OwnedFd::from(reader)).expect("a read end");
+            (receiver, writer)
+        }
+
         /// A deadline no test waits for.
         fn far() -> Instant {
             Instant::now() + Duration::from_secs(3600)
@@ -789,7 +857,10 @@ mod unix {
                     ))
                     .process_group(0)
                     .kill_on_drop(true);
-                let mut child = process.spawn().expect("sh starts");
+                let mut child = {
+                    let _forks = forks();
+                    process.spawn().expect("sh starts")
+                };
                 drop(process);
                 let input = child.stdin.take();
                 said.read_exact(&mut [0_u8; 3])
@@ -1023,13 +1094,11 @@ mod unix {
 
         #[tokio::test]
         async fn bytes_in_the_pipe_are_all_read_whatever_the_clock_says_and_then_the_end() {
-            let (mut sender, receiver) = pipe().expect("a pipe");
             // More than one read's worth, so the reads after the first are made with the deadline long over as well.
             let written: Vec<u8> = (0..3 * READ_CHUNK + 5)
                 .map(|n| b'a' + u8::try_from(n % 26).expect("under 26"))
                 .collect();
-            sender.write_all(&written).await.expect("the write");
-            drop(sender);
+            let receiver = closed_with(&written);
             let mut command = draining(ExitReport::Code(0), receiver, passed());
             let mut read = Vec::new();
             loop {
@@ -1059,8 +1128,7 @@ mod unix {
 
         #[tokio::test]
         async fn the_end_of_the_output_is_the_end_also_when_the_deadline_has_passed() {
-            let (sender, receiver) = pipe().expect("a pipe");
-            drop(sender);
+            let receiver = closed_with(b"");
             let mut command = draining(ExitReport::Code(0), receiver, passed());
             assert_eq!(
                 next(&mut command).await,
@@ -1104,30 +1172,119 @@ mod unix {
             drop(sender);
         }
 
-        #[tokio::test]
-        async fn bytes_that_are_ready_in_the_turn_the_deadline_matures_are_read_and_not_given_up() {
-            let (mut sender, receiver) = pipe().expect("a pipe");
-            sender.write_all(b"late").await.expect("the write");
-            // The writer holds the pipe. The runtime has not looked at the pipe since the write, and the deadline is
-            // made to be over by a whole clock tick before the step first waits, so that the one turn of the runtime
-            // that follows reports the bytes and the deadline together: the two inputs of the race are ready at the
-            // same poll, and the order of the polls names the winner.
-            let until = Instant::now();
-            let mut command = draining(ExitReport::Code(0), receiver, until);
-            while Instant::now() < until + Duration::from_millis(5) {
-                std::hint::spin_loop();
+        /// Runs `test` on a runtime whose driver has not turned, with a deadline that is over before the runtime
+        /// exists. Such a deadline is past the runtime's clock at its first poll, so its timer fires on registration:
+        /// the clock is over and the runtime has been told nothing about any pipe, which is what a runtime starved of
+        /// its driver looks like to the step, made without a clock to wait for. The test must not yield before the
+        /// step runs, or the driver turns and reports the pipe.
+        fn on_a_driver_that_has_not_turned<Fut: Future<Output = ()>>(
+            test: impl FnOnce(Instant) -> Fut,
+        ) {
+            let over = passed();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            runtime.block_on(test(over));
+        }
+
+        #[test]
+        fn bytes_and_the_end_are_read_from_the_pipe_though_the_runtime_has_not_reported_them() {
+            on_a_driver_that_has_not_turned(|over| async move {
+                let receiver = closed_with(b"late\n");
+                let mut command = draining(ExitReport::Code(0), receiver, over);
+                assert_eq!(
+                    next(&mut command).await,
+                    Ok(Event::Output(b"late\n".to_vec())),
+                    "the bytes are in the pipe: a runtime that has not reported them does not hide them from the read"
+                );
+                assert_eq!(
+                    next(&mut command).await,
+                    Ok(closed(ExitReport::Code(0))),
+                    "the writer is closed: the end of the output, and not a pipe that is held"
+                );
+            });
+        }
+
+        #[test]
+        fn bytes_are_read_before_a_held_pipe_is_given_up_though_the_runtime_has_not_reported_them()
+        {
+            on_a_driver_that_has_not_turned(|over| async move {
+                let (receiver, writer) = held_with(b"late\n");
+                let mut command = draining(ExitReport::Code(0), receiver, over);
+                assert_eq!(
+                    next(&mut command).await,
+                    Ok(Event::Output(b"late\n".to_vec())),
+                    "the deadline is over and the runtime knows of no bytes: they are in the pipe, and they are read"
+                );
+                assert_eq!(
+                    next(&mut command).await,
+                    Ok(held_open(ExitReport::Code(0))),
+                    "then the pipe is empty and held, and the deadline is over: the output was cut"
+                );
+                drop(writer);
+            });
+        }
+
+        /// Counts the wake-ups a step asks for.
+        #[derive(Default)]
+        struct Woken(std::sync::atomic::AtomicUsize);
+
+        impl std::task::Wake for Woken {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
-            assert_eq!(
-                next(&mut command).await,
-                Ok(Event::Output(b"late".to_vec())),
-                "the bytes and the deadline came in one turn: the bytes win, by the order of the polls"
+        }
+
+        #[test]
+        fn a_wait_on_an_empty_held_pipe_is_a_wait_and_does_not_wake_itself() {
+            // A step that spins never returns, and the thread it spins on cannot be stopped. So the step runs on a
+            // thread of its own and the test waits for its answer, which a spinning step never gives: the test fails
+            // with a message instead of hanging, and the thread ends with the test process.
+            let (answered, answer) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("a runtime");
+                let waits = runtime.block_on(async {
+                    let (mut sender, receiver) = pipe().expect("a pipe");
+                    sender.write_all(b"x").await.expect("the write");
+                    // The runtime has reported the byte: its readiness for the pipe is set, and only a read through
+                    // the runtime would clear it, so the step has to.
+                    receiver.readable().await.expect("the pipe is readable");
+                    let mut command = draining(ExitReport::Code(0), receiver, far());
+                    assert_eq!(
+                        next(&mut command).await,
+                        Ok(Event::Output(b"x".to_vec())),
+                        "the byte is read first"
+                    );
+                    let asked = std::sync::Arc::new(Woken::default());
+                    let waker = std::task::Waker::from(std::sync::Arc::clone(&asked));
+                    let mut step = pin!(command.next_event());
+                    let pending = step
+                        .as_mut()
+                        .poll(&mut std::task::Context::from_waker(&waker))
+                        .is_pending();
+                    let calls = asked.0.load(std::sync::atomic::Ordering::SeqCst);
+                    drop(sender);
+                    (pending, calls)
+                });
+                match answered.send(waits) {
+                    Ok(()) | Err(_) => {}
+                }
+            });
+            let (pending, calls) = answer.recv_timeout(Duration::from_secs(30)).expect(
+                "the step returned: an empty pipe that is held is waited on, and a step that finds the runtime's readiness set again and again spins",
+            );
+            assert!(
+                pending,
+                "the pipe is empty and held, the deadline far: the step waits"
             );
             assert_eq!(
-                next(&mut command).await,
-                Ok(held_open(ExitReport::Code(0))),
-                "then the pipe is empty and held, and the deadline is over"
+                calls, 0,
+                "it waits for the runtime to report bytes and does not ask to be polled again"
             );
-            drop(sender);
         }
 
         #[tokio::test]
