@@ -176,6 +176,14 @@ pinned clippy has them). The output lints hold in every crate: the CLI's `main` 
   dies, a server that sends the wrong bytes), the rule ends in a named error and a test that names it, and the
   change's report lists which invariants types hold and which tests hold.
 
+- **R42** Deterministic. What a state becomes is a function of the state and the one input that arrived, never of
+  when it arrived or what else was in flight: a clock, a random source and an id source are passed in, never read
+  inside a transition; two inputs that can arrive in either order have both orders written down as transitions and
+  tested, and neither is "cannot happen"; a result that depends on which of two futures finishes first names the
+  winner by rule (a biased select, a sequence number), not by scheduling. A test does not wait a length of time for
+  something to have happened: it waits for the thing, and a test that passes or fails with the machine's load is a
+  defect in the test or in the product, found and fixed, not re-run.
+
 ## 10. From bloomery's R1–R42
 
 | bloomery | here | note |
