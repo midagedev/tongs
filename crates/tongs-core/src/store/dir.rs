@@ -373,6 +373,7 @@ impl Writing {
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
+            .read(true)
             .write(true)
             .open(root.join(FACTS_LOCK))?;
         file.lock_shared()?;
@@ -381,12 +382,20 @@ impl Writing {
 
     /// Ends this write and, when no other write is in flight, deletes every temporary file of `facts`.
     fn end_and_sweep(self, facts: &Path) {
-        let Self(file) = self;
         // A lock that cannot be changed or taken leaves the sweep for a later write: it is housekeeping, and the
         // write it follows is already whole and synced.
-        if file.unlock().is_ok() && file.try_lock().is_ok() {
+        if self.0.unlock().is_ok() && self.0.try_lock().is_ok() {
             sweep(facts);
         }
+    }
+}
+
+impl Drop for Writing {
+    /// Lets the lock go by name, not by closing the file: a child forked in another thread holds a copy of the open
+    /// file until its `exec`, and a lock left to the close would outlive this write by that long.
+    fn drop(&mut self) {
+        // A lock that cannot be let go here goes with the file's last copy.
+        self.0.unlock().ok();
     }
 }
 

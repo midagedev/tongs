@@ -151,6 +151,9 @@ journal keeps it.
 
 ### 3.5 On disk
 
+Beside the sessions the root holds `facts/` and `facts.lock`, the engines' measured facts and the lock their writes
+take (§4.2); neither is a session, and a listing of sessions passes over both.
+
 A session is a directory under a root the host gives (the CLI's is §11.2): `journal.jsonl` and `lock`, an advisory lock
 held while the session is open. A process names itself once, at the top of its `main`, with a `Holder`: its pid and a
 random 128-bit token from the operating system (R18: the host reads them and hands the `Holder` to every `DirStore`).
