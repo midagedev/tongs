@@ -87,8 +87,8 @@ use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::run::{RunEnd, RunError, SessionError};
 use tongs_core::tools::Decision;
 use tongs_tui::{
-    Config, Decision as UiDecision, Effect, Held, Key, KeyCode, Mono, MoveKind, Msg, NodeId, Pacer,
-    SessionId as CardId, State, Stop, Tokens, Ui, UiEvent, copy_to_clipboard,
+    Config, Decision as UiDecision, Effect, Engine, Held, Key, KeyCode, Mono, MoveKind, Msg,
+    NodeId, Pacer, SessionId as CardId, State, Stop, Tokens, Ui, UiEvent, copy_to_clipboard,
 };
 
 use self::job::{
@@ -104,6 +104,7 @@ use super::map::{Mapper, Now, move_read_event, refusal_of};
 use super::restore::Replay;
 use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
 use crate::exit::Exit;
+use crate::printed::{Shell, argument};
 use crate::sessions::Admitted;
 
 /// The shortest time between two frames: about 60 a second (design §11.4).
@@ -415,7 +416,14 @@ impl Controller {
     /// Tells the UI which engines the config file names, once: `/model` lists them when there are several. It draws
     /// nothing.
     pub(crate) fn engines(&mut self, names: Vec<String>) {
-        self.show(UiEvent::Engines { names });
+        let engines = names
+            .into_iter()
+            .map(|name| Engine {
+                start: format!("tongs chat --engine {}", argument(&name, Shell::HOST)),
+                name,
+            })
+            .collect();
+        self.show(UiEvent::Engines { engines });
     }
 
     /// Opens the chat: the header, a reopened session's transcript, and the tree asked for (with the resume card for
@@ -595,6 +603,12 @@ impl Controller {
             | Msg::Tick { .. }
             | Msg::Focus { .. } => Route::Ui,
         };
+        self.routed(typed, route);
+    }
+
+    /// Does what `route` says with `typed`: the one place a routed message goes, whether a key came from the terminal
+    /// or the UI asked for it ([`Controller::tree_asked`]).
+    fn routed(&mut self, typed: Typed, route: Route) {
         match route {
             Route::Ui => {
                 let at = self.local(typed.at);
@@ -614,6 +628,19 @@ impl Controller {
             }
         }
         self.pacer.mark_dirty();
+    }
+
+    /// `/tree`: the person asked for the tree in words. It is asked of the router as Ctrl-T is, so the one decision
+    /// serves both: a tree that could not be read shows why and opens nothing, and any other is opened by the key,
+    /// which reaches the UI as if it had been pressed now.
+    fn tree_asked(&mut self) {
+        let key = Key::ctrl('t');
+        let route = keys::route(key, self.facts());
+        let typed = Typed {
+            message: Msg::Key(key),
+            at: self.last,
+        };
+        self.routed(typed, route);
     }
 
     /// Whether `message` ends the chat as it comes: a second Ctrl-C while a cancel lands, or a key the UI quits on as
@@ -682,18 +709,22 @@ impl Controller {
 
     /// Hands what the terminal sent while it waited to the UI, in order, as if it came now. An Enter that would run a
     /// command line is not handed on: the person pressed it before they saw the screen it would run on (a session
-    /// opened, a move drawn), and a command is run only by an Enter pressed on the screen they saw. It is as a draft
-    /// reads it ([`Controller::held_enter`]): the line stays in the composer to be run by pressing Enter again.
+    /// opened, a move drawn), and a command is run only by an Enter pressed on the screen they saw. From that Enter on
+    /// what was held is a draft ([`Controller::draft`]): the line stays in the composer, what follows it is typed after
+    /// it, and no later Enter sends the two as one message. What came before it is replayed as it came.
     fn release(&mut self, waiting: Waiting) {
         let mut held = waiting.into_typed();
         held.reverse();
         while let Some(typed) = held.pop() {
             match typed.message {
                 Msg::Key(key) if self.ui.state().runs_command(key) => {
-                    let follows = held
-                        .iter()
-                        .any(|later| drafted(&later.message, Place::Composer).0 == Drafted::Text);
-                    self.held_enter(&typed, follows);
+                    let mut kept = Waiting::default();
+                    kept.push(typed);
+                    while let Some(later) = held.pop() {
+                        kept.push(later);
+                    }
+                    self.draft(kept);
+                    break;
                 }
                 Msg::Key(_)
                 | Msg::Paste { .. }
@@ -1677,6 +1708,7 @@ impl Controller {
                 }),
                 Effect::SwitchTo { node } => self.go_to(node),
                 Effect::ListSessions => self.list(),
+                Effect::OpenTree => self.tree_asked(),
                 Effect::NewSession => self.ask_for(Want::New),
                 Effect::Resume { session } => self.resume(session),
                 Effect::Copy { text } => self.actions.push(Action::Bytes(copy_to_clipboard(&text))),

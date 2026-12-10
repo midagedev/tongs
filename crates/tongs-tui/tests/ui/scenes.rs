@@ -1,8 +1,8 @@
 //! Scripted sessions: the messages a runtime would send, with the clock the runtime would stamp.
 
 use tongs_tui::{
-    Ask, Held, Key, KeyCode, LeftOut, Mono, MoveKind, Msg, NodeId, Price, SessionCard, SessionId,
-    Stop, Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
+    Ask, Engine, Held, Key, KeyCode, LeftOut, Mono, MoveKind, Msg, NodeId, Price, SessionCard,
+    SessionId, Stop, Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
 };
 
 pub(crate) struct Script {
@@ -641,16 +641,31 @@ pub(crate) fn slash_model() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
     s.ev(UiEvent::Engines {
-        names: vec!["fast".to_owned(), "local".to_owned(), "zai".to_owned()],
+        engines: config_engines(),
     });
     s.typed("/model").enter().wait(160);
     s.msgs
 }
 
-/// `/model` with a name: refused by name, with the way to start a chat on it.
+/// The engines of a config file, each with the command the host wrote for starting a chat on it.
+fn config_engines() -> Vec<Engine> {
+    ["fast", "local", "zai"]
+        .into_iter()
+        .map(|name| Engine {
+            name: name.to_owned(),
+            start: format!("tongs chat --engine {name}"),
+        })
+        .collect()
+}
+
+/// `/model` with the name of an engine of the config: refused by name, with the command that starts a new chat on it;
+/// the line stays in the composer.
 pub(crate) fn slash_model_refused() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
+    s.ev(UiEvent::Engines {
+        engines: config_engines(),
+    });
     s.typed("/model zai").enter().wait(160);
     s.msgs
 }

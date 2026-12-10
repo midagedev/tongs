@@ -588,7 +588,7 @@ no global state, reads no environment variable and takes every path from the hos
 |---|---|---|
 | `tongs run --endpoint URL [--model M] [--reuse MODEL] [--exclusive] (--script FILE \| PROMPT)` | one session; one line a model turn | M0 |
 | `tongs probe --endpoint URL [--model M] [--reuse]` | the EngineId and each fact with its source; `--reuse` sends a base, its exact repeat and extensions that diverge at set depths, counted with `render_probe` where served | M1 |
-| `tongs chat [--session ID]`; `tongs sessions (list \| show ID \| tree ID)` | a line chat with `/branch`, `/switch`, `/tree`, `/compact`; journals read without their lock | M1 |
+| `tongs chat [--session ID]`; `tongs sessions (list \| show ID \| tree ID)` | a chat with slash commands (built: `/help`, `/sessions`, `/tree`, `/new`, `/model`, `/quit`, in `docs/commands.md`; named here and not built: `/branch`, `/switch`, `/compact`); journals read without their lock | M1 |
 | `tongs job classify --labels A,B,X --items DIR`; `tongs acp` | a job (§10); the ACP agent on stdio | M3; M2b |
 
 - **The line** of `tongs run`, one a model turn: `turn prompt cached reread floor verdict end`, space-separated; `-` for

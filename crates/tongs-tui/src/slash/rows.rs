@@ -5,6 +5,7 @@ use std::iter;
 
 use super::{Name, Offer, Why, completed};
 use crate::cards::wrap_pieces;
+use crate::event::Engine;
 use crate::style::{Palette, Role, Style};
 use crate::text::Line;
 use crate::width::{display_width, wrap_words};
@@ -74,7 +75,7 @@ pub(crate) fn help_rows(width: u16, palette: Palette) -> Vec<Line> {
 pub(crate) fn model_rows(
     model: &str,
     engine: &str,
-    engines: &[String],
+    engines: &[Engine],
     width: u16,
     palette: Palette,
 ) -> Vec<Line> {
@@ -91,7 +92,7 @@ pub(crate) fn model_rows(
     if engines.len() > 1 {
         pieces.push(("·".to_owned(), faint));
         pieces.push(("engines in the config:".to_owned(), ash));
-        pieces.push((engines.join(", "), text));
+        pieces.push((names(engines), text));
     }
     // Indented as `/help`'s rows are: both are answers, set in from the refusals' grammar.
     wrap_pieces(&pieces, width.saturating_sub(INDENT))
@@ -224,28 +225,42 @@ pub(crate) fn malformed_refusal(command: Name, why: Why) -> (String, String) {
     (why.says(command), format!("usage: {}", command.usage()))
 }
 
-/// The refusal of `/model NAME`: the chat keeps one model and engine, and why starting another chat is the way.
-pub(crate) fn model_refusal(name: &str) -> (String, String) {
-    (
-        format!("/model {name}: a chat keeps the one model and engine it began with"),
-        format!(
-            "`tongs chat --engine {name}` starts a chat on it; the model there reads this conversation again, so its reuse is lost"
+/// The engines' names, as `/model` lists them.
+fn names(engines: &[Engine]) -> String {
+    engines
+        .iter()
+        .map(|engine| engine.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The refusal of `/model NAME`: the chat keeps the one model and engine it began with. What is said of another chat
+/// depends on what `name` is: an engine of the config file gets the command that starts a new, empty chat on it (the
+/// host wrote it, quoted); a word that is none gets the engines there are, or, with none, how an engine is named.
+pub(crate) fn model_refusal(name: &str, engines: &[Engine]) -> (String, String) {
+    match engines.iter().find(|engine| engine.name == name) {
+        Some(engine) => (
+            format!("/model {name}: a chat keeps the one model and engine it began with"),
+            format!(
+                "`{}` starts a new, empty chat on that engine",
+                engine.start
+            ),
         ),
-    )
+        None if engines.is_empty() => (
+            format!("/model {name}: not an engine of the config"),
+            "the config names no engines: `tongs chat --endpoint URL` starts a chat on a server, and an engine is named under `engines` in the config file".to_owned(),
+        ),
+        None => (
+            format!("/model {name}: not an engine of the config"),
+            format!("the engines are {}", names(engines)),
+        ),
+    }
 }
 
 /// The refusal of a command that needs the chat idle, typed while a turn runs.
 pub(crate) fn busy_refusal(command: Name) -> (String, String) {
     (
         format!("/{} needs no turn running", command.word()),
-        "Esc stops the turn; send it again when it has ended".to_owned(),
-    )
-}
-
-/// The refusal of a command that needs the keys, typed while a card or an overlay holds them.
-pub(crate) fn held_refusal(command: Name) -> (String, String) {
-    (
-        format!("/{} needs the composer's keys", command.word()),
-        "answer the card first, or close what is open with Esc".to_owned(),
+        "the line stays here: Esc stops the turn, then Enter runs it".to_owned(),
     )
 }

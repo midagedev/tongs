@@ -260,6 +260,8 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
                 out.write_all(&copy_to_clipboard(&text))?;
                 Vec::new()
             }
+            // The stand-in host has a tree to open whenever the UI has one: it lets the key through, as a real one does.
+            Effect::OpenTree => ui.apply(Msg::Key(Key::ctrl('t'))),
             _ if scripted => Vec::new(),
             Effect::Submit { text } | Effect::Edit { text, .. } => {
                 ui.apply(Msg::Event(UiEvent::TextDelta {

@@ -278,22 +278,44 @@ impl Composer {
         self.edited();
     }
 
-    /// Takes the text to send, remembers it in the history and clears the composer. `None` when there is nothing but
-    /// white space.
-    pub(crate) fn take_submit(&mut self) -> Option<String> {
-        if self.text.trim().is_empty() {
-            return None;
-        }
+    /// The text Enter would use: what the composer holds, unless it is nothing but white space.
+    pub(crate) fn submission(&self) -> Option<&str> {
+        (!self.text.trim().is_empty()).then_some(self.text.as_str())
+    }
+
+    /// The text was used (sent, queued or run as a command): it is remembered in the history and the composer empties.
+    /// Returns the text. A line that was refused is not used: [`Composer::kept`] leaves it.
+    pub(crate) fn used(&mut self) -> String {
+        let line = self.text.clone();
+        self.used_as(line)
+    }
+
+    /// The text was used, and `line` is what the history remembers for it: the line that, typed into a plain composer,
+    /// does again what this text did. They differ where the composer's text was not a line (a branch edit sends its
+    /// text as it is, whatever a line of that text would mean). Returns the text.
+    pub(crate) fn used_as(&mut self, line: String) -> String {
         let text = std::mem::take(&mut self.text);
         self.cursor = 0;
         self.edited();
-        if self.history.back() != Some(&text) {
-            self.history.push_back(text.clone());
+        if self.history.back() != Some(&line) {
+            self.history.push_back(line);
             if self.history.len() > HISTORY_LIMIT {
                 self.history.pop_front();
             }
         }
-        Some(text)
+        text
+    }
+
+    /// The text was refused: it stays exactly as typed, the caret at its end, and it is not in the history (it was
+    /// not sent). A walk through the history is not ended: the text is still the entry it was.
+    pub(crate) fn kept(&mut self) {
+        self.cursor = self.text.len();
+    }
+
+    /// Takes the text to send, remembers it in the history and clears the composer. `None` when there is nothing but
+    /// white space.
+    pub(crate) fn take_submit(&mut self) -> Option<String> {
+        self.submission().is_some().then(|| self.used())
     }
 
     fn prev_boundary(&self, at: usize) -> usize {

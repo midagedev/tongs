@@ -22,12 +22,13 @@ use crate::cards::{
 use crate::composer::{Composer, KeyUse, Outcome, key_use};
 use crate::esc::Keys;
 use crate::event::{
-    Held, Mono, NodeId, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiVerdict,
+    Engine, Held, Mono, NodeId, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiVerdict,
 };
 use crate::meter::meter_rows;
 use crate::msg::{Effect, Key, KeyCode, Msg};
 use crate::sessions::SessionsModel;
 use crate::settle::{Settle, Settling};
+use crate::slash;
 use crate::status::{Motion, TICK_MS};
 use crate::stream::{Layout, Stream};
 use crate::style::{Depth, Palette, Theme};
@@ -192,7 +193,7 @@ pub struct State {
     /// The engine that serves it, from the header, for `/model`.
     engine: Option<String>,
     /// The engines the config file names, for `/model`: set once by [`UiEvent::Engines`], whatever session is open.
-    engines: Vec<String>,
+    engines: Vec<Engine>,
     /// How much of the context window is in use, and the window when known.
     pub(crate) context: Option<(Tokens, Option<Tokens>)>,
     /// The session's title, when the core names it, for the status line.
@@ -698,6 +699,7 @@ impl State {
     }
 
     /// Messages queued behind a run that did not end on its own go back to the composer, in order, before any draft.
+    /// They go back as messages ([`State::put_message_back`]): a queued `/new` was sent as `//new` and comes back so.
     fn return_queue(&mut self, queued: &[String]) {
         if queued.is_empty() {
             return;
@@ -707,7 +709,14 @@ impl State {
             text.push('\n');
             text.push_str(&draft);
         }
-        self.composer.insert(&text);
+        self.put_message_back(&text);
+    }
+
+    /// Writes `message`, a text that was sent or queued, into the composer so that Enter sends it as itself again
+    /// ([`slash::escaped`]): the one way a message goes back into the composer, so a text that is a command line when
+    /// typed (`/new`, sent as `//new`) is never one when it returns.
+    fn put_message_back(&mut self, message: &str) {
+        self.composer.insert(&slash::escaped(message));
     }
 
     /// The turn ended: its marks and meter, then the queue. A run that was stopped, or that the person asked to stop
@@ -1012,7 +1021,7 @@ impl State {
                 reread,
                 quoted,
             }),
-            UiEvent::Engines { names } => self.engines = names,
+            UiEvent::Engines { engines } => self.engines = engines,
             UiEvent::Context { used, window } => self.context = Some((used, window)),
             UiEvent::SessionTitled { title } => self.title = Some(title),
             UiEvent::Forked {
@@ -1154,8 +1163,10 @@ impl State {
                 return vec![self.sessions_ask().unwrap_or(Effect::Bell)];
             }
             KeyCode::Char('y') if ctrl => return self.copy(),
-            KeyCode::Tab if !key.mods.shift && !key.mods.alt && !ctrl && self.complete() => {
-                return Vec::new();
+            KeyCode::Tab if !key.mods.shift && !key.mods.alt && !ctrl => {
+                if self.complete() {
+                    return Vec::new();
+                }
             }
             KeyCode::Esc => match &mut self.mode {
                 Mode::Running(run) => {
@@ -1181,7 +1192,7 @@ impl State {
                     Mode::Idle { .. } => None,
                 };
                 if let Some(text) = taken {
-                    self.composer.insert(&text);
+                    self.put_message_back(&text);
                     return Vec::new();
                 }
             }
@@ -1223,6 +1234,7 @@ impl State {
     /// Applies `msg`, read at `at`: only a key reads it (the approval card's arming compares with the instant the key
     /// was typed); everything else is as of the clock.
     fn update(&mut self, msg: Msg, at: Mono) -> Vec<Effect> {
+        let was_editing = self.is_editing();
         let effects = match msg {
             Msg::Event(event) => self.on_event(event),
             Msg::Key(key) => self.on_key(key, at),
@@ -1256,8 +1268,35 @@ impl State {
                 Vec::new()
             }
         };
+        if was_editing && !self.is_editing() {
+            self.edit_text_becomes_a_draft();
+        }
         self.resettle();
         effects
+    }
+
+    /// Whether an edit of an earlier message is in progress: its composer's text is what the branch will say, as it is.
+    fn is_editing(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::Idle {
+                compose: Compose::Branch(_),
+                ..
+            }
+        )
+    }
+
+    /// An edit ended by something other than the person (a turn began, another session opened) leaves its text in the
+    /// composer, where it is a plain draft now: a command line when typed is a command line, so the text is written as
+    /// the message it was ([`State::put_message_back`]), or its next Enter would run a message. Sending and leaving the
+    /// edit empty the composer first, so they pass through here with nothing to write.
+    fn edit_text_becomes_a_draft(&mut self) {
+        let message = self.composer.text().to_owned();
+        let written = slash::escaped(&message);
+        if written != message {
+            self.composer.clear();
+            self.composer.insert(&written);
+        }
     }
 }
 
@@ -1355,7 +1394,7 @@ mod tests {
         }
     }
 
-    fn state(cols: u16, rows: u16) -> State {
+    pub(super) fn state(cols: u16, rows: u16) -> State {
         State::new(Config {
             cols,
             rows,
@@ -1366,17 +1405,17 @@ mod tests {
         })
     }
 
-    fn event(state: &mut State, event: UiEvent) -> Vec<Effect> {
+    pub(super) fn event(state: &mut State, event: UiEvent) -> Vec<Effect> {
         reduce(state, Msg::Event(event))
     }
 
-    fn type_text(state: &mut State, text: &str) {
+    pub(super) fn type_text(state: &mut State, text: &str) {
         for c in text.chars() {
             reduce(state, Msg::Key(Key::char(c)));
         }
     }
 
-    fn enter(state: &mut State) -> Vec<Effect> {
+    pub(super) fn enter(state: &mut State) -> Vec<Effect> {
         reduce(state, Msg::Key(Key::plain(KeyCode::Enter)))
     }
 
@@ -1384,7 +1423,7 @@ mod tests {
         reduce(state, Msg::Tick { at: Mono(ms) });
     }
 
-    fn screen(state: &State) -> (Vec<String>, crate::present::Frame) {
+    pub(super) fn screen(state: &State) -> (Vec<String>, crate::present::Frame) {
         let mut buf = Buffer::new(1, 1);
         let frame = view(state, &mut buf);
         ((0..frame.rows).map(|y| buf.row_text(y)).collect(), frame)
@@ -1397,11 +1436,11 @@ mod tests {
             .unwrap_or(rows.len())
     }
 
-    fn committed(state: &mut State) -> Vec<String> {
+    pub(super) fn committed(state: &mut State) -> Vec<String> {
         commit(state).iter().map(Line::plain).collect()
     }
 
-    fn delta(text: &str) -> UiEvent {
+    pub(super) fn delta(text: &str) -> UiEvent {
         UiEvent::TextDelta {
             text: text.to_owned(),
         }
@@ -2295,7 +2334,7 @@ mod tests {
         event(s, UiEvent::TurnEnded { stop });
     }
 
-    fn usage(s: &mut State) {
+    pub(super) fn usage(s: &mut State) {
         event(
             s,
             UiEvent::Usage {
@@ -3158,7 +3197,7 @@ mod tests {
         assert!(!s.is_running(), "and the turn is over, its stop with it");
     }
 
-    fn tree_with_prompts() -> TreeSnapshot {
+    pub(super) fn tree_with_prompts() -> TreeSnapshot {
         let node = |id, parent: Option<u64>, label: &str, turn, tokens| TreeNode {
             id: NodeId(id),
             parent: parent.map(NodeId),
@@ -4480,642 +4519,5 @@ mod tests {
         );
         reduce(&mut s, Msg::Key(Key::ctrl('t')));
         assert!(!s.sends(enter), "with the tree up, Enter is the tree's");
-    }
-
-    /// A state whose header is drawn (so `/model` has a model and an engine to name), its opening rows read.
-    fn opened_state(cols: u16, rows: u16) -> State {
-        let mut s = state(cols, rows);
-        event(
-            &mut s,
-            UiEvent::Opened {
-                model: "qwen-27b".to_owned(),
-                engine: "bloomery".to_owned(),
-                folder: "~/work".to_owned(),
-                held: Held::Empty,
-            },
-        );
-        committed(&mut s);
-        s
-    }
-
-    /// Types `line` and presses Enter.
-    fn run_line(s: &mut State, line: &str) -> Vec<Effect> {
-        type_text(s, line);
-        enter(s)
-    }
-
-    #[test]
-    fn a_command_line_is_run_and_never_sent_to_the_model_or_echoed_as_a_prompt() {
-        let mut s = opened_state(100, 24);
-        assert_eq!(
-            run_line(&mut s, "/help"),
-            [],
-            "/help asks nothing of the chat: no prompt is sent"
-        );
-        let rows = committed(&mut s);
-        for name in crate::slash::Name::ALL {
-            assert!(
-                rows.iter().any(|row| row.contains(&name.usage())),
-                "/help lists {}: {rows:?}",
-                name.usage()
-            );
-        }
-        assert!(
-            !rows.iter().any(|row| row.starts_with('›')),
-            "a command is not echoed as the person's prompt: {rows:?}"
-        );
-        assert!(!s.is_running(), "no turn started");
-        assert!(s.composer.is_empty(), "the line was taken");
-    }
-
-    #[test]
-    fn help_rows_are_two_aligned_columns_and_survive_a_narrow_terminal() {
-        let mut s = opened_state(80, 24);
-        run_line(&mut s, "/help");
-        let rows = committed(&mut s);
-        let table: Vec<&String> = rows.iter().filter(|row| row.starts_with("  /")).collect();
-        assert_eq!(
-            table.len(),
-            crate::slash::Name::ALL.len() + 1,
-            "one row for each command and one for the escape: {rows:?}"
-        );
-        let column = |row: &str| {
-            let usage = row
-                .trim_start()
-                .split("  ")
-                .next()
-                .unwrap_or("")
-                .chars()
-                .count();
-            2 + usage
-                + row.trim_start()[usage..]
-                    .chars()
-                    .take_while(|c| *c == ' ')
-                    .count()
-        };
-        let columns: Vec<usize> = table.iter().map(|row| column(row)).collect();
-        assert!(
-            columns.windows(2).all(|pair| pair.first() == pair.get(1)),
-            "every help starts in the same column: {columns:?} in {rows:?}"
-        );
-        let mut narrow = opened_state(40, 24);
-        run_line(&mut narrow, "/help");
-        let rows = committed(&mut narrow);
-        assert!(
-            rows.iter().all(|row| row.chars().count() <= 40),
-            "no row is wider than the terminal: {rows:?}"
-        );
-        let text = rows.join(" ");
-        for name in crate::slash::Name::ALL {
-            for word in name.help().split(' ') {
-                assert!(
-                    text.contains(word),
-                    "/{} help `{}` is read whole at 40 columns, word {word:?} is missing: {rows:?}",
-                    name.word(),
-                    name.help()
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_command_beside_a_running_turn_answers_in_the_transcript_and_does_not_end_the_turn() {
-        let mut s = opened_state(100, 24);
-        run_line(&mut s, "go");
-        committed(&mut s);
-        event(&mut s, delta("Hello"));
-        assert_eq!(
-            run_line(&mut s, "/help"),
-            [],
-            "a command is never queued behind the turn"
-        );
-        assert!(s.is_running(), "the turn it was typed beside goes on");
-        event(&mut s, delta(" world.\n\n"));
-        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
-        let rows = committed(&mut s);
-        let help = rows.iter().position(|row| row.contains("/sessions"));
-        let answer = rows.iter().position(|row| row == "Hello world.");
-        assert!(
-            help.is_some() && answer.is_some() && help < answer,
-            "the rows are where they were asked and the answer's open block finishes whole below them: {rows:?}"
-        );
-    }
-
-    #[test]
-    fn sessions_and_tree_are_what_their_keys_are() {
-        let mut by_key = state(100, 24);
-        let mut by_command = state(100, 24);
-        assert_eq!(
-            run_line(&mut by_command, "/sessions"),
-            reduce(&mut by_key, Msg::Key(Key::ctrl('o'))),
-            "/sessions asks what Ctrl-O asks"
-        );
-        reduce(&mut by_key, Msg::Key(Key::ctrl('t')));
-        assert_eq!(
-            run_line(&mut by_command, "/tree"),
-            [],
-            "/tree asks nothing of the chat"
-        );
-        assert!(
-            by_command.tree_open() && by_key.tree_open(),
-            "/tree opens the tree overlay as Ctrl-T does"
-        );
-        assert_eq!(
-            by_command.tree_selection(),
-            by_key.tree_selection(),
-            "at the same node"
-        );
-    }
-
-    #[test]
-    fn a_command_that_needs_the_chat_idle_is_refused_by_name_while_a_turn_runs() {
-        for (line, name) in [("/sessions", "sessions"), ("/new", "new")] {
-            let mut s = opened_state(100, 24);
-            run_line(&mut s, "go");
-            committed(&mut s);
-            assert_eq!(
-                run_line(&mut s, line),
-                [],
-                "{line} asks nothing of the chat while a turn runs"
-            );
-            assert!(s.is_running(), "{line} does not end the turn it refuses");
-            let rows = committed(&mut s);
-            assert!(
-                rows.iter()
-                    .any(|row| row.starts_with(&format!("refused: /{name} needs no turn running"))),
-                "{line} is refused by name, in the refusal grammar: {rows:?}"
-            );
-        }
-        let mut s = opened_state(100, 24);
-        run_line(&mut s, "go");
-        assert_eq!(
-            reduce(&mut s, Msg::Key(Key::ctrl('o'))),
-            [Effect::Bell],
-            "the key keeps its bell: only the command names its refusal"
-        );
-    }
-
-    #[test]
-    fn new_asks_the_chat_for_a_new_session_when_idle() {
-        let mut s = opened_state(100, 24);
-        assert_eq!(
-            run_line(&mut s, "/new"),
-            [Effect::NewSession],
-            "an idle chat is asked for a new session"
-        );
-        assert!(
-            committed(&mut s).is_empty(),
-            "and the UI says nothing: the opening draws the new session"
-        );
-    }
-
-    #[test]
-    fn quit_is_what_ctrl_d_is_and_works_beside_a_running_turn() {
-        let mut s = opened_state(100, 24);
-        assert_eq!(run_line(&mut s, "/quit"), [Effect::Quit], "idle");
-        let mut s = opened_state(100, 24);
-        run_line(&mut s, "go");
-        assert_eq!(
-            run_line(&mut s, "/quit"),
-            [Effect::Quit],
-            "the chat stops the turn and ends, as Ctrl-D does"
-        );
-    }
-
-    #[test]
-    fn model_names_what_serves_the_chat_and_the_engines_only_when_there_are_several() {
-        let mut s = opened_state(100, 24);
-        assert_eq!(
-            run_line(&mut s, "/model"),
-            [],
-            "it asks nothing of the chat"
-        );
-        assert!(
-            committed(&mut s)
-                .iter()
-                .any(|row| row == "  model qwen-27b · engine bloomery"),
-            "the model and the engine in use"
-        );
-        event(
-            &mut s,
-            UiEvent::Engines {
-                names: vec!["local".to_owned()],
-            },
-        );
-        run_line(&mut s, "/model");
-        assert!(
-            committed(&mut s)
-                .iter()
-                .all(|row| !row.contains("engines in the config")),
-            "one engine in the config is not a list"
-        );
-        event(
-            &mut s,
-            UiEvent::Engines {
-                names: vec!["fast".to_owned(), "local".to_owned()],
-            },
-        );
-        run_line(&mut s, "/model");
-        assert!(
-            committed(&mut s).iter().any(|row| row
-                == "  model qwen-27b · engine bloomery · engines in the config: fast, local"),
-            "several engines are named"
-        );
-    }
-
-    #[test]
-    fn model_with_a_name_is_refused_by_name_with_the_way_to_start_a_chat_on_it() {
-        let mut s = opened_state(120, 24);
-        assert_eq!(
-            run_line(&mut s, "/model fast"),
-            [],
-            "nothing is asked of the chat: no engine seam exists in a session"
-        );
-        let rows = committed(&mut s).join(" ");
-        assert!(
-            rows.contains("refused: /model fast:")
-                && rows.contains("`tongs chat --engine fast`")
-                && rows.contains("reuse is lost"),
-            "the refusal names the command and why another chat: {rows:?}"
-        );
-    }
-
-    #[test]
-    fn a_word_that_names_no_command_is_refused_with_the_nearest_name_and_never_sent() {
-        let mut s = opened_state(120, 24);
-        assert_eq!(
-            run_line(&mut s, "/sesions"),
-            [],
-            "an unknown command asks nothing and sends nothing"
-        );
-        let rows = committed(&mut s).join(" ");
-        assert!(
-            rows.contains("refused: unknown command /sesions")
-                && rows.contains("did you mean /sessions?"),
-            "{rows:?}"
-        );
-        assert_eq!(
-            run_line(&mut s, "/new now"),
-            [],
-            "arguments a command does not take are refused, not ignored"
-        );
-        assert!(
-            committed(&mut s)
-                .join(" ")
-                .contains("refused: /new takes no argument"),
-            "by name"
-        );
-    }
-
-    #[test]
-    fn text_that_is_not_a_command_line_is_sent_as_typed_and_the_escape_drops_one_slash() {
-        for (typed, sent) in [
-            ("/usr/bin is on the path", "/usr/bin is on the path"),
-            ("//help", "/help"),
-            ("//etc is wrong", "/etc is wrong"),
-            ("// a comment", "// a comment"),
-        ] {
-            let mut s = opened_state(100, 24);
-            assert_eq!(
-                run_line(&mut s, typed),
-                [Effect::Submit {
-                    text: sent.to_owned()
-                }],
-                "{typed:?} is for the model as {sent:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_paste_never_runs_a_command_and_enter_decides() {
-        let mut s = opened_state(100, 24);
-        assert_eq!(
-            reduce(
-                &mut s,
-                Msg::Paste {
-                    text: "/quit".to_owned()
-                }
-            ),
-            [],
-            "a paste alone runs nothing"
-        );
-        assert_eq!(s.composer.text(), "/quit", "it is in the composer as text");
-        assert_eq!(
-            enter(&mut s),
-            [Effect::Quit],
-            "Enter runs the one-line command"
-        );
-        let mut s = opened_state(100, 24);
-        reduce(
-            &mut s,
-            Msg::Paste {
-                text: "/quit\nand then more".to_owned(),
-            },
-        );
-        assert_eq!(
-            enter(&mut s),
-            [Effect::Submit {
-                text: "/quit\nand then more".to_owned()
-            }],
-            "a pasted draft of several lines is a message, whatever its first line is"
-        );
-        let mut s = opened_state(100, 24);
-        reduce(
-            &mut s,
-            Msg::Paste {
-                text: "/help\n".to_owned(),
-            },
-        );
-        assert_eq!(
-            enter(&mut s),
-            [],
-            "a pasted command's closing line break does not make it a message"
-        );
-    }
-
-    #[test]
-    fn an_edit_of_an_earlier_message_is_always_a_message() {
-        let mut s = state(80, 20);
-        event(
-            &mut s,
-            UiEvent::TreeChanged {
-                tree: tree_with_prompts(),
-            },
-        );
-        reduce(&mut s, Msg::Key(Key::ctrl('t')));
-        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
-        reduce(&mut s, Msg::Key(Key::char('e')));
-        s.composer.clear();
-        let effects = run_line(&mut s, "/quit");
-        assert!(
-            matches!(
-                effects.as_slice(),
-                [Effect::Edit { text, .. }] if text == "/quit"
-            ),
-            "the branch says what was typed, a command word or not: {effects:?}"
-        );
-    }
-
-    #[test]
-    fn only_an_enter_over_a_command_line_runs_a_command() {
-        let enter_key = Key::plain(KeyCode::Enter);
-        let mut s = state(100, 24);
-        assert!(!s.runs_command(enter_key), "an empty composer runs nothing");
-        for (text, runs) in [
-            ("/quit", true),
-            ("/sesions", true),
-            ("/new now", true),
-            ("hello", false),
-            ("//quit", false),
-            ("/usr/bin", false),
-        ] {
-            s.composer.clear();
-            s.composer.insert(text);
-            assert_eq!(
-                s.runs_command(enter_key),
-                runs,
-                "{text:?}: whether Enter would run or refuse a command line, not send a message"
-            );
-        }
-        s.composer.clear();
-        s.composer.insert("/quit");
-        assert!(
-            !s.runs_command(Key::char('x')),
-            "a key that is not Enter runs nothing"
-        );
-    }
-
-    #[test]
-    fn a_session_that_opens_in_place_of_this_one_leaves_nothing_of_the_last_on_the_status_row() {
-        let mut s = opened_state(100, 24);
-        run_line(&mut s, "go");
-        event(&mut s, delta("the last answer\n\n"));
-        event(
-            &mut s,
-            UiEvent::Usage {
-                reused: Some(Tokens(8_800)),
-                reread: Some(Tokens(1_200)),
-                verdict: None,
-            },
-        );
-        event(
-            &mut s,
-            UiEvent::SessionTitled {
-                title: "old title".to_owned(),
-            },
-        );
-        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
-        assert!(
-            matches!(
-                reduce(&mut s, Msg::Key(Key::ctrl('y'))).as_slice(),
-                [Effect::Copy { .. }]
-            ),
-            "the last answer can be copied before another session opens"
-        );
-        event(
-            &mut s,
-            UiEvent::Opened {
-                model: "qwen-27b".to_owned(),
-                engine: "bloomery".to_owned(),
-                folder: "~/work".to_owned(),
-                held: Held::Empty,
-            },
-        );
-        assert!(
-            s.last_usage.is_none() && s.context.is_none() && s.title.is_none(),
-            "the gauge, the context and the title are the old session's, so they go"
-        );
-        assert_eq!(
-            reduce(&mut s, Msg::Key(Key::ctrl('y'))),
-            [Effect::Bell],
-            "and so is the last answer: a new session has none to copy"
-        );
-    }
-
-    /// The hint row: the last row of the screen.
-    fn hint_row(s: &State) -> String {
-        screen(s).0.last().cloned().unwrap_or_default()
-    }
-
-    fn tab(s: &mut State) -> Vec<Effect> {
-        reduce(s, Msg::Key(Key::plain(KeyCode::Tab)))
-    }
-
-    #[test]
-    fn one_name_the_letters_start_is_named_with_its_help_and_the_tab_that_writes_it() {
-        let mut s = opened_state(100, 24);
-        type_text(&mut s, "/ses");
-        let row = hint_row(&s);
-        assert!(
-            row.starts_with(
-                "  /sessions the saved sessions of this folder; Enter opens one (Ctrl-O)  tab complete"
-            ),
-            "the name, what it does and Tab: {row:?}"
-        );
-        assert!(
-            !row.contains("send"),
-            "the command hint replaces the keys', it is not a second row: {row:?}"
-        );
-        assert_eq!(tab(&mut s), [], "Tab asks nothing of the chat");
-        assert_eq!(
-            s.composer.text(),
-            "/sessions",
-            "Tab writes out the one name the letters offer"
-        );
-        let row = hint_row(&s);
-        assert!(
-            row.starts_with("  /sessions the saved sessions") && !row.contains("tab complete"),
-            "once it is written out Tab has nothing left to do, and the row stops offering it: {row:?}"
-        );
-    }
-
-    #[test]
-    fn tab_adds_the_space_an_argument_follows_after() {
-        let mut s = opened_state(100, 24);
-        type_text(&mut s, "/mo");
-        tab(&mut s);
-        assert_eq!(
-            s.composer.text(),
-            "/model ",
-            "a command that takes an argument is written out with the space to type it after"
-        );
-        assert_eq!(
-            s.offer(),
-            None,
-            "and with the space after it the row has nothing to offer"
-        );
-    }
-
-    #[test]
-    fn a_bare_slash_lists_every_name_and_tab_chooses_none_of_them() {
-        let mut s = opened_state(100, 24);
-        type_text(&mut s, "/");
-        assert!(
-            hint_row(&s).starts_with("  /help  /sessions  /tree  /new  /model  /quit"),
-            "every command, in the table's order: {:?}",
-            hint_row(&s)
-        );
-        assert_eq!(tab(&mut s), [], "Tab with several names asks nothing");
-        assert_eq!(
-            s.composer.text(),
-            "/",
-            "and writes nothing: that is a choice"
-        );
-    }
-
-    #[test]
-    fn the_names_are_cut_whole_with_an_ellipsis_inside_a_narrow_row() {
-        let mut s = opened_state(40, 12);
-        type_text(&mut s, "/");
-        let row = hint_row(&s);
-        assert!(
-            row.chars().count() <= 40 && row.trim_end().ends_with('…'),
-            "the row says it is cut and stays inside the width: {row:?}"
-        );
-        assert!(
-            row.starts_with("  /help  /sessions  /tree  /new  …"),
-            "names are cut whole from the end, never mid-word: {row:?}"
-        );
-        let mut s = opened_state(40, 12);
-        type_text(&mut s, "/ses");
-        let row = hint_row(&s);
-        assert!(
-            row.chars().count() <= 40 && row.starts_with("  /sessions  tab complete"),
-            "the name and Tab come before its help when the row is short: {row:?}"
-        );
-    }
-
-    #[test]
-    fn a_word_no_command_starts_shows_the_nearest_name_and_tab_leaves_it_alone() {
-        let mut s = opened_state(100, 24);
-        type_text(&mut s, "/sesions");
-        assert!(
-            hint_row(&s).starts_with("  did you mean /sessions"),
-            "the nearest name within two edits: {:?}",
-            hint_row(&s)
-        );
-        assert_eq!(tab(&mut s), [], "Tab asks nothing");
-        assert_eq!(
-            s.composer.text(),
-            "/sesions",
-            "a suggestion is never written into the composer"
-        );
-    }
-
-    #[test]
-    fn the_hint_row_is_the_keys_hint_for_text_that_offers_no_command() {
-        for text in ["hello", "/usr/bin", "/xyzzy", "/help now", "/help "] {
-            let mut s = opened_state(100, 24);
-            type_text(&mut s, text);
-            let row = hint_row(&s);
-            assert!(
-                row.starts_with("  ⏎ send"),
-                "{text:?} offers no command, so the row is the keys': {row:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_edit_s_text_is_never_offered_a_command() {
-        let mut s = state(80, 20);
-        event(
-            &mut s,
-            UiEvent::TreeChanged {
-                tree: tree_with_prompts(),
-            },
-        );
-        reduce(&mut s, Msg::Key(Key::ctrl('t')));
-        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
-        reduce(&mut s, Msg::Key(Key::char('e')));
-        s.composer.clear();
-        type_text(&mut s, "/ses");
-        assert!(
-            hint_row(&s).starts_with("  ⏎ send as a branch"),
-            "the edit's hint stays: {:?}",
-            hint_row(&s)
-        );
-        assert_eq!(tab(&mut s), [], "and Tab does not complete in an edit");
-        assert_eq!(
-            s.composer.text(),
-            "/ses",
-            "the edit's text is left as typed"
-        );
-    }
-
-    #[test]
-    fn the_status_line_stays_beside_the_hint_where_both_fit() {
-        let mut s = opened_state(100, 24);
-        event(
-            &mut s,
-            UiEvent::Context {
-                used: Tokens(44_000),
-                window: Some(Tokens(131_072)),
-            },
-        );
-        type_text(&mut s, "/sesions");
-        let row = hint_row(&s);
-        assert!(
-            row.starts_with("  did you mean /sessions") && row.contains("44k/131k ctx"),
-            "the near name on the left and the gauge on the right: {row:?}"
-        );
-        s.composer.clear();
-        type_text(&mut s, "/ses");
-        let row = hint_row(&s);
-        assert!(
-            row.starts_with("  /sessions  tab complete") && row.contains("44k/131k ctx"),
-            "where the name's help and the gauge do not both fit, the help goes and the gauge stays: {row:?}"
-        );
-    }
-
-    #[test]
-    fn a_command_beside_a_running_turn_is_offered_too() {
-        let mut s = opened_state(100, 24);
-        run_line(&mut s, "go");
-        type_text(&mut s, "/qu");
-        assert!(
-            hint_row(&s).starts_with("  /quit leave the chat (Ctrl-D)  tab complete"),
-            "the composer is typed in while a turn runs: {:?}",
-            hint_row(&s)
-        );
     }
 }

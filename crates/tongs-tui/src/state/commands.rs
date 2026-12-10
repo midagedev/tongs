@@ -3,19 +3,32 @@
 //! returns.
 //!
 //! A command answers in one of three ways, by its table row ([`slash::Name::asks`]): rows in the transcript that no one
-//! else sees (`/help`, `/model`, and every refusal), an effect the chat carries out (`/sessions`, `/tree`'s overlay,
-//! `/new`, `/quit`), or both. The rows are drawn beside whatever is running and never end the turn; they are not
-//! events of the core's, so nothing about them is written to the journal or sent to the model.
+//! else sees (`/help`, `/model`, and every refusal), an effect the chat carries out (`/sessions`, `/tree`, `/new`,
+//! `/quit`), or both. The rows are drawn beside whatever is running and never end the turn; they are not events of the
+//! core's, so nothing about them is written to the journal or sent to the model.
+//!
+//! What becomes of the composer's line is one decision, [`Answered`]: a line that was used leaves the composer (and
+//! enters the history), a line that was refused stays in it exactly as typed. Every function that answers a line returns
+//! one, so a refusal that forgets to give the line back does not compile.
 
 use super::{Compose, Last, Mode, Opened, Overlay, State};
 use crate::cards::refusal_rows;
 use crate::msg::{Effect, Key};
 use crate::slash::rows::{
-    busy_refusal, held_refusal, help_rows, malformed_refusal, model_refusal, model_rows,
-    unknown_refusal,
+    busy_refusal, help_rows, malformed_refusal, model_refusal, model_rows, unknown_refusal,
 };
 use crate::slash::{self, Command, Name, Offer};
 use crate::text::Line;
+
+/// What became of the composer's line.
+enum Answered {
+    /// The line was used: a message sent or queued, or a command run. It leaves the composer and enters the history,
+    /// and these are the effects the chat carries out.
+    Used(Vec<Effect>),
+    /// The line was refused and the refusal is in the transcript: the line stays in the composer exactly as typed, so
+    /// the person edits it or sends it as a message by its escape, and loses nothing.
+    Refused,
+}
 
 impl State {
     /// What `text` is as Enter takes it. An edit of an earlier message is always a message: its text is what the
@@ -34,20 +47,39 @@ impl State {
         }
     }
 
-    /// Enter: the composer's text goes where its line says. Nothing happens on an empty composer.
+    /// Enter: the composer's text goes where its line says. Nothing happens on an empty composer. A line that is used
+    /// leaves the composer; one that is refused stays in it as typed, the caret at its end ([`Answered`]).
     pub(super) fn submit(&mut self) -> Vec<Effect> {
-        let Some(text) = self.composer.take_submit() else {
+        let Some(text) = self.composer.submission() else {
             return Vec::new();
         };
-        match self.line_of(&text) {
-            slash::Line::Message(text) => self.send(&text).into_iter().collect(),
-            slash::Line::Command(command) => self.run(&command),
-            slash::Line::Unknown { name, near } => {
-                self.say_refusal(&unknown_refusal(&name, near));
-                Vec::new()
+        // What the history remembers is a line: a branch edit's text is sent as it is, so its line is the escaped one.
+        let recalled = match &self.mode {
+            Mode::Idle {
+                compose: Compose::Branch(_),
+                ..
+            } => slash::escaped(text),
+            Mode::Idle {
+                compose: Compose::Message { .. },
+                ..
             }
+            | Mode::Running(_) => text.to_owned(),
+        };
+        let answered = match self.line_of(text) {
+            slash::Line::Message(text) => Answered::Used(self.send(&text).into_iter().collect()),
+            slash::Line::Command(command) => self.run(&command),
+            slash::Line::Unknown { name, near } => self.refuse(&unknown_refusal(&name, near)),
             slash::Line::Malformed { command, why } => {
-                self.say_refusal(&malformed_refusal(command, why));
+                self.refuse(&malformed_refusal(command, why))
+            }
+        };
+        match answered {
+            Answered::Used(effects) => {
+                self.composer.used_as(recalled);
+                effects
+            }
+            Answered::Refused => {
+                self.composer.kept();
                 Vec::new()
             }
         }
@@ -66,14 +98,7 @@ impl State {
     /// is what the branch will say): the hint row shows it and Tab writes out the one name it offers, so what is shown
     /// is what Tab does.
     pub(crate) fn offer(&self) -> Option<Offer> {
-        let editing = matches!(
-            &self.mode,
-            Mode::Idle {
-                compose: Compose::Branch(_),
-                ..
-            }
-        );
-        if editing || self.holds_keys() {
+        if self.is_editing() || self.holds_keys() {
             None
         } else {
             slash::offer(self.composer.text())
@@ -94,46 +119,35 @@ impl State {
         true
     }
 
-    /// Runs `command`. A match on every command: a new one does not compile until it has its arm.
-    fn run(&mut self, command: &Command) -> Vec<Effect> {
+    /// Runs `command`. A match on every command: a new one does not compile until it has its arm, and each arm says
+    /// whether the line was used or refused.
+    fn run(&mut self, command: &Command) -> Answered {
         match command {
             Command::Help => {
                 let rows = help_rows(self.cols, self.palette);
                 self.put_notice(rows);
-                Vec::new()
+                Answered::Used(Vec::new())
             }
             Command::Model(None) => {
                 self.say_model();
-                Vec::new()
+                Answered::Used(Vec::new())
             }
-            Command::Model(Some(word)) => {
-                self.say_refusal(&model_refusal(word.as_str()));
-                Vec::new()
-            }
-            Command::Sessions => {
-                if let Some(effect) = self.sessions_ask() {
-                    vec![effect]
-                } else {
-                    self.say_refusal(&busy_refusal(Name::Sessions));
-                    Vec::new()
-                }
-            }
-            Command::Tree => match self.open_tree() {
-                Opened::Open => Vec::new(),
-                Opened::Refused => {
-                    self.say_refusal(&held_refusal(Name::Tree));
-                    Vec::new()
-                }
+            Command::Model(Some(word)) => self.refuse(&model_refusal(word.as_str(), &self.engines)),
+            Command::Sessions => match self.sessions_ask() {
+                Some(effect) => Answered::Used(vec![effect]),
+                None => self.refuse(&busy_refusal(Name::Sessions)),
             },
+            // The host decides whether a tree can open, as it does for Ctrl-T: the command asks, and the UI opens
+            // nothing by itself.
+            Command::Tree => Answered::Used(vec![Effect::OpenTree]),
             Command::New => {
                 if self.is_running() {
-                    self.say_refusal(&busy_refusal(Name::New));
-                    Vec::new()
+                    self.refuse(&busy_refusal(Name::New))
                 } else {
-                    vec![Effect::NewSession]
+                    Answered::Used(vec![Effect::NewSession])
                 }
             }
-            Command::Quit => vec![Effect::Quit],
+            Command::Quit => Answered::Used(vec![Effect::Quit]),
         }
     }
 
@@ -146,8 +160,8 @@ impl State {
         }
     }
 
-    /// What Ctrl-T and `/tree` do: the tree opens at the node the conversation is at, unless a card waiting for the
-    /// person keeps the keys.
+    /// What Ctrl-T does: the tree opens at the node the conversation is at, unless a card waiting for the person keeps
+    /// the keys. `/tree` asks the host for the same key ([`Effect::OpenTree`]), so one decision serves both.
     pub(super) fn open_tree(&mut self) -> Opened {
         self.tree.select_active();
         self.try_open(Overlay::Tree)
@@ -170,10 +184,12 @@ impl State {
     }
 
     /// A refusal in the refusal grammar, in the transcript beside whatever runs: it ends nothing (a refusal of the core's
-    /// ends the turn it refuses; this one refuses a command the person typed, and the turn goes on).
-    fn say_refusal(&mut self, (reason, next_step): &(String, String)) {
+    /// ends the turn it refuses; this one refuses a command the person typed, and the turn goes on). The line it
+    /// refuses is [`Answered::Refused`]: it stays in the composer.
+    fn refuse(&mut self, (reason, next_step): &(String, String)) -> Answered {
         let rows = refusal_rows(reason, next_step, self.cols, self.palette);
         self.put_notice(rows);
+        Answered::Refused
     }
 
     /// Rows the person asked for, in the transcript. They go in at once, even in the middle of an answer: the open
@@ -192,3 +208,6 @@ impl State {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

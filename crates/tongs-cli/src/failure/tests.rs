@@ -1137,3 +1137,20 @@ fn a_session_that_is_held_is_try_again_whoever_holds_it_and_the_words_say_who() 
         );
     }
 }
+
+#[test]
+fn a_project_file_that_cannot_be_used_is_told_to_a_command_line_with_the_flag_it_can_pass() {
+    let error = project::Error::NotAFile {
+        path: PathBuf::from("w/AGENTS.md"),
+    };
+    let by_command = error.says(project::Asker::CommandLine);
+    let text = Failure::ProjectFile(error).to_string();
+    assert_eq!(
+        text, by_command,
+        "a failed start reads the command line's form"
+    );
+    assert!(
+        text.contains("or pass --no-project-file") && !text.contains("this session stays open"),
+        "{text}"
+    );
+}

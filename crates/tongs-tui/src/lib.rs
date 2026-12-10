@@ -106,7 +106,7 @@ mod pacer;
 mod present;
 mod sessions;
 mod settle;
-pub mod slash;
+mod slash;
 mod state;
 mod status;
 mod stream;
@@ -123,8 +123,8 @@ pub use buffer::{Buffer, Cell};
 pub use composer::{KeyUse, key_use};
 pub use esc::{Keys, Newline, Surface, copy_to_clipboard, fresh_line, setup, teardown};
 pub use event::{
-    Ask, Held, LeftOut, Mono, MoveKind, NodeId, Price, SessionCard, SessionId, Stop, Tokens,
-    ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
+    Ask, Engine, Held, LeftOut, Mono, MoveKind, NodeId, Price, SessionCard, SessionId, Stop,
+    Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
 };
 pub use log::{LogError, decode, encode};
 pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg};

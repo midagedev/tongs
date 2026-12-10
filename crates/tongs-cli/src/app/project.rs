@@ -231,38 +231,68 @@ impl Error {
     }
 }
 
+/// Who is told that the project file cannot be used, which decides the way out the refusal names: the same way
+/// `failure::Asker` decides it for a work folder that cannot be granted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asker {
+    /// A command line (`tongs chat`, `tongs run -p`): it can be run again with `--no-project-file`.
+    CommandLine,
+    /// A chat that is open (`/new` reads the file again): its session stays open, and a flag cannot be passed from
+    /// inside it, so the flag is for the next start.
+    OpenChat,
+}
+
+impl Error {
+    /// The refusal as `asker` reads it: `<name>: <what> — <next step>`. The step is the file's own fix and then the
+    /// way out `asker` has.
+    pub(crate) fn says(&self, asker: Asker) -> String {
+        let (what, fix) = match self {
+            Self::Unreadable { path, error } => (
+                format!("{} cannot be read: {error}", path.display()),
+                "check its permissions".to_owned(),
+            ),
+            Self::NotAFile { path } => (
+                format!("{} is not a file", path.display()),
+                "remove it or make it a file".to_owned(),
+            ),
+            Self::DanglingLink { path, target } => (
+                format!(
+                    "{} is a link to {}, which is not there",
+                    path.display(),
+                    target.display()
+                ),
+                "point the link at a file, or remove it".to_owned(),
+            ),
+            Self::TooLarge { path } => (
+                format!(
+                    "{} is longer than {LIMIT} bytes, and tongs does not cut it",
+                    path.display()
+                ),
+                "shorten it".to_owned(),
+            ),
+            Self::NotUtf8 { path, valid_up_to } => (
+                format!(
+                    "{} is not UTF-8 text (the first bad byte is at offset {valid_up_to})",
+                    path.display()
+                ),
+                "save it as UTF-8".to_owned(),
+            ),
+        };
+        let next = match asker {
+            Asker::CommandLine => format!("{fix}, or pass --no-project-file"),
+            Asker::OpenChat => {
+                format!("this session stays open; {fix}, or quit and start with --no-project-file")
+            }
+        };
+        format!("{}: {what} — {next}", self.name())
+    }
+}
+
 impl fmt::Display for Error {
-    /// `<name>: <what> — <next step>`.
+    /// The refusal as an open chat shows it ([`Asker::OpenChat`]): the chat shows an error by its text. A command line
+    /// reads it through [`Error::says`] with [`Asker::CommandLine`] (`Failure::ProjectFile`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: ", self.name())?;
-        match self {
-            Self::Unreadable { path, error } => write!(
-                f,
-                "{} cannot be read: {error} — check its permissions, or pass --no-project-file",
-                path.display()
-            ),
-            Self::NotAFile { path } => write!(
-                f,
-                "{} is not a file — remove it or make it a file, or pass --no-project-file",
-                path.display()
-            ),
-            Self::DanglingLink { path, target } => write!(
-                f,
-                "{} is a link to {}, which is not there — point the link at a file, or remove it, or pass --no-project-file",
-                path.display(),
-                target.display()
-            ),
-            Self::TooLarge { path } => write!(
-                f,
-                "{} is longer than {LIMIT} bytes, and tongs does not cut it — shorten it, or pass --no-project-file",
-                path.display()
-            ),
-            Self::NotUtf8 { path, valid_up_to } => write!(
-                f,
-                "{} is not UTF-8 text (the first bad byte is at offset {valid_up_to}) — save it as UTF-8, or pass --no-project-file",
-                path.display()
-            ),
-        }
+        f.write_str(&self.says(Asker::OpenChat))
     }
 }
 

@@ -10,21 +10,28 @@ fails by name when one of them disagrees with it.
 |---|---|---|
 | `/help` | list these commands | nothing: its rows are drawn in the transcript, never journaled and never sent |
 | `/sessions` | the saved sessions of this folder; Enter opens one (Ctrl-O) | the saved sessions listed, as Ctrl-O asks it |
-| `/tree` | the conversation's tree; Enter goes to a node (Ctrl-T) | the tree opened, as Ctrl-T asks it |
+| `/tree` | the conversation's tree; Enter goes to a node (Ctrl-T) | the tree asked for as Ctrl-T asks it: opened, or the reason there is none |
 | `/new` | a new session in this folder, here; this one stays saved | a new session in this folder, once no turn is running and no card is waiting |
-| `/model [NAME]` | the model and engine in use; another one starts a new chat | nothing: it is answered from what the screen holds, and a name is refused with the way to start a chat on it |
+| `/model [NAME]` | the model and engine in use; another one starts a new chat | nothing: it is answered from what the screen holds, and a name is refused with the command that starts a new chat on that engine |
 | `/quit` | leave the chat (Ctrl-D) | the chat ended, as Ctrl-D on an empty composer ends it |
 
 - `/sessions` and `/tree` are Ctrl-O and Ctrl-T: the same request, by the same rule. With a turn running, Ctrl-O rings
-  the bell and `/sessions` says why by name; a card waiting for you keeps the keys, so nothing is typed there.
+  the bell and `/sessions` says why by name; a card waiting for you keeps the keys, so nothing is typed there. `/tree`
+  asks the chat for the key Ctrl-T is and the chat decides, as it does for the key: a tree that could not be read shows
+  the reason row and opens nothing, for the command as for the key.
 - `/new` makes a session in the folder the chat works in, as `tongs chat --new` would: the project file (`AGENTS.md`)
   is read again, the opening is drawn with empty tongs, and the session that was open stays saved as it was, as when
   Ctrl-O opens another. A turn that is running refuses it by name (`refused: /new needs no turn running`); it waits
   for a tree read that is out, as opening a session from the list does.
 - `/model` names the model and engine the header names and, when the config file names more than one engine, their
   names. `/model NAME` is refused: a session keeps the model and engine it began with (the core's session holds one
-  engine and one set of request fields for its life), and another model would read the whole conversation again, so the reuse is lost. The refusal names
-  `tongs chat --engine NAME`, which starts a chat on that engine.
+  engine and one set of request fields for its life). What the refusal says depends on NAME:
+  - an engine of the config file: `tongs chat --engine NAME` starts a new, empty chat on that engine, printed as the
+    chat prints every command it asks you to type (quoted for the shell where a name needs it). That chat does not
+    continue this conversation;
+  - a word that is no engine of the config (a model's name, say): it says so and lists the engines there are, or, when
+    the config names none, how an engine is named (`--endpoint`, or `engines` in the config file). No command is
+    printed for it.
 - `/quit` ends the chat as Ctrl-D does on an empty composer, including the line that names the command which opens the
   session again.
 
@@ -48,9 +55,25 @@ are exact: `/Help` is unknown.
 A command that takes no argument and is given one, or `/model` given two words, is **malformed**: refused by name with its
 usage, never run with the extra ignored.
 
+**A refused line stays in the composer.** An unknown or malformed line, `/new` or `/sessions` while a turn runs, and
+`/model NAME` are refused in the transcript, and the line is not taken: the composer holds it exactly as typed, the caret
+at its end, so a sentence that began with a slash (`/src is where the parser lives, please read it`) is not lost and is
+edited or escaped with `//` rather than typed again. It is not in the prompt history until a line that is sent or run
+leaves the composer, and it is there once. A line that runs (a command that took effect, a message sent or queued)
+leaves the composer and enters the history, as every sent line does.
+
 **The escape is a second slash.** `//x`, where `/x` would be a command line, sends `/x` as a message with one slash
 dropped (`//help me` sends `/help me`; `//` sends `/`). Any other text starting with `//` (`//usr/bin`, `// comment`)
 is a message already and is sent unchanged: the escape never alters a message that did not need it.
+
+**A message that comes back to the composer comes back escaped.** A message queued behind a turn that is then stopped,
+or taken back with ↑, goes into the composer as the line that sends it: a queued `/new` was typed `//new`, and returns
+as `//new`, so the next Enter sends it again as a message and never runs it. The same holds for the text of an edit that
+ends without being sent (a turn began under it), which becomes a plain draft. The one rule is `slash::escaped`: for
+every message the composer can send, `classify(escaped(m))` is that message. The sole text it cannot write is a single
+line that is `//` and a command-shaped word (`//new`): the line rule takes a slash from it however many are put before,
+so no composer text sends it, and the composer never makes one. Lines recalled with ↑ from the history are the lines as
+typed, and an edit of an earlier message holds the message itself, which its Enter always sends as it is.
 
 An edit of an earlier message (the branch's composer) is always a message: its text is what the branch will say.
 
@@ -65,8 +88,10 @@ offer, in the same row and the same style as the key hints:
 - the names that start with the letters (`/` alone: all of them), cut whole from the end with `…` when they do not fit;
 - one name, with what it does and `tab complete`: Tab writes the name out, with a space after it when it takes an
   argument;
-- no name starts with them but one is within two edits: `did you mean /sessions`. Tab does nothing with it: a
-  suggestion is never written into the composer.
+- no name starts with them but one is within two edits, and three or more letters are typed: `did you mean /sessions`.
+  Tab does nothing with it: a suggestion is never written into the composer. One or two letters that start no name
+  (`/e`) offer nothing: they are within two edits of most names, so a name offered for them would be a guess. The
+  refusal after Enter has the whole word and keeps suggesting.
 
 Several names and a suggestion are never completed by Tab, so what the row shows is what Tab does. The hint row keeps the
 status line on its right where both fit. Nothing is offered while an edit's text is in the composer, or for text that is
@@ -78,6 +103,10 @@ not a `/` and letters.
   draft if what they waited for does not happen; a command line is a draft like any other text. When what they waited
   for does happen, a message is sent to the session that opened, as before, and **an Enter that would run a command is
   not replayed**: the line stays in the composer, and a command is run only by an Enter pressed on the screen you saw.
+  **Nothing held after that Enter is sent either**: from it on what was held is a draft. The rest is typed after the
+  line, and each later Enter is a new line where text follows it and nothing where none does, so `/quit`, Enter,
+  `hello`, Enter leaves the two lines in the composer and never sends `/quit` and `hello` as one message. What was held
+  before the command (`hello`, Enter, `/quit`, Enter) is sent as it always was, and only the command stays.
 - A paste is text in the composer and nothing else: it never runs anything. A pasted `/quit` runs when you press Enter,
   because it is one line that parses as a command; a pasted draft of several lines is a message.
 

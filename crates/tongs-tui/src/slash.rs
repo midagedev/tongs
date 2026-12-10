@@ -28,12 +28,20 @@
 //!
 //! The words after the name are the argument. A command that takes none and is given some, or one that takes one word
 //! and is given more, is [`Line::Malformed`], answered by name and never half run.
+//!
+//! # Putting a message back
+//!
+//! A message that goes back into the composer (a queued one returned, one taken back with ↑) must send as itself when
+//! Enter is pressed again, so it goes back as [`escaped`]: `/new`, which was sent as `//new`, comes back as `//new`.
+//! For every text the composer can send, `classify(escaped(m)) == Message(m)`. The one kind of message the escape cannot
+//! write is a single line that is `//` and a command-shaped word (`//new`): the line rule takes one slash from it
+//! whatever is put before, so no composer text sends it, and [`classify`] never makes one.
 
 use std::fmt;
 
 /// How a command takes its argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shape {
+pub(crate) enum Shape {
     /// No argument.
     NoArgument,
     /// At most one word, written as the placeholder in the usage (`/model [NAME]`).
@@ -47,7 +55,7 @@ macro_rules! table {
     ($($variant:ident: $word:literal, $shape:expr, $help:literal, $asks:literal;)+) => {
         /// A command's name: one variant per row of the table.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum Name {
+        pub(crate) enum Name {
             $(
                 #[doc = $help]
                 $variant,
@@ -56,11 +64,11 @@ macro_rules! table {
 
         impl Name {
             /// Every command, in the order `/help` lists them.
-            pub const ALL: &'static [Name] = &[$(Name::$variant),+];
+            pub(crate) const ALL: &'static [Name] = &[$(Name::$variant),+];
 
             /// The word typed after the `/`.
             #[must_use]
-            pub const fn word(self) -> &'static str {
+            pub(crate) const fn word(self) -> &'static str {
                 match self {
                     $(Name::$variant => $word,)+
                 }
@@ -68,7 +76,7 @@ macro_rules! table {
 
             /// How the command takes its argument.
             #[must_use]
-            pub const fn shape(self) -> Shape {
+            pub(crate) const fn shape(self) -> Shape {
                 match self {
                     $(Name::$variant => $shape,)+
                 }
@@ -76,17 +84,26 @@ macro_rules! table {
 
             /// The one line that says what the command does.
             #[must_use]
-            pub const fn help(self) -> &'static str {
+            pub(crate) const fn help(self) -> &'static str {
                 match self {
                     $(Name::$variant => $help,)+
                 }
             }
+        }
 
-            /// What the command asks of the chat, in a sentence.
-            #[must_use]
-            pub const fn asks(self) -> &'static str {
-                match self {
-                    $(Name::$variant => $asks,)+
+        /// The table's column that only the docs read: what each command asks of the chat, in a sentence, which the tests
+        /// check against `docs/commands.md`.
+        #[cfg(test)]
+        mod asks {
+            use super::Name;
+
+            impl Name {
+                /// What the command asks of the chat, in a sentence.
+                #[must_use]
+                pub(crate) const fn asks(self) -> &'static str {
+                    match self {
+                        $(Name::$variant => $asks,)+
+                    }
                 }
             }
         }
@@ -102,13 +119,13 @@ table! {
         "the saved sessions listed, as Ctrl-O asks it";
     Tree: "tree", Shape::NoArgument,
         "the conversation's tree; Enter goes to a node (Ctrl-T)",
-        "the tree opened, as Ctrl-T asks it";
+        "the tree asked for as Ctrl-T asks it: opened, or the reason there is none";
     New: "new", Shape::NoArgument,
         "a new session in this folder, here; this one stays saved",
         "a new session in this folder, once no turn is running and no card is waiting";
     Model: "model", Shape::OptionalWord("NAME"),
         "the model and engine in use; another one starts a new chat",
-        "nothing: it is answered from what the screen holds, and a name is refused with the way to start a chat on it";
+        "nothing: it is answered from what the screen holds, and a name is refused with the command that starts a new chat on that engine";
     Quit: "quit", Shape::NoArgument,
         "leave the chat (Ctrl-D)",
         "the chat ended, as Ctrl-D on an empty composer ends it";
@@ -122,7 +139,7 @@ impl Name {
 
     /// What is typed to use it: `/model [NAME]`, `/new`.
     #[must_use]
-    pub fn usage(self) -> String {
+    pub(crate) fn usage(self) -> String {
         match self.shape() {
             Shape::NoArgument => format!("/{}", self.word()),
             Shape::OptionalWord(placeholder) => format!("/{} [{placeholder}]", self.word()),
@@ -132,12 +149,12 @@ impl Name {
 
 /// A command's argument word: one non-empty word, as typed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Word(String);
+pub(crate) struct Word(String);
 
 impl Word {
     /// The word.
     #[must_use]
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -145,7 +162,7 @@ impl Word {
 /// A command with its typed argument. Adding a [`Name`] without a variant here does not compile: the function that
 /// builds a command from a name matches every name.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Command {
+pub(crate) enum Command {
     /// `/help`.
     Help,
     /// `/sessions`.
@@ -172,24 +189,11 @@ impl Command {
             Name::Quit => Command::Quit,
         }
     }
-
-    /// The name of this command.
-    #[must_use]
-    pub const fn name(&self) -> Name {
-        match self {
-            Command::Help => Name::Help,
-            Command::Sessions => Name::Sessions,
-            Command::Tree => Name::Tree,
-            Command::New => Name::New,
-            Command::Model(_) => Name::Model,
-            Command::Quit => Name::Quit,
-        }
-    }
 }
 
 /// Why a command's arguments were refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Why {
+pub(crate) enum Why {
     /// The command takes no argument and was given one.
     TakesNoArgument,
     /// The command takes one word, written as the placeholder, and was given more.
@@ -199,7 +203,7 @@ pub enum Why {
 impl Why {
     /// The refusal's reason, naming `command` (`/new takes no argument`).
     #[must_use]
-    pub fn says(self, command: Name) -> String {
+    pub(crate) fn says(self, command: Name) -> String {
         match self {
             Why::TakesNoArgument => format!("/{} takes no argument", command.word()),
             Why::TakesOneWord(placeholder) => {
@@ -230,7 +234,7 @@ impl Shape {
 
 /// What the composer's text is.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Line {
+pub(crate) enum Line {
     /// A message for the model, as it is to be sent (the escape's one slash already dropped).
     Message(String),
     /// A command.
@@ -267,7 +271,7 @@ fn shaped(text: &str) -> Option<(&str, &str)> {
 
 /// What `text`, as the composer holds it, is, by the module's line rule.
 #[must_use]
-pub fn classify(text: &str) -> Line {
+pub(crate) fn classify(text: &str) -> Line {
     let body = text.trim_end();
     let Some(after) = body.strip_prefix('/') else {
         return Line::Message(text.to_owned());
@@ -295,6 +299,19 @@ pub fn classify(text: &str) -> Line {
             name: word.to_owned(),
             near: near(word).map(Name::word),
         },
+    }
+}
+
+/// The composer text that sends `message`: the message as it is when [`classify`] already takes it for a message, else
+/// with the second `/` the escape needs put before it (`/new` is written `//new`). A message that is already `//` and a
+/// command-shaped word has no such text (see the module's docs) and is returned as it is.
+#[must_use]
+pub(crate) fn escaped(message: &str) -> String {
+    match classify(message) {
+        Line::Message(_) => message.to_owned(),
+        Line::Command(_) | Line::Unknown { .. } | Line::Malformed { .. } => {
+            format!("/{message}")
+        }
     }
 }
 
@@ -336,17 +353,23 @@ fn near(word: &str) -> Option<Name> {
 
 /// What the composer's text offers while it is a `/` and letters.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Offer {
+pub(crate) enum Offer {
     /// The commands whose words start with the letters, in the table's order; never empty.
     Names(Vec<Name>),
     /// No command starts with them: the nearest, within two edits.
     DidYouMean(Name),
 }
 
+/// The fewest letters typed before the hint offers a near name for them. One or two letters are within [`NEAR`] edits of
+/// most names, so a name offered for them is a guess made while the person is still typing (`/e` is not `/new`); the
+/// refusal after Enter offers the nearest name for any word, because the word is then whole.
+const SUGGEST_FROM: usize = 3;
+
 /// What `text` offers: only a `/` followed by ASCII letters and nothing else (a bare `/` offers every command);
-/// `None` for any other text, and for letters that no command starts and none is near.
+/// `None` for any other text, for letters that no command starts and none is near, and for fewer than [`SUGGEST_FROM`]
+/// letters that no command starts.
 #[must_use]
-pub fn offer(text: &str) -> Option<Offer> {
+pub(crate) fn offer(text: &str) -> Option<Offer> {
     let typed = text.strip_prefix('/')?;
     if !typed.chars().all(|c| c.is_ascii_alphabetic()) {
         return None;
@@ -357,6 +380,9 @@ pub fn offer(text: &str) -> Option<Offer> {
         .filter(|name| name.word().starts_with(typed))
         .collect();
     if starts.is_empty() {
+        if typed.len() < SUGGEST_FROM {
+            return None;
+        }
         near(typed).map(Offer::DidYouMean)
     } else {
         Some(Offer::Names(starts))
@@ -366,7 +392,7 @@ pub fn offer(text: &str) -> Option<Offer> {
 /// What Tab makes of `text`: the one command it offers written out (with a space after it when the command takes an
 /// argument); `None` when the offer is not exactly one name, or the text already is that.
 #[must_use]
-pub fn completed(text: &str) -> Option<String> {
+pub(crate) fn completed(text: &str) -> Option<String> {
     let Some(Offer::Names(names)) = offer(text) else {
         return None;
     };

@@ -167,6 +167,10 @@ pub enum Effect {
     },
     /// The person asked for the session list (the core answers with [`UiEvent::SessionsListed`]).
     ListSessions,
+    /// The person asked for the conversation's tree with `/tree`. The UI opens nothing by itself: the host decides
+    /// whether a tree can be opened as it does when the key that asks the same (Ctrl-T) comes, and when it can, it is
+    /// that key that reaches the UI.
+    OpenTree,
     /// The person asked for a new session in this folder, in this chat's place (`/new`): the chat starts it when no turn
     /// runs and no card waits, and the UI is told by [`UiEvent::Opened`], as for a session chosen in the list.
     NewSession,

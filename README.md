@@ -43,8 +43,9 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   will read it again, a hatched one when it cannot be known. `TONGS_REDUCED_MOTION=1` keeps every sign and drops the
   movement; a counter on screen turns on the second.
 - **Keys typed too early do nothing.** An approval card takes `y`, `a`, `n` and Enter only 400 ms after it showed,
-  judged by when each key was typed, so type-ahead never answers a card you had not seen. Keys typed while the chat
-  cannot take them come back as a draft, never as a sent message.
+  judged by when each key was typed, so type-ahead never answers a card you had not seen. Keys typed while a
+  session opens or a move is drawn wait and are played on it when it is there; an Enter that would run a command is
+  kept back, and when the opening fails they all come back as a draft, with nothing sent.
 - **Approval before effect.** A write shows the diff it would make and a command shows itself; `y` allows once, `a`
   allows that kind for the branch, `n` rejects. Nothing is written or run before the answer.
 - **The reuse meter.** After every run: how many prompt tokens the server reused and how many it read again, as the

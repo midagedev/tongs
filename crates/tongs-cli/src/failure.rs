@@ -476,7 +476,7 @@ impl fmt::Display for Failure {
             Self::Session(error) | Self::Open(error) => error.fmt(f),
             Self::List(error) => write!(f, "{error} — check the state directory (--state-dir)"),
             Self::Prompt(error) => error.fmt(f),
-            Self::ProjectFile(error) => error.fmt(f),
+            Self::ProjectFile(error) => f.write_str(&error.says(project::Asker::CommandLine)),
             Self::NoSessionToContinue {
                 elsewhere,
                 unrecorded,

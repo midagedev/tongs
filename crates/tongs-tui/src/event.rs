@@ -287,6 +287,15 @@ pub struct TreeSnapshot {
     pub active: NodeId,
 }
 
+/// An engine of the config file, as `/model` offers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Engine {
+    /// Its name, as the file spells it.
+    pub name: String,
+    /// The command that starts a new chat on it, as it is typed: the host writes it, so its quoting is the host's.
+    pub start: String,
+}
+
 /// One thing the core tells the UI.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -303,12 +312,12 @@ pub enum UiEvent {
         /// What the opening picture's tongs hold: the engine's state for a reopened session, nothing for a new one.
         held: Held,
     },
-    /// The engines the config file names, for `/model` to list when there are several. Sent once, before the first
-    /// session opens; it draws nothing and an engine of the file is the same whatever session is open. Absent from a
-    /// log made before the command existed.
+    /// The engines the config file names, for `/model` to list when there are several and to say how a chat is started
+    /// on one. Sent once, before the first session opens; it draws nothing and an engine of the file is the same
+    /// whatever session is open. Absent from a log made before the command existed.
     Engines {
-        /// Their names, as the file spells them.
-        names: Vec<String>,
+        /// The engines of the config file, by name.
+        engines: Vec<Engine>,
     },
     /// The saved sessions of this folder, newest first: the session list opens with them.
     SessionsListed {

@@ -23,6 +23,18 @@ fn text_that_does_not_start_with_a_slash_is_a_message_as_typed() {
     }
 }
 
+/// The name of `command`: the inverse of [`Command::build`], on every variant.
+fn name_of(command: &Command) -> Name {
+    match command {
+        Command::Help => Name::Help,
+        Command::Sessions => Name::Sessions,
+        Command::Tree => Name::Tree,
+        Command::New => Name::New,
+        Command::Model(_) => Name::Model,
+        Command::Quit => Name::Quit,
+    }
+}
+
 #[test]
 fn every_name_in_the_table_is_a_command_line_when_typed() {
     for name in Name::ALL {
@@ -31,7 +43,7 @@ fn every_name_in_the_table_is_a_command_line_when_typed() {
             panic!("{typed} is in the table, so it is a command line, not a message or a refusal");
         };
         assert_eq!(
-            command.name(),
+            name_of(&command),
             *name,
             "{typed} parses to its own command, not another row's"
         );
@@ -308,6 +320,36 @@ fn an_offer_with_no_name_that_starts_it_is_the_nearest_or_nothing() {
 }
 
 #[test]
+fn a_near_name_is_offered_from_three_letters_and_never_from_one_or_two() {
+    for typed in ["/e", "/w", "/me", "/hx", "/zz"] {
+        assert_eq!(
+            offer(typed),
+            None,
+            "{typed:?}: one or two letters that start no command are within two edits of most names, and a name offered for them is a guess"
+        );
+    }
+    assert_eq!(
+        offer("/nwe"),
+        Some(Offer::DidYouMean(Name::New)),
+        "three letters are a word the person has mostly typed"
+    );
+    assert_eq!(
+        offer("/ne"),
+        Some(Offer::Names(vec![Name::New])),
+        "two letters that start a name still offer it: the limit is on guesses, not on prefixes"
+    );
+    // The refusal after Enter has the whole word and keeps suggesting, as it did.
+    assert_eq!(
+        classify("/e"),
+        Line::Unknown {
+            name: "e".to_owned(),
+            near: Some("new")
+        },
+        "after Enter the nearest name is still said"
+    );
+}
+
+#[test]
 fn tab_writes_out_exactly_one_name_and_only_that() {
     assert_eq!(
         completed("/s").as_deref(),
@@ -438,4 +480,122 @@ fn the_commands_doc_lists_every_command_with_its_help_and_what_it_asks_of_the_ch
     check_rows("docs/commands.md", COMMANDS_DOC, |name| {
         vec![name.help().to_owned(), name.asks().to_owned()]
     });
+}
+
+/// Texts the composer can hold, for the escape's property: every string over a small alphabet up to a length (so no
+/// case is one a person thought of), and the line rule's parts put together (a prefix of slashes or space, a word of the
+/// table or not, an argument or none, a line break or none).
+fn texts() -> Vec<String> {
+    let alphabet = ['/', 'a', '1', ' ', '\n'];
+    let mut all = vec![String::new()];
+    let mut layer = vec![String::new()];
+    for _ in 0..5 {
+        layer = layer
+            .iter()
+            .flat_map(|text| alphabet.iter().map(move |c| format!("{text}{c}")))
+            .collect();
+        all.extend(layer.iter().cloned());
+    }
+    let mut words: Vec<&str> = Name::ALL.iter().map(|name| name.word()).collect();
+    words.extend(["Help", "etc", "usr/bin", "v2", "도움", "new/file.rs", ""]);
+    for prefix in ["", "/", "//", "///", " /", " //", "x/"] {
+        for word in &words {
+            for tail in ["", " ", " arg", " a b", "\n", "\nx", " \n", "\r\n"] {
+                all.push(format!("{prefix}{word}{tail}"));
+            }
+        }
+    }
+    all
+}
+
+#[test]
+fn escaping_a_message_the_composer_can_send_sends_it_as_itself() {
+    let mut sendable = 0;
+    for typed in texts() {
+        let Line::Message(message) = classify(&typed) else {
+            continue;
+        };
+        sendable += 1;
+        assert_eq!(
+            classify(&escaped(&message)),
+            Line::Message(message.clone()),
+            "{typed:?} sends {message:?}: put back into the composer as {:?}, Enter sends it again as itself",
+            escaped(&message)
+        );
+    }
+    assert!(
+        sendable > 1000,
+        "the property was checked over many messages, not a few: {sendable}"
+    );
+}
+
+#[test]
+fn escaping_never_alters_a_message_that_needed_no_escape() {
+    for text in texts() {
+        if classify(&text) == message(&text) {
+            assert_eq!(
+                escaped(&text),
+                text,
+                "{text:?} is a message as it stands: the composer text that sends it is itself"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_command_line_is_escaped_with_the_one_slash_the_line_rule_drops() {
+    for (message, written) in [
+        ("/new", "//new"),
+        ("/new\n", "//new\n"),
+        ("/etc is wrong", "//etc is wrong"),
+        ("/help me debug this parser", "//help me debug this parser"),
+        ("/Help", "//Help"),
+        ("/", "//"),
+        ("/usr/bin", "/usr/bin"),
+        ("/v2 api", "/v2 api"),
+        (" /new", " /new"),
+        ("/new\nmore", "/new\nmore"),
+        ("hello", "hello"),
+        ("", ""),
+    ] {
+        assert_eq!(
+            escaped(message),
+            written,
+            "the composer text that sends {message:?}"
+        );
+    }
+}
+
+#[test]
+fn the_one_message_the_escape_cannot_write_is_one_the_composer_never_makes() {
+    let universe = texts();
+    let made: Vec<String> = universe
+        .iter()
+        .filter_map(|text| match classify(text) {
+            Line::Message(message) => Some(message),
+            Line::Command(_) | Line::Unknown { .. } | Line::Malformed { .. } => None,
+        })
+        .collect();
+    let mut cannot = 0;
+    for text in &universe {
+        if classify(&escaped(text)) == message(text) {
+            continue;
+        }
+        cannot += 1;
+        assert_eq!(
+            escaped(text),
+            *text,
+            "{text:?} has no composer text that sends it, and is returned as it is"
+        );
+        assert_eq!(
+            classify(text),
+            message(text.strip_prefix('/').unwrap_or(text)),
+            "{text:?} is `//` and a command-shaped word: the line rule takes one slash from it, whatever is put before"
+        );
+        assert!(
+            !made.contains(text),
+            "{text:?} is one the composer never makes, so no queue, history or edit that came from it holds one"
+        );
+    }
+    assert!(cannot > 0, "the class exists: `//new` is in it");
 }

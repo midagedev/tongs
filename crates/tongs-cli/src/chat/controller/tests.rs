@@ -4270,3 +4270,165 @@ fn model_lists_the_config_s_engines_the_chat_was_told_of() {
         "the model and engine of the header, and the engines of the config:\n{text}"
     );
 }
+
+/// A rig whose chat has opened and whose first read of the tree failed: Ctrl-T has no tree to open.
+fn rig_with_an_unreadable_tree() -> Rig {
+    let mut rig = Rig::with_motion(Motion::Reduced);
+    rig.chat.open(opening(Began::New));
+    drop(rig.chat.actions());
+    rig.chat.refreshed(Err(SessionError::Locked {
+        session: session(1),
+    }));
+    rig
+}
+
+#[test]
+fn an_unreadable_tree_is_the_reason_row_for_ctrl_t_and_for_slash_tree_and_opens_no_overlay() {
+    let mut by_key = rig_with_an_unreadable_tree();
+    by_key.key(Key::ctrl('t'));
+    let keyed = by_key.draw();
+    let mut by_command = rig_with_an_unreadable_tree();
+    command(&mut by_command, "/tree");
+    let commanded = by_command.draw();
+    for (how, rig, text) in [
+        ("Ctrl-T", &by_key, &keyed),
+        ("/tree", &by_command, &commanded),
+    ] {
+        assert!(
+            !rig.chat.ui.state().tree_open(),
+            "{how} opens no overlay that would never fill:\n{text}"
+        );
+        assert!(
+            text.matches("locked").count() >= 2,
+            "{how} shows why there is no tree (the read's own refusal, shown again):\n{text}"
+        );
+    }
+    assert_eq!(
+        keyed.matches("refused: ").count(),
+        commanded.matches("refused: ").count(),
+        "the command and the key end at the same rows: one decision serves both"
+    );
+}
+
+#[test]
+fn slash_tree_opens_the_overlay_when_the_tree_is_read_as_ctrl_t_does() {
+    let mut by_key = Rig::with_tree(Shown::default());
+    by_key.key(Key::ctrl('t'));
+    let mut by_command = Rig::with_tree(Shown::default());
+    command(&mut by_command, "/tree");
+    assert!(
+        by_key.chat.ui.state().tree_open() && by_command.chat.ui.state().tree_open(),
+        "both open the tree"
+    );
+    assert_eq!(
+        by_key.chat.ui.tree_selection(),
+        by_command.chat.ui.tree_selection(),
+        "at the same node"
+    );
+}
+
+#[test]
+fn model_prints_the_command_for_an_engine_as_the_printing_owner_quotes_it() {
+    let mut rig = Rig::with_tree(Shown::default());
+    rig.chat
+        .engines(vec!["plain".to_owned(), "odd;name".to_owned()]);
+    command(&mut rig, "/model odd;name");
+    let text = rig.draw();
+    assert!(
+        text.contains("`tongs chat --engine 'odd;name'`"),
+        "a name a shell would read as two commands is quoted:\n{text}"
+    );
+    rig.key(Key::ctrl('c'));
+    command(&mut rig, "/model plain");
+    let text = rig.draw();
+    assert!(
+        text.contains("`tongs chat --engine plain`"),
+        "a plain name is written as it is:\n{text}"
+    );
+}
+
+#[test]
+fn a_command_kept_back_sends_nothing_that_was_held_after_it() {
+    // `/quit⏎` then `hello⏎`: the first Enter is kept back, so the second must not send the two lines as one message.
+    let mut rig = Rig::with_tree(Shown::default());
+    command(&mut rig, "/new");
+    drop(rig.chat.actions());
+    command(&mut rig, "/quit");
+    command(&mut rig, "hello");
+    rig.chat.made(Ok((session(2), Replay::default())));
+    let actions = rig.chat.actions();
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::Prompt { .. })),
+        "nothing typed behind the kept-back command is sent: {actions:?}"
+    );
+    assert_eq!(rig.chat.ending(), None, "and the command did not run");
+    let text = rig.draw();
+    assert!(
+        text.contains("/quit") && text.contains("hello"),
+        "both lines are in the composer, to be read before anything is sent:\n{text}"
+    );
+}
+
+#[test]
+fn a_message_held_before_a_command_is_sent_and_the_command_stays_for_the_person() {
+    // `hello⏎` then `/quit⏎`: the message goes as it always did, and only the command is kept back.
+    let mut rig = Rig::with_tree(Shown::default());
+    command(&mut rig, "/new");
+    drop(rig.chat.actions());
+    command(&mut rig, "hello");
+    command(&mut rig, "/quit");
+    rig.chat.made(Ok((session(2), Replay::default())));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Refresh { .. }, Action::Prompt { text, .. }] if text == "hello"),
+        "the message is sent to the new session: {actions:?}"
+    );
+    assert_eq!(rig.chat.ending(), None, "the command did not run");
+    let text = rig.draw();
+    assert!(
+        text.contains("/quit"),
+        "the command is in the composer:\n{text}"
+    );
+}
+
+#[test]
+fn a_command_kept_back_is_followed_by_what_the_draft_does_with_what_comes_after() {
+    // `/quit⏎` then text and another Enter, then more text and a third Enter: every Enter after the kept one is a new
+    // line where text follows it and nothing where none does, so nothing is sent and nothing is lost.
+    let mut rig = Rig::with_tree(Shown::default());
+    command(&mut rig, "/new");
+    drop(rig.chat.actions());
+    command(&mut rig, "/quit");
+    command(&mut rig, "one");
+    command(&mut rig, "two");
+    rig.chat.made(Ok((session(2), Replay::default())));
+    assert!(
+        !rig.chat
+            .actions()
+            .iter()
+            .any(|action| matches!(action, Action::Prompt { .. })),
+        "nothing is sent"
+    );
+    let text = rig.draw();
+    for word in ["/quit", "one", "two"] {
+        assert!(text.contains(word), "{word:?} is in the composer:\n{text}");
+    }
+}
+
+#[test]
+fn a_typed_escaped_line_held_while_a_session_opens_stays_as_typed_in_the_draft() {
+    let mut rig = Rig::with_tree(Shown::default());
+    command(&mut rig, "/new");
+    drop(rig.chat.actions());
+    rig.keyed("//new");
+    rig.chat.made(Err(tongs_core::events::Refusal::of(
+        &"project_file_unreadable: AGENTS.md is a directory — fix it and send /new again",
+    )));
+    let text = rig.draw();
+    assert!(
+        text.contains("//new"),
+        "a draft is text the person typed: the escape is still there to be read:\n{text}"
+    );
+}

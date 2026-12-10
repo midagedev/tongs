@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use super::{Error, LIMIT, NAME, Presence, Project};
+use super::{Asker, Error, LIMIT, NAME, Presence, Project};
 use crate::app::tests::dir::TempDir;
 use crate::args::ProjectFile;
 use crate::exit::Exit;
@@ -336,4 +336,57 @@ fn every_refusal_reads_name_what_dash_next_step_on_one_line_and_exits_as_a_setti
         "it states the limit and that nothing was cut: {too_large}"
     );
     assert!(errors[4].to_string().contains("offset 7"), "{}", errors[4]);
+}
+
+#[test]
+fn a_refusal_names_only_the_ways_out_its_asker_has() {
+    let nothing = std::path::PathBuf::from("w/AGENTS.md");
+    let errors = [
+        Error::Unreadable {
+            path: nothing.clone(),
+            error: std::io::ErrorKind::PermissionDenied.into(),
+        },
+        Error::NotAFile {
+            path: nothing.clone(),
+        },
+        Error::DanglingLink {
+            path: nothing.clone(),
+            target: "CLAUDE.md".into(),
+        },
+        Error::TooLarge {
+            path: nothing.clone(),
+        },
+        Error::NotUtf8 {
+            path: nothing,
+            valid_up_to: 7,
+        },
+    ];
+    for error in &errors {
+        let by_command = error.says(Asker::CommandLine);
+        assert!(
+            by_command.ends_with(", or pass --no-project-file")
+                && !by_command.contains("this session"),
+            "a command line can be run again with the flag: {by_command}"
+        );
+        let in_chat = error.says(Asker::OpenChat);
+        assert!(
+            in_chat.contains(" — this session stays open; ")
+                && in_chat.ends_with(", or quit and start with --no-project-file")
+                && !in_chat.contains("or pass --no-project-file"),
+            "inside the chat the flag cannot be passed: this session stays open, and the flag is for the next start: {in_chat}"
+        );
+        for text in [&by_command, &in_chat] {
+            assert_eq!(
+                text.matches(" — ").count(),
+                1,
+                "one dash splits the reason from the next step: {text}"
+            );
+            assert!(text.starts_with(error.name()), "{text}");
+        }
+        assert_eq!(
+            error.to_string(),
+            in_chat,
+            "the chat shows an error by its text, which is the chat's form"
+        );
+    }
 }

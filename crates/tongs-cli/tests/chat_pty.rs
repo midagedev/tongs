@@ -2377,7 +2377,16 @@ fn a_command_line_is_answered_on_screen_and_reaches_neither_the_server_nor_the_j
         text.contains("refused: unknown command /sesions")
             && text.contains("did you mean /sessions")
     })?;
-    // A real message after them: the session has a turn to journal, and the server's one request is that turn's.
+    assert!(
+        chat.text()
+            .lines()
+            .any(|line| line.starts_with("› /sesions")),
+        "the refused line stays in the composer, to be edited or escaped:\n{}",
+        chat.text()
+    );
+    // Ctrl-C clears it; a real message after them: the session has a turn to journal, and the server's one request is
+    // that turn's.
+    chat.keys(b"\x03")?;
     chat.keys(b"hello there\r")?;
     chat.expect("First.")?;
     chat.keys(b"\x04")?;
@@ -2425,11 +2434,16 @@ fn model_names_what_serves_the_chat_and_refuses_a_name_without_asking_the_server
     })?;
     chat.keys(b"/model other\r")?;
     chat.until(
-        "the name refused with the way to start a chat on it",
+        "the name refused: no config names engines, so it is no engine and no command is printed for it",
         |text| {
-            text.contains("refused: /model other:") && text.contains("`tongs chat --engine other`")
+            let text = one_line(text);
+            text.contains("refused: /model other: not an engine of the config")
+                && text.contains("`tongs chat --endpoint URL`")
+                && !text.contains("--engine other")
         },
     )?;
+    // The refused line is still in the composer, so Ctrl-D would not end the chat: Ctrl-C clears it first.
+    chat.keys(b"\x03")?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     assert!(
@@ -2483,6 +2497,42 @@ fn quit_ends_the_chat_as_ctrl_d_does_and_names_the_session_to_open_again() -> Re
         gave_back(&chat).is_ok(),
         "and the terminal was given back as it is on any quit"
     );
+    Ok(())
+}
+
+/// `text` with every run of white space one space, so a sentence the terminal wrapped reads as it was written.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn new_refused_for_the_project_file_names_a_way_out_the_chat_has_and_the_line_stays() -> Res<()> {
+    let dir = Tmp::new("slash-new-refused")?;
+    let (_runtime, server) = fake(vec![Reply::text("First.")])?;
+    let how = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    // The name appears after the chat began, as something that is not a file: `/new` reads the project file again.
+    fs::create_dir(dir.0.join("work").join("AGENTS.md"))?;
+    chat.keys(b"/new\r")?;
+    chat.until("the refusal, whose way out is one the chat has", |text| {
+        let text = one_line(text);
+        text.contains("is not a file")
+            && text.contains("this session stays open; remove it or make it a file")
+            && text.contains("or quit and start with --no-project-file")
+    })?;
+    assert!(
+        !one_line(&chat.text()).contains("or pass --no-project-file"),
+        "a flag cannot be passed from inside the chat"
+    );
+    // The session that was open is open still.
+    chat.keys(b"alpha question\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())
 }
 
@@ -2543,6 +2593,11 @@ fn new_starts_an_empty_session_in_place_and_the_one_it_leaves_stays_saved_whole(
         last_id(&chat.text())?,
         new.0,
         "the line the chat ends with names the new session, the one open at the end"
+    );
+    let words = resume_words(&chat.text())?;
+    assert!(
+        !words.iter().any(|word| word == "--here"),
+        "a session made here belongs to the folder, so its line carries no `--here`: {words:?}"
     );
     Ok(())
 }
