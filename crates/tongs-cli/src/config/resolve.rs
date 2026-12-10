@@ -1,0 +1,289 @@
+//! The settings a command runs with: the command line, the environment and the chosen engine of the config file,
+//! combined by one rule that [`crate::help`] prints and `tongs config` shows the result of.
+//!
+//! For each setting the command line wins over the chosen engine's field; only the server's address has an
+//! environment variable (`$TONGS_ENDPOINT`). Which engine is chosen: `--engine NAME`; else the file's `default`, unless
+//! a server is given by hand (`--endpoint` or `$TONGS_ENDPOINT`), which is a server of its own: no engine's model or
+//! key rides along to an address it never named. With `--engine NAME` given, `$TONGS_ENDPOINT` is not applied at all,
+//! so a named engine's key goes to the engine's own address, or to one typed as `--endpoint`, and never to an address
+//! that only happened to be exported.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use super::error::Error;
+use super::file::{Engine, McpServer, Name};
+use super::load::Loaded;
+use crate::app::Env;
+
+/// The variable that names the server's address when `--endpoint` is not given.
+pub(crate) const ENDPOINT_VAR: &str = "TONGS_ENDPOINT";
+
+/// What the command line says of the settings; `tongs run` has no look to give, so its `theme` and `reduced_motion`
+/// stay as they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Flags<'a> {
+    /// `--engine`.
+    pub(crate) engine: Option<&'a str>,
+    /// `--endpoint`.
+    pub(crate) endpoint: Option<&'a str>,
+    /// `--model`.
+    pub(crate) model: Option<&'a str>,
+    /// `--reuse`.
+    pub(crate) reuse: Option<&'a str>,
+    /// `--exclusive`; a switch can only turn the setting on.
+    pub(crate) exclusive: bool,
+    /// `--key-env`.
+    pub(crate) key_env: Option<&'a str>,
+    /// `--theme`.
+    pub(crate) theme: Option<&'a str>,
+    /// `--reduced-motion`; a switch can only turn the setting on.
+    pub(crate) reduced_motion: bool,
+}
+
+/// Where a setting's value came from, so a refusal names the place to change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// The command line.
+    Flag,
+    /// `$TONGS_ENDPOINT`.
+    Env,
+    /// A key of the config file.
+    File(Box<Located>),
+}
+
+/// A key of the config file: the file's path, and the key as its path reads (`engines.zai.endpoint`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Located {
+    pub(crate) path: PathBuf,
+    pub(crate) key: String,
+}
+
+impl Origin {
+    /// The key `key` of the file at `path`.
+    pub(crate) fn file(path: &Path, key: String) -> Self {
+        Self::File(Box::new(Located {
+            path: path.to_path_buf(),
+            key,
+        }))
+    }
+}
+
+/// A text setting and where it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Setting {
+    pub(crate) value: String,
+    pub(crate) origin: Origin,
+}
+
+/// How the engine was chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pick {
+    /// `--engine NAME`.
+    Flag,
+    /// The file's `default`.
+    Default,
+}
+
+/// The engine that was chosen, and how.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Chosen {
+    pub(crate) name: Name,
+    pub(crate) pick: Pick,
+}
+
+/// The settings, each as the rule above leaves it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Resolved {
+    pub(crate) engine: Option<Chosen>,
+    pub(crate) endpoint: Option<Setting>,
+    pub(crate) model: Option<String>,
+    pub(crate) reuse: Option<Setting>,
+    pub(crate) exclusive: bool,
+    pub(crate) key_env: Option<Setting>,
+    pub(crate) theme: Option<Setting>,
+    pub(crate) reduced_motion: bool,
+    /// The servers the file lists, for the harness's MCP client; nothing on the command line changes them.
+    pub(crate) mcp_servers: Vec<McpServer>,
+    /// `$TONGS_ENDPOINT` is set but not applied, because `--engine` names an engine.
+    pub(crate) endpoint_var_ignored: bool,
+}
+
+/// What one source sets; [`Layer::over`] puts them in the order of the rule.
+#[derive(Default)]
+struct Layer {
+    endpoint: Option<Setting>,
+    model: Option<String>,
+    reuse: Option<Setting>,
+    exclusive: bool,
+    key_env: Option<Setting>,
+    theme: Option<Setting>,
+    reduced_motion: bool,
+}
+
+impl Layer {
+    /// This layer's settings, and where it sets none, `lower`'s.
+    fn over(self, lower: Self) -> Self {
+        Self {
+            endpoint: self.endpoint.or(lower.endpoint),
+            model: self.model.or(lower.model),
+            reuse: self.reuse.or(lower.reuse),
+            exclusive: self.exclusive || lower.exclusive,
+            key_env: self.key_env.or(lower.key_env),
+            theme: self.theme.or(lower.theme),
+            reduced_motion: self.reduced_motion || lower.reduced_motion,
+        }
+    }
+
+    /// What the command line sets.
+    fn of_flags(flags: &Flags<'_>) -> Self {
+        let given = |value: Option<&str>| {
+            value.map(|value| Setting {
+                value: value.to_owned(),
+                origin: Origin::Flag,
+            })
+        };
+        Self {
+            endpoint: given(flags.endpoint),
+            model: flags.model.map(str::to_owned),
+            reuse: given(flags.reuse),
+            exclusive: flags.exclusive,
+            key_env: given(flags.key_env),
+            theme: given(flags.theme),
+            reduced_motion: flags.reduced_motion,
+        }
+    }
+
+    /// What `$TONGS_ENDPOINT` sets.
+    fn of_env(endpoint: Option<String>) -> Self {
+        Self {
+            endpoint: endpoint.map(|value| Setting {
+                value,
+                origin: Origin::Env,
+            }),
+            ..Self::default()
+        }
+    }
+
+    /// What `engine`, as the file at `path` lists it under `name`, sets.
+    fn of_engine(name: &Name, engine: &Engine, path: &Path) -> Self {
+        let setting = |field: &str, value: &Option<String>| {
+            value.as_ref().map(|value| Setting {
+                value: value.clone(),
+                origin: Origin::file(path, format!("engines.{name}.{field}")),
+            })
+        };
+        Self {
+            endpoint: setting("endpoint", &engine.endpoint),
+            model: engine.model.clone(),
+            reuse: setting("reuse", &engine.reuse),
+            exclusive: engine.exclusive,
+            key_env: setting("key_env", &engine.key_env),
+            ..Self::default()
+        }
+    }
+
+    /// What the file's top level sets, apart from its engines.
+    fn of_top(theme: Option<&String>, reduced_motion: bool, path: &Path) -> Self {
+        Self {
+            theme: theme.map(|theme| Setting {
+                value: theme.clone(),
+                origin: Origin::file(path, "theme".to_owned()),
+            }),
+            reduced_motion,
+            ..Self::default()
+        }
+    }
+}
+
+/// `$TONGS_ENDPOINT`, when it is set and not empty.
+fn endpoint_var(env: Env<'_>) -> Option<OsString> {
+    env(ENDPOINT_VAR).filter(|value| !value.is_empty())
+}
+
+/// The engine `flags` choose, or `None` when none is chosen.
+fn choose<'l>(
+    loaded: &'l Loaded,
+    flags: &Flags<'_>,
+    by_hand: bool,
+) -> Result<Option<(Chosen, &'l Engine)>, Error> {
+    let default = loaded.found().and_then(|(_, file)| file.default.as_ref());
+    let (name, pick) = match (flags.engine, default) {
+        (Some(name), _) => (name, Pick::Flag),
+        (None, Some(default)) if !by_hand => (default.as_str(), Pick::Default),
+        (None, _) => return Ok(None),
+    };
+    let Some((place, file)) = loaded.found() else {
+        return Err(Error::NoFile {
+            place: loaded.place().map(|place| place.path.clone()),
+            engine: name.to_owned(),
+        });
+    };
+    match file.engines.get_key_value(name) {
+        Some((name, engine)) => Ok(Some((
+            Chosen {
+                name: name.clone(),
+                pick,
+            },
+            engine,
+        ))),
+        None => Err(Error::UnknownEngine {
+            path: place.path.clone(),
+            name: name.to_owned(),
+            known: file.engines.keys().cloned().collect(),
+            pick,
+        }),
+    }
+}
+
+/// The settings for `flags`, the environment and the file `loaded` holds.
+///
+/// # Errors
+///
+/// [`Error::EndpointNotUnicode`] when `$TONGS_ENDPOINT` is applied and is not text; [`Error::UnknownEngine`] when `--engine` names an
+/// engine the file lacks, and [`Error::NoFile`] when there is no file to hold one.
+pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Result<Resolved, Error> {
+    // A named engine is asked for by name, and an address that was only exported does not go with its key.
+    let named = flags.engine.is_some();
+    let exported = endpoint_var(env);
+    let endpoint_var_ignored = named && exported.is_some();
+    let from_env = match exported {
+        // The flag wins, so with it the variable is not read: a variable that is not text is no error then.
+        Some(value) if !named && flags.endpoint.is_none() => {
+            Some(value.into_string().map_err(|_| Error::EndpointNotUnicode)?)
+        }
+        Some(_) | None => None,
+    };
+    let by_hand = flags.endpoint.is_some() || from_env.is_some();
+    let chosen = choose(loaded, flags, by_hand)?;
+    let mut layer = Layer::of_flags(flags).over(Layer::of_env(from_env));
+    let mut mcp_servers = Vec::new();
+    let mut engine = None;
+    if let Some((place, file)) = loaded.found() {
+        if let Some((picked, listed)) = chosen {
+            layer = layer.over(Layer::of_engine(&picked.name, listed, &place.path));
+            engine = Some(picked);
+        }
+        layer = layer.over(Layer::of_top(
+            file.theme.as_ref(),
+            file.reduced_motion,
+            &place.path,
+        ));
+        mcp_servers.clone_from(&file.mcp_servers);
+    }
+    Ok(Resolved {
+        engine,
+        endpoint: layer.endpoint,
+        model: layer.model,
+        reuse: layer.reuse,
+        exclusive: layer.exclusive,
+        key_env: layer.key_env,
+        theme: layer.theme,
+        reduced_motion: layer.reduced_motion,
+        mcp_servers,
+        endpoint_var_ignored,
+    })
+}
+
+#[cfg(test)]
+mod tests;

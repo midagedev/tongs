@@ -17,7 +17,8 @@ use tongs_core::tools::ToolError;
 use tongs_core::workfolder::WorkFolderError;
 
 use crate::args::ArgError;
-use crate::chat::{ChatError, ENDPOINT_VAR};
+use crate::chat::ChatError;
+use crate::config::{self, ENDPOINT_VAR, Origin};
 use crate::exit::Exit;
 use crate::player::PlayError;
 use crate::script::ScriptError;
@@ -26,8 +27,8 @@ use crate::state_dir::NoStateDir;
 /// Why the key named by `--key-env` cannot be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum KeyError {
-    /// The variable is unset or empty.
-    Unset { name: String },
+    /// The variable is unset or empty; `origin` is what named it.
+    Unset { name: String, origin: Origin },
     /// The value is not valid UTF-8.
     NotUnicode { name: String },
     /// The value cannot be a bearer token.
@@ -38,9 +39,13 @@ impl fmt::Display for KeyError {
     /// `<name>: <what> — <next step>`; the key itself is never written.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unset { name } => write!(
+            Self::Unset { name, origin } => write!(
                 f,
-                "key_env_unset: ${name} is unset or empty — export it (export {name}=KEY), or leave out --key-env"
+                "key_env_unset: ${name} is unset or empty — export it (export {name}=KEY), or {}",
+                match origin {
+                    Origin::File(at) => format!("remove `{}` from {}", at.key, at.path.display()),
+                    Origin::Flag | Origin::Env => "leave out --key-env".to_owned(),
+                }
             ),
             Self::NotUnicode { name } => write!(
                 f,
@@ -61,6 +66,8 @@ impl std::error::Error for KeyError {}
 pub(crate) enum Failure {
     /// The command line was not accepted.
     Args(ArgError),
+    /// The config file cannot be found, read or used, or the settings cannot be made from it.
+    ConfigFile(config::Error),
     /// No state directory could be named.
     StateDir(NoStateDir),
     /// The script file cannot be read.
@@ -69,12 +76,12 @@ pub(crate) enum Failure {
     ScriptNotUtf8 { path: PathBuf, valid_up_to: usize },
     /// The script has an error.
     Script { path: PathBuf, error: ScriptError },
-    /// `--reuse` is not a reuse model.
-    Reuse(FactError),
+    /// The reuse fact is not a reuse model; `origin` is the flag or config key it came from.
+    Reuse { error: FactError, origin: Origin },
     /// The key named by `--key-env` cannot be used.
     Key(KeyError),
-    /// `--endpoint` is not a usable URL.
-    Endpoint(SetupError),
+    /// The endpoint is not a usable URL; `origin` is the flag, variable or config key it came from.
+    Endpoint { error: SetupError, origin: Origin },
     /// The server could not be attached to.
     Connect(ConnectError),
     /// The id seat could not start.
@@ -92,12 +99,10 @@ pub(crate) enum Failure {
     Output(io::Error),
     /// The async runtime could not start.
     Runtime(io::Error),
-    /// `tongs chat` was given no endpoint, by flag or by variable.
+    /// `tongs chat` was given no endpoint, by flag, variable or engine.
     NoEndpoint,
-    /// The endpoint variable is not UTF-8.
-    EndpointNotUnicode,
-    /// `--theme` names no theme.
-    Theme { given: String },
+    /// The theme (`--theme`, or the config file's) names no theme.
+    Theme { given: String, origin: Origin },
     /// `--session` is not a session id.
     SessionId(ParseIdError),
     /// The current directory, the default work folder, cannot be read.
@@ -121,6 +126,18 @@ fn with_flag(text: &str, flag: &str) -> String {
     match text.split_once(": ") {
         Some((name, rest)) => format!("{name}: {flag} {rest}"),
         None => format!("{flag}: {text}"),
+    }
+}
+
+/// `text`, a core refusal `<name>: <rest>`, with the place its value came from put before `rest` and, for a value from
+/// the config file, the file named at the end.
+fn attributed(text: &str, origin: &Origin, flag: &str) -> String {
+    match origin {
+        Origin::Flag => with_flag(text, flag),
+        Origin::Env => with_flag(text, &format!("${ENDPOINT_VAR}")),
+        Origin::File(at) => {
+            format!("{} (in {})", with_flag(text, &at.key), at.path.display())
+        }
     }
 }
 
@@ -181,9 +198,8 @@ impl Failure {
     pub(crate) fn exit(&self) -> Exit {
         match self {
             Self::Args(_)
-            | Self::Reuse(_)
+            | Self::Reuse { .. }
             | Self::NoEndpoint
-            | Self::EndpointNotUnicode
             | Self::Theme { .. }
             | Self::SessionId(_)
             | Self::Work(_) => Exit::Usage,
@@ -201,7 +217,8 @@ impl Failure {
                 | SessionError::UnknownHead { .. }
                 | SessionError::HeadExists { .. },
             ) => Exit::BadScript,
-            Self::Endpoint(error) => of_setup(error),
+            Self::ConfigFile(error) => error.exit(),
+            Self::Endpoint { error, .. } => of_setup(error),
             Self::Connect(error) => of_connect(error),
             // The spec `tongs run` builds lists no tools, so a tool list that cannot be made is a defect in tongs, and so
             // is a built-in tool whose spec stopped passing its checks; it runs one run on a session it just made, so
@@ -262,6 +279,7 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Args(error) => error.fmt(f),
+            Self::ConfigFile(error) => error.fmt(f),
             Self::StateDir(error) => error.fmt(f),
             Self::ScriptRead { path, error } => write!(
                 f,
@@ -280,9 +298,13 @@ impl fmt::Display for Failure {
                 }
                 write!(f, ": {} — {}", error.what(), error.next_step())
             }
-            Self::Reuse(error) => f.write_str(&with_flag(&error.to_string(), "--reuse")),
+            Self::Reuse { error, origin } => {
+                f.write_str(&attributed(&error.to_string(), origin, "--reuse"))
+            }
             Self::Key(error) => error.fmt(f),
-            Self::Endpoint(error) => f.write_str(&with_flag(&error.to_string(), "--endpoint")),
+            Self::Endpoint { error, origin } => {
+                f.write_str(&attributed(&error.to_string(), origin, "--endpoint"))
+            }
             Self::Connect(error) => error.fmt(f),
             Self::Ids(error) => error.fmt(f),
             Self::Config(error) => error.fmt(f),
@@ -332,16 +354,20 @@ impl fmt::Display for Failure {
             ),
             Self::NoEndpoint => write!(
                 f,
-                "no_endpoint: no server to talk to — pass --endpoint URL, or export {ENDPOINT_VAR}=URL"
+                "no_endpoint: no server to talk to — pass --endpoint URL, export {ENDPOINT_VAR}=URL, or name an engine of the config file with --engine NAME (`tongs config --init` writes a starter file)"
             ),
-            Self::EndpointNotUnicode => write!(
-                f,
-                "bad_endpoint: the value of ${ENDPOINT_VAR} is not valid UTF-8 — a URL is plain text"
-            ),
-            Self::Theme { given } => write!(
-                f,
-                "bad_theme: --theme {given} is not a theme — use dark or light"
-            ),
+            Self::Theme { given, origin } => match origin {
+                Origin::File(at) => write!(
+                    f,
+                    "bad_theme: `{}` of {} is not a theme — use dark or light",
+                    at.key,
+                    at.path.display()
+                ),
+                Origin::Flag | Origin::Env => write!(
+                    f,
+                    "bad_theme: --theme {given} is not a theme — use dark or light"
+                ),
+            },
             Self::SessionId(error) => f.write_str(&with_flag(&error.to_string(), "--session")),
             Self::CurrentDir(error) => write!(
                 f,

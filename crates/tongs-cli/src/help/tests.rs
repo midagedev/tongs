@@ -4,12 +4,14 @@ use std::str::FromStr;
 
 use tongs_core::facts::ReuseModel;
 
-use super::{REUSE_FORMS, run, top};
+use super::{REUSE_FORMS, chat, config, run, top};
 
 /// What `tongs run --help` must name, written out by hand.
-const FLAGS: [&str; 10] = [
+const FLAGS: [&str; 12] = [
     "--endpoint URL",
     "--script FILE",
+    "--engine NAME",
+    "--config FILE",
     "--model NAME",
     "--reuse SPEC",
     "--exclusive",
@@ -88,13 +90,22 @@ fn run_help_names_every_flag_and_marks_the_required_ones() {
     for flag in FLAGS {
         assert!(text.contains(flag), "--help lacks `{flag}`:\n{text}");
     }
-    for required in ["--endpoint URL", "--script FILE"] {
-        let row = text
-            .lines()
-            .find(|line| line.trim_start().starts_with(required))
-            .unwrap_or_default();
-        assert!(row.contains("(required)"), "{required}: {row}");
-    }
+    let row_of = |flag: &str| {
+        text.lines()
+            .find(|line| line.trim_start().starts_with(flag))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert!(
+        row_of("--script FILE").contains("(required)"),
+        "{}",
+        row_of("--script FILE")
+    );
+    let endpoint = row_of("--endpoint URL");
+    assert!(
+        !endpoint.contains("(required)") && endpoint.contains("required unless $TONGS_ENDPOINT"),
+        "the address may come from the environment or an engine, and the row says so: {endpoint}"
+    );
     let optional = text
         .lines()
         .find(|line| line.trim_start().starts_with("--model NAME"))
@@ -203,9 +214,72 @@ fn the_top_help_points_to_run_and_lists_the_exit_codes() {
     }
 }
 
+/// The config file's place and keys that `run`, `chat` and `config` must each print, written out by hand.
+const CONFIG_WORDS: [&str; 18] = [
+    "--config FILE, else $TONGS_CONFIG",
+    "$XDG_CONFIG_HOME/tongs/config.json",
+    "$HOME/.config/tongs/config.json",
+    "%APPDATA%\\tongs\\config.json",
+    "must exist",
+    "default",
+    "engines",
+    "mcpServers",
+    "reduced_motion",
+    "endpoint",
+    "key_env",
+    "exclusive",
+    "command",
+    "args",
+    "a flag wins over the chosen engine's field",
+    "unless a server is given by hand",
+    "With --engine NAME, $TONGS_ENDPOINT is not read",
+    "can only turn its setting on",
+];
+
+#[test]
+fn every_command_that_reads_the_config_file_says_where_it_is_what_it_holds_and_which_value_wins() {
+    for (name, text) in [
+        ("run", run("0.0.0")),
+        ("chat", chat("0.0.0")),
+        ("config", config("0.0.0")),
+    ] {
+        for word in CONFIG_WORDS {
+            assert!(text.contains(word), "`tongs {name} --help` lacks `{word}`");
+        }
+    }
+}
+
+#[test]
+fn the_config_help_names_its_flags_and_every_line_of_its_output() {
+    let text = config("0.0.0");
+    for word in [
+        "--config FILE",
+        "--engine NAME",
+        "--init",
+        "config_path",
+        "config_file",
+        "engine_source",
+        "endpoint_source",
+        "key_env_status",
+        "mcp_servers",
+        "mcp.NAME.command",
+        "mcp.NAME.args",
+        "mcp.NAME.env",
+        "never the key",
+        "exit codes",
+    ] {
+        assert!(text.contains(word), "`tongs config --help` lacks `{word}`");
+    }
+}
+
+#[test]
+fn the_top_help_lists_the_config_command() {
+    assert!(top("0.0.0").contains("tongs config [--init] [--engine NAME]"));
+}
+
 #[test]
 fn a_help_text_is_plain_text_a_terminal_can_wrap() {
-    for text in [top("0.0.0"), run("0.0.0")] {
+    for text in [top("0.0.0"), run("0.0.0"), chat("0.0.0"), config("0.0.0")] {
         assert!(text.ends_with('\n'), "ends in a line end");
         assert!(!text.contains('\t'), "no tabs");
         assert!(!text.contains("  \n"), "no trailing blanks");

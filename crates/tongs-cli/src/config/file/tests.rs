@@ -1,0 +1,432 @@
+//! The file's text read into typed values: the example of the design, every key's place, and each refusal with the key
+//! it names.
+
+use std::path::Path;
+
+use super::{Engine, File, McpServer, Name};
+use crate::config::Error;
+use crate::config::resolve::Pick;
+
+/// The example of the design, as a person would write it.
+const EXAMPLE: &str = r#"{
+  "default": "local",
+  "engines": {
+    "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true },
+    "zai":   { "endpoint": "https://api.example.com/api/v4", "model": "glm-5.4", "key_env": "ZAI_API_KEY" }
+  },
+  "mcpServers": {
+    "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "TOKEN_ENV": "value" } }
+  },
+  "theme": "dark",
+  "reduced_motion": false
+}"#;
+
+fn parse(text: &str) -> Result<File, Error> {
+    File::parse(text, Path::new("c.json"))
+}
+
+fn refused(text: &str) -> Error {
+    parse(text).unwrap_err()
+}
+
+fn name(text: &str) -> Name {
+    Name::new(text).unwrap_or_else(|why| panic!("{text}: {why}"))
+}
+
+#[test]
+fn the_example_of_the_design_reads_into_every_field() {
+    let file = parse(EXAMPLE).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(file.default, Some(name("local")), "default");
+    assert_eq!(
+        file.engines.get("local"),
+        Some(&Engine {
+            endpoint: Some("http://127.0.0.1:8080".to_owned()),
+            reuse: Some("live-append:1".to_owned()),
+            exclusive: true,
+            ..Engine::default()
+        }),
+        "the engine for a local server"
+    );
+    assert_eq!(
+        file.engines.get("zai"),
+        Some(&Engine {
+            endpoint: Some("https://api.example.com/api/v4".to_owned()),
+            model: Some("glm-5.4".to_owned()),
+            key_env: Some("ZAI_API_KEY".to_owned()),
+            ..Engine::default()
+        }),
+        "the engine for a hosted API"
+    );
+    assert_eq!(
+        file.mcp_servers,
+        [McpServer {
+            name: "files".to_owned(),
+            command: "some-mcp-server".to_owned(),
+            args: vec!["--root".to_owned(), ".".to_owned()],
+            env: vec![("TOKEN_ENV".to_owned(), "value".to_owned())],
+        }],
+        "the MCP server, as another harness's config writes it"
+    );
+    assert_eq!(file.theme.as_deref(), Some("dark"), "theme");
+    assert!(!file.reduced_motion, "reduced_motion");
+}
+
+#[test]
+fn an_empty_object_is_a_file_with_nothing_set() {
+    for text in ["{}", " \n{ }\n"] {
+        let file = parse(text).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(file, File::default(), "{text:?}");
+    }
+}
+
+#[test]
+fn a_byte_order_mark_before_the_text_is_skipped() {
+    assert!(parse("\u{feff}{\"theme\": \"light\"}").is_ok());
+}
+
+#[test]
+fn mcp_servers_and_their_variables_come_sorted_by_name_and_arguments_keep_their_order() {
+    let file = parse(
+        r#"{"mcpServers": {
+            "zeta": {"command": "z", "args": ["b", "a"], "env": {"B": "1", "A": "2"}},
+            "alpha": {"command": "a"}
+        }}"#,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let names: Vec<&str> = file.mcp_servers.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["alpha", "zeta"], "sorted by name");
+    let zeta = &file.mcp_servers[1];
+    assert_eq!(zeta.args, ["b", "a"], "arguments are in the order written");
+    let variables: Vec<&str> = zeta.env.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(variables, ["A", "B"], "variables sorted by name");
+    assert!(file.mcp_servers[0].args.is_empty() && file.mcp_servers[0].env.is_empty());
+}
+
+#[test]
+fn an_unknown_key_is_refused_by_the_path_of_the_key_at_every_level() {
+    for (text, key, of) in [
+        (r#"{"themes": "dark"}"#, "themes", "the file"),
+        (
+            r#"{"engines": {"zai": {"apikey": "x"}}}"#,
+            "engines.zai.apikey",
+            "an engine",
+        ),
+        (
+            r#"{"mcpServers": {"files": {"command": "c", "url": "x"}}}"#,
+            "mcpServers.files.url",
+            "an MCP server",
+        ),
+    ] {
+        let Error::UnknownKey {
+            key: named, shape, ..
+        } = refused(text)
+        else {
+            panic!("{text}: not an unknown key");
+        };
+        assert_eq!(named, key, "{text}");
+        assert_eq!(shape.of, of, "{text}");
+    }
+}
+
+#[test]
+fn something_that_looks_like_a_secret_under_an_unknown_key_is_refused_like_any_unknown_key() {
+    let secret = "sk-0123456789abcdef";
+    let error = refused(&format!(
+        r#"{{"engines": {{"zai": {{"api_key": "{secret}"}}}}}}"#
+    ));
+    let text = error.to_string();
+    assert!(
+        text.starts_with(
+            "config_unknown_key: c.json: `engines.zai.api_key` is not a key of an engine"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("endpoint, model, reuse, exclusive, key_env"),
+        "it lists the keys an engine has: {text}"
+    );
+    assert!(
+        !text.contains(secret),
+        "a value of the file is never quoted: {text}"
+    );
+}
+
+#[test]
+fn a_value_of_the_wrong_type_names_its_key_what_was_wanted_and_what_was_found() {
+    for (text, key, wanted, found) in [
+        ("[]", "", "an object", "an array"),
+        (r#"{"engines": []}"#, "engines", "an object", "an array"),
+        (
+            r#"{"engines": {"a": "x"}}"#,
+            "engines.a",
+            "an object",
+            "a string",
+        ),
+        (
+            r#"{"engines": {"a": {"endpoint": 8080}}}"#,
+            "engines.a.endpoint",
+            "a string",
+            "a number",
+        ),
+        (
+            r#"{"engines": {"a": {"model": null}}}"#,
+            "engines.a.model",
+            "a string",
+            "null",
+        ),
+        (
+            r#"{"engines": {"a": {"exclusive": "yes"}}}"#,
+            "engines.a.exclusive",
+            "true or false",
+            "a string",
+        ),
+        (
+            r#"{"reduced_motion": 1}"#,
+            "reduced_motion",
+            "true or false",
+            "a number",
+        ),
+        (r#"{"theme": true}"#, "theme", "a string", "a boolean"),
+        (r#"{"default": {}}"#, "default", "a string", "an object"),
+        (
+            r#"{"mcpServers": {"f": {"command": "c", "args": "x"}}}"#,
+            "mcpServers.f.args",
+            "an array",
+            "a string",
+        ),
+        (
+            r#"{"mcpServers": {"f": {"command": "c", "args": ["a", 2]}}}"#,
+            "mcpServers.f.args[1]",
+            "a string",
+            "a number",
+        ),
+        (
+            r#"{"mcpServers": {"f": {"command": "c", "env": {"T": 1}}}}"#,
+            "mcpServers.f.env.T",
+            "a string",
+            "a number",
+        ),
+        (
+            r#"{"mcpServers": {"f": {"command": ["c"]}}}"#,
+            "mcpServers.f.command",
+            "a string",
+            "an array",
+        ),
+    ] {
+        let Error::WrongType {
+            key: at,
+            wanted: want,
+            found: got,
+            ..
+        } = refused(text)
+        else {
+            panic!("{text}: not a wrong type");
+        };
+        assert_eq!((at.as_str(), want, got), (key, wanted, found), "{text}");
+    }
+}
+
+#[test]
+fn a_wrong_type_reads_name_what_dash_next_step() {
+    assert_eq!(
+        refused(r#"{"engines": {"a": {"endpoint": 8080}}}"#).to_string(),
+        "config_wrong_type: c.json: `engines.a.endpoint` must be a string, and it is a number — write it as a string"
+    );
+    assert_eq!(
+        refused("[]").to_string(),
+        "config_wrong_type: c.json: the file must be an object, and it is an array — write it as an object"
+    );
+}
+
+#[test]
+fn a_value_that_cannot_be_used_names_its_key_and_why() {
+    for (text, key, why) in [
+        (
+            r#"{"engines": {"a": {"endpoint": ""}}}"#,
+            "engines.a.endpoint",
+            "is empty",
+        ),
+        (
+            r#"{"engines": {"a": {"model": "  "}}}"#,
+            "engines.a.model",
+            "is empty",
+        ),
+        (
+            r#"{"engines": {"a": {"reuse": "x\ny"}}}"#,
+            "engines.a.reuse",
+            "holds a control character",
+        ),
+        (r#"{"theme": ""}"#, "theme", "is empty"),
+        (
+            r#"{"mcpServers": {"f": {"command": ""}}}"#,
+            "mcpServers.f.command",
+            "is empty",
+        ),
+    ] {
+        let Error::BadValue {
+            key: at,
+            why: reason,
+            ..
+        } = refused(text)
+        else {
+            panic!("{text}: not a bad value");
+        };
+        assert_eq!((at.as_str(), reason), (key, why), "{text}");
+    }
+}
+
+#[test]
+fn a_name_is_one_to_sixty_four_letters_digits_dashes_or_underscores() {
+    for good in ["a", "local", "my-engine_2", &"x".repeat(64)] {
+        assert!(Name::new(good).is_ok(), "{good}");
+    }
+    for bad in ["", "my engine", "a.b", "é", "a/b", &"x".repeat(65)] {
+        assert!(Name::new(bad).is_err(), "{bad:?} is not a name");
+    }
+    let Error::BadValue { key, .. } = refused(r#"{"engines": {"my engine": {}}}"#) else {
+        panic!("an engine named with a space");
+    };
+    assert_eq!(key, "engines.my engine");
+    let Error::BadValue { key, .. } = refused(r#"{"mcpServers": {"a.b": {"command": "c"}}}"#)
+    else {
+        panic!("a server named with a dot");
+    };
+    assert_eq!(key, "mcpServers.a.b");
+}
+
+#[test]
+fn a_server_name_is_one_to_32_of_lowercase_letters_digits_and_underscore() {
+    assert_eq!(
+        super::mcp_server_name("files_2"),
+        Ok("files_2".to_owned()),
+        "the rule's own example"
+    );
+    for good in ["a", "files", "my_server_2", "0", "_", &"x".repeat(32)] {
+        assert!(super::mcp_server_name(good).is_ok(), "{good}");
+    }
+    for bad in [
+        "",
+        "my-server",
+        "Files",
+        "my server",
+        "a.b",
+        "é",
+        "a/b",
+        &"x".repeat(33),
+    ] {
+        assert!(
+            super::mcp_server_name(bad).is_err(),
+            "{bad:?} is not a server name"
+        );
+    }
+}
+
+#[test]
+fn a_server_name_that_breaks_the_rule_is_refused_by_its_key_with_the_rule_in_the_message() {
+    for bad in ["my-server", "Files", "a b", &"x".repeat(33)] {
+        let text = format!(r#"{{"mcpServers": {{"{bad}": {{"command": "c"}}}}}}"#);
+        let error = refused(&text);
+        let Error::BadValue { key, why, .. } = &error else {
+            panic!("{bad:?}: not a bad value: {error}");
+        };
+        assert_eq!(key, &format!("mcpServers.{bad}"));
+        assert_eq!(*why, super::SERVER_NAME_RULE);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "config_bad_value: c.json: `mcpServers.{bad}` is not a server name: use 1 to 32 lowercase letters, digits or `_` (a name becomes part of a tool name, so no `-`) — change it"
+            )
+        );
+    }
+    // The engine rule is its own: a hyphen and capitals are fine there.
+    assert!(parse(r#"{"engines": {"My-Engine": {}}}"#).is_ok());
+}
+
+#[test]
+fn a_variable_name_of_a_server_is_not_empty_and_holds_no_equals_sign() {
+    for bad in ["", "A=B"] {
+        let text =
+            format!(r#"{{"mcpServers": {{"f": {{"command": "c", "env": {{"{bad}": "v"}}}}}}}}"#);
+        let Error::BadValue { key, .. } = refused(&text) else {
+            panic!("{bad:?}: not a bad value");
+        };
+        assert_eq!(key, format!("mcpServers.f.env.{bad}"));
+    }
+}
+
+#[test]
+fn a_server_without_a_command_is_refused_by_the_key_it_lacks() {
+    let Error::MissingKey { key, .. } = refused(r#"{"mcpServers": {"f": {"args": []}}}"#) else {
+        panic!("a server without a command");
+    };
+    assert_eq!(key, "mcpServers.f.command");
+    assert_eq!(
+        refused(r#"{"mcpServers": {"f": {}}}"#).to_string(),
+        "config_missing_key: c.json: `mcpServers.f.command` is required — add it"
+    );
+}
+
+#[test]
+fn a_default_that_is_not_an_engine_lists_the_engines() {
+    let Error::UnknownEngine {
+        name, known, pick, ..
+    } = refused(r#"{"default": "nope", "engines": {"b": {}, "a": {}}}"#)
+    else {
+        panic!("a default that names nothing");
+    };
+    assert_eq!(name, "nope");
+    assert_eq!(known, [self::name("a"), self::name("b")], "sorted");
+    assert_eq!(pick, Pick::Default);
+    let none = refused(r#"{"default": "nope"}"#).to_string();
+    assert!(
+        none.contains("`default` of c.json names `nope`")
+            && none.contains("the file has no engines"),
+        "{none}"
+    );
+}
+
+#[test]
+fn a_key_given_twice_is_refused_where_json_would_keep_the_last() {
+    let error = refused("{\n \"engines\": {\n  \"a\": {},\n  \"a\": {}\n }\n}");
+    let Error::Json { error, .. } = error else {
+        panic!("a repeated engine");
+    };
+    assert!(error.to_string().contains("duplicate key `a`"), "{error}");
+    assert_eq!(error.line(), 4);
+}
+
+#[test]
+fn text_that_is_not_json_says_the_file_the_line_and_the_column() {
+    let text = refused("{\n  \"theme\": dark\n}").to_string();
+    assert!(
+        text.starts_with("config_bad_json: c.json is not valid JSON: ")
+            && text.contains("line 2 column")
+            && text.ends_with("(JSON has no comments and no trailing commas)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_debug_of_a_server_names_its_variables_and_never_their_values() {
+    let file = parse(EXAMPLE).unwrap_or_else(|error| panic!("{error}"));
+    let shown = format!("{:?}", file.mcp_servers);
+    assert!(shown.contains("TOKEN_ENV"), "{shown}");
+    assert!(!shown.contains("\"value\""), "{shown}");
+}
+
+#[test]
+fn no_refusal_quotes_a_value_of_the_file() {
+    let secret = "s3cr3t-value";
+    for text in [
+        format!(r#"{{"engines": {{"a": {{"endpoint": 1, "model": "{secret}"}}}}}}"#),
+        format!(
+            r#"{{"mcpServers": {{"f": {{"command": "{secret}", "env": {{"K": "{secret}", "L": 1}}}}}}}}"#
+        ),
+        format!(r#"{{"theme": "{secret}", "x": "{secret}"}}"#),
+        format!(r#"{{"engines": {{"a": {{"reuse": "{secret}\n"}}}}}}"#),
+    ] {
+        let error = refused(&text);
+        let shown = error.to_string();
+        assert!(!shown.contains(secret), "{shown}");
+    }
+}

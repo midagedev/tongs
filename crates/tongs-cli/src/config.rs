@@ -1,0 +1,43 @@
+//! The config file (design §11.2): where it is, what it holds, how the command line, the environment and the file's
+//! engines combine into the settings a command runs with, and `tongs config`, which shows the result.
+//!
+//! - [`path`]: where the file is, per platform and environment (pure).
+//! - [`json`]: JSON text read to a value, refusing a key given twice (pure).
+//! - [`mod@file`]: the value walked into typed settings; every refusal names its key (pure).
+//! - [`load`]: the file read from disk, and `--init`'s starter written.
+//! - [`resolve`]: the one rule that combines flags, environment and the chosen engine (pure).
+//! - [`command`]: `tongs config`.
+//! - [`error`]: the refusals, one enum.
+
+mod command;
+mod error;
+mod file;
+mod json;
+mod load;
+mod path;
+mod resolve;
+
+use std::path::Path;
+
+use crate::app::Env;
+use crate::state_dir::Os;
+
+pub(crate) use command::{LINES, show};
+pub(crate) use error::Error;
+pub(crate) use file::{ENGINE, MCP_SERVER, Shape, TOP};
+pub(crate) use resolve::{ENDPOINT_VAR, Flags, Origin, Resolved, Setting};
+
+/// The settings for `flags`: the config file found by `config`, `$TONGS_CONFIG` or the platform, read and resolved
+/// against the environment.
+///
+/// # Errors
+///
+/// Whatever [`load::load`] and [`resolve::resolve`] refuse.
+pub(crate) fn settings(
+    os: Os,
+    config: Option<&Path>,
+    flags: &Flags<'_>,
+    env: Env<'_>,
+) -> Result<Resolved, Error> {
+    resolve::resolve(&load::load(os, config, env)?, flags, env)
+}

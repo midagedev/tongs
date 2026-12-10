@@ -56,7 +56,7 @@ impl Os {
     }
 
     /// Whether `value` is an absolute path by this platform's rule, whatever platform the test runs on.
-    fn is_absolute(self, value: &OsStr) -> bool {
+    pub(crate) fn is_absolute(self, value: &OsStr) -> bool {
         let text = value.to_string_lossy();
         match self {
             Self::Unix | Self::Macos => text.starts_with('/'),
@@ -90,6 +90,19 @@ impl fmt::Display for NoStateDir {
 
 impl std::error::Error for NoStateDir {}
 
+/// The first of `names` whose variable is set, not empty and an absolute path by `os`'s rule, with its name. The
+/// config file's place is found by the same rule (`crate::config`).
+pub(crate) fn first_absolute<'a>(
+    os: Os,
+    names: &[&'a str],
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Option<(&'a str, PathBuf)> {
+    names.iter().find_map(|name| {
+        let value = var(name).filter(|value| !value.is_empty() && os.is_absolute(value))?;
+        Some((*name, PathBuf::from(value)))
+    })
+}
+
 /// The state directory: `flag` as given, else the first usable variable's directory.
 ///
 /// # Errors
@@ -103,14 +116,9 @@ pub(crate) fn resolve(
     if let Some(dir) = flag {
         return Ok(dir.to_path_buf());
     }
-    for name in os.variables() {
-        let Some(value) = var(name) else { continue };
-        if value.is_empty() || !os.is_absolute(&value) {
-            continue;
-        }
-        return Ok(PathBuf::from(value).join(os.below(name)));
-    }
-    Err(NoStateDir { os })
+    first_absolute(os, os.variables(), var)
+        .map(|(name, base)| base.join(os.below(name)))
+        .ok_or(NoStateDir { os })
 }
 
 #[cfg(test)]

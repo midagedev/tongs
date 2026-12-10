@@ -4,8 +4,9 @@
 
 use std::fmt::Write as _;
 
-use crate::args::{CHAT_FLAGS, Flag, RUN_FLAGS, SESSIONS_FLAGS};
+use crate::args::{CHAT_FLAGS, CONFIG_FLAGS, Flag, RUN_FLAGS, SESSIONS_FLAGS};
 use crate::chat::KEYS;
+use crate::config::{ENGINE, LINES, MCP_SERVER, Shape, TOP};
 use crate::eventlog::EVENTS;
 use crate::exit::Exit;
 use crate::script::DIRECTIVES;
@@ -99,6 +100,35 @@ fn flag_rows(out: &mut String, flags: &[Flag]) {
     columns(out, "  ", &rows);
 }
 
+/// The config file's place and keys, and the rule that combines it with the flags and the environment. The keys come
+/// from the tables the parser runs on.
+fn config_file(out: &mut String) {
+    out.push_str("config file (JSON; no file is no config): --config FILE, else $TONGS_CONFIG, else $XDG_CONFIG_HOME/tongs/config.json\n");
+    out.push_str("or $HOME/.config/tongs/config.json on Linux, macOS and the BSDs, %APPDATA%\\tongs\\config.json on Windows. A file named\n");
+    out.push_str("by --config or $TONGS_CONFIG must exist. `tongs config` shows what it gives; `tongs config --init` writes a\n");
+    out.push_str("starter. A key that is not listed is refused by name, never ignored.\n");
+    for shape in [&TOP, &ENGINE, &MCP_SERVER] {
+        shape_rows(out, shape);
+    }
+    out.push_str("\nsettings: a flag wins over the chosen engine's field. The engine is --engine NAME, else the file's `default`,\n");
+    out.push_str("unless a server is given by hand (--endpoint or $TONGS_ENDPOINT): an address you give is a server of its own,\n");
+    out.push_str("and no engine's model or key goes with it. With --engine NAME, $TONGS_ENDPOINT is not read, so an engine's key\n");
+    out.push_str("goes to the engine's own address or to the one you typed as --endpoint, never to one that was only exported.\n");
+    out.push_str("A switch (--exclusive, --reduced-motion) can only turn its setting on.\n\n");
+}
+
+/// The keys of one place in the config file as two columns.
+fn shape_rows(out: &mut String, shape: &Shape) {
+    // Writing to a `String` cannot fail.
+    writeln!(out, "\nkeys of {}:", shape.of).ok();
+    let rows: Vec<(String, String)> = shape
+        .keys
+        .iter()
+        .map(|(key, about)| ((*key).to_owned(), (*about).to_owned()))
+        .collect();
+    columns(out, "  ", &rows);
+}
+
 /// `tongs --help`.
 pub(crate) fn top(version: &str) -> String {
     let mut out = format!(
@@ -118,6 +148,10 @@ pub(crate) fn top(version: &str) -> String {
             "tongs sessions [list] [--state-dir DIR]",
             "the sessions, one line each (tongs sessions --help)",
         ),
+        (
+            "tongs config [--init] [--engine NAME]",
+            "the config file and the settings it gives, or a starter file (tongs config --help)",
+        ),
         ("tongs --help, -h, help", "this text"),
         ("tongs --version, -V", "the version"),
     ]
@@ -133,8 +167,10 @@ pub(crate) fn run(version: &str) -> String {
     let mut out = format!(
         "tongs {version} run: run a script against an OpenAI-compatible server, one outcome line a model turn\n\n"
     );
-    out.push_str("usage: tongs run --endpoint URL --script FILE [--model NAME] [--reuse SPEC] [--exclusive]\n");
-    out.push_str("                 [--state-dir DIR] [--key-env NAME] [--show] [--events]\n\n");
+    out.push_str("usage: tongs run --script FILE [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME] [--reuse SPEC]\n");
+    out.push_str(
+        "                 [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events]\n\n",
+    );
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &RUN_FLAGS);
 
@@ -176,6 +212,7 @@ pub(crate) fn run(version: &str) -> String {
     out.push_str("\nstate directory: --state-dir DIR, else $XDG_DATA_HOME/tongs or $HOME/.local/share/tongs on Linux and\n");
     out.push_str("the BSDs, $HOME/Library/Application Support/tongs on macOS, %LOCALAPPDATA%\\tongs on Windows; a variable\n");
     out.push_str("that is unset, empty or not an absolute path is skipped. The journal of a run is DIR/sessions/<session id>.\n\n");
+    config_file(&mut out);
     exit_codes(&mut out);
     out
 }
@@ -185,9 +222,9 @@ pub(crate) fn chat(version: &str) -> String {
     let mut out = format!(
         "tongs {version} chat: talk with a model in this terminal; the transcript stays in the terminal's scrollback\n\n"
     );
-    out.push_str("usage: tongs chat [--endpoint URL] [--session ID | --new] [--work DIR] [--no-tools] [--theme NAME]\n");
-    out.push_str("                  [--reduced-motion] [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR]\n");
-    out.push_str("                  [--key-env NAME]\n\n");
+    out.push_str("usage: tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID | --new] [--work DIR]\n");
+    out.push_str("                  [--no-tools] [--theme NAME] [--reduced-motion] [--model NAME] [--reuse SPEC] [--exclusive]\n");
+    out.push_str("                  [--state-dir DIR] [--key-env NAME]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &CHAT_FLAGS);
     out.push_str("\nkeys (an open tree or session list takes its keys first, then an open prompt, whose keys count from\n");
@@ -202,6 +239,7 @@ pub(crate) fn chat(version: &str) -> String {
     out.push_str("and covers the exact same command, or the same tool writing in the same folder. The work folder is a limit\n");
     out.push_str("on paths, not a sandbox: a command you allow runs as you.\n\n");
     out.push_str("state directory: as for tongs run (tongs run --help). The session's id is printed when the chat ends.\n\n");
+    config_file(&mut out);
     exit_codes(&mut out);
     out
 }
@@ -235,6 +273,29 @@ output: one line a session, in the order they were made:
     out.push_str("a session whose journal cannot be read is listed with why; `tongs chat --session ID` opens one.
 
 ");
+    exit_codes(&mut out);
+    out
+}
+
+/// `tongs config --help`.
+pub(crate) fn config(version: &str) -> String {
+    let mut out = format!(
+        "tongs {version} config: the config file, and the settings a command would run with\n\n"
+    );
+    out.push_str("usage: tongs config [--config FILE] [--engine NAME]\n");
+    out.push_str("       tongs config --init [--config FILE]\n\n");
+    out.push_str("flags (a value is the next argument or follows `=`):\n");
+    flag_rows(&mut out, &CONFIG_FLAGS);
+    out.push_str("\noutput: one `key value` line a setting, `-` for one that is not set. Nothing secret is printed: a key is shown\n");
+    out.push_str("by the name of its variable and whether it is set, an MCP server by its command and the names of its variables.\n");
+    out.push_str("The file's shape is checked, not its values: a reuse fact or an address is checked when a command uses it.\n");
+    let rows: Vec<(String, String)> = LINES
+        .iter()
+        .map(|(key, about)| ((*key).to_owned(), (*about).to_owned()))
+        .collect();
+    columns(&mut out, "  ", &rows);
+    out.push('\n');
+    config_file(&mut out);
     exit_codes(&mut out);
     out
 }

@@ -268,3 +268,154 @@ fn no_state_dir_is_a_config_error_naming_the_variables_and_the_flag() {
     );
     assert!(ran.err.contains("--state-dir DIR"), "{}", ran.err);
 }
+
+/// A script and a config file of `config` text, and the `run` line that reads both with the flags `more`.
+fn with_config(config: &str, more: &str) -> (ScriptFile, ScriptFile, Vec<OsString>) {
+    let (script, file) = (ScriptFile::new("user hi\n"), ScriptFile::new(config));
+    let line = words(&format!(
+        "run --script {} --config {} {more}",
+        script.path(),
+        file.path()
+    ));
+    (script, file, line)
+}
+
+#[test]
+fn a_value_from_the_config_file_is_refused_naming_its_key_and_the_file() {
+    let (_script, file, line) = with_config(
+        r#"{"default": "e", "engines": {"e": {"endpoint": "nonsense"}}}"#,
+        "",
+    );
+    let ran = run_with(&line, &[("HOME", "/h")]);
+    assert_eq!(ran.exit, Exit::Usage);
+    assert!(
+        ran.err
+            .starts_with("tongs: bad_endpoint: engines.e.endpoint nonsense"),
+        "{}",
+        ran.err
+    );
+    assert!(
+        ran.err.contains(&format!("(in {})", file.path())),
+        "{}",
+        ran.err
+    );
+    let (_script, _file, line) = with_config(
+        r#"{"default": "e", "engines": {"e": {"endpoint": "http://127.0.0.1:9", "reuse": "nonsense"}}}"#,
+        "",
+    );
+    let ran = run_with(&line, &[("HOME", "/h")]);
+    assert_eq!(ran.exit, Exit::Usage);
+    assert!(
+        ran.err.contains("engines.e.reuse `nonsense`"),
+        "{}",
+        ran.err
+    );
+}
+
+#[test]
+fn the_key_of_the_chosen_engine_is_read_and_a_missing_one_names_the_config_key() {
+    let (_script, file, line) = with_config(
+        r#"{"default": "e", "engines": {"e": {"endpoint": "http://127.0.0.1:9", "key_env": "TONGS_TEST_KEY"}}}"#,
+        "",
+    );
+    let ran = run_with(&line, &[("HOME", "/h")]);
+    assert_eq!(ran.exit, Exit::Config);
+    assert!(
+        ran.err
+            .starts_with("tongs: key_env_unset: $TONGS_TEST_KEY is unset or empty"),
+        "{}",
+        ran.err
+    );
+    assert!(
+        ran.err.contains("engines.e.key_env") && ran.err.contains(&file.path()),
+        "{}",
+        ran.err
+    );
+    assert!(
+        !ran.err.contains("--key-env"),
+        "the flag is not what to change: {}",
+        ran.err
+    );
+}
+
+#[test]
+fn an_address_by_hand_does_not_ask_for_the_default_engines_key() {
+    // `--endpoint` is not reachable, so the run goes as far as the connection: past every check this file makes.
+    let (_script, _file, line) = with_config(
+        r#"{"default": "e", "engines": {"e": {"endpoint": "http://127.0.0.1:9", "key_env": "TONGS_TEST_KEY"}}}"#,
+        "--endpoint http://127.0.0.1:9 --state-dir /nonexistent/state",
+    );
+    let ran = run_with(&line, &[("HOME", "/h")]);
+    assert!(
+        ran.err.starts_with("tongs: connect: "),
+        "the run is past the key and refused where the server is asked: {}",
+        ran.err
+    );
+    let by_variable = with_config(
+        r#"{"default": "e", "engines": {"e": {"endpoint": "http://127.0.0.1:9", "key_env": "TONGS_TEST_KEY"}}}"#,
+        "--state-dir /nonexistent/state",
+    );
+    let ran = run_with(
+        &by_variable.2,
+        &[("HOME", "/h"), ("TONGS_ENDPOINT", "http://127.0.0.1:9")],
+    );
+    assert!(ran.err.starts_with("tongs: connect: "), "{}", ran.err);
+}
+
+#[test]
+fn a_bad_endpoint_variable_is_refused_naming_the_variable() {
+    let file = ScriptFile::new("user hi\n");
+    let line = words(&format!("run --script {}", file.path()));
+    let ran = run_with(&line, &[("HOME", "/h"), ("TONGS_ENDPOINT", "nonsense")]);
+    assert_eq!(ran.exit, Exit::Usage);
+    assert!(
+        ran.err
+            .starts_with("tongs: bad_endpoint: $TONGS_ENDPOINT nonsense"),
+        "{}",
+        ran.err
+    );
+}
+
+#[test]
+fn a_run_with_no_address_anywhere_is_the_missing_flag_refusal_before_the_script_is_read() {
+    let ran = run("run --script /nonexistent/s.txt");
+    assert_eq!(ran.exit, Exit::Usage);
+    assert!(
+        ran.err.starts_with("tongs: missing_flag: --endpoint"),
+        "{}",
+        ran.err
+    );
+}
+
+#[test]
+fn a_config_refusal_is_exit_78_and_one_line_for_every_verb_that_reads_the_file() {
+    let file = ScriptFile::new(r#"{"engines": {"a": {"apikey": "x"}}}"#);
+    for verb in [
+        "config",
+        "run --endpoint http://127.0.0.1:9 --script /s.txt",
+    ] {
+        let line = words(&format!("{verb} --config {}", file.path()));
+        let ran = run_with(&line, &[("HOME", "/h")]);
+        assert_eq!(ran.exit, Exit::Config, "{verb}");
+        assert_eq!(ran.out, "", "{verb}");
+        assert!(
+            ran.err.starts_with("tongs: config_unknown_key: ") && ran.err.lines().count() == 1,
+            "{verb}: {}",
+            ran.err
+        );
+    }
+}
+
+#[test]
+fn tongs_config_prints_to_stdout_and_exits_zero_with_no_file() {
+    let ran = run("config");
+    assert_eq!(ran.exit, Exit::Ok);
+    assert_eq!(ran.err, "");
+    assert!(
+        ran.out.starts_with(
+            "config_path /home/test/.config/tongs/config.json\nconfig_file absent\nengine -\n"
+        ),
+        "{}",
+        ran.out
+    );
+}

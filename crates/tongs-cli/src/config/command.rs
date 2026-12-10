@@ -1,0 +1,240 @@
+//! `tongs config`: where the config file is, whether it is there, and the settings a command would run with, as
+//! `key value` lines (`-` for a setting that is not set). Nothing secret is printed: a key is shown by the name of the
+//! variable that holds it and whether that is set, and an MCP server by its command, the count of its arguments and the
+//! names of its variables.
+//!
+//! `tongs config --init` writes the starter file where the config goes, only if there is none.
+
+use std::fmt::Write as _;
+use std::io::Write;
+
+use super::load::{self, Loaded};
+use super::resolve::{Flags, Origin, Pick, Resolved, resolve};
+use crate::app::Env;
+use crate::args::ConfigArgs;
+use crate::exit::Exit;
+use crate::failure::Failure;
+use crate::state_dir::Os;
+
+/// The lines of `tongs config`, in order, with what each says; `mcp.NAME.…` repeats for each server. The table also
+/// writes `--help`, and a test holds it to what [`report`] writes.
+pub(crate) const LINES: &[(&str, &str)] = &[
+    ("config_path", "where the config file is, or would be"),
+    (
+        "config_file",
+        "found, or absent; created after --init wrote it",
+    ),
+    ("engine", "the chosen engine's name"),
+    (
+        "engine_source",
+        "flag when --engine chose it, default when the file's `default` did",
+    ),
+    ("endpoint", "the server's address"),
+    (
+        "endpoint_source",
+        "$TONGS_ENDPOINT, or the key of the file it came from",
+    ),
+    (
+        "tongs_endpoint",
+        "only when $TONGS_ENDPOINT is set and not used because --engine names an engine: `ignored (an engine is named)`",
+    ),
+    ("model", "the model to ask for"),
+    ("reuse", "the reuse fact"),
+    ("exclusive", "true or false"),
+    (
+        "key_env",
+        "the name of the variable that holds the key, never the key",
+    ),
+    (
+        "key_env_status",
+        "set or unset: whether that variable holds a value",
+    ),
+    ("theme", "dark or light, for tongs chat"),
+    ("reduced_motion", "true or false, for tongs chat"),
+    ("mcp_servers", "how many MCP servers the file lists"),
+    ("mcp.NAME.command", "the program to start"),
+    (
+        "mcp.NAME.args",
+        "how many arguments it is given, never the arguments",
+    ),
+    (
+        "mcp.NAME.env",
+        "the names of the variables it is started with, comma-separated, never the values",
+    ),
+];
+
+/// Runs `tongs config`.
+///
+/// # Errors
+///
+/// [`Failure::ConfigFile`] when the file cannot be found, read or used, or `--init` cannot write; [`Failure::Output`]
+/// when a line cannot be written.
+pub(crate) fn show(
+    args: &ConfigArgs,
+    env: Env<'_>,
+    os: Os,
+    out: &mut dyn Write,
+) -> Result<Exit, Failure> {
+    let text = if args.init {
+        let place = load::init(os, args.config.as_deref(), env).map_err(Failure::ConfigFile)?;
+        let mut text = String::new();
+        line(&mut text, "config_path", &place.path.display().to_string());
+        line(&mut text, "config_file", "created");
+        text
+    } else {
+        let loaded = load::load(os, args.config.as_deref(), env).map_err(Failure::ConfigFile)?;
+        let flags = Flags {
+            engine: args.engine.as_deref(),
+            ..Flags::default()
+        };
+        let resolved = resolve(&loaded, &flags, env).map_err(Failure::ConfigFile)?;
+        report(&loaded, &resolved, env)
+    };
+    out.write_all(text.as_bytes()).map_err(Failure::Output)?;
+    Ok(Exit::Ok)
+}
+
+/// One `key value` line; `text` with a control character in it is written with that character escaped, so a line is
+/// always one line.
+fn line(out: &mut String, key: &str, text: &str) {
+    let shown: String = text
+        .chars()
+        .flat_map(|c| {
+            if c.is_control() {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect();
+    // Writing to a `String` cannot fail.
+    writeln!(out, "{key} {shown}").ok();
+}
+
+/// A line for a setting that may not be set.
+fn optional(out: &mut String, key: &str, text: Option<&str>) {
+    line(out, key, text.unwrap_or("-"));
+}
+
+/// Where a setting's value came from, as `*_source` lines name it.
+fn source(origin: &Origin) -> String {
+    match origin {
+        Origin::Flag => "flag".to_owned(),
+        Origin::Env => format!("${}", super::ENDPOINT_VAR),
+        Origin::File(at) => at.key.clone(),
+    }
+}
+
+/// The `tongs config` text for what was `loaded` and `resolved`; `env` tells whether the key's variable is set.
+fn report(loaded: &Loaded, resolved: &Resolved, env: Env<'_>) -> String {
+    let mut out = String::new();
+    let place = loaded.place();
+    optional(
+        &mut out,
+        "config_path",
+        place
+            .map(|place| place.path.display().to_string())
+            .as_deref(),
+    );
+    line(
+        &mut out,
+        "config_file",
+        if loaded.found().is_some() {
+            "found"
+        } else {
+            "absent"
+        },
+    );
+    optional(
+        &mut out,
+        "engine",
+        resolved.engine.as_ref().map(|chosen| chosen.name.as_str()),
+    );
+    optional(
+        &mut out,
+        "engine_source",
+        resolved.engine.as_ref().map(|chosen| match chosen.pick {
+            Pick::Flag => "flag",
+            Pick::Default => "default",
+        }),
+    );
+    optional(
+        &mut out,
+        "endpoint",
+        resolved
+            .endpoint
+            .as_ref()
+            .map(|setting| setting.value.as_str()),
+    );
+    optional(
+        &mut out,
+        "endpoint_source",
+        resolved
+            .endpoint
+            .as_ref()
+            .map(|setting| source(&setting.origin))
+            .as_deref(),
+    );
+    if resolved.endpoint_var_ignored {
+        line(&mut out, "tongs_endpoint", "ignored (an engine is named)");
+    }
+    optional(&mut out, "model", resolved.model.as_deref());
+    optional(
+        &mut out,
+        "reuse",
+        resolved
+            .reuse
+            .as_ref()
+            .map(|setting| setting.value.as_str()),
+    );
+    line(&mut out, "exclusive", &resolved.exclusive.to_string());
+    let key_env = resolved
+        .key_env
+        .as_ref()
+        .map(|setting| setting.value.as_str());
+    optional(&mut out, "key_env", key_env);
+    optional(
+        &mut out,
+        "key_env_status",
+        key_env.map(|name| {
+            if env(name).is_some_and(|value| !value.is_empty()) {
+                "set"
+            } else {
+                "unset"
+            }
+        }),
+    );
+    optional(
+        &mut out,
+        "theme",
+        resolved
+            .theme
+            .as_ref()
+            .map(|setting| setting.value.as_str()),
+    );
+    line(
+        &mut out,
+        "reduced_motion",
+        &resolved.reduced_motion.to_string(),
+    );
+    line(
+        &mut out,
+        "mcp_servers",
+        &resolved.mcp_servers.len().to_string(),
+    );
+    for server in &resolved.mcp_servers {
+        let key = |field: &str| format!("mcp.{}.{field}", server.name);
+        line(&mut out, &key("command"), &server.command);
+        line(&mut out, &key("args"), &server.args.len().to_string());
+        let names: Vec<&str> = server.env.iter().map(|(name, _)| name.as_str()).collect();
+        optional(
+            &mut out,
+            &key("env"),
+            (!names.is_empty()).then(|| names.join(",")).as_deref(),
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

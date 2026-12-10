@@ -16,7 +16,7 @@ pub(crate) enum Exit {
     Unavailable,
     /// The command failed inside, not for anything the command line or the server did.
     Internal,
-    /// The state directory cannot be made or written.
+    /// The state directory cannot be made or written, or the starter config file cannot.
     CantCreate,
     /// The output cannot be written.
     Output,
@@ -26,7 +26,8 @@ pub(crate) enum Exit {
     Protocol,
     /// The server refused the credential.
     NoPermission,
-    /// A setting does not fit the machine or the server: no state directory, an unusable key, a model it does not serve.
+    /// A setting does not fit the machine or the server: no state directory, an unusable key, a model it does not serve, a
+    /// config file that cannot be used.
     Config,
     /// `tongs chat` was ended by SIGHUP (its terminal went away), after it cancelled the run and gave the terminal back.
     HungUp,
@@ -108,7 +109,9 @@ impl Exit {
             Self::NoScript => "the script file cannot be read",
             Self::Unavailable => "the server is not there, or will not take the request as it is",
             Self::Internal => "tongs failed inside; this is a defect to report",
-            Self::CantCreate => "the state directory cannot be made or written",
+            Self::CantCreate => {
+                "the state directory cannot be made or written, or the starter config file"
+            }
             Self::Output => "the output cannot be written (a closed pipe, a full disk)",
             Self::TryAgain => {
                 "the server failed for now (busy, loading, cut off), or the session is open elsewhere: run the same command again"
@@ -116,7 +119,7 @@ impl Exit {
             Self::Protocol => "the server sent bytes that are not an OpenAI chat stream",
             Self::NoPermission => "the server refused the key",
             Self::Config => {
-                "a setting does not fit: no state directory, an unusable key, a model the server does not serve, no terminal"
+                "a setting does not fit: no state directory, an unusable key, a model the server does not serve, a config file that cannot be used, no terminal"
             }
             Self::HungUp => "chat: the terminal went away (SIGHUP); the run was cancelled first",
             Self::Interrupted => {

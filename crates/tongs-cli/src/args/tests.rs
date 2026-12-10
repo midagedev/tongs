@@ -4,7 +4,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use super::{
-    ArgError, CHAT_FLAGS, ChatArgs, Command, Opening, RUN_FLAGS, RunArgs, Topic, Verb, parse,
+    ArgError, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Opening, RUN_FLAGS, RunArgs, Topic, Verb,
+    missing_endpoint, parse,
 };
 
 fn words(line: &str) -> Vec<OsString> {
@@ -22,13 +23,15 @@ fn run(line: &str) -> Result<RunArgs, ArgError> {
 const MINIMAL: &str = "run --endpoint http://h:1 --script s.txt";
 
 #[test]
-fn the_smallest_run_has_the_two_required_flags_and_nothing_else() {
+fn the_smallest_run_has_an_endpoint_and_a_script_and_nothing_else() {
     let args = run(MINIMAL).unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
         args,
         RunArgs {
-            endpoint: "http://h:1".to_owned(),
+            endpoint: Some("http://h:1".to_owned()),
             script: PathBuf::from("s.txt"),
+            engine: None,
+            config: None,
             model: None,
             reuse: None,
             exclusive: false,
@@ -42,13 +45,15 @@ fn the_smallest_run_has_the_two_required_flags_and_nothing_else() {
 
 #[test]
 fn every_flag_is_read_in_both_value_forms() {
-    let separate = "run --endpoint http://h:1 --script s.txt --model m --reuse live-append:8 --exclusive \
-                    --state-dir /st --key-env KEY --show --events";
-    let joined = "run --endpoint=http://h:1 --script=s.txt --model=m --reuse=live-append:8 --exclusive \
-                  --state-dir=/st --key-env=KEY --show --events";
+    let separate = "run --endpoint http://h:1 --script s.txt --engine e --config /c.json --model m \
+                    --reuse live-append:8 --exclusive --state-dir /st --key-env KEY --show --events";
+    let joined = "run --endpoint=http://h:1 --script=s.txt --engine=e --config=/c.json --model=m \
+                  --reuse=live-append:8 --exclusive --state-dir=/st --key-env=KEY --show --events";
     let want = RunArgs {
-        endpoint: "http://h:1".to_owned(),
+        endpoint: Some("http://h:1".to_owned()),
         script: PathBuf::from("s.txt"),
+        engine: Some("e".to_owned()),
+        config: Some(PathBuf::from("/c.json")),
         model: Some("m".to_owned()),
         reuse: Some("live-append:8".to_owned()),
         exclusive: true,
@@ -86,6 +91,8 @@ fn the_flag_table_and_the_parser_agree() {
         [
             "--endpoint",
             "--script",
+            "--engine",
+            "--config",
             "--model",
             "--reuse",
             "--exclusive",
@@ -102,8 +109,8 @@ fn the_flag_table_and_the_parser_agree() {
         .collect();
     assert_eq!(
         required,
-        ["--endpoint", "--script"],
-        "exactly these two are required"
+        ["--script"],
+        "only the script is required by the parser: the endpoint may come from the environment or an engine"
     );
     let switches: Vec<&str> = RUN_FLAGS
         .iter()
@@ -138,15 +145,25 @@ fn a_value_that_starts_with_two_dashes_needs_the_equals_form() {
 
 #[test]
 fn a_missing_required_flag_names_the_flag_and_what_to_type() {
-    let error = run("run --script s.txt").unwrap_err();
+    let error = run("run --endpoint http://h:1").unwrap_err();
+    assert_eq!(error.name(), "missing_flag");
+    assert!(error.to_string().contains("add `--script FILE`"), "{error}");
+}
+
+#[test]
+fn a_run_without_an_endpoint_is_read_and_the_refusal_is_made_where_the_settings_are_known() {
+    // The environment or an engine of the config file may give the address, so the parser cannot refuse it; the
+    // refusal `missing_flag: --endpoint is required` is `missing_endpoint`'s, made by the command (`app`'s tests).
+    let args = run("run --script s.txt").unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(args.endpoint, None);
+    let error = missing_endpoint();
     assert_eq!(error.name(), "missing_flag");
     let text = error.to_string();
     assert!(
-        text.starts_with("missing_flag: --endpoint is required — add `--endpoint URL`"),
-        "{text}"
+        text.starts_with("missing_flag: --endpoint is required — add `--endpoint URL`")
+            && text.contains("$TONGS_ENDPOINT or the chosen engine"),
+        "the refusal is the flag's own table entry, which says what else gives the address: {text}"
     );
-    let error = run("run --endpoint http://h:1").unwrap_err();
-    assert!(error.to_string().contains("add `--script FILE`"), "{error}");
 }
 
 #[test]
@@ -363,6 +380,8 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
         chat("chat").unwrap_or_else(|error| panic!("{error}")),
         ChatArgs {
             endpoint: None,
+            engine: None,
+            config: None,
             opening: Opening::New,
             work: None,
             no_tools: false,
@@ -381,14 +400,16 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
 #[test]
 fn every_chat_flag_is_read() {
     let args = chat(
-        "chat --endpoint http://h:1 --session 0a --work /w --no-tools --theme light --reduced-motion \
-         --model m --reuse whole --exclusive --state-dir /st --key-env KEY",
+        "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --theme light \
+         --reduced-motion --model m --reuse whole --exclusive --state-dir /st --key-env KEY",
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
         args,
         ChatArgs {
             endpoint: Some("http://h:1".to_owned()),
+            engine: Some("e".to_owned()),
+            config: Some(PathBuf::from("/c.json")),
             opening: Opening::Resume("0a".to_owned()),
             work: Some(PathBuf::from("/w")),
             no_tools: true,
@@ -405,8 +426,8 @@ fn every_chat_flag_is_read() {
     let named: Vec<&str> = CHAT_FLAGS.iter().map(|flag| flag.name).collect();
     assert_eq!(
         named.len(),
-        12,
-        "the table holds the twelve flags read above: {named:?}"
+        14,
+        "the table holds the fourteen flags read above: {named:?}"
     );
     assert!(
         CHAT_FLAGS.iter().all(|flag| !flag.required),
@@ -457,4 +478,89 @@ fn chat_refuses_a_session_and_new_together_and_a_prompt_on_the_command_line() {
         Ok(Command::Help(Topic::Chat)),
         "chat has its own help"
     );
+}
+
+fn config(line: &str) -> Result<ConfigArgs, ArgError> {
+    match parse(&words(line)) {
+        Ok(Command::Config(args)) => Ok(args),
+        Ok(other) => panic!("{line}: not a config: {other:?}"),
+        Err(error) => Err(error),
+    }
+}
+
+#[test]
+fn a_bare_config_shows_the_file_and_each_flag_is_read_in_both_value_forms() {
+    assert_eq!(
+        config("config").unwrap_or_else(|error| panic!("{error}")),
+        ConfigArgs::default()
+    );
+    let want = ConfigArgs {
+        config: Some(PathBuf::from("/c.json")),
+        engine: Some("e".to_owned()),
+        init: false,
+    };
+    for line in [
+        "config --config /c.json --engine e",
+        "config --config=/c.json --engine=e",
+    ] {
+        assert_eq!(
+            config(line).unwrap_or_else(|error| panic!("{line}: {error}")),
+            want,
+            "{line}"
+        );
+    }
+    let init = config("config --init --config /c.json").unwrap_or_else(|error| panic!("{error}"));
+    assert!(init.init && init.engine.is_none(), "{init:?}");
+}
+
+#[test]
+fn init_with_an_engine_is_a_conflict_naming_both_flags_in_either_order() {
+    for line in ["config --init --engine e", "config --engine e --init"] {
+        let text = config(line).unwrap_err().to_string();
+        assert!(
+            text.starts_with("conflicting_flags: ")
+                && text.contains("--init")
+                && text.contains("--engine"),
+            "{line}: {text}"
+        );
+    }
+}
+
+#[test]
+fn config_takes_flags_only_and_names_the_word_it_refused() {
+    let error = config("config extra").unwrap_err();
+    assert!(
+        matches!(&error, ArgError::UnexpectedArgument { verb: Verb::Config, given } if given == "extra"),
+        "{error:?}"
+    );
+    assert!(
+        error.to_string().contains("`tongs config --init`"),
+        "{error}"
+    );
+    let error = config("config --nope").unwrap_err();
+    assert!(
+        matches!(&error, ArgError::UnknownFlag { verb: Verb::Config, flag } if flag == "--nope"),
+        "{error:?}"
+    );
+    let error = config("config --engine").unwrap_err();
+    assert!(error.to_string().contains("--engine"), "{error}");
+}
+
+#[test]
+fn engine_and_config_are_read_by_run_and_chat_and_a_missing_value_names_the_flag() {
+    for line in ["run --script s.txt --engine", "run --script s.txt --config"] {
+        let text = run(line).unwrap_err().to_string();
+        assert!(
+            text.contains(if line.ends_with("engine") {
+                "--engine"
+            } else {
+                "--config"
+            }),
+            "{line}: {text}"
+        );
+    }
+    let args = chat("chat --engine e --config /c.json").unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(args.engine.as_deref(), Some("e"));
+    assert_eq!(args.config, Some(PathBuf::from("/c.json")));
+    assert!(chat("chat --engine").is_err());
 }

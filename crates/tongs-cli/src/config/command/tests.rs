@@ -1,0 +1,366 @@
+//! `tongs config`: the exact lines for the example of the design, that nothing secret is printed, and that the table
+//! `--help` is written from is the lines the command writes.
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs;
+use std::path::PathBuf;
+
+use super::{LINES, report, show};
+use crate::args::ConfigArgs;
+use crate::config::file::File;
+use crate::config::load::Loaded;
+use crate::config::path::{Named, Place};
+use crate::config::resolve::{Flags, resolve};
+use crate::exit::Exit;
+use crate::failure::Failure;
+use crate::state_dir::Os;
+
+/// The example of the design.
+const EXAMPLE: &str = r#"{
+  "default": "local",
+  "engines": {
+    "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true },
+    "zai":   { "endpoint": "https://api.example.com/api/v4", "model": "glm-5.4", "key_env": "ZAI_API_KEY" }
+  },
+  "mcpServers": {
+    "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "TOKEN_ENV": "value" } }
+  },
+  "theme": "dark",
+  "reduced_motion": false
+}"#;
+
+const PATH: &str = "/home/u/.config/tongs/config.json";
+
+fn loaded(text: &str) -> Loaded {
+    let place = Place {
+        path: PathBuf::from(PATH),
+        named: Named::Platform,
+    };
+    let file = File::parse(text, &place.path).unwrap_or_else(|error| panic!("{error}"));
+    Loaded {
+        place: Some(place),
+        file: Some(file),
+    }
+}
+
+fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+    move |name| {
+        pairs
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| OsString::from(*value))
+    }
+}
+
+/// The report for `text` under `flags` and the variables `vars`.
+fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
+    let file = loaded(text);
+    let resolved = resolve(&file, flags, &env(vars)).unwrap_or_else(|error| panic!("{error}"));
+    report(&file, &resolved, &env(vars))
+}
+
+#[test]
+fn the_example_of_the_design_is_shown_line_by_line() {
+    assert_eq!(
+        shown(EXAMPLE, &Flags::default(), &[]),
+        "\
+config_path /home/u/.config/tongs/config.json
+config_file found
+engine local
+engine_source default
+endpoint http://127.0.0.1:8080
+endpoint_source engines.local.endpoint
+model -
+reuse live-append:1
+exclusive true
+key_env -
+key_env_status -
+theme dark
+reduced_motion false
+mcp_servers 1
+mcp.files.command some-mcp-server
+mcp.files.args 2
+mcp.files.env TOKEN_ENV
+"
+    );
+}
+
+#[test]
+fn another_engine_shows_its_key_by_the_name_of_its_variable_and_whether_it_is_set() {
+    let flags = Flags {
+        engine: Some("zai"),
+        ..Flags::default()
+    };
+    let unset = shown(EXAMPLE, &flags, &[]);
+    assert!(
+        unset.contains("engine zai\nengine_source flag\nendpoint https://api.example.com/api/v4\n")
+            && unset.contains("model glm-5.4\n")
+            && unset.contains("key_env ZAI_API_KEY\nkey_env_status unset\n"),
+        "{unset}"
+    );
+    let secret = "sk-0123456789abcdef";
+    let set = shown(EXAMPLE, &flags, &[("ZAI_API_KEY", secret)]);
+    assert!(set.contains("key_env_status set\n"), "{set}");
+    assert!(!set.contains(secret), "the key is never printed: {set}");
+    let empty = shown(EXAMPLE, &flags, &[("ZAI_API_KEY", "")]);
+    assert!(
+        empty.contains("key_env_status unset\n"),
+        "an empty variable is unset, as a run reads it: {empty}"
+    );
+}
+
+#[test]
+fn the_variable_that_gave_the_address_is_named_as_its_source() {
+    let text = shown(
+        EXAMPLE,
+        &Flags::default(),
+        &[("TONGS_ENDPOINT", "http://env:1")],
+    );
+    assert!(
+        text.contains(
+            "engine -\nengine_source -\nendpoint http://env:1\nendpoint_source $TONGS_ENDPOINT\n"
+        ),
+        "an address by hand chooses no engine: {text}"
+    );
+}
+
+#[test]
+fn a_named_engine_with_the_variable_exported_says_in_one_line_that_the_variable_is_ignored() {
+    let named = Flags {
+        engine: Some("zai"),
+        ..Flags::default()
+    };
+    let text = shown(EXAMPLE, &named, &[("TONGS_ENDPOINT", "http://env:1")]);
+    assert!(
+        text.contains(
+            "endpoint https://api.example.com/api/v4\nendpoint_source engines.zai.endpoint\ntongs_endpoint ignored (an engine is named)\nmodel glm-5.4\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        !text.contains("env:1"),
+        "the ignored address is not shown: {text}"
+    );
+    for (flags, vars) in [
+        (Flags::default(), vec![("TONGS_ENDPOINT", "http://env:1")]),
+        (named, vec![]),
+        (named, vec![("TONGS_ENDPOINT", "")]),
+    ] {
+        let text = shown(EXAMPLE, &flags, &vars);
+        assert!(
+            !text.contains("tongs_endpoint"),
+            "{flags:?} {vars:?}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_servers_arguments_and_variable_values_are_never_printed() {
+    let text = shown(
+        r#"{"mcpServers": {"f": {"command": "srv", "args": ["--token", "tok-123"], "env": {"A": "val-1", "B": "val-2"}}}}"#,
+        &Flags::default(),
+        &[],
+    );
+    assert!(
+        text.contains("mcp.f.args 2\n") && text.contains("mcp.f.env A,B\n"),
+        "{text}"
+    );
+    for secret in ["tok-123", "val-1", "val-2", "--token"] {
+        assert!(!text.contains(secret), "{secret} is printed: {text}");
+    }
+}
+
+#[test]
+fn a_file_with_nothing_in_it_and_no_file_show_what_is_not_set() {
+    let empty = shown("{}", &Flags::default(), &[]);
+    assert_eq!(
+        empty,
+        "\
+config_path /home/u/.config/tongs/config.json
+config_file found
+engine -
+engine_source -
+endpoint -
+endpoint_source -
+model -
+reuse -
+exclusive false
+key_env -
+key_env_status -
+theme -
+reduced_motion false
+mcp_servers 0
+"
+    );
+    let absent = Loaded::default();
+    let resolved = resolve(&absent, &Flags::default(), &env(&[])).unwrap_or_else(|e| panic!("{e}"));
+    let text = report(&absent, &resolved, &env(&[]));
+    assert!(
+        text.starts_with("config_path -\nconfig_file absent\nengine -\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_value_with_a_control_character_is_still_one_line() {
+    let text = shown(
+        EXAMPLE,
+        &Flags::default(),
+        &[("TONGS_ENDPOINT", "http://a\nfake_key x")],
+    );
+    assert!(
+        text.contains("endpoint http://a\\nfake_key x\n"),
+        "the newline is written as an escape: {text}"
+    );
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.starts_with("fake_key"))
+            .count(),
+        0,
+        "no line was forged: {text}"
+    );
+}
+
+#[test]
+fn the_table_the_help_is_written_from_is_the_lines_the_command_writes() {
+    let table: BTreeSet<&str> = LINES.iter().map(|(key, _)| *key).collect();
+    assert_eq!(table.len(), LINES.len(), "no key twice");
+    // The default engine's lines, and the engine named with the variable exported (which adds `tongs_endpoint`).
+    let ignored = Flags {
+        engine: Some("zai"),
+        ..Flags::default()
+    };
+    let mut text = shown(EXAMPLE, &Flags::default(), &[]);
+    text.push_str(&shown(
+        EXAMPLE,
+        &ignored,
+        &[("TONGS_ENDPOINT", "http://env:1")],
+    ));
+    let written: BTreeSet<String> = text
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(key, _)| key.replace("files", "NAME"))
+        .collect();
+    let wanted: BTreeSet<String> = table.iter().map(|key| (*key).to_owned()).collect();
+    // `config_file`'s other value, `created`, is `--init`'s; every other key is written by one of the two.
+    assert_eq!(
+        written, wanted,
+        "the help lists what is written and nothing else"
+    );
+}
+
+/// A temporary folder of the test's own.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("tongs-cli-show-{name}-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("{error}"));
+        Self(dir)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        // A leftover folder in the temp directory is harmless.
+        fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+fn run(args: &ConfigArgs, vars: &[(&str, &str)]) -> (Result<Exit, Failure>, String) {
+    let mut out = Vec::new();
+    let exit = show(args, &env(vars), Os::Unix, &mut out);
+    (exit, String::from_utf8_lossy(&out).into_owned())
+}
+
+#[test]
+fn show_reads_the_file_the_flag_names_and_prints_its_path_first() {
+    let dir = Dir::new("read");
+    let path = dir.0.join("c.json");
+    fs::write(&path, EXAMPLE).unwrap_or_else(|error| panic!("{error}"));
+    let (exit, out) = run(
+        &ConfigArgs {
+            config: Some(path.clone()),
+            ..ConfigArgs::default()
+        },
+        &[],
+    );
+    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+    assert!(
+        out.starts_with(&format!(
+            "config_path {}\nconfig_file found\nengine local\n",
+            path.display()
+        )),
+        "{out}"
+    );
+}
+
+#[test]
+fn show_with_an_engine_the_file_lacks_is_the_refusal_that_lists_the_engines() {
+    let dir = Dir::new("engine");
+    let path = dir.0.join("c.json");
+    fs::write(&path, EXAMPLE).unwrap_or_else(|error| panic!("{error}"));
+    let (exit, out) = run(
+        &ConfigArgs {
+            config: Some(path),
+            engine: Some("nope".to_owned()),
+            init: false,
+        },
+        &[],
+    );
+    let Err(failure) = exit else {
+        panic!("an engine the file lacks");
+    };
+    assert!(
+        failure.to_string().ends_with("the engines are local, zai"),
+        "{failure}"
+    );
+    assert_eq!(out, "", "nothing is printed before a refusal");
+}
+
+#[test]
+fn init_writes_the_starter_and_says_where_and_a_second_init_refuses() {
+    let dir = Dir::new("init");
+    let path = dir.0.join("sub").join("c.json");
+    let args = ConfigArgs {
+        config: Some(path.clone()),
+        engine: None,
+        init: true,
+    };
+    let (exit, out) = run(&args, &[]);
+    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+    assert_eq!(
+        out,
+        format!("config_path {}\nconfig_file created\n", path.display())
+    );
+    let written = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{error}"));
+    assert!(written.contains("\"default\": \"local\""), "{written}");
+    let (second, out) = run(&args, &[]);
+    let Err(failure) = second else {
+        panic!("a second init");
+    };
+    assert!(
+        failure.to_string().starts_with("config_exists: "),
+        "{failure}"
+    );
+    assert_eq!(failure.exit(), Exit::Config);
+    assert_eq!(out, "");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap_or_default(),
+        written,
+        "the file is as it was"
+    );
+}
+
+#[test]
+fn show_with_no_file_and_no_place_prints_the_absent_lines_and_exits_zero() {
+    let (exit, out) = run(&ConfigArgs::default(), &[]);
+    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+    assert!(
+        out.starts_with("config_path -\nconfig_file absent\n"),
+        "{out}"
+    );
+}

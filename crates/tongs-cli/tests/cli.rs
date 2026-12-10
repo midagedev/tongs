@@ -586,3 +586,691 @@ async fn with_events_a_refusal_is_the_last_stderr_line_after_the_run_failed_even
     );
     Ok(())
 }
+
+// The config file (design §11.2): the binary reads it from the place a flag, a variable or the platform names, chooses
+// an engine from it, and refuses it by name before the server is asked.
+
+/// A temporary folder with a config file of `text` in it, and a script, a state directory and a home of its own.
+struct Setup {
+    tmp: Tmp,
+}
+
+impl Setup {
+    fn new(config: &str) -> Res<Self> {
+        let tmp = Tmp::new()?;
+        write(&tmp, "c.json", config)?;
+        write(&tmp, "s.txt", "user hi\n")?;
+        Ok(Self { tmp })
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.tmp.path().join(name).display().to_string()
+    }
+
+    /// `tongs run` of the script with `more` flags after the script and the state directory, and `vars`.
+    async fn run(&self, more: &[&str], vars: &[(&str, &str)]) -> Res<Ran> {
+        let (script, state) = (self.path("s.txt"), self.path("state"));
+        let fixed = ["run", "--script", &script, "--state-dir", &state];
+        let mut args: Vec<&OsStr> = fixed.iter().map(OsStr::new).collect();
+        args.extend(more.iter().map(OsStr::new));
+        tongs(DEADLINE, &args, vars).await
+    }
+}
+
+/// The models of the config tests' servers.
+const MODELS: [&str; 2] = ["cfg-model", "other-model"];
+
+/// A fake server that serves `MODELS` and answers `n` requests.
+async fn serving(n: usize) -> Res<FakeServer> {
+    let replies = (0..n).map(|_| Reply::text("ok"));
+    Ok(FakeServer::builder(tongs_fake::Profile::Slot)
+        .models(MODELS)
+        .replies(replies)
+        .start()
+        .await?)
+}
+
+/// The model the one chat request of `server` asked for.
+fn model_asked(server: &FakeServer) -> Res<String> {
+    let request = server
+        .requests()
+        .into_iter()
+        .find(|request| request.path.ends_with("/chat/completions"))
+        .ok_or("no chat request was made")?;
+    let body: serde_json::Value = serde_json::from_str(&request.body)?;
+    Ok(body["model"].as_str().ok_or("no model")?.to_owned())
+}
+
+/// A config file of two engines for the server at `url`.
+fn two_engines(url: &str, extra: &str) -> String {
+    format!(
+        r#"{{"default": "first", "engines": {{
+            "first": {{"endpoint": "{url}", "model": "cfg-model"}},
+            "second": {{"endpoint": "{url}", "model": "other-model"}}
+        }}{extra}}}"#
+    )
+}
+
+#[tokio::test]
+async fn the_default_engine_of_the_config_file_serves_a_run_with_no_flags() -> Res<()> {
+    let server = serving(1).await?;
+    let setup = Setup::new(&two_engines(&server.url(), ""))?;
+    let ran = setup.run(&["--config", &setup.path("c.json")], &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(
+        model_asked(&server)?,
+        "cfg-model",
+        "the default engine's model"
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn engine_names_another_entry_and_a_flag_overrides_the_field_it_names() -> Res<()> {
+    let server = serving(2).await?;
+    let setup = Setup::new(&two_engines(&server.url(), ""))?;
+    let config = setup.path("c.json");
+    let ran = setup
+        .run(&["--config", &config, "--engine", "second"], &[])
+        .await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    let overridden = setup
+        .run(
+            &[
+                "--config",
+                &config,
+                "--engine",
+                "second",
+                "--model",
+                "cfg-model",
+            ],
+            &[],
+        )
+        .await?;
+    assert_eq!(overridden.code, Some(0), "stderr: {}", overridden.stderr);
+    let asked: Vec<String> = server
+        .requests()
+        .iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .filter_map(|request| serde_json::from_str::<serde_json::Value>(&request.body).ok())
+        .filter_map(|body| body["model"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        asked,
+        ["other-model", "cfg-model"],
+        "--engine picks the engine, and --model beats its model"
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn with_no_config_file_a_run_is_what_it_was() -> Res<()> {
+    let server = FakeServer::builder(tongs_fake::Profile::Slot)
+        .models(["only"])
+        .replies([Reply::text("ok")])
+        .start()
+        .await?;
+    let setup = Setup::new("{}")?;
+    let home = setup.path("home");
+    // `home` holds no `.config/tongs/config.json`: the platform's place names a file that is not there.
+    let ran = setup
+        .run(&["--endpoint", &server.url()], &[("HOME", &home)])
+        .await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(model_asked(&server)?, "only", "no engine, no model of ours");
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_config_file_is_found_by_the_variable_then_the_xdg_folder_then_the_home_folder()
+-> Res<()> {
+    let server = serving(3).await?;
+    let setup = Setup::new(&two_engines(&server.url(), ""))?;
+    // Three places, each naming a different model: the first one that is set wins.
+    let place = |model: &str, folder: &str| -> Res<()> {
+        let dir = setup.tmp.path().join(folder);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("config.json"),
+            format!(
+                r#"{{"engines": {{"e": {{"endpoint": "{}", "model": "{model}"}}}}, "default": "e"}}"#,
+                server.url()
+            ),
+        )?;
+        Ok(())
+    };
+    place("other-model", "xdg/tongs")?;
+    place("cfg-model", "home/.config/tongs")?;
+    let (xdg, home) = (setup.path("xdg"), setup.path("home"));
+    let named = setup.path("c.json");
+    let vars_of = |pairs: &'static [&'static str]| -> Vec<(&'static str, String)> {
+        pairs
+            .iter()
+            .map(|name| {
+                let value = match *name {
+                    "XDG_CONFIG_HOME" => xdg.clone(),
+                    "HOME" => home.clone(),
+                    _ => named.clone(),
+                };
+                (*name, value)
+            })
+            .collect()
+    };
+    for names in [
+        &["TONGS_CONFIG", "XDG_CONFIG_HOME", "HOME"][..],
+        &["XDG_CONFIG_HOME", "HOME"],
+        &["HOME"],
+    ] {
+        let owned = vars_of(names);
+        let vars: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let ran = setup.run(&[], &vars).await?;
+        assert_eq!(ran.code, Some(0), "{names:?}: {}", ran.stderr);
+    }
+    let models: Vec<String> = server
+        .requests()
+        .iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .filter_map(|request| serde_json::from_str::<serde_json::Value>(&request.body).ok())
+        .filter_map(|body| body["model"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        models,
+        ["cfg-model", "other-model", "cfg-model"],
+        "$TONGS_CONFIG (c.json: first = cfg-model), then $XDG_CONFIG_HOME, then $HOME/.config"
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_address_given_by_hand_leaves_the_default_engines_key_at_home() -> Res<()> {
+    // The default engine's key variable is not set: if the engine rode along to the address given, the run would be
+    // refused for it.
+    let server = serving(3).await?;
+    let setup = Setup::new(
+        r#"{"default": "keyed", "engines": {"keyed": {"endpoint": "http://127.0.0.1:1", "model": "cfg-model", "key_env": "TONGS_NO_SUCH_KEY_VARIABLE"}}}"#,
+    )?;
+    let config = setup.path("c.json");
+    let url = server.url();
+    let by_flag = setup
+        .run(
+            &[
+                "--config",
+                &config,
+                "--endpoint",
+                &url,
+                "--model",
+                "cfg-model",
+            ],
+            &[],
+        )
+        .await?;
+    assert_eq!(by_flag.code, Some(0), "by --endpoint: {}", by_flag.stderr);
+    let by_variable = setup
+        .run(
+            &["--config", &config, "--model", "cfg-model"],
+            &[("TONGS_ENDPOINT", &url)],
+        )
+        .await?;
+    assert_eq!(
+        by_variable.code,
+        Some(0),
+        "by $TONGS_ENDPOINT: {}",
+        by_variable.stderr
+    );
+    // Naming the engine as well asks for its key.
+    let named = setup
+        .run(
+            &["--config", &config, "--engine", "keyed", "--endpoint", &url],
+            &[],
+        )
+        .await?;
+    let text = refusal(&named, 78, "key_env_unset");
+    assert!(
+        text.contains("$TONGS_NO_SUCH_KEY_VARIABLE")
+            && text.contains("remove `engines.keyed.key_env` from")
+            && text.contains("c.json")
+            && !text.contains("--key-env"),
+        "it names the config key and not the flag: {text}"
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_value_from_the_file_that_cannot_be_used_names_its_key_and_the_file() -> Res<()> {
+    let setup = Setup::new(
+        r#"{"default": "e", "engines": {"e": {"endpoint": "localhost", "reuse": "nonsense"}}}"#,
+    )?;
+    let config = setup.path("c.json");
+    let ran = setup.run(&["--config", &config], &[]).await?;
+    let text = refusal(&ran, 64, "unknown_reuse");
+    assert!(
+        text.contains("engines.e.reuse `nonsense`") && text.contains(&format!("(in {config})")),
+        "{text}"
+    );
+    let ran = setup
+        .run(&["--config", &config, "--reuse", "whole"], &[])
+        .await?;
+    let text = refusal(&ran, 64, "bad_endpoint");
+    assert!(
+        text.contains("engines.e.endpoint localhost") && text.contains(&format!("(in {config})")),
+        "the reuse flag overrides the file's, and the endpoint is the next to be refused: {text}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_reads_the_endpoint_variable_as_a_chat_does_and_still_asks_for_an_address() -> Res<()>
+{
+    let server = serving(1).await?;
+    let setup = Setup::new("{}")?;
+    let url = server.url();
+    let ran = setup
+        .run(&["--model", "cfg-model"], &[("TONGS_ENDPOINT", &url)])
+        .await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    server.shutdown().await?;
+    // Nothing gives the address, with a file that holds an engine without one, or with no file.
+    let setup = Setup::new(r#"{"engines": {"e": {"model": "m"}}, "default": "e"}"#)?;
+    let ran = setup.run(&["--config", &setup.path("c.json")], &[]).await?;
+    let text = refusal(&ran, 64, "missing_flag");
+    assert!(
+        text.contains("--endpoint") && text.contains("$TONGS_ENDPOINT or the chosen engine"),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() -> Res<()> {
+    let server = serving(1).await?;
+    let url = server.url();
+    for (text, name, wanted) in [
+        (
+            format!(r#"{{"engines": {{"a": {{"endpoint": "{url}", "apikey": "x"}}}}}}"#),
+            "config_unknown_key",
+            "`engines.a.apikey`",
+        ),
+        (
+            r#"{"engines": {"a": {"endpoint": 8080}}}"#.to_owned(),
+            "config_wrong_type",
+            "`engines.a.endpoint` must be a string",
+        ),
+        (
+            r#"{"mcpServers": {"my-server": {"command": "c"}}}"#.to_owned(),
+            "config_bad_value",
+            "`mcpServers.my-server` is not a server name: use 1 to 32 lowercase letters, digits or `_`",
+        ),
+        (
+            "{\n  \"engines\": oops\n}".to_owned(),
+            "config_bad_json",
+            "line 2 column",
+        ),
+        (
+            r#"{"engines": {"a": {}, "a": {}}}"#.to_owned(),
+            "config_bad_json",
+            "duplicate key `a`",
+        ),
+        (
+            format!(r#"{{"default": "zzz", "engines": {{"a": {{"endpoint": "{url}"}}}}}}"#),
+            "unknown_engine",
+            "the engines are a",
+        ),
+    ] {
+        let setup = Setup::new(&text)?;
+        let ran = setup
+            .run(
+                &["--config", &setup.path("c.json"), "--endpoint", &url],
+                &[],
+            )
+            .await?;
+        let line = refusal(&ran, 78, name);
+        assert!(line.contains(wanted), "{text}: {line}");
+        assert!(line.contains("c.json"), "it names the file: {line}");
+    }
+    let setup = Setup::new("{}")?;
+    let missing = setup.path("typo.json");
+    let ran = setup
+        .run(&["--config", &missing, "--endpoint", &url], &[])
+        .await?;
+    let line = refusal(&ran, 78, "config_unreadable");
+    assert!(
+        line.contains("typo.json") && line.contains("check the path given to --config"),
+        "a file named by hand that is not there is refused: {line}"
+    );
+    let ran = setup
+        .run(
+            &["--endpoint", &url, "--engine", "ghost"],
+            &[("HOME", &setup.path("home"))],
+        )
+        .await?;
+    let line = refusal(&ran, 78, "unknown_engine");
+    assert!(
+        line.contains("tongs config --init"),
+        "an engine with no file at all points to init: {line}"
+    );
+    assert_eq!(server.requests().len(), 0, "no refusal reached the server");
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<()> {
+    let setup = Setup::new(
+        r#"{
+          "default": "local",
+          "engines": {
+            "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true },
+            "zai": { "endpoint": "https://api.example.com/api/v4", "model": "glm-5.4", "key_env": "ZAI_API_KEY" }
+          },
+          "mcpServers": {
+            "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "TOKEN_ENV": "value" } }
+          },
+          "theme": "dark",
+          "reduced_motion": false
+        }"#,
+    )?;
+    let config = setup.path("c.json");
+    let ran = tongs(
+        DEADLINE,
+        &[
+            OsStr::new("config"),
+            OsStr::new("--config"),
+            OsStr::new(&config),
+        ],
+        &[],
+    )
+    .await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(ran.stderr, "");
+    assert_eq!(
+        ran.stdout,
+        format!(
+            "\
+config_path {config}
+config_file found
+engine local
+engine_source default
+endpoint http://127.0.0.1:8080
+endpoint_source engines.local.endpoint
+model -
+reuse live-append:1
+exclusive true
+key_env -
+key_env_status -
+theme dark
+reduced_motion false
+mcp_servers 1
+mcp.files.command some-mcp-server
+mcp.files.args 2
+mcp.files.env TOKEN_ENV
+"
+        )
+    );
+    let zai = tongs(
+        DEADLINE,
+        &[
+            OsStr::new("config"),
+            OsStr::new("--config"),
+            OsStr::new(&config),
+            OsStr::new("--engine"),
+            OsStr::new("zai"),
+        ],
+        &[("ZAI_API_KEY", "sk-never-printed")],
+    )
+    .await?;
+    assert_eq!(zai.code, Some(0), "stderr: {}", zai.stderr);
+    assert!(
+        zai.stdout.contains("engine zai\nengine_source flag\n")
+            && zai
+                .stdout
+                .contains("key_env ZAI_API_KEY\nkey_env_status set\n"),
+        "{}",
+        zai.stdout
+    );
+    assert!(
+        !zai.stdout.contains("sk-never-printed") && !zai.stdout.contains("value"),
+        "no secret is printed: {}",
+        zai.stdout
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn init_writes_a_starter_the_binary_reads_back_and_never_writes_over_a_file() -> Res<()> {
+    let tmp = Tmp::new()?;
+    let home = tmp.path().display().to_string();
+    let vars = [("HOME", home.as_str())];
+    let place = tmp.path().join(".config").join("tongs").join("config.json");
+    let before = tongs(DEADLINE, &[OsStr::new("config")], &vars).await?;
+    assert_eq!(before.code, Some(0), "{}", before.stderr);
+    assert!(
+        before.stdout.starts_with(&format!(
+            "config_path {}\nconfig_file absent\nengine -\n",
+            place.display()
+        )),
+        "no file is no config, and not an error: {}",
+        before.stdout
+    );
+    let init = tongs(
+        DEADLINE,
+        &[OsStr::new("config"), OsStr::new("--init")],
+        &vars,
+    )
+    .await?;
+    assert_eq!(init.code, Some(0), "{}", init.stderr);
+    assert_eq!(
+        init.stdout,
+        format!("config_path {}\nconfig_file created\n", place.display())
+    );
+    let after = tongs(DEADLINE, &[OsStr::new("config")], &vars).await?;
+    assert_eq!(
+        after.code,
+        Some(0),
+        "the starter is valid input: {}",
+        after.stderr
+    );
+    assert!(
+        after
+            .stdout
+            .contains("config_file found\nengine local\nengine_source default\n")
+            && after.stdout.contains(
+                "endpoint http://127.0.0.1:8080\nendpoint_source engines.local.endpoint\n"
+            ),
+        "{}",
+        after.stdout
+    );
+    let kept = std::fs::read_to_string(&place)?;
+    let again = tongs(
+        DEADLINE,
+        &[OsStr::new("config"), OsStr::new("--init")],
+        &vars,
+    )
+    .await?;
+    let line = refusal(&again, 78, "config_exists");
+    assert!(line.contains("never overwrites"), "{line}");
+    assert_eq!(
+        std::fs::read_to_string(&place)?,
+        kept,
+        "the file is as it was"
+    );
+    let hosted = tongs(
+        DEADLINE,
+        &[
+            OsStr::new("config"),
+            OsStr::new("--engine"),
+            OsStr::new("hosted"),
+        ],
+        &vars,
+    )
+    .await?;
+    assert!(
+        hosted
+            .stdout
+            .contains("key_env EXAMPLE_API_KEY\nkey_env_status unset\n"),
+        "the hosted example reads its key from a variable: {}",
+        hosted.stdout
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn tongs_config_refuses_a_bad_file_and_init_with_an_engine_is_a_usage_error() -> Res<()> {
+    let setup = Setup::new(r#"{"engines": {"a": {"apikey": "x"}}}"#)?;
+    let ran = tongs(
+        DEADLINE,
+        &[
+            OsStr::new("config"),
+            OsStr::new("--config"),
+            OsStr::new(&setup.path("c.json")),
+        ],
+        &[],
+    )
+    .await?;
+    refusal(&ran, 78, "config_unknown_key");
+    let ran = run(&["config", "--init", "--engine", "a"]).await?;
+    refusal(&ran, 64, "conflicting_flags");
+    let ran = run(&["config", "extra"]).await?;
+    refusal(&ran, 64, "unexpected_argument");
+    let ran = run(&["config", "--help"]).await?;
+    assert_eq!(ran.code, Some(0));
+    assert!(
+        ran.stdout.contains("tongs config --init") && ran.stdout.contains("exit codes"),
+        "{}",
+        ran.stdout
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_chat_takes_its_server_and_its_look_from_the_config_file_before_it_asks_for_a_terminal()
+-> Res<()> {
+    let setup =
+        Setup::new(r#"{"default": "e", "engines": {"e": {"endpoint": "http://127.0.0.1:1"}}}"#)?;
+    let state = setup.path("state");
+    let config = setup.path("c.json");
+    // With the endpoint from the file the chat gets as far as the terminal check (piped here), which is last.
+    let ran = tongs(
+        DEADLINE,
+        &[
+            OsStr::new("chat"),
+            OsStr::new("--state-dir"),
+            OsStr::new(&state),
+            OsStr::new("--config"),
+            OsStr::new(&config),
+        ],
+        &[],
+    )
+    .await?;
+    refusal(&ran, 78, "not_a_terminal");
+    // Without it: no_endpoint, which now names the config file's way too.
+    let ran = tongs(
+        DEADLINE,
+        &[
+            OsStr::new("chat"),
+            OsStr::new("--state-dir"),
+            OsStr::new(&state),
+        ],
+        &[("HOME", &setup.path("home"))],
+    )
+    .await?;
+    let line = refusal(&ran, 64, "no_endpoint");
+    assert!(line.contains("--engine NAME"), "{line}");
+    // A theme the file names that is no theme is refused by its key.
+    let bad = Setup::new(r#"{"theme": "pink"}"#)?;
+    let ran = tongs(
+        DEADLINE,
+        &[
+            OsStr::new("chat"),
+            OsStr::new("--endpoint"),
+            OsStr::new("http://127.0.0.1:1"),
+            OsStr::new("--config"),
+            OsStr::new(&bad.path("c.json")),
+        ],
+        &[],
+    )
+    .await?;
+    let line = refusal(&ran, 64, "bad_theme");
+    assert!(
+        line.contains("`theme` of") && !line.contains("--theme"),
+        "{line}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_named_engine_is_asked_at_its_own_address_and_an_exported_variable_gets_no_request()
+-> Res<()> {
+    let engine = serving(2).await?;
+    let exported = serving(2).await?;
+    let setup = Setup::new(&two_engines(&engine.url(), ""))?;
+    let config = setup.path("c.json");
+    let other = exported.url();
+    let vars = [("TONGS_ENDPOINT", other.as_str())];
+    let ran = setup
+        .run(&["--config", &config, "--engine", "second"], &vars)
+        .await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(
+        (!engine.requests().is_empty(), exported.requests().len()),
+        (true, 0),
+        "the engine's address was asked, the exported one never"
+    );
+    // Typed for this run, `--endpoint` does override the engine's address.
+    let typed = setup
+        .run(
+            &[
+                "--config",
+                &config,
+                "--engine",
+                "second",
+                "--endpoint",
+                &other,
+            ],
+            &vars,
+        )
+        .await?;
+    assert_eq!(typed.code, Some(0), "stderr: {}", typed.stderr);
+    assert!(
+        !exported.requests().is_empty(),
+        "the typed address was asked"
+    );
+    // Without `--engine` the exported variable is the server, and no engine is chosen.
+    let before = exported.requests().len();
+    let bare = setup
+        .run(&["--config", &config, "--model", "cfg-model"], &vars)
+        .await?;
+    assert_eq!(bare.code, Some(0), "stderr: {}", bare.stderr);
+    assert!(
+        exported.requests().len() > before,
+        "the variable is the server"
+    );
+    // `tongs config` says so in one line.
+    let shown = tongs(
+        DEADLINE,
+        &[
+            OsStr::new("config"),
+            OsStr::new("--config"),
+            OsStr::new(&config),
+            OsStr::new("--engine"),
+            OsStr::new("second"),
+        ],
+        &vars,
+    )
+    .await?;
+    assert_eq!(shown.code, Some(0), "{}", shown.stderr);
+    assert!(
+        shown.stdout.contains(
+            "endpoint_source engines.second.endpoint\ntongs_endpoint ignored (an engine is named)\n"
+        ),
+        "{}",
+        shown.stdout
+    );
+    engine.shutdown().await?;
+    exported.shutdown().await?;
+    Ok(())
+}

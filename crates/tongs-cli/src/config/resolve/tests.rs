@@ -1,0 +1,483 @@
+//! The one rule that combines the flags, the environment and the chosen engine, as a table over the cases that matter:
+//! which engine is chosen, which value wins, and that an address given by hand never carries an engine's key.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use super::{Chosen, Flags, Origin, Pick, Resolved, Setting, resolve};
+use crate::config::Error;
+use crate::config::file::{File, Name};
+use crate::config::load::Loaded;
+use crate::config::path::{Named, Place};
+
+/// A file with a default engine for a local server, one for a hosted API that has a key, and an MCP server.
+const FILE: &str = r#"{
+  "default": "local",
+  "engines": {
+    "local": { "endpoint": "http://127.0.0.1:8080", "model": "local-model", "reuse": "live-append:1", "exclusive": true },
+    "zai": { "endpoint": "https://api.example.com/v1", "model": "glm", "reuse": "whole", "key_env": "ZAI_API_KEY" }
+  },
+  "mcpServers": { "files": { "command": "srv", "args": ["a"], "env": { "T": "x" } } },
+  "theme": "light",
+  "reduced_motion": true
+}"#;
+
+const PATH: &str = "/c/config.json";
+
+fn loaded(text: &str) -> Loaded {
+    let place = Place {
+        path: PathBuf::from(PATH),
+        named: Named::Platform,
+    };
+    let file = File::parse(text, &place.path).unwrap_or_else(|error| panic!("{error}"));
+    Loaded {
+        place: Some(place),
+        file: Some(file),
+    }
+}
+
+fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+    move |name| {
+        pairs
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| OsString::from(*value))
+    }
+}
+
+/// `flags` resolved against `FILE` and the variables `vars`.
+fn settled(flags: &Flags<'_>, vars: &[(&str, &str)]) -> Resolved {
+    resolve(&loaded(FILE), flags, &env(vars)).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn in_file(key: &str) -> Origin {
+    Origin::file(Path::new(PATH), key.to_owned())
+}
+
+fn setting(value: &str, origin: Origin) -> Setting {
+    Setting {
+        value: value.to_owned(),
+        origin,
+    }
+}
+
+fn chosen(name: &str, pick: Pick) -> Chosen {
+    Chosen {
+        name: Name::new(name).unwrap_or_else(|why| panic!("{why}")),
+        pick,
+    }
+}
+
+#[test]
+fn with_no_flags_the_files_default_engine_gives_every_field_with_its_key_as_the_origin() {
+    let got = settled(&Flags::default(), &[]);
+    assert_eq!(got.engine, Some(chosen("local", Pick::Default)));
+    assert_eq!(
+        got.endpoint,
+        Some(setting(
+            "http://127.0.0.1:8080",
+            in_file("engines.local.endpoint")
+        ))
+    );
+    assert_eq!(got.model.as_deref(), Some("local-model"));
+    assert_eq!(
+        got.reuse,
+        Some(setting("live-append:1", in_file("engines.local.reuse")))
+    );
+    assert!(got.exclusive, "the engine's exclusive");
+    assert_eq!(got.key_env, None, "the local engine has no key");
+}
+
+#[test]
+fn engine_names_another_entry_and_the_default_is_not_used() {
+    let got = settled(
+        &Flags {
+            engine: Some("zai"),
+            ..Flags::default()
+        },
+        &[],
+    );
+    assert_eq!(got.engine, Some(chosen("zai", Pick::Flag)));
+    assert_eq!(
+        got.endpoint,
+        Some(setting(
+            "https://api.example.com/v1",
+            in_file("engines.zai.endpoint")
+        ))
+    );
+    assert_eq!(got.model.as_deref(), Some("glm"));
+    assert_eq!(
+        got.key_env,
+        Some(setting("ZAI_API_KEY", in_file("engines.zai.key_env")))
+    );
+    assert!(
+        !got.exclusive,
+        "zai is not exclusive: local's field is not borrowed"
+    );
+}
+
+#[test]
+fn a_flag_overrides_the_same_field_of_the_chosen_engine_and_only_that_field() {
+    let got = settled(
+        &Flags {
+            engine: Some("zai"),
+            endpoint: Some("http://h:1"),
+            model: Some("m"),
+            reuse: Some("doubling:8"),
+            key_env: Some("OTHER_KEY"),
+            ..Flags::default()
+        },
+        &[],
+    );
+    assert_eq!(got.endpoint, Some(setting("http://h:1", Origin::Flag)));
+    assert_eq!(got.model.as_deref(), Some("m"));
+    assert_eq!(got.reuse, Some(setting("doubling:8", Origin::Flag)));
+    assert_eq!(got.key_env, Some(setting("OTHER_KEY", Origin::Flag)));
+    let one = settled(
+        &Flags {
+            engine: Some("zai"),
+            model: Some("m"),
+            ..Flags::default()
+        },
+        &[],
+    );
+    assert_eq!(one.model.as_deref(), Some("m"), "the flag's field");
+    assert_eq!(
+        one.reuse,
+        Some(setting("whole", in_file("engines.zai.reuse"))),
+        "the engine's, where no flag speaks"
+    );
+}
+
+#[test]
+fn the_flag_wins_over_the_variable_when_no_engine_is_named() {
+    let vars = [("TONGS_ENDPOINT", "http://env:1")];
+    assert_eq!(
+        settled(&Flags::default(), &vars).endpoint,
+        Some(setting("http://env:1", Origin::Env)),
+        "the variable is the address"
+    );
+    assert_eq!(
+        settled(
+            &Flags {
+                endpoint: Some("http://flag:1"),
+                ..Flags::default()
+            },
+            &vars
+        )
+        .endpoint,
+        Some(setting("http://flag:1", Origin::Flag)),
+        "the flag over the variable"
+    );
+    assert!(!settled(&Flags::default(), &vars).endpoint_var_ignored);
+}
+
+#[test]
+fn a_named_engine_ignores_the_variable_and_only_the_flag_overrides_its_address() {
+    let vars = [("TONGS_ENDPOINT", "http://env:1")];
+    let named = Flags {
+        engine: Some("zai"),
+        ..Flags::default()
+    };
+    let got = settled(&named, &vars);
+    assert_eq!(
+        got.endpoint,
+        Some(setting(
+            "https://api.example.com/v1",
+            in_file("engines.zai.endpoint")
+        )),
+        "the engine's own address, not the exported one"
+    );
+    assert!(got.endpoint_var_ignored, "and the report says it was set");
+    assert_eq!(
+        got.key_env,
+        Some(setting("ZAI_API_KEY", in_file("engines.zai.key_env"))),
+        "the key stays the engine's, and goes to the engine's address"
+    );
+    let typed = settled(
+        &Flags {
+            endpoint: Some("http://flag:1"),
+            ..named
+        },
+        &vars,
+    );
+    assert_eq!(
+        typed.endpoint,
+        Some(setting("http://flag:1", Origin::Flag)),
+        "--endpoint is typed for this run, so it overrides"
+    );
+    assert!(typed.endpoint_var_ignored);
+    let unset = settled(&named, &[]);
+    assert!(
+        !unset.endpoint_var_ignored,
+        "nothing exported, nothing ignored"
+    );
+    let empty = settled(&named, &[("TONGS_ENDPOINT", "")]);
+    assert!(!empty.endpoint_var_ignored, "an empty variable is not set");
+}
+
+#[test]
+fn a_named_engine_with_no_address_of_its_own_is_not_given_the_variables() {
+    let file = loaded(r#"{"engines": {"bare": {"model": "m", "key_env": "K"}}}"#);
+    let got = resolve(
+        &file,
+        &Flags {
+            engine: Some("bare"),
+            ..Flags::default()
+        },
+        &env(&[("TONGS_ENDPOINT", "http://env:1")]),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(got.endpoint, None, "the key has no address to go to");
+    assert!(got.endpoint_var_ignored);
+}
+
+#[test]
+fn an_address_given_by_hand_does_not_bring_the_defaults_model_or_key_along() {
+    // The file's default is `local`, and a default with a key would send that key to an address it never named.
+    let with_key = loaded(
+        r#"{"default": "zai", "engines": {"zai": {"endpoint": "https://api.example.com/v1", "model": "glm", "key_env": "ZAI_API_KEY", "exclusive": true}}}"#,
+    );
+    for (flags, vars) in [
+        (
+            Flags {
+                endpoint: Some("http://h:1"),
+                ..Flags::default()
+            },
+            vec![],
+        ),
+        (Flags::default(), vec![("TONGS_ENDPOINT", "http://h:1")]),
+    ] {
+        let got = resolve(&with_key, &flags, &env(&vars)).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(got.engine, None, "no engine: {flags:?} {vars:?}");
+        assert_eq!(got.key_env, None, "the key stays home: {flags:?} {vars:?}");
+        assert_eq!(got.model, None, "{flags:?} {vars:?}");
+        assert!(!got.exclusive, "{flags:?} {vars:?}");
+        assert!(got.endpoint.is_some(), "the address given is used");
+    }
+}
+
+#[test]
+fn an_engine_named_with_an_address_by_hand_keeps_its_own_key() {
+    let got = settled(
+        &Flags {
+            engine: Some("zai"),
+            endpoint: Some("http://proxy:1"),
+            ..Flags::default()
+        },
+        &[],
+    );
+    assert_eq!(
+        got.key_env,
+        Some(setting("ZAI_API_KEY", in_file("engines.zai.key_env"))),
+        "a person who names the engine and the address asked for both"
+    );
+}
+
+#[test]
+fn a_switch_only_turns_its_setting_on() {
+    let kept = settled(&Flags::default(), &[]);
+    assert!(
+        kept.exclusive && kept.reduced_motion,
+        "without the flag the file's true stays"
+    );
+    let named = settled(
+        &Flags {
+            engine: Some("zai"),
+            exclusive: true,
+            ..Flags::default()
+        },
+        &[],
+    );
+    assert!(named.exclusive, "the flag turns an engine's false on");
+}
+
+#[test]
+fn the_look_comes_from_the_flag_then_the_file() {
+    assert_eq!(
+        settled(&Flags::default(), &[]).theme,
+        Some(setting("light", in_file("theme")))
+    );
+    assert_eq!(
+        settled(
+            &Flags {
+                theme: Some("dark"),
+                ..Flags::default()
+            },
+            &[]
+        )
+        .theme,
+        Some(setting("dark", Origin::Flag))
+    );
+}
+
+#[test]
+fn the_look_and_the_servers_come_from_the_file_even_when_no_engine_is_chosen() {
+    let got = settled(
+        &Flags {
+            endpoint: Some("http://h:1"),
+            ..Flags::default()
+        },
+        &[],
+    );
+    assert_eq!(got.engine, None);
+    assert_eq!(got.theme, Some(setting("light", in_file("theme"))));
+    assert!(got.reduced_motion);
+    let names: Vec<&str> = got.mcp_servers.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["files"]);
+}
+
+#[test]
+fn an_engine_the_file_lacks_lists_the_engines() {
+    let error = resolve(
+        &loaded(FILE),
+        &Flags {
+            engine: Some("nope"),
+            ..Flags::default()
+        },
+        &env(&[]),
+    )
+    .unwrap_err();
+    let Error::UnknownEngine {
+        path,
+        name,
+        known,
+        pick,
+    } = error
+    else {
+        panic!("an engine the file lacks");
+    };
+    assert_eq!(path, Path::new(PATH));
+    assert_eq!(name, "nope");
+    let known: Vec<&str> = known.iter().map(Name::as_str).collect();
+    assert_eq!(known, ["local", "zai"]);
+    assert_eq!(pick, Pick::Flag);
+}
+
+#[test]
+fn an_engine_named_where_there_is_no_file_says_where_the_file_would_be() {
+    let flags = Flags {
+        engine: Some("zai"),
+        ..Flags::default()
+    };
+    let absent = Loaded {
+        place: Some(Place {
+            path: PathBuf::from(PATH),
+            named: Named::Platform,
+        }),
+        file: None,
+    };
+    let Err(Error::NoFile { place, engine }) = resolve(&absent, &flags, &env(&[])) else {
+        panic!("an engine with no file");
+    };
+    assert_eq!((place, engine.as_str()), (Some(PathBuf::from(PATH)), "zai"));
+    let Err(Error::NoFile { place, .. }) = resolve(&Loaded::default(), &flags, &env(&[])) else {
+        panic!("an engine with no place for a file");
+    };
+    assert_eq!(place, None);
+}
+
+#[test]
+fn without_a_file_the_flags_and_the_variable_are_all_there_is() {
+    let none = Loaded::default();
+    let got = resolve(
+        &none,
+        &Flags {
+            endpoint: Some("http://h:1"),
+            model: Some("m"),
+            ..Flags::default()
+        },
+        &env(&[]),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        got,
+        Resolved {
+            endpoint: Some(setting("http://h:1", Origin::Flag)),
+            model: Some("m".to_owned()),
+            ..Resolved::default()
+        }
+    );
+    let from_env = resolve(
+        &none,
+        &Flags::default(),
+        &env(&[("TONGS_ENDPOINT", "http://e:1")]),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(from_env.endpoint, Some(setting("http://e:1", Origin::Env)));
+    let nothing = resolve(&none, &Flags::default(), &env(&[])).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        nothing,
+        Resolved::default(),
+        "no flag, no variable, no file: nothing is set"
+    );
+}
+
+#[test]
+fn an_empty_variable_names_nothing_and_a_file_without_a_default_chooses_nothing() {
+    let no_default = loaded(r#"{"engines": {"a": {"endpoint": "http://a:1"}}}"#);
+    let got = resolve(
+        &no_default,
+        &Flags::default(),
+        &env(&[("TONGS_ENDPOINT", "")]),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(got.engine, None);
+    assert_eq!(got.endpoint, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_variable_that_is_not_text_is_refused_by_name() {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes =
+        |name: &str| (name == "TONGS_ENDPOINT").then(|| OsString::from_vec(vec![0x68, 0xff]));
+    let error = resolve(&Loaded::default(), &Flags::default(), &bytes).unwrap_err();
+    assert!(matches!(error, Error::EndpointNotUnicode), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_variable_that_is_not_text_is_not_read_when_the_flag_gives_the_address() {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes =
+        |name: &str| (name == "TONGS_ENDPOINT").then(|| OsString::from_vec(vec![0x68, 0xff]));
+    let got = resolve(
+        &Loaded::default(),
+        &Flags {
+            endpoint: Some("http://x:1"),
+            ..Flags::default()
+        },
+        &bytes,
+    )
+    .expect("the flag wins, as it did before there was a config file");
+    assert_eq!(
+        got.endpoint.as_ref().map(|found| found.value.as_str()),
+        Some("http://x:1")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_variable_that_is_not_text_is_not_read_when_an_engine_is_named() {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes =
+        |name: &str| (name == "TONGS_ENDPOINT").then(|| OsString::from_vec(vec![0x68, 0xff]));
+    let got = resolve(
+        &loaded(FILE),
+        &Flags {
+            engine: Some("zai"),
+            ..Flags::default()
+        },
+        &bytes,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(got.endpoint_var_ignored, "it is set, and not read");
+    assert_eq!(
+        got.endpoint,
+        Some(setting(
+            "https://api.example.com/v1",
+            in_file("engines.zai.endpoint")
+        ))
+    );
+}

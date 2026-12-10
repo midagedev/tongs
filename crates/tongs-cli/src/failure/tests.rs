@@ -14,8 +14,9 @@ use tongs_core::run::{ConfigError, RunError, SessionError};
 use tongs_core::tools::ToolError;
 use tongs_core::units::Millis;
 
-use super::{Failure, KeyError, of_engine, of_status, with_flag};
+use super::{Failure, KeyError, attributed, of_engine, of_status, with_flag};
 use crate::args::ArgError;
+use crate::config::{self, Origin};
 use crate::exit::Exit;
 use crate::player::PlayError;
 use crate::script::{self, ScriptError};
@@ -101,10 +102,17 @@ fn setup_failures() -> Vec<(Failure, Exit)> {
             },
             Exit::BadScript,
         ),
-        (Failure::Reuse(bad_reuse()), Exit::Usage),
+        (
+            Failure::Reuse {
+                error: bad_reuse(),
+                origin: Origin::Flag,
+            },
+            Exit::Usage,
+        ),
         (
             Failure::Key(KeyError::Unset {
                 name: "K".to_owned(),
+                origin: Origin::Flag,
             }),
             Exit::Config,
         ),
@@ -121,7 +129,36 @@ fn setup_failures() -> Vec<(Failure, Exit)> {
             }),
             Exit::Config,
         ),
-        (Failure::Endpoint(setup_endpoint()), Exit::Usage),
+        (
+            Failure::Endpoint {
+                error: setup_endpoint(),
+                origin: Origin::Env,
+            },
+            Exit::Usage,
+        ),
+        (Failure::NoEndpoint, Exit::Usage),
+        (
+            Failure::Theme {
+                given: "pink".to_owned(),
+                origin: Origin::Flag,
+            },
+            Exit::Usage,
+        ),
+        (
+            Failure::ConfigFile(config::Error::EndpointNotUnicode),
+            Exit::Usage,
+        ),
+        (
+            Failure::ConfigFile(config::Error::Exists { path: path() }),
+            Exit::Config,
+        ),
+        (
+            Failure::ConfigFile(config::Error::Write {
+                path: path(),
+                error: io::Error::from(io::ErrorKind::PermissionDenied),
+            }),
+            Exit::CantCreate,
+        ),
     ]
 }
 
@@ -469,15 +506,86 @@ fn the_flag_is_put_after_the_name_so_the_core_text_names_where_the_value_came_fr
         with_flag("no name here", "--reuse"),
         "--reuse: no name here"
     );
-    let reuse = Failure::Reuse(bad_reuse()).to_string();
+    let reuse = Failure::Reuse {
+        error: bad_reuse(),
+        origin: Origin::Flag,
+    }
+    .to_string();
     assert!(
         reuse.starts_with("unknown_reuse: --reuse `nonsense`"),
         "{reuse}"
     );
-    let endpoint = Failure::Endpoint(setup_endpoint()).to_string();
+    let endpoint = Failure::Endpoint {
+        error: setup_endpoint(),
+        origin: Origin::Flag,
+    }
+    .to_string();
     assert!(
         endpoint.starts_with("bad_endpoint: --endpoint not a url"),
         "{endpoint}"
+    );
+}
+
+/// A value of the config file's key `key`.
+fn in_file(key: &str) -> Origin {
+    Origin::file(std::path::Path::new("/p/config.json"), key.to_owned())
+}
+
+#[test]
+fn a_value_from_the_environment_or_the_file_names_that_place_and_not_the_flag() {
+    let text = "bad_x: `v` is no good — fix it";
+    assert_eq!(
+        attributed(text, &Origin::Env, "--endpoint"),
+        "bad_x: $TONGS_ENDPOINT `v` is no good — fix it",
+        "the variable"
+    );
+    assert_eq!(
+        attributed(text, &in_file("engines.zai.reuse"), "--reuse"),
+        "bad_x: engines.zai.reuse `v` is no good — fix it (in /p/config.json)",
+        "the key, and the file at the end"
+    );
+    let endpoint = Failure::Endpoint {
+        error: setup_endpoint(),
+        origin: in_file("engines.zai.endpoint"),
+    }
+    .to_string();
+    assert!(
+        endpoint.starts_with("bad_endpoint: engines.zai.endpoint not a url")
+            && endpoint.ends_with("(in /p/config.json)")
+            && !endpoint.contains("--endpoint"),
+        "{endpoint}"
+    );
+    let reuse = Failure::Reuse {
+        error: bad_reuse(),
+        origin: in_file("engines.local.reuse"),
+    }
+    .to_string();
+    assert!(
+        reuse.starts_with("unknown_reuse: engines.local.reuse `nonsense`")
+            && !reuse.contains("--reuse `"),
+        "{reuse}"
+    );
+}
+
+#[test]
+fn a_theme_from_the_file_names_the_key_and_a_theme_from_the_flag_names_the_flag() {
+    let flag = Failure::Theme {
+        given: "pink".to_owned(),
+        origin: Origin::Flag,
+    }
+    .to_string();
+    assert_eq!(
+        flag,
+        "bad_theme: --theme pink is not a theme — use dark or light"
+    );
+    let file = Failure::Theme {
+        given: "pink".to_owned(),
+        origin: in_file("theme"),
+    }
+    .to_string();
+    assert_eq!(
+        file,
+        "bad_theme: `theme` of /p/config.json is not a theme — use dark or light"
     );
 }
 
@@ -513,9 +621,26 @@ fn a_key_failure_never_holds_the_key() {
     assert!(text.contains("$MY_KEY"), "{text}: it names the variable");
     let text = Failure::Key(KeyError::Unset {
         name: "MY_KEY".to_owned(),
+        origin: Origin::Flag,
     })
     .to_string();
-    assert!(text.contains("export MY_KEY=KEY"), "{text}");
+    assert!(
+        text.contains("export MY_KEY=KEY") && text.ends_with("or leave out --key-env"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_unset_key_variable_named_by_the_file_says_which_key_to_remove_and_not_the_flag() {
+    let text = Failure::Key(KeyError::Unset {
+        name: "MY_KEY".to_owned(),
+        origin: in_file("engines.zai.key_env"),
+    })
+    .to_string();
+    assert_eq!(
+        text,
+        "key_env_unset: $MY_KEY is unset or empty — export it (export MY_KEY=KEY), or remove `engines.zai.key_env` from /p/config.json"
+    );
 }
 
 #[test]

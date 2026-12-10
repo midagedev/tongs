@@ -41,8 +41,52 @@ $ tongs chat --endpoint http://127.0.0.1:8080
 - **Stop anywhere.** `Esc` stops a run; the partial answer stays in the journal and the next message goes on from it.
 - **`tongs run`**: the same loop from a script file, one line of counts and a verdict per model turn, for checking
   a server's cache behaviour.
+- **A config file.** Name your servers once and pick one with `--engine NAME`; see "The config file" below.
 
 Checked against llama.cpp's `llama-server` and [bloomery](https://github.com/midagedev/bloomery)'s `bloomery-serve`.
+
+## The config file
+
+`tongs` reads one JSON file, so a server you use every day is a name and not four flags. No file means the flags and
+`$TONGS_ENDPOINT` are all there is, as before.
+
+```
+{
+  "default": "local",
+  "engines": {
+    "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1" },
+    "hosted": { "endpoint": "https://api.example.com/v1", "model": "MODEL-NAME", "key_env": "EXAMPLE_API_KEY" }
+  },
+  "mcpServers": {
+    "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "TOKEN_ENV": "value" } }
+  },
+  "theme": "dark",
+  "reduced_motion": false
+}
+```
+
+```
+$ tongs config --init              # writes a starter file where none exists, never over one that is there
+$ tongs chat                       # the default engine
+$ tongs chat --engine hosted       # another one
+$ tongs run --engine hosted --script s.txt --model other   # a flag beats the engine's field
+$ tongs config --engine hosted     # what that resolves to, as `key value` lines, secrets left out
+```
+
+- **Where it is.** `--config FILE`, then `$TONGS_CONFIG`, then `$XDG_CONFIG_HOME/tongs/config.json`, then
+  `$HOME/.config/tongs/config.json` (on macOS too). On Windows it is `%APPDATA%\tongs\config.json`. A file named by
+  `--config` or `$TONGS_CONFIG` must exist; a missing file at the platform's place is simply no config.
+- **What wins.** A flag wins over the chosen engine's field. `--engine` names the engine; with none, `default` applies,
+  unless the server's address was given by hand with `--endpoint` or `$TONGS_ENDPOINT`: then no engine is chosen, so
+  the default engine's model and key never ride along to an address it did not name. With `--engine NAME`,
+  `$TONGS_ENDPOINT` is not read at all: the engine's key goes to the engine's own address, or to one you typed as
+  `--endpoint`, never to one that was only exported. `tongs config` prints `tongs_endpoint ignored (an engine is
+  named)` when that happens.
+- **No secret in the file.** `key_env` names the environment variable that holds the key. The file's keys are checked
+  strictly: an unknown key, a wrong type, a repeated key or invalid JSON is refused by its key path (or line and
+  column) with exit code 78, before the server is asked.
+- **`mcpServers`** is read and checked today; the chat does not start them yet. A server's name is 1 to 32 of `a-z`,
+  `0-9` and `_` (it becomes part of a tool name, so no `-`).
 
 ## What does not exist yet
 

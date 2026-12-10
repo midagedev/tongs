@@ -4,13 +4,15 @@
 //! The crate is a thin skin on `tongs-core`: [`args`] reads the command line from one table that also writes `--help`
 //! ([`help`]); [`script`] reads a script; [`app`] builds the harness and [`player`] runs the script on it, writing the
 //! outcome lines ([`lines`]) and, on request, the text and the event log ([`eventlog`]); [`chat`] runs the terminal
-//! chat; [`failure`] is the one enum every refusal is, and [`exit`] the one enum of exit codes.
+//! chat; [`config`] reads the config file and combines it with the flags and the environment into the settings both
+//! commands run with; [`failure`] is the one enum every refusal is, and [`exit`] the one enum of exit codes.
 
 #![forbid(unsafe_code)]
 
 mod app;
 mod args;
 mod chat;
+mod config;
 mod eventlog;
 mod exit;
 mod failure;

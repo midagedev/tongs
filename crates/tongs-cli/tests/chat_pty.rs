@@ -794,6 +794,50 @@ fn without_tools_by_the_variable_a_paste_and_a_resize_reach_the_composer() -> Re
 }
 
 #[test]
+fn an_engine_of_the_config_file_gives_the_chat_its_model_without_a_flag() -> Res<()> {
+    let dir = Tmp::new("config")?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let server = runtime.block_on(
+        FakeServer::builder(Profile::Slot)
+            .models(["cfg-model", "other-model"])
+            .replies([Reply::text("Answered by the engine.")])
+            .start(),
+    )?;
+    let config = dir.0.join("c.json");
+    fs::write(&config, r#"{"engines": {"mine": {"model": "cfg-model"}}}"#)?;
+    let config = config.display().to_string();
+    // The address is the flag's (`Chat::start_with` passes it); the engine named gives the rest.
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools", "--config", &config, "--engine", "mine"],
+            keyboard: true,
+            by_variable: false,
+        },
+    )?;
+    chat.expect("send")?;
+    chat.keys(b"hello\r")?;
+    chat.expect("Answered by the engine.")?;
+    let request = server
+        .requests()
+        .into_iter()
+        .find(|request| request.path.ends_with("/chat/completions"))
+        .ok_or("no chat request")?;
+    assert!(
+        request.body.contains("\"model\":\"cfg-model\""),
+        "the engine's model is the one asked for: {}",
+        request.body
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[test]
 fn a_message_edited_from_the_tree_forks_and_a_switch_brings_the_other_path_back() -> Res<()> {
     let dir = Tmp::new("fork")?;
     let (_runtime, server) = fake(vec![

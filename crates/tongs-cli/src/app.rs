@@ -1,23 +1,26 @@
 //! The command: arguments in, one of the four things out (a version, a help text, a script played, a chat), and the
 //! [`Exit`] the process ends with. Everything that can fail is a [`Failure`]; `main` prints it and ends the process.
 //!
-//! The order is the order of cheapness, what the person typed first: the arguments, the script, the reuse fact, the
-//! key, the endpoint, the state directory, and only then the network. A typo is named before the server is asked
-//! anything.
+//! The order is the order of cheapness, what the person typed first: the arguments, the config file, the script, the
+//! reuse fact, the key, the endpoint, the state directory, and only then the network. A typo is named before the
+//! server is asked anything.
 
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-use tongs_core::engine::openai::{Bearer, Endpoint, OpenAi, OpenAiConfig};
+use tongs_core::engine::openai::{
+    Bearer, ConnectError, Endpoint, OpenAi, OpenAiConfig, SetupError,
+};
 use tongs_core::engine::{Engine, ModelName};
 use tongs_core::facts::{EngineFacts, Tenancy};
 use tongs_core::ids::RandomIds;
 use tongs_core::run::{Harness, HarnessConfig, SessionSpec};
 use tongs_core::store::DirStore;
 
-use crate::args::{self, Command, RunArgs, Server, Topic};
+use crate::args::{self, Command, RunArgs, Topic};
+use crate::config::{self, Origin, Resolved, Setting};
 use crate::exit::Exit;
 use crate::failure::{Failure, KeyError};
 use crate::player::{self, Printer};
@@ -66,9 +69,11 @@ fn command(
         Command::Help(Topic::Run) => help::run(VERSION),
         Command::Help(Topic::Chat) => help::chat(VERSION),
         Command::Help(Topic::Sessions) => help::sessions(VERSION),
+        Command::Help(Topic::Config) => help::config(VERSION),
         Command::Run(args) => return run(&args, env, os, out, err).map(|()| Exit::Ok),
         Command::Chat(args) => return chat::chat(&args, env, os, out),
         Command::Sessions(args) => return sessions::list(&args, env, os, out),
+        Command::Config(args) => return config::show(&args, env, os, out),
     };
     out.write_all(text.as_bytes()).map_err(Failure::Output)?;
     Ok(Exit::Ok)
@@ -90,47 +95,70 @@ fn load_script(path: &Path) -> Result<Script, Failure> {
     })
 }
 
-/// The bearer key named by `--key-env`, when one is.
-fn key(name: Option<&str>, env: Env<'_>) -> Result<Option<Bearer>, Failure> {
-    let Some(name) = name else { return Ok(None) };
+/// The bearer key named by `--key-env` or the engine's `key_env`, when one is.
+fn key(setting: Option<&Setting>, env: Env<'_>) -> Result<Option<Bearer>, Failure> {
+    let Some(Setting {
+        value: name,
+        origin,
+    }) = setting
+    else {
+        return Ok(None);
+    };
     let unset = || {
         Failure::Key(KeyError::Unset {
-            name: name.to_owned(),
+            name: name.clone(),
+            origin: origin.clone(),
         })
     };
     let value = env(name)
         .filter(|value| !value.is_empty())
         .ok_or_else(unset)?;
-    let text = value.to_str().ok_or_else(|| {
-        Failure::Key(KeyError::NotUnicode {
-            name: name.to_owned(),
-        })
-    })?;
+    let text = value
+        .to_str()
+        .ok_or_else(|| Failure::Key(KeyError::NotUnicode { name: name.clone() }))?;
     Bearer::new(text).map(Some).map_err(|error| match error {
-        tongs_core::engine::openai::SetupError::Token { why } => Failure::Key(KeyError::Unusable {
-            name: name.to_owned(),
+        SetupError::Token { why } => Failure::Key(KeyError::Unusable {
+            name: name.clone(),
             why,
         }),
-        other @ (tongs_core::engine::openai::SetupError::Endpoint { .. }
-        | tongs_core::engine::openai::SetupError::Tls { .. }) => Failure::Endpoint(other),
+        other @ (SetupError::Endpoint { .. } | SetupError::Tls { .. }) => {
+            Failure::Connect(ConnectError::Setup(other))
+        }
     })
 }
 
-/// The engine's settings from the flags, checked in the order of cheapness: the reuse fact, the key, the endpoint.
-/// Nothing here touches the network.
+/// The engine's settings from the resolved ones, checked in the order of cheapness: the reuse fact, the key, the
+/// endpoint. Nothing here touches the network.
+///
+/// # Errors
+///
+/// [`Failure::NoEndpoint`] when no flag, variable or engine gave the server's address; then the refusal of the first
+/// of the reuse fact, the key and the endpoint that cannot be used, naming the flag, variable or config key it came
+/// from.
 pub(crate) fn engine_config(
-    server: &Server<'_>,
+    settings: &Resolved,
     env: Env<'_>,
 ) -> Result<(EngineFacts, OpenAiConfig), Failure> {
-    let tenancy = server.exclusive.then_some(Tenancy::Exclusive);
-    let facts = EngineFacts::from_flags(server.reuse, tenancy).map_err(Failure::Reuse)?;
-    let bearer = key(server.key_env, env)?;
-    let endpoint = Endpoint::parse(server.endpoint).map_err(Failure::Endpoint)?;
+    let tenancy = settings.exclusive.then_some(Tenancy::Exclusive);
+    let reuse = settings.reuse.as_ref();
+    let facts = EngineFacts::from_flags(reuse.map(|reuse| reuse.value.as_str()), tenancy).map_err(
+        |error| Failure::Reuse {
+            error,
+            // Only a reuse value can be refused, so the `Flag` for no value is never read.
+            origin: reuse.map_or(Origin::Flag, |reuse| reuse.origin.clone()),
+        },
+    )?;
+    let bearer = key(settings.key_env.as_ref(), env)?;
+    let given = settings.endpoint.as_ref().ok_or(Failure::NoEndpoint)?;
+    let endpoint = Endpoint::parse(&given.value).map_err(|error| Failure::Endpoint {
+        error,
+        origin: given.origin.clone(),
+    })?;
     let mut config = OpenAiConfig::new(endpoint);
     if let Some(bearer) = bearer {
         config = config.bearer(bearer);
     }
-    if let Some(model) = server.model {
+    if let Some(model) = &settings.model {
         config = config.model(ModelName::new(model));
     }
     Ok((facts, config))
@@ -143,8 +171,14 @@ fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), Failure> {
+    let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
+        .map_err(Failure::ConfigFile)?;
+    // Before the script is read: the flag is required unless the environment or an engine gives the address.
+    if settings.endpoint.is_none() {
+        return Err(Failure::Args(args::missing_endpoint()));
+    }
     let script = load_script(&args.script)?;
-    let (facts, config) = engine_config(&args.server(), env)?;
+    let (facts, config) = engine_config(&settings, env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
     let runtime = tokio::runtime::Builder::new_current_thread()

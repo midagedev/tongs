@@ -1,0 +1,521 @@
+//! The config file's text read into typed values (design §11.2).
+//!
+//! The text is read to a JSON value (a key given twice is refused, [`super::json`]) and walked by hand, so every
+//! refusal names the key as a person wrote it (`engines.zai.endpoint`) and never quotes a value: the file may hold
+//! something private. A key that is not listed for its place is refused by name, never ignored.
+//!
+//! ```json
+//! {
+//!   "default": "local",
+//!   "engines": { "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true } },
+//!   "mcpServers": { "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "TOKEN": "x" } } },
+//!   "theme": "dark",
+//!   "reduced_motion": false
+//! }
+//! ```
+
+use std::borrow::Borrow;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::Path;
+
+use serde_json::{Map, Value};
+
+use super::error::Error;
+use super::json;
+use super::resolve::Pick;
+
+/// The keys a place in the file may hold with what each is, and what the place is called in a refusal. The table also
+/// writes `--help`, so a key exists in the parser and in the help text or in neither.
+#[derive(Debug)]
+pub(crate) struct Shape {
+    /// The place, as a noun phrase.
+    pub(crate) of: &'static str,
+    /// Each key with what it says, in the order a refusal and `--help` list them.
+    pub(crate) keys: &'static [(&'static str, &'static str)],
+}
+
+impl Shape {
+    /// Whether `name` is one of the keys.
+    fn has(&self, name: &str) -> bool {
+        self.keys.iter().any(|(key, _)| *key == name)
+    }
+
+    /// The keys' names.
+    pub(crate) fn names(&self) -> Vec<&'static str> {
+        self.keys.iter().map(|(key, _)| *key).collect()
+    }
+}
+
+/// The file's top level.
+pub(crate) const TOP: Shape = Shape {
+    of: "the file",
+    keys: &[
+        (
+            "default",
+            "the engine used when --engine is not given: a name under `engines`",
+        ),
+        (
+            "engines",
+            "named engines: NAME is an engine, with the keys of an engine below",
+        ),
+        (
+            "mcpServers",
+            "named MCP servers: NAME is a server (1 to 32 of a-z, 0-9 and `_`, no `-`), with the keys of an MCP server below; read and checked, not started yet",
+        ),
+        ("theme", "dark or light, for tongs chat"),
+        (
+            "reduced_motion",
+            "true turns --reduced-motion on, for tongs chat",
+        ),
+    ],
+};
+
+/// One entry of `engines`.
+pub(crate) const ENGINE: Shape = Shape {
+    of: "an engine",
+    keys: &[
+        ("endpoint", "the server's address, as --endpoint"),
+        ("model", "the model to ask for, as --model"),
+        ("reuse", "the reuse fact, as --reuse"),
+        (
+            "exclusive",
+            "true when tongs is the server's only client, as --exclusive",
+        ),
+        (
+            "key_env",
+            "the variable that holds the bearer key, as --key-env; the key itself is never in the file",
+        ),
+    ],
+};
+
+/// One entry of `mcpServers`: the fields other harnesses' MCP configs use for a server tongs starts.
+pub(crate) const MCP_SERVER: Shape = Shape {
+    of: "an MCP server",
+    keys: &[
+        ("command", "the program to start (required)"),
+        ("args", "an array of strings, passed to it"),
+        (
+            "env",
+            "an object of variable names and the values it is started with; `tongs config` shows the names only",
+        ),
+    ],
+};
+
+/// The longest name.
+// PIN(2026-12-10): design value; a name is typed after `--engine` and is one word in a `tongs config` line.
+const NAME_LEN: usize = 64;
+
+/// Why a name is refused, as a refusal finishes the sentence `<key> …`.
+const NAME_RULE: &str = "is not a name: use 1 to 64 letters, digits, `-` or `_`";
+
+/// The longest name of an MCP server.
+// PIN(2026-12-10): lead's rule; the name becomes part of a tool name, so it has no `-` and stays short.
+const SERVER_NAME_LEN: usize = 32;
+
+/// Why a server's name is refused, as a refusal finishes the sentence `<key> …`.
+const SERVER_NAME_RULE: &str = "is not a server name: use 1 to 32 lowercase letters, digits or `_` (a name becomes part of a tool name, so no `-`)";
+
+/// `text` as the name of an MCP server: 1 to 32 of `a`-`z`, `0`-`9` and `_`. The rule is written here and nowhere
+/// else, so the core's server-name type can take its place.
+///
+/// # Errors
+///
+/// The rule, as a refusal finishes its sentence.
+fn mcp_server_name(text: &str) -> Result<String, &'static str> {
+    let fits = (1..=SERVER_NAME_LEN).contains(&text.chars().count())
+        && text
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if fits {
+        Ok(text.to_owned())
+    } else {
+        Err(SERVER_NAME_RULE)
+    }
+}
+
+/// What an engine is called: 1 to 64 letters, digits, `-` or `_`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Name(String);
+
+impl Name {
+    /// `text` as a name.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with `text`, as a refusal finishes its sentence.
+    pub(crate) fn new(text: &str) -> Result<Self, &'static str> {
+        let fits = (1..=NAME_LEN).contains(&text.chars().count())
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if fits {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(NAME_RULE)
+        }
+    }
+
+    /// The name as typed.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for Name {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// One entry of `engines`: the fields `--endpoint`, `--model`, `--reuse`, `--exclusive` and `--key-env` give.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Engine {
+    pub(crate) endpoint: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) reuse: Option<String>,
+    pub(crate) exclusive: bool,
+    /// The variable that holds the bearer key; the key itself is never in the file.
+    pub(crate) key_env: Option<String>,
+}
+
+/// One entry of `mcpServers`, as `tongs-core`'s MCP client will be handed it.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct McpServer {
+    /// Checked by [`mcp_server_name`].
+    pub(crate) name: String,
+    /// The program to start.
+    pub(crate) command: String,
+    pub(crate) args: Vec<String>,
+    /// The variables the program is started with, by name.
+    pub(crate) env: Vec<(String, String)>,
+}
+
+impl fmt::Debug for McpServer {
+    /// The names of the variables and not their values: a server's `env` is where its token goes.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.env.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("McpServer")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args.len())
+            .field("env", &names)
+            .finish()
+    }
+}
+
+/// The file's values.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct File {
+    /// The engine used when none is named and no server is given by hand.
+    pub(crate) default: Option<Name>,
+    pub(crate) engines: BTreeMap<Name, Engine>,
+    /// Sorted by name.
+    pub(crate) mcp_servers: Vec<McpServer>,
+    pub(crate) theme: Option<String>,
+    pub(crate) reduced_motion: bool,
+}
+
+impl File {
+    /// The values of the file `path` that holds `text`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
+    /// `engines`, `default`, `mcpServers`, `theme`, `reduced_motion`, the first key that is unknown, of the wrong
+    /// type or with an unusable value, and a `default` that names no engine.
+    pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
+        // A byte order mark is what some Windows editors put before UTF-8 text.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let value = json::parse(text).map_err(|error| Error::Json {
+            path: path.to_path_buf(),
+            error,
+        })?;
+        Reader { path }.file(&value)
+    }
+}
+
+/// A key's place in the file as a person writes it: `engines.zai.endpoint`, `mcpServers.files.args[1]`.
+#[derive(Clone, Debug)]
+struct Key(String);
+
+impl Key {
+    const fn root() -> Self {
+        Self(String::new())
+    }
+
+    fn child(&self, name: &str) -> Self {
+        if self.0.is_empty() {
+            Self(name.to_owned())
+        } else {
+            Self(format!("{}.{name}", self.0))
+        }
+    }
+
+    fn item(&self, index: usize) -> Self {
+        Self(format!("{}[{index}]", self.0))
+    }
+}
+
+/// What kind of value `value` is, as a refusal says it.
+const fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
+/// Walks a [`Value`] for the file at `path`.
+struct Reader<'a> {
+    path: &'a Path,
+}
+
+impl Reader<'_> {
+    fn wrong(&self, key: &Key, wanted: &'static str, found: &Value) -> Error {
+        Error::WrongType {
+            path: self.path.to_path_buf(),
+            key: key.0.clone(),
+            wanted,
+            found: kind(found),
+        }
+    }
+
+    fn bad(&self, key: &Key, why: &'static str) -> Error {
+        Error::BadValue {
+            path: self.path.to_path_buf(),
+            key: key.0.clone(),
+            why,
+        }
+    }
+
+    /// The object at `key` whose keys are all in `shape`.
+    fn object<'v>(
+        &self,
+        value: &'v Value,
+        key: &Key,
+        shape: &'static Shape,
+    ) -> Result<&'v Map<String, Value>, Error> {
+        let map = self.members(value, key)?;
+        match map.keys().find(|name| !shape.has(name)) {
+            Some(unknown) => Err(Error::UnknownKey {
+                path: self.path.to_path_buf(),
+                key: key.child(unknown).0,
+                shape,
+            }),
+            None => Ok(map),
+        }
+    }
+
+    /// The object at `key`, whatever its keys.
+    fn members<'v>(&self, value: &'v Value, key: &Key) -> Result<&'v Map<String, Value>, Error> {
+        let Value::Object(map) = value else {
+            return Err(self.wrong(key, "an object", value));
+        };
+        Ok(map)
+    }
+
+    /// A string that is not empty and holds no control character, so it is one line wherever it is shown.
+    fn text(&self, value: &Value, key: &Key) -> Result<String, Error> {
+        let Value::String(text) = value else {
+            return Err(self.wrong(key, "a string", value));
+        };
+        if text.trim().is_empty() {
+            return Err(self.bad(key, "is empty"));
+        }
+        if text.chars().any(char::is_control) {
+            return Err(self.bad(key, "holds a control character"));
+        }
+        Ok(text.clone())
+    }
+
+    /// Any string: what a program is handed is not tongs's to judge.
+    fn argument(&self, value: &Value, key: &Key) -> Result<String, Error> {
+        let Value::String(text) = value else {
+            return Err(self.wrong(key, "a string", value));
+        };
+        Ok(text.clone())
+    }
+
+    fn flag(&self, value: &Value, key: &Key) -> Result<bool, Error> {
+        let Value::Bool(flag) = value else {
+            return Err(self.wrong(key, "true or false", value));
+        };
+        Ok(*flag)
+    }
+
+    /// The string at `name` of `map`, when there is one.
+    fn optional_text(
+        &self,
+        map: &Map<String, Value>,
+        name: &str,
+        parent: &Key,
+    ) -> Result<Option<String>, Error> {
+        map.get(name)
+            .map(|value| self.text(value, &parent.child(name)))
+            .transpose()
+    }
+
+    /// The members of the object at `key`, each under a name that `rule` accepts.
+    fn named<'v, N>(
+        &self,
+        value: &'v Value,
+        key: &Key,
+        rule: impl Fn(&str) -> Result<N, &'static str>,
+    ) -> Result<Vec<(N, Key, &'v Value)>, Error> {
+        self.members(value, key)?
+            .iter()
+            .map(|(name, member)| {
+                let at = key.child(name);
+                let name = rule(name).map_err(|why| self.bad(&at, why))?;
+                Ok((name, at, member))
+            })
+            .collect()
+    }
+
+    fn file(&self, root: &Value) -> Result<File, Error> {
+        let root_key = Key::root();
+        let map = self.object(root, &root_key, &TOP)?;
+        let engines = match map.get("engines") {
+            Some(value) => self.engines(value, &root_key.child("engines"))?,
+            None => BTreeMap::new(),
+        };
+        let default = map
+            .get("default")
+            .map(|value| self.default(value, &root_key.child("default"), &engines))
+            .transpose()?;
+        let mcp_servers = match map.get("mcpServers") {
+            Some(value) => self.mcp_servers(value, &root_key.child("mcpServers"))?,
+            None => Vec::new(),
+        };
+        let theme = self.optional_text(map, "theme", &root_key)?;
+        let reduced_motion = map
+            .get("reduced_motion")
+            .map(|value| self.flag(value, &root_key.child("reduced_motion")))
+            .transpose()?
+            .unwrap_or(false);
+        Ok(File {
+            default,
+            engines,
+            mcp_servers,
+            theme,
+            reduced_motion,
+        })
+    }
+
+    fn default(
+        &self,
+        value: &Value,
+        key: &Key,
+        engines: &BTreeMap<Name, Engine>,
+    ) -> Result<Name, Error> {
+        let text = self.text(value, key)?;
+        let name = Name::new(&text).map_err(|why| self.bad(key, why))?;
+        if engines.contains_key(&name) {
+            Ok(name)
+        } else {
+            Err(Error::UnknownEngine {
+                path: self.path.to_path_buf(),
+                name: text,
+                known: engines.keys().cloned().collect(),
+                pick: Pick::Default,
+            })
+        }
+    }
+
+    fn engines(&self, value: &Value, key: &Key) -> Result<BTreeMap<Name, Engine>, Error> {
+        self.named(value, key, Name::new)?
+            .into_iter()
+            .map(|(name, at, member)| Ok((name, self.engine(member, &at)?)))
+            .collect()
+    }
+
+    fn engine(&self, value: &Value, key: &Key) -> Result<Engine, Error> {
+        let map = self.object(value, key, &ENGINE)?;
+        Ok(Engine {
+            endpoint: self.optional_text(map, "endpoint", key)?,
+            model: self.optional_text(map, "model", key)?,
+            reuse: self.optional_text(map, "reuse", key)?,
+            exclusive: map
+                .get("exclusive")
+                .map(|value| self.flag(value, &key.child("exclusive")))
+                .transpose()?
+                .unwrap_or(false),
+            key_env: self.optional_text(map, "key_env", key)?,
+        })
+    }
+
+    fn mcp_servers(&self, value: &Value, key: &Key) -> Result<Vec<McpServer>, Error> {
+        // Sorted by name, whatever order the file lists them in.
+        let servers: BTreeMap<String, McpServer> = self
+            .named(value, key, mcp_server_name)?
+            .into_iter()
+            .map(|(name, at, member)| Ok((name.clone(), self.mcp_server(name, member, &at)?)))
+            .collect::<Result<_, Error>>()?;
+        Ok(servers.into_values().collect())
+    }
+
+    fn mcp_server(&self, name: String, value: &Value, key: &Key) -> Result<McpServer, Error> {
+        let map = self.object(value, key, &MCP_SERVER)?;
+        let command = match map.get("command") {
+            Some(value) => self.text(value, &key.child("command"))?,
+            None => {
+                return Err(Error::MissingKey {
+                    path: self.path.to_path_buf(),
+                    key: key.child("command").0,
+                });
+            }
+        };
+        let args = match map.get("args") {
+            Some(value) => self.arguments(value, &key.child("args"))?,
+            None => Vec::new(),
+        };
+        let env = match map.get("env") {
+            Some(value) => self.variables(value, &key.child("env"))?,
+            None => Vec::new(),
+        };
+        Ok(McpServer {
+            name,
+            command,
+            args,
+            env,
+        })
+    }
+
+    fn arguments(&self, value: &Value, key: &Key) -> Result<Vec<String>, Error> {
+        let Value::Array(items) = value else {
+            return Err(self.wrong(key, "an array", value));
+        };
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| self.argument(item, &key.item(index)))
+            .collect()
+    }
+
+    /// The variables of a server's `env`, sorted by name.
+    fn variables(&self, value: &Value, key: &Key) -> Result<Vec<(String, String)>, Error> {
+        self.members(value, key)?
+            .iter()
+            .map(|(name, member)| {
+                let at = key.child(name);
+                if name.is_empty() || name.contains(['=', '\0']) {
+                    return Err(self.bad(&at, "is not a variable name: it is empty or holds `=`"));
+                }
+                Ok((name.clone(), self.argument(member, &at)?))
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests;

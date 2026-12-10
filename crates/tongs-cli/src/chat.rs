@@ -1,9 +1,9 @@
 //! `tongs chat` (design §11.2, §11.4): a session talked to in this terminal, drawn by `tongs-tui` inline, so the
 //! transcript stays in the terminal's scrollback.
 //!
-//! Everything that can be refused is refused before the terminal is taken, cheapest first: the flags, the endpoint,
-//! the session id, the key, the state directory, the work folder, the terminal, then the server and the session. Only
-//! then does [`runtime::run`] take the terminal; it gives it back on every way out.
+//! Everything that can be refused is refused before the terminal is taken, cheapest first: the flags, the config file,
+//! the theme, the endpoint, the session id, the key, the state directory, the work folder, the terminal, then the
+//! server and the session. Only then does [`runtime::run`] take the terminal; it gives it back on every way out.
 //!
 //! - [`map`]: the core's events in the UI's words (pure).
 //! - [`listing`]: the saved sessions as the session list's cards (pure).
@@ -47,12 +47,10 @@ pub(crate) use keys::KEYS;
 
 use crate::app::{Env, SESSIONS, engine_config};
 use crate::args::{ChatArgs, Opening};
+use crate::config::{self, Setting};
 use crate::exit::Exit;
 use crate::failure::Failure;
 use crate::state_dir::{self, Os};
-
-/// The variable that names the endpoint when `--endpoint` is not given.
-pub(crate) const ENDPOINT_VAR: &str = "TONGS_ENDPOINT";
 
 /// The variables a `shell` command gets, where set (design §7.5): never the whole environment.
 #[cfg(not(windows))]
@@ -122,14 +120,18 @@ impl fmt::Display for ChatError {
 
 impl std::error::Error for ChatError {}
 
-/// The theme `--theme` names; dark when it names none.
-fn theme(given: Option<&str>) -> Result<Theme, Failure> {
+/// The theme `--theme` or the config file's `theme` names; dark when neither does.
+fn theme(given: Option<&Setting>) -> Result<Theme, Failure> {
     match given {
-        None | Some("dark") => Ok(Theme::Dark),
-        Some("light") => Ok(Theme::Light),
-        Some(other) => Err(Failure::Theme {
-            given: other.to_owned(),
-        }),
+        None => Ok(Theme::Dark),
+        Some(setting) => match setting.value.as_str() {
+            "dark" => Ok(Theme::Dark),
+            "light" => Ok(Theme::Light),
+            other => Err(Failure::Theme {
+                given: other.to_owned(),
+                origin: setting.origin.clone(),
+            }),
+        },
     }
 }
 
@@ -147,17 +149,6 @@ fn depth(env: Env<'_>) -> Depth {
     } else {
         Depth::Ansi16
     }
-}
-
-/// The endpoint: `--endpoint`, else `TONGS_ENDPOINT`.
-fn endpoint(args: &ChatArgs, env: Env<'_>) -> Result<String, Failure> {
-    if let Some(endpoint) = &args.endpoint {
-        return Ok(endpoint.clone());
-    }
-    let value = env(ENDPOINT_VAR)
-        .filter(|value| !value.is_empty())
-        .ok_or(Failure::NoEndpoint)?;
-    value.into_string().map_err(|_| Failure::EndpointNotUnicode)
 }
 
 /// The shell's environment: the listed variables that are set and are text.
@@ -198,13 +189,20 @@ pub(crate) fn chat(
     os: Os,
     out: &mut dyn Write,
 ) -> Result<Exit, Failure> {
-    let theme = theme(args.theme.as_deref())?;
-    let endpoint = endpoint(args, env)?;
+    let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
+        .map_err(Failure::ConfigFile)?;
+    let theme = theme(settings.theme.as_ref())?;
+    let endpoint = settings
+        .endpoint
+        .as_ref()
+        .map(|setting| setting.value.clone())
+        .ok_or(Failure::NoEndpoint)?;
     let resume = match &args.opening {
         Opening::New => None,
         Opening::Resume(text) => Some(text.parse::<SessionId>().map_err(Failure::SessionId)?),
     };
-    let (facts, config) = engine_config(&args.server(&endpoint), env)?;
+    // `settings.mcp_servers` is the list the file gives for the harness's MCP client; the chat does not start them yet.
+    let (facts, config) = engine_config(&settings, env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
     let work = work_folder(args.work.as_deref())?;
@@ -222,7 +220,7 @@ pub(crate) fn chat(
         rows,
         theme,
         depth: depth(env),
-        motion: if args.reduced_motion {
+        motion: if settings.reduced_motion {
             Motion::Reduced
         } else {
             Motion::Full
