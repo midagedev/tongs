@@ -154,7 +154,10 @@ pinned clippy has them). The output lints hold in every crate: the CLI's `main` 
   change (R38) and moves the wire version (R22).
 - **R37** One round, one axis: a lint sweep, a parameter-struct round and a deduplication round are separate, so a
   regression is attributed to one axis. A mechanical fix that closes a whole lint goes in one round together.
-- **R38** A refactor never shares a commit with a behaviour change.
+- **R38** A refactor never shares a commit with a behaviour change. One exception: a reachable defect that the
+  refactor's new type makes unrepresentable rides with it, because the old behaviour cannot be kept without
+  rebuilding the state the type removed. The commit message names each such change, and a test that failed before
+  pins each one; a change the message does not name is a finding.
 - **R39** Review: a reviewer reads one crate at a time and reports findings in the form above, without fixing code or
   assigning severity. Each finding is disposed of as this change, a tracker item, or rejected with a reason; a rejection
   becomes an exception written into the rule here or an `#[expect(…, reason)]` on the item.
