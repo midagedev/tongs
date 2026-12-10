@@ -159,7 +159,21 @@ pinned clippy has them). The output lints hold in every crate: the CLI's `main` 
   assigning severity. Each finding is disposed of as this change, a tracker item, or rejected with a reason; a rejection
   becomes an exception written into the rule here or an `#[expect(…, reason)]` on the item.
 
-## 9. From bloomery's R1–R42
+## 9. State
+
+- **R40** No implicit state machine. Where behaviour depends on a phase, the phase is one enum (or a type per state)
+  whose variants own exactly the data that exists in that state, and every transition is one named function matched
+  exhaustively. A phase is never spread over several fields (two `bool`s, a `bool` beside an `Option`, several `Option`s
+  of which one is `Some` at a time, a counter compared with constants, an `Option` whose presence means a mode), never
+  derived by a predicate that tests several fields, and never moved by assigning fields one at a time. A combination
+  the code calls impossible is one the types cannot hold, not one a comment or a default covers.
+- **R41** A feature's correctness is carried by types before tests. A value that was checked is a newtype only its
+  checking constructor builds (R8); a set of cases is an enum matched without a `_` arm (R14); steps that have an order
+  are a type per step, so calling out of order does not compile. Where the types cannot carry a rule (a process that
+  dies, a server that sends the wrong bytes), the rule ends in a named error and a test that names it, and the
+  change's report lists which invariants types hold and which tests hold.
+
+## 10. From bloomery's R1–R42
 
 | bloomery | here | note |
 |---|---|---|

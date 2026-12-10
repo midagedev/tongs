@@ -3,7 +3,7 @@
 An agent harness in Rust: a library a desktop app links (`tongs-core`), the `tongs` command (`tongs-cli`) and an ACP
 agent on the same core. It works with any OpenAI-compatible chat endpoint and takes cheaper paths on a server that
 offers more (bloomery first). This file is the working contract for everyone who changes the code, people and their
-agents alike. The design is `docs/design.md`; the code-shape rules are `docs/rust-quality.md` (R1–R39).
+agents alike. The design is `docs/design.md`; the code-shape rules are `docs/rust-quality.md` (R1–R41).
 
 ## Never
 
