@@ -6,10 +6,10 @@
 //! have received.
 
 use crate::buffer::Buffer;
-use crate::event::NodeId;
+use crate::event::{Mono, NodeId};
 use crate::msg::{Effect, Msg};
 use crate::present::Presenter;
-use crate::state::{Config, State, commit, reduce};
+use crate::state::{Config, State, Ticked, commit, reduce};
 use crate::view::view;
 
 /// The UI: state, presenter and the buffer the view draws into.
@@ -46,6 +46,12 @@ impl Ui {
         reduce(&mut self.state, msg)
     }
 
+    /// The clock reads `at` (a [`Msg::Tick`]): says whether the screen may differ from the one drawn before, so a runtime
+    /// draws a frame on [`Ticked::Changed`], the last frame of a movement too.
+    pub fn tick(&mut self, at: Mono) -> Ticked {
+        self.state.tick(at)
+    }
+
     /// The bytes that bring the terminal to the current state; empty when it already shows it.
     pub fn render(&mut self) -> Vec<u8> {
         let lines = commit(&mut self.state);
@@ -53,9 +59,10 @@ impl Ui {
         self.presenter.present(&lines, &self.buf, frame)
     }
 
-    /// The bytes that end the session: a last frame without the rows the live region held in reserve (see
-    /// [`State::release`]), then the presenter's end (see [`Presenter::finish`]).
+    /// The bytes that end the session: a last frame with every movement at its end state and without the rows the live
+    /// region held in reserve (see [`State::release`]), then the presenter's end (see [`Presenter::finish`]).
     pub fn finish(&mut self) -> Vec<u8> {
+        self.state.end_motion();
         self.state.release();
         let mut bytes = self.render();
         bytes.extend(self.presenter.finish());
@@ -85,5 +92,81 @@ impl Ui {
     #[must_use]
     pub fn state(&self) -> &State {
         &self.state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::{NodeId, Price, Stop, Tokens, TreeNode, TreeSnapshot, UiEvent};
+    use crate::msg::{Key, KeyCode};
+    use crate::status::{Motion, TICK_MS};
+    use crate::style::{Depth, Theme};
+
+    fn ui() -> Ui {
+        Ui::new(Config {
+            cols: 72,
+            rows: 12,
+            theme: Theme::Dark,
+            depth: Depth::TrueColor,
+            motion: Motion::Full,
+        })
+    }
+
+    fn tree(active: u64) -> TreeSnapshot {
+        let node = |id, parent: Option<u64>, label: &str, turn| TreeNode {
+            id: NodeId(id),
+            parent: parent.map(NodeId),
+            label: label.to_owned(),
+            turn,
+            tokens: Some(Tokens(u64::from(turn) * 1_000)),
+            price: Price::default(),
+            prompt: None,
+        };
+        TreeSnapshot {
+            nodes: vec![
+                node(1, None, "start", 0),
+                node(2, Some(1), "one", 1),
+                node(3, Some(2), "two", 2),
+            ],
+            active: NodeId(active),
+        }
+    }
+
+    #[test]
+    fn the_last_frame_of_a_session_draws_every_movement_at_its_end() {
+        let mut ui = ui();
+        // The conversation is at its tip, then moves back: the breadcrumb glows. A turn of 14 s ends: the ember cools.
+        let tree_changed = |tree| Msg::Event(UiEvent::TreeChanged { tree });
+        ui.apply(tree_changed(tree(3)));
+        ui.apply(Msg::Key(Key::char('q')));
+        ui.apply(Msg::Key(Key::plain(KeyCode::Enter)));
+        assert_eq!(ui.tick(Mono(14_000)), Ticked::Changed, "the turn runs");
+        ui.apply(Msg::Event(UiEvent::TurnEnded { stop: Stop::Done }));
+        ui.apply(tree_changed(tree(2)));
+        assert_eq!(
+            ui.tick(Mono(14_000 + TICK_MS)),
+            Ticked::Changed,
+            "one step into the cooling"
+        );
+        let shown = String::from_utf8_lossy(&ui.render()).into_owned();
+        assert!(
+            !shown.contains("done in"),
+            "the frame before the last is a step of the ember, not the words: {shown:?}"
+        );
+        assert!(
+            ui.state().crumb_heat().is_some() && ui.state().tick_interval().is_some(),
+            "and both movements are still under way"
+        );
+        let last = String::from_utf8_lossy(&ui.finish()).into_owned();
+        assert!(
+            last.contains("done in 14s"),
+            "the last frame says how long the turn took: {last:?}"
+        );
+        assert_eq!(
+            (ui.state().crumb_heat(), ui.state().tick_interval()),
+            (None, None),
+            "and the breadcrumb is at its ember and nothing is left to move"
+        );
     }
 }

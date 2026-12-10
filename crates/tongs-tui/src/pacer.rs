@@ -6,6 +6,8 @@
 //! and not the keys.
 
 use crate::event::Mono;
+use crate::state::Ticked;
+use crate::ui::Ui;
 
 /// Frame and tick bookkeeping.
 #[derive(Clone, Copy, Debug)]
@@ -59,6 +61,19 @@ impl Pacer {
         self.last_tick = Some(now);
     }
 
+    /// Tells `ui` it is `now`. A frame is wanted when the tick changed what the view shows ([`Ticked::Changed`]), and
+    /// the tick that ends a movement is one: after it the UI asks for no clock, and its last frame is drawn here or
+    /// nowhere. A tick counts as sent when one was due by the interval the UI had asked for until now.
+    pub fn clock(&mut self, ui: &mut Ui, now: Mono) {
+        let due = self.tick_due(now, ui.tick_interval());
+        if ui.tick(now) == Ticked::Changed {
+            self.mark_dirty();
+        }
+        if due {
+            self.ticked(now);
+        }
+    }
+
     /// How long the runtime may wait for input before something is due; `None` waits for input alone.
     #[must_use]
     pub fn wait(&self, now: Mono, interval: Option<u64>) -> Option<u64> {
@@ -80,6 +95,13 @@ impl Pacer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffer::Buffer;
+    use crate::event::{Held, NodeId, Price, Stop, Tokens, TreeNode, TreeSnapshot, UiEvent};
+    use crate::msg::{Key, KeyCode, Msg};
+    use crate::state::Config;
+    use crate::status::Motion;
+    use crate::style::{Depth, Theme};
+    use crate::view::view;
 
     #[test]
     fn a_frame_waits_for_the_cap_and_for_a_change() {
@@ -130,6 +152,179 @@ mod tests {
             pacer.wait(Mono(0), None),
             None,
             "with nothing due the runtime waits for input alone"
+        );
+    }
+
+    /// A runtime's glue over a `Ui`: the clock, a frame when one is due, and how long it may sleep.
+    struct Glue {
+        ui: Ui,
+        pacer: Pacer,
+        now: u64,
+    }
+
+    impl Glue {
+        fn new() -> Glue {
+            Glue {
+                ui: Ui::new(Config {
+                    cols: 72,
+                    rows: 12,
+                    theme: Theme::Dark,
+                    depth: Depth::TrueColor,
+                    motion: Motion::Full,
+                }),
+                pacer: Pacer::new(16),
+                now: 0,
+            }
+        }
+
+        /// A message read at `now`: the clock moves first, then it is applied, and a frame is wanted.
+        fn send(&mut self, msg: Msg) {
+            self.pacer.clock(&mut self.ui, Mono(self.now));
+            drop(self.ui.apply(msg));
+            self.pacer.mark_dirty();
+        }
+
+        fn event(&mut self, event: UiEvent) {
+            self.send(Msg::Event(event));
+        }
+
+        /// One pass of the loop: the clock, then a frame when one is due.
+        fn pass(&mut self) {
+            let now = Mono(self.now);
+            self.pacer.clock(&mut self.ui, now);
+            if self.pacer.frame_due(now) {
+                drop(self.ui.render());
+                self.pacer.presented(now);
+            }
+        }
+
+        /// Passes until the loop would block on input alone.
+        fn quiet(&mut self) {
+            for _ in 0..400 {
+                self.pass();
+                let Some(ms) = self.pacer.wait(Mono(self.now), self.ui.tick_interval()) else {
+                    return;
+                };
+                self.now += ms.max(1);
+            }
+            panic!("the clock never goes quiet");
+        }
+
+        /// Whether the terminal shows what the UI is: a render now has nothing to write.
+        fn shows_the_ui(&mut self) -> bool {
+            self.ui.render().is_empty()
+        }
+
+        /// The status rule as the UI would draw it now.
+        fn rule(&self) -> String {
+            let mut buf = Buffer::new(1, 1);
+            let frame = view(self.ui.state(), &mut buf);
+            (0..frame.rows)
+                .rev()
+                .map(|y| buf.row_text(y))
+                .find(|row| row.contains("───"))
+                .unwrap_or_default()
+        }
+
+        /// A new session opened, then a turn of 3 s that ends well after `before_end` happened to the UI.
+        fn turn_of_3s(&mut self, usage: bool, before_end: impl FnOnce(&mut Glue)) {
+            self.event(UiEvent::Opened {
+                model: "m".to_owned(),
+                engine: "e".to_owned(),
+                folder: "~/w".to_owned(),
+                held: Held::Empty,
+            });
+            self.quiet();
+            self.now += 2_000;
+            self.send(Msg::Key(Key::char('q')));
+            self.send(Msg::Key(Key::plain(KeyCode::Enter)));
+            self.now += 3_000;
+            before_end(self);
+            if usage {
+                self.event(UiEvent::Usage {
+                    reused: Some(Tokens(100)),
+                    reread: Some(Tokens(20)),
+                    verdict: None,
+                });
+            }
+            self.event(UiEvent::TurnEnded { stop: Stop::Done });
+            self.quiet();
+        }
+    }
+
+    #[test]
+    fn the_tick_that_ends_the_cooling_ember_draws_the_words_it_leaves() {
+        for (what, usage, focused) in [
+            ("no counts", false, true),
+            (
+                "no counts, the window unfocused (ticks a second apart)",
+                false,
+                false,
+            ),
+            ("with counts", true, true),
+        ] {
+            let mut glue = Glue::new();
+            glue.turn_of_3s(usage, |glue| {
+                glue.send(Msg::Focus { focused });
+            });
+            assert!(
+                glue.rule().starts_with("done in 3s "),
+                "{what}: the rule the loop is left blocked on says how long the turn took, not a step of the ember: {:?}",
+                glue.rule()
+            );
+            assert!(
+                glue.shows_the_ui(),
+                "{what}: and the terminal was written that last frame"
+            );
+        }
+    }
+
+    #[test]
+    fn the_tick_that_ends_a_breadcrumb_glow_draws_its_last_frame() {
+        let node = |id, parent: Option<u64>, label: &str, turn| TreeNode {
+            id: NodeId(id),
+            parent: parent.map(NodeId),
+            label: label.to_owned(),
+            turn,
+            tokens: Some(Tokens(u64::from(turn) * 1_000)),
+            price: Price::default(),
+            prompt: None,
+        };
+        let tree = |active| TreeSnapshot {
+            nodes: vec![
+                node(1, None, "start", 0),
+                node(2, Some(1), "one", 1),
+                node(3, Some(2), "two", 2),
+            ],
+            active: NodeId(active),
+        };
+        let mut glue = Glue::new();
+        glue.event(UiEvent::TreeChanged { tree: tree(3) });
+        glue.quiet();
+        // A switch to an earlier node: the breadcrumb glows for the move, and its clock runs down to the ember.
+        glue.now += 1_000;
+        glue.event(UiEvent::TreeChanged { tree: tree(2) });
+        glue.quiet();
+        assert!(
+            glue.shows_the_ui(),
+            "the glow's last step was drawn when the clock went quiet"
+        );
+    }
+
+    #[test]
+    fn a_tick_with_nothing_moving_wants_no_frame() {
+        let mut glue = Glue::new();
+        glue.quiet();
+        glue.now += 10_000;
+        glue.pacer.clock(&mut glue.ui, Mono(glue.now));
+        assert_eq!(
+            glue.ui.tick_interval(),
+            None,
+            "an idle UI asks for no clock"
+        );
+        assert!(
+            !glue.pacer.frame_due(Mono(glue.now + 1_000)),
+            "and a clock reading of it draws nothing"
         );
     }
 }

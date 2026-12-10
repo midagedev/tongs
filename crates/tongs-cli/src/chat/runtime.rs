@@ -33,7 +33,7 @@ use tongs_core::journal::JournalError;
 use tongs_core::run::{Harness, RunEnd, RunError, Session, SessionError, UserInput};
 use tongs_core::store::{DirStore, Store as _};
 use tongs_core::workfolder::WorkFolder;
-use tongs_tui::{Config, Mono};
+use tongs_tui::{Config, Held, Mono};
 
 use self::grace::{Graced, with_grace};
 use self::tasks::Tasks;
@@ -44,7 +44,7 @@ use super::listing::{Listing, listing};
 use super::map::Now;
 use super::restore::{self, Replay};
 use super::term::{Input, Read, Terminal};
-use super::tree::{Moved, Refreshed, elsewhere, one_state, refreshed};
+use super::tree::{Moved, Refreshed, elsewhere, one_state, refreshed, reopened_held};
 use crate::exit::Exit;
 
 /// How long a run whose token fired (a stop, a quit) may take to end before its future is dropped (the journal is
@@ -129,10 +129,14 @@ pub(crate) async fn open(
     harness: &Harness,
     id: SessionId,
     work: WorkFolder,
-) -> Result<(Session, Replay), SessionError> {
+    sent: Option<SessionId>,
+) -> Result<(Session, Replay, Held), SessionError> {
     let session = harness.open_session_with(&id, work).await?;
     let replay = restore::replay(session.tree()?.tree());
-    Ok((session, replay))
+    // The opening's picture and its resume card read one price: what the engine holds of this session now, with its
+    // floor gone once the chat sent the engine another session's request.
+    let held = reopened_held(&session, sent.is_none_or(|sent| sent == id))?;
+    Ok((session, replay, held))
 }
 
 /// What the loop runs on.
@@ -160,7 +164,7 @@ enum Done {
     /// The list's read.
     Listed(Result<Listing, SessionError>),
     /// An opening's: the session and its transcript.
-    Opened(Result<(Session, Replay), SessionError>),
+    Opened(Result<(Session, Replay, Held), SessionError>),
 }
 
 /// Reads the tree and its prices, and what the screen gets from them (a blocking task: prices walk the journal);
@@ -319,13 +323,13 @@ async fn chat(
             biased;
             exit = signals.next() => controller.signal(exit),
             read = keys.recv() => match read {
-                Some(Ok(message)) => controller.input(message),
+                Some(Ok(message)) => controller.input(message, clock.now().mono),
                 Some(Err(error)) => break Err(ChatError::Input(error)),
                 None => break Err(ChatError::Input(std::io::Error::other("the input thread ended"))),
             },
             event = events.next() => {
                 if let Some(event) = event {
-                    controller.core(&event, now);
+                    controller.core(&event, clock.now());
                     drain(&mut events, &mut controller, &clock);
                 }
             },
@@ -345,10 +349,10 @@ async fn chat(
                     },
                     Some(Ok(Done::Refresh(result))) => controller.refreshed(result),
                     Some(Ok(Done::Listed(result))) => controller.listed(result),
-                    Some(Ok(Done::Opened(result))) => controller.opened(result.map(|(opened, replay)| {
+                    Some(Ok(Done::Opened(result))) => controller.opened(result.map(|(opened, replay, held)| {
                         *session = opened;
                         events = session.events();
-                        (session.id(), replay)
+                        (session.id(), replay, held)
                     })),
                     // Nothing aborts a task while the loop runs: a join error is a task that failed inside.
                     Some(Err(error)) => break Err(ChatError::Task(error)),
@@ -410,10 +414,10 @@ fn act(
                 let saved = saved.clone();
                 tasks.spawn(async move { Done::Listed(saved.list(current, sent).await) });
             }
-            Action::Open { session: id } => {
+            Action::Open { session: id, sent } => {
                 let saved = saved.clone();
                 tasks.spawn(async move {
-                    Done::Opened(open(&saved.harness, id, saved.work.clone()).await)
+                    Done::Opened(open(&saved.harness, id, saved.work.clone(), sent).await)
                 });
             }
             Action::Bytes(bytes) => terminal.write(&bytes).map_err(ChatError::Terminal)?,

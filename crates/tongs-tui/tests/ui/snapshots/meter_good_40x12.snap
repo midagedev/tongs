@@ -10,7 +10,7 @@ Updated the docs to say so.
 
 
 
-done in 0s ─────────────────────────────
+────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline  42k ctx · 99% warm
 --
@@ -23,7 +23,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  0: [0..2) accent+bold
  4: [0..11) accent [11..12) cold [14..17) hot+bold [17..22) accent
  5: [3..10) ash [10..13) faint [16..24) ash
- 9: [0..10) ash [11..40) faint
+ 9: [0..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [25..29) ash [29..32) faint [32..35) accent [35..40) ash
 
@@ -34,6 +34,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  0: [0..2) accent+bold
  4: [0..11) accent [11..12) cold [14..17) hot+bold [17..22) accent
  5: [3..10) ash [10..13) faint [16..24) ash
- 9: [0..10) ash [11..40) faint
+ 9: [0..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [25..29) ash [29..32) faint [32..35) accent [35..40) ash

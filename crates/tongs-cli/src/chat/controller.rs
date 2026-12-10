@@ -65,7 +65,10 @@
 //!   opened session. The chat remembers whose request it sent the engine last: once that is another session's, the
 //!   open session's floors are gone ([`super::tree::elsewhere`]).
 //! - **The clock**: the UI's instants are the runtime's plus a shift that grows by each replayed transcript's span, so
-//!   a transcript played into the live UI keeps its own durations and the clock never goes back.
+//!   a transcript played into the live UI keeps its own durations and the clock never goes back. A key, a paste, a
+//!   resize and an event of the session are applied at the instant they were read ([`Controller::input`],
+//!   [`Controller::core`]): the clock moves there first, so a turn begins when the person sent it and not at the last
+//!   tick before a pause. A tick that changed what the screen shows wants a frame, the last frame of a movement too.
 //! - **What a move cost**: a move that is done (a switch, a branch, an edit, a retry) or a session opened again with
 //!   its resume card owes one row: the next request's re-read from its own counts, beside the bound the screen quoted
 //!   for the move (the switch line's, the resume card's; none for a fork rule). The next request's end pays it, with
@@ -153,10 +156,14 @@ pub(crate) enum Action {
         /// The session whose request the chat sent the engine last, if any.
         sent: Option<SessionId>,
     },
-    /// Open `session` in place of the one open now (`Harness::open_session_with`), with its transcript.
+    /// Open `session` in place of the one open now (`Harness::open_session_with`), with its transcript and what the
+    /// engine holds of it.
     Open {
         /// The session.
         session: SessionId,
+        /// The session whose request the chat sent the engine last, if any: once that is another session's, the
+        /// opened one's floor is gone.
+        sent: Option<SessionId>,
     },
     /// Write these bytes outside a frame: the bell, a clipboard copy.
     Bytes(Vec<u8>),
@@ -227,13 +234,26 @@ enum Inbox<'a> {
     Shut,
 }
 
+/// What serves the session, as the header names it.
+#[derive(Clone, Debug)]
+pub(crate) struct Header {
+    /// The model served.
+    pub(crate) model: String,
+    /// What serves it.
+    pub(crate) engine: String,
+    /// The work folder.
+    pub(crate) folder: String,
+}
+
 /// What the chat opens with.
 #[derive(Debug)]
 pub(crate) struct Opening {
     /// The session.
     pub(crate) session: SessionId,
     /// The header: the model, the engine, the work folder.
-    pub(crate) opened: UiEvent,
+    pub(crate) header: Header,
+    /// What the tongs of the opening picture hold: what the engine holds of the session.
+    pub(crate) held: Held,
     /// The person's home folder, which folders on approval cards are written under as `~`.
     pub(crate) home: Option<String>,
     /// A reopened session's transcript; empty for a new one.
@@ -255,8 +275,6 @@ struct Here {
     paying: Option<Owed>,
     /// The session of each card of the last list, by card id.
     listed: Vec<SessionId>,
-    /// What each card of the last list says its engine state is, for the opening picture of the session it opens.
-    held: Vec<Held>,
     /// Whether a tree was read in this session.
     read: TreeRead,
 }
@@ -282,7 +300,6 @@ impl Here {
             tip: None,
             paying: None,
             listed: Vec::new(),
-            held: Vec::new(),
             read: TreeRead::Not,
         }
     }
@@ -306,7 +323,7 @@ pub(crate) struct Controller {
     /// The runtime's last instant.
     last: Mono,
     /// The header the chat opened with, drawn again above a session opened from the list.
-    header: Option<UiEvent>,
+    header: Option<Header>,
     /// The person's home folder, which folders on approval cards are written under as `~`.
     home: Option<String>,
     /// The session open now.
@@ -338,12 +355,12 @@ impl Controller {
     /// a reopened session).
     pub(crate) fn open(&mut self, opening: Opening) {
         self.home = opening.home;
-        self.header = Some(opening.opened);
+        self.header = Some(opening.header);
         self.enter(
             opening.session,
             opening.replay,
             opening.resumed,
-            None,
+            opening.held,
             Mono(0),
         );
     }
@@ -353,35 +370,22 @@ impl Controller {
     /// The tree is one fact on both sides: what belonged to the session left goes here, and the header's `Opened`
     /// clears the UI's tree, so until the new one is read neither shows a tree, and no key reaches the old one.
     ///
-    /// The header's tongs hold what the chat's own header says, or `held` where another session opens: the engine state
-    /// its card in the list showed.
-    fn enter(
-        &mut self,
-        session: SessionId,
-        replay: Replay,
-        resumed: bool,
-        held: Option<Held>,
-        at: Mono,
-    ) {
+    /// The header's tongs hold `held`: what the engine holds of the session, read when it was opened (never the list
+    /// card's, which was read at Ctrl-O), as the resume card of this opening says it.
+    fn enter(&mut self, session: SessionId, replay: Replay, resumed: bool, held: Held, at: Mono) {
         self.current = Some(session);
         self.here = Here::new(self.home.clone());
-        if let Some(header) = self.header.clone() {
-            self.show(match (header, held) {
-                (
-                    UiEvent::Opened {
-                        model,
-                        engine,
-                        folder,
-                        held: _,
-                    },
-                    Some(held),
-                ) => UiEvent::Opened {
-                    model,
-                    engine,
-                    folder,
-                    held,
-                },
-                (header, _) => header,
+        if let Some(Header {
+            model,
+            engine,
+            folder,
+        }) = self.header.clone()
+        {
+            self.show(UiEvent::Opened {
+                model,
+                engine,
+                folder,
+                held,
             });
         }
         self.play(replay, at);
@@ -443,16 +447,12 @@ impl Controller {
         }
     }
 
-    /// Moves the UI's clock to `now`, so whatever the next messages start is stamped with the time it starts; when
-    /// something on screen moves and its tick is due, a frame is wanted.
+    /// Moves the UI's clock to `now`, so whatever the next messages start is stamped with the time it starts. A frame
+    /// is wanted when the tick changed what the screen shows, the last frame of a movement included.
     pub(crate) fn clock(&mut self, now: Mono) {
         self.last = now;
         let now = self.local(now);
-        drop(self.ui.apply(Msg::Tick { at: now }));
-        if self.pacer.tick_due(now, self.ui.tick_interval()) {
-            self.pacer.ticked(now);
-            self.pacer.mark_dirty();
-        }
+        self.pacer.clock(&mut self.ui, now);
     }
 
     /// Where what the terminal sends goes now: it waits while a session opens and while the live session's hold says
@@ -471,8 +471,16 @@ impl Controller {
     /// A message from the terminal: a key, a paste, a resize or a focus change. A quit is judged against the screen
     /// as it stands (which shows none of what waits) and ends the chat as a signal does, unless what waits changes the
     /// composer's text: then it waits behind it, to be judged once that is on screen. Until a list asked for is on
-    /// screen, a key that types withdraws it and a key that moves in it waits for it.
-    pub(crate) fn input(&mut self, message: Msg) {
+    /// screen, a key that types withdraws it and a key that moves in it waits for it. The message is applied at `now`,
+    /// the instant it was read: a turn it starts begins then, not at the last tick before a pause.
+    pub(crate) fn input(&mut self, message: Msg, now: Mono) {
+        self.clock(now);
+        self.apply(message);
+    }
+
+    /// [`Controller::input`] at the clock as it stands: what the terminal sent while it waited is handed on at the
+    /// instant of the pass that hands it on.
+    fn apply(&mut self, message: Msg) {
         let quits = self.quits(&message);
         match (self.inbox(), quits) {
             (Inbox::Now, false | true) => {}
@@ -590,7 +598,7 @@ impl Controller {
     /// Hands what the terminal sent while it waited to the UI, in order, as if it came now.
     fn release(&mut self, waiting: Waiting) {
         for message in waiting.into_messages() {
-            self.input(message);
+            self.apply(message);
         }
         self.pacer.mark_dirty();
     }
@@ -626,10 +634,10 @@ impl Controller {
         text_after.reverse();
         for ((message, drafted), text_after) in held.into_iter().zip(text_after) {
             match drafted {
-                Drafted::Text | Drafted::Cursor | Drafted::Terminal => self.input(message),
+                Drafted::Text | Drafted::Cursor | Drafted::Terminal => self.apply(message),
                 Drafted::Send => match message {
                     Msg::Key(key) if text_after && self.ui.state().sends(key) => {
-                        self.input(Msg::Key(Key::ctrl('j')));
+                        self.apply(Msg::Key(Key::ctrl('j')));
                     }
                     Msg::Key(_)
                     | Msg::Paste { .. }
@@ -672,8 +680,9 @@ impl Controller {
         self.effects(effects);
     }
 
-    /// An event of the session.
+    /// An event of the session, read at `now`.
     pub(crate) fn core(&mut self, event: &Event, now: Now) {
+        self.clock(now.mono);
         let now = Now {
             mono: self.local(now.mono),
             ..now
@@ -1026,11 +1035,6 @@ impl Controller {
                     });
                 }
                 self.here.listed = listing.ids;
-                self.here.held = listing
-                    .cards
-                    .iter()
-                    .map(|card| Held::of(card.price).unwrap_or(Held::Empty))
-                    .collect();
                 let effects = self.ui.apply(Msg::Event(UiEvent::SessionsListed {
                     sessions: listing.cards,
                 }));
@@ -1053,7 +1057,7 @@ impl Controller {
     /// The session chosen in the list is open (`Ok`: its id and transcript; the runtime holds it now), or it was
     /// refused and the one open stays as it was. What belonged to the session left goes: its tree, the row its last
     /// move owed. Then what the terminal sent while it opened.
-    pub(crate) fn opened(&mut self, result: Result<(SessionId, Replay), SessionError>) {
+    pub(crate) fn opened(&mut self, result: Result<(SessionId, Replay, Held), SessionError>) {
         // Taken, an opening leaves the lanes idle: the session (this one, or the opened one) has nothing out.
         let waiting = match mem::take(&mut self.out) {
             Out::Open(waiting) => waiting,
@@ -1064,16 +1068,8 @@ impl Controller {
             }
         };
         match result {
-            Ok((session, replay)) => {
-                // The card the person chose said what the engine's state is; the picture says it again.
-                let held = self
-                    .here
-                    .listed
-                    .iter()
-                    .position(|listed| *listed == session)
-                    .and_then(|place| self.here.held.get(place).copied())
-                    .unwrap_or(Held::Empty);
-                self.enter(session, replay, true, Some(held), self.last);
+            Ok((session, replay, held)) => {
+                self.enter(session, replay, true, held, self.last);
                 self.release(waiting);
             }
             // What was typed for the session that did not open goes back to the composer, unsent.
@@ -1282,7 +1278,10 @@ impl Controller {
             },
             Want::Open(session) => match &mut self.out {
                 Out::Live(_) => {
-                    self.actions.push(Action::Open { session });
+                    self.actions.push(Action::Open {
+                        session,
+                        sent: self.sent,
+                    });
                     self.out = Out::Open(waiting);
                 }
                 Out::Open(_) | Out::Ended(_) => {}

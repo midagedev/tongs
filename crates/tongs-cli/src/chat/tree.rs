@@ -182,25 +182,34 @@ pub(crate) const fn elsewhere(price: Price) -> Price {
     }
 }
 
-/// What the opening picture's tongs hold: nothing for a new session; for a session just reopened, the price of the
-/// next request on its active head, as the session list reads a card's and the resume card says it ([`Held::of`] over
-/// [`ui_price`]). A session with no head, or a price the core does not know, holds nothing: no guess.
+/// What the opening picture's tongs hold for a session just reopened: the price of the next request on its active head,
+/// as the session list reads a card's and the resume card says it ([`Held::of`] over [`ui_price`]), with the floor
+/// gone ([`elsewhere`]) unless the engine still holds this session's (`engine_holds`). A session with no head has
+/// nothing to hold; one whose price the core does not know holds something of unknown heat. A new session is
+/// [`Held::Empty`], which needs no read.
 ///
 /// # Errors
 ///
 /// [`SessionError::Busy`] while a run is on, which a session just opened has none of.
-pub(crate) fn held_by(session: &Session, reopened: bool) -> Result<Held, SessionError> {
-    if !reopened {
-        return Ok(Held::Empty);
-    }
+pub(crate) fn reopened_held(session: &Session, engine_holds: bool) -> Result<Held, SessionError> {
     let view = session.tree()?;
     let Some(tip) = view.tree().head(view.active()) else {
         return Ok(Held::Empty);
     };
-    Ok(session
-        .price(tip)?
-        .and_then(|price| Held::of(ui_price(&price)))
-        .unwrap_or(Held::Empty))
+    Ok(held_by_price(session.price(tip)?, engine_holds))
+}
+
+/// What the tongs hold for a reopened session whose next request is priced `price`: the price as the resume card reads
+/// it, with the floor gone unless the engine still holds this session's (`engine_holds`); no price at all is unknown.
+pub(crate) fn held_by_price(price: Option<Price>, engine_holds: bool) -> Held {
+    price.map_or(Held::Unknown, |price| {
+        let price = if engine_holds {
+            price
+        } else {
+            elsewhere(price)
+        };
+        Held::of(ui_price(&price))
+    })
 }
 
 /// What the engine keeps warm for a move: the floor, or none with no floor; `None` when the core does not know.

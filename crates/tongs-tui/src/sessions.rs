@@ -409,7 +409,7 @@ mod tests {
                     reread: Some(Tokens(0)),
                     seconds: None,
                 },
-                Some(Held::Warm),
+                Held::Warm,
                 "the engine still holds it",
             ),
             (
@@ -417,7 +417,7 @@ mod tests {
                     reread: Some(Tokens(18_000)),
                     seconds: Some(8),
                 },
-                Some(Held::Cold),
+                Held::Cold,
                 "the engine re-reads",
             ),
             (
@@ -425,7 +425,7 @@ mod tests {
                     reread: None,
                     seconds: None,
                 },
-                None,
+                Held::Unknown,
                 "price unknown",
             ),
         ] {

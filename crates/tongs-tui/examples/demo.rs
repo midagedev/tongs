@@ -334,17 +334,17 @@ fn play(args: &Args) -> Result<(), DemoError> {
             }
         }
         let playing = script.peek().is_some();
+        // The clock moves to the instant the live input was read before it is applied, so a turn it starts begins
+        // then; while the log plays, its own ticks are the clock.
+        if !playing {
+            pacer.clock(&mut ui, now);
+        }
         for msg in carry
             .take()
             .into_iter()
             .chain(std::iter::from_fn(|| rx.try_recv().ok()))
         {
             effects.extend(ui.apply(msg).into_iter().map(|effect| (effect, playing)));
-            pacer.mark_dirty();
-        }
-        if !playing && pacer.tick_due(now, ui.tick_interval()) {
-            ui.apply(Msg::Tick { at: now });
-            pacer.ticked(now);
             pacer.mark_dirty();
         }
         let mut quit = false;

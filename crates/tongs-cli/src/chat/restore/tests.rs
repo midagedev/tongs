@@ -18,7 +18,7 @@ use tongs_tui::{
 };
 
 use super::{call_view, firsts, partial_end, replay, replay_entries};
-use crate::chat::controller::{Controller, FRAME_MS, Opening};
+use crate::chat::controller::{Controller, FRAME_MS, Header, Opening};
 use crate::chat::tests::journals::{Dir, harness};
 use crate::chat::tests::screen::Screen;
 
@@ -69,12 +69,12 @@ fn drawn_in(tree: &tongs_core::tree::Tree, motion: Motion) -> String {
     });
     chat.open(Opening {
         session: SessionId::from_bytes([0; 16]),
-        opened: UiEvent::Opened {
+        header: Header {
             model: "m".to_owned(),
             engine: "e".to_owned(),
             folder: "~/w".to_owned(),
-            held: Held::Empty,
         },
+        held: Held::Empty,
         home: None,
         replay,
         resumed: false,

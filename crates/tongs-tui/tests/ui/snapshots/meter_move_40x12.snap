@@ -12,7 +12,7 @@ The tests cover the empty input now.
 3.9k reused · 128 re-read
 ↪ the switch re-read 21
 
-done in 0s ─────────────────────────────
+────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline  ^T tree   96% warm
 --
@@ -27,7 +27,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  5: [0..11) accent [11..12) cold [14..17) hot+bold [17..22) accent
  6: [4..11) ash [11..14) faint [17..25) ash
  7: [0..2) accent [13..21) ash [21..23) cold
- 9: [0..10) ash [11..40) faint
+ 9: [0..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [25..29) ash [32..35) accent [35..40) ash
 
@@ -40,6 +40,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  5: [0..11) accent [11..12) cold [14..17) hot+bold [17..22) accent
  6: [4..11) ash [11..14) faint [17..25) ash
  7: [0..2) accent [13..21) ash [21..23) cold
- 9: [0..10) ash [11..40) faint
+ 9: [0..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [25..29) ash [32..35) accent [35..40) ash

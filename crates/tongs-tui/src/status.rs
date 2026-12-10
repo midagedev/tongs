@@ -99,10 +99,33 @@ pub(crate) fn cooling(tick: u64, palette: Palette) -> Option<(&'static str, Styl
 /// The cells of rule that stay beside the words of a finished turn, for the row to still read as a rule.
 const DONE_RULE: u16 = 4;
 
+/// The shortest turn the rule says the time of, in milliseconds: under it the elapsed text is `0s`, which a person reads
+/// as a timer that never ran.
+const SAID_MS: u64 = 1_000;
+
+/// How long a turn took, as the status rule says it. Only a turn of a second or more has one: a quicker turn says
+/// nothing, so no `done in 0s` can be made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Said(u64);
+
+impl Said {
+    /// The shortest time that is said: it sizes the room a quicker turn's cooling ember keeps, which has no words.
+    pub(crate) const FASTEST: Said = Said(SAID_MS);
+
+    /// The time of a turn that took `took_ms`, when the rule says it.
+    pub(crate) const fn of(took_ms: u64) -> Option<Said> {
+        if took_ms >= SAID_MS {
+            Some(Said(took_ms))
+        } else {
+            None
+        }
+    }
+}
+
 /// The left end of the status rule after a turn that ended well, in the longest form the row holds: `done in 14s`, then
 /// `14s`, then nothing.
-pub(crate) fn done_line(took_ms: u64, width: u16, palette: Palette) -> Option<Line> {
-    let time = elapsed(took_ms);
+pub(crate) fn done_line(took: Said, width: u16, palette: Palette) -> Option<Line> {
+    let time = elapsed(took.0);
     [format!("done in {time}"), time]
         .into_iter()
         .find(|words| display_width(words) + 1 + DONE_RULE <= width)
@@ -139,16 +162,6 @@ pub(crate) enum Shown<'a> {
     Here(&'a str),
 }
 
-impl Awaited<'_> {
-    /// Whose turn the wait is: the person's when it is their decision, the machine's otherwise.
-    pub(crate) const fn pulse(self) -> Pulse {
-        match self {
-            Awaited::Core(_) => Pulse::Breathing,
-            Awaited::Decision(_) => Pulse::Held,
-        }
-    }
-}
-
 /// What a wait is for, in words: the part between `waiting: ` and the elapsed counter.
 pub(crate) fn wait_what(awaited: Awaited<'_>) -> String {
     match awaited {
@@ -174,17 +187,19 @@ const fn wait_short(awaited: Awaited<'_>) -> &'static str {
     }
 }
 
-/// The whole status line of a wait: `<ember> waiting: <what> (<elapsed>)`. The elapsed counter is never the part that
-/// is cut: a row too narrow for the whole says `waiting: <word> (<elapsed>)`, then `<word> (<elapsed>)`.
+/// The whole status line of a wait: `<ember> waiting: <what> (<elapsed>)`, its ember as `pulse` has it (whose turn it
+/// is is the run's to say, [`Run::pulse`](crate::state::Run::pulse)). The elapsed counter is never the part that is
+/// cut: a row too narrow for the whole says `waiting: <word> (<elapsed>)`, then `<word> (<elapsed>)`.
 pub(crate) fn wait_line(
     awaited: Awaited<'_>,
     waited_ms: u64,
+    pulse: Pulse,
     now: Mono,
     motion: Motion,
     width: u16,
     palette: Palette,
 ) -> Line {
-    let (glyph, style) = pulsed(awaited.pulse(), now, motion, palette);
+    let (glyph, style) = pulsed(pulse, now, motion, palette);
     let time = format!("({})", elapsed(waited_ms));
     let forms = [
         format!("waiting: {} ", wait_what(awaited)),
@@ -426,6 +441,7 @@ mod tests {
         let wait = wait_line(
             Awaited::Core(&engine),
             6_400,
+            Pulse::Breathing,
             Mono(0),
             Motion::Full,
             80,
@@ -439,6 +455,7 @@ mod tests {
         let wait = wait_line(
             Awaited::Decision(Shown::Here("shell cargo test")),
             0,
+            Pulse::Held,
             Mono(0),
             Motion::Reduced,
             80,
@@ -524,6 +541,7 @@ mod tests {
             wait_line(
                 Awaited::Core(&engine),
                 6_400,
+                Pulse::Breathing,
                 Mono(0),
                 Motion::Full,
                 width,
@@ -597,17 +615,11 @@ mod tests {
     }
 
     #[test]
-    fn who_a_wait_belongs_to_is_a_fact_of_what_it_waits_for() {
-        let engine = WaitKind::FirstToken;
-        assert_eq!(Awaited::Core(&engine).pulse(), Pulse::Breathing, "the core");
-        assert_eq!(
-            Awaited::Decision(Shown::OnCard).pulse(),
-            Pulse::Held,
-            "the person"
-        );
+    fn a_wait_line_holds_the_ember_the_run_says_is_the_persons() {
         let held = wait_line(
             Awaited::Decision(Shown::OnCard),
             0,
+            Pulse::Held,
             Mono(3 * TICK_MS),
             Motion::Full,
             80,
@@ -648,7 +660,9 @@ mod tests {
 
     #[test]
     fn the_done_line_gives_way_in_whole_forms_and_always_fits() {
-        let said = |ms, width| done_line(ms, width, palette()).map(|line| line.plain());
+        let said = |ms, width| {
+            done_line(Said::of(ms).expect("said"), width, palette()).map(|line| line.plain())
+        };
         assert_eq!(said(14_000, 72).as_deref(), Some("done in 14s"), "wide");
         assert_eq!(
             said(65_000, 72).as_deref(),
@@ -669,7 +683,7 @@ mod tests {
         assert_eq!(said(14_000, 7), None, "narrower still: nothing");
         assert_eq!(said(14_000, 0), None, "none at all");
         for width in 0..=100u16 {
-            if let Some(line) = done_line(14_000, width, palette()) {
+            if let Some(line) = done_line(Said::of(14_000).expect("said"), width, palette()) {
                 assert!(
                     line.width() < width,
                     "width {width}: a rule cell stays beside the words: {:?}",
@@ -678,13 +692,35 @@ mod tests {
             }
         }
         assert_eq!(
-            done_line(14_000, 72, palette()).map(|line| line
+            done_line(Said::of(14_000).expect("said"), 72, palette()).map(|line| line
                 .spans()
                 .iter()
                 .map(crate::text::Span::style)
                 .collect::<Vec<_>>()),
             Some(vec![palette().style(Role::Dim)]),
             "in the ash role"
+        );
+    }
+
+    #[test]
+    fn only_a_turn_of_a_second_or_more_has_a_time_to_say() {
+        for (took_ms, said) in [
+            (0, false),
+            (999, false),
+            (1_000, true),
+            (1_001, true),
+            (u64::MAX, true),
+        ] {
+            assert_eq!(
+                Said::of(took_ms).is_some(),
+                said,
+                "{took_ms} ms: `done in 0s` is never made, `done in 1s` is"
+            );
+        }
+        assert_eq!(
+            done_line(Said::FASTEST, 72, palette()).map(|line| line.plain()),
+            Some("done in 1s".to_owned()),
+            "the shortest said time reads as a second"
         );
     }
 }

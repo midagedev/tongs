@@ -85,24 +85,26 @@ pub struct Price {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Held {
-    /// Nothing: a new session, or a reopened one whose engine state the core does not know (the session list says
-    /// `price unknown` for it); the picture makes no claim about heat.
+    /// Nothing: a new session, which holds no conversation yet.
     Empty,
     /// A reopened session the engine can continue at once (the session list says `warm`).
     Warm,
     /// A reopened session the engine must read again (the session list says `cold`).
     Cold,
+    /// A reopened session whose engine state the core does not know (the session list says `price unknown`): it holds
+    /// a conversation, and the picture makes no claim about its heat.
+    Unknown,
 }
 
 impl Held {
-    /// What a reopened session's price says, as the session list reads it: zero to re-read is warm, any other count is
-    /// cold, and no count (`reread` is `None`) is no fact, so `None` here and never a guess.
+    /// What the price of a reopened session's next request says, as the session list reads it: zero to re-read is warm,
+    /// any other count is cold, and no count (`reread` is `None`) is no fact: unknown, never a guess.
     #[must_use]
-    pub fn of(price: Price) -> Option<Held> {
+    pub fn of(price: Price) -> Held {
         match price.reread {
-            Some(Tokens(0)) => Some(Held::Warm),
-            Some(Tokens(_)) => Some(Held::Cold),
-            None => None,
+            Some(Tokens(0)) => Held::Warm,
+            Some(Tokens(_)) => Held::Cold,
+            None => Held::Unknown,
         }
     }
 }

@@ -13,7 +13,7 @@ case.
 
 Updated the docs to say so.
 
-● ──────────────────────────────────────
+────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline  ^T tree
 --
@@ -26,7 +26,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  0: [0..2) accent+bold
  2: [24..35) bold
  5: [0..2) accent+bold
- 9: [0..1) accent [2..40) faint
+ 9: [0..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [25..29) ash
 
@@ -37,6 +37,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  0: [0..2) accent+bold
  2: [24..35) bold
  5: [0..2) accent+bold
- 9: [0..1) accent [2..40) faint
+ 9: [0..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [25..29) ash

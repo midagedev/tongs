@@ -82,8 +82,9 @@ const LETTERS: [[&str; 2]; 5] = [
 ];
 /// The session's opening on a terminal of [`SPLASH_COLS`] or more: tongs and what they `held` (nothing for a new
 /// session, a billet at the ember's heat for a reopened one the engine can continue at once, a shaded billet in the
-/// cold role for one it must read again), the wordmark beside them and under it what serves the session (`<model> ·
-/// <engine> · <folder>`, pieces dropping from the right). It does not move: it is drawn once, final.
+/// cold role for one it must read again, a billet in the ash role for one whose heat is not known), the wordmark beside
+/// them and under it what serves the session (`<model> · <engine> · <folder>`, pieces dropping from the right). It
+/// does not move: it is drawn once, final.
 pub(crate) fn splash(
     model: &str,
     engine: &str,
@@ -118,6 +119,7 @@ pub(crate) fn splash(
         Held::Empty => None,
         Held::Warm => Some(("████", ember)),
         Held::Cold => Some(("░░░░", steel)),
+        Held::Unknown => Some(("████", palette.style(Role::Dim))),
     };
     if let Some((cells, style)) = billet {
         for (offset, cell) in cells.chars().enumerate() {
@@ -571,13 +573,6 @@ impl Took {
     }
 }
 
-impl ToolEnd {
-    /// Whether the row's mark is the check: only a call that ran and succeeded gets it.
-    pub(crate) fn succeeded(&self) -> bool {
-        tool_end_marks(self).1 == Role::Ok
-    }
-}
-
 /// A finished tool call: `✓ shell cargo test  3s`, `✗ shell cargo test  exit 101  3s`, `⊘ shell rm -rf /  rejected`.
 /// Only a call that ran and succeeded gets the check; each other ending has its own glyph and colour. The command is
 /// cut to fit; the outcome and the time are not.
@@ -586,19 +581,6 @@ pub(crate) fn tool_done(
     command: Option<&str>,
     end: &ToolEnd,
     took: Took,
-    width: u16,
-    palette: Palette,
-) -> Line {
-    tool_row(name, command, end, took, None, width, palette)
-}
-
-/// [`tool_done`] with the mark drawn in `mark` instead of in its role's style, for the ticks a check lands hot.
-pub(crate) fn tool_row(
-    name: &str,
-    command: Option<&str>,
-    end: &ToolEnd,
-    took: Took,
-    mark: Option<Style>,
     width: u16,
     palette: Palette,
 ) -> Line {
@@ -625,7 +607,7 @@ pub(crate) fn tool_row(
     };
     let name = Line::styled(name, palette.style(Role::Text).bold())
         .truncated(width.saturating_sub(glyph_w + display_width(&tail)));
-    let mut line = Line::styled(glyph, mark.unwrap_or_else(|| palette.style(role)));
+    let mut line = Line::styled(glyph, palette.style(role));
     line.append(&name);
     if let Some(command) = command {
         let room = width.saturating_sub(line.width() + display_width(&tail) + 1);
@@ -834,6 +816,11 @@ mod tests {
             "       ╳ ░░░░    █  █▄█ █ ▀█ █▄█ ▄█",
             "a cold session's tongs hold a shaded billet"
         );
+        assert_eq!(
+            middle(Held::Unknown).plain(),
+            "       ╳ ████    █  █▄█ █ ▀█ █▄█ ▄█",
+            "a reopened session of unknown heat holds a billet: it holds something"
+        );
         let style_of = |held, text: &str| {
             middle(held)
                 .spans()
@@ -851,14 +838,21 @@ mod tests {
             Some(palette().style(Role::Cold)),
             "the cold billet is in the cold role"
         );
+        assert_eq!(
+            style_of(Held::Unknown, "█"),
+            Some(palette().style(Role::Dim)),
+            "the billet of unknown heat is in the ash role: its heat is not claimed"
+        );
         let plain = |held| at(held).iter().map(Line::plain).collect::<Vec<_>>();
         assert!(
             plain(Held::Empty) != plain(Held::Warm)
                 && plain(Held::Warm) != plain(Held::Cold)
-                && plain(Held::Empty) != plain(Held::Cold),
-            "colour is not what tells the three apart: their plain text differs"
+                && plain(Held::Empty) != plain(Held::Cold)
+                && plain(Held::Empty) != plain(Held::Unknown)
+                && plain(Held::Cold) != plain(Held::Unknown),
+            "colour is not what tells these apart: their plain text differs (a warm billet and one of unknown heat are both a billet, and differ in the role alone)"
         );
-        for held in [Held::Empty, Held::Warm, Held::Cold] {
+        for held in [Held::Empty, Held::Warm, Held::Cold, Held::Unknown] {
             let rows = |w| splash("m", "e", "f", held, w, palette());
             assert!(
                 rows(SPLASH_COLS)

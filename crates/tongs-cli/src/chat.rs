@@ -42,7 +42,7 @@ use tongs_core::run::{Harness, HarnessConfig, Session, SessionSpec, Toolset};
 use tongs_core::store::DirStore;
 use tongs_core::tools::{LocalExecutor, SchemaSubset, ShellConfig, ShellEnv, Toolbox};
 use tongs_core::workfolder::WorkFolder;
-use tongs_tui::{Config, Depth, Motion, Theme, UiEvent};
+use tongs_tui::{Config, Depth, Held, Motion, Theme};
 
 pub(crate) use keys::KEYS;
 
@@ -231,7 +231,7 @@ impl Start {
         engine: &EngineId,
         tools: Vec<String>,
         work: &WorkFolder,
-    ) -> Result<(Session, restore::Replay, bool), Failure> {
+    ) -> Result<(Session, restore::Replay, Began), Failure> {
         match self {
             Self::New(project) => {
                 let mut spec = SessionSpec::new()
@@ -242,16 +242,25 @@ impl Start {
                     spec = spec.system(system);
                 }
                 let session = harness.new_session(spec).await.map_err(Failure::Session)?;
-                Ok((session, restore::Replay::default(), false))
+                Ok((session, restore::Replay::default(), Began::New))
             }
             Self::Reopen(id) => {
-                let (session, replay) = runtime::open(harness, id, work.clone())
+                // The chat has sent the engine no request yet: it holds what the journal says.
+                let (session, replay, held) = runtime::open(harness, id, work.clone(), None)
                     .await
                     .map_err(Failure::Open)?;
-                Ok((session, replay, true))
+                Ok((session, replay, Began::Reopened(held)))
             }
         }
     }
+}
+
+/// How the session the chat starts with came to be open.
+enum Began {
+    /// It was just made: it holds no conversation.
+    New,
+    /// It was saved before, and the engine holds this much of it.
+    Reopened(Held),
 }
 
 /// Runs `tongs chat`: refuses what it can before the terminal is taken, then chats until quit or a signal, and writes
@@ -342,19 +351,23 @@ pub(crate) fn chat(
             );
         }
         let harness = Harness::new(harness).map_err(Failure::Config)?;
-        let (session, replay, resumed) = start.begin(&harness, &engine_id, names, &work).await?;
-        // The tongs hold the reopened session's own price, the one its resume card says: a journal read, no request.
-        let held = tree::held_by(&session, resumed).map_err(Failure::Session)?;
-        let opened = UiEvent::Opened {
+        let (session, replay, began) = start.begin(&harness, &engine_id, names, &work).await?;
+        // The tongs hold what the reopened session's own price says, the one its resume card says; a new session's hold
+        // nothing.
+        let (resumed, held) = match began {
+            Began::New => (false, Held::Empty),
+            Began::Reopened(held) => (true, held),
+        };
+        let header = controller::Header {
             model: engine_id.served_model.as_str().to_owned(),
             engine: served_by(&engine_id.backend, &endpoint),
             folder,
-            held,
         };
         let live = runtime::Live {
             opening: controller::Opening {
                 session: session.id(),
-                opened,
+                header,
+                held,
                 home,
                 replay,
                 resumed,

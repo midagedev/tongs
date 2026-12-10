@@ -26,7 +26,7 @@ use crate::state::{
     Activity, After, Compose, Editing, Ember, Mode, Overlay, Run, RunningTool, Stage, State,
 };
 use crate::status::{
-    Awaited, Motion, Pulse, Shown, cooling, done_line, elapsed, ember, right_room, rule_glow,
+    Awaited, Motion, Said, Shown, cooling, done_line, elapsed, ember, right_room, rule_glow,
     status_rule, thinking_line, wait_line, working_line,
 };
 use crate::style::{Role, Style};
@@ -150,15 +150,16 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
             ..
         } => return Some(editing_line(state, *editing, width)),
         Mode::Idle {
-            compose: Compose::Message,
-            after,
+            compose: Compose::Message { after },
             ..
         } => return after_line(state, *after, width),
     };
+    let pulse = run.pulse();
     let waited = |awaited: Awaited<'_>, since| {
         wait_line(
             awaited,
             state.now.since(since),
+            pulse,
             state.now,
             state.motion,
             width,
@@ -210,16 +211,24 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
 }
 
 /// The status rule's left piece after a turn that ended well: its ember cooling in the first cell, then `done in 14s`.
-/// A row too narrow for any words has neither: the cell the ember cools in is the words' own.
+/// A row too narrow for any words has neither: the cell the ember cools in is the words' own. A turn under a second
+/// has no words: its ember cools in the room the shortest ones would have, and then the cell is the rule's.
 fn after_line(state: &State, after: After, width: u16) -> Option<Line> {
-    let took = after.took()?;
-    let done = done_line(took, width, state.palette)?;
-    Some(
-        after
-            .cooled(state.now)
-            .and_then(|tick| cooling(tick, state.palette))
-            .map_or(done, |(glyph, style)| Line::styled(glyph, style)),
-    )
+    let palette = state.palette;
+    match after {
+        After::Nothing => None,
+        After::Done { took } => done_line(took, width, palette),
+        After::Cooling { said, .. } => {
+            let words = done_line(said.unwrap_or(Said::FASTEST), width, palette)?;
+            match after
+                .cooled(state.now)
+                .and_then(|tick| cooling(tick, palette))
+            {
+                Some((glyph, style)) => Some(Line::styled(glyph, style)),
+                None => said.map(|_| words),
+            }
+        }
+    }
 }
 
 /// The status rule's left piece while the person edits an earlier turn's message: which turn, where the branch
@@ -268,10 +277,12 @@ fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
                 .breadcrumb(crumb_room, state.palette, state.crumb_heat())
         })
         .filter(|crumb| !crumb.is_empty());
-    let lit = state.mode.run().is_some_and(|run| !run.activity.stopping());
-    let pulse = state.mode.run().map_or(Pulse::Breathing, Run::pulse);
-    let glow =
-        (lit && state.motion == Motion::Full).then(|| rule_glow(pulse, state.now, state.motion));
+    // The rule glows for a turn that is not stopping, as its run says whose turn it is.
+    let glow = state
+        .mode
+        .run()
+        .filter(|run| !run.activity.stopping() && state.motion == Motion::Full)
+        .map(|run| rule_glow(run.pulse(), state.now, state.motion));
     let line = status_rule(left.as_ref(), crumb.as_ref(), glow, width, state.palette);
     // The rule is built to the width: nothing to cut.
     buf.put_line(0, y, &line, width);
@@ -304,7 +315,7 @@ fn hint_pairs(state: &State) -> &'static [(&'static str, &'static str)] {
             ..
         } => &[("⏎", "send as a branch"), ("esc", "cancel")],
         Mode::Idle {
-            compose: Compose::Message,
+            compose: Compose::Message { .. },
             ..
         } => &[
             ("⏎", "send"),

@@ -63,6 +63,9 @@ enum Last {
     Card,
 }
 
+/// Milliseconds between ticks while only an elapsed counter changes: it shows whole seconds.
+const COUNTER_MS: u64 = 1_000;
+
 /// Ticks a breadcrumb glows after the conversation moves to another node.
 pub(crate) const CRUMB_GLOW_TICKS: u64 = 12;
 
@@ -127,6 +130,18 @@ pub(crate) struct Reuse {
     pub(crate) reused: Tokens,
     pub(crate) reread: Tokens,
     pub(crate) verdict: Option<UiVerdict>,
+}
+
+/// What a [`Msg::Tick`] did to what the view shows: the fact a runtime draws a frame on, so the last frame of a
+/// movement is drawn though the clock is no longer asked for after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ticked {
+    /// Something that moves with the time was moving before the tick or moves after it: the screen at the tick's
+    /// instant may differ from the one drawn before. The tick that ends a movement is one of these, and its frame is
+    /// the movement's last.
+    Changed,
+    /// Nothing on screen moves with the time, before the tick or after it: the screen is as it was.
+    Same,
 }
 
 /// Everything the UI knows.
@@ -219,9 +234,40 @@ impl State {
         self.settle.is_some() || self.crumb_heat().is_some() || self.mode.cooling()
     }
 
+    /// The clock reads `at`: every movement is at the step of that instant, and the last frame of each is final. Says
+    /// whether the screen may differ from the one drawn before.
+    pub(crate) fn tick(&mut self, at: Mono) -> Ticked {
+        let moving = self.tick_interval().is_some();
+        self.now = self.now.max(at);
+        self.crumb = self.crumb.tick(self.now);
+        self.mode.tick(self.now);
+        if self
+            .settle
+            .as_ref()
+            .is_some_and(|settle| settle.is_done(self.now))
+        {
+            self.commit_settle();
+        }
+        if moving || self.tick_interval().is_some() {
+            Ticked::Changed
+        } else {
+            Ticked::Same
+        }
+    }
+
+    /// Every movement reaches its end state at once, as if the clock had run out: the meter is committed, the
+    /// breadcrumb is at its ember and a cooling ember has cooled into the words. The last frame of a session shows
+    /// these, not a step on the way.
+    pub(crate) fn end_motion(&mut self) {
+        self.commit_settle();
+        self.crumb = Crumb::Cool;
+        self.mode.cooled();
+    }
+
     /// Milliseconds until the runtime should send the next [`Msg::Tick`], or `None` when nothing on screen changes with
-    /// time. The ember moves every tick and so do the animations; with reduced motion, or in a window that lost focus,
-    /// only the elapsed counters change and once a second is enough. An overlay does not move.
+    /// time. The ember moves every tick and so do the animations; with reduced motion, in a window that lost focus, or
+    /// while the person decides (the ember stands still on their turn), only the elapsed counters change and once a
+    /// second is enough. An overlay does not move.
     #[must_use]
     pub fn tick_interval(&self) -> Option<u64> {
         let moving = match &self.mode {
@@ -240,7 +286,7 @@ impl State {
                     (Arm::Arming, CardView::Inline | CardView::Whole { .. }) => {
                         return Some(TICK_MS);
                     }
-                    (Arm::Armed, CardView::Inline) => true,
+                    (Arm::Armed, CardView::Inline) => return Some(COUNTER_MS),
                     (Arm::Armed, CardView::Whole { .. }) => false,
                 },
                 Activity::Free {
@@ -257,7 +303,7 @@ impl State {
             if self.motion == Motion::Full && self.focused {
                 TICK_MS
             } else {
-                1000
+                COUNTER_MS
             }
         })
     }
@@ -324,19 +370,14 @@ impl State {
         self.last = Last::Card;
     }
 
-    /// What comes before a one-row card: prose still open ends, with a blank row between it and the card.
-    fn row_follows(&mut self) {
+    /// Commits one-row cards; prose after them starts below a blank row.
+    fn push_cards(&mut self, lines: impl IntoIterator<Item = Line>) {
         if self.last == Last::Prose {
             self.flush_stream();
             self.push_lines([Line::new()]);
         }
-        self.last = Last::Card;
-    }
-
-    /// Commits one-row cards; prose after them starts below a blank row.
-    fn push_cards(&mut self, lines: impl IntoIterator<Item = Line>) {
-        self.row_follows();
         self.push_lines(lines);
+        self.last = Last::Card;
     }
 
     /// Commits lines that bring their own spacing.
@@ -390,7 +431,7 @@ impl State {
             matches!(self.mode.overlay(), Some(Overlay::Closed)) && self.composer.is_empty();
         let idle = match self.mode {
             Mode::Idle {
-                compose: Compose::Message,
+                compose: Compose::Message { .. },
                 ..
             } => true,
             Mode::Idle {
@@ -514,38 +555,27 @@ impl State {
         let (mode, started) = mem::take(&mut self.mode).tool_finished(id);
         self.mode = mode;
         let ran = !matches!(outcome, ToolOutcome::Rejected | ToolOutcome::NotRun);
-        let Some(tool) = started else {
+        let line = if let Some(tool) = started {
+            let time = match took_ms {
+                _ if !ran => Took::None,
+                Some(ms) => Took::Measured(ms),
+                None => Took::Clock(self.now.since(tool.since)),
+            };
+            let end = ToolEnd::Outcome(outcome);
+            let command = tool.command.as_deref();
+            tool_done(&tool.name, command, &end, time, self.cols, self.palette)
+        } else {
             let name = format!("tool #{id}");
-            let line = tool_done(
+            tool_done(
                 &name,
                 None,
                 &ToolEnd::Unknown,
                 Took::None,
                 self.cols,
                 self.palette,
-            );
-            self.push_cards([line]);
-            return;
+            )
         };
-        let lasted = match took_ms {
-            _ if !ran => Took::None,
-            Some(ms) => Took::Measured(ms),
-            None => Took::Clock(self.now.since(tool.since)),
-        };
-        let end = ToolEnd::Outcome(outcome);
-        if end.succeeded() {
-            // The check lands hot and cools to its own colour; a mark that is not the check is not decorated.
-            self.row_follows();
-            self.settle(Settling::Landed {
-                name: tool.name,
-                command: tool.command,
-                took: lasted,
-            });
-        } else {
-            let command = tool.command.as_deref();
-            let line = tool_done(&tool.name, command, &end, lasted, self.cols, self.palette);
-            self.push_cards([line]);
-        }
+        self.push_cards([line]);
     }
 
     /// A refusal ends the turn: the transcript gets it in its grammar, wrapped, where the person is already looking.
@@ -961,7 +991,7 @@ impl State {
                     text: text.to_owned(),
                 }
             }
-            Compose::Message => Effect::Submit {
+            Compose::Message { .. } => Effect::Submit {
                 text: text.to_owned(),
             },
         };
@@ -979,7 +1009,7 @@ impl State {
             }
             // On an empty one it quit ([`State::quits`]).
             Mode::Idle {
-                compose: Compose::Message,
+                compose: Compose::Message { .. },
                 ..
             } => {
                 self.composer.clear();
@@ -1054,7 +1084,7 @@ impl State {
                     return Vec::new();
                 }
                 Mode::Idle {
-                    compose: Compose::Message,
+                    compose: Compose::Message { .. },
                     ..
                 } => {}
             },
@@ -1128,16 +1158,7 @@ impl State {
                 Vec::new()
             }
             Msg::Tick { at } => {
-                self.now = self.now.max(at);
-                self.crumb = self.crumb.tick(self.now);
-                self.mode.tick(self.now);
-                if self
-                    .settle
-                    .as_ref()
-                    .is_some_and(|settle| settle.is_done(self.now))
-                {
-                    self.commit_settle();
-                }
+                self.tick(at);
                 Vec::new()
             }
             Msg::Focus { focused } => {
@@ -1194,7 +1215,7 @@ mod tests {
                 ..
             } => Some(*editing),
             Mode::Idle {
-                compose: Compose::Message,
+                compose: Compose::Message { .. },
                 ..
             }
             | Mode::Running(_) => None,
@@ -3213,6 +3234,34 @@ mod tests {
                     decision: Decision::AllowOnce
                 }],
                 "{motion:?} focused {focused} whole {whole}: the card arms on the asked-for ticks"
+            );
+        }
+    }
+
+    #[test]
+    fn an_armed_card_asks_for_the_clock_only_for_its_counter() {
+        // Written before the run: once a card has armed the ember stands still on the person's turn and only the
+        // elapsed counter, whole seconds, changes: a second between ticks whatever the motion and the focus.
+        for (motion, focused) in [
+            (Motion::Full, true),
+            (Motion::Reduced, true),
+            (Motion::Full, false),
+        ] {
+            let mut s = state(60, 12);
+            s.motion = motion;
+            s.focused = focused;
+            type_text(&mut s, "go");
+            enter(&mut s);
+            long_diff_approval(&mut s);
+            let mut now = s.now.0;
+            while card(&s).is_some_and(|(card, _)| card.arm != Arm::Armed) {
+                now += TICK_MS;
+                at(&mut s, now);
+            }
+            assert_eq!(
+                s.tick_interval(),
+                Some(1_000),
+                "{motion:?} focused {focused}: an armed card moves nothing but its counter"
             );
         }
     }

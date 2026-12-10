@@ -1,16 +1,15 @@
 //! What the ember and the status rule's left end say, tick by tick: whose turn it is, how long a finished turn took,
-//! the opening's tongs, and a check landing hot. Each test reads frames of a `State` at named instants, so the plain
+//! and the opening's tongs. Each test reads frames of a `State` at named instants, so the plain
 //! text and the style of a cell are what a person sees at that tick.
 
 use super::*;
 use crate::buffer::Cell;
 use crate::event::{
-    Ask, Held, Mono, NodeId, Price, Stop, Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent,
-    WaitKind,
+    Ask, Held, Mono, NodeId, Price, Stop, Tokens, TreeNode, TreeSnapshot, UiEvent, WaitKind,
 };
 use crate::msg::{Key, KeyCode, Msg};
 use crate::state::{Config, commit, reduce};
-use crate::status::{TICK_MS, ember as breathing_ember};
+use crate::status::{Pulse, TICK_MS, ember as breathing_ember};
 use crate::style::{Depth, Palette, Theme};
 
 const COLS: u16 = 72;
@@ -244,6 +243,49 @@ fn a_turn_that_ended_well_cools_its_ember_in_place_and_says_how_long_it_took() {
         seen.iter().all(|text| !text.contains("done in")),
         "the words are not there while the ember cools: {seen:?}"
     );
+}
+
+/// A turn that began at 0 and ended well at `ms`, the clock at the end's instant.
+fn turn_of(ms: u64, motion: Motion) -> State {
+    let mut s = state(COLS, motion);
+    send(&mut s);
+    at(&mut s, ms);
+    ended(&mut s, Stop::Done);
+    s
+}
+
+#[test]
+fn a_turn_of_under_a_second_says_nothing_and_one_of_a_second_says_it() {
+    // The expectations come from the rule, before the run: 999 ms is under the second and says nothing; 1000 ms is a
+    // second, and says `done in 1s`. The ember cools either way, then the cell is the rule's own.
+    for (ms, words) in [
+        (999, ruled_of_nothing()),
+        (1_000, ruled("done in 1s", COLS)),
+    ] {
+        let mut s = turn_of(ms, Motion::Full);
+        for (tick, glyph) in [(0, "◉"), (1, "●"), (2, "•"), (3, "∙")] {
+            at(&mut s, ms + tick * TICK_MS);
+            assert_eq!(
+                rule(&s).text,
+                ruled(glyph, COLS),
+                "{ms} ms, tick {tick}: the ember cools whatever the turn took"
+            );
+        }
+        at(&mut s, ms + 4 * TICK_MS);
+        assert_eq!(rule(&s).text, words, "{ms} ms: after the cooling");
+        assert_eq!(s.tick_interval(), None, "{ms} ms: and nothing moves");
+    }
+    for (ms, words) in [
+        (999, ruled_of_nothing()),
+        (1_000, ruled("done in 1s", COLS)),
+    ] {
+        let s = turn_of(ms, Motion::Reduced);
+        assert_eq!(
+            rule(&s).text,
+            words,
+            "{ms} ms with reduced motion: at once, no ember between"
+        );
+    }
 }
 
 #[test]
@@ -574,6 +616,68 @@ fn an_overlay_open_while_the_ember_cools_holds_the_clock_and_the_words_follow() 
 }
 
 #[test]
+fn a_turn_that_ends_under_an_overlay_that_was_already_open_says_its_time_when_the_overlay_closes() {
+    let mut s = state(COLS, Motion::Full);
+    send(&mut s);
+    at(&mut s, 14_000);
+    reduce(&mut s, Msg::Key(Key::ctrl('t')));
+    ended(&mut s, Stop::Done);
+    assert_eq!(
+        s.tick_interval(),
+        None,
+        "an overlay does not move, and the turn's end under it starts no clock"
+    );
+    reduce(&mut s, Msg::Key(Key::ctrl('t')));
+    assert_eq!(
+        s.tick_interval(),
+        Some(TICK_MS),
+        "the overlay closed: the ember that was to cool runs its clock"
+    );
+    at(&mut s, 14_000 + TICK_MS);
+    assert_eq!(
+        rule(&s).text,
+        ruled("●", COLS),
+        "it cools from the turn's end, one step a tick"
+    );
+    at(&mut s, 14_000 + 4 * TICK_MS);
+    assert_eq!(
+        rule(&s).text,
+        ruled("done in 14s", COLS),
+        "and the words end it"
+    );
+}
+
+#[test]
+fn the_words_and_the_breadcrumb_share_a_row_at_30_to_40_columns() {
+    for width in 30..=40u16 {
+        let mut s = state(width, Motion::Reduced);
+        send(&mut s);
+        event(
+            &mut s,
+            UiEvent::TreeChanged {
+                tree: tree_with_a_prompt(),
+            },
+        );
+        at(&mut s, 14_000);
+        ended(&mut s, Stop::Done);
+        let mut buf = Buffer::new(1, 1);
+        let frame = view(&s, &mut buf);
+        let text = (0..frame.rows)
+            .map(|y| buf.row_text(y))
+            .find(|row| row.contains('─'))
+            .unwrap_or_default();
+        assert!(
+            display_width(&text) <= width,
+            "width {width}: the rule fits: {text:?}"
+        );
+        assert!(
+            text.starts_with("done in 14s"),
+            "width {width}: the words come first, whole, and the breadcrumb takes what is left: {text:?}"
+        );
+    }
+}
+
+#[test]
 fn the_words_fit_every_width_and_give_way_in_whole_forms() {
     for width in 1..=40u16 {
         let mut s = state(width, Motion::Reduced);
@@ -650,7 +754,7 @@ fn every_state_of_the_rule_reads_differently_without_colour() {
 }
 
 #[test]
-fn the_ember_and_the_glow_agree_on_whose_turn_it_is() {
+fn the_run_alone_says_whose_turn_it_is() {
     let mut s = state(COLS, Motion::Full);
     send(&mut s);
     assert_eq!(
@@ -663,17 +767,6 @@ fn the_ember_and_the_glow_agree_on_whose_turn_it_is() {
         s.mode.run().map(Run::pulse),
         Some(Pulse::Held),
         "a card waiting is the person's"
-    );
-    let deciding = Awaited::Decision(Shown::OnCard);
-    assert_eq!(
-        deciding.pulse(),
-        Pulse::Held,
-        "and the status line's own wait says the same of a decision"
-    );
-    assert_eq!(
-        Awaited::Core(&WaitKind::FirstToken).pulse(),
-        Pulse::Breathing,
-        "and of what the core waits for"
     );
 }
 
@@ -730,6 +823,11 @@ fn the_opening_says_what_the_tongs_hold_at_72_columns() {
         ],
         "a reopened session the engine must read again: the shaded billet"
     );
+    assert_eq!(
+        opening(COLS, Held::Unknown),
+        opening(COLS, Held::Warm),
+        "a reopened session of unknown heat: a billet, in the ash role (the plain text is the warm one's)"
+    );
 }
 
 #[test]
@@ -746,202 +844,10 @@ fn the_narrow_header_does_not_say_what_the_tongs_hold() {
             rows(Held::Cold),
             "whatever the tongs hold ({cols} columns)"
         );
-    }
-}
-
-/// The scrollback lines and the live region's rows after a tool call of `outcome` ended at 3 s into a turn.
-fn after_tool(motion: Motion, outcome: ToolOutcome) -> (State, Vec<crate::text::Line>) {
-    let mut s = state(COLS, motion);
-    send(&mut s);
-    event(
-        &mut s,
-        UiEvent::ToolStarted {
-            id: 1,
-            name: "shell".to_owned(),
-            command: Some("cargo test parser".to_owned()),
-        },
-    );
-    at(&mut s, 3_000);
-    commit(&mut s);
-    event(
-        &mut s,
-        UiEvent::ToolFinished {
-            id: 1,
-            outcome,
-            took_ms: None,
-        },
-    );
-    let committed = commit(&mut s);
-    (s, committed)
-}
-
-/// The tool row in the live region: its text and the style of its mark.
-fn landing_row(s: &State) -> Option<(String, Style)> {
-    let mut buf = Buffer::new(1, 1);
-    let frame = view(s, &mut buf);
-    (0..frame.rows)
-        .find(|y| buf.row_text(*y).starts_with("✓ shell cargo test parser"))
-        .map(|y| (buf.row_text(y), buf.row(y)[0].style()))
-}
-
-#[test]
-fn a_check_lands_hot_and_cools_to_its_own_colour() {
-    let (mut s, committed) = after_tool(Motion::Full, ToolOutcome::Done { exit: Some(0) });
-    assert!(
-        committed.is_empty(),
-        "the row is not final yet: it is held while the check cools: {committed:?}"
-    );
-    let landed = landing_row(&s).expect("the row stands in the live region on the tick it lands");
-    assert_eq!(
-        (landed.0.trim_end(), landed.1),
-        ("✓ shell cargo test parser  3s", palette().heat(6)),
-        "the check is white-hot on the tick it lands"
-    );
-    at(&mut s, 3_000 + TICK_MS);
-    assert_eq!(
-        landing_row(&s).map(|row| row.1),
-        Some(palette().heat(5)),
-        "one step down on the next tick"
-    );
-    assert!(commit(&mut s).is_empty(), "still held on the second tick");
-    at(&mut s, 3_000 + 2 * TICK_MS);
-    let committed = commit(&mut s);
-    assert_eq!(
-        committed
-            .iter()
-            .map(crate::text::Line::plain)
-            .collect::<Vec<_>>(),
-        ["✓ shell cargo test parser  3s"],
-        "then it is final: the same row, written once"
-    );
-    assert_eq!(
-        committed[0].spans()[0].style(),
-        palette().style(Role::Ok),
-        "in its own role for good"
-    );
-    assert!(
-        landing_row(&s).is_none(),
-        "and it is not drawn twice: the live region has let it go"
-    );
-}
-
-#[test]
-fn a_failure_is_not_decorated_and_neither_is_what_did_not_run() {
-    for (what, outcome, mark, role) in [
-        (
-            "a non-zero exit",
-            ToolOutcome::Done { exit: Some(101) },
-            "✗ ",
-            Role::Error,
-        ),
-        (
-            "a failed call",
-            ToolOutcome::Failed {
-                name: "timeout".to_owned(),
-            },
-            "! ",
-            Role::Error,
-        ),
-        ("a rejected call", ToolOutcome::Rejected, "⊘ ", Role::Warn),
-    ] {
-        let (_, committed) = after_tool(Motion::Full, outcome);
         assert_eq!(
-            committed.len(),
-            1,
-            "{what} lands at once: it is final on the tick it ends"
-        );
-        let first = &committed[0].spans()[0];
-        assert_eq!(
-            (first.text(), first.style()),
-            (mark, palette().style(role)),
-            "{what} lands in its own role, with no heat"
+            rows(Held::Cold),
+            rows(Held::Unknown),
+            "whatever the tongs hold ({cols} columns)"
         );
     }
-}
-
-#[test]
-fn with_reduced_motion_the_check_is_final_in_its_own_colour_at_once() {
-    let (s, committed) = after_tool(Motion::Reduced, ToolOutcome::Done { exit: None });
-    assert_eq!(
-        committed[0].spans()[0].style(),
-        palette().style(Role::Ok),
-        "no heat is shown"
-    );
-    assert!(
-        landing_row(&s).is_none(),
-        "and nothing is held in the live region"
-    );
-}
-
-#[test]
-fn a_check_that_is_not_yet_cool_is_final_in_order_when_something_else_commits() {
-    let (mut s, _) = after_tool(Motion::Full, ToolOutcome::Done { exit: Some(0) });
-    event(
-        &mut s,
-        UiEvent::TextDelta {
-            text: "All green.\n\nDone.".to_owned(),
-        },
-    );
-    let committed: Vec<String> = commit(&mut s)
-        .iter()
-        .map(crate::text::Line::plain)
-        .collect();
-    assert_eq!(
-        committed.first().map(String::as_str),
-        Some("✓ shell cargo test parser  3s"),
-        "the answer that follows finds the check already in the scrollback: {committed:?}"
-    );
-    assert_eq!(
-        committed.get(1).map(String::as_str),
-        Some(""),
-        "with the card's blank row between: {committed:?}"
-    );
-}
-
-#[test]
-fn two_checks_that_land_together_each_end_in_their_own_colour() {
-    let mut s = state(COLS, Motion::Full);
-    send(&mut s);
-    for id in [1, 2] {
-        event(
-            &mut s,
-            UiEvent::ToolStarted {
-                id,
-                name: format!("tool{id}"),
-                command: None,
-            },
-        );
-    }
-    at(&mut s, 1_000);
-    commit(&mut s);
-    for id in [1, 2] {
-        event(
-            &mut s,
-            UiEvent::ToolFinished {
-                id,
-                outcome: ToolOutcome::Done { exit: Some(0) },
-                took_ms: None,
-            },
-        );
-    }
-    at(&mut s, 1_000 + 2 * TICK_MS);
-    let committed = commit(&mut s);
-    let marks: Vec<(String, Style)> = committed
-        .iter()
-        .map(|line| (line.plain(), line.spans()[0].style()))
-        .collect();
-    assert_eq!(
-        marks
-            .iter()
-            .map(|(text, _)| text.as_str())
-            .collect::<Vec<_>>(),
-        ["✓ tool1  1s", "✓ tool2  1s"],
-        "both rows are final, in the order they ended: {marks:?}"
-    );
-    assert!(
-        marks
-            .iter()
-            .all(|(_, style)| *style == palette().style(Role::Ok)),
-        "each in its own colour: {marks:?}"
-    );
 }

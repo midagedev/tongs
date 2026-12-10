@@ -19,7 +19,7 @@ use tongs_tui::{
     UiEvent,
 };
 
-use super::{Action, Controller, FRAME_MS, Finish, Opening};
+use super::{Action, Controller, FRAME_MS, Finish, Header, Opening};
 use crate::chat::approver::Ask;
 use crate::chat::keys::Turn;
 use crate::chat::listing::Listing;
@@ -42,12 +42,16 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::with_motion(Motion::Reduced)
+    }
+
+    fn with_motion(motion: Motion) -> Self {
         let mut chat = Controller::new(Config {
             cols: COLS,
             rows: ROWS,
             theme: Theme::Dark,
             depth: Depth::Ansi16,
-            motion: Motion::Reduced,
+            motion,
         });
         chat.clock(Mono(1));
         Self {
@@ -75,7 +79,29 @@ impl Rig {
     }
 
     fn key(&mut self, key: Key) {
-        self.chat.input(Msg::Key(key));
+        self.chat.input(Msg::Key(key), Mono(self.now));
+    }
+
+    /// What the runtime's loop does while it waits on input: each pass reads the clock, draws a frame when one is due,
+    /// and sleeps as long as the controller says; it ends when the controller would sleep on input alone. Returns the
+    /// screen then, and says the terminal was left showing what the UI is (a render now has nothing to write): the last
+    /// frame of every movement was drawn.
+    fn run_until_quiet(&mut self) -> String {
+        for _ in 0..1_000 {
+            self.chat.clock(Mono(self.now));
+            if let Some(bytes) = self.chat.frame(Mono(self.now)) {
+                self.screen.feed(&bytes);
+            }
+            let Some(ms) = self.chat.wait(Mono(self.now)) else {
+                assert!(
+                    self.chat.ui.render().is_empty(),
+                    "the loop went to sleep on input with the terminal one frame behind the UI"
+                );
+                return self.screen.text();
+            };
+            self.now += ms.max(1);
+        }
+        panic!("the clock never goes quiet");
     }
 
     /// Moves the clock `ms` on without drawing.
@@ -85,7 +111,8 @@ impl Rig {
     }
 
     fn typed(&mut self, text: &str) {
-        self.chat.input(Msg::Paste { text: text.into() });
+        self.chat
+            .input(Msg::Paste { text: text.into() }, Mono(self.now));
     }
 
     /// Types `text` a key at a time, as a person does (where [`Rig::typed`] pastes it).
@@ -666,12 +693,12 @@ fn session(n: u8) -> SessionId {
 fn opening(resumed: bool) -> Opening {
     Opening {
         session: session(1),
-        opened: UiEvent::Opened {
+        header: Header {
             model: "m".into(),
             engine: "fake".into(),
             folder: "~/w".into(),
-            held: Held::Empty,
         },
+        held: Held::Empty,
         home: None,
         replay: Replay::default(),
         resumed,
@@ -681,7 +708,12 @@ fn opening(resumed: bool) -> Opening {
 impl Rig {
     /// A rig whose first refresh brought `shown`.
     fn with_tree(shown: Shown) -> Self {
-        let mut rig = Self::new();
+        Self::with_tree_in(Motion::Reduced, shown)
+    }
+
+    /// [`Rig::with_tree`] on a terminal that moves as `motion` says.
+    fn with_tree_in(motion: Motion, shown: Shown) -> Self {
+        let mut rig = Self::with_motion(motion);
         rig.chat.open(opening(false));
         let actions = rig.chat.actions();
         assert!(
@@ -1237,7 +1269,8 @@ fn a_session_opened_from_the_list_owes_nothing_for_a_move_made_in_the_one_it_lef
     }));
     rig.list();
     let chosen = rig.pick(&[2], 0);
-    rig.chat.opened(Ok((chosen, Replay::default())));
+    rig.chat
+        .opened(Ok((chosen, Replay::default(), Held::Empty)));
     rig.chat.actions();
     // Its tree cannot be read, so no resume card owes a row of its own.
     rig.chat.refreshed(Err(SessionError::UnknownHead {
@@ -1397,7 +1430,7 @@ impl Rig {
         self.key(Key::plain(KeyCode::Enter));
         let actions = self.chat.actions();
         match actions.as_slice() {
-            [Action::Open { session }] => *session,
+            [Action::Open { session, .. }] => *session,
             other => panic!("Enter opens the card's session: {other:?}"),
         }
     }
@@ -1411,7 +1444,7 @@ impl Rig {
         self.key(Key::plain(KeyCode::Enter));
         let actions = self.chat.actions();
         match actions.as_slice() {
-            [Action::Open { session }] => *session,
+            [Action::Open { session, .. }] => *session,
             other => panic!("Enter opens the card's session: {other:?}"),
         }
     }
@@ -1440,7 +1473,7 @@ fn ctrl_o_lists_the_other_sessions_and_enter_opens_one_in_this_one_s_place() {
     rig.key(Key::plain(KeyCode::Enter));
     let actions = rig.chat.actions();
     assert!(
-        matches!(actions.as_slice(), [Action::Open { session: chosen }] if *chosen == session(2)),
+        matches!(actions.as_slice(), [Action::Open { session: chosen, .. }] if *chosen == session(2)),
         "Enter opens the selected card's session: {actions:?}"
     );
     // A message sent while it opens waits for it, and goes to it, drawn below its transcript.
@@ -1462,7 +1495,7 @@ fn ctrl_o_lists_the_other_sessions_and_enter_opens_one_in_this_one_s_place() {
         ],
         end: Mono(5),
     };
-    rig.chat.opened(Ok((session(2), transcript)));
+    rig.chat.opened(Ok((session(2), transcript, Held::Empty)));
     let text = rig.draw();
     let at = |what: &str| {
         text.find(what)
@@ -1561,7 +1594,8 @@ fn once_another_session_s_request_was_sent_the_opened_one_s_floors_are_gone() {
     drop(rig.prompts());
     rig.list();
     rig.pick(&[2], 0);
-    rig.chat.opened(Ok((session(2), Replay::default())));
+    rig.chat
+        .opened(Ok((session(2), Replay::default(), Held::Empty)));
     let actions = rig.chat.actions();
     assert!(
         matches!(
@@ -1765,7 +1799,7 @@ fn an_edit_ends_when_another_session_opens_and_a_message_sent_meanwhile_goes_the
         ],
         end: Mono(5),
     };
-    rig.chat.opened(Ok((chosen, transcript)));
+    rig.chat.opened(Ok((chosen, transcript, Held::Empty)));
     let actions = rig.chat.actions();
     assert!(
         matches!(
@@ -1986,7 +2020,8 @@ fn a_quit_key_while_a_session_opens_ends_the_chat_at_once_and_the_late_opening_a
     );
     rig.typed("x");
     rig.key(Key::plain(KeyCode::Enter));
-    rig.chat.opened(Ok((session(2), Replay::default())));
+    rig.chat
+        .opened(Ok((session(2), Replay::default(), Held::Empty)));
     assert!(
         rig.chat.actions().is_empty(),
         "nothing is read or run after the end"
@@ -2184,7 +2219,8 @@ fn a_signal_while_a_session_opens_ends_the_chat_at_once_and_the_late_opening_ask
     rig.pick(&[2], 0);
     rig.chat.signal(Exit::HungUp);
     assert_eq!(rig.chat.ending(), Some(Exit::HungUp), "no run is on");
-    rig.chat.opened(Ok((session(2), Replay::default())));
+    rig.chat
+        .opened(Ok((session(2), Replay::default(), Held::Empty)));
     assert!(
         rig.chat.actions().is_empty(),
         "an opening that lands after the end reads nothing"
@@ -2475,7 +2511,8 @@ fn ctrl_o_typed_while_a_session_opens_lists_beside_the_opened_one_s_first_read()
     rig.pick(&[2], 0);
     rig.key(Key::ctrl('o'));
     assert!(rig.chat.actions().is_empty(), "held while it opens");
-    rig.chat.opened(Ok((session(2), Replay::default())));
+    rig.chat
+        .opened(Ok((session(2), Replay::default(), Held::Empty)));
     let actions = rig.chat.actions();
     assert!(
         matches!(
@@ -2516,10 +2553,11 @@ fn enter_on_a_card_while_the_tree_is_read_opens_once_it_lands() {
             actions = rig.chat.actions();
         }
         assert!(
-            matches!(actions.as_slice(), [Action::Open { session: chosen }] if *chosen == session(2)),
+            matches!(actions.as_slice(), [Action::Open { session: chosen, .. }] if *chosen == session(2)),
             "the card's session opens (landed first: {landed_first}): {actions:?}"
         );
-        rig.chat.opened(Ok((session(2), Replay::default())));
+        rig.chat
+            .opened(Ok((session(2), Replay::default(), Held::Empty)));
         let actions = rig.chat.actions();
         assert!(
             matches!(actions.as_slice(), [Action::Refresh { .. }, Action::Prompt { text, .. }] if text == "hi"),
@@ -2544,7 +2582,7 @@ fn keys_after_ctrl_o_are_the_composer_s_until_the_list_is_on_screen() {
         let text = rig.draw();
         if list_first {
             assert!(
-                matches!(typed.as_slice(), [Action::Open { session: chosen }] if *chosen == session(2)),
+                matches!(typed.as_slice(), [Action::Open { session: chosen, .. }] if *chosen == session(2)),
                 "the list on screen takes the keys: Enter opens its card: {typed:?}"
             );
         } else {
@@ -2898,7 +2936,8 @@ fn tree_keys_typed_while_another_session_opens_reach_neither_the_tree_left_nor_t
             rig.chat.actions().is_empty(),
             "held while it opens ({key:?})"
         );
-        rig.chat.opened(Ok((session(2), Replay::default())));
+        rig.chat
+            .opened(Ok((session(2), Replay::default(), Held::Empty)));
         let at_open = rig.chat.actions();
         assert!(
             matches!(at_open.as_slice(), [Action::Refresh { .. }]),
@@ -2922,7 +2961,8 @@ fn a_tree_opened_as_another_session_opens_shows_only_its_tree_and_enter_acts_on_
     for read_first in [false, true] {
         let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
         rig.opening_two();
-        rig.chat.opened(Ok((session(2), Replay::default())));
+        rig.chat
+            .opened(Ok((session(2), Replay::default(), Held::Empty)));
         drop(rig.chat.actions());
         if read_first {
             rig.chat.refreshed(Ok(session_two_tree()));
@@ -3077,7 +3117,7 @@ fn keys_that_move_in_the_list_pressed_before_it_shows_move_in_it_in_both_orders(
         rig.key(Key::plain(KeyCode::Enter));
         let actions = rig.chat.actions();
         assert!(
-            matches!(actions.as_slice(), [Action::Open { session: chosen }] if *chosen == session(3)),
+            matches!(actions.as_slice(), [Action::Open { session: chosen, .. }] if *chosen == session(3)),
             "↓ moved to the second card (listed first: {listed_first}): {actions:?}"
         );
     }
@@ -3105,7 +3145,7 @@ fn ctrl_o_and_a_key_that_moves_typed_behind_a_switch_show_the_list_moved() {
     rig.key(Key::plain(KeyCode::Enter));
     let actions = rig.chat.actions();
     assert!(
-        matches!(actions.as_slice(), [Action::Open { session: chosen }] if *chosen == session(3)),
+        matches!(actions.as_slice(), [Action::Open { session: chosen, .. }] if *chosen == session(3)),
         "on the card ↓ moved to: {actions:?}"
     );
 }
@@ -3190,7 +3230,8 @@ fn a_quit_key_before_any_held_text_ends_the_chat_as_it_comes() {
             "with {what} held, Ctrl-D on the empty composer ends the chat at once"
         );
         rig.typed("late");
-        rig.chat.opened(Ok((session(2), Replay::default())));
+        rig.chat
+            .opened(Ok((session(2), Replay::default(), Held::Empty)));
         assert!(
             !acts(&rig.chat.actions()),
             "and nothing typed after it goes anywhere"
@@ -3493,9 +3534,25 @@ fn billet(text: &str) -> String {
 }
 
 #[test]
-fn the_tongs_hold_what_the_session_s_card_said_of_the_engine_where_the_chat_opens_another() {
-    for (reread, held) in [(Some(0), "████"), (Some(18_000), "░░░░"), (None, "    ")]
-    {
+fn the_header_and_the_resume_card_of_one_opening_say_what_that_opening_read() {
+    // The list card was priced at Ctrl-O; the open read the session again before Enter's session was opened. The
+    // header and the card are of that opening alone, so each row's header and card agree with the open, not the list.
+    let warm = UiEvent::Resumed {
+        turns: 2,
+        warm: Some(Tokens(8_800)),
+        will_reread: Some(Tokens(0)),
+        seconds: None,
+    };
+    let cold = UiEvent::Resumed {
+        turns: 2,
+        warm: Some(Tokens(0)),
+        will_reread: Some(Tokens(18_000)),
+        seconds: None,
+    };
+    for (listed, opened, card, billet_of, says) in [
+        (Some(0), Held::Cold, cold, "░░░░", "engine cold"),
+        (Some(18_000), Held::Warm, warm, "████", "engine warm"),
+    ] {
         let mut rig = Rig::with_tree(Shown::default());
         assert_eq!(
             billet(&rig.draw()),
@@ -3503,13 +3560,26 @@ fn the_tongs_hold_what_the_session_s_card_said_of_the_engine_where_the_chat_open
             "the chat's own header holds what its opening said: a new session holds nothing"
         );
         rig.list();
-        let chosen = rig.pick_priced(reread);
-        rig.chat.opened(Ok((chosen, Replay::default())));
-        rig.chat.actions();
+        let chosen = rig.pick_priced(listed);
+        rig.chat.opened(Ok((chosen, Replay::default(), opened)));
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Refresh { card: true, .. }]),
+            "the opening asks for its resume card: {actions:?}"
+        );
+        rig.chat.refreshed(Ok(Refreshed {
+            card: Some(card),
+            ..Refreshed::default()
+        }));
+        let text = rig.draw();
         assert_eq!(
-            billet(&rig.draw()),
-            held,
-            "the session opened from a list card priced {reread:?}: its header says what the card said"
+            billet(&text),
+            billet_of,
+            "list card priced {listed:?}, session opened {opened:?}: the header holds the opening's"
+        );
+        assert!(
+            text.contains(says),
+            "and the card says the same, `{says}`:\n{text}"
         );
     }
 }
@@ -3519,18 +3589,136 @@ fn a_chat_that_starts_on_a_reopened_session_draws_the_tongs_as_its_opening_says(
     for (held, billet_of) in [(Held::Warm, "████"), (Held::Cold, "░░░░")] {
         let mut rig = Rig::new();
         let mut opening = opening(true);
-        opening.opened = UiEvent::Opened {
-            model: "m".into(),
-            engine: "fake".into(),
-            folder: "~/w".into(),
-            held,
-        };
+        opening.held = held;
         rig.chat.open(opening);
         rig.chat.actions();
         assert_eq!(
             billet(&rig.draw()),
             billet_of,
             "{held:?}: the first header holds what the start worked out for the session it reopened"
+        );
+    }
+}
+
+/// A turn of 3 s ended well with `usage`, on a rig that moves as `motion` says (and has lost the window's focus when
+/// not `focused`), run until the loop would sleep on input.
+fn turn_of_3s(motion: Motion, focused: bool, usage: Usage, verdict: Verdict) -> String {
+    let mut rig = Rig::with_motion(motion);
+    if !focused {
+        rig.chat.input(Msg::Focus { focused: false }, Mono(rig.now));
+    }
+    rig.send("hello");
+    rig.now += 3_000;
+    rig.core(&delta("Hi."));
+    rig.core(&turn_ended(usage, verdict, answered()));
+    rig.end(Stop::EndTurn);
+    rig.run_until_quiet()
+}
+
+#[test]
+fn the_tick_that_ends_the_cooling_ember_draws_the_words_it_leaves_with_or_without_counts() {
+    // The expectations are written before the run. A turn of 3 s says `done in 3s` once its ember has cooled; the
+    // tick that ends the cooling is the last one the clock is asked for, so its frame is drawn or never. Unfocused,
+    // the ticks are a second apart and the first of them ends it.
+    let silent = || Usage {
+        reused: Reused::NotReported,
+        completion: None,
+    };
+    for focused in [true, false] {
+        let text = turn_of_3s(Motion::Full, focused, silent(), Verdict::NotReported);
+        assert!(
+            text.contains("done in 3s"),
+            "no counts, focused {focused}: the last screen says how long the turn took:\n{text}"
+        );
+        let text = turn_of_3s(Motion::Full, focused, reported(120, 100), Verdict::NoFloor);
+        assert!(
+            text.contains("done in 3s"),
+            "with counts, focused {focused}:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn the_last_screen_of_a_moving_terminal_is_the_screen_of_one_that_does_not_move() {
+    // The meter settles and the ember cools on a terminal that moves; reduced motion draws their end states at once.
+    // Where the clock goes quiet the two terminals show the same thing, as their last frame.
+    for (prompt, cached) in [(120, 100), (130, 120)] {
+        let moving = turn_of_3s(
+            Motion::Full,
+            true,
+            reported(prompt, cached),
+            Verdict::NoFloor,
+        );
+        let still = turn_of_3s(
+            Motion::Reduced,
+            true,
+            reported(prompt, cached),
+            Verdict::NoFloor,
+        );
+        assert_eq!(
+            moving, still,
+            "the meter's and the ember's last frames are the end states"
+        );
+    }
+}
+
+#[test]
+fn the_breadcrumb_glows_for_a_move_and_its_last_frame_is_drawn() {
+    let mut rig = Rig::with_tree_in(Motion::Full, two_turns(&Target::Branch(entry(12))));
+    rig.choose(1, Key::plain(KeyCode::Enter));
+    drop(rig.chat.actions());
+    rig.core(&Event::Branched {
+        head: head("b1"),
+        at: entry(12),
+        entry: entry(13),
+        price: no_floor(),
+    });
+    rig.chat.move_done(Ok(()));
+    drop(rig.chat.actions());
+    rig.chat.refreshed(Ok(Refreshed {
+        shown: at_one(&Target::Branch(entry(12))),
+        ..Refreshed::default()
+    }));
+    rig.chat.clock(Mono(rig.now));
+    assert!(
+        rig.chat.ui.tick_interval().is_some(),
+        "the move lit the breadcrumb: a clock is owed for its glow"
+    );
+    let text = rig.run_until_quiet();
+    assert!(
+        text.contains("switched to turn 1 · one"),
+        "the move is on screen:\n{text}"
+    );
+}
+
+#[test]
+fn a_turn_starts_when_the_person_sent_it_not_at_the_last_tick_before_the_pause() {
+    // The window sleeps on input alone while the person thinks: the UI's clock reads the instant of the key that sent
+    // the message before it applies it. Ten seconds of thought, then Enter, then a turn of 2 s: it took 2 s.
+    for motion in [Motion::Reduced, Motion::Full] {
+        let mut rig = Rig::with_motion(motion);
+        rig.typed("hello");
+        rig.now += 10_000;
+        rig.key(Key::plain(KeyCode::Enter));
+        let prompts = rig.prompts();
+        assert_eq!(prompts.len(), 1, "Enter sends the message: {prompts:?}");
+        rig.core(&Event::RunStarted {
+            how: RunStart::Prompt,
+            engine: engine(),
+        });
+        rig.core(&Event::TurnStarted { turn: 1 });
+        rig.now += 2_000;
+        rig.core(&delta("Hi."));
+        rig.core(&turn_ended(
+            reported(120, 100),
+            Verdict::NoFloor,
+            answered(),
+        ));
+        rig.end(Stop::EndTurn);
+        let text = rig.run_until_quiet();
+        assert!(
+            text.contains("done in 2s"),
+            "{motion:?}: the turn took what it took, not the thought before it:\n{text}"
         );
     }
 }

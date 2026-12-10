@@ -15,7 +15,10 @@ use tongs_core::store::DirStore;
 use tongs_fake::{FakeServer, Profile, Reply};
 use tongs_tui::{Held, Msg, Price, UiEvent};
 
-use super::{Moved, Target, elsewhere, held_by, one_state, refreshed, resume_card, shown};
+use super::{
+    Moved, Target, elsewhere, held_by_price, one_state, refreshed, reopened_held, resume_card,
+    shown,
+};
 
 /// A directory of its own under the system's temporary one, removed at the end.
 struct Dir(PathBuf);
@@ -389,16 +392,72 @@ async fn two_reads_with_a_run_between_them_are_refused_busy_and_two_without_one_
     );
 }
 
+#[test]
+fn the_tongs_hold_warm_only_where_nothing_is_left_to_read_and_nothing_known_is_unknown() {
+    use tongs_core::run::Price as CorePrice;
+    use tongs_core::units::Tokens as CoreTokens;
+    let floor = |floor, reread| CorePrice::Floor {
+        prompt: CoreTokens::new(36),
+        floor: CoreTokens::new(floor),
+        reread: CoreTokens::new(reread),
+        time: None,
+    };
+    // Written before the run: the floor covering the whole prompt leaves nothing to read (warm) while the engine still
+    // holds the session; once it holds another's request the floor is gone and all of the prompt is read (cold); a
+    // tail above the floor is a read (cold); no count is no fact (unknown), whoever holds the engine.
+    for (what, price, engine_holds, expected) in [
+        ("whole prompt cached", Some(floor(36, 0)), true, Held::Warm),
+        (
+            "same, another's request in",
+            Some(floor(36, 0)),
+            false,
+            Held::Cold,
+        ),
+        ("a tail to read", Some(floor(26, 10)), true, Held::Cold),
+        (
+            "not reported",
+            Some(CorePrice::NotReported),
+            true,
+            Held::Unknown,
+        ),
+        (
+            "not reported, elsewhere",
+            Some(CorePrice::NotReported),
+            false,
+            Held::Unknown,
+        ),
+        ("no price", None, true, Held::Unknown),
+    ] {
+        assert_eq!(held_by_price(price, engine_holds), expected, "{what}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_opening_picture_holds_what_the_resume_card_says_of_the_engine() {
-    for (name, reuse) in [
-        ("held-unpriced", None),
-        ("held-priced", Some("live-append:1")),
+    // Measured on the slot fake at the start of this round: the tip of a two-turn session re-reads its answer, so with
+    // the reuse fact the card's price is a count above zero (cold); with no reuse fact the core reports no count
+    // (unknown). Another session's request in the engine takes the floor away: still cold, still unknown.
+    for (name, reuse, engine_holds, expected) in [
+        ("held-tail", Some("live-append:1"), true, Held::Cold),
+        (
+            "held-tail-elsewhere",
+            Some("live-append:1"),
+            false,
+            Held::Cold,
+        ),
+        ("held-unknown", None, true, Held::Unknown),
+        ("held-unknown-elsewhere", None, false, Held::Unknown),
     ] {
         let dir = Dir::new(name);
         let (session, _fake) = two_turns(&dir, reuse, &[]).await;
         let view = session.tree().unwrap();
-        let prices = session.prices().unwrap();
+        let mut prices = session.prices().unwrap();
+        // The refresh's own rule for a session the engine no longer holds.
+        if !engine_holds {
+            for (_, price) in &mut prices {
+                *price = elsewhere(*price);
+            }
+        }
         let UiEvent::Resumed {
             will_reread,
             seconds,
@@ -408,25 +467,24 @@ async fn the_opening_picture_holds_what_the_resume_card_says_of_the_engine() {
             panic!("the resume card is a Resumed event");
         };
         assert_eq!(
-            held_by(&session, true).unwrap(),
             Held::of(Price {
                 reread: will_reread,
                 seconds
-            })
-            .unwrap_or(Held::Empty),
-            "{name}: the picture and the card read one price, so they cannot disagree"
+            }),
+            expected,
+            "{name}: the card's own price reads as the value pinned"
+        );
+        assert_eq!(
+            reopened_held(&session, engine_holds).unwrap(),
+            expected,
+            "{name}: the picture holds the value pinned, and so what the card says"
         );
     }
     let dir = Dir::new("held-none");
     let (session, _fake) = two_turns(&dir, None, &[]).await;
     assert_eq!(
-        held_by(&session, true).unwrap(),
-        Held::Empty,
-        "no reuse fact: the engine's state is unknown, and the picture makes no claim about heat"
-    );
-    assert_eq!(
-        held_by(&session, false).unwrap(),
-        Held::Empty,
-        "a new session holds nothing, whatever its journal says"
+        reopened_held(&session, true).unwrap(),
+        Held::Unknown,
+        "a session that holds turns, with no fact of the engine's state, claims no heat"
     );
 }

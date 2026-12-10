@@ -223,6 +223,13 @@ pub(crate) fn header_cold() -> Vec<Msg> {
     s.msgs
 }
 
+/// A reopened session whose engine state the core does not know.
+pub(crate) fn header_unknown() -> Vec<Msg> {
+    let mut s = Script::new();
+    opened_holding(&mut s, Held::Unknown).wait(400);
+    s.msgs
+}
+
 pub(crate) fn typing_korean() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("한글 입력 테스트")
@@ -566,6 +573,7 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("header", header()),
         ("header_warm", header_warm()),
         ("header_cold", header_cold()),
+        ("header_unknown", header_unknown()),
         ("typing_korean", typing_korean()),
         ("streaming_markdown", streaming_markdown()),
         ("thinking", thinking()),
@@ -775,14 +783,17 @@ pub(crate) fn restored() -> Vec<Msg> {
         will_reread: Some(Tokens(0)),
         seconds: None,
     });
+    // As the chat sends a replay: each answer is a restored turn, after the message it answers.
     s.ev(UiEvent::UserMessage {
         text: "why does the parser test fail?".to_owned(),
     });
+    s.ev(UiEvent::TurnRestored);
     s.text("The parser fails on the **empty input** case.");
     s.ended(Stop::Done);
     s.ev(UiEvent::UserMessage {
         text: "and the docs?".to_owned(),
     });
+    s.ev(UiEvent::TurnRestored);
     s.text("Updated the docs to say so.");
     s.ended(Stop::Done).wait(80);
     s.msgs
@@ -998,23 +1009,28 @@ fn demo_open(s: &mut Script) {
     s.code(KeyCode::Down).wait(600);
     s.code(KeyCode::Up).wait(700);
     s.enter().wait(160);
+    // What the chat sends when the list opens a session: the header with what the engine holds of it (the list said
+    // warm: nothing to re-read), the session's last exchange drawn again from its journal as a restored turn (nothing is
+    // sent again, and no time is said of it), then the read after the opening: the resume card, the tree, the title and
+    // the context.
+    opened_holding(s, Held::Warm);
+    s.ev(UiEvent::UserMessage {
+        text: "wire the new errors through main".to_owned(),
+    });
+    s.ev(UiEvent::TurnRestored);
+    s.text("Done: `main` now returns `Result<(), ParseError>`.");
+    s.ended(Stop::Done);
     s.ev(UiEvent::Resumed {
         turns: 3,
         warm: Some(Tokens(36_000)),
         will_reread: Some(Tokens(0)),
         seconds: None,
     });
+    s.ev(UiEvent::TreeChanged { tree: demo_tree(0) });
     s.ev(UiEvent::SessionTitled {
         title: "fix the empty-input parse".to_owned(),
     });
-    // The session's last exchange comes back as it was, without being sent again.
-    s.ev(UiEvent::UserMessage {
-        text: "wire the new errors through main".to_owned(),
-    });
-    s.text("Done: `main` now returns `Result<(), ParseError>`.");
-    s.ended(Stop::Done);
-    context(s, 36_000);
-    s.ev(UiEvent::TreeChanged { tree: demo_tree(0) }).wait(900);
+    context(s, 36_000).wait(900);
 }
 
 /// The context in use, out of the demo model's window.

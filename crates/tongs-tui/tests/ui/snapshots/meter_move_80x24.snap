@@ -22,7 +22,7 @@ The tests cover the empty input now.
 
 
 
-done in 0s ─────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions                   4.0k ctx · 96% warm
 --
@@ -37,7 +37,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  3: [0..2) ok [2..6) bold [7..21) code [21..27) ash
  7: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [37..44) ash [44..47) faint [50..58) ash [58..61) faint [61..79) ash
  8: [0..2) accent [13..21) ash [21..23) cold [23..26) faint [26..42) ash
-21: [0..10) ash [11..80) faint
+21: [0..80) faint
 22: [0..2) accent+bold
 23: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [65..69) ash [69..72) faint [72..75) accent [75..80) ash
 
@@ -50,6 +50,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  3: [0..2) ok [2..6) bold [7..21) code [21..27) ash
  7: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [37..44) ash [44..47) faint [50..58) ash [58..61) faint [61..79) ash
  8: [0..2) accent [13..21) ash [21..23) cold [23..26) faint [26..42) ash
-21: [0..10) ash [11..80) faint
+21: [0..80) faint
 22: [0..2) accent+bold
 23: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [65..69) ash [69..72) faint [72..75) accent [75..80) ash
