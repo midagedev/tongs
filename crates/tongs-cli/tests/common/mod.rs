@@ -77,16 +77,48 @@ impl Ran {
     }
 }
 
+/// How a run of the binary is set up beyond its arguments and variables.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Setup<'a> {
+    /// The folder it runs in; `None` is the test's own.
+    pub(crate) dir: Option<&'a Path>,
+    /// What its standard input holds, as a file read to its end; `None` is an input that is empty and closed.
+    pub(crate) stdin: Option<&'a [u8]>,
+}
+
 /// Runs `tongs` with `args` and `vars` added to its environment, killing it after `deadline`.
 pub(crate) async fn tongs(deadline: Duration, args: &[&OsStr], vars: &[(&str, &str)]) -> Res<Ran> {
+    tongs_with(deadline, args, vars, Setup::default()).await
+}
+
+/// [`tongs`] in the folder and with the standard input `setup` gives. The input is a regular file, so it is not a
+/// terminal and it ends where the bytes do.
+pub(crate) async fn tongs_with(
+    deadline: Duration,
+    args: &[&OsStr],
+    vars: &[(&str, &str)],
+    setup: Setup<'_>,
+) -> Res<Ran> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
     command.args(args);
     for name in CLEARED {
         command.env_remove(name);
     }
+    if let Some(dir) = setup.dir {
+        command.current_dir(dir);
+    }
+    let input = Tmp::new()?;
+    let stdin = match setup.stdin {
+        Some(bytes) => {
+            let path = input.path().join("stdin");
+            fs::write(&path, bytes)?;
+            Stdio::from(fs::File::open(&path)?)
+        }
+        None => Stdio::null(),
+    };
     command
         .envs(vars.iter().copied())
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);

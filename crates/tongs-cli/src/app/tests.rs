@@ -1,12 +1,15 @@
 //! The command up to the network: what it prints and the exit code it gives for everything that can be refused before
 //! a server is asked anything. The runs against a server are in `tests/`.
 
+pub(crate) mod dir;
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use super::{VERSION, execute};
+use super::input::{Input, STDIN_LIMIT};
+use super::{VERSION, execute, execute_with};
 use crate::exit::Exit;
 use crate::state_dir::Os;
 
@@ -38,6 +41,25 @@ fn run_with(line: &[OsString], vars: &[(&str, &str)]) -> Ran {
 
 fn run(line: &str) -> Ran {
     run_with(&words(line), &[("HOME", "/home/test")])
+}
+
+/// `line` (split at blanks) run with `input` as its standard input; `extra` more arguments are added whole.
+fn run_input(line: &str, extra: &[&str], input: Input<'_>) -> Ran {
+    let mut arguments = words(line);
+    arguments.extend(extra.iter().map(OsString::from));
+    let env = |name: &str| (name == "HOME").then(|| OsString::from("/home/test"));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = execute_with(&arguments, &env, Os::Unix, input, &mut out, &mut err);
+    Ran {
+        exit,
+        out: String::from_utf8_lossy(&out).into_owned(),
+        err: String::from_utf8_lossy(&err).into_owned(),
+    }
+}
+
+/// A standard input that holds `bytes`.
+fn piped(bytes: &[u8]) -> Input<'_> {
+    Input::Piped(Box::new(bytes))
 }
 
 /// A script file that is removed when it goes out of scope.
@@ -95,6 +117,19 @@ fn a_refusal_is_one_line_on_stderr_with_its_exit_code() {
         ("", "no_command", Exit::Usage),
         ("fetch", "unknown_command", Exit::Usage),
         ("run --script x", "missing_flag", Exit::Usage),
+        ("run", "nothing_to_run", Exit::Usage),
+        (
+            "run --endpoint http://127.0.0.1:9",
+            "nothing_to_run",
+            Exit::Usage,
+        ),
+        (
+            "run --endpoint http://127.0.0.1:9 --script x -p y",
+            "conflicting_flags",
+            Exit::Usage,
+        ),
+        ("chat --continue --new", "conflicting_flags", Exit::Usage),
+        ("chat -c --session 0a", "conflicting_flags", Exit::Usage),
     ] {
         let ran = run(line);
         assert_eq!(ran.exit, exit, "{line}");
@@ -417,5 +452,87 @@ fn tongs_config_prints_to_stdout_and_exits_zero_with_no_file() {
         ),
         "{}",
         ran.out
+    );
+}
+
+/// A closed port: a run that reached it would be `unavailable`, so a refusal before it was made before the network.
+const CLOSED: &str = "run --endpoint http://127.0.0.1:9";
+
+#[test]
+fn an_empty_prompt_is_a_usage_error_before_the_network_whether_or_not_a_pipe_is_there() {
+    for input in [Input::Terminal, piped(b""), piped(b"  \n")] {
+        let ran = run_input(CLOSED, &["-p", ""], input);
+        assert_eq!(ran.exit, Exit::Usage, "{}", ran.err);
+        assert!(ran.err.starts_with("tongs: empty_prompt: "), "{}", ran.err);
+        assert_eq!(ran.out, "");
+    }
+}
+
+#[test]
+fn a_piped_input_that_is_too_large_or_not_utf8_is_refused_by_name_before_the_network() {
+    let over = vec![b'a'; usize::try_from(STDIN_LIMIT).unwrap_or(usize::MAX) + 1];
+    let ran = run_input(CLOSED, &["-p", "review"], piped(&over));
+    assert_eq!(ran.exit, Exit::BadScript);
+    assert!(
+        ran.err.starts_with("tongs: stdin_too_large: "),
+        "{}",
+        ran.err
+    );
+    let ran = run_input(CLOSED, &["--prompt", "review"], piped(&[b'a', 0xff]));
+    assert_eq!(ran.exit, Exit::BadScript);
+    assert!(
+        ran.err.starts_with("tongs: stdin_not_utf8: ") && ran.err.contains("offset 1"),
+        "{}",
+        ran.err
+    );
+}
+
+#[test]
+fn a_prompt_with_a_good_pipe_goes_on_to_the_network() {
+    for input in [Input::Terminal, piped(b""), piped(b"diff text")] {
+        let ran = run_input(
+            CLOSED,
+            &["-p", "review this", "--state-dir", "/nonexistent/state"],
+            input,
+        );
+        assert!(
+            ran.err.starts_with("tongs: connect: "),
+            "the run is past the prompt and refused where the server is asked: {}",
+            ran.err
+        );
+    }
+}
+
+#[test]
+fn the_pipe_is_never_read_when_the_run_is_a_script_or_has_no_endpoint() {
+    /// Fails the test if it is read at all.
+    struct Untouched;
+    impl std::io::Read for Untouched {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            panic!("standard input was read")
+        }
+    }
+    let file = ScriptFile::new("usre hi\n");
+    let ran = run_input(
+        &format!("{CLOSED} --script {}", file.path()),
+        &[],
+        Input::Piped(Box::new(Untouched)),
+    );
+    assert_eq!(
+        ran.exit,
+        Exit::BadScript,
+        "a script is run from its file: {}",
+        ran.err
+    );
+    assert!(
+        ran.err.starts_with("tongs: unknown_directive: "),
+        "{}",
+        ran.err
+    );
+    let ran = run_input("run", &["-p", "x"], Input::Piped(Box::new(Untouched)));
+    assert!(
+        ran.err.starts_with("tongs: missing_flag: --endpoint"),
+        "the address is checked before standard input is read: {}",
+        ran.err
     );
 }

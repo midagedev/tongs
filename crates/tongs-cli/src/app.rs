@@ -1,9 +1,15 @@
 //! The command: arguments in, one of the four things out (a version, a help text, a script played, a chat), and the
 //! [`Exit`] the process ends with. Everything that can fail is a [`Failure`]; `main` prints it and ends the process.
 //!
-//! The order is the order of cheapness, what the person typed first: the arguments, the config file, the script, the
-//! reuse fact, the key, the endpoint, the state directory, and only then the network. A typo is named before the
-//! server is asked anything.
+//! The order is the order of cheapness, what the person typed first: the arguments, the config file, the script (or the
+//! prompt, with the standard input that goes with it), the project file, the reuse fact, the key, the endpoint, the
+//! state directory, and only then the network. A typo is named before the server is asked anything.
+//!
+//! - [`input`]: the prompt of `tongs run -p`, with the standard input that goes with it.
+//! - [`project`]: the project's instruction file, which a new session's system text is made from.
+
+pub(crate) mod input;
+pub(crate) mod project;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -19,11 +25,13 @@ use tongs_core::ids::RandomIds;
 use tongs_core::run::{Harness, HarnessConfig, SessionSpec};
 use tongs_core::store::DirStore;
 
-use crate::args::{self, Command, RunArgs, Topic};
+use self::input::{Input, Prompt};
+use self::project::Project;
+use crate::args::{self, Command, RunArgs, RunSource, Topic};
 use crate::config::{self, Origin, Resolved, Setting};
 use crate::exit::Exit;
-use crate::failure::{Failure, KeyError};
-use crate::player::{self, Printer};
+use crate::failure::{Failure, KeyError, Played};
+use crate::player::{self, Lines, Printer};
 use crate::script::{self, Script};
 use crate::state_dir::{self, Os};
 use crate::{chat, eventlog, help, sessions};
@@ -38,7 +46,7 @@ pub(crate) const SESSIONS: &str = "sessions";
 pub(crate) type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 
 /// Runs the command on its arguments (without the program name), writing the answer to `out` and, with `--events`,
-/// the event log to `err`. A failure is written to `err` as `tongs: <failure>`.
+/// the event log to `err`. A failure is written to `err` as `tongs: <failure>`. The standard input is this process's.
 pub(crate) fn execute(
     arguments: &[OsString],
     env: Env<'_>,
@@ -46,7 +54,19 @@ pub(crate) fn execute(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Exit {
-    match command(arguments, env, os, out, err) {
+    execute_with(arguments, env, os, Input::host(), out, err)
+}
+
+/// [`execute`] with the standard input handed in, so that a test runs a prompt without a process's real input.
+pub(crate) fn execute_with(
+    arguments: &[OsString],
+    env: Env<'_>,
+    os: Os,
+    input: Input<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Exit {
+    match command(arguments, env, os, input, out, err) {
         Ok(exit) => exit,
         Err(failure) => {
             // R4 reason: if standard error itself is closed there is nowhere to say so; the exit code still tells.
@@ -60,6 +80,7 @@ fn command(
     arguments: &[OsString],
     env: Env<'_>,
     os: Os,
+    input: Input<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Exit, Failure> {
@@ -70,7 +91,7 @@ fn command(
         Command::Help(Topic::Chat) => help::chat(VERSION),
         Command::Help(Topic::Sessions) => help::sessions(VERSION),
         Command::Help(Topic::Config) => help::config(VERSION),
-        Command::Run(args) => return run(&args, env, os, out, err).map(|()| Exit::Ok),
+        Command::Run(args) => return run(&args, env, os, input, out, err).map(|()| Exit::Ok),
         Command::Chat(args) => return chat::chat(&args, env, os, out),
         Command::Sessions(args) => return sessions::list(&args, env, os, out),
         Command::Config(args) => return config::show(&args, env, os, out),
@@ -164,10 +185,33 @@ pub(crate) fn engine_config(
     Ok((facts, config))
 }
 
+/// What `tongs run` plays, and where its output goes: a script file as one line a model turn on stdout, or one prompt
+/// as the answer on stdout and its line on stderr. Blocking IO (the file, the standard input), done before the runtime
+/// starts (R19).
+fn load_source(source: &RunSource, input: Input<'_>) -> Result<(Script, Played), Failure> {
+    match source {
+        RunSource::Script(path) => Ok((load_script(path)?, Played::Script(path.clone()))),
+        RunSource::Prompt(typed) => {
+            let prompt = Prompt::compose(typed, input).map_err(Failure::Prompt)?;
+            Ok((Script::prompt(prompt.into_text()), Played::Prompt))
+        }
+    }
+}
+
+/// How the output is laid out: a prompt's answer is what a person asked for, so it is always shown and its line is
+/// moved aside; a script's output is the lines, and the text only with `--show`.
+fn layout(args: &RunArgs) -> (bool, Lines) {
+    match args.source {
+        RunSource::Script(_) => (args.show, Lines::Stdout),
+        RunSource::Prompt(_) => (true, Lines::Stderr),
+    }
+}
+
 fn run(
     args: &RunArgs,
     env: Env<'_>,
     os: Os,
+    input: Input<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), Failure> {
@@ -177,7 +221,10 @@ fn run(
     if settings.endpoint.is_none() {
         return Err(Failure::Args(args::missing_endpoint()));
     }
-    let script = load_script(&args.script)?;
+    let (script, played) = load_source(&args.source, input)?;
+    // `tongs run` has no `--work`: its work folder is the current directory, where the project file is looked for.
+    let folder = std::env::current_dir().map_err(Failure::CurrentDir)?;
+    let project = Project::read(args.project, &folder).map_err(Failure::ProjectFile)?;
     let (facts, config) = engine_config(&settings, env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
@@ -185,7 +232,8 @@ fn run(
         .enable_all()
         .build()
         .map_err(Failure::Runtime)?;
-    let mut printer = Printer::new(out, err, args.show, args.events);
+    let (show, lines) = layout(args);
+    let mut printer = Printer::new(out, err, show, args.events, lines);
     runtime.block_on(async {
         let engine = OpenAi::connect(config).await.map_err(Failure::Connect)?;
         let id = engine.id().clone();
@@ -201,8 +249,8 @@ fn run(
         )
         .map_err(Failure::Config)?;
         let mut spec = SessionSpec::new().engine(id);
-        if let Some(system) = &script.system {
-            spec = spec.system(system.as_str());
+        if let Some(system) = project.system_text(script.system.as_deref()) {
+            spec = spec.system(system);
         }
         if let Some(settings) = script.settings.clone() {
             spec = spec.settings(settings);
@@ -211,17 +259,17 @@ fn run(
         printer
             .log(&eventlog::session_line(&session.id(), &journal))
             .map_err(|error| Failure::Play {
-                path: args.script.clone(),
+                played: played.clone(),
                 error: Box::new(error),
             })?;
         player::play(&session, &script, &mut printer)
             .await
             .map_err(|error| Failure::Play {
-                path: args.script.clone(),
+                played,
                 error: Box::new(error),
             })
     })
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

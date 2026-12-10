@@ -14,7 +14,8 @@
 //! | `resume` | a run that sends the path's last request again (`resume_run`) |
 //!
 //! This module reads text and knows nothing of the command line, the files or the harness: a host that runs scripts
-//! some other way (the live gate) reads the same type.
+//! some other way (the live gate) reads the same type. `tongs run -p` makes the same type from one prompt
+//! ([`Script::prompt`]), so a prompt is played by the code that plays a script.
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -55,15 +56,38 @@ pub(crate) enum Input {
     Resume,
 }
 
+/// Where a run comes from: what a refusal that ends it points to, and what that source can say about the run. Only a
+/// line of a script file can be preceded by a `cancel`, so only that variant holds one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// A line of the script file.
+    Line {
+        /// The line the run's directive is on, counted from 1.
+        number: usize,
+        /// The deltas after which the token fires, when a `cancel` line named some.
+        cancel_after: Option<NonZeroU32>,
+    },
+    /// The one prompt of `tongs run --prompt`.
+    Prompt,
+}
+
+impl Place {
+    /// The deltas after which the run's token fires: what a `cancel` line before it said, and nothing for a prompt.
+    pub(crate) const fn cancel_after(&self) -> Option<NonZeroU32> {
+        match self {
+            Self::Line { cancel_after, .. } => *cancel_after,
+            Self::Prompt => None,
+        }
+    }
+}
+
 /// One run of the script.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Run {
-    /// The line the run's directive is on, counted from 1.
-    pub(crate) line: usize,
+    /// Where the run comes from.
+    pub(crate) at: Place,
     /// What the run starts from.
     pub(crate) input: Input,
-    /// The deltas after which the token fires, when a `cancel` line named some.
-    pub(crate) cancel_after: Option<NonZeroU32>,
 }
 
 /// A parsed script.
@@ -75,6 +99,20 @@ pub(crate) struct Script {
     pub(crate) settings: Option<RenderSettings>,
     /// The runs, in order; at least one.
     pub(crate) runs: Vec<Run>,
+}
+
+impl Script {
+    /// The script of one prompt: one run of `text` as the user's turn, no system text, no settings and no `cancel`.
+    pub(crate) fn prompt(text: String) -> Self {
+        Self {
+            system: None,
+            settings: None,
+            runs: vec![Run {
+                at: Place::Prompt,
+                input: Input::User(text),
+            }],
+        }
+    }
 }
 
 /// Why a script is not one `tongs run` can run. Every variant but `Empty` carries the line it was found on.
@@ -374,9 +412,11 @@ impl Draft {
     fn run(&mut self, line: usize, input: Input) {
         let cancel_after = self.pending.take().map(|(_, count)| count);
         self.runs.push(Run {
-            line,
+            at: Place::Line {
+                number: line,
+                cancel_after,
+            },
             input,
-            cancel_after,
         });
     }
 

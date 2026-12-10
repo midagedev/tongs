@@ -1,9 +1,12 @@
 //! `tongs sessions list`: one line a session of the state directory, read without its lock (design §11.2), as
-//! `Harness::sessions` reads them but with no engine to connect to.
+//! `Harness::sessions` reads them but with no engine to connect to; and the one rule that says which session
+//! `tongs chat --continue` goes on from, made from the same reading.
 
+use std::cmp::Reverse;
 use std::io::Write;
 use std::path::Path;
 
+use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
 use tongs_core::store::{DirStore, Store};
 use tongs_core::tree::{Listed, SessionCard};
@@ -36,18 +39,57 @@ pub(crate) fn list(
         .build()
         .map_err(Failure::Runtime)?;
     let listed = runtime.block_on(read(&state.join(SESSIONS)))?;
-    // A session that never asked anything has nothing to go back to: it is not listed (an unreadable one is, by name).
-    for session in listed
-        .iter()
-        .filter(|listed| !matches!(&listed.card, Ok(card) if card.turns == 0))
-    {
+    for session in listed.iter().filter(|listed| is_listed(listed)) {
         writeln!(out, "{}", line(session)).map_err(Failure::Output)?;
     }
     Ok(Exit::Ok)
 }
 
+/// Whether a session has anything to go back to: it was asked something.
+const fn has_turns(card: &SessionCard) -> bool {
+    card.turns > 0
+}
+
+/// Whether `tongs sessions` lists `session`. One that never asked anything has nothing to go back to and is not listed;
+/// one whose journal cannot be read is, by name.
+fn is_listed(session: &Listed) -> bool {
+    match &session.card {
+        Ok(card) => has_turns(card),
+        Err(_) => true,
+    }
+}
+
+/// The session `tongs chat --continue` goes on from: the one whose journal's last whole entry is the newest, as the
+/// `LAST-ACTIVITY` column of `tongs sessions` and the chat's session list say. The journal's own time, not the file's
+/// modification time: a copy, a restore or a sync moves a file's time without anyone having used the session, and the
+/// time a journal records is what the list shows, so the flag and the list name the same session. The choice is made
+/// on the sessions' own data and never on the order they are given in or on any clock: the newest time wins, and of
+/// two sessions with the same time (a millisecond is the journal's resolution) the one with the smaller session id,
+/// which is the one `tongs sessions` lists first. Ids are unique, so the rule never ties. Only a session with turns
+/// can be it: one that asked nothing has nothing to go back to, and one whose journal cannot be read has no time.
+///
+/// # Errors
+///
+/// [`Failure::NoSessionToContinue`] when none is left, with how many journals could not be read.
+pub(crate) fn latest(listed: &[Listed]) -> Result<SessionId, Failure> {
+    listed
+        .iter()
+        .filter_map(|session| match &session.card {
+            Ok(card) if has_turns(card) => Some(card),
+            Ok(_) | Err(_) => None,
+        })
+        .min_by_key(|card| (Reverse(card.last_activity), card.session))
+        .map(|card| card.session)
+        .ok_or_else(|| Failure::NoSessionToContinue {
+            unreadable: listed
+                .iter()
+                .filter(|session| session.card.is_err())
+                .count(),
+        })
+}
+
 /// Every session of the journals under `root`, with its card or why it could not be read.
-async fn read(root: &Path) -> Result<Vec<Listed>, Failure> {
+pub(crate) async fn read(root: &Path) -> Result<Vec<Listed>, Failure> {
     let store = DirStore::new(root);
     let ids = store.list().await.map_err(Failure::List)?;
     let mut listed = Vec::with_capacity(ids.len());

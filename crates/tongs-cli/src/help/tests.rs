@@ -4,12 +4,13 @@ use std::str::FromStr;
 
 use tongs_core::facts::ReuseModel;
 
-use super::{REUSE_FORMS, chat, config, run, top};
+use super::{REUSE_FORMS, WIDTH, chat, config, paragraph, run, top};
 
 /// What `tongs run --help` must name, written out by hand.
-const FLAGS: [&str; 12] = [
+const FLAGS: [&str; 14] = [
     "--endpoint URL",
     "--script FILE",
+    "-p, --prompt TEXT",
     "--engine NAME",
     "--config FILE",
     "--model NAME",
@@ -19,6 +20,7 @@ const FLAGS: [&str; 12] = [
     "--key-env NAME",
     "--show",
     "--events",
+    "--no-project-file",
     "-h, --help",
 ];
 
@@ -85,32 +87,38 @@ const VERDICTS: [&str; 6] = [
 ];
 
 #[test]
-fn run_help_names_every_flag_and_marks_the_required_ones() {
+fn run_help_names_every_flag_and_marks_none_as_required() {
     let text = run("0.0.0");
     for flag in FLAGS {
         assert!(text.contains(flag), "--help lacks `{flag}`:\n{text}");
     }
+    let marked: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            let row = line.trim_start();
+            (row.starts_with("--") || row.starts_with("-p,")) && row.contains("(required)")
+        })
+        .collect();
+    assert!(
+        marked.is_empty(),
+        "no flag is required: the script and the prompt are one of two, and the address may come from elsewhere: {marked:?}"
+    );
     let row_of = |flag: &str| {
         text.lines()
             .find(|line| line.trim_start().starts_with(flag))
             .unwrap_or_default()
             .to_owned()
     };
-    assert!(
-        row_of("--script FILE").contains("(required)"),
-        "{}",
-        row_of("--script FILE")
-    );
     let endpoint = row_of("--endpoint URL");
     assert!(
-        !endpoint.contains("(required)") && endpoint.contains("required unless $TONGS_ENDPOINT"),
+        endpoint.contains("required unless $TONGS_ENDPOINT"),
         "the address may come from the environment or an engine, and the row says so: {endpoint}"
     );
-    let optional = text
-        .lines()
-        .find(|line| line.trim_start().starts_with("--model NAME"))
-        .unwrap_or_default();
-    assert!(!optional.contains("(required)"), "{optional}");
+    let script = row_of("--script FILE");
+    assert!(
+        script.contains("--prompt") && script.contains("not both"),
+        "the script's row says it excludes the prompt: {script}"
+    );
 }
 
 #[test]
@@ -199,8 +207,12 @@ fn the_top_help_points_to_run_and_lists_the_exit_codes() {
     let text = top("0.0.0");
     assert!(text.starts_with("tongs 0.0.0:"), "{text}");
     assert!(
-        text.contains("tongs run --endpoint URL --script FILE"),
+        text.contains("tongs run --endpoint URL (--script FILE | -p TEXT)"),
         "{text}"
+    );
+    assert!(
+        text.contains("tongs chat [--endpoint URL] [-c]"),
+        "the top help shows the one-letter way to continue: {text}"
     );
     assert!(
         text.contains("tongs run --help"),
@@ -288,4 +300,109 @@ fn a_help_text_is_plain_text_a_terminal_can_wrap() {
             "only the dash of the refusal shape is not ASCII"
         );
     }
+}
+
+#[test]
+fn the_run_help_states_the_prompt_rules_with_the_limit_the_code_runs_on() {
+    let text = run("0.0.0");
+    // The paragraph is word-wrapped, so each rule is looked for as words in order, not as one line.
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for rule in [
+        "-p TEXT (--prompt TEXT) runs one user turn with no script file",
+        "give it or --script, not both",
+        "The answer's text goes to stdout as it streams (--show is implied)",
+        "the outcome line goes to stderr",
+        "When standard input is not a terminal it is read to its end, up to 1048576 bytes",
+        "refused as stdin_too_large",
+        "put after the text with a blank line between",
+        "`git diff | tongs run -p \"review this\"`",
+        "`< /dev/null`",
+        "A script is never given standard input",
+        "An empty prompt is exit 64",
+    ] {
+        assert!(
+            flat.contains(rule),
+            "`tongs run --help` lacks `{rule}`:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn both_helps_state_the_project_file_rules_with_the_name_and_limit_the_code_runs_on() {
+    for (name, text) in [("run", run("0.0.0")), ("chat", chat("0.0.0"))] {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for rule in [
+            "tongs reads AGENTS.md from the root of the work folder",
+            "makes its text the system text, as it is",
+            "Only that one name is read: no CLAUDE.md, no parent folder's file, no file in your home folder",
+            "A file over 32768 bytes, or one that is not UTF-8, is refused by name and never cut",
+            "no file is no refusal",
+            "--no-project-file does not look for it",
+            "`tongs config` prints a `project_file` line",
+        ] {
+            assert!(
+                flat.contains(rule),
+                "`tongs {name} --help` lacks `{rule}`:\n{text}"
+            );
+        }
+    }
+    let flat = |text: String| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat(run("0.0.0")).contains(
+            "A script's own `system` line comes after the file's text, with a blank line between"
+        ),
+        "the order of the file and a script's own system text"
+    );
+    assert!(
+        flat(chat("0.0.0")).contains(
+            "Only a new session reads it: --session and --continue keep the system text their journal holds"
+        ),
+        "a reopened session does not read it"
+    );
+}
+
+#[test]
+fn the_chat_help_says_which_session_continue_goes_on_from() {
+    let text = chat("0.0.0");
+    assert!(text.contains("-c, --continue"), "the flag row: {text}");
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for rule in [
+        "continue: -c (--continue) reopens the session used last, as --session ID would",
+        "the LAST-ACTIVITY column of `tongs sessions`",
+        "passed over",
+        "no_session_to_continue (exit 64)",
+        "cannot be combined with --session or --new (exit 64)",
+    ] {
+        assert!(
+            flat.contains(rule),
+            "`tongs chat --help` lacks `{rule}`:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn a_paragraph_is_wrapped_at_the_width_without_trailing_blanks_and_ends_in_a_blank_line() {
+    let words: Vec<String> = (0..60).map(|n| format!("word{n}")).collect();
+    let mut out = String::new();
+    paragraph(&mut out, &words.join("  \n "));
+    assert!(out.ends_with("\n\n"), "a blank line closes it");
+    let lines: Vec<&str> = out.trim_end().lines().collect();
+    assert!(lines.len() > 1, "it was wrapped");
+    for line in &lines {
+        assert!(line.chars().count() <= WIDTH, "{line}");
+        assert!(!line.ends_with(' ') && !line.starts_with(' '), "{line:?}");
+    }
+    assert_eq!(
+        lines.join(" "),
+        words.join(" "),
+        "every word, once, in order, with single blanks"
+    );
+    let mut long = String::new();
+    let word = "x".repeat(WIDTH + 20);
+    paragraph(&mut long, &format!("a {word} b"));
+    assert_eq!(
+        long,
+        format!("a\n{word}\nb\n\n"),
+        "a word longer than the width has a line of its own"
+    );
 }

@@ -16,12 +16,13 @@ use tongs_core::store::StoreError;
 use tongs_core::tools::ToolError;
 use tongs_core::workfolder::WorkFolderError;
 
+use crate::app::{input, project};
 use crate::args::ArgError;
 use crate::chat::ChatError;
 use crate::config::{self, ENDPOINT_VAR, Origin};
 use crate::exit::Exit;
 use crate::player::PlayError;
-use crate::script::ScriptError;
+use crate::script::{Place, ScriptError};
 use crate::state_dir::NoStateDir;
 
 /// Why the key named by `--key-env` cannot be used.
@@ -61,6 +62,38 @@ impl fmt::Display for KeyError {
 
 impl std::error::Error for KeyError {}
 
+/// What `tongs run` was playing when a run ended in a refusal: the words a refusal uses to say where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Played {
+    /// A script file.
+    Script(PathBuf),
+    /// The one prompt of `--prompt`.
+    Prompt,
+}
+
+impl Played {
+    /// Where the run at `at` is, as a refusal says it: `script FILE, line N`, or `the prompt`. `Played` and `Place` are
+    /// made together from one `RunSource` (`app::load_source`), so a line of a prompt or the prompt of a script file
+    /// does not come; the two combinations that never come still read as the truth.
+    fn at(&self, at: Place) -> String {
+        match at {
+            Place::Line { number, .. } => self.line(number),
+            Place::Prompt => match self {
+                Self::Script(path) => format!("script {}, its prompt", path.display()),
+                Self::Prompt => "the prompt".to_owned(),
+            },
+        }
+    }
+
+    /// Where line `number` is.
+    fn line(&self, number: usize) -> String {
+        match self {
+            Self::Script(path) => format!("script {}, line {number}", path.display()),
+            Self::Prompt => format!("the prompt, line {number}"),
+        }
+    }
+}
+
 /// Why the command did not finish.
 #[derive(Debug)]
 pub(crate) enum Failure {
@@ -90,9 +123,13 @@ pub(crate) enum Failure {
     Config(ConfigError),
     /// The session could not be made.
     Session(SessionError),
-    /// The script stopped before its last run ended.
+    /// The standard input or the text of `--prompt` makes no prompt to run.
+    Prompt(input::Error),
+    /// The project's instruction file is there and cannot be used.
+    ProjectFile(project::Error),
+    /// The script, or the prompt, stopped before its last run ended.
     Play {
-        path: PathBuf,
+        played: Played,
         error: Box<PlayError>,
     },
     /// The output cannot be written.
@@ -115,6 +152,8 @@ pub(crate) enum Failure {
     Open(SessionError),
     /// The state directory's sessions could not be listed.
     List(StoreError),
+    /// `--continue` found no session to go on from: `unreadable` journals could not be read, and no other holds a turn.
+    NoSessionToContinue { unreadable: usize },
     /// Standard input or output is not a terminal.
     NotATerminal,
     /// The chat failed after it took the terminal.
@@ -202,7 +241,8 @@ impl Failure {
             | Self::NoEndpoint
             | Self::Theme { .. }
             | Self::SessionId(_)
-            | Self::Work(_) => Exit::Usage,
+            | Self::Work(_)
+            | Self::NoSessionToContinue { .. } => Exit::Usage,
             Self::StateDir(_) | Self::Key(_) | Self::CurrentDir(_) | Self::NotATerminal => {
                 Exit::Config
             }
@@ -218,6 +258,8 @@ impl Failure {
                 | SessionError::HeadExists { .. },
             ) => Exit::BadScript,
             Self::ConfigFile(error) => error.exit(),
+            Self::Prompt(error) => error.exit(),
+            Self::ProjectFile(error) => error.exit(),
             Self::Endpoint { error, .. } => of_setup(error),
             Self::Connect(error) => of_connect(error),
             // The spec `tongs run` builds lists no tools, so a tool list that cannot be made is a defect in tongs, and so
@@ -310,9 +352,23 @@ impl fmt::Display for Failure {
             Self::Config(error) => error.fmt(f),
             Self::Session(error) | Self::Open(error) => error.fmt(f),
             Self::List(error) => write!(f, "{error} — check the state directory (--state-dir)"),
-            Self::Play { path, error } => match &**error {
+            Self::Prompt(error) => error.fmt(f),
+            Self::ProjectFile(error) => error.fmt(f),
+            Self::NoSessionToContinue { unreadable } => {
+                f.write_str("no_session_to_continue: the state directory holds no session to continue")?;
+                if *unreadable > 0 {
+                    let (count, noun) = if *unreadable == 1 {
+                        ("one", "journal")
+                    } else {
+                        (&*unreadable.to_string(), "journals")
+                    };
+                    write!(f, " ({count} {noun} could not be read; `tongs sessions` says why)")?;
+                }
+                f.write_str(" — start one with `tongs chat`, and `tongs chat --continue` goes on from it")
+            }
+            Self::Play { played, error } => match &**error {
                 PlayError::Run {
-                    line,
+                    at,
                     error:
                         RunError::Engine(EngineError::Http {
                             status: status @ (401 | 403),
@@ -321,13 +377,11 @@ impl fmt::Display for Failure {
                         }),
                 } => write!(
                     f,
-                    "http_{status}: the server refused the key: {} (script {}, line {line}) — set the variable that holds the key and pass its name with --key-env NAME",
+                    "http_{status}: the server refused the key: {} ({}) — set the variable that holds the key and pass its name with --key-env NAME",
                     error.message,
-                    path.display()
+                    played.at(*at)
                 ),
-                PlayError::Run { line, error } => {
-                    write!(f, "{error} (script {}, line {line})", path.display())
-                }
+                PlayError::Run { at, error } => write!(f, "{error} ({})", played.at(*at)),
                 PlayError::Output(error) => f.write_str(&output_failed(error)),
                 PlayError::Lagged { dropped } => write!(
                     f,
@@ -335,16 +389,17 @@ impl fmt::Display for Failure {
                 ),
                 PlayError::CancelNotReached { line, after, seen } => write!(
                     f,
-                    "cancel_not_reached: {} line {line}: the run ended after {seen} deltas, before `cancel {after}` fired — use a smaller count, or a prompt with a longer answer",
-                    path.display()
+                    "cancel_not_reached: {}: the run ended after {seen} deltas, before `cancel {after}` fired — use a smaller count, or a prompt with a longer answer",
+                    played.line(*line)
                 ),
                 PlayError::Task(error) => write!(
                     f,
                     "internal: the run's task failed: {error} — this is a defect in tongs; report it"
                 ),
-                PlayError::RunVanished { line } => write!(
+                PlayError::RunVanished { at } => write!(
                     f,
-                    "internal: the run of script line {line} vanished before it ended — this is a defect in tongs; report it"
+                    "internal: the run at {} vanished before it ended — this is a defect in tongs; report it",
+                    played.at(*at)
                 ),
             },
             Self::Output(error) => f.write_str(&output_failed(error)),

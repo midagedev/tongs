@@ -2,8 +2,9 @@
 //! transcript stays in the terminal's scrollback.
 //!
 //! Everything that can be refused is refused before the terminal is taken, cheapest first: the flags, the config file,
-//! the theme, the endpoint, the session id, the key, the state directory, the work folder, the terminal, then the
-//! server and the session. Only then does [`runtime::run`] take the terminal; it gives it back on every way out.
+//! the theme, the endpoint, the key, the state directory, the work folder, how the session starts (the project file of
+//! a new one, the id of a saved one, the session `--continue` names), the terminal, then the server and the session.
+//! Only then does [`runtime::run`] take the terminal; it gives it back on every way out.
 //!
 //! - [`map`]: the core's events in the UI's words (pure).
 //! - [`listing`]: the saved sessions as the session list's cards (pure).
@@ -34,10 +35,10 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinError;
-use tongs_core::engine::Engine;
 use tongs_core::engine::openai::OpenAi;
+use tongs_core::engine::{Engine, EngineId};
 use tongs_core::ids::{RandomIds, SessionId};
-use tongs_core::run::{Harness, HarnessConfig, SessionSpec, Toolset};
+use tongs_core::run::{Harness, HarnessConfig, Session, SessionSpec, Toolset};
 use tongs_core::store::DirStore;
 use tongs_core::tools::{LocalExecutor, SchemaSubset, ShellConfig, ShellEnv, Toolbox};
 use tongs_core::workfolder::WorkFolder;
@@ -45,11 +46,13 @@ use tongs_tui::{Config, Depth, Motion, Theme, UiEvent};
 
 pub(crate) use keys::KEYS;
 
+use crate::app::project::Project;
 use crate::app::{Env, SESSIONS, engine_config};
-use crate::args::{ChatArgs, Opening};
+use crate::args::{ChatArgs, Opening, ProjectFile};
 use crate::config::{self, Setting};
 use crate::exit::Exit;
 use crate::failure::Failure;
+use crate::sessions;
 use crate::state_dir::{self, Os};
 
 /// The variables a `shell` command gets, where set (design §7.5): never the whole environment.
@@ -160,7 +163,6 @@ fn shell_env(env: Env<'_>) -> ShellEnv {
     }))
 }
 
-/// The work folder: `--work`, else the current directory.
 /// The person's home folder, which the chat writes folders under as `~`.
 fn home(env: Env<'_>) -> Option<String> {
     env("HOME")
@@ -168,12 +170,88 @@ fn home(env: Env<'_>) -> Option<String> {
         .filter(|home| !home.is_empty())
 }
 
+/// The work folder: `--work`, else the current directory.
 fn work_folder(given: Option<&Path>) -> Result<WorkFolder, Failure> {
     let path = match given {
         Some(path) => path.to_path_buf(),
         None => std::env::current_dir().map_err(Failure::CurrentDir)?,
     };
     WorkFolder::new([&path]).map_err(Failure::Work)
+}
+
+/// How the chat's session begins, with what that needs, settled before the terminal is taken.
+enum Start {
+    /// A new session, whose header's system text the project file may give.
+    New(Project),
+    /// A session saved before: its header is in its journal and is not made again, so no project file is read for it
+    /// and this variant has nowhere to hold one.
+    Reopen(SessionId),
+}
+
+/// How the session `opening` asks for begins: the project file read for a new one, the id parsed for a saved one, the
+/// session `--continue` names found in `journal`.
+///
+/// # Errors
+///
+/// [`Failure::ProjectFile`] for a project file that is there and cannot be used; [`Failure::SessionId`] for an id that
+/// is not one; [`Failure::List`] or [`Failure::NoSessionToContinue`] for `--continue`.
+fn start(
+    opening: &Opening,
+    project: ProjectFile,
+    root: &Path,
+    journal: &Path,
+    runtime: &tokio::runtime::Runtime,
+) -> Result<Start, Failure> {
+    match opening {
+        Opening::New => Project::read(project, root)
+            .map(Start::New)
+            .map_err(Failure::ProjectFile),
+        Opening::Resume(text) => text
+            .parse::<SessionId>()
+            .map(Start::Reopen)
+            .map_err(Failure::SessionId),
+        Opening::Continue => {
+            let listed = runtime.block_on(sessions::read(journal))?;
+            sessions::latest(&listed).map(Start::Reopen)
+        }
+    }
+}
+
+impl Start {
+    /// The session this start gives on `harness`: a new one made with the project file's system text, or a saved one
+    /// opened. With it, the transcript to replay and whether the session was reopened.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Session`] when a new session cannot be made; [`Failure::Open`] when a saved one cannot be opened
+    /// (locked by another client, or its journal's errors).
+    async fn begin(
+        self,
+        harness: &Harness,
+        engine: &EngineId,
+        tools: Vec<String>,
+        work: &WorkFolder,
+    ) -> Result<(Session, restore::Replay, bool), Failure> {
+        match self {
+            Self::New(project) => {
+                let mut spec = SessionSpec::new()
+                    .engine(engine.clone())
+                    .tools(tools)
+                    .work(work.clone());
+                if let Some(system) = project.system_text(None) {
+                    spec = spec.system(system);
+                }
+                let session = harness.new_session(spec).await.map_err(Failure::Session)?;
+                Ok((session, restore::Replay::default(), false))
+            }
+            Self::Reopen(id) => {
+                let (session, replay) = runtime::open(harness, id, work.clone())
+                    .await
+                    .map_err(Failure::Open)?;
+                Ok((session, replay, true))
+            }
+        }
+    }
 }
 
 /// Runs `tongs chat`: refuses what it can before the terminal is taken, then chats until quit or a signal, and writes
@@ -197,20 +275,26 @@ pub(crate) fn chat(
         .as_ref()
         .map(|setting| setting.value.clone())
         .ok_or(Failure::NoEndpoint)?;
-    let resume = match &args.opening {
-        Opening::New => None,
-        Opening::Resume(text) => Some(text.parse::<SessionId>().map_err(Failure::SessionId)?),
-    };
     // `settings.mcp_servers` is the list the file gives for the harness's MCP client; the chat does not start them yet.
     let (facts, config) = engine_config(&settings, env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
     let work = work_folder(args.work.as_deref())?;
+    let root = work.roots().into_iter().next().unwrap_or_default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(Failure::Runtime)?;
+    let journal = state.join(SESSIONS);
+    let start = start(
+        &args.opening,
+        args.project,
+        Path::new(&root),
+        &journal,
+        &runtime,
+    )?;
     let home = home(env);
-    let folder = map::under_home(
-        &work.roots().into_iter().next().unwrap_or_default(),
-        home.as_deref(),
-    );
+    let folder = map::under_home(&root, home.as_deref());
     if !term::is_terminal() {
         return Err(Failure::NotATerminal);
     }
@@ -226,10 +310,6 @@ pub(crate) fn chat(
             Motion::Full
         },
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(Failure::Runtime)?;
     let shell = ShellConfig {
         env: shell_env(env),
         ..ShellConfig::default()
@@ -242,7 +322,6 @@ pub(crate) fn chat(
             engine: served_by(&engine_id.backend, &endpoint),
             folder,
         };
-        let journal = state.join(SESSIONS);
         let store = Arc::new(DirStore::new(&journal));
         let ids = RandomIds::new().map_err(Failure::Ids)?;
         let (asks_sent, asks) = mpsc::channel(ASKS);
@@ -268,26 +347,14 @@ pub(crate) fn chat(
             );
         }
         let harness = Harness::new(harness).map_err(Failure::Config)?;
-        let (session, replay) = match resume {
-            None => {
-                let spec = SessionSpec::new()
-                    .engine(engine_id.clone())
-                    .tools(names)
-                    .work(work.clone());
-                let session = harness.new_session(spec).await.map_err(Failure::Session)?;
-                (session, restore::Replay::default())
-            }
-            Some(id) => runtime::open(&harness, id, work.clone())
-                .await
-                .map_err(Failure::Open)?,
-        };
+        let (session, replay, resumed) = start.begin(&harness, &engine_id, names, &work).await?;
         let live = runtime::Live {
             opening: controller::Opening {
                 session: session.id(),
                 opened,
                 home,
                 replay,
-                resumed: resume.is_some(),
+                resumed,
             },
             session,
             asks,

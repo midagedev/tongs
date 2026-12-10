@@ -4,8 +4,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use super::{
-    ArgError, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Opening, RUN_FLAGS, RunArgs, Topic, Verb,
-    missing_endpoint, parse,
+    ArgError, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Opening, ProjectFile, RUN_FLAGS, RunArgs,
+    RunSource, Topic, Verb, missing_endpoint, parse,
 };
 
 fn words(line: &str) -> Vec<OsString> {
@@ -29,7 +29,7 @@ fn the_smallest_run_has_an_endpoint_and_a_script_and_nothing_else() {
         args,
         RunArgs {
             endpoint: Some("http://h:1".to_owned()),
-            script: PathBuf::from("s.txt"),
+            source: RunSource::Script(PathBuf::from("s.txt")),
             engine: None,
             config: None,
             model: None,
@@ -39,6 +39,7 @@ fn the_smallest_run_has_an_endpoint_and_a_script_and_nothing_else() {
             key_env: None,
             show: false,
             events: false,
+            project: ProjectFile::Read,
         }
     );
 }
@@ -46,12 +47,14 @@ fn the_smallest_run_has_an_endpoint_and_a_script_and_nothing_else() {
 #[test]
 fn every_flag_is_read_in_both_value_forms() {
     let separate = "run --endpoint http://h:1 --script s.txt --engine e --config /c.json --model m \
-                    --reuse live-append:8 --exclusive --state-dir /st --key-env KEY --show --events";
+                    --reuse live-append:8 --exclusive --state-dir /st --key-env KEY --show --events \
+                    --no-project-file";
     let joined = "run --endpoint=http://h:1 --script=s.txt --engine=e --config=/c.json --model=m \
-                  --reuse=live-append:8 --exclusive --state-dir=/st --key-env=KEY --show --events";
+                  --reuse=live-append:8 --exclusive --state-dir=/st --key-env=KEY --show --events \
+                  --no-project-file";
     let want = RunArgs {
         endpoint: Some("http://h:1".to_owned()),
-        script: PathBuf::from("s.txt"),
+        source: RunSource::Script(PathBuf::from("s.txt")),
         engine: Some("e".to_owned()),
         config: Some(PathBuf::from("/c.json")),
         model: Some("m".to_owned()),
@@ -61,6 +64,7 @@ fn every_flag_is_read_in_both_value_forms() {
         key_env: Some("KEY".to_owned()),
         show: true,
         events: true,
+        project: ProjectFile::Skip,
     };
     assert_eq!(
         run(separate).unwrap_or_else(|e| panic!("{e}")),
@@ -79,7 +83,7 @@ fn flags_may_come_in_any_order() {
     let args =
         run("run --show --script s.txt --endpoint http://h:1").unwrap_or_else(|e| panic!("{e}"));
     assert!(args.show, "a switch first");
-    assert_eq!(args.script, PathBuf::from("s.txt"));
+    assert_eq!(args.source, RunSource::Script(PathBuf::from("s.txt")));
 }
 
 #[test]
@@ -91,6 +95,7 @@ fn the_flag_table_and_the_parser_agree() {
         [
             "--endpoint",
             "--script",
+            "--prompt",
             "--engine",
             "--config",
             "--model",
@@ -99,32 +104,63 @@ fn the_flag_table_and_the_parser_agree() {
             "--state-dir",
             "--key-env",
             "--show",
-            "--events"
+            "--events",
+            "--no-project-file"
         ]
-    );
-    let required: Vec<&str> = RUN_FLAGS
-        .iter()
-        .filter(|flag| flag.required)
-        .map(|flag| flag.name)
-        .collect();
-    assert_eq!(
-        required,
-        ["--script"],
-        "only the script is required by the parser: the endpoint may come from the environment or an engine"
     );
     let switches: Vec<&str> = RUN_FLAGS
         .iter()
         .filter(|flag| flag.value.is_none())
         .map(|flag| flag.name)
         .collect();
-    assert_eq!(switches, ["--exclusive", "--show", "--events"]);
+    assert_eq!(
+        switches,
+        ["--exclusive", "--show", "--events", "--no-project-file"]
+    );
+}
+
+#[test]
+fn a_one_letter_form_is_a_dash_and_one_letter_and_belongs_to_one_flag_of_a_command() {
+    let mut shorts = Vec::new();
+    for verb in [Verb::Run, Verb::Chat, Verb::Sessions, Verb::Config] {
+        let mut of_verb = Vec::new();
+        for flag in verb.flags() {
+            if let Some(short) = flag.short {
+                let letters: Vec<char> = short.chars().collect();
+                assert!(
+                    matches!(letters.as_slice(), ['-', letter] if letter.is_ascii_lowercase()),
+                    "{short}: a dash and one lowercase letter"
+                );
+                assert_ne!(short, "-h", "-h is the help's");
+                of_verb.push(short);
+                shorts.push((verb.word(), flag.name, short));
+            }
+        }
+        let count = of_verb.len();
+        of_verb.sort_unstable();
+        of_verb.dedup();
+        assert_eq!(
+            of_verb.len(),
+            count,
+            "{}: a letter names one flag",
+            verb.word()
+        );
+    }
+    assert_eq!(
+        shorts,
+        [("run", "--prompt", "-p"), ("chat", "--continue", "-c")],
+        "the one-letter forms there are"
+    );
 }
 
 #[test]
 fn a_value_may_start_with_one_dash_or_be_a_path() {
     let args = run("run --endpoint http://h:1 --script -odd-name.txt --model -m")
         .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(args.script, PathBuf::from("-odd-name.txt"));
+    assert_eq!(
+        args.source,
+        RunSource::Script(PathBuf::from("-odd-name.txt"))
+    );
     assert_eq!(args.model.as_deref(), Some("-m"));
 }
 
@@ -144,10 +180,20 @@ fn a_value_that_starts_with_two_dashes_needs_the_equals_form() {
 }
 
 #[test]
-fn a_missing_required_flag_names_the_flag_and_what_to_type() {
-    let error = run("run --endpoint http://h:1").unwrap_err();
-    assert_eq!(error.name(), "missing_flag");
-    assert!(error.to_string().contains("add `--script FILE`"), "{error}");
+fn a_run_with_neither_script_nor_prompt_names_both_flags_and_what_standard_input_does() {
+    for line in ["run --endpoint http://h:1", "run", "run --show --events"] {
+        let error = run(line).unwrap_err();
+        assert_eq!(error, ArgError::NothingToRun, "{line}");
+        let text = error.to_string();
+        assert!(
+            text.starts_with("nothing_to_run: ")
+                && text.contains("--script FILE")
+                && text.contains("-p TEXT")
+                && text.contains("--prompt TEXT")
+                && text.contains("standard input only goes with a prompt"),
+            "{text}"
+        );
+    }
 }
 
 #[test]
@@ -205,12 +251,15 @@ fn a_switch_with_a_value_a_repeated_flag_and_an_unknown_flag_are_refused() {
 }
 
 #[test]
-fn a_prompt_where_a_flag_belongs_points_to_the_script() {
+fn a_prompt_where_a_flag_belongs_points_to_the_prompt_flag_and_the_script() {
     let error = run("run hello").unwrap_err();
     assert_eq!(error.name(), "unexpected_argument");
     let text = error.to_string();
     assert!(
-        text.contains("`hello`") && text.contains("`user TEXT`") && text.contains("--script FILE"),
+        text.contains("`hello`")
+            && text.contains("`-p TEXT`")
+            && text.contains("`user TEXT`")
+            && text.contains("--script FILE"),
         "{text}"
     );
     let long = "x".repeat(300);
@@ -314,7 +363,10 @@ fn a_script_path_may_be_any_bytes() {
     let mut line = words("run --endpoint http://h:1 --script");
     line.push(OsString::from_vec(vec![b'a', 0xff]));
     match parse(&line) {
-        Ok(Command::Run(args)) => assert_eq!(args.script.as_os_str().as_bytes(), [b'a', 0xff]),
+        Ok(Command::Run(RunArgs {
+            source: RunSource::Script(path),
+            ..
+        })) => assert_eq!(path.as_os_str().as_bytes(), [b'a', 0xff]),
         other => panic!("{other:?}"),
     }
 }
@@ -345,6 +397,7 @@ fn every_refusal_reads_name_what_dash_next_step() {
             verb: Verb::Run,
             given: "x".to_owned(),
         },
+        ArgError::NothingToRun,
         ArgError::ConflictingFlags {
             first: "--session",
             second: "--new",
@@ -392,6 +445,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
             exclusive: false,
             state_dir: None,
             key_env: None,
+            project: ProjectFile::Read,
         },
         "every flag of chat is optional: the endpoint can come from the environment"
     );
@@ -401,7 +455,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
 fn every_chat_flag_is_read() {
     let args = chat(
         "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --theme light \
-         --reduced-motion --model m --reuse whole --exclusive --state-dir /st --key-env KEY",
+         --reduced-motion --model m --reuse whole --exclusive --state-dir /st --key-env KEY --no-project-file",
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
@@ -420,18 +474,32 @@ fn every_chat_flag_is_read() {
             exclusive: true,
             state_dir: Some(PathBuf::from("/st")),
             key_env: Some("KEY".to_owned()),
+            project: ProjectFile::Skip,
         },
         "each flag lands in its field"
     );
     let named: Vec<&str> = CHAT_FLAGS.iter().map(|flag| flag.name).collect();
     assert_eq!(
-        named.len(),
-        14,
-        "the table holds the fourteen flags read above: {named:?}"
-    );
-    assert!(
-        CHAT_FLAGS.iter().all(|flag| !flag.required),
-        "no chat flag is required"
+        named,
+        [
+            "--endpoint",
+            "--engine",
+            "--config",
+            "--session",
+            "--new",
+            "--continue",
+            "--work",
+            "--no-tools",
+            "--no-project-file",
+            "--theme",
+            "--reduced-motion",
+            "--model",
+            "--reuse",
+            "--exclusive",
+            "--state-dir",
+            "--key-env"
+        ],
+        "the table holds the flags read above, in the order --help lists them"
     );
 }
 
@@ -563,4 +631,198 @@ fn engine_and_config_are_read_by_run_and_chat_and_a_missing_value_names_the_flag
     assert_eq!(args.engine.as_deref(), Some("e"));
     assert_eq!(args.config, Some(PathBuf::from("/c.json")));
     assert!(chat("chat --engine").is_err());
+}
+
+/// The arguments after `tongs`, each one word as given (a prompt has spaces in it).
+fn parse_words(words: &[&str]) -> Result<Command, ArgError> {
+    let line: Vec<OsString> = words.iter().map(OsString::from).collect();
+    parse(&line)
+}
+
+/// The source of the run `words` ask for.
+fn source_of(words: &[&str]) -> Result<RunSource, ArgError> {
+    let command = parse_words(words)?;
+    let Command::Run(args) = command else {
+        panic!("{words:?}: not a run: {command:?}")
+    };
+    Ok(args.source)
+}
+
+#[test]
+fn a_prompt_is_read_by_either_flag_in_either_value_form_with_its_spaces_and_newlines() {
+    let want = Ok(RunSource::Prompt("review this\nplease".to_owned()));
+    for words in [
+        &["run", "-p", "review this\nplease"][..],
+        &["run", "--prompt", "review this\nplease"],
+        &["run", "-p=review this\nplease"],
+        &["run", "--prompt=review this\nplease"],
+    ] {
+        assert_eq!(source_of(words), want, "{words:?}");
+    }
+    assert_eq!(
+        source_of(&["run", "-p", ""]),
+        Ok(RunSource::Prompt(String::new())),
+        "an empty text is read: standard input may give the prompt; it is refused when it does not"
+    );
+}
+
+#[test]
+fn a_prompt_may_start_with_one_dash_but_two_dashes_need_the_equals_form() {
+    assert_eq!(
+        source_of(&["run", "-p", "-5 degrees"]),
+        Ok(RunSource::Prompt("-5 degrees".to_owned()))
+    );
+    assert_eq!(
+        source_of(&["run", "-p", "--version please"]),
+        Err(ArgError::MissingValue {
+            flag: "--prompt",
+            value: "TEXT"
+        }),
+        "a forgotten value is not read as the next flag"
+    );
+    assert_eq!(
+        source_of(&["run", "-p=--version please"]),
+        Ok(RunSource::Prompt("--version please".to_owned()))
+    );
+}
+
+#[test]
+fn a_prompt_flag_without_its_text_is_a_missing_value_naming_the_long_flag() {
+    for words in [&["run", "-p"][..], &["run", "--prompt"]] {
+        assert_eq!(
+            source_of(words),
+            Err(ArgError::MissingValue {
+                flag: "--prompt",
+                value: "TEXT"
+            }),
+            "{words:?}"
+        );
+    }
+}
+
+#[test]
+fn the_script_and_the_prompt_exclude_each_other_in_either_order_and_either_spelling() {
+    for words in [
+        &["run", "--script", "s.txt", "-p", "x"][..],
+        &["run", "-p", "x", "--script", "s.txt"],
+        &["run", "--prompt", "x", "--script=s.txt"],
+    ] {
+        assert_eq!(
+            source_of(words),
+            Err(ArgError::ConflictingFlags {
+                first: "--script",
+                second: "--prompt"
+            }),
+            "{words:?}"
+        );
+    }
+    let text = ArgError::ConflictingFlags {
+        first: "--script",
+        second: "--prompt",
+    }
+    .to_string();
+    assert!(
+        text.starts_with("conflicting_flags: --script and --prompt exclude each other"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_short_and_the_long_spelling_are_one_flag_so_both_together_are_a_repeat() {
+    assert_eq!(
+        source_of(&["run", "-p", "a", "--prompt", "b"]),
+        Err(ArgError::RepeatedFlag { flag: "--prompt" })
+    );
+    assert_eq!(
+        parse_words(&["chat", "-c", "--continue"]),
+        Err(ArgError::RepeatedFlag { flag: "--continue" })
+    );
+}
+
+#[test]
+fn a_one_letter_form_belongs_to_its_own_command() {
+    assert_eq!(
+        parse_words(&["chat", "-p", "x"]),
+        Err(ArgError::UnknownFlag {
+            verb: Verb::Chat,
+            flag: "-p".to_owned()
+        }),
+        "the prompt is run's"
+    );
+    assert_eq!(
+        parse_words(&["run", "--script", "s.txt", "-c"]),
+        Err(ArgError::UnknownFlag {
+            verb: Verb::Run,
+            flag: "-c".to_owned()
+        }),
+        "continuing is chat's"
+    );
+    assert_eq!(
+        parse_words(&["run", "-pp", "x"]),
+        Err(ArgError::UnknownFlag {
+            verb: Verb::Run,
+            flag: "-pp".to_owned()
+        }),
+        "no attached forms"
+    );
+}
+
+#[test]
+fn no_project_file_is_a_switch_of_run_and_chat_and_the_default_reads_it() {
+    let project = |words: &[&str]| match parse_words(words) {
+        Ok(Command::Run(args)) => args.project,
+        Ok(Command::Chat(args)) => args.project,
+        other => panic!("{words:?}: {other:?}"),
+    };
+    assert_eq!(project(&["run", "-p", "x"]), ProjectFile::Read);
+    assert_eq!(
+        project(&["run", "-p", "x", "--no-project-file"]),
+        ProjectFile::Skip
+    );
+    assert_eq!(project(&["chat"]), ProjectFile::Read);
+    assert_eq!(project(&["chat", "--no-project-file"]), ProjectFile::Skip);
+    assert_eq!(
+        parse_words(&["run", "-p", "x", "--no-project-file=1"]),
+        Err(ArgError::UnexpectedValue {
+            flag: "--no-project-file"
+        })
+    );
+    assert!(
+        matches!(
+            parse_words(&["sessions", "--no-project-file"]),
+            Err(ArgError::UnknownFlag { .. })
+        ),
+        "the other commands start no session"
+    );
+}
+
+#[test]
+fn continue_is_the_opening_of_either_spelling_and_excludes_a_session_and_new() {
+    for line in ["chat --continue", "chat -c"] {
+        assert_eq!(
+            chat(line).unwrap_or_else(|error| panic!("{error}")).opening,
+            Opening::Continue,
+            "{line}"
+        );
+    }
+    assert_eq!(
+        chat("chat --new")
+            .unwrap_or_else(|error| panic!("{error}"))
+            .opening,
+        Opening::New
+    );
+    for (line, first, second) in [
+        ("chat -c --session 0a", "--continue", "--session"),
+        ("chat --session 0a -c", "--continue", "--session"),
+        ("chat -c --new", "--continue", "--new"),
+        ("chat --new --continue", "--continue", "--new"),
+        ("chat --session 0a --new", "--session", "--new"),
+        ("chat --session 0a --new -c", "--session", "--new"),
+    ] {
+        assert_eq!(
+            chat(line),
+            Err(ArgError::ConflictingFlags { first, second }),
+            "{line}"
+        );
+    }
 }

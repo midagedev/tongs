@@ -14,12 +14,13 @@ use tongs_core::run::{ConfigError, RunError, SessionError};
 use tongs_core::tools::ToolError;
 use tongs_core::units::Millis;
 
-use super::{Failure, KeyError, attributed, of_engine, of_status, with_flag};
+use super::{Failure, KeyError, Played, attributed, of_engine, of_status, with_flag};
+use crate::app::{input, project};
 use crate::args::ArgError;
 use crate::config::{self, Origin};
 use crate::exit::Exit;
 use crate::player::PlayError;
-use crate::script::{self, ScriptError};
+use crate::script::{self, Place, ScriptError};
 use crate::state_dir::{self, Os};
 
 fn path() -> PathBuf {
@@ -46,10 +47,19 @@ fn session() -> SessionId {
     SessionId::from_bytes([7; 16])
 }
 
+/// A run of line 2 of the script `path()` that ended in `error`.
 fn play(error: PlayError) -> Failure {
     Failure::Play {
-        path: path(),
+        played: Played::Script(path()),
         error: Box::new(error),
+    }
+}
+
+/// The place of a run on line `number` of a script, with no `cancel` before it.
+fn line(number: usize) -> Place {
+    Place::Line {
+        number,
+        cancel_after: None,
     }
 }
 
@@ -73,6 +83,7 @@ fn bad_reuse() -> tongs_core::facts::FactError {
 fn setup_failures() -> Vec<(Failure, Exit)> {
     vec![
         (Failure::Args(ArgError::NoCommand), Exit::Usage),
+        (Failure::Args(ArgError::NothingToRun), Exit::Usage),
         (Failure::StateDir(no_state_dir()), Exit::Config),
         (
             Failure::ScriptRead {
@@ -275,14 +286,14 @@ fn run_failures() -> Vec<(Failure, Exit)> {
         (Failure::Config(ConfigError::NoEngine), Exit::Internal),
         (
             play(PlayError::Run {
-                line: 2,
+                at: line(2),
                 error: RunError::Busy { session: session() },
             }),
             Exit::Internal,
         ),
         (
             play(PlayError::Run {
-                line: 2,
+                at: line(2),
                 error: RunError::Name(NameError::Bad {
                     what: "error name",
                     rule: "lowercase letters, digits and underscores",
@@ -293,7 +304,7 @@ fn run_failures() -> Vec<(Failure, Exit)> {
         ),
         (
             play(PlayError::Run {
-                line: 2,
+                at: line(2),
                 error: RunError::NothingToResume {
                     session: session(),
                     last: Kind::Assistant,
@@ -303,7 +314,7 @@ fn run_failures() -> Vec<(Failure, Exit)> {
         ),
         (
             play(PlayError::Run {
-                line: 2,
+                at: line(2),
                 error: RunError::ContextFull {
                     error: server_error(),
                 },
@@ -312,7 +323,7 @@ fn run_failures() -> Vec<(Failure, Exit)> {
         ),
         (
             play(PlayError::Run {
-                line: 2,
+                at: line(2),
                 error: RunError::Unreadable {
                     error: server_error(),
                 },
@@ -321,7 +332,7 @@ fn run_failures() -> Vec<(Failure, Exit)> {
         ),
         (
             play(PlayError::Run {
-                line: 2,
+                at: line(2),
                 error: RunError::Engine(EngineError::Connect {
                     url: "u".to_owned(),
                     detail: "d".to_owned(),
@@ -344,7 +355,7 @@ fn run_failures() -> Vec<(Failure, Exit)> {
             }),
             Exit::BadScript,
         ),
-        (play(PlayError::RunVanished { line: 2 }), Exit::Internal),
+        (play(PlayError::RunVanished { at: line(2) }), Exit::Internal),
         (
             Failure::Output(io::Error::from(io::ErrorKind::BrokenPipe)),
             Exit::Output,
@@ -356,9 +367,56 @@ fn run_failures() -> Vec<(Failure, Exit)> {
     ]
 }
 
+/// The failures of the prompt, the project file and `--continue`, with the exit code each gives.
+fn first_hour_failures() -> Vec<(Failure, Exit)> {
+    vec![
+        (Failure::Prompt(input::Error::Empty), Exit::Usage),
+        (
+            Failure::Prompt(input::Error::Read(io::Error::from(
+                io::ErrorKind::BrokenPipe,
+            ))),
+            Exit::NoScript,
+        ),
+        (Failure::Prompt(input::Error::TooLarge), Exit::BadScript),
+        (
+            Failure::Prompt(input::Error::NotUtf8 { valid_up_to: 3 }),
+            Exit::BadScript,
+        ),
+        (
+            Failure::ProjectFile(project::Error::Unreadable {
+                path: PathBuf::from("w/AGENTS.md"),
+                error: io::Error::from(io::ErrorKind::PermissionDenied),
+            }),
+            Exit::Config,
+        ),
+        (
+            Failure::ProjectFile(project::Error::NotAFile {
+                path: PathBuf::from("w/AGENTS.md"),
+            }),
+            Exit::Config,
+        ),
+        (
+            Failure::ProjectFile(project::Error::TooLarge {
+                path: PathBuf::from("w/AGENTS.md"),
+            }),
+            Exit::Config,
+        ),
+        (
+            Failure::ProjectFile(project::Error::NotUtf8 {
+                path: PathBuf::from("w/AGENTS.md"),
+                valid_up_to: 5,
+            }),
+            Exit::Config,
+        ),
+        (Failure::NoSessionToContinue { unreadable: 0 }, Exit::Usage),
+        (Failure::NoSessionToContinue { unreadable: 2 }, Exit::Usage),
+    ]
+}
+
 /// One failure of every kind the command can end in, with the exit code it must give.
 fn table() -> Vec<(Failure, Exit)> {
     let mut all = setup_failures();
+    all.extend(first_hour_failures());
     all.extend(connect_failures());
     all.extend(session_failures());
     all.extend(run_failures());
@@ -651,7 +709,7 @@ fn a_refused_key_in_the_middle_of_a_script_points_to_the_key_flag() {
             error: server_error(),
             retry_after: None,
         });
-        let text = play(PlayError::Run { line: 3, error }).to_string();
+        let text = play(PlayError::Run { at: line(3), error }).to_string();
         assert!(
             text.starts_with(&format!(
                 "http_{status}: the server refused the key: m (script s.txt, line 3)"
@@ -663,4 +721,81 @@ fn a_refused_key_in_the_middle_of_a_script_points_to_the_key_flag() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn a_run_of_a_prompt_says_the_prompt_where_a_script_says_its_file_and_line() {
+    let prompt = |error| Failure::Play {
+        played: Played::Prompt,
+        error: Box::new(error),
+    };
+    let text = prompt(PlayError::Run {
+        at: Place::Prompt,
+        error: RunError::Engine(EngineError::Http {
+            status: 401,
+            error: server_error(),
+            retry_after: None,
+        }),
+    })
+    .to_string();
+    assert!(
+        text.starts_with("http_401: the server refused the key: m (the prompt)"),
+        "{text}"
+    );
+    let text = prompt(PlayError::Run {
+        at: Place::Prompt,
+        error: RunError::Busy { session: session() },
+    })
+    .to_string();
+    assert!(text.ends_with("(the prompt)"), "{text}");
+    assert!(
+        prompt(PlayError::RunVanished { at: Place::Prompt })
+            .to_string()
+            .contains("the run at the prompt vanished"),
+    );
+    // A script is named by its file, and by the line a run is on.
+    let text = play(PlayError::RunVanished { at: line(5) }).to_string();
+    assert!(
+        text.contains("the run at script s.txt, line 5 vanished"),
+        "{text}"
+    );
+    let text = play(PlayError::CancelNotReached {
+        line: 4,
+        after: 9,
+        seen: 2,
+    })
+    .to_string();
+    assert!(
+        text.starts_with("cancel_not_reached: script s.txt, line 4: the run ended after 2 deltas"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_two_places_a_run_is_never_made_with_still_read_as_the_truth() {
+    // `Played` and `Place` are made together from one `RunSource`; these are the combinations that never come.
+    assert_eq!(
+        Played::Script(path()).at(Place::Prompt),
+        "script s.txt, its prompt"
+    );
+    assert_eq!(Played::Prompt.at(line(3)), "the prompt, line 3");
+}
+
+#[test]
+fn no_session_to_continue_says_how_many_journals_could_not_be_read_and_what_to_do() {
+    let none = Failure::NoSessionToContinue { unreadable: 0 }.to_string();
+    assert_eq!(
+        none,
+        "no_session_to_continue: the state directory holds no session to continue — start one with `tongs chat`, and `tongs chat --continue` goes on from it"
+    );
+    let one = Failure::NoSessionToContinue { unreadable: 1 }.to_string();
+    assert!(
+        one.contains("(one journal could not be read; `tongs sessions` says why)"),
+        "{one}"
+    );
+    let some = Failure::NoSessionToContinue { unreadable: 2 }.to_string();
+    assert!(
+        some.contains("(2 journals could not be read; `tongs sessions` says why)"),
+        "{some}"
+    );
 }

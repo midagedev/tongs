@@ -3,14 +3,19 @@
 //! variable that holds it and whether that is set, and an MCP server by its command, the count of its arguments and the
 //! names of its variables.
 //!
+//! The last line says whether the current directory holds a project file (`AGENTS.md`), which a new session of
+//! `tongs chat` or `tongs run` in it would read into its system text.
+//!
 //! `tongs config --init` writes the starter file where the config goes, only if there is none.
 
 use std::fmt::Write as _;
 use std::io::Write;
+use std::path::Path;
 
 use super::load::{self, Loaded};
 use super::resolve::{Flags, Origin, Pick, Resolved, resolve};
 use crate::app::Env;
+use crate::app::project::Presence;
 use crate::args::ConfigArgs;
 use crate::exit::Exit;
 use crate::failure::Failure;
@@ -61,6 +66,10 @@ pub(crate) const LINES: &[(&str, &str)] = &[
         "mcp.NAME.env",
         "the names of the variables it is started with, comma-separated, never the values",
     ),
+    (
+        "project_file",
+        "the current directory's AGENTS.md (path first): found, absent, or refused (and its name), as a new session would meet it",
+    ),
 ];
 
 /// Runs `tongs config`.
@@ -88,7 +97,10 @@ pub(crate) fn show(
             ..Flags::default()
         };
         let resolved = resolve(&loaded, &flags, env).map_err(Failure::ConfigFile)?;
-        report(&loaded, &resolved, env)
+        let folder = std::env::current_dir().map_err(Failure::CurrentDir)?;
+        let mut text = report(&loaded, &resolved, env);
+        project_line(&mut text, &folder);
+        text
     };
     out.write_all(text.as_bytes()).map_err(Failure::Output)?;
     Ok(Exit::Ok)
@@ -109,6 +121,25 @@ fn line(out: &mut String, key: &str, text: &str) {
         .collect();
     // Writing to a `String` cannot fail.
     writeln!(out, "{key} {shown}").ok();
+}
+
+/// The `project_file` line for the work folder `folder`: where its project file is, and what a new session would find:
+/// `found`, `absent`, or `refused (NAME)` with the refusal's name, whose full text a chat or run prints.
+fn project_line(out: &mut String, folder: &Path) {
+    let (path, state) = match Presence::look(folder) {
+        Ok(presence) => {
+            let state = match &presence {
+                Presence::Found(_) => "found".to_owned(),
+                Presence::Absent { .. } => "absent".to_owned(),
+            };
+            (presence.path().to_path_buf(), state)
+        }
+        Err(error) => (
+            error.path().to_path_buf(),
+            format!("refused ({})", error.name()),
+        ),
+    };
+    line(out, "project_file", &format!("{} {state}", path.display()));
 }
 
 /// A line for a setting that may not be set.

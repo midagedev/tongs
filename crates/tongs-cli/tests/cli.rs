@@ -11,7 +11,7 @@ use std::net::TcpListener;
 
 use tongs_fake::{FakeServer, Reply, StatusCode};
 
-use common::{DEADLINE, Ran, Res, Tmp, tongs};
+use common::{DEADLINE, Ran, Res, Tmp, tongs, tongs_with};
 
 /// `tongs` with `words` as the arguments.
 async fn run(words: &[&str]) -> Res<Ran> {
@@ -975,7 +975,10 @@ async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<(
         }"#,
     )?;
     let config = setup.path("c.json");
-    let ran = tongs(
+    // Its last line is the current folder's project file: run in the setup's folder, which holds none.
+    let folder = std::fs::canonicalize(setup.tmp.path())?;
+    let project = folder.join("AGENTS.md").display().to_string();
+    let ran = tongs_with(
         DEADLINE,
         &[
             OsStr::new("config"),
@@ -983,6 +986,10 @@ async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<(
             OsStr::new(&config),
         ],
         &[],
+        common::Setup {
+            dir: Some(&folder),
+            ..common::Setup::default()
+        },
     )
     .await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
@@ -1008,6 +1015,7 @@ mcp_servers 1
 mcp.files.command some-mcp-server
 mcp.files.args 2
 mcp.files.env TOKEN_ENV
+project_file {project} absent
 "
         )
     );

@@ -10,7 +10,7 @@ use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::units::Tokens;
 
-use super::{PlayError, Printer, Tally};
+use super::{Lines, PlayError, Printer, Tally};
 
 fn text(piece: &str) -> Event {
     Event::TextDelta {
@@ -37,10 +37,21 @@ fn turn_ended() -> Event {
     }
 }
 
-/// Plays `events` through a printer and returns what it wrote to stdout and stderr.
+/// Plays `events` through a printer of a script (outcome lines on stdout) and returns what it wrote to stdout and
+/// stderr.
 fn print(show: bool, events: bool, list: &[Event]) -> (Result<(), PlayError>, String, String) {
+    print_lines(Lines::Stdout, show, events, list)
+}
+
+/// [`print`] with the outcome lines on `lines`.
+fn print_lines(
+    lines: Lines,
+    show: bool,
+    events: bool,
+    list: &[Event],
+) -> (Result<(), PlayError>, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut printer = Printer::new(&mut out, &mut err, show, events);
+    let mut printer = Printer::new(&mut out, &mut err, show, events, lines);
     let cancel = CancellationToken::new();
     let mut tally = Tally {
         after: None,
@@ -167,7 +178,7 @@ fn a_closed_output_is_an_output_error_not_a_panic() {
         }
     }
     let (mut out, mut err) = (Closed, Vec::new());
-    let mut printer = Printer::new(&mut out, &mut err, false, false);
+    let mut printer = Printer::new(&mut out, &mut err, false, false, Lines::Stdout);
     let mut tally = Tally {
         after: None,
         seen: 0,
@@ -175,4 +186,40 @@ fn a_closed_output_is_an_output_error_not_a_panic() {
     };
     let result = printer.event(&turn_ended(), &mut tally, &CancellationToken::new());
     assert!(matches!(result, Err(PlayError::Output(_))), "{result:?}");
+}
+
+#[test]
+fn a_prompts_outcome_line_goes_to_stderr_and_stdout_holds_the_answer_alone() {
+    let (result, out, err) = print_lines(
+        Lines::Stderr,
+        true,
+        false,
+        &[text("hel"), text("lo"), turn_ended()],
+    );
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        out, "hello\n",
+        "the answer, closed by a newline so that a shell prompt does not follow it on its line"
+    );
+    assert_eq!(err, "1 10 0 10 - no_floor stop\n", "the line is on stderr");
+    let (_, out, err) = print_lines(Lines::Stderr, true, false, &[text("hi\n"), turn_ended()]);
+    assert_eq!(
+        (out.as_str(), err.as_str()),
+        ("hi\n", "1 10 0 10 - no_floor stop\n"),
+        "no blank line after an answer that ended in one"
+    );
+}
+
+#[test]
+fn the_events_and_a_prompts_outcome_line_share_stderr_in_the_order_they_came() {
+    let (_, out, err) = print_lines(Lines::Stderr, true, true, &[text("hi"), turn_ended()]);
+    assert_eq!(out, "hi\n");
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines.len(), 3, "{err}");
+    assert!(lines[0].starts_with("{\"event\":\"text_delta\""), "{err}");
+    assert!(lines[1].starts_with("{\"end\":\"stop\""), "{err}");
+    assert_eq!(
+        lines[2], "1 10 0 10 - no_floor stop",
+        "the outcome line last"
+    );
 }

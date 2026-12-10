@@ -10,12 +10,12 @@ Size: S is a day or less, M a few days, L a project.
 | feature | what it is | of seven | tongs | size |
 |---|---|---:|---|---|
 | Config file | user and project settings file | 7 | partial (a user file; no project file) | M |
-| Project instruction file | repo file the agent reads first (AGENTS.md, CLAUDE.md, GEMINI.md, CONVENTIONS.md) | 7 | no | S |
+| Project instruction file | repo file the agent reads first (AGENTS.md, CLAUDE.md, GEMINI.md, CONVENTIONS.md) | 7 | yes (AGENTS.md only, a new session's system text) | - |
 | Switch model mid-session | change model without leaving the chat | 7 | no | S |
 | Compaction | summarize old history to free context | 7 | no | L |
 | Resume a session | reopen an earlier session | 7 | yes | - |
 | External editor for the prompt | open `$EDITOR` for a long prompt | 7 | no | S |
-| One-shot headless prompt | run one prompt, print, exit | 7 | partial | S |
+| One-shot headless prompt | run one prompt, print, exit | 7 | yes (`tongs run -p`) | - |
 | Login and provider keys | sign in or set a key per provider | 7 | partial | M |
 | Themes | colour theme choice | 7 | partial | S |
 | Notifications | alert when a turn ends or needs approval | 7 | no | S |
@@ -23,7 +23,7 @@ Size: S is a day or less, M a few days, L a project.
 | Slash commands | `/command` in the composer | 6 | no | M |
 | MCP client | use tools from MCP servers | 6 | in progress | L |
 | Clear or new conversation | start empty context in place | 6 | partial | S |
-| Continue the last session | one flag resumes the most recent | 6 | no | S |
+| Continue the last session | one flag resumes the most recent | 6 | yes (`tongs chat -c`) | - |
 | Approval before effect | prompt before a write or a command | 6 | yes | - |
 | Skills | reusable instruction packages the agent loads | 6 | no | L |
 | Hooks | run a script at a lifecycle point | 6 | no | M |
@@ -63,7 +63,7 @@ Size: S is a day or less, M a few days, L a project.
 | OS sandbox | the OS limits what a command can touch | 3 | no | L |
 | Vim mode | vi keys in the composer | 3 | no | M |
 | Todo or task list | visible list of steps | 3 | no | M |
-| Stdin pipe | piped input becomes the prompt or its context | 3 | no | S |
+| Stdin pipe | piped input becomes the prompt or its context | 3 | yes (after the `-p` text) | - |
 | Structured final output | final answer must match a JSON schema | 2 | no | S |
 | ACP | Agent Client Protocol server mode | 2 | no | L |
 | Shell completions | bash, zsh, fish script | 2 | no | S |
@@ -73,4 +73,4 @@ Size: S is a day or less, M a few days, L a project.
 | Repo map | compact map of the repo in the prompt | 1 | no | L |
 | Auto-commit | commit after each edit | 1 | no | M |
 
-63 rows: 8 yes, 10 partial, 2 in progress, 43 no.
+63 rows: 12 yes, 10 partial, 1 in progress, 40 no.

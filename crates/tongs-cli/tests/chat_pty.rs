@@ -1461,3 +1461,141 @@ fn a_key_that_moves_typed_with_the_ctrl_o_asking_the_list_moves_in_it_once_shown
     assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())
 }
+
+/// The system message of the chat request `request`, or `None` when its first message is not one.
+fn system_of(request: &RecordedRequest) -> Res<Option<String>> {
+    let body: serde_json::Value = serde_json::from_str(&request.body)?;
+    let first = body
+        .get("messages")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|messages| messages.first())
+        .ok_or("a request with no message")?;
+    let system = first.get("role").and_then(serde_json::Value::as_str) == Some("system");
+    Ok(system
+        .then(|| first.get("content").and_then(serde_json::Value::as_str))
+        .flatten()
+        .map(str::to_owned))
+}
+
+/// The chat requests the server has recorded, in order.
+fn chat_requests(server: &FakeServer) -> Vec<RecordedRequest> {
+    server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .collect()
+}
+
+#[test]
+fn continue_reopens_the_session_used_last_and_only_a_new_session_reads_the_project_file() -> Res<()>
+{
+    let dir = Tmp::new("continue")?;
+    let agents = dir.0.join("work").join("AGENTS.md");
+    fs::write(&agents, "Prefer tabs.\n")?;
+    let (_runtime, server) = fake(vec![
+        Reply::text("First."),
+        Reply::text("Second."),
+        Reply::text("Third."),
+        Reply::text("Fourth."),
+        Reply::text("Fifth."),
+    ])?;
+    let new = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    // Two new sessions, each asked once; the second is the one used last.
+    let mut ids = Vec::new();
+    for (typed, answer) in [("one", "First."), ("two", "Second.")] {
+        let mut chat = Chat::start_with(&server.url(), &dir.0, &new)?;
+        chat.expect("send")?;
+        chat.keys(format!("{typed}\r").as_bytes())?;
+        chat.expect(answer)?;
+        chat.keys(b"\x04")?;
+        assert_eq!(chat.exit()?, Some(0), "quit");
+        ids.push(last_id(&chat.text())?);
+    }
+    let (first, second) = (ids.first().ok_or("an id")?, ids.get(1).ok_or("an id")?);
+    assert_ne!(first, second, "two sessions");
+
+    // The file changes after both began. `--continue` goes on from the second, with the system text it began with.
+    fs::write(&agents, "Prefer spaces.\n")?;
+    let asked = chat_requests(&server).len();
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools", "--continue"],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("resumed · 1 turn")?;
+    chat.until("the second session's transcript replayed", |text| {
+        text.contains("› two") && text.contains("Second.")
+    })?;
+    assert!(
+        !chat.text().contains("› one"),
+        "the first session is not the one used last:\n{}",
+        chat.text()
+    );
+    assert_eq!(
+        chat_requests(&server).len(),
+        asked,
+        "a reopen sends no chat request"
+    );
+    chat.keys(b"three\r")?;
+    chat.expect("Third.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    assert_eq!(
+        last_id(&chat.text())?,
+        *second,
+        "the chat that went on is the second session"
+    );
+
+    // `-c` is the same flag; a new session reads the file as it is now; `--no-project-file` leaves it unread.
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools", "-c"],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("resumed · 2 turns")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    assert_eq!(last_id(&chat.text())?, *second, "`-c` reopens the same one");
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &new)?;
+    chat.expect("send")?;
+    chat.keys(b"four\r")?;
+    chat.expect("Fourth.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let skipped = Start {
+        more: &["--no-tools", "--no-project-file"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &skipped)?;
+    chat.expect("send")?;
+    chat.keys(b"five\r")?;
+    chat.expect("Fifth.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+
+    let systems: Vec<Option<String>> = chat_requests(&server)
+        .iter()
+        .map(system_of)
+        .collect::<Res<_>>()?;
+    assert_eq!(
+        systems,
+        [
+            Some("Prefer tabs.\n".to_owned()),
+            Some("Prefer tabs.\n".to_owned()),
+            Some("Prefer tabs.\n".to_owned()),
+            Some("Prefer spaces.\n".to_owned()),
+            None,
+        ],
+        "new sessions read the file as it was when they began; the continued one kept its own; the last was told not to"
+    );
+    Ok(())
+}

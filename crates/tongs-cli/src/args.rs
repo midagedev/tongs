@@ -3,17 +3,19 @@
 //! text or in neither.
 //!
 //! ```text
-//! tongs run --script FILE [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME] [--reuse SPEC]
-//!           [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events]
-//! tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID | --new] [--work DIR] [--no-tools]
-//!            [--theme NAME] [--reduced-motion] [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR]
-//!            [--key-env NAME]
+//! tongs run (--script FILE | -p TEXT) [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME]
+//!           [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events]
+//!           [--no-project-file]
+//! tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID | --new | -c] [--work DIR]
+//!            [--no-tools] [--theme NAME] [--reduced-motion] [--model NAME] [--reuse SPEC] [--exclusive]
+//!            [--state-dir DIR] [--key-env NAME] [--no-project-file]
 //! tongs config [--config FILE] [--engine NAME] [--init]
 //! tongs --help | -h | help        tongs --version | -V        tongs run --help        tongs chat --help
 //! ```
 //!
 //! A value is the next argument or follows an `=` (`--model=NAME`); a value that starts with `--` is taken only after
-//! an `=`, so a forgotten value is a refusal, not a model called `--script`.
+//! an `=`, so a forgotten value is a refusal, not a model called `--script`. A flag may have a one-letter form (`-p`),
+//! which takes its value the same two ways.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -60,168 +62,192 @@ impl Verb {
 pub(crate) struct Flag {
     /// The flag as typed, with its dashes.
     pub(crate) name: &'static str,
+    /// Its one-letter form with its dash (`-p`), when it has one.
+    pub(crate) short: Option<&'static str>,
     /// The placeholder of its value, or `None` for a switch.
     pub(crate) value: Option<&'static str>,
-    /// Whether the command refuses to run without it.
-    pub(crate) required: bool,
     /// What it is, as a noun phrase: `--help` prints it and a missing flag's refusal quotes it.
     pub(crate) about: &'static str,
 }
 
 /// Every flag of `tongs run`, in the order `--help` lists them.
-pub(crate) const RUN_FLAGS: [Flag; 11] = [
+pub(crate) const RUN_FLAGS: [Flag; 13] = [
     Flag {
         name: "--endpoint",
+        short: None,
         value: Some("URL"),
-        required: false,
         about: "the server's address, e.g. http://127.0.0.1:8080 (tongs adds /v1/chat/completions), or a hosted API's base ending in its version, e.g. https://host/api/v4 (required unless $TONGS_ENDPOINT or the chosen engine gives one)",
     },
     Flag {
         name: "--script",
+        short: None,
         value: Some("FILE"),
-        required: true,
-        about: "the file of directives to run (format below)",
+        about: "the file of directives to run (format below); give this or --prompt, one of the two, not both",
+    },
+    Flag {
+        name: "--prompt",
+        short: Some("-p"),
+        value: Some("TEXT"),
+        about: "run this one user turn, with no script file (rules below): the answer goes to stdout and the outcome line to stderr; standard input, when it is not a terminal, is read to its end and put after the text",
     },
     Flag {
         name: "--engine",
+        short: None,
         value: Some("NAME"),
-        required: false,
         about: "an entry of `engines` in the config file; without it, the file's `default` (rule below); with it, $TONGS_ENDPOINT is not read",
     },
     Flag {
         name: "--config",
+        short: None,
         value: Some("FILE"),
-        required: false,
         about: "the config file (place below)",
     },
     Flag {
         name: "--model",
+        short: None,
         value: Some("NAME"),
-        required: false,
         about: "the model to ask for; without it, the one the server serves",
     },
     Flag {
         name: "--reuse",
+        short: None,
         value: Some("SPEC"),
-        required: false,
         about: "the reuse fact that backs a floor (forms below); without it every verdict with counts is no_floor",
     },
     Flag {
         name: "--exclusive",
+        short: None,
         value: None,
-        required: false,
         about: "tongs is the server's only client, so a request below its floor is `missed`, not `unknown`",
     },
     Flag {
         name: "--state-dir",
+        short: None,
         value: Some("DIR"),
-        required: false,
         about: "where the journal lives (default below)",
     },
     Flag {
         name: "--key-env",
+        short: None,
         value: Some("NAME"),
-        required: false,
         about: "the environment variable that holds the bearer key; the key itself is never a flag",
     },
     Flag {
         name: "--show",
+        short: None,
         value: None,
-        required: false,
-        about: "also print the answer's text to stdout as it streams",
+        about: "also print the answer's text to stdout as it streams (with --prompt this is always on)",
     },
     Flag {
         name: "--events",
+        short: None,
         value: None,
-        required: false,
         about: "also print every event as a JSON line to stderr (schema below)",
+    },
+    Flag {
+        name: "--no-project-file",
+        short: None,
+        value: None,
+        about: "do not read the project file (rules below) into the new session's system text",
     },
 ];
 
 /// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
-pub(crate) const CHAT_FLAGS: [Flag; 14] = [
+pub(crate) const CHAT_FLAGS: [Flag; 16] = [
     Flag {
         name: "--endpoint",
+        short: None,
         value: Some("URL"),
-        required: false,
         about: "the server's base URL, e.g. http://127.0.0.1:8080; without it, the endpoint of the engine --engine names, else $TONGS_ENDPOINT, else the file's default engine's",
     },
     Flag {
         name: "--engine",
+        short: None,
         value: Some("NAME"),
-        required: false,
         about: "an entry of `engines` in the config file; without it, the file's `default` (rule below); with it, $TONGS_ENDPOINT is not read",
     },
     Flag {
         name: "--config",
+        short: None,
         value: Some("FILE"),
-        required: false,
         about: "the config file (place below)",
     },
     Flag {
         name: "--session",
+        short: None,
         value: Some("ID"),
-        required: false,
         about: "reopen this session: its transcript comes back and the next prompt goes on from it",
     },
     Flag {
         name: "--new",
+        short: None,
         value: None,
-        required: false,
         about: "start a new session (the default)",
     },
     Flag {
+        name: "--continue",
+        short: Some("-c"),
+        value: None,
+        about: "reopen the session that was used last, as --session ID would (\"last\" is below)",
+    },
+    Flag {
         name: "--work",
+        short: None,
         value: Some("DIR"),
-        required: false,
         about: "the folder the tools may read and change; without it, the current directory",
     },
     Flag {
         name: "--no-tools",
+        short: None,
         value: None,
-        required: false,
         about: "list no tools: the model only talks",
     },
     Flag {
+        name: "--no-project-file",
+        short: None,
+        value: None,
+        about: "do not read the project file (rules below) into a new session's system text",
+    },
+    Flag {
         name: "--theme",
+        short: None,
         value: Some("NAME"),
-        required: false,
         about: "dark or light; without it, the config file's `theme`, else dark",
     },
     Flag {
         name: "--reduced-motion",
+        short: None,
         value: None,
-        required: false,
         about: "nothing moves on screen; the counters alone show time passing (the config file's `reduced_motion` turns it on too)",
     },
     Flag {
         name: "--model",
+        short: None,
         value: Some("NAME"),
-        required: false,
         about: "the model to ask for; without it, the one the server serves",
     },
     Flag {
         name: "--reuse",
+        short: None,
         value: Some("SPEC"),
-        required: false,
         about: "the reuse fact that backs each turn's floor (tongs run --help lists the forms); without it, no_floor",
     },
     Flag {
         name: "--exclusive",
+        short: None,
         value: None,
-        required: false,
         about: "tongs is the server's only client, so a request below its floor is `missed`, not `unknown`",
     },
     Flag {
         name: "--state-dir",
+        short: None,
         value: Some("DIR"),
-        required: false,
         about: "where the journals live (default as for tongs run)",
     },
     Flag {
         name: "--key-env",
+        short: None,
         value: Some("NAME"),
-        required: false,
         about: "the environment variable that holds the bearer key; the key itself is never a flag",
     },
 ];
@@ -229,8 +255,8 @@ pub(crate) const CHAT_FLAGS: [Flag; 14] = [
 /// The flags of `tongs sessions list`.
 pub(crate) const SESSIONS_FLAGS: [Flag; 1] = [Flag {
     name: "--state-dir",
+    short: None,
     value: Some("DIR"),
-    required: false,
     about: "where the journals live (default as for tongs run)",
 }];
 
@@ -238,20 +264,20 @@ pub(crate) const SESSIONS_FLAGS: [Flag; 1] = [Flag {
 pub(crate) const CONFIG_FLAGS: [Flag; 3] = [
     Flag {
         name: "--config",
+        short: None,
         value: Some("FILE"),
-        required: false,
         about: "the config file to read, or with --init to write (place below)",
     },
     Flag {
         name: "--engine",
+        short: None,
         value: Some("NAME"),
-        required: false,
         about: "show the settings of this engine instead of the file's `default`",
     },
     Flag {
         name: "--init",
+        short: None,
         value: None,
-        required: false,
         about: "write a starter config file where the config goes, only if there is none",
     },
 ];
@@ -274,12 +300,42 @@ pub(crate) struct SessionsArgs {
     pub(crate) state_dir: Option<PathBuf>,
 }
 
+/// Whether a new session reads the project's instruction file into its system text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectFile {
+    /// The default: read the folder's project file, when it has one.
+    Read,
+    /// `--no-project-file`: do not look for it.
+    Skip,
+}
+
+impl ProjectFile {
+    /// What the command line says: the switch given or not.
+    fn of(given: &Given) -> Self {
+        if given.has("--no-project-file") {
+            Self::Skip
+        } else {
+            Self::Read
+        }
+    }
+}
+
+/// What `tongs run` runs: exactly one of the two ways to say it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RunSource {
+    /// `--script FILE`: the file of directives.
+    Script(PathBuf),
+    /// `--prompt TEXT`: one user turn, the text as typed (standard input is put after it when the run starts, because
+    /// whether it is a terminal is a fact of the process, not of the command line).
+    Prompt(String),
+}
+
 /// The arguments of `tongs run`, checked for shape; their values are checked where they are used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RunArgs {
     /// `--endpoint`, when given; the environment or the chosen engine may give it instead.
     pub(crate) endpoint: Option<String>,
-    pub(crate) script: PathBuf,
+    pub(crate) source: RunSource,
     pub(crate) engine: Option<String>,
     pub(crate) config: Option<PathBuf>,
     pub(crate) model: Option<String>,
@@ -289,6 +345,7 @@ pub(crate) struct RunArgs {
     pub(crate) key_env: Option<String>,
     pub(crate) show: bool,
     pub(crate) events: bool,
+    pub(crate) project: ProjectFile,
 }
 
 impl RunArgs {
@@ -313,6 +370,8 @@ pub(crate) enum Opening {
     New,
     /// The session with this id, as typed (`--session ID`).
     Resume(String),
+    /// The session used last (`--continue`, `-c`): which one that is, is read from the state directory.
+    Continue,
 }
 
 /// The arguments of `tongs chat`, checked for shape; their values are checked where they are used.
@@ -332,6 +391,7 @@ pub(crate) struct ChatArgs {
     pub(crate) exclusive: bool,
     pub(crate) state_dir: Option<PathBuf>,
     pub(crate) key_env: Option<String>,
+    pub(crate) project: ProjectFile,
 }
 
 impl ChatArgs {
@@ -372,7 +432,7 @@ pub(crate) enum Command {
     Version,
     /// Print a help text.
     Help(Topic),
-    /// Run a script.
+    /// Run a script, or one prompt.
     Run(RunArgs),
     /// Chat in the terminal.
     Chat(ChatArgs),
@@ -391,7 +451,7 @@ pub(crate) enum ArgError {
     UnknownCommand { given: String },
     /// A flag the command does not have.
     UnknownFlag { verb: Verb, flag: String },
-    /// A required flag is missing.
+    /// A flag the command cannot do without is missing (today the endpoint, which no flag, variable or engine gave).
     MissingFlag {
         flag: &'static str,
         value: &'static str,
@@ -408,6 +468,8 @@ pub(crate) enum ArgError {
     RepeatedFlag { flag: &'static str },
     /// A word that is not a flag where the command takes only flags.
     UnexpectedArgument { verb: Verb, given: String },
+    /// `tongs run` was given neither `--script` nor `--prompt`.
+    NothingToRun,
     /// Two flags that exclude each other were both given.
     ConflictingFlags {
         first: &'static str,
@@ -431,6 +493,7 @@ impl ArgError {
             Self::UnexpectedValue { .. } => "unexpected_value",
             Self::RepeatedFlag { .. } => "repeated_flag",
             Self::UnexpectedArgument { .. } => "unexpected_argument",
+            Self::NothingToRun => "nothing_to_run",
             Self::ConflictingFlags { .. } => "conflicting_flags",
             Self::TooManyArguments { .. } => "too_many_arguments",
             Self::NotUnicode { .. } => "not_unicode",
@@ -487,7 +550,7 @@ impl fmt::Display for ArgError {
                 given,
             } => write!(
                 f,
-                "`{}` is not a flag, and `tongs run` takes flags only — put prompts in a script file (a `user TEXT` line) and pass `--script FILE`",
+                "`{}` is not a flag, and `tongs run` takes flags only — give a prompt as `-p TEXT`, or put it in a script file (a `user TEXT` line) and pass `--script FILE`",
                 quoted(given)
             ),
             Self::UnexpectedArgument {
@@ -514,6 +577,9 @@ impl fmt::Display for ArgError {
                 "`{}` is not a flag, and `tongs config` takes flags only — `tongs config` shows the settings, and `tongs config --init` writes a starter file",
                 quoted(given)
             ),
+            Self::NothingToRun => f.write_str(
+                "`tongs run` was given neither --script nor --prompt — pass `--script FILE` to run a script, or `-p TEXT` (`--prompt TEXT`) to run one prompt; standard input only goes with a prompt",
+            ),
             Self::ConflictingFlags { first, second } => {
                 write!(f, "{first} and {second} exclude each other — give one of them")
             }
@@ -539,7 +605,9 @@ struct Given {
 
 /// The flag of `verb` with this name.
 fn flag_named(verb: Verb, name: &str) -> Option<&'static Flag> {
-    verb.flags().iter().find(|flag| flag.name == name)
+    verb.flags()
+        .iter()
+        .find(|flag| flag.name == name || flag.short == Some(name))
 }
 
 impl Given {
@@ -593,7 +661,7 @@ const fn placeholder(flag: &Flag) -> &'static str {
     }
 }
 
-/// Reads the flags after `tongs <verb>`, and checks that the required ones are there.
+/// Reads the flags after `tongs <verb>`.
 fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
     let mut given = Given::default();
     let mut awaiting: Option<&'static Flag> = None;
@@ -636,30 +704,26 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
     if let Some(flag) = awaiting {
         return Err(missing_value(flag));
     }
-    if let Some(flag) = verb
-        .flags()
-        .iter()
-        .find(|flag| flag.required && !given.has(flag.name))
-    {
-        return Err(ArgError::MissingFlag {
-            flag: flag.name,
-            value: placeholder(flag),
-            about: flag.about,
-        });
-    }
     Ok(given)
 }
 
 /// Reads the arguments after `tongs run`.
 fn parse_run(args: &[OsString]) -> Result<RunArgs, ArgError> {
     let given = parse_flags(Verb::Run, args)?;
+    let source = match (given.value("--script"), given.text("--prompt")?) {
+        (Some(path), None) => RunSource::Script(PathBuf::from(path)),
+        (None, Some(text)) => RunSource::Prompt(text),
+        (Some(_), Some(_)) => {
+            return Err(ArgError::ConflictingFlags {
+                first: "--script",
+                second: "--prompt",
+            });
+        }
+        (None, None) => return Err(ArgError::NothingToRun),
+    };
     Ok(RunArgs {
         endpoint: given.text("--endpoint")?,
-        // R4 reason: `--script` is a required flag, and the check above has returned if it is missing.
-        script: given
-            .value("--script")
-            .map(PathBuf::from)
-            .unwrap_or_default(),
+        source,
         engine: given.text("--engine")?,
         config: given.value("--config").map(PathBuf::from),
         model: given.text("--model")?,
@@ -669,26 +733,31 @@ fn parse_run(args: &[OsString]) -> Result<RunArgs, ArgError> {
         key_env: given.text("--key-env")?,
         show: given.has("--show"),
         events: given.has("--events"),
+        project: ProjectFile::of(&given),
     })
 }
 
 /// Reads the arguments after `tongs chat`.
 fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
     let given = parse_flags(Verb::Chat, args)?;
-    if given.has("--session") && given.has("--new") {
-        return Err(ArgError::ConflictingFlags {
-            first: "--session",
-            second: "--new",
-        });
-    }
+    let conflict = |first, second| Err(ArgError::ConflictingFlags { first, second });
+    let opening = match (
+        given.text("--session")?,
+        given.has("--new"),
+        given.has("--continue"),
+    ) {
+        (Some(id), false, false) => Opening::Resume(id),
+        (None, false | true, false) => Opening::New,
+        (None, false, true) => Opening::Continue,
+        (Some(_), true, _) => return conflict("--session", "--new"),
+        (Some(_), false, true) => return conflict("--continue", "--session"),
+        (None, true, true) => return conflict("--continue", "--new"),
+    };
     Ok(ChatArgs {
         endpoint: given.text("--endpoint")?,
         engine: given.text("--engine")?,
         config: given.value("--config").map(PathBuf::from),
-        opening: match given.text("--session")? {
-            Some(id) => Opening::Resume(id),
-            None => Opening::New,
-        },
+        opening,
         work: given.value("--work").map(PathBuf::from),
         no_tools: given.has("--no-tools"),
         theme: given.text("--theme")?,
@@ -698,6 +767,7 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         exclusive: given.has("--exclusive"),
         state_dir: given.value("--state-dir").map(PathBuf::from),
         key_env: given.text("--key-env")?,
+        project: ProjectFile::of(&given),
     })
 }
 
@@ -733,8 +803,8 @@ pub(crate) fn missing_endpoint() -> ArgError {
 ///
 /// # Errors
 ///
-/// The [`ArgError`] of the first argument that is not accepted, in command-line order; a missing required flag after
-/// them all.
+/// The [`ArgError`] of the first argument that is not accepted, in command-line order; then a pair of flags that
+/// exclude each other, or `tongs run` with neither `--script` nor `--prompt`.
 pub(crate) fn parse(args: &[OsString]) -> Result<Command, ArgError> {
     let Some((first, rest)) = args.split_first() else {
         return Err(ArgError::NoCommand);

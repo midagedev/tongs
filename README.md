@@ -37,13 +37,38 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   `r` asks for an answer again; `Enter` switches to another branch. Each place shows the most the next request would
   read again ("re-read up to 889"), and the meter of the next run shows what it really was.
 - **Sessions.** Every session is an append-only journal on disk. `Ctrl-O` or `tongs sessions` lists them,
-  `tongs chat --session ID` opens one again where it stopped.
+  `tongs chat --session ID` opens one again where it stopped, and `tongs chat -c` (`--continue`) opens the one used last.
+- **A project file.** A new session reads `AGENTS.md` from the work folder and makes it the system text; see "The
+  first hour" below.
 - **Stop anywhere.** `Esc` stops a run; the partial answer stays in the journal and the next message goes on from it.
 - **`tongs run`**: the same loop from a script file, one line of counts and a verdict per model turn, for checking
-  a server's cache behaviour.
+  a server's cache behaviour. `tongs run -p "TEXT"` runs one prompt with no script, for a shell pipeline.
 - **A config file.** Name your servers once and pick one with `--engine NAME`; see "The config file" below.
 
 Checked against llama.cpp's `llama-server` and [bloomery](https://github.com/midagedev/bloomery)'s `bloomery-serve`.
+
+## The first hour
+
+```
+$ tongs chat -c                                      # go on from the session used last
+$ tongs run --endpoint http://127.0.0.1:8080 -p "what does src/lib.rs do?"
+$ git diff | tongs run --endpoint http://127.0.0.1:8080 -p "review this diff"
+$ tongs config                                       # its last line says whether AGENTS.md is found here
+```
+
+- **`AGENTS.md`.** When `tongs chat` or `tongs run` starts a new session it reads `AGENTS.md` from the work folder's
+  root (`--work` for the chat, the current folder for `run`) and makes its text the session's system text, as it is.
+  It is read once: a reopened session (`--session`, `-c`) keeps the system text its journal holds, even if the file has
+  changed. Only that one name is read: no `CLAUDE.md`, no file in a parent folder, no file in your home folder. A file
+  over 32768 bytes or one that is not UTF-8 is refused by name (exit 78), never cut; no file is no refusal.
+  `--no-project-file` leaves it unread. A run script's own `system` line comes after the file's text, with a blank line
+  between.
+- **`tongs run -p TEXT`** (`--prompt`) runs one user turn. `--script` is then not needed, and giving both is a usage
+  error. The answer's text goes to stdout and the outcome line to stderr, so `tongs run -p "..." > answer.txt` holds the
+  answer alone. When standard input is not a terminal, it is read to its end (up to 1 MiB; more is refused by name) and
+  put after the text with a blank line between. Standard input alone, with neither flag, is an error that names both.
+  A script run never reads standard input.
+- **`tongs chat -c`** (`--continue`) reopens the session whose journal was written last (the newest `LAST-ACTIVITY` of `tongs sessions`). With no session to go on from it says so and exits 64. It cannot be combined with `--session` or `--new`.
 
 ## The config file
 

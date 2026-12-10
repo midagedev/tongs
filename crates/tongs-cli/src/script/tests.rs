@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use super::{Input, Run, ScriptError, parse};
+use super::{Input, Place, Run, Script, ScriptError, parse};
 
 const M0: &str = "\
 # tests/scripts/m0.txt: the M0 script (design §15.3).
@@ -17,9 +17,11 @@ user Thank you.
 
 fn user(line: usize, text: &str, cancel_after: Option<u32>) -> Run {
     Run {
-        line,
+        at: Place::Line {
+            number: line,
+            cancel_after: cancel_after.and_then(NonZeroU32::new),
+        },
         input: Input::User(text.to_owned()),
-        cancel_after: cancel_after.and_then(NonZeroU32::new),
     }
 }
 
@@ -47,9 +49,11 @@ fn the_m0_script_is_five_runs_with_the_cancel_on_the_third() {
             user(4, "Name a second one.", None),
             user(6, "Describe the sea in three sentences.", Some(3)),
             Run {
-                line: 7,
+                at: Place::Line {
+                    number: 7,
+                    cancel_after: None
+                },
                 input: Input::Resume,
-                cancel_after: None
             },
             user(8, "Thank you.", None),
         ],
@@ -96,7 +100,7 @@ fn a_cancel_belongs_to_the_next_run_even_a_resume() {
     let cancels: Vec<Option<u32>> = script
         .runs
         .iter()
-        .map(|run| run.cancel_after.map(NonZeroU32::get))
+        .map(|run| run.at.cancel_after().map(NonZeroU32::get))
         .collect();
     assert_eq!(
         cancels,
@@ -323,4 +327,43 @@ fn every_directive_in_the_table_parses_and_every_parsed_word_is_in_the_table() {
         );
         assert!(parse(sample).is_ok(), "{word}: {sample:?} parses");
     }
+}
+
+#[test]
+fn a_prompt_is_a_script_of_one_run_that_comes_from_the_prompt_and_asks_nothing_of_the_file_format()
+{
+    // The text is the user's turn as it is: a `#`, a backslash and a directive word in it mean nothing.
+    let text = "# not a comment\nuser \\n system x";
+    let script = Script::prompt(text.to_owned());
+    assert_eq!(
+        script,
+        Script {
+            system: None,
+            settings: None,
+            runs: vec![Run {
+                at: Place::Prompt,
+                input: Input::User(text.to_owned()),
+            }],
+        }
+    );
+}
+
+#[test]
+fn only_a_line_of_a_script_can_carry_a_cancel() {
+    let script = parse("cancel 3\nuser a\nuser b\n").expect("parses");
+    let after: Vec<Option<u32>> = script
+        .runs
+        .iter()
+        .map(|run| run.at.cancel_after().map(NonZeroU32::get))
+        .collect();
+    assert_eq!(
+        after,
+        [Some(3), None],
+        "the cancel belongs to the run after it"
+    );
+    assert_eq!(
+        Place::Prompt.cancel_after(),
+        None,
+        "a prompt has no cancel to name"
+    );
 }

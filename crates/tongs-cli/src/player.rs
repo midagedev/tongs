@@ -23,24 +23,25 @@ use tongs_core::engine::CancellationToken;
 use tongs_core::events::{Event, EventStream};
 use tongs_core::run::{RunEnd, RunError, Session, UserInput};
 
-use crate::script::{Input, Run, Script};
+use crate::script::{Input, Place, Run, Script};
 use crate::{eventlog, lines};
 
 /// Why a script stopped before its last run ended.
 #[derive(Debug)]
 pub(crate) enum PlayError {
-    /// A run failed; `line` is the script line that started it.
-    Run { line: usize, error: RunError },
+    /// A run failed; `at` is where it came from.
+    Run { at: Place, error: RunError },
     /// An output stream cannot be written.
     Output(io::Error),
     /// The reader fell behind and events were dropped.
     Lagged { dropped: u64 },
-    /// A `cancel` whose count the answer never reached: the run ended first.
+    /// A `cancel` whose count the answer never reached: the run ended first. Only a script line has a `cancel`, so this
+    /// names the line.
     CancelNotReached { line: usize, after: u32, seen: u32 },
     /// The run's task panicked or was aborted.
     Task(JoinError),
     /// The run's task was not there to join.
-    RunVanished { line: usize },
+    RunVanished { at: Place },
 }
 
 /// Counts the deltas of one run toward its `cancel N`.
@@ -64,16 +65,27 @@ impl Tally {
     }
 }
 
+/// Which stream the outcome lines are written to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lines {
+    /// Standard output: what a script's output is, one line a model turn.
+    Stdout,
+    /// Standard error: what a prompt's output is, so that standard output holds the answer alone.
+    Stderr,
+}
+
 /// Where the output goes and what of it.
 pub(crate) struct Printer<'a> {
-    /// Standard output: the outcome lines, and the text with `show`.
+    /// Standard output: the text with `show`, and the outcome lines when `lines` is [`Lines::Stdout`].
     pub(crate) out: &'a mut dyn Write,
-    /// Standard error: the event log, with `events`.
+    /// Standard error: the event log, with `events`, and the outcome lines when `lines` is [`Lines::Stderr`].
     pub(crate) err: &'a mut dyn Write,
     /// Whether the answer's text is written to `out` as it streams.
     pub(crate) show: bool,
     /// Whether every event is written to `err` as a JSON line.
     pub(crate) events: bool,
+    /// The stream of the outcome lines.
+    lines: Lines,
     /// The outcome lines written so far.
     written: u32,
     /// Whether the text written last did not end in a line end.
@@ -87,12 +99,14 @@ impl<'a> Printer<'a> {
         err: &'a mut dyn Write,
         show: bool,
         events: bool,
+        lines: Lines,
     ) -> Self {
         Self {
             out,
             err,
             show,
             events,
+            lines,
             written: 0,
             mid_line: false,
         }
@@ -139,8 +153,12 @@ impl<'a> Printer<'a> {
                 }
                 self.written += 1;
                 let line = lines::outcome(self.written, usage, *reread, verdict, end);
-                writeln!(self.out, "{line}")
-                    .and_then(|()| self.out.flush())
+                let stream = match self.lines {
+                    Lines::Stdout => &mut *self.out,
+                    Lines::Stderr => &mut *self.err,
+                };
+                writeln!(stream, "{line}")
+                    .and_then(|()| stream.flush())
                     .map_err(PlayError::Output)?;
             }
             Event::Lagged { dropped } => return Err(PlayError::Lagged { dropped: *dropped }),
@@ -198,7 +216,7 @@ async fn play_run(
 ) -> Result<(), PlayError> {
     let cancel = CancellationToken::new();
     let mut tally = Tally {
-        after: run.cancel_after,
+        after: run.at.cancel_after(),
         seen: 0,
         fired: false,
     };
@@ -220,19 +238,19 @@ async fn play_run(
         printer.event(&event, &mut tally, &cancel)?;
     }
     joined
-        .ok_or(PlayError::RunVanished { line: run.line })?
+        .ok_or(PlayError::RunVanished { at: run.at })?
         .map_err(PlayError::Task)?
-        .map_err(|error| PlayError::Run {
-            line: run.line,
-            error,
-        })?;
-    match run.cancel_after {
-        Some(after) if !tally.fired => Err(PlayError::CancelNotReached {
-            line: run.line,
+        .map_err(|error| PlayError::Run { at: run.at, error })?;
+    match run.at {
+        Place::Line {
+            number,
+            cancel_after: Some(after),
+        } if !tally.fired => Err(PlayError::CancelNotReached {
+            line: number,
             after: after.get(),
             seen: tally.seen,
         }),
-        Some(_) | None => Ok(()),
+        Place::Line { .. } | Place::Prompt => Ok(()),
     }
 }
 

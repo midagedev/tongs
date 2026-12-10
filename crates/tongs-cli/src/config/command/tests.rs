@@ -6,7 +6,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 
-use super::{LINES, report, show};
+use super::{LINES, project_line, report, show};
+use crate::app::tests::dir::TempDir;
 use crate::args::ConfigArgs;
 use crate::config::file::File;
 use crate::config::load::Loaded;
@@ -237,6 +238,8 @@ fn the_table_the_help_is_written_from_is_the_lines_the_command_writes() {
         &ignored,
         &[("TONGS_ENDPOINT", "http://env:1")],
     ));
+    // The last line of `tongs config` is not the report's: the work folder's.
+    project_line(&mut text, &PathBuf::from("w"));
     let written: BTreeSet<String> = text
         .lines()
         .filter_map(|line| line.split_once(' '))
@@ -363,4 +366,61 @@ fn show_with_no_file_and_no_place_prints_the_absent_lines_and_exits_zero() {
         out.starts_with("config_path -\nconfig_file absent\n"),
         "{out}"
     );
+}
+
+/// What `project_line` writes for `folder`.
+fn project_line_of(folder: &std::path::Path) -> String {
+    let mut out = String::new();
+    project_line(&mut out, folder);
+    out
+}
+
+#[test]
+fn the_project_file_line_names_the_path_and_whether_the_file_is_there() {
+    let dir = TempDir::new("config-project-line");
+    let path = dir.path().join("AGENTS.md");
+    assert_eq!(
+        project_line_of(dir.path()),
+        format!("project_file {} absent\n", path.display())
+    );
+    dir.write("AGENTS.md", "rules");
+    assert_eq!(
+        project_line_of(dir.path()),
+        format!("project_file {} found\n", path.display())
+    );
+}
+
+#[test]
+fn a_project_file_a_session_would_refuse_is_shown_refused_with_the_refusals_name() {
+    let dir = TempDir::new("config-project-refused");
+    let path = dir.path().join("AGENTS.md");
+    dir.write("AGENTS.md", vec![b'a'; 40_000]);
+    assert_eq!(
+        project_line_of(dir.path()),
+        format!(
+            "project_file {} refused (project_file_too_large)\n",
+            path.display()
+        )
+    );
+    dir.write("AGENTS.md", [0xff, 0xfe]);
+    assert_eq!(
+        project_line_of(dir.path()),
+        format!(
+            "project_file {} refused (project_file_not_utf8)\n",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn show_ends_with_the_project_file_line_of_the_current_directory() {
+    let (exit, out) = run(&ConfigArgs::default(), &[]);
+    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+    let last = out.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with("project_file ")
+            && (last.ends_with(" found") || last.ends_with(" absent")),
+        "{out}"
+    );
+    assert!(last.contains("AGENTS.md"), "{last}");
 }
