@@ -1,22 +1,26 @@
 use tongs_tui::{Key, KeyCode, Mods, NodeId};
 
-use super::{Facts, Route, Turn, route};
+use super::{Facts, Picked, Route, TreeKey, Turn, route};
 
 const IDLE: Facts = Facts {
     tree: None,
     turn: Turn::Idle,
+    tree_key: TreeKey::Opens,
 };
 const RUNNING: Facts = Facts {
     tree: None,
     turn: Turn::Running,
+    tree_key: TreeKey::Opens,
 };
 const CANCELLING: Facts = Facts {
     tree: None,
     turn: Turn::Cancelling,
+    tree_key: TreeKey::Opens,
 };
 const TREE: Facts = Facts {
-    tree: Some(NodeId(4)),
+    tree: Some(Picked::Chosen(NodeId(4))),
     turn: Turn::Idle,
+    tree_key: TreeKey::Opens,
 };
 
 /// The keys a person presses most, each plain or with a modifier.
@@ -42,7 +46,7 @@ fn keys() -> Vec<Key> {
 fn a_second_ctrl_c_while_the_cancel_lands_quits_whatever_is_open() {
     assert_eq!(route(Key::ctrl('c'), CANCELLING), Route::Quit);
     let open = Facts {
-        tree: Some(NodeId(1)),
+        tree: Some(Picked::Here(NodeId(1))),
         ..CANCELLING
     };
     assert_eq!(route(Key::ctrl('c'), open), Route::Quit, "the tree too");
@@ -65,15 +69,30 @@ fn a_second_ctrl_c_while_the_cancel_lands_quits_whatever_is_open() {
 
 #[test]
 fn r_in_the_open_tree_retries_the_node_it_has_selected() {
-    assert_eq!(route(Key::char('r'), TREE), Route::Retry(NodeId(4)));
-    assert_eq!(route(Key::char('R'), TREE), Route::Retry(NodeId(4)));
+    assert_eq!(
+        route(Key::char('r'), TREE),
+        Route::Retry(Picked::Chosen(NodeId(4)))
+    );
+    assert_eq!(
+        route(Key::char('R'), TREE),
+        Route::Retry(Picked::Chosen(NodeId(4)))
+    );
+    let here = Facts {
+        tree: Some(Picked::Here(NodeId(2))),
+        ..TREE
+    };
+    assert_eq!(
+        route(Key::char('r'), here),
+        Route::Retry(Picked::Here(NodeId(2))),
+        "a selection left where the tree opened goes as it is: the retry reads it as where the conversation is"
+    );
     let running = Facts {
         turn: Turn::Running,
         ..TREE
     };
     assert_eq!(
         route(Key::char('r'), running),
-        Route::Retry(NodeId(4)),
+        Route::Retry(Picked::Chosen(NodeId(4))),
         "a run on is the retry's to refuse"
     );
     let alt = Key {
@@ -105,4 +124,27 @@ fn every_other_key_goes_to_the_ui() {
             assert_eq!(route(key, facts), Route::Ui, "{key:?} with {facts:?}");
         }
     }
+}
+
+#[test]
+fn ctrl_t_with_no_tree_read_and_its_read_failed_is_the_chat_s_and_only_ctrl_t() {
+    let unread = Facts {
+        tree_key: TreeKey::Unread,
+        ..IDLE
+    };
+    assert_eq!(route(Key::ctrl('t'), unread), Route::Unread);
+    for key in keys() {
+        let routed = route(key, unread);
+        let want = if key == Key::ctrl('t') {
+            Route::Unread
+        } else {
+            Route::Ui
+        };
+        assert_eq!(routed, want, "{key:?}");
+    }
+    assert_eq!(
+        route(Key::ctrl('t'), IDLE),
+        Route::Ui,
+        "a tree read, or one being read, opens"
+    );
 }

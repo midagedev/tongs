@@ -457,6 +457,27 @@ impl State {
         }
     }
 
+    /// Whether the tree overlay is open, with a tree in it or not.
+    #[must_use]
+    pub fn tree_open(&self) -> bool {
+        match self.mode.overlay() {
+            Some(Overlay::Tree) => true,
+            Some(Overlay::Closed | Overlay::Sessions(_)) | None => false,
+        }
+    }
+
+    /// The node the person moved the tree overlay's selection to, while the overlay is open; `None` while the
+    /// selection still follows the active node (where the conversation is), which it does until the person moves it,
+    /// across new reads of the tree. A host that binds a key of its own to the selection reads here whether the
+    /// person chose a node or left it where the conversation is.
+    #[must_use]
+    pub fn tree_chosen(&self) -> Option<NodeId> {
+        match self.mode.overlay() {
+            Some(Overlay::Tree) => self.tree.chosen_id(),
+            Some(Overlay::Closed | Overlay::Sessions(_)) | None => None,
+        }
+    }
+
     /// Commits the rows of tools still running when their turn ended: each was interrupted.
     fn finish_tools(&mut self, tools: Vec<RunningTool>) {
         for tool in tools {

@@ -4,7 +4,12 @@
 //! 1. **A second Ctrl-C while a cancel lands** quits as soon as the run has ended, whatever is open.
 //! 2. **`r` in the tree** retries the answer at the selected node. The route reads the selection from the UI
 //!    ([`tongs_tui::Ui::tree_selection`]), which names a node only while the tree itself is open, so `r` never reaches
-//!    an approval card, and the UI is never fed a key it would read as a decision.
+//!    an approval card, and the UI is never fed a key it would read as a decision. The UI also says whether the person
+//!    moved the selection ([`tongs_tui::State::tree_chosen`]): a selection left where it opened means the answer where
+//!    the conversation is, whatever node that is once the retry starts.
+//!
+//! 3. **Ctrl-T with no tree to show**: when no tree was read in this session and its last read failed (none is out),
+//!    the chat shows why again instead of an empty overlay over that row.
 //!
 //! Every other key goes to the UI, whose rule is: an open overlay first (the tree: arrows move, Enter goes to the
 //! node, `e` edits its turn's message; the session list: arrows move, Enter resumes the session; Esc closes), then an open prompt (`y` allows once, `a` always, `n` or Esc
@@ -68,13 +73,34 @@ pub(crate) enum Turn {
     Cancelling,
 }
 
+/// The open tree's selection, as the person left it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Picked {
+    /// Where the tree opened, on the node where the conversation is: it follows that node as the tree is read again.
+    Here(NodeId),
+    /// On a node the person moved it to.
+    Chosen(NodeId),
+}
+
+/// What Ctrl-T does while the composer has the keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TreeKey {
+    /// The UI opens the tree: the tree read, or an overlay that says it is being read while the first read is out.
+    #[default]
+    Opens,
+    /// No tree was read in this session, the last read failed, and none is out: the chat shows why.
+    Unread,
+}
+
 /// What the router knows when a key comes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Facts {
-    /// The node the open tree has selected; `None` when the tree is not open.
-    pub(crate) tree: Option<NodeId>,
+    /// The open tree's selection; `None` when the tree is not open (or shows no node).
+    pub(crate) tree: Option<Picked>,
     /// Where the run is.
     pub(crate) turn: Turn,
+    /// What Ctrl-T does.
+    pub(crate) tree_key: TreeKey,
 }
 
 /// Where a key goes.
@@ -82,10 +108,12 @@ pub(crate) struct Facts {
 pub(crate) enum Route {
     /// To the UI, as it is.
     Ui,
-    /// Retry the answer at this node.
-    Retry(NodeId),
+    /// Retry the answer the selection names.
+    Retry(Picked),
     /// Quit once the run has ended.
     Quit,
+    /// Show why there is no tree to open.
+    Unread,
 }
 
 /// Where `key` goes, by the rule in the module's docs.
@@ -93,9 +121,14 @@ pub(crate) fn route(key: Key, facts: Facts) -> Route {
     if key == Key::ctrl('c') && facts.turn == Turn::Cancelling {
         return Route::Quit;
     }
+    if key == Key::ctrl('t') && facts.tree_key == TreeKey::Unread {
+        return Route::Unread;
+    }
     let plain = !key.mods.ctrl && !key.mods.alt;
     match facts.tree {
-        Some(node) if plain && matches!(key.code, KeyCode::Char('r' | 'R')) => Route::Retry(node),
+        Some(picked) if plain && matches!(key.code, KeyCode::Char('r' | 'R')) => {
+            Route::Retry(picked)
+        }
         Some(_) | None => Route::Ui,
     }
 }

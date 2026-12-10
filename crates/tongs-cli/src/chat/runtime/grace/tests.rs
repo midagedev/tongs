@@ -12,7 +12,8 @@ use tongs_core::engine::CancellationToken;
 use tongs_core::ids::SessionId;
 use tongs_core::run::{RunEnd, RunError, SessionError, Stop};
 
-use super::{Done, Tasks, given_up, graced};
+use super::super::{Done, Tasks};
+use super::{Graced, given_up, graced};
 use crate::chat::controller::Finish;
 use crate::chat::tests::fixtures::run_end;
 
@@ -144,7 +145,9 @@ async fn a_run_given_up_after_its_grace_ends_its_own_task_and_the_list_read_and_
     // The run's task as the runtime spawns it, with its grace a channel instead of a sleep.
     tasks.spawn(async move {
         let grace = move || async move { drop(ended.await) };
-        Done::Run(graced(stuck(), given_up(fired.cancelled_owned(), grace)).await)
+        Done::Run(Graced(
+            graced(stuck(), given_up(fired.cancelled_owned(), grace)).await,
+        ))
     });
     let list = lands(&mut tasks, Done::Listed(Err(busy())));
     let read = lands(&mut tasks, Done::Refresh(Err(busy())));
@@ -154,7 +157,7 @@ async fn a_run_given_up_after_its_grace_ends_its_own_task_and_the_list_read_and_
     assert!(
         matches!(
             tasks.join_next().await,
-            Some(Ok(Done::Run(Finish::Dropped)))
+            Some(Ok(Done::Run(Graced(Finish::Dropped))))
         ),
         "the run is given up at the end of its grace, by its own task"
     );
@@ -214,7 +217,9 @@ async fn a_move_out_when_the_chat_is_quit_returns_within_its_grace_or_is_dropped
                 drop(came_back.await);
                 Ok::<(), SessionError>(())
             };
-            Done::Move(graced(moved, given_up(fired.cancelled_owned(), grace)).await)
+            Done::Move(Graced(
+                graced(moved, given_up(fired.cancelled_owned(), grace)).await,
+            ))
         });
         leave.cancel();
         if returns {
@@ -222,7 +227,7 @@ async fn a_move_out_when_the_chat_is_quit_returns_within_its_grace_or_is_dropped
             assert!(
                 matches!(
                     tasks.join_next().await,
-                    Some(Ok(Done::Move(Finish::Returned(Ok(())))))
+                    Some(Ok(Done::Move(Graced(Finish::Returned(Ok(()))))))
                 ),
                 "the move that returns within its grace is waited for"
             );
@@ -231,7 +236,7 @@ async fn a_move_out_when_the_chat_is_quit_returns_within_its_grace_or_is_dropped
             assert!(
                 matches!(
                     tasks.join_next().await,
-                    Some(Ok(Done::Move(Finish::Dropped)))
+                    Some(Ok(Done::Move(Graced(Finish::Dropped))))
                 ),
                 "the move still out at the end of its grace is dropped by its own task"
             );

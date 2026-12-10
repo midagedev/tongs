@@ -28,22 +28,23 @@
 //!    │ └──────────── Edit ───────┘ read back: the edit's move    quit before it is taken ─▶ Out::Ended
 //!    │ go, retry, edit (or the asked one, once free)    move_done
 //!    ├──────────────────────────────────────────────▶ Move ───▶ Idle + the read that draws it (Stand), Run (Send, Resume)
-//!    │                                                  │ quit: Leave ─▶ Out::Ended once it returns or its grace ends
+//!    │                                                  │ quit ─▶ Leaving ─▶ Out::Ended at its end or its grace's
 //!    │ resume (or the asked one, once free)                       opened
 //!    ├──────────────────────────────────────────────▶ Out::Open ─▶ Idle + the opened session's first read
 //!    │ quit, a signal
 //!    └──────────────────────────▶ Out::Ended
 //!
-//!   Hold:  Nothing ── a request asked while not free ──▶ Asked ── free: it starts ──▶ Drawn (a move) │ Open │ Nothing
-//!            ▲  ◀──────────── the move's read lands, its retry is sent again: handed on ─────────────┘
-//!            └─── a move or an opening refused, or a request wrong at its turn: the text given back as a draft
+//!   Hold (made only from Nothing):
+//!          Nothing ── a request asked while not free ──▶ Asked ── free: taken out, it starts ──▶ Nothing
+//!          Nothing ── a switch, a branch or a retry starts ──▶ Drawn ── its read lands, its retry is sent ──▶ Nothing
+//!          a move or an opening refused, or a request wrong at its turn: what was held given back as a draft
 //! ```
 
 use tokio::sync::oneshot;
 use tongs_core::engine::CancellationToken;
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::tools::Decision;
-use tongs_tui::{Key, MoveKind, Msg, NodeId, State, Stop, Tokens};
+use tongs_tui::{Key, KeyCode, MoveKind, Msg, NodeId, State, Stop, Tokens};
 
 use crate::chat::keys::Turn;
 use crate::chat::tree::{Moved, Target};
@@ -112,6 +113,9 @@ pub(super) enum Job {
     Edit(Edit),
     /// A move is out (a switch, a branch, an edit's or a retry's branch).
     Move(Move),
+    /// The chat was quit while a move was out: its token fired, and the chat ends with this exit once the move has
+    /// returned or its grace has ended. Nothing follows it.
+    Leaving(Exit),
 }
 
 impl Job {
@@ -122,14 +126,14 @@ impl Job {
                 Cancel::Armed(_) => Turn::Running,
                 Cancel::Fired | Cancel::Leaving(_) => Turn::Cancelling,
             },
-            Job::Idle | Job::Edit(_) | Job::Move(_) => Turn::Idle,
+            Job::Idle | Job::Edit(_) | Job::Move(_) | Job::Leaving(_) => Turn::Idle,
         }
     }
 
     /// Whether the job holds the session: a run or a move has its lock, so a tree read waits for it.
     pub(super) const fn holds(&self) -> bool {
         match self {
-            Job::Run(_) | Job::Move(_) => true,
+            Job::Run(_) | Job::Move(_) | Job::Leaving(_) => true,
             Job::Idle | Job::Edit(_) => false,
         }
     }
@@ -311,15 +315,12 @@ pub(super) struct Move {
 }
 
 impl Move {
-    /// The chat is asked to end with `exit` once the move has returned: its grace starts; the first exit asked stands.
+    /// The chat is asked to end with `exit` once the move has returned: its grace starts, and what was to follow it is
+    /// gone. The token fires only here, so a move given up at the end of its grace is always one the chat is leaving.
     #[must_use]
-    pub(super) fn quit(self, exit: Exit) -> Self {
+    pub(super) fn quit(self, exit: Exit) -> Job {
         self.leave.cancel();
-        let then = match self.then {
-            Then::Stand | Then::Send(_) | Then::Resume { .. } => Then::Leave(exit),
-            leave @ Then::Leave(_) => leave,
-        };
-        Self { then, ..self }
+        Job::Leaving(exit)
     }
 }
 
@@ -338,9 +339,6 @@ pub(super) enum Then {
         /// The turn the retried request ended in.
         from_turn: u32,
     },
-    /// The chat was quit while the move was out: it ends with this exit once the move has returned, or its grace has
-    /// ended, and nothing follows.
-    Leave(Exit),
 }
 
 /// The row a move owes: the move's word and the bound the screen quoted for it (`None`: it quoted none).
@@ -372,12 +370,96 @@ impl Waiting {
     pub(super) fn edits(&self) -> bool {
         self.0.iter().any(edits)
     }
+}
 
-    /// These messages, then `later`'s.
-    #[must_use]
-    fn and(mut self, later: Self) -> Self {
-        self.0.extend(later.0);
-        self
+/// What a held message is to a draft: what the terminal sent behind something that did not happen (a request wrong at
+/// its turn, a move or an opening refused) goes back to the composer as text, and nothing else of it is replayed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Drafted {
+    /// It changes the composer's text: a character, a paste, a deletion, a new line, the chords that insert or delete.
+    Text,
+    /// It moves the composer's cursor (← → Home End): what follows it lands where it was typed.
+    Cursor,
+    /// A plain Enter on the composer: it would send. It becomes a new line where text follows it, else it goes.
+    Send,
+    /// Not input to the composer but the terminal's own state (a resize, a focus change, a tick): handed on as it is.
+    Terminal,
+    /// Not replayed: a quit key (Ctrl-C would clear the text given back, Ctrl-D end the chat), a key that asks for
+    /// something or replaces the text (↑ ↓ recall, Ctrl-O, Esc, Tab, Page Up, Page Down, the other chords), and every
+    /// key meant for the tree: the Ctrl-T that would open it, what would be typed into it, and the key that would
+    /// close it.
+    Dropped,
+}
+
+/// Where a held key would have gone: the composer, or the tree overlay a held Ctrl-T would have opened. A draft
+/// starts at the composer: a request that holds the input is asked by a key that closes the overlay it came from, and
+/// a key that asks one withdraws a list asked before it, so no overlay opens while the input is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    /// The composer has the keys.
+    Composer,
+    /// The tree overlay has them, until a key closes it.
+    Tree,
+}
+
+/// What `message`, held while the keys went to `at`, is to a draft, and where the keys after it go. One match over
+/// every kind of held input: a key is read as the composer or the tree overlay would have read it.
+pub(super) fn drafted(message: &Msg, at: Place) -> (Drafted, Place) {
+    match (message, at) {
+        (Msg::Resize { .. } | Msg::Focus { .. } | Msg::Tick { .. } | Msg::Event(_), at) => {
+            (Drafted::Terminal, at)
+        }
+        (Msg::Paste { .. }, Place::Composer) => (Drafted::Text, Place::Composer),
+        (Msg::Paste { .. }, Place::Tree) => (Drafted::Dropped, Place::Tree),
+        (Msg::Key(key), Place::Composer) => in_composer(*key),
+        (Msg::Key(key), Place::Tree) => (Drafted::Dropped, in_tree(*key)),
+    }
+}
+
+/// A held key the composer would have had: what it is to a draft, and where the keys after it go.
+fn in_composer(key: Key) -> (Drafted, Place) {
+    match key.code {
+        KeyCode::Char('t') if key.mods.ctrl => (Drafted::Dropped, Place::Tree),
+        KeyCode::Enter if key.mods.shift || key.mods.alt => (Drafted::Text, Place::Composer),
+        KeyCode::Enter => (Drafted::Send, Place::Composer),
+        KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete if State::edits(key) => {
+            (Drafted::Text, Place::Composer)
+        }
+        KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End => {
+            (Drafted::Cursor, Place::Composer)
+        }
+        KeyCode::Char(_)
+        | KeyCode::Backspace
+        | KeyCode::Delete
+        | KeyCode::Esc
+        | KeyCode::Tab
+        | KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::PageUp
+        | KeyCode::PageDown => (Drafted::Dropped, Place::Composer),
+    }
+}
+
+/// Where the keys after a held key the tree overlay would have had go: back to the composer after a key that closes it
+/// (Esc, `q`, Ctrl-C, Ctrl-T, Ctrl-O, Enter on a node, `r` on an answer, `e` on a turn), else to it still.
+fn in_tree(key: Key) -> Place {
+    let plain = !key.mods.ctrl && !key.mods.alt;
+    match key.code {
+        KeyCode::Esc | KeyCode::Enter => Place::Composer,
+        KeyCode::Char('c' | 't' | 'o') if key.mods.ctrl => Place::Composer,
+        KeyCode::Char('q' | 'r' | 'R' | 'e') if plain => Place::Composer,
+        KeyCode::Char(_)
+        | KeyCode::Backspace
+        | KeyCode::Delete
+        | KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Home
+        | KeyCode::End
+        | KeyCode::Tab
+        | KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::PageUp
+        | KeyCode::PageDown => Place::Tree,
     }
 }
 
@@ -391,7 +473,10 @@ pub(super) fn edits(message: &Msg) -> bool {
     }
 }
 
-/// What the terminal's input waits for while the session is live. One lane: input is held in one place or none.
+/// What the terminal's input waits for while the session is live. One lane: input is held in one place or none. A held
+/// state is made only from `Nothing` (what the terminal sends goes to the UI as it comes, so a key that asks a request
+/// or starts a move comes only then, and a request that waited is taken out of the hold before it starts): no
+/// transition goes from one held state to another.
 #[derive(Debug, Default)]
 pub(super) enum Hold {
     /// Nothing: what the terminal sends goes to the UI as it comes.
@@ -410,38 +495,6 @@ pub(super) enum Hold {
     },
 }
 
-impl Hold {
-    /// The person asks `want` while the session is not free: it waits. A request asked while one waits takes its
-    /// place, and what the terminal sent while that one waited waits for this one, in order; input held for a move to
-    /// be drawn waits for this request too (the session is not free until the move is drawn).
-    #[must_use]
-    pub(super) fn ask(self, want: Want) -> Self {
-        let waiting = match self {
-            Hold::Nothing => Waiting::default(),
-            Hold::Drawn(waiting) | Hold::Asked { waiting, .. } => waiting,
-        };
-        Hold::Asked { want, waiting }
-    }
-
-    /// A move whose drawing input waits for starts, with `waiting`, what the terminal sent since the request that
-    /// started it: input waits for the move to be drawn, after what was held already. A request that waits stays
-    /// asked: it goes once the move is drawn and the session is free.
-    #[must_use]
-    pub(super) fn draw(self, waiting: Waiting) -> Self {
-        match self {
-            Hold::Nothing => Hold::Drawn(waiting),
-            Hold::Drawn(held) => Hold::Drawn(held.and(waiting)),
-            Hold::Asked {
-                want,
-                waiting: held,
-            } => Hold::Asked {
-                want,
-                waiting: held.and(waiting),
-            },
-        }
-    }
-}
-
 /// What a request asks, bound when its key was pressed to what the screen showed then: never a row number resolved
 /// against a tree read since. The session it was asked in is the lanes' own ([`Lanes`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -455,6 +508,10 @@ pub(super) enum Want {
         /// The turn the retried request ended in.
         from_turn: u32,
     },
+    /// `r` on the tree's selection where the person left it, on where the conversation is: the answer where the
+    /// conversation is when the request starts (the selection follows that node on screen, so a run that is out adds
+    /// the answer it names).
+    RetryHere,
     /// Enter on a card of the list: open its session in this one's place.
     Open(SessionId),
 }

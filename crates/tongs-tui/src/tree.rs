@@ -255,6 +255,14 @@ impl TreeModel {
             .and_then(|row| self.id_of(row))
     }
 
+    /// The selected node, if the person moved the selection to it; `None` while it follows the active node.
+    pub(crate) fn chosen_id(&self) -> Option<NodeId> {
+        match self.selection {
+            Selection::Chosen(_) => self.selected_id(),
+            Selection::Active(_) => None,
+        }
+    }
+
     /// Opens the overlay with the selection on the active node.
     pub(crate) fn select_active(&mut self) {
         self.selection = self.on_active();
@@ -452,6 +460,12 @@ impl TreeModel {
             .row()
             .saturating_sub(usize::from(list_h) / 2)
             .min(rows.len().saturating_sub(usize::from(list_h)));
+        if rows.is_empty() && list_top < h {
+            // No tree is read yet: the host reads it after the session opens, and the overlay says it is read. Enter
+            // closes it, with nowhere to go.
+            let reading = Line::styled("reading the tree…", palette.style(Role::Dim));
+            buf.put_line(0, list_top, &reading.truncated(w), w);
+        }
         let columns = self.columns;
         for (slot, (index, row)) in rows
             .iter()

@@ -14,7 +14,7 @@ use tongs_core::run::{Price, RunError, SessionError, Stop};
 use tongs_core::tools::Decision;
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::{
-    Config, Depth, Key, KeyCode, Mono, Motion, Msg, NodeId, Price as TreePrice, SessionCard,
+    Config, Depth, Key, KeyCode, Mods, Mono, Motion, Msg, NodeId, Price as TreePrice, SessionCard,
     SessionId as CardId, Stop as UiStop, Theme, Tokens, TreeNode, TreeSnapshot, UiEvent,
 };
 
@@ -2418,49 +2418,6 @@ fn a_waiting_move_wrong_once_its_turn_comes_rings_and_gives_what_was_typed_back_
 }
 
 #[test]
-fn a_request_asked_while_one_waits_takes_its_place_and_keeps_what_waited() {
-    use super::job::{Hold, Waiting, Want};
-    let first = Hold::Nothing.ask(Want::Go(Target::Switch(head("b1"))));
-    let Hold::Asked { mut waiting, .. } = first else {
-        panic!("a request waits");
-    };
-    waiting.push(Msg::Paste { text: "a".into() });
-    let first = Hold::Asked {
-        want: Want::Go(Target::Switch(head("b1"))),
-        waiting,
-    };
-    let retry = Want::Retry {
-        at: entry(9),
-        from_turn: 0,
-    };
-    match first.ask(retry.clone()) {
-        Hold::Asked { want, waiting } => {
-            assert_eq!(want, retry, "the later stands");
-            let waited = waiting.into_messages();
-            assert!(
-                matches!(waited.as_slice(), [Msg::Paste { text }] if text == "a"),
-                "what the terminal sent while the first waited waits for the second: {waited:?}"
-            );
-        }
-        other @ (Hold::Nothing | Hold::Drawn(_)) => panic!("a request waits: {other:?}"),
-    }
-    // A move that starts while a request waits leaves it asked, and what the move was asked with waits behind it.
-    let mut later = Waiting::default();
-    later.push(Msg::Paste { text: "b".into() });
-    match Hold::Nothing.ask(retry.clone()).draw(later) {
-        Hold::Asked { want, waiting } => {
-            assert_eq!(want, retry, "still asked");
-            assert_eq!(
-                waiting.into_messages().len(),
-                1,
-                "and the move's input with it"
-            );
-        }
-        other @ (Hold::Nothing | Hold::Drawn(_)) => panic!("still asked: {other:?}"),
-    }
-}
-
-#[test]
 fn ctrl_o_after_a_run_s_end_is_drawn_lists_whether_its_future_or_the_list_comes_first() {
     for list_first in [false, true] {
         let mut rig = Rig::with_tree(Shown::default());
@@ -3219,4 +3176,289 @@ fn a_quit_key_before_any_held_text_ends_the_chat_as_it_comes() {
             "and nothing typed after it goes anywhere"
         );
     }
+}
+
+/// Where the retry `r` asked lands: the entry its branch starts at, among `actions`.
+fn branched_at(actions: &[Action]) -> Option<EntryId> {
+    actions.iter().find_map(|action| match action {
+        Action::Branch { at, .. } => Some(*at),
+        Action::Bytes(_)
+        | Action::Prompt { .. }
+        | Action::Resume { .. }
+        | Action::Switch { .. }
+        | Action::Refresh { .. }
+        | Action::List { .. }
+        | Action::Open { .. } => None,
+    })
+}
+
+#[test]
+fn r_where_the_conversation_is_and_r_on_a_chosen_turn_retry_the_same_answer_in_every_order() {
+    // The run's end is drawn and its read is out. The keys are the same in every arm; the read lands in a different
+    // gap between them. A selection left where the tree opened means where the conversation is (turn three once the
+    // read lands); one moved up a row means the turn it was moved to on screen (turn one).
+    let cases = [
+        // (rows moved up, where the read lands: before Ctrl-T, before `r`, after `r`)
+        (0, 0, entry(17)),
+        (0, 1, entry(17)),
+        (0, 2, entry(17)),
+        (1, 1, entry(9)),
+        (1, 2, entry(9)),
+    ];
+    for (up, lands, retried) in cases {
+        let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+        rig.run_end_drawn();
+        let mut actions = Vec::new();
+        if lands == 0 {
+            actions.extend(rig.run_back());
+        }
+        rig.key(Key::ctrl('t'));
+        for _ in 0..up {
+            rig.key(Key::plain(KeyCode::Up));
+        }
+        if lands == 1 {
+            actions.extend(rig.run_back());
+        }
+        rig.key(Key::char('r'));
+        actions.extend(rig.chat.actions());
+        if lands == 2 {
+            actions.extend(rig.run_back());
+        }
+        assert_eq!(
+            branched_at(&actions),
+            Some(retried),
+            "up {up}, the read landing in gap {lands}: {actions:?}"
+        );
+        assert!(!rang(&actions), "up {up}, gap {lands}: {actions:?}");
+    }
+}
+
+#[test]
+fn a_draft_gives_back_the_text_and_never_replays_a_quit_or_a_tree_key() {
+    // "xyz", Enter, Ctrl-C behind a switch: refused, the text is the draft and the chat goes on; landed, it is sent and
+    // the Ctrl-C stops its run, as on the screen it landed on.
+    for refused in [true, false] {
+        let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+        rig.choose(1, Key::plain(KeyCode::Enter));
+        drop(rig.chat.actions());
+        rig.keyed("xyz");
+        rig.key(Key::plain(KeyCode::Enter));
+        rig.key(Key::ctrl('c'));
+        assert_eq!(rig.chat.ending(), None, "held behind the text");
+        let prompts = if refused {
+            rig.chat.move_done(Err(SessionError::Locked {
+                session: session(1),
+            }));
+            rig.prompts()
+        } else {
+            rig.switch_lands();
+            rig.prompts()
+        };
+        let sent: Vec<String> = prompts.into_iter().map(|(text, _)| text).collect();
+        let text = rig.draw();
+        assert_eq!(rig.chat.ending(), None, "refused: {refused}");
+        if refused {
+            assert!(sent.is_empty(), "{sent:?}");
+            assert!(text.contains("› xyz"), "the draft keeps the text:\n{text}");
+        } else {
+            assert_eq!(sent, ["xyz"], "landed, the message goes");
+        }
+    }
+    // Keys meant for the tree behind a refused switch: none acts, and the text typed after the tree closed is the
+    // draft.
+    for tree_keys in [
+        vec![Key::ctrl('t'), Key::char('r')],
+        vec![
+            Key::ctrl('t'),
+            Key::plain(KeyCode::Up),
+            Key::plain(KeyCode::Enter),
+        ],
+        vec![Key::ctrl('t'), Key::char('x'), Key::plain(KeyCode::Esc)],
+    ] {
+        let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+        rig.choose(1, Key::plain(KeyCode::Enter));
+        drop(rig.chat.actions());
+        for key in &tree_keys {
+            rig.key(*key);
+        }
+        rig.keyed("ab");
+        rig.chat.move_done(Err(SessionError::Locked {
+            session: session(1),
+        }));
+        let actions = rig.chat.actions();
+        assert!(
+            !acts(&actions),
+            "{tree_keys:?} acts on nothing: {actions:?}"
+        );
+        let text = rig.draw();
+        assert!(
+            text.contains("› ab") && !text.contains("› xab"),
+            "{tree_keys:?}: the text typed for the composer is the draft:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn each_kind_of_held_input_is_given_back_or_dropped_as_its_place_reads_it() {
+    use super::job::{Drafted, Place, drafted};
+    let (composer, tree) = (Place::Composer, Place::Tree);
+    let key = |key: Key| Msg::Key(key);
+    let plain = |code: KeyCode| Msg::Key(Key::plain(code));
+    let paste = || Msg::Paste { text: "p".into() };
+    let alt_enter = Key {
+        code: KeyCode::Enter,
+        mods: Mods {
+            alt: true,
+            ..Mods::default()
+        },
+    };
+    let text = [
+        key(Key::char('a')),
+        key(Key::ctrl('w')),
+        key(alt_enter),
+        plain(KeyCode::Backspace),
+        paste(),
+    ];
+    for message in text {
+        assert_eq!(
+            drafted(&message, composer),
+            (Drafted::Text, composer),
+            "{message:?}"
+        );
+    }
+    let left = plain(KeyCode::Left);
+    assert_eq!(drafted(&left, composer), (Drafted::Cursor, composer));
+    let enter = plain(KeyCode::Enter);
+    assert_eq!(drafted(&enter, composer), (Drafted::Send, composer));
+    let dropped = [
+        key(Key::ctrl('c')),
+        key(Key::ctrl('d')),
+        key(Key::ctrl('o')),
+        plain(KeyCode::Up),
+        plain(KeyCode::Esc),
+    ];
+    for message in dropped {
+        assert_eq!(
+            drafted(&message, composer),
+            (Drafted::Dropped, composer),
+            "{message:?}"
+        );
+    }
+    let opens = key(Key::ctrl('t'));
+    assert_eq!(drafted(&opens, composer), (Drafted::Dropped, tree));
+    for message in [key(Key::char('j')), paste(), plain(KeyCode::Up)] {
+        assert_eq!(
+            drafted(&message, tree),
+            (Drafted::Dropped, tree),
+            "{message:?}"
+        );
+    }
+    let closes = [
+        key(Key::char('r')),
+        key(Key::char('e')),
+        key(Key::char('q')),
+        plain(KeyCode::Enter),
+        key(Key::ctrl('c')),
+    ];
+    for message in closes {
+        assert_eq!(
+            drafted(&message, tree),
+            (Drafted::Dropped, composer),
+            "{message:?}"
+        );
+    }
+    let resize = Msg::Resize { cols: 90, rows: 30 };
+    assert_eq!(drafted(&resize, tree), (Drafted::Terminal, tree));
+    let focus = Msg::Focus { focused: true };
+    assert_eq!(drafted(&focus, composer), (Drafted::Terminal, composer));
+}
+
+#[test]
+fn a_quit_leaves_a_row_on_every_message_on_screen_it_will_never_send() {
+    // A message sent after a run's end is drawn waits for the run's future; the quit's exit comes with it.
+    let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+    rig.run_end_drawn();
+    rig.typed("next");
+    rig.key(Key::plain(KeyCode::Enter));
+    assert!(rig.chat.actions().is_empty(), "it waits for the run");
+    rig.key(Key::ctrl('d'));
+    rig.chat
+        .run_done(Finish::Returned(Ok(run_end(Stop::EndTurn))));
+    assert!(!acts(&rig.chat.actions()));
+    assert_eq!(rig.chat.ending(), Some(Exit::Ok));
+    let text = rig.draw();
+    assert!(
+        text.contains("› next") && text.contains("not_sent"),
+        "the echo is marked as never sent:\n{text}"
+    );
+    // An edit whose branch is out: the quit gives the move its grace, and the edit's text is never sent.
+    let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+    rig.choose(1, Key::char('e'));
+    rig.typed(" again");
+    rig.key(Key::plain(KeyCode::Enter));
+    assert!(
+        matches!(rig.chat.actions().as_slice(), [Action::Branch { .. }]),
+        "the edit's branch is out"
+    );
+    rig.key(Key::ctrl('d'));
+    rig.chat.move_done(Ok(()));
+    assert!(!acts(&rig.chat.actions()), "nothing is sent after the quit");
+    assert_eq!(rig.chat.ending(), Some(Exit::Ok));
+    let text = rig.draw();
+    assert!(
+        text.contains("not_sent"),
+        "the edit is marked as never sent:\n{text}"
+    );
+}
+
+#[test]
+fn a_tree_whose_first_read_failed_shows_why_and_an_empty_one_says_it_is_read() {
+    for key_first in [true, false] {
+        let mut rig = Rig::new();
+        rig.chat.open(opening(false));
+        drop(rig.chat.actions());
+        if key_first {
+            rig.key(Key::ctrl('t'));
+            let text = rig.draw();
+            assert!(
+                text.contains("reading the tree…"),
+                "the empty tree says why:\n{text}"
+            );
+        }
+        rig.chat.refreshed(Err(SessionError::Locked {
+            session: session(1),
+        }));
+        if !key_first {
+            rig.key(Key::ctrl('t'));
+        }
+        let actions = rig.chat.actions();
+        assert!(!acts(&actions), "key first: {key_first}: {actions:?}");
+        let text = rig.draw();
+        assert!(
+            text.contains("locked: session") && !text.contains("reading the tree…"),
+            "the row that says why is on screen, no overlay over it (key first: {key_first}):\n{text}"
+        );
+    }
+    // With a turn on screen the row would end it: Ctrl-T opens the tree, which is read again after the run.
+    let mut rig = Rig::new();
+    rig.chat.open(opening(false));
+    drop(rig.chat.actions());
+    rig.chat.refreshed(Err(SessionError::Locked {
+        session: session(1),
+    }));
+    drop(rig.send("x"));
+    rig.key(Key::ctrl('t'));
+    let text = rig.draw();
+    assert!(
+        text.contains("reading the tree…") && rig.chat.facts().turn == Turn::Running,
+        "the overlay opens and the run goes on:\n{text}"
+    );
+    // Enter in the empty tree closes it, with nowhere to go and no bell.
+    let mut rig = Rig::new();
+    rig.chat.open(opening(false));
+    drop(rig.chat.actions());
+    rig.choose(0, Key::plain(KeyCode::Enter));
+    let actions = rig.chat.actions();
+    assert!(!acts(&actions) && !rang(&actions), "{actions:?}");
+    assert!(!rig.draw().contains("reading the tree…"), "closed");
 }
