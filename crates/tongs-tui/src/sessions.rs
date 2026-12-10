@@ -12,7 +12,7 @@
 //! ```
 
 use crate::buffer::Buffer;
-use crate::event::{SessionCard, SessionId, Tokens};
+use crate::event::{LeftOut, SessionCard, SessionId, Tokens};
 use crate::meter::{at_most, format_tokens};
 use crate::style::{Palette, Role, Style};
 use crate::text::{Line, first_fitting};
@@ -21,11 +21,12 @@ use crate::width::clean;
 /// Rows a card takes: its title, its facts, a blank.
 const CARD_ROWS: u16 = 3;
 
-/// The listed sessions and the selection.
+/// The listed sessions and the selection, and how many sessions the list leaves out.
 #[derive(Debug, Default)]
 pub(crate) struct SessionsModel {
     sessions: Vec<SessionCard>,
     selected: usize,
+    left_out: LeftOut,
 }
 
 /// `just now`, `4 min ago`, `3 h ago`, `yesterday`, `5 days ago`.
@@ -83,7 +84,49 @@ impl SessionsModel {
         SessionsModel {
             sessions,
             selected: 0,
+            left_out: LeftOut::default(),
         }
+    }
+
+    /// The model, told how many sessions the list leaves out.
+    pub(crate) fn left_out(self, left_out: LeftOut) -> SessionsModel {
+        SessionsModel { left_out, ..self }
+    }
+
+    /// The quiet line that says sessions exist that this list does not offer, and where to find them: the counts as a
+    /// person says them, in the longest form that fits `width` and then the shortest. `None` when nothing is left out.
+    fn left_out_line(&self, width: u16, palette: Palette) -> Option<Line> {
+        let LeftOut {
+            other_folders,
+            unrecorded,
+        } = self.left_out;
+        let plural = |n: u32| if n == 1 { "session" } else { "sessions" };
+        let what = match (other_folders, unrecorded) {
+            (0, 0) => return None,
+            (1, 0) => "1 more session in another folder".to_owned(),
+            (others, 0) => format!("{others} more sessions in other folders"),
+            (0, none) => format!("{none} more {} with no recorded folder", plural(none)),
+            (others, none) => format!(
+                "{} more sessions in other folders or with no recorded folder",
+                others.saturating_add(none)
+            ),
+        };
+        let form = |what: &str, command: &str| {
+            let mut line = Line::styled(what, palette.style(Role::Dim));
+            line.push_text(" · ", palette.style(Role::Faint));
+            line.push_text(command, palette.style(Role::Dim));
+            line
+        };
+        Some(first_fitting(
+            [
+                form(&what, "`tongs sessions` lists them"),
+                form(
+                    &format!("{} more elsewhere", self.left_out.total()),
+                    "`tongs sessions`",
+                ),
+            ],
+            width,
+        ))
     }
 
     pub(crate) fn selected_id(&self) -> Option<SessionId> {
@@ -188,16 +231,27 @@ impl SessionsModel {
             palette,
         );
         put_pair(buf, 0, &overlay_title("sessions", palette), Some(&keys));
+        // The line about what is left out takes the last row, when the screen has a row for it.
+        let note = self.left_out_line(w, palette).filter(|_| h >= 4);
+        let note_rows = u16::from(note.is_some());
+        if let Some(note) = &note {
+            buf.put_line(0, h - 1, &note.truncated(w), w);
+        }
         if self.sessions.is_empty() {
             if h >= 3 {
-                let none = Line::styled("no saved sessions yet", palette.style(Role::Dim));
-                buf.put_line(0, 2, &none.truncated(w), w);
+                let words = if self.left_out.total() == 0 {
+                    "no saved sessions yet"
+                } else {
+                    "no saved sessions in this folder yet"
+                };
+                let empty = Line::styled(words, palette.style(Role::Dim));
+                buf.put_line(0, 2, &empty.truncated(w), w);
             }
             return;
         }
         let list_top = if h >= 6 { 2 } else { 1 };
         let footer = u16::from(h >= 6);
-        let room = h.saturating_sub(list_top + footer);
+        let room = h.saturating_sub(list_top + footer + note_rows);
         let visible = usize::from((room / CARD_ROWS).max(1));
         let first = (self.selected + 1).saturating_sub(visible);
         for (slot, index) in (first..self.sessions.len()).take(visible).enumerate() {
@@ -245,7 +299,7 @@ impl SessionsModel {
                 ],
                 w,
             );
-            buf.put_line(0, h - 1, &line, w);
+            buf.put_line(0, h - 1 - note_rows, &line, w);
         }
     }
 }
@@ -444,6 +498,101 @@ mod tests {
                 footer.contains(said),
                 "{price:?}: the list's footer says `{said}`: {footer:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_list_that_leaves_sessions_out_says_how_many_and_where_to_find_them() {
+        let left = |other_folders, unrecorded| {
+            model().left_out(LeftOut {
+                other_folders,
+                unrecorded,
+            })
+        };
+        for ((others, none), said) in [
+            (
+                (1, 0),
+                "1 more session in another folder · `tongs sessions` lists them",
+            ),
+            (
+                (3, 0),
+                "3 more sessions in other folders · `tongs sessions` lists them",
+            ),
+            (
+                (0, 1),
+                "1 more session with no recorded folder · `tongs sessions` lists them",
+            ),
+            (
+                (0, 2),
+                "2 more sessions with no recorded folder · `tongs sessions` lists them",
+            ),
+            (
+                (2, 1),
+                "3 more sessions in other folders or with no recorded folder · `tongs sessions` lists them",
+            ),
+        ] {
+            let rows = screen(&left(others, none), 100, 12);
+            assert_eq!(
+                rows[11].trim_end(),
+                said,
+                "{others} elsewhere and {none} unrecorded: one quiet line on the last row"
+            );
+            assert!(
+                rows[10].starts_with("⏎ resumes fix the parser on empty input"),
+                "the resume line moves up one row: {:?}",
+                rows[10]
+            );
+        }
+        let rows = screen(&model(), 100, 12);
+        assert!(
+            rows[11].starts_with("⏎ resumes")
+                && rows.iter().all(|row| !row.contains("tongs sessions")),
+            "a list that leaves nothing out says nothing of it, and keeps its resume line last: {:?}",
+            rows[11]
+        );
+        let rows = screen(&left(2, 1), 44, 12);
+        assert_eq!(
+            rows[11].trim_end(),
+            "3 more elsewhere · `tongs sessions`",
+            "a narrow screen gets the short form"
+        );
+    }
+
+    #[test]
+    fn an_empty_list_with_sessions_elsewhere_says_it_is_empty_here_and_names_the_rest() {
+        let rows = screen(
+            &SessionsModel::new(Vec::new()).left_out(LeftOut {
+                other_folders: 2,
+                unrecorded: 0,
+            }),
+            100,
+            12,
+        );
+        assert_eq!(
+            rows[2].trim_end(),
+            "no saved sessions in this folder yet",
+            "this folder has none, and the line does not say the whole state directory has none"
+        );
+        assert_eq!(
+            rows[11].trim_end(),
+            "2 more sessions in other folders · `tongs sessions` lists them"
+        );
+        let rows = screen(&SessionsModel::new(Vec::new()), 100, 12);
+        assert_eq!(
+            rows[2].trim_end(),
+            "no saved sessions yet",
+            "a state directory with no session at all is as it was"
+        );
+        for w in 1..100 {
+            for h in 1..14 {
+                let mut buf = Buffer::new(w, h);
+                model()
+                    .left_out(LeftOut {
+                        other_folders: 1,
+                        unrecorded: 1,
+                    })
+                    .draw(&mut buf, palette());
+            }
         }
     }
 }

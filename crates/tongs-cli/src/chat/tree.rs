@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Origin};
 use tongs_core::events::Event;
-use tongs_core::ids::EntryId;
+use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::run::{Price, Session, SessionError};
 use tongs_core::tree::{Node, Tree, TreeView};
 use tongs_core::units::Millis;
@@ -182,9 +182,17 @@ pub(crate) const fn elsewhere(price: Price) -> Price {
     }
 }
 
+/// Whether the engine may still hold what the journal of `session` says: the chat sent it no other session's request.
+/// `sent` is the session whose request the chat sent the engine last, if any; with none sent, every session is held. The
+/// one place that says so: the opening picture's tongs, the resume card after it and the session list's prices all
+/// read it, so they cannot disagree about one session.
+pub(crate) fn held_by_engine(sent: Option<SessionId>, session: Option<SessionId>) -> bool {
+    sent.is_none_or(|sent| Some(sent) == session)
+}
+
 /// What the opening picture's tongs hold for a session just reopened: the price of the next request on its active head,
 /// as the session list reads a card's and the resume card says it ([`Held::of`] over [`ui_price`]), with the floor
-/// gone ([`elsewhere`]) unless the engine still holds this session's (`engine_holds`). A session with no head has
+/// gone ([`elsewhere`]) unless the engine still holds this session's ([`held_by_engine`]). A session with no head has
 /// nothing to hold; one whose price the core does not know holds something of unknown heat. A new session is
 /// [`Held::Empty`], which needs no read.
 ///

@@ -6,8 +6,8 @@ use tongs_core::clock::{Clock, FixedClock};
 use tongs_core::digest::PrefixDigest;
 use tongs_core::engine::{Answer, Call, CallId, EngineId, ModelName, ToolName};
 use tongs_core::entry::{
-    AssistantEntry, Entry, EntryBody, HeaderEntry, Origin, Sent, ToolEntry, ToolResult, UserEntry,
-    Why,
+    AssistantEntry, Entry, EntryBody, Folder, HeaderEntry, Origin, Sent, ToolEntry, ToolResult,
+    UserEntry, Why,
 };
 use tongs_core::ids::{EntryId, Ids, SeqIds};
 use tongs_core::outcome::{Reused, Usage, Verdict};
@@ -57,6 +57,7 @@ pub(crate) fn header(system: &str) -> EntryBody {
         settings: None,
         wire: WireProfile::default(),
         why: Why::Start,
+        folder: Folder::Unrecorded,
     })
 }
 

@@ -7,9 +7,9 @@ use tongs_core::digest::PrefixDigest;
 use tongs_core::engine::{Answer, Call, CallId, EngineId, ModelName, ServerError, ToolName};
 use tongs_core::entry::{
     ApproverKind, AssistantEntry, Capability, Compaction, Ended, Entry, EntryBody, EnvName,
-    ErrorName, FactEntry, FactSource, FormatError, HeadEntry, HeadName, HeaderEntry, Kind, Origin,
-    PartialEntry, PolicyEntry, PolicyEvent, RefusedEntry, Sent, StartedEntry, ToolEntry,
-    ToolResult, UserEntry, Why,
+    ErrorName, FactEntry, FactSource, Folder, FolderPath, FormatError, HeadEntry, HeadName,
+    HeaderEntry, Kind, Origin, PartialEntry, PolicyEntry, PolicyEvent, RefusedEntry, Sent,
+    StartedEntry, ToolEntry, ToolResult, UserEntry, Why,
 };
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage, Verdict};
@@ -93,6 +93,7 @@ fn header_goldens() -> Vec<(Entry, &'static str)> {
         settings: Some(RenderSettings::from_json(r#"{"enable_thinking":false}"#).unwrap()),
         wire: WireProfile::default(),
         why: Why::Start,
+        folder: Folder::Unrecorded,
     };
     let compaction = HeaderEntry {
         system: String::new(),
@@ -111,11 +112,25 @@ fn header_goldens() -> Vec<(Entry, &'static str)> {
                 completion: None,
             },
         }),
+        folder: Folder::Unrecorded,
+    };
+    let started_in = HeaderEntry {
+        system: "You are terse.".into(),
+        tools: None,
+        settings: None,
+        wire: WireProfile::default(),
+        why: Why::Start,
+        folder: Folder::At(FolderPath::new("/work/a").unwrap()),
     };
     vec![
         (
             entry(1, None, EntryBody::Header(header)),
             r#"{"v":1,"id":"00000000000000000000000000000001","parent":null,"at":1765000000000,"kind":"header","system":"You are terse.","tools":[{"type":"function","function":{"name":"read"}}],"settings":{"enable_thinking":false},"wire":{"version":1,"reasoning":"send"},"why":"start"}"#,
+        ),
+        (
+            // The folder follows `why`, and a header that records none is the line v1 always wrote, byte for byte.
+            entry(1, None, EntryBody::Header(started_in)),
+            r#"{"v":1,"id":"00000000000000000000000000000001","parent":null,"at":1765000000000,"kind":"header","system":"You are terse.","wire":{"version":1,"reasoning":"send"},"why":"start","folder":"/work/a"}"#,
         ),
         (
             entry(9, Some(8), EntryBody::Header(compaction)),
@@ -434,6 +449,10 @@ fn everything_else_that_is_not_an_entry_is_malformed() {
         ("no v", r#"{"kind":"user"}"#.to_owned()),
         ("v as text", r#"{"v":"1","kind":"user"}"#.to_owned()),
         ("a repeated key", header),
+        ("an empty folder", header_with(r#""folder":"""#)),
+        ("a relative folder", header_with(r#""folder":"work/a""#)),
+        ("a null folder", header_with(r#""folder":null"#)),
+        ("a folder that is not text", header_with(r#""folder":7"#)),
         ("trailing bytes", format!("{} x", header_with(r#""z":1"#))),
         (
             "an uppercase id",
@@ -470,6 +489,27 @@ fn everything_else_that_is_not_an_entry_is_malformed() {
             other => panic!("{what}: expected malformed, got {other:?} for {line}"),
         }
     }
+}
+
+#[test]
+fn a_folder_belongs_to_the_first_header_only_and_an_unrecorded_one_is_never_written_as_a_value() {
+    let later = r#"{"v":1,"id":"00000000000000000000000000000009","parent":"00000000000000000000000000000008","at":1,"kind":"header","system":"","wire":{"version":1,"reasoning":"send"},"why":"tools","folder":"/work/a"}"#;
+    match read(later) {
+        Err(FormatError::Malformed { line: 7, detail }) => assert!(
+            detail.contains("first header only"),
+            "a later header that holds a folder is refused by what it breaks: {detail}"
+        ),
+        other => panic!("expected malformed for a folder on a later header, got {other:?}"),
+    }
+    let without = later.replace(r#","folder":"/work/a""#, "");
+    assert!(
+        read(&without).is_ok(),
+        "the same header without the folder reads: only the folder was refused"
+    );
+    assert!(
+        serde_json::to_string(&Folder::Unrecorded).is_err(),
+        "an unrecorded folder has no value: the header leaves the field out, and asking for the value is an error"
+    );
 }
 
 /// Whether `text` has the shape `<name>: <what> — <next step>`, `name` in snake case.

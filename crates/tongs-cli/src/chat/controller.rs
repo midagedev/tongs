@@ -99,7 +99,7 @@ use super::keys::{self, Facts, Picked, Route, TreeKey};
 use super::listing::Listing;
 use super::map::{Mapper, Now, move_read_event, refusal_of};
 use super::restore::Replay;
-use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, kept};
+use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
 use crate::exit::Exit;
 
 /// The shortest time between two frames: about 60 a second (design §11.4).
@@ -1037,6 +1037,7 @@ impl Controller {
                 self.here.listed = listing.ids;
                 let effects = self.ui.apply(Msg::Event(UiEvent::SessionsListed {
                     sessions: listing.cards,
+                    left_out: listing.left_out,
                 }));
                 // A card waiting for the person keeps the keys: the bell says the list did not open, and the keys that
                 // waited for it go with it.
@@ -1134,10 +1135,9 @@ impl Controller {
         }
     }
 
-    /// Whether the engine may still hold what the open session's journal says: the chat sent it no other session's
-    /// request.
+    /// Whether the engine may still hold what the open session's journal says ([`held_by_engine`]).
     fn held(&self) -> bool {
-        self.sent.is_none() || self.sent == self.current
+        held_by_engine(self.sent, self.current)
     }
 
     /// Asks for a tree read: after the read that is out, or owed until no job holds the session (a read beside a run

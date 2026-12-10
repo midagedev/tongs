@@ -290,7 +290,7 @@ pub(crate) fn chat(version: &str) -> String {
     let mut out = format!(
         "tongs {version} chat: talk with a model in this terminal; the transcript stays in the terminal's scrollback\n\n"
     );
-    out.push_str("usage: tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID | --new | -c] [--work DIR]\n");
+    out.push_str("usage: tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]\n");
     out.push_str("                  [--no-tools] [--no-project-file] [--theme NAME] [--reduced-motion] [--model NAME] [--reuse SPEC]\n");
     out.push_str("                  [--exclusive] [--state-dir DIR] [--key-env NAME]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
@@ -298,7 +298,11 @@ pub(crate) fn chat(version: &str) -> String {
     out.push('\n');
     paragraph(
         &mut out,
-        "continue: -c (--continue) reopens the session used last in this state directory, as --session ID would, whatever folder it was started in: a session does not record its work folder, so one started in another project is reopened here, with this run's --work (or the current directory) as the folder its tools may touch. A one-shot `tongs run -p` session counts. The session used last is the one whose journal's last entry is the newest, which is the LAST-ACTIVITY column of `tongs sessions` (that list is in the order the sessions were made, not by activity) and the order of the chat's own session list. Of two with the same time, the one with the smaller session id. A session that never asked anything, or whose journal cannot be read, is passed over; with none left the refusal is no_session_to_continue (exit 64). It cannot be combined with --session or --new (exit 64).",
+        "continue: -c (--continue) reopens the session of this folder used last, as --session ID would: of the sessions started in the folder this run works in (--work, or the current directory), not of every session in the state directory. A session records the folder it was started in, in its journal's first header; a one-shot `tongs run -p` session counts, as one started in the current directory. The session used last is the one whose journal's last entry is the newest, which is the LAST-ACTIVITY column of `tongs sessions` (that list is in the order the sessions were made, not by activity) and the order of the chat's own session list. Of two with the same time, the one with the smaller session id. A session that never asked anything, or whose journal cannot be read, is passed over; so is one started in another folder, and one whose journal records no folder (it is older than the record). With none left the refusal is no_session_to_continue (exit 64), which says how many sessions were started in other folders, how many record no folder and how many journals could not be read, each only when there are some. It cannot be combined with --session, --new or --here (exit 64).",
+    );
+    paragraph(
+        &mut out,
+        "session folder: --session ID opens a session in the folder it was started in. From another folder, or for a session whose journal records no folder, it is refused before the terminal is taken (session_in_another_folder or session_folder_not_recorded, exit 64), naming both folders: run it from its folder (or pass --work FOLDER), or pass --here to open it in this folder on purpose, with this folder's tools. --here goes only with --session (exit 64 otherwise) and does not change the folder the journal records.",
     );
     project_file(&mut out, Commands::Chat);
     paragraph(
@@ -345,8 +349,12 @@ output: one line a session, in the order they were made:
 ",
     );
     out.push_str(
-        "  ID  LAST-ACTIVITY (UTC)  TURNS  HEADS (the active one)  LAST-VERDICT  TITLE
+        "  ID  LAST-ACTIVITY (UTC)  TURNS  HEADS (the active one)  LAST-VERDICT  FOLDER  TITLE
 ",
+    );
+    paragraph(
+        &mut out,
+        "FOLDER is the folder the session was started in, written from ~ when it is under the home folder, and followed by (here) when it is the folder this command is run in; `-` means the journal records none (it is older than the record), so it is not known to belong anywhere.",
     );
     out.push_str("a session whose journal cannot be read is listed with why; `tongs chat --session ID` opens one.
 

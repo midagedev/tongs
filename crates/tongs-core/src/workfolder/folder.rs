@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use super::error::{RootFault, WorkFolderError};
 use super::lexical::{CaseRule, Lexical, PathFault, PathStyle};
 use super::walk::{Kind, Probe, ProbeError, WalkError, walk};
+use crate::entry::FolderPath;
 
 /// A path that was resolved, symlinks followed, and found under a granted root (R8). Only a [`WorkFolder`] makes one,
 /// so holding one is the proof; nothing downstream checks it again, except that a run re-resolves it
@@ -130,6 +131,16 @@ impl WorkFolder {
             .iter()
             .map(|root| root.canonical.render())
             .collect()
+    }
+
+    /// The folder a session made with this work folder is started in: the first granted root, where a relative path
+    /// and a command start; `None` when no root is granted. It is what a journal's first header records
+    /// ([`crate::entry::Folder`]).
+    #[must_use]
+    pub fn start(&self) -> Option<FolderPath> {
+        self.roots
+            .first()
+            .map(|root| FolderPath::granted(root.canonical.render()))
     }
 
     /// Places `requested` under a granted root.

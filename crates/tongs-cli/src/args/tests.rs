@@ -4,8 +4,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use super::{
-    ArgError, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Opening, ProjectFile, RUN_FLAGS, RunArgs,
-    RunSource, Topic, Verb, missing_endpoint, parse,
+    ArgError, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Opening, Placing, ProjectFile, RUN_FLAGS,
+    RunArgs, RunSource, Topic, Verb, missing_endpoint, parse,
 };
 
 fn words(line: &str) -> Vec<OsString> {
@@ -400,6 +400,10 @@ fn every_refusal_reads_name_what_dash_next_step() {
             first: "--session",
             second: "--new",
         },
+        ArgError::NeedsFlag {
+            flag: "--here",
+            needs: "--session",
+        },
         ArgError::TooManyArguments { count: 2 },
         ArgError::NotUnicode {
             what: "the value of --model".to_owned(),
@@ -462,7 +466,10 @@ fn every_chat_flag_is_read() {
             endpoint: Some("http://h:1".to_owned()),
             engine: Some("e".to_owned()),
             config: Some(PathBuf::from("/c.json")),
-            opening: Opening::Resume("0a".to_owned()),
+            opening: Opening::Resume {
+                id: "0a".to_owned(),
+                placing: Placing::OnlyHere,
+            },
             work: Some(PathBuf::from("/w")),
             no_tools: true,
             theme: Some("light".to_owned()),
@@ -484,6 +491,7 @@ fn every_chat_flag_is_read() {
             "--engine",
             "--config",
             "--session",
+            "--here",
             "--new",
             "--continue",
             "--work",
@@ -857,4 +865,78 @@ fn continue_is_the_opening_of_either_spelling_and_excludes_a_session_and_new() {
             "{line}"
         );
     }
+}
+
+#[test]
+fn here_opens_a_session_of_another_folder_on_purpose_and_only_with_a_session() {
+    for line in ["chat --session 0a --here", "chat --here --session 0a"] {
+        assert_eq!(
+            chat(line).unwrap_or_else(|error| panic!("{error}")).opening,
+            Opening::Resume {
+                id: "0a".to_owned(),
+                placing: Placing::HereAnyway
+            },
+            "{line}: the flag turns the refusal of another folder's session into an opening, in either order"
+        );
+    }
+    assert_eq!(
+        chat("chat --session 0a")
+            .unwrap_or_else(|error| panic!("{error}"))
+            .opening,
+        Opening::Resume {
+            id: "0a".to_owned(),
+            placing: Placing::OnlyHere
+        },
+        "without it a session of another folder is refused where the chat starts"
+    );
+    // Every way `--here` meets a flag that excludes the session it needs, both spellings of `--continue`, both orders.
+    for (line, first, second) in [
+        ("chat --here -c", "--continue", "--here"),
+        ("chat -c --here", "--continue", "--here"),
+        ("chat --here --continue", "--continue", "--here"),
+        ("chat --continue --here", "--continue", "--here"),
+        ("chat --here --new", "--new", "--here"),
+        ("chat --new --here", "--new", "--here"),
+    ] {
+        assert_eq!(
+            chat(line),
+            Err(ArgError::ConflictingFlags { first, second }),
+            "{line}"
+        );
+    }
+    // Alone it names what it needs; beside a session that is already refused for another pair, that pair is the one named.
+    assert_eq!(
+        chat("chat --here"),
+        Err(ArgError::NeedsFlag {
+            flag: "--here",
+            needs: "--session"
+        }),
+        "--here has nothing to open without --session"
+    );
+    assert_eq!(
+        chat("chat --session 0a --new --here"),
+        Err(ArgError::ConflictingFlags {
+            first: "--session",
+            second: "--new"
+        }),
+        "the existing pair is refused first"
+    );
+    assert_eq!(
+        chat("chat --session 0a -c --here"),
+        Err(ArgError::ConflictingFlags {
+            first: "--continue",
+            second: "--session"
+        }),
+        "the existing pair is refused first"
+    );
+    let text = ArgError::NeedsFlag {
+        flag: "--here",
+        needs: "--session",
+    }
+    .to_string();
+    assert!(
+        text.starts_with("needs_flag: --here only goes with --session")
+            && text.contains("add `--session ID`"),
+        "{text}"
+    );
 }

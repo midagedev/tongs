@@ -444,8 +444,37 @@ fn first_hour_failures() -> Vec<(Failure, Exit)> {
             }),
             Exit::Config,
         ),
-        (Failure::NoSessionToContinue { unreadable: 0 }, Exit::Usage),
-        (Failure::NoSessionToContinue { unreadable: 2 }, Exit::Usage),
+        (
+            Failure::NoSessionToContinue {
+                elsewhere: 0,
+                unrecorded: 0,
+                unreadable: 0,
+            },
+            Exit::Usage,
+        ),
+        (
+            Failure::NoSessionToContinue {
+                elsewhere: 3,
+                unrecorded: 1,
+                unreadable: 2,
+            },
+            Exit::Usage,
+        ),
+        (
+            Failure::OtherFolder {
+                session: SessionId::from_bytes([7; 16]),
+                recorded: "/work/a".to_owned(),
+                here: "/work/b".to_owned(),
+            },
+            Exit::Usage,
+        ),
+        (
+            Failure::FolderNotRecorded {
+                session: SessionId::from_bytes([7; 16]),
+                here: "/work/b".to_owned(),
+            },
+            Exit::Usage,
+        ),
         (Failure::DumbTerminal { term: None }, Exit::Config),
         (
             Failure::DumbTerminal {
@@ -867,21 +896,88 @@ fn an_answer_that_is_not_whole_says_what_ended_it_and_where_what_arrived_is() {
     assert!(text.contains("no text"), "{text}");
 }
 
+/// `no_session_to_continue` with the counts, as a person reads it.
+fn nothing_to_continue(elsewhere: usize, unrecorded: usize, unreadable: usize) -> String {
+    Failure::NoSessionToContinue {
+        elsewhere,
+        unrecorded,
+        unreadable,
+    }
+    .to_string()
+}
+
 #[test]
 fn no_session_to_continue_says_how_many_journals_could_not_be_read_and_what_to_do() {
-    let none = Failure::NoSessionToContinue { unreadable: 0 }.to_string();
+    let none = nothing_to_continue(0, 0, 0);
     assert_eq!(
         none,
         "no_session_to_continue: the state directory holds no session to continue — start one with `tongs chat`, and `tongs chat --continue` goes on from it"
     );
-    let one = Failure::NoSessionToContinue { unreadable: 1 }.to_string();
+    let one = nothing_to_continue(0, 0, 1);
     assert!(
         one.contains("(one journal could not be read; `tongs sessions` says why)"),
         "{one}"
     );
-    let some = Failure::NoSessionToContinue { unreadable: 2 }.to_string();
+    let some = nothing_to_continue(0, 0, 2);
     assert!(
         some.contains("(2 journals could not be read; `tongs sessions` says why)"),
         "{some}"
+    );
+}
+
+#[test]
+fn no_session_to_continue_counts_the_sessions_of_other_folders_and_of_none_only_when_there_are_some()
+ {
+    let others = nothing_to_continue(1, 0, 0);
+    assert_eq!(
+        others,
+        "no_session_to_continue: the state directory holds no session of this folder to continue (one session belongs to another folder; `tongs sessions` says where each is, and `tongs chat --session ID --here` opens one here) — start one with `tongs chat`, and `tongs chat --continue` goes on from it"
+    );
+    let many = nothing_to_continue(3, 0, 0);
+    assert!(
+        many.contains("(3 sessions belong to other folders; "),
+        "{many}"
+    );
+    let unrecorded = nothing_to_continue(0, 1, 0);
+    assert!(
+        unrecorded.contains("(one session has no recorded folder; `tongs sessions` says where each is, and `tongs chat --session ID --here` opens one here)"),
+        "{unrecorded}"
+    );
+    let all = nothing_to_continue(2, 4, 1);
+    assert!(
+        all.contains("(2 sessions belong to other folders; 4 sessions have no recorded folder; ")
+            && all.contains("(one journal could not be read; `tongs sessions` says why)"),
+        "{all}"
+    );
+    for text in [&others, &many, &unrecorded, &all] {
+        assert_eq!(text.lines().count(), 1, "one line: {text}");
+    }
+}
+
+#[test]
+fn a_session_of_another_folder_or_of_none_is_refused_by_name_with_both_folders_and_the_ways_on() {
+    let session = SessionId::from_bytes([0x0a; 16]);
+    let other = Failure::OtherFolder {
+        session,
+        recorded: "/work/a".to_owned(),
+        here: "/work/b".to_owned(),
+    }
+    .to_string();
+    assert_eq!(
+        other,
+        format!(
+            "session_in_another_folder: session {session} was started in /work/a, not in /work/b — run it from /work/a (or pass --work /work/a), or pass --here to open it in /work/b on purpose"
+        )
+    );
+    let none = Failure::FolderNotRecorded {
+        session,
+        here: "/work/b".to_owned(),
+    }
+    .to_string();
+    assert_eq!(
+        none,
+        format!(
+            "session_folder_not_recorded: session {session} is older than the record of a session's folder, so it is not known to belong to /work/b — pass --here to open it in /work/b on purpose, or start a new session with `tongs chat`"
+        )
     );
 }

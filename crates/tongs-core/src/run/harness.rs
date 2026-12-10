@@ -9,7 +9,7 @@ use super::timer::{Timer, TokioTimer};
 use super::tools::SessionTools;
 use crate::clock::{Clock, SystemClock};
 use crate::engine::{Engine, EngineId};
-use crate::entry::{ApproverKind, EnvName, HeaderEntry, PolicyEvent, Why};
+use crate::entry::{ApproverKind, EnvName, Folder, HeaderEntry, PolicyEvent, Why};
 use crate::facts::{EngineFacts, Facts};
 use crate::ids::{Ids, SessionId};
 use crate::journal::{Journal, JournalError};
@@ -397,8 +397,10 @@ impl SessionSpec {
         self
     }
 
-    /// Grants `work`'s folders to the session's tools. Without it no folder is granted: a file tool's call and a
-    /// command are refused `not_granted`, listed all the same (design §7.6).
+    /// Grants `work`'s folders to the session's tools, and records the first of them in the session's first header as
+    /// the folder the session was started in ([`crate::entry::Folder`]). Without it no folder is granted: a file
+    /// tool's call and a command are refused `not_granted`, listed all the same (design §7.6), and the journal records
+    /// no folder.
     #[must_use]
     pub fn work(mut self, work: WorkFolder) -> Self {
         self.work = Some(work);
@@ -461,8 +463,8 @@ impl Harness {
         })
     }
 
-    /// Makes a session from `spec`: its journal holds one `header` (`why: start`) with the listed tools' specs, and
-    /// the session holds its lock.
+    /// Makes a session from `spec`: its journal holds one `header` (`why: start`) with the listed tools' specs and the
+    /// work folder the spec grants (none recorded when it grants none), and the session holds its lock.
     ///
     /// # Errors
     ///
@@ -481,17 +483,16 @@ impl Harness {
                 .ok_or_else(|| SessionError::UnknownEngine { engine: id.clone() })?,
             None => Arc::clone(&self.seats.first),
         };
-        let tools = SessionTools::listed(
-            self.seats.tools.as_ref(),
-            &spec.tools,
-            spec.work.unwrap_or_else(WorkFolder::none),
-        )?;
+        let work = spec.work.unwrap_or_else(WorkFolder::none);
+        let folder = Folder::started_in(&work);
+        let tools = SessionTools::listed(self.seats.tools.as_ref(), &spec.tools, work)?;
         let header = HeaderEntry {
             system: spec.system,
             tools: tools.specs()?,
             settings: spec.settings,
             wire: spec.wire,
             why: Why::Start,
+            folder,
         };
         let fields = super::session::fields(engine.id(), spec.max_tokens, spec.temperature);
         Session::create(
@@ -521,10 +522,13 @@ impl Harness {
         Session::open(&self.seats, *id, WorkFolder::none()).await
     }
 
-    /// Opens session `id` as [`Harness::open_session`] does, granting `work`'s folders to its tools: a journal holds
-    /// no folder, so a host that reopens a session with tools names its folders again. The session's tools are the
-    /// ones its header lists, by name, out of the harness's (a name the harness lacks is answered `unknown_tool`);
-    /// the "always" answers its `policy` entries hold are given again.
+    /// Opens session `id` as [`Harness::open_session`] does, granting `work`'s folders to its tools: what a grant
+    /// holds is the host's to say each time, so a host that reopens a session with tools names its folders again. The
+    /// journal records the folder the session was started in ([`crate::tree::SessionCard::folder`]); this call does
+    /// not read it, write it or compare it with `work`: a host that keeps a session to its folder checks it first
+    /// ([`crate::entry::Folder::standing`]). The session's tools are the ones its header lists, by name, out of the
+    /// harness's (a name the harness lacks is answered `unknown_tool`); the "always" answers its `policy` entries hold
+    /// are given again.
     ///
     /// # Errors
     ///

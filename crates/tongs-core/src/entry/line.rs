@@ -160,7 +160,7 @@ impl Entry {
             });
         };
         let id = fields.take("id", line)?;
-        let parent = fields.take("parent", line)?;
+        let parent: Option<EntryId> = fields.take("parent", line)?;
         let at = fields.take("at", line)?;
 
         let declared = declared_fields(kind);
@@ -178,6 +178,15 @@ impl Entry {
         let body = fields
             .body(kind)
             .map_err(|error| malformed(format!("in its {kind} fields: {error}")))?;
+        if let EntryBody::Header(header) = &body
+            && parent.is_some()
+            && !header.folder.is_unrecorded()
+        {
+            return Err(malformed(
+                "in its header fields: a folder is recorded on a session's first header only"
+                    .to_owned(),
+            ));
+        }
         Ok(Self {
             id,
             parent,
@@ -344,8 +353,8 @@ mod tests {
         );
         assert_eq!(
             declared_fields(Kind::Header),
-            &["system", "tools", "settings", "wire", "why"],
-            "optional fields are declared too"
+            &["system", "tools", "settings", "wire", "why", "folder"],
+            "optional fields are declared too, the header's folder last"
         );
     }
 }

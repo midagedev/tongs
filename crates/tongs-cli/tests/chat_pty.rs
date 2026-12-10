@@ -2134,3 +2134,64 @@ fn a_panic_with_the_tree_open_leaves_the_alternate_screen_first() -> Res<()> {
     );
     Ok(())
 }
+
+#[test]
+fn ctrl_o_in_another_folder_offers_none_of_the_first_folder_s_sessions_and_says_how_many_there_are()
+-> Res<()> {
+    // Two folders share one state directory: `elsewhere`'s `state` is a link to the first one's. A session started in
+    // the first folder is not offered in the second one's list (Enter on it would open it with the second folder's
+    // tools), and the list says in one quiet line how many sessions exist elsewhere and where to find them.
+    let first = Tmp::new("listfolder-a")?;
+    let elsewhere = Tmp::new("listfolder-b")?;
+    let (_runtime, server) = fake(vec![Reply::text("Alpha."), Reply::text("Beta.")])?;
+    let how = Start {
+        more: &["--no-tools", "--reuse", "live-append:1", "--exclusive"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &first.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"alpha question\r")?;
+    chat.expect("Alpha.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    std::os::unix::fs::symlink(first.0.join("state"), elsewhere.0.join("state"))?;
+
+    // In the second folder the list has no card, and the line says one session is in another folder.
+    let mut chat = Chat::start_with(&server.url(), &elsewhere.0, &how)?;
+    chat.expect("^O sessions")?;
+    chat.keys(b"\x0f")?;
+    chat.until("the list, empty here, with its line", |text| {
+        text.contains("esc close") && text.contains("1 more session in another folder")
+    })?;
+    let text = chat.text();
+    assert!(
+        text.contains("no saved sessions in this folder yet")
+            && text.contains("`tongs sessions` lists them")
+            && !text.contains("alpha question"),
+        "the first folder's session is not offered, and the list says it is empty here, not everywhere:\n{text}"
+    );
+    chat.keys(b"\x1b")?;
+    chat.until("the list closed", |text| !text.contains("esc close"))?;
+    chat.keys(b"beta question\r")?;
+    chat.expect("Beta.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+
+    // A chat of the second folder now offers that folder's own session, and still not the first's.
+    let mut chat = Chat::start_with(&server.url(), &elsewhere.0, &how)?;
+    chat.expect("^O sessions")?;
+    chat.keys(b"\x0f")?;
+    chat.until("the list on this folder's session", |text| {
+        text.contains("esc close") && text.contains("beta question")
+    })?;
+    let text = chat.text();
+    assert!(
+        !text.contains("alpha question") && text.contains("1 more session in another folder"),
+        "this folder's session is the card; the first folder's is counted, not carded:\n{text}"
+    );
+    chat.keys(b"\r")?;
+    chat.expect("resumed · 1 turn")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}

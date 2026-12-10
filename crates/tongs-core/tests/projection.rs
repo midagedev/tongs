@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use tongs_core::engine::{Answer, CallId, ModelName};
 use tongs_core::entry::{
-    AssistantEntry, Compaction, Entry, EntryBody, HeaderEntry, Origin, UserEntry, Why,
+    AssistantEntry, Compaction, Entry, EntryBody, Folder, HeaderEntry, Origin, UserEntry, Why,
 };
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage};
@@ -83,6 +83,7 @@ fn build(steps: &[Step]) -> Vec<(Entry, Option<Change>)> {
         settings: None,
         wire: WireProfile::default(),
         why: Why::Start,
+        folder: Folder::Unrecorded,
     };
     let mut path = vec![(p.path(EntryBody::Header(current.clone())), None)];
     let mut users: Vec<EntryId> = Vec::new();
@@ -357,6 +358,7 @@ fn a_compaction_sends_its_summary_merged_with_the_kept_tail() {
                 completion: None,
             },
         }),
+        folder: Folder::Unrecorded,
     })));
     path.push(p.path(user("q3")));
     path.push(p.path(user("q4")));
@@ -521,6 +523,7 @@ fn reasoning_follows_the_series_rule() {
         settings: None,
         wire: WireProfile::default(),
         why: Why::Wire,
+        folder: Folder::Unrecorded,
     };
     drop_rule.wire.reasoning = ReasoningRule::Drop;
     projection

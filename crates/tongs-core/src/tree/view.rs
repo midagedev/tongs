@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::Tree;
 use crate::engine::{CallId, EngineId};
-use crate::entry::{Class, Entry, EntryBody, HeadName, Kind, Origin, ToolResult, Why};
+use crate::entry::{Class, Entry, EntryBody, Folder, HeadName, Kind, Origin, ToolResult, Why};
 use crate::ids::{EntryId, SessionId};
 use crate::journal::JournalError;
 use crate::outcome::{Reused, Verdict};
@@ -79,6 +79,9 @@ pub struct SessionCard {
     pub session: SessionId,
     /// The first line of the first typed user entry, in journal order; empty for a session nobody prompted yet.
     pub title: String,
+    /// The work folder the session was started in, as its first header records it; [`Folder::Unrecorded`] for a
+    /// journal written before the header held one.
+    pub folder: Folder,
     /// When its last whole entry was written.
     pub last_activity: UnixMillis,
     /// Its whole entries.
@@ -136,6 +139,8 @@ struct Pass {
     started: Vec<(EntryId, CallId)>,
     /// The first typed user line.
     title: Option<String>,
+    /// The folder the root header records.
+    folder: Folder,
     /// The last answer's verdict.
     verdict: Option<Verdict>,
     /// The last request's engine.
@@ -255,6 +260,7 @@ impl SessionCard {
         Self {
             session,
             title: pass.title.unwrap_or_default(),
+            folder: pass.folder,
             last_activity: tree
                 .entries()
                 .last()
@@ -297,6 +303,10 @@ impl Pass {
                 }
             }
             EntryBody::Started(mark) => self.started.push((mark.entry, mark.call.clone())),
+            // Only the root header records the folder; a later one holds none (the journal does not read otherwise).
+            EntryBody::Header(header) if entry.parent.is_none() => {
+                self.folder = header.folder.clone();
+            }
             EntryBody::Header(_)
             | EntryBody::User(_)
             | EntryBody::Head(_)

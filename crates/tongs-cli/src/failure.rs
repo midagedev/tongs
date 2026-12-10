@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use tongs_core::engine::EngineError;
 use tongs_core::engine::openai::{ConnectError, SetupError};
 use tongs_core::facts::FactError;
-use tongs_core::ids::{IdsError, ParseIdError};
+use tongs_core::ids::{IdsError, ParseIdError, SessionId};
 use tongs_core::journal::JournalError;
 use tongs_core::run::{ConfigError, RunError, SessionError};
 use tongs_core::store::StoreError;
@@ -117,8 +117,23 @@ pub(crate) enum Failure {
     Open(SessionError),
     /// The state directory's sessions could not be listed.
     List(StoreError),
-    /// `--continue` found no session to go on from: `unreadable` journals could not be read, and no other holds a turn.
-    NoSessionToContinue { unreadable: usize },
+    /// `--continue` found no session of this folder to go on from: `elsewhere` sessions with turns were started in
+    /// other folders, `unrecorded` have a journal that records no folder, `unreadable` journals could not be read, and
+    /// no other holds a turn.
+    NoSessionToContinue {
+        elsewhere: usize,
+        unrecorded: usize,
+        unreadable: usize,
+    },
+    /// `--session` names a session started in another folder, and `--here` was not given.
+    OtherFolder {
+        session: SessionId,
+        recorded: String,
+        here: String,
+    },
+    /// `--session` names a session whose journal records no folder (it is older than the record), and `--here` was not
+    /// given.
+    FolderNotRecorded { session: SessionId, here: String },
     /// Standard input or output is not a terminal.
     NotATerminal,
     /// `TERM` is unset, empty or `dumb`: the terminal cannot move the cursor the live region is drawn with. `term` is
@@ -126,6 +141,64 @@ pub(crate) enum Failure {
     DumbTerminal { term: Option<String> },
     /// The chat failed after it took the terminal.
     Chat(ChatError),
+}
+
+/// `no_session_to_continue`: the state directory holds no session of this folder to go on from. The sessions that exist
+/// but are not this folder's are counted by kind (`elsewhere` started in other folders, `unrecorded` with no folder in
+/// their journal) and so are the journals that could not be read, each only when there are some, one line in all.
+fn nothing_to_continue(
+    f: &mut fmt::Formatter<'_>,
+    elsewhere: usize,
+    unrecorded: usize,
+    unreadable: usize,
+) -> fmt::Result {
+    let folders = elsewhere > 0 || unrecorded > 0;
+    f.write_str(if folders {
+        "no_session_to_continue: the state directory holds no session of this folder to continue"
+    } else {
+        "no_session_to_continue: the state directory holds no session to continue"
+    })?;
+    if folders {
+        let mut parts = Vec::new();
+        if elsewhere > 0 {
+            let verb = if elsewhere == 1 {
+                "belongs to another folder"
+            } else {
+                "belong to other folders"
+            };
+            parts.push(format!("{} {verb}", counted(elsewhere, "session")));
+        }
+        if unrecorded > 0 {
+            let who = if unrecorded == 1 {
+                "one session has".to_owned()
+            } else {
+                format!("{unrecorded} sessions have")
+            };
+            parts.push(format!("{who} no recorded folder"));
+        }
+        write!(
+            f,
+            " ({}; `tongs sessions` says where each is, and `tongs chat --session ID --here` opens one here)",
+            parts.join("; ")
+        )?;
+    }
+    if unreadable > 0 {
+        write!(
+            f,
+            " ({} could not be read; `tongs sessions` says why)",
+            counted(unreadable, "journal")
+        )?;
+    }
+    f.write_str(" — start one with `tongs chat`, and `tongs chat --continue` goes on from it")
+}
+
+/// `count` and its `noun` as a person reads them: `one journal`, `2 journals`.
+fn counted(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("one {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
 }
 
 /// `text`, a refusal `<name>: <rest>`, with `flag ` put before `rest`: the core's errors name the value, not the flag.
@@ -210,7 +283,9 @@ impl Failure {
             | Self::Theme { .. }
             | Self::SessionId(_)
             | Self::Work(_)
-            | Self::NoSessionToContinue { .. } => Exit::Usage,
+            | Self::NoSessionToContinue { .. }
+            | Self::OtherFolder { .. }
+            | Self::FolderNotRecorded { .. } => Exit::Usage,
             Self::StateDir(_)
             | Self::Key(_)
             | Self::CurrentDir(_)
@@ -338,18 +413,23 @@ impl fmt::Display for Failure {
             Self::List(error) => write!(f, "{error} — check the state directory (--state-dir)"),
             Self::Prompt(error) => error.fmt(f),
             Self::ProjectFile(error) => error.fmt(f),
-            Self::NoSessionToContinue { unreadable } => {
-                f.write_str("no_session_to_continue: the state directory holds no session to continue")?;
-                if *unreadable > 0 {
-                    let (count, noun) = if *unreadable == 1 {
-                        ("one", "journal")
-                    } else {
-                        (&*unreadable.to_string(), "journals")
-                    };
-                    write!(f, " ({count} {noun} could not be read; `tongs sessions` says why)")?;
-                }
-                f.write_str(" — start one with `tongs chat`, and `tongs chat --continue` goes on from it")
-            }
+            Self::NoSessionToContinue {
+                elsewhere,
+                unrecorded,
+                unreadable,
+            } => nothing_to_continue(f, *elsewhere, *unrecorded, *unreadable),
+            Self::OtherFolder {
+                session,
+                recorded,
+                here,
+            } => write!(
+                f,
+                "session_in_another_folder: session {session} was started in {recorded}, not in {here} — run it from {recorded} (or pass --work {recorded}), or pass --here to open it in {here} on purpose"
+            ),
+            Self::FolderNotRecorded { session, here } => write!(
+                f,
+                "session_folder_not_recorded: session {session} is older than the record of a session's folder, so it is not known to belong to {here} — pass --here to open it in {here} on purpose, or start a new session with `tongs chat`"
+            ),
             Self::Play(error) => match &**error {
                 PlayError::Run {
                     at,

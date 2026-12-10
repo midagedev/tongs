@@ -58,7 +58,7 @@ are never on a path, so no branch reaches one.
 
 | kind | class | holds |
 |---|---|---|
-| `header` | path | system text; tool specs and render settings as the bytes sent; the wire profile; `why`; for `why: compaction` the summary, `tail_start`, the instruction sent and that request's usage (§8) |
+| `header` | path | system text; tool specs and render settings as the bytes sent; the wire profile; `why`; for `why: compaction` the summary, `tail_start`, the instruction sent and that request's usage (§8); on the session's first header, the work `folder` it was started in |
 | `user` | path | text parts; `origin`: typed, attachment, note |
 | `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; floor and verdict |
 | `tool` | path | a call id and one of: output and exit status; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
@@ -70,6 +70,20 @@ are never on a path, so no branch reaches one.
 | `fact` | side | a copy of an engine fact the session used, with its source (§4.2) |
 | `policy` | side | the approval policy at session start; a granted "always" and its key; the names, never the values, of the variables `shell` gets (§7.5) |
 | `cache` | side | a pin, unpin, eviction, spill, restore or refusal (M3) |
+
+**The folder.** The first header (the root, `why: start`) records the work folder the session was started in, as
+`"folder":"<absolute path>"` after `why`: the first root of the work folder the host granted, which is absolute with its
+symlinks followed. It is written once, with the session; a reopen appends and never rewrites it, and a later header
+carries none (a journal that holds one on a header with a parent does not read: `malformed`). A session made with no
+folder granted writes no key. A journal written before the field existed has no key, which reads as *unrecorded*
+(`Folder::Unrecorded`): never an empty text and never a folder guessed from where the journal lies. The folder is not
+part of any request, so no wire byte and no prefix digest moves. Format v1 stays v1: the field is optional on read,
+as `tools` and `settings` are, and a build that predates it refuses a journal that holds it by name (`unknown_field` —
+upgrade tongs), which is the rule the strict reader already has for any later field. Whether two folders are the same
+is one function (`Folder::standing`) over the recorded text and the first root of the folder a host works in; it reads
+no disk, so a folder that is gone is simply another one. `tongs chat -c` and the chat's own list offer only the
+sessions of this folder, `tongs chat --session ID` asks for `--here` to open another's, and `tongs sessions` shows each
+session's folder.
 
 ### 3.2 Identity
 

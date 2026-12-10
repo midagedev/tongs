@@ -46,7 +46,9 @@ use super::restore::{self, Replay};
 #[cfg(debug_assertions)]
 use super::term::Seam;
 use super::term::{Input, Read, Terminal};
-use super::tree::{Moved, Refreshed, elsewhere, one_state, refreshed, reopened_held};
+use super::tree::{
+    Moved, Refreshed, elsewhere, held_by_engine, one_state, refreshed, reopened_held,
+};
 use crate::exit::Exit;
 
 /// How long a run whose token fired (a stop, a quit) may take to end before its future is dropped (the journal is
@@ -94,7 +96,7 @@ pub(crate) struct Saved {
     pub(crate) store: Arc<DirStore>,
     /// The chat's engine, which the list's prices are against.
     pub(crate) engine: EngineId,
-    /// The folders a reopened session's tools are granted.
+    /// The folders a reopened session's tools are granted; the list offers only the sessions started in the first.
     pub(crate) work: WorkFolder,
 }
 
@@ -116,7 +118,14 @@ impl Saved {
         for id in ids.into_iter().filter(|id| *id != current) {
             read.push((id, self.harness.view_session(&id).await));
         }
-        Ok(listing(read, sent, &self.engine, &facts, unix_now()))
+        Ok(listing(
+            read,
+            sent,
+            &self.work,
+            &self.engine,
+            &facts,
+            unix_now(),
+        ))
     }
 }
 
@@ -137,7 +146,7 @@ pub(crate) async fn open(
     let replay = restore::replay(session.tree()?.tree());
     // The opening's picture and its resume card read one price: what the engine holds of this session now, with its
     // floor gone once the chat sent the engine another session's request.
-    let held = reopened_held(&session, sent.is_none_or(|sent| sent == id))?;
+    let held = reopened_held(&session, held_by_engine(sent, Some(id)))?;
     Ok((session, replay, held))
 }
 

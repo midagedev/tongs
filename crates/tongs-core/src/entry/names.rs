@@ -1,5 +1,6 @@
-//! Names with a rule (R8): a head's name, a tool error's name, an environment variable's name. Each constructor checks
-//! its rule once; after that nothing checks it again, and a journal line that breaks it does not read.
+//! Names with a rule (R8): a head's name, a tool error's name, an environment variable's name, a work folder's path.
+//! Each constructor checks its rule once; after that nothing checks it again, and a journal line that breaks it does
+//! not read.
 
 use std::fmt;
 
@@ -11,7 +12,7 @@ pub enum NameError {
     /// The text is not a name of this kind.
     #[error("bad_name: `{text}` is not a {what}: {rule} — pick a name that follows the rule")]
     Bad {
-        /// What the text was read as: `head name`, `error name`, `variable name`.
+        /// What the text was read as: `head name`, `error name`, `variable name`, `folder path`.
         what: &'static str,
         /// The rule, in words.
         rule: &'static str,
@@ -118,6 +119,30 @@ name_type!(
     |text| !text.is_empty() && text.len() <= 255 && !text.contains(['=', '\0'])
 );
 
+name_type!(
+    /// A work folder as a journal records it (design §3.1): the absolute path a session's tools were rooted at when it
+    /// was made, as [`crate::workfolder::WorkFolder`] holds it (symlinks followed). The text is kept as recorded and
+    /// compared as text: the folder it names may no longer exist.
+    FolderPath,
+    "folder path",
+    "an absolute path: it starts with `/` or `\\`, or with a drive letter, `:` and a separator, and holds no NUL",
+    |text| {
+        let drive = matches!(
+            text.as_bytes(),
+            [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic()
+        );
+        (text.starts_with(['/', '\\']) || drive) && !text.contains('\0')
+    }
+);
+
+impl FolderPath {
+    /// The path of a granted root, which is absolute by the grant's own check: the proof is the
+    /// [`crate::workfolder::WorkFolder`] that holds it, so nothing checks it again.
+    pub(crate) const fn granted(root: String) -> Self {
+        Self(root)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +174,28 @@ mod tests {
         );
         assert!(EnvName::new("PATH").is_ok(), "PATH is a variable name");
         assert!(EnvName::new("A=B").is_err(), "a variable name has no `=`");
+    }
+
+    #[test]
+    fn a_folder_path_is_absolute_and_never_empty() {
+        for good in [
+            "/work/a",
+            "/",
+            "C:\\work\\a",
+            "c:/work",
+            "\\\\server\\share\\a",
+        ] {
+            assert!(
+                FolderPath::new(good).is_ok(),
+                "`{good}` is an absolute path of one grammar or the other"
+            );
+        }
+        for bad in ["", "work/a", "./a", "~/a", "C:", "C:a", "1:/x", "/a\0b"] {
+            assert!(
+                FolderPath::new(bad).is_err(),
+                "`{}` is not an absolute path: an empty, relative, drive-relative or NUL-holding text is refused",
+                bad.escape_debug()
+            );
+        }
     }
 }

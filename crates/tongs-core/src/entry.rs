@@ -25,6 +25,7 @@
 //! `job`, `item` and `cache` (design §3.1, marked M3) are reserved: this build refuses them by name
 //! ([`FormatError::ReservedKind`]) until the milestone that writes them defines their fields.
 
+mod folder;
 mod line;
 mod names;
 
@@ -37,8 +38,9 @@ use crate::outcome::{Usage, Verdict};
 use crate::units::{Millis, UnixMillis};
 use crate::wire::{RenderSettings, RequestFields, ToolSpecs, WireProfile};
 
+pub use folder::{Folder, Standing};
 pub use line::{FORMAT_VERSION, FormatError};
-pub use names::{EnvName, ErrorName, HeadName, NameError};
+pub use names::{EnvName, ErrorName, FolderPath, HeadName, NameError};
 
 /// One journal entry: its identity, its place in the tree and what it holds. An entry never changes once written
 /// (design §3.3); a correction is a new entry.
@@ -203,7 +205,8 @@ pub enum Class {
 }
 
 /// A `header`: the system text, tool specs and render settings as the bytes sent, the wire profile, and why a series
-/// starts here. The session's first entry is one (`why: start`); every later one is a break.
+/// starts here. The session's first entry is one (`why: start`), which also records the work folder; every later one is
+/// a break.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeaderEntry {
@@ -219,6 +222,12 @@ pub struct HeaderEntry {
     pub wire: WireProfile,
     /// Why the series starts here.
     pub why: Why,
+    /// The work folder the session was started in. Only the session's first header (the root, `why: start`) holds
+    /// one: it is written once, with the session, and a later header leaves the field out. A journal written before
+    /// the field existed has none and reads as [`Folder::Unrecorded`]; a journal that holds a folder on a header with a
+    /// parent does not read ([`FormatError::Malformed`]).
+    #[serde(default, skip_serializing_if = "Folder::is_unrecorded")]
+    pub folder: Folder,
 }
 
 /// Why a `header` starts a series (design §2: a break is always a header naming its `why`).

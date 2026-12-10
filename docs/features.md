@@ -13,7 +13,7 @@ Size: S is a day or less, M a few days, L a project.
 | Project instruction file | repo file the agent reads first (AGENTS.md, CLAUDE.md, GEMINI.md, CONVENTIONS.md) | 7 | yes (AGENTS.md only, a new session's system text) | - |
 | Switch model mid-session | change model without leaving the chat | 7 | no | S |
 | Compaction | summarize old history to free context | 7 | no | L |
-| Resume a session | reopen an earlier session | 7 | yes | - |
+| Resume a session | reopen an earlier session | 7 | yes (a session belongs to the folder it was started in; `--here` opens another's) | - |
 | External editor for the prompt | open `$EDITOR` for a long prompt | 7 | no | S |
 | One-shot headless prompt | run one prompt, print, exit | 7 | yes (`tongs run -p`) | - |
 | Login and provider keys | sign in or set a key per provider | 7 | partial | M |
@@ -23,7 +23,7 @@ Size: S is a day or less, M a few days, L a project.
 | Slash commands | `/command` in the composer | 6 | no | M |
 | MCP client | use tools from MCP servers | 6 | in progress | L |
 | Clear or new conversation | start empty context in place | 6 | partial | S |
-| Continue the last session | one flag resumes the most recent | 6 | yes (`tongs chat -c`) | - |
+| Continue the last session | one flag resumes the most recent | 6 | yes (`tongs chat -c`, the last one of this folder) | - |
 | Approval before effect | prompt before a write or a command | 6 | yes | - |
 | Skills | reusable instruction packages the agent loads | 6 | no | L |
 | Hooks | run a script at a lifecycle point | 6 | no | M |

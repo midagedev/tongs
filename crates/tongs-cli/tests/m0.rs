@@ -408,9 +408,17 @@ async fn sessions_lists_each_session_with_its_turns_its_head_and_its_title() -> 
     let lines: Vec<&str> = listed.stdout.lines().collect();
     assert_eq!(lines.len(), 1, "one session: {}", listed.stdout);
     let line = lines.first().copied().unwrap_or_default();
+    // Its turns, its head, its last verdict, the folder the run was made in, and its title. The run and this list were
+    // each started in a folder of their own, so the folder is named and is not marked as this one.
+    let (_, tail) = line
+        .split_once("  2 turns  1 head (main)  no_floor  ")
+        .ok_or("the line's turns, head and verdict")?;
+    let folder = tail
+        .strip_suffix("  Say hi.")
+        .ok_or("the line ends with its title")?;
     assert!(
-        line.contains("  2 turns  1 head (main)  no_floor  Say hi."),
-        "its turns, its head, its last verdict and its title: {line}"
+        folder.starts_with('/') && !folder.contains("(here)"),
+        "the folder the run was made in, as an absolute path and not marked: {line}"
     );
     // `list` may be left out.
     let bare = common::tongs(common::DEADLINE, &[list[0], list[2], list[3]], &[]).await?;

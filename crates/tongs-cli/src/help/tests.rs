@@ -395,13 +395,19 @@ fn the_chat_help_says_which_session_continue_goes_on_from() {
     assert!(text.contains("-c, --continue"), "the flag row: {text}");
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for rule in [
-        "continue: -c (--continue) reopens the session used last in this state directory, as --session ID would, whatever folder it was started in",
-        "a session does not record its work folder",
-        "A one-shot `tongs run -p` session counts",
+        "continue: -c (--continue) reopens the session of this folder used last, as --session ID would",
+        "not of every session in the state directory",
+        "A session records the folder it was started in, in its journal's first header",
+        "a one-shot `tongs run -p` session counts",
         "the LAST-ACTIVITY column of `tongs sessions` (that list is in the order the sessions were made, not by activity)",
         "passed over",
-        "no_session_to_continue (exit 64)",
-        "cannot be combined with --session or --new (exit 64)",
+        "so is one started in another folder, and one whose journal records no folder",
+        "no_session_to_continue (exit 64), which says how many sessions were started in other folders, how many record no folder and how many journals could not be read, each only when there are some",
+        "cannot be combined with --session, --new or --here (exit 64)",
+        "session folder: --session ID opens a session in the folder it was started in",
+        "session_in_another_folder or session_folder_not_recorded, exit 64",
+        "or pass --here to open it in this folder on purpose",
+        "--here goes only with --session (exit 64 otherwise) and does not change the folder the journal records",
     ] {
         assert!(
             flat.contains(rule),

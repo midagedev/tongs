@@ -26,9 +26,9 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tongs_tui::{
-    Buffer, Config, Depth, Effect, Key, KeyCode, Keys, LogError, Mods, Mono, Motion, Msg, NodeId,
-    Pacer, Price, SessionCard, SessionId, Stop, Theme, Tokens, TreeNode, TreeSnapshot, Ui, UiEvent,
-    UiVerdict, copy_to_clipboard, decode, setup, teardown, view,
+    Buffer, Config, Depth, Effect, Key, KeyCode, Keys, LeftOut, LogError, Mods, Mono, Motion, Msg,
+    NodeId, Pacer, Price, SessionCard, SessionId, Stop, Theme, Tokens, TreeNode, TreeSnapshot, Ui,
+    UiEvent, UiVerdict, copy_to_clipboard, decode, setup, teardown, view,
 };
 
 const BUNDLED_LOG: &str = include_str!("../demo/session.jsonl");
@@ -640,6 +640,7 @@ fn measure_moments(config: Config, out: &mut impl Write) -> Result<(), DemoError
                 price: Price::default(),
             })
             .collect(),
+        left_out: LeftOut::default(),
     }));
     list.render();
     let (v50, v99) = time_view(&list, &mut buf);

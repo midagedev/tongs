@@ -10,7 +10,7 @@ use std::time::Duration;
 use tongs_core::clock::{Clock, FixedClock};
 use tongs_core::engine::openai::{ConnectError, Endpoint, IdentityError, OpenAi, OpenAiConfig};
 use tongs_core::engine::{CancellationToken, Delta, Engine, EngineError, ModelName, Sink};
-use tongs_core::entry::{Entry, EntryBody, HeaderEntry, Origin, UserEntry, Why};
+use tongs_core::entry::{Entry, EntryBody, Folder, HeaderEntry, Origin, UserEntry, Why};
 use tongs_core::ids::{Ids, SeqIds};
 use tongs_core::outcome::Reused;
 use tongs_core::projection::Projection;
@@ -37,6 +37,7 @@ fn request(system: &str, user: &str, model: &str) -> Res<ChatRequest> {
             settings: None,
             wire: WireProfile::default(),
             why: Why::Start,
+            folder: Folder::Unrecorded,
         }),
     };
     let message = Entry {

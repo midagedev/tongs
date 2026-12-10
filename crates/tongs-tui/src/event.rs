@@ -147,8 +147,9 @@ pub struct SessionCard {
     pub id: SessionId,
     /// Its title (the first prompt's words, or a name it was given).
     pub title: String,
-    /// The work folder, as the person would type it (`~/src/parser`); empty where the host does not know it (a
-    /// journal holds no folder), and then not drawn.
+    /// The work folder, as the person would type it (`~/src/parser`); empty where the host leaves it out (the session
+    /// list holds only the sessions of the folder the chat works in, and the header names that one), and then not
+    /// drawn.
     pub folder: String,
     /// The model it last ran on; empty before its first request, and then not drawn.
     pub model: String,
@@ -160,6 +161,30 @@ pub struct SessionCard {
     pub tokens: Option<Tokens>,
     /// What resuming it costs: zero re-read when the engine still holds it.
     pub price: Price,
+}
+
+/// The saved sessions the session list leaves out because they are not this folder's: counted, so the list can say they
+/// exist and where to find them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    /// Sessions that were started in another folder.
+    pub other_folders: u32,
+    /// Sessions whose journal records no folder.
+    pub unrecorded: u32,
+}
+
+impl LeftOut {
+    /// How many sessions the list leaves out.
+    #[must_use]
+    pub const fn total(self) -> u32 {
+        self.other_folders.saturating_add(self.unrecorded)
+    }
+
+    /// Whether the list leaves none out.
+    #[must_use]
+    pub const fn is_none(&self) -> bool {
+        self.total() == 0
+    }
 }
 
 /// What a tool call that needs approval would do.
@@ -278,10 +303,14 @@ pub enum UiEvent {
         /// What the opening picture's tongs hold: the engine's state for a reopened session, nothing for a new one.
         held: Held,
     },
-    /// The saved sessions, newest first: the session list opens with them.
+    /// The saved sessions of this folder, newest first: the session list opens with them.
     SessionsListed {
         /// The sessions.
         sessions: Vec<SessionCard>,
+        /// The sessions the list leaves out, which another folder or no recorded folder keeps from it. Absent from a
+        /// log made before the list was this folder's, and not written when none is left out.
+        #[serde(default, skip_serializing_if = "LeftOut::is_none")]
+        left_out: LeftOut,
     },
     /// A turn begins: the request is on its way. An edit of an earlier turn's message in progress ends; its text stays
     /// in the composer as a plain draft.

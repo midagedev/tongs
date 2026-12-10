@@ -44,8 +44,10 @@ $ tongs chat --endpoint http://127.0.0.1:8080
 - **The conversation is a tree.** `Ctrl-T` opens it. Edit an earlier message and the conversation branches there;
   `r` asks for an answer again; `Enter` switches to another branch. Each place shows the most the next request would
   read again ("re-read up to 889"), and the meter of the next run shows what it really was.
-- **Sessions.** Every session is an append-only journal on disk. `Ctrl-O` or `tongs sessions` lists them,
-  `tongs chat --session ID` opens one again where it stopped, and `tongs chat -c` (`--continue`) opens the one used last.
+- **Sessions.** Every session is an append-only journal on disk, and it belongs to the folder it was started in.
+  `Ctrl-O` lists this folder's sessions and `tongs sessions` lists all of them with their folder,
+  `tongs chat --session ID` opens one again where it stopped, and `tongs chat -c` (`--continue`) opens the one of this
+  folder used last. A session of another folder is opened only on purpose, with `--here`.
 - **A project file.** A new session reads `AGENTS.md` from the work folder and makes it the system text; see "The
   first hour" below.
 - **Stop anywhere.** `Esc` stops a run; the partial answer stays in the journal and the next message goes on from it.
@@ -79,10 +81,16 @@ $ tongs config                                       # its last line says whethe
   A script run never reads standard input. The exit code is 0 only when the model ended its turn by itself with an
   answer: an answer cut by the length limit, an empty one, or one that ended on another finish reason is exit 79
   (`incomplete`), with what arrived on stdout and the reason on stderr.
-- **`tongs chat -c`** (`--continue`) reopens the session used last in the state directory: the one whose journal was
-  written last (the newest `LAST-ACTIVITY` of `tongs sessions`), whatever folder it was started in, and a one-shot
-  `tongs run -p` session counts. With no session to go on from it says so and exits 64. It cannot be combined with
-  `--session` or `--new`.
+- **`tongs chat -c`** (`--continue`) reopens the session of this folder used last: of the sessions started in the
+  folder the chat works in (`--work`, or the current directory), the one whose journal was written last (the newest
+  `LAST-ACTIVITY` of `tongs sessions`). A one-shot `tongs run -p` session counts, as one started in the current
+  directory. With none to go on from it says so, how many sessions were started in other folders or record no folder,
+  and exits 64. It cannot be combined with `--session`, `--new` or `--here`.
+- **`tongs chat --session ID`** opens a session in the folder it was started in. From another folder it is refused
+  by name (`session_in_another_folder`, exit 64) before the terminal is taken, naming both folders: run it from its
+  folder (or pass `--work FOLDER`), or pass `--here` to open it in this folder on purpose, with this folder's tools.
+  A session written before folders were recorded is refused the same way (`session_folder_not_recorded`) and opens
+  with `--here`. `--here` does not change the folder a journal records.
 
 ## The config file
 

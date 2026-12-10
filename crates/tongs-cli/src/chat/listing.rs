@@ -1,26 +1,32 @@
-//! The session list (Ctrl-O): the saved sessions as the UI's cards, newest first, each priced as its resume card
-//! would price it after Enter.
+//! The session list (Ctrl-O): the saved sessions of this folder as the UI's cards, newest first, each priced as its
+//! resume card would price it after Enter.
 //!
+//! - **Only this folder's.** Enter opens a card's session with the tools granted to the folder the chat works in, so
+//!   the list offers only the sessions whose journal records that folder ([`Standing::Here`]); sessions of other
+//!   folders and ones whose journal records none are counted, never offered, and the UI says how many exist and
+//!   where to find them (`tongs sessions`).
 //! - **Price.** What a request on the session's active head reads again, by the core's [`price`] against what the
 //!   session's journal says the engine holds: the resume card's price. A journal knows only its own requests, so once
 //!   this chat has sent the engine a request of another session, the floor it backs is gone ([`elsewhere`]) and the
 //!   price is the whole prompt, still an upper bound.
-//! - **Facts the journal does not hold** are left empty, never made up, and the UI draws nothing for them: the work
-//!   folder (a journal holds none), the model before the first request, the size where no reported count covers the
-//!   path.
+//! - **Facts the journal does not hold** are left empty, never made up, and the UI draws nothing for them: the model
+//!   before the first request, the size where no reported count covers the path. The work folder is left empty too: every
+//!   card of the list is of the folder the header names.
 //! - **A journal that cannot be read** has no age, title or price, so it is no card; the chat says how many there are
 //!   and `tongs sessions list` names them.
 
 use std::cmp::Reverse;
 
 use tongs_core::engine::EngineId;
+use tongs_core::entry::Standing;
 use tongs_core::facts::EngineFacts;
 use tongs_core::ids::SessionId;
 use tongs_core::run::{Cached, Price, SessionError, price};
 use tongs_core::tree::TreeView;
-use tongs_tui::{Price as UiPrice, SessionCard, SessionId as CardId, Tokens};
+use tongs_core::workfolder::WorkFolder;
+use tongs_tui::{LeftOut, Price as UiPrice, SessionCard, SessionId as CardId, Tokens};
 
-use super::tree::{elsewhere, ui_price};
+use super::tree::{elsewhere, held_by_engine, ui_price};
 use crate::sessions::NOTHING_ASKED;
 
 /// The session list as the UI shows it, and the session each card opens.
@@ -32,27 +38,35 @@ pub(crate) struct Listing {
     pub(crate) ids: Vec<SessionId>,
     /// How many journals could not be read.
     pub(crate) unreadable: usize,
+    /// The sessions with turns the list does not offer: another folder's, and those that record no folder.
+    pub(crate) left_out: LeftOut,
 }
 
 /// One journal as read for the list: its session, and its tree or why it could not be read.
 pub(crate) type Read = (SessionId, Result<TreeView, SessionError>);
 
-/// The list of the sessions `read`, at `now` (milliseconds since the epoch). `sent` is the session whose request this
-/// chat sent the engine last, if any: every other session's floor is gone.
+/// The list of the sessions `read` that were started in `work`'s folder, at `now` (milliseconds since the epoch). `sent`
+/// is the session whose request this chat sent the engine last, if any: every other session's floor is gone.
 pub(crate) fn listing(
     read: Vec<Read>,
     sent: Option<SessionId>,
+    work: &WorkFolder,
     engine: &EngineId,
     facts: &EngineFacts,
     now: u64,
 ) -> Listing {
     let mut unreadable = 0;
+    let mut left_out = LeftOut::default();
     let mut views = Vec::with_capacity(read.len());
     for (id, view) in read {
         match view {
             // A session that never asked anything has nothing to go back to: it is not listed.
             Ok(view) if view.card().turns == 0 => {}
-            Ok(view) => views.push((id, view)),
+            Ok(view) => match view.card().folder.standing(work) {
+                Standing::Here => views.push((id, view)),
+                Standing::Elsewhere(_) => left_out.other_folders += 1,
+                Standing::Unrecorded => left_out.unrecorded += 1,
+            },
             Err(_) => unreadable += 1,
         }
     }
@@ -62,9 +76,10 @@ pub(crate) fn listing(
         cards: Vec::with_capacity(views.len()),
         ids: Vec::with_capacity(views.len()),
         unreadable,
+        left_out,
     };
     for (place, (id, view)) in views.into_iter().enumerate() {
-        let held = sent.is_none_or(|sent| sent == id);
+        let held = held_by_engine(sent, Some(id));
         listing
             .cards
             .push(card(&view, place, held, engine, facts, now));

@@ -929,37 +929,105 @@ async fn a_state_directory_whose_only_journal_cannot_be_read_has_nothing_to_cont
     Ok(())
 }
 
-#[tokio::test]
-async fn a_one_shot_prompt_leaves_a_session_that_continue_finds_whatever_folder_it_was_started_in()
--> Res<()> {
-    // `-c` resolves the session before the terminal is asked for, so the refusal that follows tells which it did: with
-    // no session, `no_session_to_continue` (64); with one, the next refusal in line, `not_a_terminal` (78).
-    let server = FakeServer::start([Reply::text("first")]).await?;
-    let place = Place::new()?;
-    let (state, work, url) = (
-        at(place.tmp.path(), "state")?,
-        at(place.tmp.path(), "work")?,
-        server.url(),
-    );
-    let words = [
+/// `tongs chat` with `more` flags, run from `dir`, against an address nothing listens on: the refusals tested here all come
+/// before the terminal is asked for, which comes before the server is.
+async fn chat_from(place: &Place, dir: &Path, more: &[&str]) -> Res<Ran> {
+    let state = at(place.tmp.path(), "state")?;
+    let mut words = vec![
         "chat",
         "--endpoint",
-        &url,
+        "http://127.0.0.1:9",
         "--state-dir",
         &state,
-        "--work",
-        &work,
-        "-c",
     ];
-    refusal(
-        &run_in(&words, Setup::default()).await?,
-        64,
-        "no_session_to_continue",
+    words.extend_from_slice(more);
+    run_in(
+        &words,
+        Setup {
+            dir: Some(dir),
+            ..Setup::default()
+        },
+    )
+    .await
+}
+
+/// `tongs sessions` of the place's state directory, run from `dir`.
+async fn sessions_from(place: &Place, dir: &Path) -> Res<Ran> {
+    let state = at(place.tmp.path(), "state")?;
+    let args = [
+        OsStr::new("sessions"),
+        OsStr::new("--state-dir"),
+        OsStr::new(&state),
+    ];
+    tongs_with(
+        DEADLINE,
+        &args,
+        &[],
+        Setup {
+            dir: Some(dir),
+            ..Setup::default()
+        },
+    )
+    .await
+}
+
+/// A second folder beside the place's work folder, where a chat is started from "elsewhere".
+fn elsewhere(place: &Place) -> Res<std::path::PathBuf> {
+    let dir = place.tmp.path().join("elsewhere");
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// A folder as the text of an argument.
+fn arg_of(dir: &Path) -> Res<String> {
+    Ok(dir
+        .to_str()
+        .ok_or("a temporary path that is not UTF-8")?
+        .to_owned())
+}
+
+/// The text a folder is recorded as and listed as: absolute, symlinks followed.
+fn canonical(dir: &Path) -> Res<String> {
+    Ok(fs::canonicalize(dir)?
+        .to_str()
+        .ok_or("a temporary path that is not UTF-8")?
+        .to_owned())
+}
+
+#[tokio::test]
+async fn a_one_shot_prompt_leaves_a_session_that_continue_finds_only_from_the_folder_it_was_started_in()
+-> Res<()> {
+    // Replaces the test that held the first behaviour, `a_one_shot_prompt_leaves_a_session_that_continue_finds_whatever_
+    // folder_it_was_started_in` (2026-12-10, a session belongs to the folder it was started in): `-c` used to find the
+    // session of any folder. `-c` resolves the session before the terminal is asked for, so the refusal that follows
+    // tells which it did: with no session of this folder, `no_session_to_continue` (64); with one, the next refusal in
+    // line, `not_a_terminal` (78).
+    let server = FakeServer::start([Reply::text("first")]).await?;
+    let place = Place::new()?;
+    let (work, other) = (place.work(), elsewhere(&place)?);
+    let (here, there) = (arg_of(&work)?, arg_of(&other)?);
+    let before = chat_from(&place, &work, &["-c", "--work", &here]).await?;
+    let text = refusal(&before, 64, "no_session_to_continue");
+    assert!(
+        text.contains("holds no session to continue") && !text.contains("another folder"),
+        "an empty state directory says no more than it did: {text}"
     );
     let ran = place.prompt(&server.url(), "one", None, &[]).await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
-    // `tongs sessions` lists what `tongs run -p` left.
-    let listed = tongs(
+    // `tongs sessions` lists what `tongs run -p` left, with the folder it was run in; from that folder it marks it.
+    let folder = canonical(&work)?;
+    let listed = sessions_from(&place, &work).await?;
+    assert_eq!(listed.code, Some(0), "stderr: {}", listed.stderr);
+    assert_eq!(listed.lines().len(), 1, "{}", listed.stdout);
+    assert!(listed.stdout.contains("  1 turn  "), "{}", listed.stdout);
+    assert!(
+        listed.stdout.contains(&format!("  {folder} (here)  ")),
+        "the run's folder is the FOLDER of its line, marked as this one: {}",
+        listed.stdout
+    );
+    // From a folder of its own (the run of `tongs` is made in a new empty one), where it marks nothing.
+    let state = arg_of(&place.tmp.path().join("state"))?;
+    let from_elsewhere = tongs(
         DEADLINE,
         &[
             OsStr::new("sessions"),
@@ -969,16 +1037,200 @@ async fn a_one_shot_prompt_leaves_a_session_that_continue_finds_whatever_folder_
         &[],
     )
     .await?;
-    assert_eq!(listed.code, Some(0), "stderr: {}", listed.stderr);
-    assert_eq!(listed.lines().len(), 1, "{}", listed.stdout);
-    assert!(listed.stdout.contains("  1 turn  "), "{}", listed.stdout);
-    // And `-c` found it. The chat was started in another folder (a fresh one, not the work folder `run -p` was in): a
-    // session does not record its folder, so the one-shot session is still the one used last.
+    assert!(
+        from_elsewhere.stdout.contains(&format!("  {folder}  "))
+            && !from_elsewhere.stdout.contains("(here)"),
+        "from another folder the same line names the folder and marks nothing: {}",
+        from_elsewhere.stdout
+    );
+    // From another folder `-c` finds no session of its own, and says one exists elsewhere and how to open it.
+    let text = refusal(
+        &chat_from(&place, &other, &["-c", "--work", &there]).await?,
+        64,
+        "no_session_to_continue",
+    );
+    assert!(
+        text.contains("holds no session of this folder to continue")
+            && text.contains(
+                "(one session belongs to another folder; `tongs sessions` says where each is, and `tongs chat --session ID --here` opens one here)"
+            ),
+        "{text}"
+    );
+    // From its own folder it is found (the next refusal is the terminal's), by `--work` and by the current directory.
     refusal(
-        &run_in(&words, Setup::default()).await?,
+        &chat_from(&place, &other, &["-c", "--work", &here]).await?,
         78,
         "not_a_terminal",
     );
+    refusal(
+        &chat_from(&place, &work, &["-c"]).await?,
+        78,
+        "not_a_terminal",
+    );
+    // The other way round: the chat's folder is the current directory when no `--work` is given.
+    let text = refusal(
+        &chat_from(&place, &other, &["--continue"]).await?,
+        64,
+        "no_session_to_continue",
+    );
+    assert!(
+        text.contains("one session belongs to another folder"),
+        "{text}"
+    );
     server.shutdown().await?;
+    Ok(())
+}
+
+/// The id of the one session `tongs sessions` lists, from its first column.
+fn listed_id(listed: &Ran) -> Res<String> {
+    Ok(listed
+        .stdout
+        .split_whitespace()
+        .next()
+        .ok_or("tongs sessions listed nothing")?
+        .to_owned())
+}
+
+#[tokio::test]
+async fn a_session_is_opened_by_its_id_from_its_own_folder_and_from_another_only_on_purpose()
+-> Res<()> {
+    let server = FakeServer::start([Reply::text("first")]).await?;
+    let place = Place::new()?;
+    let (work, other) = (place.work(), elsewhere(&place)?);
+    let (here, there) = (arg_of(&work)?, arg_of(&other)?);
+    let ran = place.prompt(&server.url(), "one", None, &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    let id = listed_id(&sessions_from(&place, &work).await?)?;
+    let (started, current) = (canonical(&work)?, canonical(&other)?);
+    // From its own folder the id opens it: the terminal is the next thing asked for.
+    refusal(
+        &chat_from(&place, &other, &["--session", &id, "--work", &here]).await?,
+        78,
+        "not_a_terminal",
+    );
+    // From another folder it is refused by name, before the terminal, naming both folders and the two ways on.
+    let text = refusal(
+        &chat_from(&place, &other, &["--session", &id, "--work", &there]).await?,
+        64,
+        "session_in_another_folder",
+    );
+    assert_eq!(
+        text.trim_end(),
+        format!(
+            "tongs: session_in_another_folder: session {id} was started in {started}, not in {current} — run it from {started} (or pass --work {started}), or pass --here to open it in {current} on purpose"
+        ),
+        "the refusal names the session, where it was started, where it was asked for, and both ways on"
+    );
+    // The current directory is the chat's folder when no `--work` is given.
+    refusal(
+        &chat_from(&place, &other, &["--session", &id]).await?,
+        64,
+        "session_in_another_folder",
+    );
+    // `--here` opens it on purpose: the terminal is the next thing asked for. It does not move the session: it is still
+    // the other folder's after, which `-c` from there says.
+    refusal(
+        &chat_from(
+            &place,
+            &other,
+            &["--session", &id, "--here", "--work", &there],
+        )
+        .await?,
+        78,
+        "not_a_terminal",
+    );
+    refusal(
+        &chat_from(&place, &other, &["--here", "--session", &id]).await?,
+        78,
+        "not_a_terminal",
+    );
+    let after = sessions_from(&place, &other).await?;
+    assert!(
+        after.stdout.contains(&format!("  {started}  ")) && !after.stdout.contains("(here)"),
+        "the session is still the folder it was started in's: {}",
+        after.stdout
+    );
+    // `--here` goes only with `--session`.
+    for words in [
+        vec!["--here"],
+        vec!["--here", "--new"],
+        vec!["-c", "--here"],
+        vec!["--here", "--continue"],
+    ] {
+        let ran = chat_from(&place, &work, &words).await?;
+        assert_eq!(ran.code, Some(64), "{words:?}: {}", ran.stderr);
+        assert!(
+            ran.stderr.starts_with("tongs: needs_flag: ")
+                || ran.stderr.starts_with("tongs: conflicting_flags: "),
+            "{words:?}: {}",
+            ran.stderr
+        );
+        assert!(ran.stderr.contains("--here"), "{words:?}: {}", ran.stderr);
+    }
+    server.shutdown().await?;
+    Ok(())
+}
+
+/// A journal as the first release wrote it: a header and one question, with no folder anywhere.
+const OLD_JOURNAL: &str = concat!(
+    r#"{"v":1,"id":"00000000000000000000000000000001","parent":null,"at":1765000000000,"kind":"header","system":"You are terse.","wire":{"version":1,"reasoning":"send"},"why":"start"}"#,
+    "\n",
+    r#"{"v":1,"id":"00000000000000000000000000000002","parent":"00000000000000000000000000000001","at":1765000000001,"kind":"user","text":"Name a colour.","origin":"typed"}"#,
+    "\n",
+);
+
+#[tokio::test]
+async fn a_session_written_before_folders_were_recorded_is_never_taken_for_this_one_s_and_opens_with_here()
+-> Res<()> {
+    let place = Place::new()?;
+    let (work, other) = (place.work(), elsewhere(&place)?);
+    let id = "000000000000000000000000000000aa";
+    let dir = place.tmp.path().join("state").join("sessions").join(id);
+    fs::create_dir_all(&dir)?;
+    let journal = dir.join("journal.jsonl");
+    fs::write(&journal, OLD_JOURNAL)?;
+    let here = arg_of(&work)?;
+    let listed = sessions_from(&place, &work).await?;
+    assert_eq!(listed.code, Some(0), "stderr: {}", listed.stderr);
+    assert!(
+        listed.stdout.contains("  -  -  Name a colour.") && !listed.stdout.contains("(here)"),
+        "its folder is a dash: it is not known, so it is not guessed: {}",
+        listed.stdout
+    );
+    let text = refusal(
+        &chat_from(&place, &work, &["-c", "--work", &here]).await?,
+        64,
+        "no_session_to_continue",
+    );
+    assert!(
+        text.contains("(one session has no recorded folder; `tongs sessions` says where each is, and `tongs chat --session ID --here` opens one here)"),
+        "{text}"
+    );
+    let text = refusal(
+        &chat_from(&place, &other, &["--session", id, "--work", &here]).await?,
+        64,
+        "session_folder_not_recorded",
+    );
+    assert!(
+        text.contains(&format!(
+            "session {id} is older than the record of a session's folder"
+        )) && text.contains("--here to open it in "),
+        "{text}"
+    );
+    refusal(
+        &chat_from(
+            &place,
+            &other,
+            &["--session", id, "--work", &here, "--here"],
+        )
+        .await?,
+        78,
+        "not_a_terminal",
+    );
+    assert_eq!(
+        fs::read_to_string(&journal)?,
+        OLD_JOURNAL,
+        "none of this wrote a folder into the old journal"
+    );
     Ok(())
 }

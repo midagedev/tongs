@@ -14,9 +14,9 @@ use tongs_core::run::{Price, RunError, SessionError, Stop};
 use tongs_core::tools::Decision;
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::{
-    Config, Depth, Held, Key, KeyCode, Keys, Mods, Mono, Motion, Msg, NodeId, Price as TreePrice,
-    SessionCard, SessionId as CardId, Stop as UiStop, Theme, Tokens, TreeNode, TreeSnapshot,
-    UiEvent,
+    Config, Depth, Held, Key, KeyCode, Keys, LeftOut, Mods, Mono, Motion, Msg, NodeId,
+    Price as TreePrice, SessionCard, SessionId as CardId, Stop as UiStop, Theme, Tokens, TreeNode,
+    TreeSnapshot, UiEvent,
 };
 
 use super::{Action, Controller, FRAME_MS, Finish, Header, Opening};
@@ -27,7 +27,7 @@ use crate::chat::map::Now;
 use crate::chat::restore::Replay;
 use crate::chat::tests::fixtures::{asked, planned, reported, run_end, turn_ended};
 use crate::chat::tests::screen::Screen;
-use crate::chat::tree::{Choice, Moved, Refreshed, Shown, Target};
+use crate::chat::tree::{Choice, Moved, Refreshed, Shown, Target, held_by_engine};
 use crate::exit::Exit;
 
 const COLS: u16 = 80;
@@ -1397,6 +1397,7 @@ fn listing_of(numbers: &[u8]) -> Listing {
             .collect(),
         ids: numbers.iter().map(|&n| session(n)).collect(),
         unreadable: 0,
+        left_out: LeftOut::default(),
     }
 }
 
@@ -3720,6 +3721,60 @@ fn a_turn_starts_when_the_person_sent_it_not_at_the_last_tick_before_the_pause()
         assert!(
             text.contains("done in 2s"),
             "{motion:?}: the turn took what it took, not the thought before it:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn the_opening_and_the_resume_card_of_a_session_read_one_engine_state_whichever_request_the_chat_sent_last()
+ {
+    // The action that opens a session carries the session whose request this chat sent the engine last, and the opening's
+    // header is priced from it where the runtime opens the session; the resume card that follows is priced by the
+    // controller from the same fact. Both are the one predicate, so they say warm or cold together: a chat that sent
+    // session 1's request and then opens session 2 sees both cold; a chat that sent nothing sees both warm.
+    for (sent_first, engine_holds_two) in [(false, true), (true, false)] {
+        let mut rig = Rig::with_tree(Shown::default());
+        if sent_first {
+            drop(rig.send("x"));
+            rig.end(Stop::EndTurn);
+            drop(rig.prompts());
+        }
+        rig.list();
+        rig.chat.listed(Ok(listing_of(&[2])));
+        rig.key(Key::plain(KeyCode::Enter));
+        let actions = rig.chat.actions();
+        let [
+            Action::Open {
+                session: opened,
+                sent,
+            },
+        ] = actions.as_slice()
+        else {
+            panic!("Enter opens the card's session: {actions:?}");
+        };
+        assert_eq!(
+            (*opened, *sent),
+            (session(2), sent_first.then(|| session(1))),
+            "the action names the session the engine holds, or none when nothing was sent: the opening's header reads it"
+        );
+        let header = held_by_engine(*sent, Some(*opened));
+        rig.chat
+            .opened(Ok((session(2), Replay::default(), Held::Empty)));
+        let actions = rig.chat.actions();
+        let [
+            Action::Refresh {
+                card: true,
+                held: card,
+                ..
+            },
+        ] = actions.as_slice()
+        else {
+            panic!("the opened session's resume card is read: {actions:?}");
+        };
+        assert_eq!(
+            (header, *card),
+            (engine_holds_two, engine_holds_two),
+            "sent first: {sent_first}: the header's warmth and the resume card's are one answer"
         );
     }
 }

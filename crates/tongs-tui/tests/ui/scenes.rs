@@ -1,8 +1,8 @@
 //! Scripted sessions: the messages a runtime would send, with the clock the runtime would stamp.
 
 use tongs_tui::{
-    Ask, Held, Key, KeyCode, Mono, MoveKind, Msg, NodeId, Price, SessionCard, SessionId, Stop,
-    Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
+    Ask, Held, Key, KeyCode, LeftOut, Mono, MoveKind, Msg, NodeId, Price, SessionCard, SessionId,
+    Stop, Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
 };
 
 pub(crate) struct Script {
@@ -516,6 +516,7 @@ pub(crate) fn sessions() -> Vec<Msg> {
     s.key(Key::ctrl('o')).wait(80);
     s.ev(UiEvent::SessionsListed {
         sessions: sessions_list(),
+        left_out: LeftOut::default(),
     })
     .wait(80);
     s.code(KeyCode::Down).wait(80);
@@ -862,7 +863,11 @@ pub(crate) fn sessions_unknown() -> Vec<Msg> {
         card.price.seconds = None;
     }
     s.key(Key::ctrl('o')).wait(80);
-    s.ev(UiEvent::SessionsListed { sessions: list }).wait(80);
+    s.ev(UiEvent::SessionsListed {
+        sessions: list,
+        left_out: LeftOut::default(),
+    })
+    .wait(80);
     s.code(KeyCode::Down).wait(80);
     s.msgs
 }
@@ -1004,6 +1009,7 @@ fn demo_open(s: &mut Script) {
     s.key(Key::ctrl('o')).wait(160);
     s.ev(UiEvent::SessionsListed {
         sessions: sessions_list(),
+        left_out: LeftOut::default(),
     })
     .wait(1_400);
     s.code(KeyCode::Down).wait(600);

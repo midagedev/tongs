@@ -3,7 +3,8 @@
 //!
 //! Everything that can be refused is refused before the terminal is taken, cheapest first: the flags, the config file,
 //! the theme, the endpoint, the key, the state directory, the work folder, how the session starts (the project file of
-//! a new one, the id of a saved one, the session `--continue` names), the terminal, then the server and the session.
+//! a new one, the id of a saved one and whether it belongs to the work folder, the session of this folder `--continue`
+//! names), the terminal, then the server and the session.
 //! Only then does [`runtime::run`] take the terminal; it gives it back on every way out.
 //!
 //! - [`map`]: the core's events in the UI's words (pure).
@@ -46,10 +47,11 @@ use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{Held, Motion, Theme};
 
 pub(crate) use keys::KEYS;
+pub(crate) use map::under_home;
 
 use crate::app::project::Project;
 use crate::app::{Env, SESSIONS, engine_config};
-use crate::args::{ChatArgs, Opening, ProjectFile};
+use crate::args::{ChatArgs, Opening, Placing, ProjectFile};
 use crate::config::{self, Setting};
 use crate::exit::Exit;
 use crate::failure::Failure;
@@ -158,7 +160,7 @@ fn shell_env(env: Env<'_>) -> ShellEnv {
 }
 
 /// The person's home folder, which the chat writes folders under as `~`.
-fn home(env: Env<'_>) -> Option<String> {
+pub(crate) fn home(env: Env<'_>) -> Option<String> {
     env("HOME")
         .and_then(|home| home.into_string().ok())
         .filter(|home| !home.is_empty())
@@ -182,16 +184,19 @@ enum Start {
     Reopen(SessionId),
 }
 
-/// How the session `opening` asks for begins: the project file read for a new one, the id parsed for a saved one, the
-/// session `--continue` names found in `journal`.
+/// How the session `opening` asks for begins: the project file read for a new one, the id parsed for a saved one and
+/// checked against `work`'s folder, the session of that folder `--continue` names found in `journal`.
 ///
 /// # Errors
 ///
 /// [`Failure::ProjectFile`] for a project file that is there and cannot be used; [`Failure::SessionId`] for an id that
-/// is not one; [`Failure::List`] or [`Failure::NoSessionToContinue`] for `--continue`.
+/// is not one; [`Failure::OtherFolder`] or [`Failure::FolderNotRecorded`] for a saved session that was not started in
+/// `work`'s folder, unless `--here` says to open it anyway; [`Failure::List`] or [`Failure::NoSessionToContinue`] for
+/// `--continue`.
 fn start(
     opening: &Opening,
     project: ProjectFile,
+    work: &WorkFolder,
     root: &Path,
     journal: &Path,
     runtime: &tokio::runtime::Runtime,
@@ -200,13 +205,17 @@ fn start(
         Opening::New => Project::read(project, root)
             .map(Start::New)
             .map_err(Failure::ProjectFile),
-        Opening::Resume(text) => text
-            .parse::<SessionId>()
-            .map(Start::Reopen)
-            .map_err(Failure::SessionId),
+        Opening::Resume { id, placing } => {
+            let id = id.parse::<SessionId>().map_err(Failure::SessionId)?;
+            match placing {
+                Placing::HereAnyway => {}
+                Placing::OnlyHere => runtime.block_on(sessions::belongs_here(journal, id, work))?,
+            }
+            Ok(Start::Reopen(id))
+        }
         Opening::Continue => {
             let listed = runtime.block_on(sessions::read(journal))?;
-            sessions::latest(&listed).map(Start::Reopen)
+            sessions::latest(&listed, work).map(Start::Reopen)
         }
     }
 }
@@ -292,6 +301,7 @@ pub(crate) fn chat(
     let start = start(
         &args.opening,
         args.project,
+        &work,
         Path::new(&root),
         &journal,
         &runtime,

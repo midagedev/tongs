@@ -532,9 +532,11 @@ fn run_closed(more: &[&str], here: Here<'_>) -> Ran {
 }
 
 #[test]
-fn a_script_run_never_asks_for_the_current_directory_so_its_request_does_not_depend_on_it() {
-    // Behaviour change (a script run no longer reads the project file; the first-hour review, 2026-12-10): a script run used to read the folder's project file. A folder that holds a
-    // file it would refuse, and a counter of the times the folder is asked for, show that it neither asks nor reads.
+fn a_script_run_asks_for_the_current_directory_once_only_to_record_it_and_reads_nothing_from_it() {
+    // A script run does not read the project file (the first-hour review, 2026-12-10), so its request does not depend
+    // on the folder. Since 2026-12-10 (a session belongs to the folder it was started in) every run asks for the folder
+    // once, to record it in the session's header: a folder that holds a file a prompt would refuse, and a counter of the
+    // times the folder is asked for, show that it is asked for once a run and that nothing is read from it.
     let folder = TempDir::new("script-folder");
     folder.write(NAME, vec![b'a'; 40_000]);
     let asked = Cell::new(0_u32);
@@ -555,7 +557,7 @@ fn a_script_run_never_asks_for_the_current_directory_so_its_request_does_not_dep
             ran.err
         );
     }
-    assert_eq!(asked.get(), 0, "the folder was never asked for");
+    assert_eq!(asked.get(), 2, "the folder was asked for once a run");
 }
 
 #[test]
@@ -581,7 +583,11 @@ fn a_prompt_reads_the_folders_project_file_and_refuses_one_it_cannot_use_before_
         "with the switch the file is not looked at: {}",
         ran.err
     );
-    assert_eq!(asked.get(), 1, "and the folder is not asked for at all");
+    assert_eq!(
+        asked.get(),
+        2,
+        "and the folder is asked for once more, only to be recorded, whose file nothing looks at"
+    );
 }
 
 #[cfg(unix)]
@@ -615,7 +621,7 @@ fn a_prompt_whose_current_directory_cannot_be_read_says_so_and_a_script_does_not
     let ran = run_closed(&["--script", path.as_str()], &nowhere);
     assert!(
         ran.err.starts_with("tongs: connect: "),
-        "a script never asks for the folder: {}",
+        "a script that has no use for the folder runs where it cannot be read, and records none: {}",
         ran.err
     );
 }

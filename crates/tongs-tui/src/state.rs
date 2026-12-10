@@ -875,8 +875,10 @@ impl State {
                 self.crumb = Crumb::Cool;
                 self.open(&model, &engine, &folder, held);
             }
-            UiEvent::SessionsListed { sessions } => {
-                return self.open_overlay(Overlay::Sessions(SessionsModel::new(sessions)));
+            UiEvent::SessionsListed { sessions, left_out } => {
+                return self.open_overlay(Overlay::Sessions(
+                    SessionsModel::new(sessions).left_out(left_out),
+                ));
             }
             UiEvent::TurnStarted => self.step(Mode::begin),
             UiEvent::TurnRestored => self.step(Mode::restore),
@@ -1202,7 +1204,8 @@ mod tests {
     use super::*;
     use crate::buffer::Buffer;
     use crate::event::{
-        Ask, MoveKind, NodeId, Price, SessionCard, SessionId, TreeNode, TreeSnapshot, WaitKind,
+        Ask, LeftOut, MoveKind, NodeId, Price, SessionCard, SessionId, TreeNode, TreeSnapshot,
+        WaitKind,
     };
     use crate::msg::{Decision, Mods};
     use crate::testutil::Lcg;
@@ -2712,6 +2715,7 @@ mod tests {
             &mut s,
             UiEvent::SessionsListed {
                 sessions: Vec::new(),
+                left_out: LeftOut::default(),
             },
         );
         assert!(s.holds_keys(), "an overlay takes them");
@@ -3363,6 +3367,7 @@ mod tests {
             &mut s,
             UiEvent::SessionsListed {
                 sessions: vec![card(1), card(2)],
+                left_out: LeftOut::default(),
             },
         );
         let (rows, frame) = screen(&s);
@@ -3809,6 +3814,7 @@ mod tests {
                     &mut s,
                     UiEvent::SessionsListed {
                         sessions: Vec::new(),
+                        left_out: LeftOut::default(),
                     },
                 );
             } else {
@@ -4082,7 +4088,8 @@ mod tests {
             event(
                 &mut s,
                 UiEvent::SessionsListed {
-                    sessions: Vec::new()
+                    sessions: Vec::new(),
+                    left_out: LeftOut::default()
                 }
             ),
             [Effect::Bell],

@@ -24,6 +24,7 @@ use tongs_core::facts::{EngineFacts, Tenancy};
 use tongs_core::ids::RandomIds;
 use tongs_core::run::{Harness, HarnessConfig, SessionSpec};
 use tongs_core::store::DirStore;
+use tongs_core::workfolder::WorkFolder;
 
 use self::input::{Input, Prompt};
 use self::project::{Presence, Project};
@@ -100,7 +101,7 @@ fn command(
         Command::Help(Topic::Config) => help::config(VERSION),
         Command::Run(args) => return run(&args, env, here, os, input, out, err).map(|()| Exit::Ok),
         Command::Chat(args) => return chat::chat(&args, env, os, out),
-        Command::Sessions(args) => return sessions::list(&args, env, os, out),
+        Command::Sessions(args) => return sessions::list(&args, env, here, os, out),
         Command::Config(args) => return config::show(&args, env, here, os, out),
     };
     out.write_all(text.as_bytes()).map_err(Failure::Output)?;
@@ -192,25 +193,37 @@ pub(crate) fn engine_config(
     Ok((facts, config))
 }
 
+/// `cwd`, the current directory, granted as the work folder of a command that has no `--work`: the folder a new session
+/// is recorded as started in.
+///
+/// # Errors
+///
+/// [`Failure::Work`] when the directory cannot be granted.
+pub(crate) fn grant_here(cwd: &Path) -> Result<WorkFolder, Failure> {
+    WorkFolder::new([cwd]).map_err(Failure::Work)
+}
+
 /// The project file as a new session of `policy` meets it: not looked for, or what the current directory's root holds
-/// under its name. The directory is asked for only when the file is.
-fn read_project(policy: ProjectFile, here: Here<'_>) -> Result<Project, Failure> {
+/// under its name. A directory that cannot be read is a failure only when the file is looked for.
+fn read_project(policy: ProjectFile, cwd: &io::Result<PathBuf>) -> Result<Project, Failure> {
     match policy {
         ProjectFile::Skip => Ok(Project::Skipped),
         ProjectFile::Read => {
-            let folder = here().map_err(Failure::CurrentDir)?;
-            Presence::look(&folder)
+            let folder = cwd.as_ref().map_err(|error| {
+                Failure::CurrentDir(io::Error::new(error.kind(), error.to_string()))
+            })?;
+            Presence::look(folder)
                 .map(Project::Looked)
                 .map_err(Failure::ProjectFile)
         }
     }
 }
 
-/// What `tongs run` plays, and where its output goes: a script file as one line a model turn on stdout, or one prompt
-/// as the answer on stdout and its line on stderr. A script's system text is its own `system` line; a prompt's is the
-/// project file's text, which is read here and only here, so that no run has both. Blocking IO (the files, the standard
-/// input), done before the runtime starts (R19).
-fn load_source(source: &RunSource, input: Input<'_>, here: Here<'_>) -> Result<Script, Failure> {
+fn load_source(
+    source: &RunSource,
+    input: Input<'_>,
+    cwd: &io::Result<PathBuf>,
+) -> Result<Script, Failure> {
     match source {
         RunSource::Script(path) => load_script(path),
         RunSource::Prompt {
@@ -218,7 +231,7 @@ fn load_source(source: &RunSource, input: Input<'_>, here: Here<'_>) -> Result<S
             project: policy,
         } => {
             let prompt = Prompt::compose(text, input).map_err(Failure::Prompt)?;
-            let file = read_project(*policy, here)?;
+            let file = read_project(*policy, cwd)?;
             Ok(Script::prompt(prompt.into_text(), file.system_text()))
         }
     }
@@ -248,10 +261,15 @@ fn run(
     if settings.endpoint.is_none() {
         return Err(Failure::Args(args::missing_endpoint()));
     }
-    let script = load_source(&args.source, input, here)?;
+    // Asked for once: for the project file a prompt reads, and for the folder the session records as the one it was
+    // started in. A script never reads a file from it, so what a script sends does not depend on it; a directory that
+    // cannot be read stops only a run that needs it, and a run that does not records no folder (never a guess).
+    let cwd = here();
+    let script = load_source(&args.source, input, &cwd)?;
     let (facts, config) = engine_config(&settings, env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
+    let work = cwd.as_deref().ok().map(grant_here).transpose()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -272,7 +290,11 @@ fn run(
                 .fact_store(store),
         )
         .map_err(Failure::Config)?;
+        // No tools are listed, so the folder grants nothing: it is what the journal records the session as started in.
         let mut spec = SessionSpec::new().engine(id);
+        if let Some(work) = work {
+            spec = spec.work(work);
+        }
         if let Some(system) = script.system.clone() {
             spec = spec.system(system);
         }

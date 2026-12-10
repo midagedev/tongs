@@ -6,7 +6,7 @@
 //! tongs run (--script FILE | -p TEXT) [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME]
 //!           [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events]
 //!           [--no-project-file]
-//! tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID | --new | -c] [--work DIR]
+//! tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]
 //!            [--no-tools] [--theme NAME] [--reduced-motion] [--model NAME] [--reuse SPEC] [--exclusive]
 //!            [--state-dir DIR] [--key-env NAME] [--no-project-file]
 //! tongs config [--config FILE] [--engine NAME] [--init]
@@ -153,7 +153,7 @@ pub(crate) const RUN_FLAGS: [Flag; 13] = [
 ];
 
 /// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
-pub(crate) const CHAT_FLAGS: [Flag; 16] = [
+pub(crate) const CHAT_FLAGS: [Flag; 17] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -176,7 +176,13 @@ pub(crate) const CHAT_FLAGS: [Flag; 16] = [
         name: "--session",
         short: None,
         value: Some("ID"),
-        about: "reopen this session: its transcript comes back and the next prompt goes on from it",
+        about: "reopen this session: its transcript comes back and the next prompt goes on from it; a session started in another folder, or one whose folder was not recorded, is refused unless --here is given",
+    },
+    Flag {
+        name: "--here",
+        short: None,
+        value: None,
+        about: "with --session: open a session of another folder (or one with no recorded folder) in this one, on purpose: its tools may then touch this run's --work folder, and its recorded folder does not change",
     },
     Flag {
         name: "--new",
@@ -188,7 +194,7 @@ pub(crate) const CHAT_FLAGS: [Flag; 16] = [
         name: "--continue",
         short: Some("-c"),
         value: None,
-        about: "reopen the session used last in the state directory, whatever folder it was started in, as --session ID would (\"last\" is below)",
+        about: "reopen the session used last among those started in this folder (the --work folder), as --session ID would (\"last\" is below)",
     },
     Flag {
         name: "--work",
@@ -365,14 +371,25 @@ impl RunArgs {
     }
 }
 
+/// What `--session` does with a session that was not started in this folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Placing {
+    /// The session must belong to this folder: one of another folder, or one whose folder was not recorded, is refused
+    /// by name before the terminal is taken (the default).
+    OnlyHere,
+    /// `--here`: the session is opened in this folder whatever folder it was started in, on purpose.
+    HereAnyway,
+}
+
 /// Which session `tongs chat` talks in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Opening {
     /// A new session (`--new`, the default).
     New,
-    /// The session with this id, as typed (`--session ID`).
-    Resume(String),
-    /// The session used last (`--continue`, `-c`): which one that is, is read from the state directory.
+    /// The session with this id, as typed (`--session ID`), and whether another folder's may be opened.
+    Resume { id: String, placing: Placing },
+    /// The session used last among those of this folder (`--continue`, `-c`): which one that is, is read from the
+    /// state directory.
     Continue,
 }
 
@@ -477,6 +494,11 @@ pub(crate) enum ArgError {
         first: &'static str,
         second: &'static str,
     },
+    /// A flag that only goes with another was given without it.
+    NeedsFlag {
+        flag: &'static str,
+        needs: &'static str,
+    },
     /// `--help` or `--version` with another argument.
     TooManyArguments { count: usize },
     /// An argument or a value that is not UTF-8 where text is needed.
@@ -497,6 +519,7 @@ impl ArgError {
             Self::UnexpectedArgument { .. } => "unexpected_argument",
             Self::NothingToRun => "nothing_to_run",
             Self::ConflictingFlags { .. } => "conflicting_flags",
+            Self::NeedsFlag { .. } => "needs_flag",
             Self::TooManyArguments { .. } => "too_many_arguments",
             Self::NotUnicode { .. } => "not_unicode",
         }
@@ -585,6 +608,10 @@ impl fmt::Display for ArgError {
             Self::ConflictingFlags { first, second } => {
                 write!(f, "{first} and {second} exclude each other — give one of them")
             }
+            Self::NeedsFlag { flag, needs } => write!(
+                f,
+                "{flag} only goes with {needs} — add `{needs} ID` to name the session, or leave {flag} out"
+            ),
             Self::TooManyArguments { count } => write!(
                 f,
                 "{count} arguments were given where one is allowed — type `tongs --help` or `tongs --version` alone"
@@ -745,17 +772,31 @@ fn parse_run(args: &[OsString]) -> Result<RunArgs, ArgError> {
 fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
     let given = parse_flags(Verb::Chat, args)?;
     let conflict = |first, second| Err(ArgError::ConflictingFlags { first, second });
+    let placing = if given.has("--here") {
+        Placing::HereAnyway
+    } else {
+        Placing::OnlyHere
+    };
     let opening = match (
         given.text("--session")?,
         given.has("--new"),
         given.has("--continue"),
+        placing,
     ) {
-        (Some(id), false, false) => Opening::Resume(id),
-        (None, false | true, false) => Opening::New,
-        (None, false, true) => Opening::Continue,
-        (Some(_), true, _) => return conflict("--session", "--new"),
-        (Some(_), false, true) => return conflict("--continue", "--session"),
-        (None, true, true) => return conflict("--continue", "--new"),
+        (Some(id), false, false, placing) => Opening::Resume { id, placing },
+        (None, false | true, false, Placing::OnlyHere) => Opening::New,
+        (None, false, true, Placing::OnlyHere) => Opening::Continue,
+        (Some(_), true, _, _) => return conflict("--session", "--new"),
+        (Some(_), false, true, _) => return conflict("--continue", "--session"),
+        (None, true, true, _) => return conflict("--continue", "--new"),
+        (None, true, false, Placing::HereAnyway) => return conflict("--new", "--here"),
+        (None, false, true, Placing::HereAnyway) => return conflict("--continue", "--here"),
+        (None, false, false, Placing::HereAnyway) => {
+            return Err(ArgError::NeedsFlag {
+                flag: "--here",
+                needs: "--session",
+            });
+        }
     };
     Ok(ChatArgs {
         endpoint: given.text("--endpoint")?,

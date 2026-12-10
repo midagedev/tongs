@@ -17,6 +17,8 @@ mod events;
 mod facts;
 #[path = "run_api/floors.rs"]
 mod floors;
+#[path = "run_api/folder.rs"]
+mod folder;
 #[path = "run_api/m0.rs"]
 mod m0;
 #[path = "run_api/retry.rs"]
