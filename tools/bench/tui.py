@@ -44,6 +44,7 @@ HARNESSES = [
     ("agy", "agy"),
     ("claude", "claude"),
     ("gemini", "gemini"),
+    ("pi", "pi"),
     ("aider", "aider"),
 ]
 QUIET = 0.5

@@ -35,6 +35,7 @@ HARNESSES = [
     ("agy", "agy", "binary"),
     ("claude", "claude", "binary"),
     ("gemini", "gemini", "node"),
+    ("pi", "pi", "node"),
     ("aider", "aider", "python"),
 ]
 
