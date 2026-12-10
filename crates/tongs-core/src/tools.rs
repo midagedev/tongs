@@ -39,7 +39,7 @@ pub use seam::{BoxFuture, Bytes, Millis};
 pub(crate) use shell::Capture;
 pub use shell::{
     Captured, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport,
-    LocalExecutor, RunningCommand, ShellReport, ShellTool,
+    LocalExecutor, OutputEnd, RunningCommand, ShellReport, ShellTool,
 };
 pub use spec::ToolSpec;
 pub use toolbox::{Executed, Prepared, Toolbox};

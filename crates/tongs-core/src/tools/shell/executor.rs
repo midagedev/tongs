@@ -31,14 +31,33 @@ pub enum ExitReport {
 
 /// What [`RunningCommand::end`] found when it was called, and so what the exit that [`RunningCommand::next`] reports
 /// afterwards is: the end's, or the command's own.
+///
+/// # Which exit wins
+///
+/// The winner is named by one look: whether the main process had exited at the moment `end` looked (`try_wait`, before
+/// anything is signalled). An exit before that look is the command's own. An exit after it is the end's, however it
+/// came: killed by the signal, or by itself a moment before the signal landed. Once a signal is sent the two cannot be
+/// told apart, so the end does not try; the exit report still holds the status the process really had.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndOutcome {
-    /// The main process was still running. The group was ended (terminate, then kill after the grace period), and the
-    /// exit that follows is what that end made of the process.
+    /// The main process was still running at the look. The group was ended (terminate, then kill after the grace
+    /// period), and the exit that follows is the end's, whatever status the process had when it went.
     Signalled,
-    /// The main process had already exited when `end` was called, so nothing was signalled to it. The group is ended
-    /// with it, and the exit that follows is the command's own, whatever the caller asked for.
+    /// The main process had already exited at the look, so nothing was signalled to it. The group is ended with it,
+    /// and the exit that follows is the command's own, whatever the caller asked for.
     AlreadyExited,
+}
+
+/// How a command's output ended: whether what the command wrote is all there is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputEnd {
+    /// Every writer closed the output, and everything written was read.
+    Closed,
+    /// Reading stopped before the output ended, while a process outside the command's group (one that left it, as a
+    /// daemon does) still held it open: either nothing was left to read and the wait for the end ran out, or the budget
+    /// of bytes read after the exit was spent. What that process writes later is not read, so the output may be
+    /// incomplete.
+    HeldOpen,
 }
 
 /// One thing a running command reports.
@@ -46,17 +65,24 @@ pub enum EndOutcome {
 pub enum Event {
     /// Bytes the command wrote, stdout and stderr in the order they arrived.
     Output(Vec<u8>),
-    /// The main process ended and its output is read to the end. Nothing follows. By then the whole process group is
-    /// ended too, so a command that was reported as over leaves nothing of its own running.
-    Exited(ExitReport),
+    /// The main process ended and its output was read as far as it is read ([`OutputEnd`]). Nothing follows. By then
+    /// the whole process group is ended too, so a command that was reported as over leaves nothing of its own running.
+    Exited {
+        /// How the main process ended.
+        exit: ExitReport,
+        /// How the output ended: read to its end, or cut while something outside the group still held it.
+        output: OutputEnd,
+    },
 }
 
 /// A command that was started. Dropping it ends the whole process group it runs in.
 ///
 /// Once [`end`](Self::end) has returned, or the main process has exited on its own, [`next`](Self::next) gives what
-/// is left of the output and then the exit within a bounded time: an implementation stops waiting for the output a
-/// fixed time after the main process ended and closes it, whatever still writes to it. A caller that has asked a
-/// command to end relies on that and sets no second deadline.
+/// is left of the output and then the exit within a bounded time. What the command had already written is always read,
+/// however late `next` is asked, up to a budget of bytes that no command that exited can exceed; an implementation
+/// waits for the output to end only for a fixed time after the main process ended, then closes it whatever still
+/// writes to it, and says so in the exit ([`OutputEnd::HeldOpen`]). A caller that has asked a command to end relies on
+/// that and sets no second deadline.
 pub trait RunningCommand: Send {
     /// The next output, or the exit once the process ended and its output is drained.
     ///

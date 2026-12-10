@@ -4,9 +4,13 @@
 //! command wrote them. The group, not just the child, is what ends: a guard kills it when the command is dropped, so a
 //! grandchild cannot outlive a cancelled call. A command's whole life is one enum, `Phase`: the main process is alive
 //! or reaped, the pipe open or closed, and the exit is handed over last. The group is held only while the process is
-//! alive, the exit is reported only after the group was killed, and what is read after the process is gone is read
-//! until a deadline fixed at the reap, so a writer that left the group cannot hold a command open. No `unsafe` is
-//! written here (R1): the pipe is tokio's, the signal is `nix`'s.
+//! alive and the exit is reported only after the group was killed.
+//!
+//! What the command wrote is never lost to load. After the reap, bytes already in the pipe are always read, whatever the
+//! clock says, up to a budget of bytes that no command that exited can exceed; the clock governs only the wait for the
+//! end of an empty pipe, a deadline fixed at the reap. So a writer that left the group cannot hold a command open, and
+//! when reading stops with the pipe still held the exit says so ([`OutputEnd::HeldOpen`](super::OutputEnd::HeldOpen)). No
+//! `unsafe` is written here (R1): the pipe is tokio's, the signal is `nix`'s.
 //!
 //! Unix only for now. Elsewhere `spawn` returns [`ExecError::Unsupported`] by name: ending a process tree on Windows
 //! needs a job object, and the crate that wraps one is a dependency this round did not add.
@@ -77,23 +81,34 @@ mod unix {
     use tokio::io::AsyncReadExt;
     use tokio::net::unix::pipe::{Receiver, pipe};
     use tokio::process::{Child, Command};
-    use tokio::time::{Instant, sleep, timeout, timeout_at};
+    use tokio::time::{Instant, sleep, sleep_until, timeout};
 
     use super::{BoxFuture, Millis};
     use crate::tools::shell::executor::{
-        EndOutcome, Event, ExecError, ExecRequest, ExitReport, RunningCommand,
+        EndOutcome, Event, ExecError, ExecRequest, ExitReport, OutputEnd, RunningCommand,
     };
 
     /// One read from the pipe.
     const READ_CHUNK: usize = 8 * 1024;
 
-    /// How long after the main process was reaped its output is still read, in total: the deadline is fixed at the reap
-    /// and a read never renews it. Only a process that left the group (`setsid`) can still hold the pipe open then, and
-    /// one that keeps writing would hold the call for ever if every read began a window of its own.
+    /// How long after the main process was reaped an empty pipe is waited on for its end, in total: the deadline is
+    /// fixed at the reap and a wait never renews it. The clock governs only that wait; bytes already in the pipe are
+    /// read whatever it says ([`DRAIN_ROOM`]). Only a process that left the group (`setsid`) can still hold the pipe
+    /// open then, and one that keeps writing would hold the call for ever if every wait began a window of its own.
     // PIN(2026-12-10): design value, kept from the per-read window it replaces (PIN 2026-12-09). The group is killed at
     // the reap and the kernel closes every descriptor of a killed group within milliseconds, so what the group wrote is
     // in the pipe long before 300 ms have passed; what a writer outside the group adds after that is not the command's.
     const DRAIN_WAIT: Duration = Duration::from_millis(300);
+
+    /// How many bytes are read out of the pipe after the main process was reaped, in total: a count, never a clock,
+    /// bounds the reading of bytes that are already there.
+    // PIN(2026-12-10): [d] design value: bytes already in the pipe are always read, so the budget must hold everything
+    // a command that exited could have left. [r: pipe(7)] A pipe holds 16 pages by default (64 KiB on 4 KiB pages, 1 MiB
+    // on 64 KiB pages) and a process may resize it up to `/proc/sys/fs/pipe-max-size`, 1 MiB by default; macOS pipes
+    // hold at most 64 KiB. So 1 MiB is the largest pipe an unprivileged command can have left full, and past it the
+    // writer is not a command that exited but a process outside the group that keeps writing, which the exit then
+    // reports ([`OutputEnd::HeldOpen`]).
+    const DRAIN_ROOM: Room = Room::of(1 << 20);
 
     /// How often a terminated group is looked at while it winds down.
     const POLL: Duration = Duration::from_millis(10);
@@ -142,6 +157,7 @@ mod unix {
             }),
             grace: Duration::from_millis(grace.get()),
             drain: DRAIN_WAIT,
+            room: DRAIN_ROOM,
         }))
     }
 
@@ -252,6 +268,15 @@ mod unix {
         /// Ends the group as the executor promises: terminate, then kill after `grace`. Returns how the main process
         /// ended. Nothing here changes the command's phase, so a call dropped at any await leaves the process and its
         /// group exactly where they were (terminate may have been sent); the caller moves on when this has returned.
+        ///
+        /// # Why it ends
+        ///
+        /// The first wait is bounded by `grace`. The wait after the kill is not, and ends because SIGKILL cannot be
+        /// caught, blocked or ignored: the kernel tears the process down and `wait` returns once it has, whatever the
+        /// process was doing. The one process it does not reach is one in uninterruptible sleep (a read on a file system
+        /// whose server is gone): the kill stays pending until that call returns, and `wait` lasts as long. That is a
+        /// state of the machine and nothing this executor can send ends it; a bound here would only turn the stuck
+        /// call into an error while the process is still there, and no test can make such a process, so none is added.
         async fn terminate(&mut self, grace: Duration) -> Result<ExitReport, ExecError> {
             self.group.signal(Some(Signal::SIGTERM))?;
             let deadline = Instant::now() + grace;
@@ -263,7 +288,8 @@ mod unix {
                 }
                 Ok(exit)
             } else {
-                // The grace is over and the main process still runs: kill the group, then collect the process.
+                // The grace is over and the main process still runs: kill the group, then collect the process. This
+                // wait has no bound of its own, and ends (see `terminate`).
                 self.group.signal(Some(Signal::SIGKILL))?;
                 exit_of(self.child.wait().await)
             }
@@ -320,9 +346,9 @@ mod unix {
     ///
     /// - streaming: `Alive` with an open pipe. The process, its group and the read end.
     /// - waiting: `Alive` with a closed pipe (the output ended and the process goes on). The process and its group.
-    /// - `Draining`: the process is gone and its group killed, and what it wrote is read out. The exit, the read end
-    ///   and the deadline of that reading.
-    /// - `Exited`: the exit, to be handed over.
+    /// - `Draining`: the process is gone and its group killed, and what it wrote is read out. The exit, the read end,
+    ///   the deadline of the wait for the end and the room, the bytes that may still be read.
+    /// - `Exited`: the exit and how the output ended, to be handed over.
     /// - `Delivered`: nothing.
     ///
     /// The pipe is the one nested part, so the transitions that move a phase on never move the child: the pipe is
@@ -332,16 +358,26 @@ mod unix {
     /// The exit and the end of the output can come in either order, and each has its path: the exit first reaps the
     /// process and reads the pipe out (`Draining`), the end of the output first closes the pipe and goes on waiting.
     /// Both ready at one poll, the exit wins (`Alive::watch` looks at it first). `end` and the process's own exit are
-    /// the same pair: whichever the process met first is the exit reported, and `end` says which it was
-    /// ([`EndOutcome`]). Every order gives the same events: the bytes, then the exit, once.
+    /// the same pair: the exit is the command's own when the process had already exited at `end`'s look, and the end's
+    /// when it had not ([`EndOutcome`]). Every order gives the same events: the bytes, then the exit, once.
     ///
-    /// In `Draining` the end of the output and the deadline are the two ways out, and a deadline that has passed wins
-    /// over a read that is ready: bytes that a writer outside the group still produces are not waited for, and the
-    /// read end is dropped with the phase.
+    /// In `Draining` the inputs of one step are what is in the pipe and the clock, and the winner is named: what is in
+    /// the pipe is always read first, whatever the clock says. The three ways out are the end of the output
+    /// ([`OutputEnd::Closed`]), the deadline passing over an empty pipe that is still held, and the room being spent
+    /// (the last two [`OutputEnd::HeldOpen`]). The read end is dropped with the phase.
+    ///
+    /// | in `Draining`, one step sees | and becomes |
+    /// |---|---|
+    /// | bytes, room left | `Draining`, the bytes handed over, the room smaller |
+    /// | bytes that use the last of the room | `Exited`, `HeldOpen`, the bytes handed over |
+    /// | the end of the output (bytes first if there are any) | `Exited`, `Closed` |
+    /// | nothing to read, the pipe held, the deadline passed | `Exited`, `HeldOpen` |
+    /// | nothing to read, the pipe held, the deadline not passed | the same step, once the pipe is readable or the deadline passes |
+    /// | a failed read | `Draining` as it was, the failure returned |
     enum Phase {
         Alive(Alive),
         Draining(Draining),
-        Exited(ExitReport),
+        Exited { exit: ExitReport, output: OutputEnd },
         Delivered,
     }
 
@@ -352,11 +388,35 @@ mod unix {
     }
 
     /// The main process was reaped as `exit` and what it left in its group was killed. What it wrote is read until the
-    /// end of the output or `until`, whichever comes first.
+    /// end of the output, whatever the clock says; an empty pipe that is still held is waited on until `until`, and
+    /// at most `room` more bytes are read.
     struct Draining {
         exit: ExitReport,
         reader: Receiver,
         until: Instant,
+        room: Room,
+    }
+
+    /// How many more bytes of the output are read once the main process is gone: at least one, because a read into an
+    /// empty buffer returns 0, which a reader takes for the end of the output.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Room(usize);
+
+    impl Room {
+        /// A room of `bytes`, or of one byte when `bytes` is 0.
+        const fn of(bytes: usize) -> Self {
+            Self(if bytes == 0 { 1 } else { bytes })
+        }
+
+        /// How much of a buffer of `len` bytes one read may fill.
+        fn within(self, len: usize) -> usize {
+            self.0.min(len)
+        }
+
+        /// The room that is left after `count` bytes were read, `None` when no byte may be read any more.
+        fn after(self, count: usize) -> Option<Self> {
+            self.0.checked_sub(count).filter(|left| *left > 0).map(Self)
+        }
     }
 
     /// What one read of the pipe returned.
@@ -387,8 +447,19 @@ mod unix {
     /// What one step of draining showed.
     enum Drained {
         Read(Read),
-        /// The deadline passed before the output ended.
+        /// These bytes used the last of the room: the output was not seen to end.
+        Spent(usize),
+        /// The pipe was empty and still held when the deadline passed.
         Expired,
+    }
+
+    /// What a wait on an empty pipe ended with.
+    enum More {
+        /// The pipe is readable: bytes came, or the output ended.
+        Readable,
+        Failed(io::ErrorKind),
+        /// The deadline passed first.
+        Deadline,
     }
 
     impl Alive {
@@ -419,44 +490,107 @@ mod unix {
             }
         }
 
-        /// The transition out of `Alive`: the main process ended as `exit`, and what it left is read until `until`.
-        /// Returns the phase that takes its place; replacing the phase with it drops this one, and the drop kills what
-        /// the process left in its group. Call it only to replace the phase.
-        fn reaped(&mut self, exit: ExitReport, until: Instant) -> Phase {
+        /// The transition out of `Alive`: the main process ended as `exit`, and what it left is read, waiting for the end
+        /// of an empty pipe until `until` and reading at most `room` bytes. Returns the phase that takes its place;
+        /// replacing the phase with it drops this one, and the drop kills what the process left in its group. Call it
+        /// only to replace the phase. A pipe that was closed already is an output that ended.
+        fn reaped(&mut self, exit: ExitReport, until: Instant, room: Room) -> Phase {
             match self.pipe.hand_over() {
                 Pipe::Open(reader) => Phase::Draining(Draining {
                     exit,
                     reader,
                     until,
+                    room,
                 }),
-                Pipe::Closed => Phase::Exited(exit),
+                Pipe::Closed => Phase::Exited {
+                    exit,
+                    output: OutputEnd::Closed,
+                },
             }
         }
     }
 
     impl Draining {
-        /// One read of the pipe, bounded by the deadline. The deadline is looked at before the read, so a writer that
-        /// keeps the pipe full cannot keep it open: the winner of a passed deadline and a ready read is the deadline,
-        /// by this order. The clock is read here, in the step that waits, and never in a transition.
+        /// One step of reading the pipe out: the next bytes, the end of the output, or the deadline over an empty pipe
+        /// that is still held. What is in the pipe is read at once, whatever the clock says: the clock governs only the
+        /// wait for more once the pipe is empty. So the winner of bytes already there and a deadline that has passed is
+        /// the bytes, by the order of the steps (the pipe is looked at first, then the clock), and a command whose output
+        /// the host collects late loses none of it.
         ///
-        /// The price of that order is that bytes already in the pipe are given up too when the deadline passes before
-        /// they are read, which happens only to a caller that does not ask for the next event for the whole window
-        /// after the reap. `drive` asks at once.
+        /// A count, not a clock, bounds the bytes: `room` is spent by what is read, so a writer that keeps the pipe
+        /// full cannot keep the call open. The clock is read here, in the step that waits, and never in a transition.
+        ///
+        /// What a type cannot hold here: the runtime reads a pipe only after its driver reported it readable, and the
+        /// driver reports a pipe's bytes before it fires a timer in the same turn (tokio's order). So the bytes that
+        /// were in the pipe at the reap are seen when the clock rings. Were that order ever to change, the cut would
+        /// still not be silent: the exit says [`OutputEnd::HeldOpen`].
+        ///
+        /// # Cancel safety
+        ///
+        /// Cancel safe: bytes are taken from the pipe in one synchronous step that is followed by no await, so a
+        /// dropped step has taken none.
         async fn read(&mut self, chunk: &mut [u8]) -> Drained {
-            if Instant::now() >= self.until {
-                return Drained::Expired;
-            }
-            match timeout_at(self.until, self.reader.read(chunk)).await {
-                Ok(read) => Drained::Read(Read::from(read)),
-                Err(_) => Drained::Expired,
+            let Some(buffer) = chunk
+                .get_mut(..self.room.within(chunk.len()))
+                .filter(|buffer| !buffer.is_empty())
+            else {
+                return Drained::Read(Read::Failed(io::ErrorKind::InvalidInput));
+            };
+            loop {
+                if let Some(drained) = self.take(buffer) {
+                    return drained;
+                }
+                match self.more().await {
+                    More::Readable => {}
+                    More::Failed(kind) => return Drained::Read(Read::Failed(kind)),
+                    More::Deadline => return Drained::Expired,
+                }
             }
         }
 
-        /// The transition out of `Draining`: the output ended or the deadline passed, and the exit is next. Replacing
-        /// the phase with the result drops this one and the read end with it, so whoever still writes gets the broken
-        /// pipe.
-        fn finished(&mut self) -> Phase {
-            Phase::Exited(self.exit)
+        /// What is in the pipe now, without waiting: bytes, the end of the output, a failure, or `None` for a pipe that
+        /// is empty and still held. A read that uses the last of the room is [`Drained::Spent`].
+        fn take(&mut self, buffer: &mut [u8]) -> Option<Drained> {
+            match self.reader.try_read(buffer) {
+                Ok(0) => Some(Drained::Read(Read::Closed)),
+                Ok(count) => Some(match self.room.after(count) {
+                    Some(room) => {
+                        self.room = room;
+                        Drained::Read(Read::Bytes(count))
+                    }
+                    None => Drained::Spent(count),
+                }),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
+                Err(error) => Some(Drained::Read(Read::Failed(error.kind()))),
+            }
+        }
+
+        /// Waits until the pipe is readable or the deadline passes. The pipe is polled before the deadline at every
+        /// poll, so a pipe that became readable by the time the clock ran out is the winner, by the order of the two
+        /// polls below and not by scheduling.
+        async fn more(&self) -> More {
+            let mut readable = pin!(self.reader.readable());
+            let mut deadline = pin!(sleep_until(self.until));
+            poll_fn(|cx| {
+                if let Poll::Ready(ready) = readable.as_mut().poll(cx) {
+                    return Poll::Ready(match ready {
+                        Ok(()) => More::Readable,
+                        Err(error) => More::Failed(error.kind()),
+                    });
+                }
+                deadline.as_mut().poll(cx).map(|()| More::Deadline)
+            })
+            .await
+        }
+
+        /// The transition out of `Draining`: the output ended (`Closed`), or reading stopped with it still held
+        /// (`HeldOpen`), and the exit is next. Replacing the phase with the result drops this one and the read end
+        /// with it, so whoever still writes gets the broken pipe.
+        fn finished(&mut self, output: OutputEnd) -> Phase {
+            Phase::Exited {
+                exit: self.exit,
+                output,
+            }
         }
     }
 
@@ -465,9 +599,11 @@ mod unix {
         phase: Phase,
         /// How long `end` waits for the process after terminate, before the kill.
         grace: Duration,
-        /// How long the output is read once its process is gone ([`DRAIN_WAIT`] as started; a test passes its own, so
-        /// none waits out the real window).
+        /// How long an empty output is waited on for its end once its process is gone ([`DRAIN_WAIT`] as started; a
+        /// test passes its own, so none waits out the real window).
         drain: Duration,
+        /// How many bytes are read once its process is gone ([`DRAIN_ROOM`] as started; a test passes its own).
+        room: Room,
     }
 
     /// The error for a read that failed.
@@ -486,7 +622,7 @@ mod unix {
             .ok_or_else(|| unreadable(io::ErrorKind::InvalidData))
     }
 
-    /// The deadline of a reading that starts now. The clock is read here, where a reap is seen, and handed to the
+    /// The deadline of a wait that starts now. The clock is read here, where a reap is seen, and handed to the
     /// transition (`Alive::reaped`), which reads no clock.
     fn until(window: Duration) -> Instant {
         Instant::now() + window
@@ -502,20 +638,29 @@ mod unix {
                         Seen::Read(Read::Failed(kind)) => return Err(unreadable(kind)),
                         Seen::Read(Read::Closed) => alive.pipe.close(),
                         Seen::Reaped(status) => {
-                            self.phase = alive.reaped(exit_of(status)?, until(self.drain));
+                            self.phase =
+                                alive.reaped(exit_of(status)?, until(self.drain), self.room);
                         }
                     },
                     Phase::Draining(draining) => match draining.read(&mut chunk).await {
                         Drained::Read(Read::Bytes(count)) => return output(&chunk, count),
                         Drained::Read(Read::Failed(kind)) => return Err(unreadable(kind)),
-                        Drained::Read(Read::Closed) | Drained::Expired => {
-                            self.phase = draining.finished();
+                        Drained::Read(Read::Closed) => {
+                            self.phase = draining.finished(OutputEnd::Closed);
                         }
+                        Drained::Spent(count) => {
+                            self.phase = draining.finished(OutputEnd::HeldOpen);
+                            return output(&chunk, count);
+                        }
+                        Drained::Expired => self.phase = draining.finished(OutputEnd::HeldOpen),
                     },
-                    Phase::Exited(exit) => {
-                        let exit = *exit;
+                    Phase::Exited { exit, output: end } => {
+                        let event = Event::Exited {
+                            exit: *exit,
+                            output: *end,
+                        };
                         self.phase = Phase::Delivered;
-                        return Ok(Event::Exited(exit));
+                        return Ok(event);
                     }
                     Phase::Delivered => return Err(ExecError::Finished),
                 }
@@ -525,18 +670,19 @@ mod unix {
         async fn end_group(&mut self) -> Result<EndOutcome, ExecError> {
             match &mut self.phase {
                 Phase::Alive(alive) => {
-                    // The exit is looked at once before anything is signalled: a process that ended before this call,
-                    // and was not collected yet, keeps its own exit.
+                    // The exit is looked at once before anything is signalled, and that look names the winner
+                    // (`EndOutcome`): a process that ended before this call, and was not collected yet, keeps its own
+                    // exit; one that ends after it, by the signal or just before the signal lands, is the end's.
                     if let Some(exit) = alive.process.exit_so_far()? {
-                        self.phase = alive.reaped(exit, until(self.drain));
+                        self.phase = alive.reaped(exit, until(self.drain), self.room);
                         return Ok(EndOutcome::AlreadyExited);
                     }
                     let exit = alive.process.terminate(self.grace).await?;
-                    self.phase = alive.reaped(exit, until(self.drain));
+                    self.phase = alive.reaped(exit, until(self.drain), self.room);
                     Ok(EndOutcome::Signalled)
                 }
                 // The process is gone and its group with it.
-                Phase::Draining(_) | Phase::Exited(_) | Phase::Delivered => {
+                Phase::Draining(_) | Phase::Exited { .. } | Phase::Delivered => {
                     Ok(EndOutcome::AlreadyExited)
                 }
             }
@@ -577,6 +723,31 @@ mod unix {
                 .expect("the next event came within 30 s")
         }
 
+        /// The event of a command that exited as `exit` with its output read to the end.
+        fn closed(exit: ExitReport) -> Event {
+            Event::Exited {
+                exit,
+                output: OutputEnd::Closed,
+            }
+        }
+
+        /// The event of a command that exited as `exit` and whose output was cut while something still held it.
+        fn held_open(exit: ExitReport) -> Event {
+            Event::Exited {
+                exit,
+                output: OutputEnd::HeldOpen,
+            }
+        }
+
+        /// Polls `future` once; whether it finished in that poll.
+        async fn finished_at_once<F: Future + ?Sized>(future: std::pin::Pin<&mut F>) -> bool {
+            tokio::select! {
+                biased;
+                _ = future => true,
+                () = ready(()) => false,
+            }
+        }
+
         /// A deadline no test waits for.
         fn far() -> Instant {
             Instant::now() + Duration::from_secs(3600)
@@ -599,12 +770,18 @@ mod unix {
             /// A live command. Its output is read for as long as the test keeps the writer open (`far`), so a test that
             /// reads the output out closes the writer first.
             async fn new() -> Self {
+                Self::running("sleep 300 & echo up >&2; read line").await
+            }
+
+            /// A live command that runs `script` under `sh`, which says `up` on its standard error when it is ready for
+            /// the test to go on and then waits on its input until the test drops it.
+            async fn running(script: &str) -> Self {
                 let (writer, reader) = pipe().expect("a pipe");
                 // The shell says on its standard error, which only this test reads, that its sleeper is started.
                 let (started, mut said) = pipe().expect("a pipe for the shell to say it started");
                 let mut process = Command::new("/bin/sh");
                 process
-                    .args(["-c", "sleep 300 & echo up >&2; read line"])
+                    .args(["-c", script])
                     .stdin(Stdio::piped())
                     .stdout(Stdio::null())
                     .stderr(Stdio::from(
@@ -626,6 +803,7 @@ mod unix {
                         }),
                         grace: Duration::from_secs(30),
                         drain: Duration::from_secs(3600),
+                        room: DRAIN_ROOM,
                     },
                     writer: Some(writer),
                     input,
@@ -635,7 +813,7 @@ mod unix {
             fn alive(&mut self) -> &mut Alive {
                 match &mut self.command.phase {
                     Phase::Alive(alive) => alive,
-                    Phase::Draining(_) | Phase::Exited(_) | Phase::Delivered => {
+                    Phase::Draining(_) | Phase::Exited { .. } | Phase::Delivered => {
                         panic!("the command is no longer alive")
                     }
                 }
@@ -695,30 +873,47 @@ mod unix {
             fn reap(&mut self, status: io::Result<ExitStatus>) {
                 let exit = exit_of(status).expect("a status that is a code or a signal");
                 let until = until(self.command.drain);
+                let room = self.command.room;
                 let alive = self.alive();
-                self.command.phase = alive.reaped(exit, until);
+                self.command.phase = alive.reaped(exit, until, room);
             }
         }
 
-        /// A command whose process is gone and whose output is read until `until`.
+        /// A command whose process is gone and whose output is read, waiting on an empty pipe until `until`.
         fn draining(exit: ExitReport, reader: Receiver, until: Instant) -> Running {
+            draining_with_room(exit, reader, until, DRAIN_ROOM)
+        }
+
+        /// The same, with `room` bytes that may still be read.
+        fn draining_with_room(
+            exit: ExitReport,
+            reader: Receiver,
+            until: Instant,
+            room: Room,
+        ) -> Running {
             Running {
                 phase: Phase::Draining(Draining {
                     exit,
                     reader,
                     until,
+                    room,
                 }),
                 grace: Duration::ZERO,
                 drain: Duration::ZERO,
+                room,
             }
         }
 
         /// A command whose process is gone and whose output is over: only its exit is left.
         fn exited(exit: ExitReport) -> Running {
             Running {
-                phase: Phase::Exited(exit),
+                phase: Phase::Exited {
+                    exit,
+                    output: OutputEnd::Closed,
+                },
                 grace: Duration::ZERO,
                 drain: Duration::ZERO,
+                room: DRAIN_ROOM,
             }
         }
 
@@ -797,8 +992,11 @@ mod unix {
             );
         }
 
-        // The inputs of a draining command are the bytes, the end of the output and the deadline. The deadline is
-        // either over or not when the step starts, and the winner is named: a deadline that is over wins.
+        // The inputs of one step of a draining command are what is in the pipe (bytes, or the end of the output) and the
+        // clock (the deadline over or not). The winner is named: what is in the pipe is read first, whatever the clock
+        // says, and the clock decides only the wait on an empty pipe that is still held. `passed()` is a deadline that
+        // is over before the first read, which is what a host sees that was starved for the whole window after the
+        // reap. The room, not the clock, bounds the bytes that are read.
 
         #[tokio::test]
         async fn a_draining_command_reads_what_is_left_then_reports_its_exit_once() {
@@ -813,8 +1011,8 @@ mod unix {
             );
             assert_eq!(
                 next(&mut command).await,
-                Ok(Event::Exited(ExitReport::Code(7))),
-                "the end of the output is the exit"
+                Ok(closed(ExitReport::Code(7))),
+                "the end of the output is the exit, and the output is closed"
             );
             assert_eq!(
                 next(&mut command).await,
@@ -824,14 +1022,62 @@ mod unix {
         }
 
         #[tokio::test]
-        async fn a_deadline_that_has_passed_wins_over_a_read_that_is_ready() {
+        async fn bytes_in_the_pipe_are_all_read_whatever_the_clock_says_and_then_the_end() {
             let (mut sender, receiver) = pipe().expect("a pipe");
-            sender.write_all(b"late").await.expect("the write");
+            // More than one read's worth, so the reads after the first are made with the deadline long over as well.
+            let written: Vec<u8> = (0..3 * READ_CHUNK + 5)
+                .map(|n| b'a' + u8::try_from(n % 26).expect("under 26"))
+                .collect();
+            sender.write_all(&written).await.expect("the write");
+            drop(sender);
+            let mut command = draining(ExitReport::Code(0), receiver, passed());
+            let mut read = Vec::new();
+            loop {
+                match next(&mut command).await {
+                    Ok(Event::Output(bytes)) => read.extend(bytes),
+                    Ok(event) => {
+                        assert_eq!(
+                            event,
+                            closed(ExitReport::Code(0)),
+                            "after the bytes comes the end of the output, which no clock decides"
+                        );
+                        break;
+                    }
+                    Err(error) => panic!("the next event failed: {error}"),
+                }
+            }
+            assert_eq!(
+                read, written,
+                "every byte the command wrote was read, in order, though the deadline was over at the first read"
+            );
+            assert_eq!(
+                next(&mut command).await,
+                Err(ExecError::Finished),
+                "and nothing follows the exit"
+            );
+        }
+
+        #[tokio::test]
+        async fn the_end_of_the_output_is_the_end_also_when_the_deadline_has_passed() {
+            let (sender, receiver) = pipe().expect("a pipe");
+            drop(sender);
             let mut command = draining(ExitReport::Code(0), receiver, passed());
             assert_eq!(
                 next(&mut command).await,
-                Ok(Event::Exited(ExitReport::Code(0))),
-                "the writer holds the pipe and keeps it full, so only the deadline ends the reading, and it comes first"
+                Ok(closed(ExitReport::Code(0))),
+                "nobody holds the pipe: the output is closed, and the passed deadline did not make it held"
+            );
+        }
+
+        #[tokio::test]
+        async fn an_empty_pipe_that_is_still_held_when_the_deadline_has_passed_is_reported_held_open()
+         {
+            let (sender, receiver) = pipe().expect("a pipe");
+            let mut command = draining(ExitReport::Code(0), receiver, passed());
+            assert_eq!(
+                next(&mut command).await,
+                Ok(held_open(ExitReport::Code(0))),
+                "someone outside the group holds the pipe and has written nothing: the exit says the output was cut"
             );
             assert!(
                 matches!(command.phase, Phase::Delivered),
@@ -841,29 +1087,109 @@ mod unix {
         }
 
         #[tokio::test]
-        async fn a_writer_that_never_stops_cannot_hold_a_draining_command_after_its_deadline() {
+        async fn bytes_come_before_a_held_pipe_is_given_up_when_the_deadline_has_passed() {
             let (mut sender, receiver) = pipe().expect("a pipe");
-            let mut command = draining(ExitReport::Code(0), receiver, far());
-            // Every read finds bytes ready, as it would from a writer that never stops: the deadline is what ends it.
-            for round in 0..64 {
-                sender.write_all(b"x").await.expect("the write");
-                assert_eq!(
-                    next(&mut command).await,
-                    Ok(Event::Output(b"x".to_vec())),
-                    "round {round}: before the deadline every read is served"
-                );
-            }
-            sender.write_all(b"x").await.expect("the write");
-            let Phase::Draining(reading) = &mut command.phase else {
-                panic!("the command is still draining");
-            };
-            reading.until = passed();
+            sender.write_all(b"late").await.expect("the write");
+            let mut command = draining(ExitReport::Code(0), receiver, passed());
             assert_eq!(
                 next(&mut command).await,
-                Ok(Event::Exited(ExitReport::Code(0))),
-                "the deadline passed with bytes ready, and the exit came"
+                Ok(Event::Output(b"late".to_vec())),
+                "the writer holds the pipe, but what it had written is read first"
+            );
+            assert_eq!(
+                next(&mut command).await,
+                Ok(held_open(ExitReport::Code(0))),
+                "then the pipe is empty and held, and the deadline is over: the exit, marked"
             );
             drop(sender);
+        }
+
+        #[tokio::test]
+        async fn bytes_that_are_ready_in_the_turn_the_deadline_matures_are_read_and_not_given_up() {
+            let (mut sender, receiver) = pipe().expect("a pipe");
+            sender.write_all(b"late").await.expect("the write");
+            // The writer holds the pipe. The runtime has not looked at the pipe since the write, and the deadline is
+            // made to be over by a whole clock tick before the step first waits, so that the one turn of the runtime
+            // that follows reports the bytes and the deadline together: the two inputs of the race are ready at the
+            // same poll, and the order of the polls names the winner.
+            let until = Instant::now();
+            let mut command = draining(ExitReport::Code(0), receiver, until);
+            while Instant::now() < until + Duration::from_millis(5) {
+                std::hint::spin_loop();
+            }
+            assert_eq!(
+                next(&mut command).await,
+                Ok(Event::Output(b"late".to_vec())),
+                "the bytes and the deadline came in one turn: the bytes win, by the order of the polls"
+            );
+            assert_eq!(
+                next(&mut command).await,
+                Ok(held_open(ExitReport::Code(0))),
+                "then the pipe is empty and held, and the deadline is over"
+            );
+            drop(sender);
+        }
+
+        #[tokio::test]
+        async fn a_writer_that_never_stops_is_cut_by_the_room_and_the_cut_is_reported() {
+            let (mut sender, receiver) = pipe().expect("a pipe");
+            // The deadline is far, so only the room can end the reading; the writer has written three reads' worth.
+            sender
+                .write_all(&vec![b'x'; 3 * READ_CHUNK])
+                .await
+                .expect("the write");
+            let mut command = draining_with_room(
+                ExitReport::Code(0),
+                receiver,
+                far(),
+                Room::of(READ_CHUNK + 100),
+            );
+            assert_eq!(
+                next(&mut command).await,
+                Ok(Event::Output(vec![b'x'; READ_CHUNK])),
+                "a whole read while the room lasts"
+            );
+            assert_eq!(
+                next(&mut command).await,
+                Ok(Event::Output(vec![b'x'; 100])),
+                "the read that uses the last of the room is cut to it"
+            );
+            assert_eq!(
+                next(&mut command).await,
+                Ok(held_open(ExitReport::Code(0))),
+                "the writer still holds the pipe and has more: the exit says the output was cut"
+            );
+            assert!(
+                matches!(command.phase, Phase::Delivered),
+                "and no byte is read after it"
+            );
+            drop(sender);
+        }
+
+        #[test]
+        fn a_room_is_never_empty_and_shrinks_by_what_is_read() {
+            assert_eq!(
+                Room::of(0),
+                Room::of(1),
+                "a read into no buffer reads as the end"
+            );
+            assert_eq!(
+                Room::of(10).within(4),
+                4,
+                "a read fills the buffer when the room is larger"
+            );
+            assert_eq!(
+                Room::of(3).within(8),
+                3,
+                "and the room when the buffer is larger"
+            );
+            assert_eq!(Room::of(10).after(4), Some(Room::of(6)), "what is left");
+            assert_eq!(Room::of(10).after(10), None, "none left is not a room of 0");
+            assert_eq!(
+                Room::of(10).after(11),
+                None,
+                "more than the room is none left as well"
+            );
         }
 
         /// How long the test waits for a pipe to be reported broken: a guard against a read end that is never closed, not a
@@ -876,8 +1202,8 @@ mod unix {
             let mut command = draining(ExitReport::Code(0), receiver, passed());
             assert_eq!(
                 next(&mut command).await,
-                Ok(Event::Exited(ExitReport::Code(0))),
-                "the deadline had passed, so the reading ended with the exit, and the read end with it"
+                Ok(held_open(ExitReport::Code(0))),
+                "the deadline had passed over an empty held pipe, so the reading ended with the exit, and the read end with it"
             );
             // A write fails once no process holds a read end. The tests run in parallel and start `sh`, and a child that
             // is between its fork and its exec holds a copy of the read end (`Pipe`), so the writer is told at that exec
@@ -933,12 +1259,12 @@ mod unix {
             };
             held.reap(status);
             assert!(
-                matches!(held.command.phase, Phase::Exited(_)),
+                matches!(held.command.phase, Phase::Exited { .. }),
                 "the pipe was closed already, so there is nothing to drain"
             );
             assert_eq!(
                 next(&mut held.command).await,
-                Ok(Event::Exited(ExitReport::Code(1))),
+                Ok(closed(ExitReport::Code(1))),
                 "the exit is the report, and no output is waited for"
             );
             assert_eq!(
@@ -969,7 +1295,7 @@ mod unix {
             );
             assert_eq!(
                 next(&mut held.command).await,
-                Ok(Event::Exited(ExitReport::Code(1))),
+                Ok(closed(ExitReport::Code(1))),
                 "then the exit"
             );
         }
@@ -991,7 +1317,7 @@ mod unix {
             );
             assert_eq!(
                 next(&mut held.command).await,
-                Ok(Event::Exited(ExitReport::Code(1))),
+                Ok(closed(ExitReport::Code(1))),
                 "and then the exit"
             );
         }
@@ -1007,7 +1333,7 @@ mod unix {
             held.reap(status);
             assert_eq!(
                 next(&mut held.command).await,
-                Ok(Event::Exited(ExitReport::Code(1))),
+                Ok(closed(ExitReport::Code(1))),
                 "the exit"
             );
             assert_eq!(
@@ -1017,7 +1343,9 @@ mod unix {
             );
         }
 
-        // `end` and the process's own exit are the same pair, and `end` says which it met first.
+        // `end` and the process's own exit are the same pair, and the winner is named by one look: whether the process had
+        // exited when `end` looked (`try_wait`), before anything was signalled. An exit before the look is the
+        // command's own (`AlreadyExited`); an exit after it is the end's (`Signalled`), however it came.
 
         #[tokio::test]
         async fn ending_a_command_whose_process_has_not_exited_reports_the_terminate() {
@@ -1034,7 +1362,7 @@ mod unix {
             );
             assert_eq!(
                 next(&mut held.command).await,
-                Ok(Event::Exited(ExitReport::Signal(15))),
+                Ok(closed(ExitReport::Signal(15))),
                 "the process died of the terminate the end sent"
             );
         }
@@ -1051,8 +1379,35 @@ mod unix {
             );
             assert_eq!(
                 next(&mut held.command).await,
-                Ok(Event::Exited(ExitReport::Code(1))),
+                Ok(closed(ExitReport::Code(1))),
                 "the exit the process chose, not the terminate that came after it"
+            );
+        }
+
+        #[tokio::test]
+        async fn an_exit_after_the_look_is_the_ends_even_when_the_process_chose_it() {
+            // The process ignores terminate, so what ends it is its own input ending, after `end` looked and signalled:
+            // the same order as a process that exits by itself in the moment before the signal lands.
+            let mut held = Held::running("trap '' TERM; echo up >&2; read line").await;
+            held.close_output();
+            let outcome = {
+                let mut end = pin!(held.command.end_group());
+                assert!(
+                    !finished_at_once(end.as_mut()).await,
+                    "the look found the process running, the terminate was sent and ignored, and the end waits for the process"
+                );
+                drop(held.input.take());
+                end.await
+            };
+            assert_eq!(
+                outcome,
+                Ok(EndOutcome::Signalled),
+                "the process went after the look, so the exit is the end's, not the command's own"
+            );
+            assert_eq!(
+                next(&mut held.command).await,
+                Ok(closed(ExitReport::Code(1))),
+                "the exit report still holds the status the process really had: its own code, not the signal"
             );
         }
 
@@ -1075,7 +1430,7 @@ mod unix {
             );
             assert_eq!(
                 next(&mut command).await,
-                Ok(Event::Exited(ExitReport::Code(7))),
+                Ok(closed(ExitReport::Code(7))),
                 "and the exit is the command's own, with its code"
             );
         }
@@ -1115,7 +1470,7 @@ mod unix {
             );
             assert_eq!(
                 next(&mut gone).await,
-                Ok(Event::Exited(ExitReport::Signal(15))),
+                Ok(closed(ExitReport::Signal(15))),
                 "ending it did not take its exit away"
             );
             assert_eq!(

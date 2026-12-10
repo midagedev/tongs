@@ -1,7 +1,8 @@
 //! The `shell` tool (design §7.5): `sh -c <command>` in a directory under a granted root, stdin closed, only the
 //! environment the host lists, a timeout that always exists, the whole process group ended at the timeout or on cancel,
 //! and a bounded, deterministic result: stdout and stderr in arrival order under a byte cap that keeps head and tail,
-//! invalid UTF-8 replaced and said so, and the exit always in it.
+//! invalid UTF-8 replaced and said so, the exit always in it, and a line when a process the command left behind still
+//! held the output at the end, so that output that may be incomplete is never silent.
 //!
 //! Approval belongs to the host: the plan carries one `Effect::Process` with the command as received, which the default
 //! policy asks about. Where the command runs is the [`Executor`] seat.
@@ -20,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use capture::Captured;
 pub use executor::{
-    EndOutcome, Event, ExecError, ExecRequest, Executor, ExitReport, RunningCommand,
+    EndOutcome, Event, ExecError, ExecRequest, Executor, ExitReport, OutputEnd, RunningCommand,
 };
 pub use local::LocalExecutor;
 
@@ -77,6 +78,10 @@ impl From<ExitReport> for Ended {
     }
 }
 
+/// The line that tells the model its output may be incomplete ([`OutputEnd::HeldOpen`]).
+const OUTPUT_HELD_OPEN: &str =
+    "[output may be incomplete: a process the command left behind still holds its output]";
+
 /// What a command did: everything the result text is made of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellReport {
@@ -84,6 +89,9 @@ pub struct ShellReport {
     pub ended: Ended,
     /// The output, bounded.
     pub output: Captured,
+    /// How the output ended: read to its end, or cut while a process the command left behind still held it. Not a
+    /// count of dropped bytes: the cap's cut is in [`Captured::dropped_bytes`], this one is the pipe's.
+    pub output_end: OutputEnd,
     /// The timeout that applied.
     pub timeout: Millis,
     /// The timeout the call asked for when it was more than the host allows.
@@ -118,9 +126,25 @@ impl ShellReport {
                 ),
             );
         }
+        self.push_output(&mut out);
+        match self.output_end {
+            OutputEnd::Closed => {}
+            OutputEnd::HeldOpen => {
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(OUTPUT_HELD_OPEN);
+            }
+        }
+        out
+    }
+
+    /// The output as the model reads it: the head, the cut in the middle and the tail when the cap dropped bytes, and
+    /// the note about bytes that are not UTF-8.
+    fn push_output(&self, out: &mut String) {
         if self.output.total_bytes == 0 {
             out.push_str("(no output)");
-            return out;
+            return;
         }
         out.push_str(&self.output.head);
         if self.output.dropped_bytes > 0 {
@@ -128,7 +152,7 @@ impl ShellReport {
                 out.push('\n');
             }
             push_fmt(
-                &mut out,
+                out,
                 format_args!(
                     "[... {} of {} output bytes not shown ...]\n{}",
                     self.output.dropped_bytes, self.output.total_bytes, self.output.tail
@@ -141,7 +165,6 @@ impl ShellReport {
             }
             out.push_str("[output had bytes that are not valid UTF-8; they are shown as U+FFFD]");
         }
-        out
     }
 }
 
@@ -178,8 +201,15 @@ enum Cause {
 
 impl Phase {
     /// The transition out of `Running` when a cause came and the command was asked to end: what the command said it
-    /// found ([`EndOutcome`]) decides whose exit the result is. A command that was running is ended for the cause; one
-    /// that had exited before the cause was acted on finishes with its own exit.
+    /// found ([`EndOutcome`]) decides whose exit the result is, and the winner is named by the command's look when it
+    /// was asked to end: the main process had exited by then, or it had not. A command that was running at the look
+    /// is ended for the cause, and the exit that follows is the cause's, even when the process went by itself a moment
+    /// before the signal landed; one that had exited before the look finishes with its own exit.
+    ///
+    /// | cause, and what the end found | the phase | the result when the exit comes |
+    /// |---|---|---|
+    /// | cancel or deadline, `Signalled` | `Ending(cause)` | the cause, whatever the exit |
+    /// | cancel or deadline, `AlreadyExited` | `Finishing` | the command's own exit |
     fn caused(cause: Cause, outcome: EndOutcome) -> Self {
         match outcome {
             EndOutcome::Signalled => Self::Ending(cause),
@@ -196,6 +226,13 @@ impl Phase {
             Self::Ending(Cause::TimedOut) => Ended::TimedOut,
         }
     }
+}
+
+/// How a run came out: how the command ended, and how its output did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Done {
+    ended: Ended,
+    output_end: OutputEnd,
 }
 
 /// What the tool heard first while the command runs.
@@ -236,7 +273,8 @@ async fn hear(
 /// [`Phase::Ending`] and its exit, read after the end, is reported as the cause; if it had exited before the cause was
 /// acted on, the cause is dropped and its own exit stands ([`Phase::Finishing`]). From then on only events are read, so
 /// a later cancel or deadline changes nothing. An event that was ready at the same poll as the cause is read after the
-/// end was asked for. The deadline is a future the caller passes in.
+/// end was asked for. The deadline is a future the caller passes in. The command's exit says how its output ended
+/// ([`OutputEnd`]), and the result carries that on.
 ///
 /// # Cancel safety
 ///
@@ -246,7 +284,7 @@ async fn drive(
     capture: &mut Capture,
     cancel: &CancellationToken,
     deadline: impl Future<Output = ()>,
-) -> Result<Ended, ToolError> {
+) -> Result<Done, ToolError> {
     let mut deadline = pin!(deadline);
     let mut phase = Phase::Running;
     loop {
@@ -266,7 +304,12 @@ async fn drive(
         };
         match event {
             Event::Output(bytes) => capture.push(&bytes),
-            Event::Exited(exit) => return Ok(phase.ended(exit)),
+            Event::Exited { exit, output } => {
+                return Ok(Done {
+                    ended: phase.ended(exit),
+                    output_end: output,
+                });
+            }
         }
     }
 }
@@ -332,10 +375,11 @@ impl ShellTool {
         let mut capture =
             Capture::new(usize::try_from(config.output_cap.get()).unwrap_or(usize::MAX));
         let deadline = tokio::time::sleep(Duration::from_millis(timeout.get()));
-        let ended = drive(&mut *running, &mut capture, cancel, deadline).await?;
+        let done = drive(&mut *running, &mut capture, cancel, deadline).await?;
         Ok(ShellReport {
-            ended,
+            ended: done.ended,
             output: capture.finish(),
+            output_end: done.output_end,
             timeout,
             clamped_from,
         })
@@ -513,24 +557,45 @@ mod tests {
     }
 
     fn exits(exit: ExitReport) -> Step {
-        Step::Give(Event::Exited(exit))
+        Step::Give(Event::Exited {
+            exit,
+            output: OutputEnd::Closed,
+        })
     }
 
-    /// What `drive` made of the command: how it ended and the output it read. A deadline that never comes is a token
-    /// nobody fires.
-    async fn driven(
+    /// An exit whose output was cut while something outside the command's group still held it.
+    fn exits_held_open(exit: ExitReport) -> Step {
+        Step::Give(Event::Exited {
+            exit,
+            output: OutputEnd::HeldOpen,
+        })
+    }
+
+    /// What `drive` made of the command: how it ended, how its output did, and the output it read. A deadline that
+    /// never comes is a token nobody fires.
+    async fn driven_whole(
         command: &mut Scripted,
         cancel: &CancellationToken,
         deadline: &CancellationToken,
-    ) -> Result<(Ended, String), ToolError> {
+    ) -> Result<(Done, String), ToolError> {
         let mut capture = Capture::new(1024);
-        let ended = tokio::time::timeout(
+        let done = tokio::time::timeout(
             Duration::from_secs(30),
             drive(command, &mut capture, cancel, deadline.cancelled()),
         )
         .await
         .expect("the command was read to its exit within 30 s")?;
-        Ok((ended, capture.finish().head))
+        Ok((done, capture.finish().head))
+    }
+
+    /// The same, without the output's end.
+    async fn driven(
+        command: &mut Scripted,
+        cancel: &CancellationToken,
+        deadline: &CancellationToken,
+    ) -> Result<(Ended, String), ToolError> {
+        let (done, text) = driven_whole(command, cancel, deadline).await?;
+        Ok((done.ended, text))
     }
 
     fn two() -> (CancellationToken, CancellationToken) {
@@ -927,6 +992,150 @@ mod tests {
             .await
             .expect_err("the end failed");
         assert_eq!(error.name(), "exec_io", "named, and not a report");
+    }
+
+    #[tokio::test]
+    async fn the_end_looks_decides_whose_exit_is_the_result_in_every_order() {
+        // The end's look is the one input that names the winner: an exit after it is the cause's, whatever status the
+        // process had; an exit before it is the command's own. Each cause, each look, each kind of exit.
+        for cause in [Cause::Cancelled, Cause::TimedOut] {
+            for exit in [
+                ExitReport::Code(0),
+                ExitReport::Code(3),
+                ExitReport::Signal(15),
+            ] {
+                for (outcome, want) in [
+                    (
+                        EndOutcome::Signalled,
+                        match cause {
+                            Cause::Cancelled => Ended::Cancelled,
+                            Cause::TimedOut => Ended::TimedOut,
+                        },
+                    ),
+                    (EndOutcome::AlreadyExited, Ended::from(exit)),
+                ] {
+                    let (cancel, deadline) = two();
+                    match cause {
+                        Cause::Cancelled => cancel.cancel(),
+                        Cause::TimedOut => deadline.cancel(),
+                    }
+                    let mut command = Scripted::parked(vec![exits(exit)]);
+                    command.end_outcome = outcome;
+                    let (ended, _) = driven(&mut command, &cancel, &deadline)
+                        .await
+                        .expect("runs");
+                    assert_eq!(
+                        ended, want,
+                        "{cause:?}, the end found {outcome:?}, the exit was {exit:?}: the look names the winner"
+                    );
+                    assert_eq!(command.ends, 1, "the end was asked for once");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_output_that_was_cut_is_carried_to_the_result_whichever_way_the_command_ended() {
+        for (ended_by, want) in [
+            (None, Ended::Exited { code: 4 }),
+            (Some(Cause::Cancelled), Ended::Cancelled),
+            (Some(Cause::TimedOut), Ended::TimedOut),
+        ] {
+            let (cancel, deadline) = two();
+            let mut command = match ended_by {
+                None => Scripted::new(vec![output("a\n"), exits_held_open(ExitReport::Code(4))]),
+                Some(cause) => {
+                    match cause {
+                        Cause::Cancelled => cancel.cancel(),
+                        Cause::TimedOut => deadline.cancel(),
+                    }
+                    Scripted::parked(vec![output("a\n"), exits_held_open(ExitReport::Code(4))])
+                }
+            };
+            let (done, text) = driven_whole(&mut command, &cancel, &deadline)
+                .await
+                .expect("runs");
+            assert_eq!(done.ended, want, "how the command ended, as before");
+            assert_eq!(
+                done.output_end,
+                OutputEnd::HeldOpen,
+                "{want:?}: the exit said the output was cut, and the result says so"
+            );
+            assert_eq!(text, "a\n", "the bytes that were read are kept");
+        }
+        let (cancel, deadline) = two();
+        let mut command = Scripted::new(vec![exits(ExitReport::Code(0))]);
+        let (done, _) = driven_whole(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert_eq!(
+            done.output_end,
+            OutputEnd::Closed,
+            "an exit that read the output to its end says nothing is missing"
+        );
+    }
+
+    /// A report of a command that exited with code 0, with `output` and the pipe's end as given.
+    fn report(output: Captured, output_end: OutputEnd) -> ShellReport {
+        ShellReport {
+            ended: Ended::Exited { code: 0 },
+            output,
+            output_end,
+            timeout: Millis::new(1000),
+            clamped_from: None,
+        }
+    }
+
+    fn captured(head: &str, dropped_bytes: u64) -> Captured {
+        Captured {
+            head: head.to_owned(),
+            tail: String::new(),
+            total_bytes: u64::try_from(head.len()).expect("small") + dropped_bytes,
+            dropped_bytes,
+            invalid_utf8: false,
+        }
+    }
+
+    #[test]
+    fn a_cut_output_says_so_in_one_line_after_the_output() {
+        let note =
+            "[output may be incomplete: a process the command left behind still holds its output]";
+        assert_eq!(
+            report(captured("hello\n", 0), OutputEnd::HeldOpen).render(),
+            format!("exit_code: 0\nhello\n{note}"),
+            "the line follows the output, and the result still leads with the exit"
+        );
+        assert_eq!(
+            report(captured("hello", 0), OutputEnd::HeldOpen).render(),
+            format!("exit_code: 0\nhello\n{note}"),
+            "on a line of its own"
+        );
+        assert_eq!(
+            report(Captured::default(), OutputEnd::HeldOpen).render(),
+            format!("exit_code: 0\n(no output)\n{note}"),
+            "a command with no output can have been cut as well"
+        );
+        let mut cut = captured("head\n", 7);
+        cut.tail = "tail\n".to_owned();
+        assert_eq!(
+            report(cut, OutputEnd::HeldOpen).render(),
+            format!("exit_code: 0\nhead\n[... 7 of 12 output bytes not shown ...]\ntail\n{note}"),
+            "the cap's cut and the pipe's cut are two facts, and each has its own line"
+        );
+    }
+
+    #[test]
+    fn an_output_read_to_its_end_has_no_such_line() {
+        assert_eq!(
+            report(captured("hello\n", 0), OutputEnd::Closed).render(),
+            "exit_code: 0\nhello\n",
+            "nothing is added to a result that is whole"
+        );
+        assert_eq!(
+            report(Captured::default(), OutputEnd::Closed).render(),
+            "exit_code: 0\n(no output)",
+            "and a command with no output reads as before"
+        );
     }
 
     #[tokio::test]

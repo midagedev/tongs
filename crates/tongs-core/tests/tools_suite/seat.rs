@@ -9,7 +9,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
     BoxFuture, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, Millis,
-    RunningCommand, ShellConfig, ShellEnv, ShellTool, Tool, ToolCx,
+    OutputEnd, RunningCommand, ShellConfig, ShellEnv, ShellTool, Tool, ToolCx,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -21,6 +21,8 @@ struct Script {
     first: Vec<Event>,
     after_end: Vec<Event>,
     exit: ExitReport,
+    /// How the exit says the output ended.
+    output_end: OutputEnd,
     /// When set, `next` has nothing to say until `end` is called.
     hang_until_end: bool,
     /// Cancelled the first time `next` is asked: the cancel arrives while the command runs, at the same place every run.
@@ -40,6 +42,7 @@ struct FakeRunning {
     queue: VecDeque<Event>,
     after_end: VecDeque<Event>,
     exit: ExitReport,
+    output_end: OutputEnd,
     hang: bool,
     cancel_on_first_next: Option<CancellationToken>,
     end_outcome: EndOutcome,
@@ -60,6 +63,7 @@ impl Executor for Fake {
                 queue: self.script.first.clone().into(),
                 after_end: self.script.after_end.clone().into(),
                 exit: self.script.exit,
+                output_end: self.script.output_end,
                 hang: self.script.hang_until_end,
                 cancel_on_first_next: self.script.cancel_on_first_next.clone(),
                 end_outcome: self.script.end_outcome,
@@ -89,7 +93,10 @@ impl RunningCommand for FakeRunning {
                 std::future::pending::<()>().await;
             }
             self.exited = true;
-            Ok(Event::Exited(self.exit))
+            Ok(Event::Exited {
+                exit: self.exit,
+                output: self.output_end,
+            })
         })
     }
 
@@ -140,6 +147,7 @@ fn exits(code: i32, output: &[&[u8]]) -> Script {
             .collect(),
         after_end: Vec::new(),
         exit: ExitReport::Code(code),
+        output_end: OutputEnd::Closed,
         hang_until_end: false,
         cancel_on_first_next: None,
         end_outcome: EndOutcome::Signalled,
@@ -237,6 +245,7 @@ async fn a_timeout_asks_the_seat_to_end_the_group_once_and_still_reads_what_came
         first: vec![Event::Output(b"before\n".to_vec())],
         after_end: vec![Event::Output(b"during-end\n".to_vec())],
         exit: ExitReport::Signal(15),
+        output_end: OutputEnd::Closed,
         hang_until_end: true,
         cancel_on_first_next: None,
         end_outcome: EndOutcome::Signalled,
@@ -281,6 +290,7 @@ async fn a_cancel_asks_the_seat_to_end_the_group_once() {
         first: Vec::new(),
         after_end: Vec::new(),
         exit: ExitReport::Signal(15),
+        output_end: OutputEnd::Closed,
         hang_until_end: true,
         cancel_on_first_next: Some(cancel.clone()),
         end_outcome: EndOutcome::Signalled,
@@ -308,6 +318,7 @@ async fn a_cancel_that_arrives_after_the_command_exited_is_not_the_result() {
         first: vec![Event::Output(b"a\n".to_vec())],
         after_end: Vec::new(),
         exit: ExitReport::Code(0),
+        output_end: OutputEnd::Closed,
         hang_until_end: false,
         cancel_on_first_next: Some(cancel.clone()),
         end_outcome: EndOutcome::AlreadyExited,
@@ -335,11 +346,68 @@ async fn a_cancel_that_arrives_after_the_command_exited_is_not_the_result() {
 }
 
 #[tokio::test]
+async fn an_exit_that_says_the_output_was_cut_puts_one_line_in_the_result_the_model_reads() {
+    let script = Script {
+        first: vec![Event::Output(b"a\n".to_vec())],
+        after_end: Vec::new(),
+        exit: ExitReport::Code(2),
+        output_end: OutputEnd::HeldOpen,
+        hang_until_end: false,
+        cancel_on_first_next: None,
+        end_outcome: EndOutcome::Signalled,
+    };
+    let rig = rig("seat_output_held_open", script, None, config(&[]));
+    let plan = rig.tool.plan(r#"{"command":"x"}"#, &rig.cx).expect("plans");
+    let report = bounded(
+        "the command",
+        rig.tool.execute(&plan, &rig.cx, &CancellationToken::new()),
+    )
+    .await
+    .expect("runs");
+    assert_eq!(
+        report.output_end,
+        OutputEnd::HeldOpen,
+        "the exit's fact is the report's"
+    );
+    let output = bounded(
+        "the command",
+        rig.tool.run(plan, &rig.cx, &CancellationToken::new()),
+    )
+    .await
+    .expect("runs");
+    assert_eq!(
+        output.text(),
+        "exit_code: 2\na\n[output may be incomplete: a process the command left behind still holds its output]",
+        "the model is told in one line, after the output, and the exit code still leads"
+    );
+    assert_eq!(output.exit(), Some(2), "the exit code is the command's");
+}
+
+#[tokio::test]
+async fn an_exit_that_read_the_output_to_its_end_adds_no_line() {
+    let rig = rig("seat_output_closed", exits(2, &[b"a\n"]), None, config(&[]));
+    let plan = rig.tool.plan(r#"{"command":"x"}"#, &rig.cx).expect("plans");
+    let report = bounded(
+        "the command",
+        rig.tool.execute(&plan, &rig.cx, &CancellationToken::new()),
+    )
+    .await
+    .expect("runs");
+    assert_eq!(report.output_end, OutputEnd::Closed, "the output ended");
+    assert_eq!(
+        report.render(),
+        "exit_code: 2\na\n",
+        "and the result is as it always was"
+    );
+}
+
+#[tokio::test]
 async fn a_process_that_ends_by_a_signal_the_tool_did_not_send_is_named_that_way() {
     let script = Script {
         first: Vec::new(),
         after_end: Vec::new(),
         exit: ExitReport::Signal(11),
+        output_end: OutputEnd::Closed,
         hang_until_end: false,
         cancel_on_first_next: None,
         end_outcome: EndOutcome::Signalled,

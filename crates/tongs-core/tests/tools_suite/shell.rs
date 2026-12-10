@@ -13,8 +13,8 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
     Bytes, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, LocalExecutor,
-    Millis, Plan, RunningCommand, ShellConfig, ShellEnv, ShellReport, ShellTool, Tool, ToolCx,
-    ToolError,
+    Millis, OutputEnd, Plan, RunningCommand, ShellConfig, ShellEnv, ShellReport, ShellTool, Tool,
+    ToolCx, ToolError,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -657,11 +657,88 @@ async fn a_writer_that_left_the_group_cannot_keep_the_call_from_ending() {
         Ended::Exited { code: 3 },
         "the main process's exit is the result, whatever still writes"
     );
+    assert_eq!(
+        report.output_end,
+        OutputEnd::HeldOpen,
+        "a writer outside the group still held the output when reading stopped"
+    );
+    assert!(
+        report.render().ends_with(
+            "\n[output may be incomplete: a process the command left behind still holds its output]"
+        ),
+        "and the model is told in the last line of the result"
+    );
     let pid = pid_in(&stray.pid_file).await;
     assert!(
         gone_within_5s(pid).await,
         "the call closed the pipe, so the writer (pid {pid}) that went on writing got the broken pipe and died"
     );
+}
+
+/// A background perl that leaves the group, holds the output open without writing, and once the file `go` exists writes
+/// a byte every 20 ms until a write fails, then makes the file `broken`. A write fails only when no process holds the
+/// read end any more, so `broken` is the evidence that the read end was closed.
+const STRAY_THAT_WRITES_ON_COMMAND: &str = r#"perl -e 'use POSIX (); POSIX::setsid(); open(my $f, ">", "stray.pid") or exit 2; print $f "$$\n"; close($f); $SIG{PIPE} = "IGNORE"; $| = 1; select(undef, undef, undef, 0.02) until -e "go"; select(undef, undef, undef, 0.02) while print "x"; open(my $g, ">", "broken") or exit 3; close($g)' &"#;
+
+#[tokio::test]
+async fn the_end_of_the_drain_closes_the_read_end_so_a_writer_outside_the_group_is_told() {
+    let rig = Rig::new("stray_told");
+    let stray = Stray::of(&rig);
+    let script = format!("{STRAY_THAT_WRITES_ON_COMMAND} {UNTIL_THE_STRAY_LEFT}; exit 3");
+    let mut command = start(&rig, TEST_GRACE, &script).await;
+    let (bytes, exit, output) = tokio::time::timeout(NEVER_ENDS, to_the_end(command.as_mut()))
+        .await
+        .expect("the command ended by itself: a writer outside the group only holds the output");
+    assert_eq!(
+        (bytes.as_slice(), exit, output),
+        (b"".as_slice(), ExitReport::Code(3), OutputEnd::HeldOpen),
+        "the main process's exit, no output, and the wait for the end ran out on the held pipe"
+    );
+    // The exit was delivered, so the read end is closed. Only now may the stray write; a write fails once no process
+    // holds the read end (a child that another test is starting holds a copy only until its exec), so the stray is
+    // told at once or within a few writes, and the test waits for the fact it makes, not for a length of time.
+    rig.dir.file("go", "");
+    file_exists(&rig.dir.join("broken")).await;
+    drop(stray);
+}
+
+#[tokio::test]
+async fn a_command_with_no_writer_outside_its_group_reports_its_output_closed() {
+    let rig = Rig::new("output_closed");
+    // A block as large as a pipe holds, written before the exit: all of it is read, and the output ended on its own.
+    let mut command = start(&rig, TEST_GRACE, "head -c 65536 /dev/zero; echo done").await;
+    let (bytes, exit, output) = bounded("the exit", to_the_end(command.as_mut())).await;
+    assert_eq!(
+        (bytes.len(), exit, output),
+        (65536 + 5, ExitReport::Code(0), OutputEnd::Closed),
+        "every byte the command wrote, and nothing held the output after it"
+    );
+    assert_eq!(
+        bytes.get(65536..),
+        Some(b"done\n".as_slice()),
+        "in the order it wrote them"
+    );
+}
+
+#[tokio::test]
+async fn a_writer_that_left_the_group_is_reported_held_open_at_the_exit() {
+    let rig = Rig::new("stray_held_open");
+    let stray = Stray::of(&rig);
+    let script = format!("{STRAY_HOLDER} {UNTIL_THE_STRAY_LEFT}; echo done; exit 3");
+    let mut command = start(&rig, TEST_GRACE, &script).await;
+    let (bytes, exit, output) = tokio::time::timeout(NEVER_ENDS, to_the_end(command.as_mut()))
+        .await
+        .expect("the command ended by itself");
+    assert_eq!(
+        (bytes.as_slice(), exit, output),
+        (
+            b"done\n".as_slice(),
+            ExitReport::Code(3),
+            OutputEnd::HeldOpen
+        ),
+        "what the command wrote is all read, and the exit says something outside its group still held the output"
+    );
+    drop(stray);
 }
 
 #[tokio::test]
@@ -698,8 +775,8 @@ async fn a_cancel_that_comes_after_the_command_exited_leaves_the_exit_the_comman
     );
     assert_eq!(
         report.render(),
-        "exit_code: 3\ndone\n",
-        "and what it wrote is kept"
+        "exit_code: 3\ndone\n[output may be incomplete: a process the command left behind still holds its output]",
+        "and what it wrote is kept, with the line that says the stray still held the output"
     );
     drop(stray);
 }
@@ -930,8 +1007,13 @@ async fn a_finished_command_says_so_if_asked_again() {
     loop {
         match running.next().await.expect("next") {
             tongs_core::tools::Event::Output(bytes) => seen.extend(bytes),
-            tongs_core::tools::Event::Exited(exit) => {
+            tongs_core::tools::Event::Exited { exit, output } => {
                 assert_eq!(exit, tongs_core::tools::ExitReport::Code(0), "exit code 0");
+                assert_eq!(
+                    output,
+                    OutputEnd::Closed,
+                    "nothing outside the command held the output, so it was read to its end"
+                );
                 break;
             }
         }
@@ -957,15 +1039,22 @@ async fn start(rig: &Rig, grace: Millis, script: &str) -> Box<dyn RunningCommand
         .expect("starts")
 }
 
-/// Reads events up to the exit: the bytes that came first, and how the main process ended.
-async fn to_the_exit(command: &mut dyn RunningCommand) -> (Vec<u8>, ExitReport) {
+/// Reads events up to the exit: the bytes that came first, how the main process ended, and how the output did.
+async fn to_the_end(command: &mut dyn RunningCommand) -> (Vec<u8>, ExitReport, OutputEnd) {
     let mut seen = Vec::new();
     loop {
         match command.next().await.expect("next") {
             Event::Output(bytes) => seen.extend(bytes),
-            Event::Exited(exit) => return (seen, exit),
+            Event::Exited { exit, output } => return (seen, exit, output),
         }
     }
+}
+
+/// The same, without the output's end: for a command whose group may hold the pipe for a moment after the exit (a
+/// member that is being killed), so that the end of the output is not what the test is about.
+async fn to_the_exit(command: &mut dyn RunningCommand) -> (Vec<u8>, ExitReport) {
+    let (seen, exit, _) = to_the_end(command).await;
+    (seen, exit)
 }
 
 /// The signal a command that ended on `terminate` reports (the same number on every Unix).
@@ -1174,7 +1263,7 @@ async fn output_written_while_a_command_is_ended_is_still_delivered_before_its_e
             .expect("next")
         {
             Event::Output(bytes) => seen.extend(bytes),
-            Event::Exited(exit) => panic!("the command exited by itself: {exit:?}"),
+            Event::Exited { exit, .. } => panic!("the command exited by itself: {exit:?}"),
         }
     }
     bounded("the end", command.end())
