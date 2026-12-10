@@ -10,12 +10,12 @@ use tongs_core::engine::{CancellationToken, Engine};
 use tongs_core::entry::HeadName;
 use tongs_core::facts::{EngineFacts, Tenancy};
 use tongs_core::ids::RandomIds;
-use tongs_core::run::{Harness, HarnessConfig, Session, SessionSpec, UserInput};
+use tongs_core::run::{Harness, HarnessConfig, Session, SessionError, SessionSpec, UserInput};
 use tongs_core::store::DirStore;
 use tongs_fake::{FakeServer, Profile, Reply};
 use tongs_tui::{Msg, Price, UiEvent};
 
-use super::{Moved, Target, elsewhere, refreshed, resume_card, shown};
+use super::{Moved, Target, elsewhere, one_state, refreshed, resume_card, shown};
 
 /// A directory of its own under the system's temporary one, removed at the end.
 struct Dir(PathBuf);
@@ -366,4 +366,25 @@ fn a_price_once_the_engine_holds_another_session_s_request_is_the_whole_prompt_w
     ] {
         assert_eq!(elsewhere(kept), kept, "a price with no floor stays");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_reads_with_a_run_between_them_are_refused_busy_and_two_without_one_are_one_state() {
+    let dir = Dir::new("between");
+    let (session, _fake) = two_turns(&dir, None, &["Third."]).await;
+    let before = session.tree().unwrap();
+    let again = session.tree().unwrap();
+    assert!(
+        one_state(&before, &again).is_ok(),
+        "nothing came between the reads"
+    );
+    session
+        .prompt(UserInput::typed("three"), CancellationToken::new())
+        .await
+        .unwrap();
+    let after = session.tree().unwrap();
+    assert!(
+        matches!(one_state(&before, &after), Err(SessionError::Busy { .. })),
+        "a run between the reads: refused busy, as a read that meets the run is"
+    );
 }

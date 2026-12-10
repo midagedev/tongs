@@ -679,9 +679,20 @@ pub(crate) enum Ending {
     Ran(Box<Finished>),
 }
 
+/// What the person asked of a turn by the time it ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Wanted {
+    /// Its answer: they let it run.
+    Answer,
+    /// That it stop: what they queued behind it is theirs again, whatever end the core gives the turn (a stop can
+    /// cross the turn's own end).
+    Stop,
+}
+
 /// A turn that ended: what it leaves to draw and to hand on.
 #[derive(Debug)]
 pub(crate) struct Finished {
+    pub(crate) wanted: Wanted,
     pub(crate) since: Mono,
     pub(crate) reasoning: Option<Reasoning>,
     pub(crate) tools: Vec<RunningTool>,
@@ -947,11 +958,23 @@ impl Mode {
                     answer,
                     source,
                 } = *run;
+                let wanted = match &activity {
+                    Activity::Free {
+                        stage: Stage::Stopping,
+                        ..
+                    } => Wanted::Stop,
+                    Activity::Free {
+                        stage: Stage::Working | Stage::Waiting { .. },
+                        ..
+                    }
+                    | Activity::Deciding { .. } => Wanted::Answer,
+                };
                 let idle = Mode::Idle {
                     compose: source.compose(),
                     overlay: activity.into_overlay(),
                 };
                 let finished = Finished {
+                    wanted,
                     since,
                     reasoning,
                     tools,

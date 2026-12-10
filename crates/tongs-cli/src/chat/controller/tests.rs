@@ -18,7 +18,7 @@ use tongs_tui::{
     SessionId as CardId, Stop as UiStop, Theme, Tokens, TreeNode, TreeSnapshot, UiEvent,
 };
 
-use super::{Action, Controller, FRAME_MS, Opening};
+use super::{Action, Controller, FRAME_MS, Finish, Opening};
 use crate::chat::approver::Ask;
 use crate::chat::keys::Turn;
 use crate::chat::listing::Listing;
@@ -138,7 +138,7 @@ impl Rig {
     /// The run ends as the core ends one: its last events, then its future's result.
     fn end(&mut self, stop: Stop) {
         self.core(&Event::RunEnded { stop, turns: 1 });
-        self.chat.run_done(Some(&Ok(run_end(stop))));
+        self.chat.run_done(Finish::Returned(Ok(run_end(stop))));
     }
 }
 
@@ -272,9 +272,10 @@ fn a_failed_run_leaves_a_queued_message_in_the_composer_unsent() {
     rig.core(&Event::RunFailed {
         refusal: tongs_core::events::Refusal::of(&"connect: the engine went away — start it again"),
     });
-    rig.chat.run_done(Some(&Err(RunError::ApprovalTransport {
-        detail: "gone".into(),
-    })));
+    rig.chat
+        .run_done(Finish::Returned(Err(RunError::ApprovalTransport {
+            detail: "gone".into(),
+        })));
     assert!(rig.prompts().is_empty(), "a failure sends nothing");
     let text = rig.draw();
     assert!(
@@ -400,7 +401,7 @@ fn a_run_refused_before_it_began_is_a_named_row_and_the_chat_goes_on() {
     rig.typed("hello");
     rig.key(Key::plain(KeyCode::Enter));
     assert_eq!(rig.prompts().len(), 1, "started");
-    rig.chat.run_done(Some(&Err(RunError::Busy {
+    rig.chat.run_done(Finish::Returned(Err(RunError::Busy {
         session: "0123456789abcdef0123456789abcdef"
             .parse::<SessionId>()
             .unwrap(),
@@ -558,7 +559,8 @@ fn esc_on_a_queued_message_that_waits_for_the_run_to_return_drops_it_unsent() {
         turns: 1,
     });
     rig.key(Key::plain(KeyCode::Esc));
-    rig.chat.run_done(Some(&Ok(run_end(Stop::EndTurn))));
+    rig.chat
+        .run_done(Finish::Returned(Ok(run_end(Stop::EndTurn))));
     assert!(
         rig.prompts().is_empty(),
         "the stopped message is never sent"
@@ -1548,7 +1550,16 @@ fn once_another_session_s_request_was_sent_the_opened_one_s_floors_are_gone() {
         ),
         "the engine holds session 1's request: its tree is priced without floors: {actions:?}"
     );
-    rig.chat.refreshed(Ok(Refreshed::default()));
+    rig.chat.refreshed(Ok(Refreshed {
+        shown: two_turns(&Target::Branch(entry(12))),
+        tip: Some(entry(20)),
+        ..Refreshed::default()
+    }));
+    rig.choose(1, Key::plain(KeyCode::Enter));
+    assert!(
+        matches!(rig.chat.actions().as_slice(), [Action::Branch { .. }]),
+        "Enter on turn one branches there"
+    );
     let floor = Price::Floor {
         prompt: CoreTokens::new(40),
         floor: CoreTokens::new(30),
@@ -1561,18 +1572,26 @@ fn once_another_session_s_request_was_sent_the_opened_one_s_floors_are_gone() {
         entry: entry(13),
         price: floor,
     });
+    rig.chat.move_done(Ok(()));
+    let actions = rig.chat.actions();
     assert!(
         matches!(
-            rig.chat.moved,
-            Some(Moved::Branched {
-                price: Price::NoFloor { prompt, time: None },
+            actions.as_slice(),
+            [Action::Refresh {
+                moved: Some(Moved::Branched {
+                    price: Price::NoFloor { prompt, time: None },
+                    ..
+                }),
+                held: false,
                 ..
-            }) if prompt == CoreTokens::new(40)
+            }] if *prompt == CoreTokens::new(40)
         ),
-        "a branch's price loses its floor too: {:?}",
-        rig.chat.moved
+        "a branch's price loses its floor too: {actions:?}"
     );
-    rig.chat.moved = None;
+    rig.chat.refreshed(Ok(Refreshed {
+        shown: at_one(&Target::Branch(entry(12))),
+        ..Refreshed::default()
+    }));
     drop(rig.send("y"));
     rig.end(Stop::EndTurn);
     let actions = rig.chat.actions();
@@ -1712,4 +1731,457 @@ fn an_edit_ends_when_another_session_opens_and_a_message_sent_meanwhile_goes_the
         ),
         "the edit was of the session left: the text goes to the one opened, as a message: {actions:?}"
     );
+}
+
+#[test]
+fn a_stop_returns_the_queue_to_the_composer_whatever_end_the_core_gives_the_turn() {
+    for stop in [Stop::EndTurn, Stop::Length] {
+        let mut rig = Rig::new();
+        let cancel = rig.send("first");
+        rig.typed("second");
+        rig.key(Key::plain(KeyCode::Enter));
+        rig.key(Key::plain(KeyCode::Esc));
+        assert!(cancel.is_cancelled(), "Esc fires the run's token");
+        // The core's turn ended before it read the token: the run ends as the model ended it.
+        rig.core(&turn_ended(reported(10, 0), Verdict::NoFloor, answered()));
+        rig.end(stop);
+        assert!(
+            rig.prompts().is_empty(),
+            "a stop sends nothing, however the run ended ({stop:?})"
+        );
+        assert!(rig.chat.facts().turn == Turn::Idle, "no run is on");
+        let text = rig.draw();
+        assert!(
+            text.lines().rev().any(|line| line.contains("second")),
+            "the text waits in the composer:\n{text}"
+        );
+        rig.key(Key::plain(KeyCode::Enter));
+        assert_eq!(rig.prompts().len(), 1, "and Enter sends it");
+    }
+}
+
+/// Where `needle` first is in `text`, which must hold it.
+fn place(text: &str, needle: &str) -> usize {
+    text.find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} is on screen:\n{text}"))
+}
+
+#[test]
+fn a_message_typed_while_a_switch_is_out_is_drawn_below_the_path_it_went_to_and_sent_once() {
+    // Typed while the switch is out, or once it is done while the read that draws it is out.
+    for during_read in [false, true] {
+        let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+        rig.choose(1, Key::plain(KeyCode::Enter));
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Switch { .. }]),
+            "the switch: {actions:?}"
+        );
+        if !during_read {
+            rig.typed("held");
+            rig.key(Key::plain(KeyCode::Enter));
+            assert!(
+                rig.chat.actions().is_empty(),
+                "nothing starts while the switch is out"
+            );
+        }
+        rig.core(&Event::HeadSwitched {
+            from: head("main"),
+            head: head("b1"),
+            to: entry(13),
+            entry: entry(14),
+            price: no_floor(),
+        });
+        rig.chat.move_done(Ok(()));
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Refresh { .. }]),
+            "the read that draws the switch, and no prompt before it: {actions:?}"
+        );
+        if during_read {
+            rig.typed("held");
+            rig.key(Key::plain(KeyCode::Enter));
+            assert!(
+                rig.chat.actions().is_empty(),
+                "nothing starts while the read that draws the switch is out"
+            );
+        }
+        rig.chat.refreshed(Ok(Refreshed {
+            shown: at_one(&Target::Switch(head("b1"))),
+            replay: Some(Replay {
+                messages: vec![
+                    Msg::Event(UiEvent::UserMessage {
+                        text: "other two".into(),
+                    }),
+                    Msg::Event(UiEvent::TurnRestored),
+                    Msg::Event(UiEvent::TextDelta {
+                        text: "Other second.".into(),
+                    }),
+                    Msg::Event(UiEvent::TurnEnded { stop: UiStop::Done }),
+                ],
+                end: Mono(5),
+            }),
+            ..Refreshed::default()
+        }));
+        let prompts = rig.prompts();
+        assert_eq!(
+            prompts
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>(),
+            ["held"],
+            "the message goes once the path is drawn"
+        );
+        rig.core(&Event::RunStarted {
+            how: RunStart::Prompt,
+            engine: engine(),
+        });
+        rig.core(&delta("Held answer."));
+        rig.core(&turn_ended(reported(10, 0), Verdict::NoFloor, answered()));
+        rig.end(Stop::EndTurn);
+        let text = rig.draw();
+        let order = [
+            place(&text, "switched to turn 1"),
+            place(&text, "other two"),
+            place(&text, "Other second."),
+            place(&text, "held"),
+            place(&text, "Held answer."),
+        ];
+        assert!(
+            order.is_sorted(),
+            "the switch line, the path it went to, then the message and its answer: {order:?}\n{text}"
+        );
+        assert!(rig.prompts().is_empty(), "sent once");
+    }
+}
+
+#[test]
+fn a_message_typed_while_a_retry_s_branch_is_made_waits_behind_the_retried_answer() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
+    rig.choose(1, Key::char('r'));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Branch { .. }]),
+        "the retry's branch: {actions:?}"
+    );
+    rig.typed("later");
+    rig.key(Key::plain(KeyCode::Enter));
+    assert!(
+        rig.chat.actions().is_empty(),
+        "nothing starts while the branch is made"
+    );
+    rig.core(&Event::Branched {
+        head: head("b1"),
+        at: entry(9),
+        entry: entry(15),
+        price: no_floor(),
+    });
+    rig.chat.move_done(Ok(()));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Resume { .. }]),
+        "the retried request alone: {actions:?}"
+    );
+    rig.core(&Event::RunStarted {
+        how: RunStart::Resume,
+        engine: engine(),
+    });
+    rig.core(&delta("Retried answer."));
+    rig.core(&turn_ended(reported(10, 0), Verdict::NoFloor, answered()));
+    rig.end(Stop::EndTurn);
+    let prompts = rig.prompts();
+    assert_eq!(
+        prompts
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<Vec<_>>(),
+        ["later"],
+        "the message goes once the retry has answered"
+    );
+    let text = rig.draw();
+    let order = [
+        place(&text, "branch from turn 0"),
+        place(&text, "Retried answer."),
+        place(&text, "later"),
+    ];
+    assert!(
+        order.is_sorted(),
+        "the fork rule, the retried answer, then the message: {order:?}\n{text}"
+    );
+}
+
+#[test]
+fn a_run_dropped_at_the_end_of_its_grace_leaves_the_list_s_read_to_land() {
+    let mut rig = Rig::with_tree(Shown::default());
+    rig.list();
+    let cancel = rig.send("first");
+    rig.key(Key::plain(KeyCode::Esc));
+    assert!(cancel.is_cancelled(), "Esc fires the run's token");
+    rig.chat.run_done(Finish::Dropped);
+    assert!(rig.chat.facts().turn == Turn::Idle, "the run is over");
+    let text = rig.draw();
+    assert!(text.contains("dropped"), "the drop is named:\n{text}");
+    rig.chat.listed(Ok(listing_of(&[2])));
+    drop(rig.prompts());
+    assert_eq!(
+        rig.list(),
+        (session(1), Some(session(1))),
+        "the list's read landed, so Ctrl-O reads it again"
+    );
+}
+
+#[test]
+fn what_the_terminal_sent_after_a_quit_while_a_session_opened_starts_nothing() {
+    let mut rig = Rig::with_tree(Shown::default());
+    rig.list();
+    rig.pick(&[2], 0);
+    rig.key(Key::ctrl('d'));
+    rig.typed("x");
+    rig.key(Key::plain(KeyCode::Enter));
+    assert_eq!(rig.chat.ending(), None, "the quit waits for the opening");
+    rig.chat.opened(Ok((session(2), Replay::default())));
+    let actions = rig.chat.actions();
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::Prompt { .. })),
+        "nothing runs after the quit: {actions:?}"
+    );
+    assert_eq!(rig.chat.ending(), Some(Exit::Ok), "the chat ends");
+}
+
+#[test]
+fn a_run_whose_end_events_were_lost_still_ends_its_turn_on_screen_stopped_once_its_token_fired() {
+    for esc in [false, true] {
+        let mut rig = Rig::new();
+        let cancel = rig.send("first");
+        rig.core(&delta("Partial"));
+        if esc {
+            rig.key(Key::plain(KeyCode::Esc));
+            assert!(cancel.is_cancelled(), "Esc fires the run's token");
+        }
+        // The events of its end were lost: only its future's end says the run is over.
+        let stop = if esc { Stop::Cancelled } else { Stop::EndTurn };
+        rig.chat.run_done(Finish::Returned(Ok(run_end(stop))));
+        let text = rig.draw();
+        assert_eq!(
+            text.contains("stopped"),
+            esc,
+            "the turn is marked stopped only when its token fired:\n{text}"
+        );
+        rig.typed("second");
+        rig.key(Key::plain(KeyCode::Enter));
+        let prompts = rig.prompts();
+        assert_eq!(
+            prompts
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>(),
+            ["second"],
+            "the turn on screen is over, so Enter sends"
+        );
+    }
+}
+
+#[test]
+fn a_read_refused_busy_keeps_its_resume_card_for_the_read_after_the_run() {
+    let mut rig = Rig::new();
+    rig.chat.open(opening(true));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Refresh { card: true, .. }]),
+        "a reopened session's first read shows its card: {actions:?}"
+    );
+    rig.typed("x");
+    rig.key(Key::plain(KeyCode::Enter));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Prompt { .. }]),
+        "a message starts beside the read: {actions:?}"
+    );
+    rig.chat.refreshed(Err(SessionError::Busy {
+        session: session(1),
+    }));
+    assert!(
+        rig.chat.actions().is_empty(),
+        "a read beside the run is refused, so it waits for the run"
+    );
+    rig.core(&Event::RunStarted {
+        how: RunStart::Prompt,
+        engine: engine(),
+    });
+    rig.end(Stop::EndTurn);
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Refresh { card: true, .. }]),
+        "asked again once the run returns, with its card: {actions:?}"
+    );
+}
+
+#[test]
+fn an_edit_sent_while_the_tree_is_read_branches_from_the_tree_read_and_esc_drops_it() {
+    for esc in [false, true] {
+        let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+        rig.typed("x");
+        rig.key(Key::plain(KeyCode::Enter));
+        assert!(matches!(
+            rig.chat.actions().as_slice(),
+            [Action::Prompt { .. }]
+        ));
+        rig.core(&Event::RunStarted {
+            how: RunStart::Prompt,
+            engine: engine(),
+        });
+        rig.end(Stop::EndTurn);
+        assert!(
+            matches!(rig.chat.actions().as_slice(), [Action::Refresh { .. }]),
+            "the tree after the run is read"
+        );
+        rig.choose(0, Key::char('e'));
+        rig.typed(" again");
+        rig.key(Key::plain(KeyCode::Enter));
+        let actions = rig.chat.actions();
+        assert!(
+            actions.is_empty(),
+            "the edit waits for the tree being read: {actions:?}"
+        );
+        if esc {
+            rig.key(Key::plain(KeyCode::Esc));
+        }
+        let mut read = two_turns(&Target::Switch(head("b1")));
+        if let Some(choice) = read.choices.get_mut(&NodeId(2)) {
+            choice.edit = Some(entry(30));
+        }
+        rig.chat.refreshed(Ok(Refreshed {
+            shown: read,
+            tip: Some(entry(20)),
+            ..Refreshed::default()
+        }));
+        let actions = rig.chat.actions();
+        if esc {
+            assert!(
+                actions.is_empty(),
+                "the stopped edit is dropped: {actions:?}"
+            );
+            rig.typed("y");
+            rig.key(Key::plain(KeyCode::Enter));
+            assert_eq!(
+                rig.prompts().len(),
+                1,
+                "its turn ended on screen, so Enter sends"
+            );
+        } else {
+            assert!(
+                matches!(actions.as_slice(), [Action::Branch { at, .. }] if *at == entry(30)),
+                "the branch point comes from the tree read: {actions:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn esc_after_the_run_s_end_event_and_before_its_future_returns_stops_nothing() {
+    let mut rig = Rig::new();
+    let cancel = rig.send("first");
+    rig.core(&delta("Done."));
+    rig.core(&Event::RunEnded {
+        stop: Stop::EndTurn,
+        turns: 1,
+    });
+    rig.key(Key::plain(KeyCode::Esc));
+    assert!(
+        !cancel.is_cancelled(),
+        "the turn on screen is over: Esc has nothing to stop"
+    );
+    rig.chat
+        .run_done(Finish::Returned(Ok(run_end(Stop::EndTurn))));
+    let text = rig.draw();
+    assert!(
+        !text.contains("stopped"),
+        "nothing is marked stopped:\n{text}"
+    );
+    assert!(rig.chat.facts().turn == Turn::Idle, "the run is over");
+}
+
+#[test]
+fn a_read_that_lands_while_a_run_is_on_is_taken_and_the_run_s_end_reads_again() {
+    let mut rig = Rig::new();
+    rig.chat.open(opening(false));
+    assert!(matches!(
+        rig.chat.actions().as_slice(),
+        [Action::Refresh { .. }]
+    ));
+    rig.typed("x");
+    rig.key(Key::plain(KeyCode::Enter));
+    assert!(matches!(
+        rig.chat.actions().as_slice(),
+        [Action::Prompt { .. }]
+    ));
+    rig.chat.refreshed(Ok(Refreshed::default()));
+    assert!(
+        rig.chat.actions().is_empty(),
+        "the read landed before the run took the state: nothing more is read beside the run"
+    );
+    rig.core(&Event::RunStarted {
+        how: RunStart::Prompt,
+        engine: engine(),
+    });
+    rig.end(Stop::EndTurn);
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Refresh { card: false, .. }]),
+        "the run's end reads the tree again: {actions:?}"
+    );
+}
+
+#[test]
+fn a_signal_while_a_session_opens_ends_the_chat_at_once_and_the_late_opening_asks_nothing() {
+    let mut rig = Rig::with_tree(Shown::default());
+    rig.list();
+    rig.pick(&[2], 0);
+    rig.chat.signal(Exit::HungUp);
+    assert_eq!(rig.chat.ending(), Some(Exit::HungUp), "no run is on");
+    rig.chat.opened(Ok((session(2), Replay::default())));
+    assert!(
+        rig.chat.actions().is_empty(),
+        "an opening that lands after the end reads nothing"
+    );
+    assert_eq!(
+        rig.chat.ending(),
+        Some(Exit::HungUp),
+        "the first exit stands"
+    );
+}
+
+#[test]
+fn esc_while_an_edit_s_branch_is_made_ends_its_turn_and_the_branch_stands_drawn() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+    rig.choose(0, Key::char('e'));
+    rig.typed(" again");
+    rig.key(Key::plain(KeyCode::Enter));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Branch { at, .. }] if *at == entry(10)),
+        "the edit's branch: {actions:?}"
+    );
+    rig.key(Key::plain(KeyCode::Esc));
+    rig.core(&Event::Branched {
+        head: head("b1"),
+        at: entry(10),
+        entry: entry(15),
+        price: no_floor(),
+    });
+    rig.chat.move_done(Ok(()));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [Action::Refresh {
+                moved: Some(Moved::Branched { .. }),
+                ..
+            }]
+        ),
+        "the branch stands and is drawn; the edited text is not sent: {actions:?}"
+    );
+    assert!(rig.chat.facts().turn == Turn::Idle, "no run is on");
 }

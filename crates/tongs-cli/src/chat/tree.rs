@@ -21,7 +21,7 @@ use std::sync::Arc;
 use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Origin};
 use tongs_core::events::Event;
 use tongs_core::ids::EntryId;
-use tongs_core::run::Price;
+use tongs_core::run::{Price, SessionError};
 use tongs_core::tree::{Node, Tree, TreeView};
 use tongs_core::units::Millis;
 use tongs_tui::{NodeId, Price as TreePrice, Tokens, TreeNode, TreeSnapshot, UiEvent};
@@ -115,6 +115,25 @@ pub(crate) struct Refreshed {
     pub(crate) title: String,
     /// The tokens of the active path, where a count covers it.
     pub(crate) used: Option<Tokens>,
+}
+
+/// Whether two reads of a session's tree, `before` and `after`, read one state of its journal: `Ok` when nothing came
+/// between them, else the busy refusal a read that meets a run gets. The journal only grows, and every run and every
+/// move appends to it, so the same length and the same tip mean the same tree; a read taken between the two (the
+/// prices) read that tree too.
+///
+/// # Errors
+///
+/// [`SessionError::Busy`] when the journal moved between the two reads: a run (or a move) came between them.
+pub(crate) fn one_state(before: &TreeView, after: &TreeView) -> Result<(), SessionError> {
+    let stamp = |view: &TreeView| (view.tree().entries().len(), view.tree().active_entry());
+    if stamp(before) == stamp(after) {
+        Ok(())
+    } else {
+        Err(SessionError::Busy {
+            session: before.session(),
+        })
+    }
 }
 
 /// A refresh's result from the tree read and its prices (pure; the runtime reads both off the loop's thread).

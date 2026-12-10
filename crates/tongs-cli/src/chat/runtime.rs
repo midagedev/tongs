@@ -15,7 +15,9 @@
 //!
 //! The run is a task beside the loop on the runtime's one thread: the loop reads its events as they come and fires
 //! its token, and nothing the loop does waits on the network. Every event the run sent before its future returned is
-//! read before its end is handled, so the last row is on screen before the turn is called over.
+//! read before its end is handled, so the last row is on screen before the turn is called over. A run that has not
+//! ended [`QUIT_GRACE`] after its token fired is dropped by its own task ([`run_graced`]), so its end is the run's and
+//! no other task's, and nothing else the loop sees moves that grace.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -24,7 +26,7 @@ use tokio::select;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
-use tongs_core::engine::EngineId;
+use tongs_core::engine::{CancellationToken, EngineId};
 use tongs_core::events::EventStream;
 use tongs_core::ids::SessionId;
 use tongs_core::journal::JournalError;
@@ -35,17 +37,16 @@ use tongs_tui::{Config, Mono};
 
 use super::ChatError;
 use super::approver::Ask;
-use super::controller::{Action, Controller, Opening};
-use super::keys::Turn;
+use super::controller::{Action, Controller, Finish, Opening};
 use super::listing::{Listing, listing};
 use super::map::Now;
 use super::restore::{self, Replay};
 use super::term::{Input, Read, Terminal};
-use super::tree::{Moved, Refreshed, elsewhere, refreshed};
+use super::tree::{Moved, Refreshed, elsewhere, one_state, refreshed};
 use crate::exit::Exit;
 
-/// How long a quit waits for the cancelled run to end before its future is dropped (the journal is repaired at the
-/// next open, design §6.2).
+/// How long a run whose token fired (a stop, a quit) may take to end before its future is dropped (the journal is
+/// repaired at the next open, design §6.2).
 // PIN(2026-12-09): design value: a running command's group gets the executor's 2 s grace before its kill, and the
 // cancel's `partial` entry is one synced write; 5 s covers both with room.
 const QUIT_GRACE: Duration = Duration::from_secs(5);
@@ -149,7 +150,7 @@ pub(crate) struct Live {
 /// A task's end.
 enum Done {
     /// A run's.
-    Run(Result<RunEnd, RunError>),
+    Run(Finish),
     /// A move's.
     Move(Result<(), SessionError>),
     /// A refresh's.
@@ -161,7 +162,9 @@ enum Done {
 }
 
 /// Reads the tree and its prices, and what the screen gets from them (a blocking task: prices walk the journal);
-/// without `held`, every floor is gone.
+/// without `held`, every floor is gone. The two reads are one state of the journal or the read is refused busy
+/// ([`one_state`]): a run that starts between them, or starts and ends, is one named outcome, as a run met by either
+/// read is.
 fn refresh(
     session: &Session,
     moved: Option<&Moved>,
@@ -170,6 +173,7 @@ fn refresh(
 ) -> Result<Refreshed, SessionError> {
     let view = session.tree()?;
     let mut prices = session.prices()?;
+    one_state(&view, &session.tree()?)?;
     if !held {
         for (_, price) in &mut prices {
             *price = elsewhere(*price);
@@ -231,6 +235,54 @@ impl Signals {
     }
 }
 
+/// The run `run`: its result, or [`Finish::Dropped`] once `given_up` resolves first ([`given_up`]: its grace after its
+/// token fired is over). When both are ready at once the run's end wins: what it returned is kept.
+///
+/// # Cancel safety
+///
+/// Dropped, the run's future is dropped with it, as at the end of its grace: the next open repairs the journal.
+async fn graced(
+    run: impl Future<Output = Result<RunEnd, RunError>>,
+    given_up: impl Future<Output = ()>,
+) -> Finish {
+    select! {
+        biased;
+        result = run => Finish::Returned(result),
+        () = given_up => Finish::Dropped,
+    }
+}
+
+/// Resolves once `fired` has (the run's token fired) and then the grace `grace` builds at that moment has: the grace
+/// is built only after the fire, so it starts there and nothing else the loop sees moves it.
+async fn given_up<F: Future<Output = ()>>(
+    fired: impl Future<Output = ()>,
+    grace: impl FnOnce() -> F,
+) {
+    fired.await;
+    grace().await;
+}
+
+/// The run `run` whose token is `cancel`, given [`QUIT_GRACE`] once the token fires.
+async fn run_graced(
+    run: impl Future<Output = Result<RunEnd, RunError>>,
+    cancel: CancellationToken,
+) -> Finish {
+    graced(
+        run,
+        given_up(cancel.cancelled_owned(), || sleep(QUIT_GRACE)),
+    )
+    .await
+}
+
+/// Whether the approver can still ask.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    /// Its sender is alive.
+    Open,
+    /// Every sender is gone: no question will come.
+    Closed,
+}
+
 /// Reads every event already in the ring into the controller.
 fn drain(events: &mut EventStream, controller: &mut Controller, clock: &Clock) {
     while let Some(event) = events.try_next() {
@@ -282,8 +334,7 @@ async fn chat(
     let (sent, mut keys) = mpsc::channel::<Read>(INPUT_QUEUE);
     let input = Input::start(sent);
     let mut tasks: JoinSet<Done> = JoinSet::new();
-    let mut asks_open = true;
-    let mut deadline: Option<Instant> = None;
+    let mut asking = Asks::Open;
     let ended = loop {
         // First in the pass, so what the controller asked before the first wake (the tree's first read, and with it a
         // reopened session's card) does not wait for a key.
@@ -300,11 +351,7 @@ async fn chat(
         if let Some(exit) = controller.ending() {
             break Ok(exit);
         }
-        if controller.facts().turn == Turn::Cancelling && deadline.is_none() {
-            deadline = Some(Instant::now() + QUIT_GRACE);
-        }
         let wait = controller.wait(now.mono).map(Duration::from_millis);
-        let grace = deadline.map(|at| at.saturating_duration_since(Instant::now()));
         select! {
             biased;
             exit = signals.next() => controller.signal(exit),
@@ -319,17 +366,16 @@ async fn chat(
                     drain(&mut events, &mut controller, &clock);
                 }
             },
-            ask = asks.recv(), if asks_open => match ask {
+            ask = asks.recv(), if asking == Asks::Open => match ask {
                 Some(ask) => controller.ask(ask),
-                None => asks_open = false,
+                None => asking = Asks::Closed,
             },
             joined = tasks.join_next(), if !tasks.is_empty() => {
                 // The core sends a move's `Branched` or `HeadSwitched` before the move returns, so this drain hands it
                 // to the controller before `move_done` reads it.
                 drain(&mut events, &mut controller, &clock);
-                deadline = None;
                 match joined {
-                    Some(Ok(Done::Run(result))) => controller.run_done(Some(&result)),
+                    Some(Ok(Done::Run(finish))) => controller.run_done(finish),
                     Some(Ok(Done::Move(result))) => controller.move_done(result),
                     Some(Ok(Done::Refresh(result))) => controller.refreshed(result),
                     Some(Ok(Done::Listed(result))) => controller.listed(result),
@@ -338,18 +384,12 @@ async fn chat(
                         events = session.events();
                         (session.id(), replay)
                     })),
-                    // Aborted after its grace: dropped, not ended.
-                    Some(Err(error)) if error.is_cancelled() => controller.dropped(),
+                    // Nothing aborts a task while the loop runs: a join error is a task that failed inside.
                     Some(Err(error)) => break Err(ChatError::Task(error)),
                     None => {}
                 }
             },
             () = sleep(wait.unwrap_or_default()), if wait.is_some() => {},
-            () = sleep(grace.unwrap_or_default()), if grace.is_some() => {
-                // The run did not end in its grace: its future is dropped, and the next open repairs the journal.
-                tasks.abort_all();
-                deadline = None;
-            },
         }
     };
     let last = controller.finish();
@@ -375,11 +415,15 @@ fn act(
         match action {
             Action::Prompt { text, cancel } => {
                 tasks.spawn(async move {
-                    Done::Run(session.prompt(UserInput::typed(text), cancel).await)
+                    let run = session.prompt(UserInput::typed(text), cancel.clone());
+                    Done::Run(run_graced(run, cancel).await)
                 });
             }
             Action::Resume { cancel } => {
-                tasks.spawn(async move { Done::Run(session.resume_run(cancel).await) });
+                tasks.spawn(async move {
+                    let run = session.resume_run(cancel.clone());
+                    Done::Run(run_graced(run, cancel).await)
+                });
             }
             Action::Branch { at, name } => {
                 tasks.spawn(async move { Done::Move(session.branch(at, name).await) });
@@ -407,3 +451,6 @@ fn act(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

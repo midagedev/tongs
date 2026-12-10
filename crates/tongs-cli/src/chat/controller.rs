@@ -1,30 +1,40 @@
-//! The chat without its I/O: the UI, the frame pacer, the event mapping, the run's token and the open question, and
-//! the rules that join them. The runtime ([`super::runtime`]) feeds it what arrives (a key, a core event, a question
-//! from the approver, the end of a run, a signal) and carries out what it asks (start a prompt, write bytes, draw a
-//! frame); everything that decides is here, where a test drives it without a terminal.
+//! The chat without its I/O: the UI, the frame pacer, the event mapping, and what is out ([`job::Out`]), with the
+//! rules that join them. The runtime ([`super::runtime`]) feeds it what arrives (a key, a core event, a question from
+//! the approver, a job's end, a signal) and carries out what it asks (start a prompt, write bytes, draw a frame);
+//! everything that decides is here, where a test drives it without a terminal.
 //!
+//! - **What is out** is one value ([`job::Out`]): the live session's three lanes (the job that acts on it: a run, an
+//!   edit waiting for the tree, a move, or none; the tree read; the list's read), a session opening in its place, or
+//!   the chat's end once it is quit with no run on. Every change is one of the transitions below, matched on those
+//!   enums with every variant named.
 //! - **Keys** go to the UI, which owns the composer, the prompt's three answers, the queue and the stop; the chat
-//!   keeps two of its own ([`super::keys::route`]): `r` in the tree, and a second Ctrl-C while a cancel lands.
+//!   keeps two of its own ([`super::keys::route`]): `r` in the tree, and a second Ctrl-C while a cancel lands. While a
+//!   session opens or a move is drawn, what the terminal sends waits for it and is handed to the UI after.
 //! - **A question** is shown by the core's `ApprovalRequested` event and answered through the approver's one-shot
-//!   reply; the two arrive on different channels, so a decision made before the reply is there waits for it.
+//!   reply; the two arrive on different channels, so a decision made before the reply is there waits for it. The
+//!   question is the run's: it goes with it.
 //! - **One end a run.** The UI's turn is the run: each request's end is a `Usage`, and the run's end is the one
-//!   `TurnEnded` (or a refusal row) its events send; the run's own end draws one only when they sent none. A message
-//!   the person queued is the UI's: its `Submit` comes back from that `TurnEnded`, and starts once the run is over. A
-//!   refusal row the run outlives (an unreadable call, lost events) ends the UI's turn, so the turn is shown again
-//!   after it: the run stays stoppable and a message sent meanwhile is queued, not sent beside it.
-//! - **Quitting** cancels the run first and ends the chat only when the run has ended, so the journal is whole.
+//!   `TurnEnded` (or a refusal row) its events send. The run's own end says so again, which draws nothing on a UI
+//!   whose turn has ended; but once the person sent a message after the run's turn ended on screen (a queued one, or
+//!   a new one), the UI runs that one's turn, and the run's end starts it instead. A refusal row the run outlives (an
+//!   unreadable call, lost events) ends the UI's turn, so the turn is shown again after it: the run stays stoppable
+//!   and a message sent meanwhile is queued, not sent beside it.
+//! - **Quitting** fires the run's token and ends the chat only when the run has ended, so the journal is whole; with
+//!   no run on, the chat ends at once and reads nothing more.
 //! - **Frames**: every message marks the screen dirty, and a frame is drawn at most once per [`FRAME_MS`]: a burst of
 //!   deltas or keys costs one frame.
 //! - **The tree** is read again after every run and after a move that stands somewhere (a refresh, off the loop's
-//!   thread: prices are a walk of the whole journal); one refresh is out at a time, and one asked for meanwhile
-//!   follows it. A move (switch, branch) starts only with no run, move or refresh out. An edit or a retry runs at once
-//!   on the head its move made; a switch or a branch waits for the refresh that draws it (the UI's switch line, then
-//!   the path it went to past where it parts from the one on screen), and a message sent meanwhile waits with it.
-//! - **Other sessions** (Ctrl-O): the list is read with nothing out and opens unless a run started meanwhile; Enter
-//!   opens the chosen session in place of this one (its header, transcript and resume card, as `--session` draws
-//!   them), and a refusal leaves this one as it was. What the terminal sends while it opens waits for it, so a message
-//!   typed meanwhile follows the opened transcript and goes to the opened session. The chat remembers whose request it sent the engine last: once
-//!   that is another session's, the open session's floors are gone ([`super::tree::elsewhere`]).
+//!   thread: prices are a walk of the whole journal); one read is out at a time, and one asked for meanwhile follows
+//!   it. A move (switch, branch) starts only with nothing out. An edit runs at once on the head its move made; a retry
+//!   sends its request again there, and a switch or a branch waits for the read that draws it (the UI's switch line,
+//!   then the path it went to past where it parts from the one on screen). What the terminal sends while a switch, a
+//!   branch or a retry is out waits until it is drawn, so a message typed meanwhile is drawn below it.
+//! - **Other sessions** (Ctrl-O): the list is read with nothing out and opens unless something started meanwhile;
+//!   Enter opens the chosen session in place of this one (its header, transcript and resume card, as `--session`
+//!   draws them), and a refusal leaves this one as it was. What the terminal sends while it opens waits for it, so a
+//!   message typed meanwhile follows the opened transcript and goes to the opened session. The chat remembers whose
+//!   request it sent the engine last: once that is another session's, the open session's floors are gone
+//!   ([`super::tree::elsewhere`]).
 //! - **The clock**: the UI's instants are the runtime's plus a shift that grows by each replayed transcript's span, so
 //!   a transcript played into the live UI keeps its own durations and the clock never goes back.
 //! - **What a move cost**: a move that is done (a switch, a branch, an edit, a retry) or a session opened again with
@@ -32,9 +42,10 @@
 //!   for the move (the switch line's, the resume card's; none for a fork rule). The next request's end pays it, with
 //!   counts or without.
 
+mod job;
+
 use std::mem;
 
-use tokio::sync::oneshot;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::HeadName;
 use tongs_core::events::{Event, Refusal};
@@ -46,8 +57,12 @@ use tongs_tui::{
     SessionId as CardId, Stop, Tokens, Ui, UiEvent, copy_to_clipboard,
 };
 
+use self::job::{
+    Cancel, Draw, Edit, Job, List, Move, Out, Owed, Question, Reads, Request, Run, Shows, Start,
+    Then, Waiting,
+};
 use super::approver::Ask;
-use super::keys::{self, Facts, Route, Turn};
+use super::keys::{self, Facts, Route};
 use super::listing::Listing;
 use super::map::{Mapper, Now, move_read_event, refusal_of};
 use super::restore::Replay;
@@ -113,83 +128,32 @@ pub(crate) enum Action {
     Bytes(Vec<u8>),
 }
 
-/// What follows a move.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Then {
-    /// The person stands at the new place: the tree read after the move draws it.
-    Stand,
-    /// An edit: the UI drew its fork rule and the text; the text is sent on the new head.
-    Send(String),
-    /// A retry: the fork rule from `from_turn` is drawn and the request sent again.
-    Resume {
-        /// The turn the retried request ended in.
-        from_turn: u32,
-    },
-}
-
-/// The row a move owes: the move's word and the bound the screen quoted for it (`None`: it quoted none).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Owed {
-    what: MoveKind,
-    quoted: Option<Tokens>,
-}
-
-/// What the person sent that waits for the run, the move or the refresh that is out.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Next {
-    /// A message (the UI echoed it and shows it running).
-    Prompt(String),
-    /// An edit of `node`'s prompt to `text` (the UI drew its fork rule and the text).
-    Edit {
-        /// The node whose prompt was edited.
-        node: NodeId,
-        /// The edited prompt.
-        text: String,
-    },
-}
-
-/// A refresh asked for.
-#[derive(Debug, Default)]
-struct Request {
-    /// The move it draws.
-    moved: Option<Moved>,
-    /// Whether it shows the resume card.
-    card: bool,
-}
-
-impl Request {
-    /// Whether a message sent now waits for this refresh: it draws a move.
-    const fn holds(&self) -> bool {
-        self.moved.is_some()
-    }
-
-    /// This request and `later` as one: the later move wins, a card asked by either stays.
-    fn merge(self, later: Self) -> Self {
-        Self {
-            moved: later.moved.or(self.moved),
-            card: self.card || later.card,
-        }
-    }
-}
-
-/// The run that is on.
+/// How a run's task ended.
 #[derive(Debug)]
-struct Run {
-    /// Its token.
-    cancel: CancellationToken,
-    /// Whether the token was fired.
-    cancelled: bool,
-    /// Whether the core said it started (`RunStarted`): a run that ends before that sent no event of its end.
-    started: bool,
+pub(crate) enum Finish {
+    /// Its future returned, with every event it sent read before this.
+    Returned(Result<RunEnd, RunError>),
+    /// It had not ended its grace after its token fired, and its future was dropped (the next open repairs the
+    /// journal).
+    Dropped,
 }
 
-/// The question asked of the person, joined from its two halves.
-#[derive(Debug, Default)]
-struct Question {
-    /// The approver's reply, once its ask has arrived.
-    reply: Option<oneshot::Sender<Decision>>,
-    /// A decision made before the reply arrived.
-    early: Option<Decision>,
+/// How a run begins.
+enum Begin {
+    /// A prompt of this text, which the UI echoed.
+    Message(String),
+    /// The active path's last request, sent again (a retry): the UI is told a turn started, as nothing was echoed.
+    Again,
+}
+
+/// Where what the terminal sends goes now.
+enum Inbox<'a> {
+    /// To the key router and the UI.
+    Now,
+    /// It waits for a job to draw.
+    Waits(&'a mut Waiting),
+    /// Nowhere: the chat has ended.
+    Shut,
 }
 
 /// What the chat opens with.
@@ -213,14 +177,8 @@ pub(crate) struct Controller {
     ui: Ui,
     pacer: Pacer,
     mapper: Mapper,
-    /// The run that is on.
-    run: Option<Run>,
-    /// What the person sent that waits.
-    next: Option<Next>,
-    /// The open question.
-    question: Question,
-    /// The chat ends with this exit once no run is on.
-    quit: Option<Exit>,
+    /// What is out: the live session's lanes, an opening, or the chat's end.
+    out: Out,
     /// What the runtime must do.
     actions: Vec<Action>,
     /// The UI events of the event being mapped; kept to reuse its room.
@@ -233,18 +191,8 @@ pub(crate) struct Controller {
     shown: Shown,
     /// The tip of the path on screen, as the last refresh read it: where a move starts from.
     tip: Option<EntryId>,
-    /// The move that is out, and what follows it.
-    moving: Option<Then>,
-    /// The row the move that is out owes once it is done (the next move's start replaces it).
-    owing: Option<Owed>,
     /// The row a done move owes: the next request's end draws it.
     paying: Option<Owed>,
-    /// The last move the session announced, until its job returns.
-    moved: Option<Moved>,
-    /// The refresh that is out.
-    refreshing: Option<Request>,
-    /// A refresh asked for while one was out, or refused while a run was on.
-    stale: Option<Request>,
     /// The header the chat opened with, drawn again above a session opened from the list.
     header: Option<UiEvent>,
     /// The person's home folder, which folders on approval cards are written under as `~`.
@@ -255,13 +203,6 @@ pub(crate) struct Controller {
     sent: Option<SessionId>,
     /// The session of each card of the last list, by card id.
     listed: Vec<SessionId>,
-    /// The list's read is out.
-    listing: bool,
-    /// A session chosen in the list is being opened.
-    opening: bool,
-    /// What the terminal sent while a session opened: handed to the UI once it is in, so a message typed meanwhile is
-    /// drawn below the opened session's transcript and sent to it.
-    waiting: Vec<Msg>,
 }
 
 impl Controller {
@@ -271,30 +212,19 @@ impl Controller {
             ui: Ui::new(config),
             pacer: Pacer::new(FRAME_MS),
             mapper: Mapper::new(None),
-            run: None,
-            next: None,
-            question: Question::default(),
-            quit: None,
+            out: Out::default(),
             actions: Vec::new(),
             scratch: Vec::new(),
             shift: 0,
             last: Mono(0),
             shown: Shown::default(),
             tip: None,
-            moving: None,
-            owing: None,
             paying: None,
-            moved: None,
-            refreshing: None,
-            stale: None,
             header: None,
             home: None,
             current: None,
             sent: None,
             listed: Vec::new(),
-            listing: false,
-            opening: false,
-            waiting: Vec::new(),
         }
     }
 
@@ -315,15 +245,12 @@ impl Controller {
             self.show(header);
         }
         self.play(replay, at);
-        self.refresh(Request {
-            card: resumed,
-            ..Request::default()
-        });
+        self.refresh(Request::plain(resumed));
     }
 
     /// Plays a transcript into the UI at `at` (an instant of the runtime's): its rows become scrollback, the sends and
-    /// bells its replay makes are not acted on (no run is on while one plays, so the UI holds no queued message to
-    /// send), and the clock moves on by its span.
+    /// bells its replay makes are not acted on (no run is on while one plays, and what the terminal sent meanwhile
+    /// waits, so the UI holds no queued message to send), and the clock moves on by its span.
     fn play(&mut self, replay: Replay, at: Mono) {
         let base = self.local(at).0;
         for message in replay.messages {
@@ -349,11 +276,7 @@ impl Controller {
     pub(crate) fn facts(&self) -> Facts {
         Facts {
             tree: self.ui.tree_selection(),
-            turn: match &self.run {
-                None => Turn::Idle,
-                Some(run) if run.cancelled => Turn::Cancelling,
-                Some(_) => Turn::Running,
-            },
+            turn: self.out.turn(),
         }
     }
 
@@ -369,11 +292,45 @@ impl Controller {
         }
     }
 
+    /// Where what the terminal sends goes now: it waits while a session opens, while a switch, a branch or a retry is
+    /// out, and while the read that draws a switch or a branch is; after the chat's end it goes nowhere.
+    fn inbox(&mut self) -> Inbox<'_> {
+        let lanes = match &mut self.out {
+            Out::Live(lanes) => lanes,
+            Out::Open(waiting) => return Inbox::Waits(waiting),
+            Out::Ended(_) => return Inbox::Shut,
+        };
+        let waiting = match &mut lanes.job {
+            Job::Move(Move {
+                then: Then::Stand(waiting) | Then::Resume { waiting, .. },
+                ..
+            }) => Some(waiting),
+            Job::Run(run) => match run.owed.as_mut().and_then(Request::waiting) {
+                Some(waiting) => Some(waiting),
+                None => lanes.reads.waiting(),
+            },
+            Job::Idle
+            | Job::Edit(_)
+            | Job::Move(Move {
+                then: Then::Send(_),
+                ..
+            }) => lanes.reads.waiting(),
+        };
+        match waiting {
+            Some(waiting) => Inbox::Waits(waiting),
+            None => Inbox::Now,
+        }
+    }
+
     /// A message from the terminal: a key, a paste, a resize or a focus change.
     pub(crate) fn input(&mut self, message: Msg) {
-        if self.opening {
-            self.waiting.push(message);
-            return;
+        match self.inbox() {
+            Inbox::Now => {}
+            Inbox::Waits(waiting) => {
+                waiting.push(message);
+                return;
+            }
+            Inbox::Shut => return,
         }
         let route = match &message {
             Msg::Key(key) => keys::route(*key, self.facts()),
@@ -398,6 +355,14 @@ impl Controller {
         self.pacer.mark_dirty();
     }
 
+    /// Hands what the terminal sent while a job drew to the UI, in order, as if it came now.
+    fn release(&mut self, waiting: Waiting) {
+        for message in waiting.into_messages() {
+            self.input(message);
+        }
+        self.pacer.mark_dirty();
+    }
+
     /// Applies one UI event and acts on what it asks.
     fn show(&mut self, event: UiEvent) {
         let effects = self.ui.apply(Msg::Event(event));
@@ -410,12 +375,19 @@ impl Controller {
             mono: self.local(now.mono),
             ..now
         };
-        if let (Event::RunStarted { .. }, Some(run)) = (event, self.run.as_mut()) {
-            run.started = true;
+        if let (Event::RunStarted { .. }, Out::Live(lanes)) = (event, &mut self.out)
+            && let Job::Run(run) = &mut lanes.job
+        {
+            run.start = Start::Started;
         }
-        if let Some(moved) = Moved::of(event, self.tip) {
-            self.moved = Some(match moved {
-                Moved::Branched { price, from } if !self.held() => Moved::Branched {
+        // The core sends a move's event only between runs, from the move's job; with no move out it has nothing to
+        // tell.
+        let held = self.held();
+        if let (Some(moved), Out::Live(lanes)) = (Moved::of(event, self.tip), &mut self.out)
+            && let Job::Move(out) = &mut lanes.job
+        {
+            out.moved = Some(match moved {
+                Moved::Branched { price, from } if !held => Moved::Branched {
                     price: elsewhere(price),
                     from,
                 },
@@ -439,11 +411,17 @@ impl Controller {
         mapped.extend(read);
         // A refusal row ends the UI's turn, but an unreadable call or lost events do not end the core's run: it asks
         // the model again. The turn goes on on screen too, so Esc still stops it and Enter still queues.
-        let survives = self.run.is_some()
-            && !matches!(event, Event::RunEnded { .. } | Event::RunFailed { .. })
-            && mapped
-                .iter()
-                .any(|ui_event| matches!(ui_event, UiEvent::Refusal { .. }));
+        let ends_run = matches!(event, Event::RunEnded { .. } | Event::RunFailed { .. });
+        let refused = mapped
+            .iter()
+            .any(|ui_event| matches!(ui_event, UiEvent::Refusal { .. }));
+        let survives = match &self.out {
+            Out::Live(lanes) => match lanes.job {
+                Job::Run(_) => refused && !ends_run,
+                Job::Idle | Job::Edit(_) | Job::Move(_) => false,
+            },
+            Out::Open(_) | Out::Ended(_) => false,
+        };
         for ui_event in mapped.drain(..) {
             self.show(ui_event);
         }
@@ -454,59 +432,116 @@ impl Controller {
         self.pacer.mark_dirty();
     }
 
-    /// The approver's question has arrived: answer it now if the person already has.
+    /// The approver's question has arrived: answered now if the person already has. With no run on, the gate that
+    /// asked is gone with it, and the reply is dropped unanswered.
     pub(crate) fn ask(&mut self, ask: Ask) {
-        match self.question.early.take() {
-            Some(decision) => answer(ask.reply, decision),
-            None => self.question.reply = Some(ask.reply),
+        match &mut self.out {
+            Out::Live(lanes) => match &mut lanes.job {
+                Job::Run(run) => {
+                    run.question = mem::replace(&mut run.question, Question::Closed).ask(ask.reply);
+                }
+                Job::Idle | Job::Edit(_) | Job::Move(_) => drop(ask),
+            },
+            Out::Open(_) | Out::Ended(_) => drop(ask),
         }
     }
 
-    /// The run is over and every event it sent has been read: its future returned `result`, or, `None`, it did not
-    /// end in its grace after a cancel and was dropped.
-    pub(crate) fn run_done(&mut self, result: Option<&Result<RunEnd, RunError>>) {
-        let Some(run) = self.run.take() else {
-            return;
+    /// The person decided the open question. With no run on there is no gate to answer: its card went with its turn.
+    fn decide(&mut self, decision: Decision) {
+        match &mut self.out {
+            Out::Live(lanes) => match &mut lanes.job {
+                Job::Run(run) => {
+                    run.question =
+                        mem::replace(&mut run.question, Question::Closed).decide(decision);
+                }
+                Job::Idle | Job::Edit(_) | Job::Move(_) => {}
+            },
+            Out::Open(_) | Out::Ended(_) => {}
+        }
+    }
+
+    /// The run is over and every event it sent has been read: its future returned, or it was dropped at the end of
+    /// its grace. The UI's turn ends, or what the person sent after it starts; the tree is read again.
+    pub(crate) fn run_done(&mut self, finish: Finish) {
+        let Run {
+            start,
+            cancel,
+            question: _,
+            shows,
+            owed,
+        } = match &mut self.out {
+            Out::Live(lanes) => match mem::take(&mut lanes.job) {
+                Job::Run(run) => run,
+                job @ (Job::Idle | Job::Edit(_) | Job::Move(_)) => {
+                    // The runtime reports a run's end only for the run it started, and the job leaves `Run` only
+                    // here.
+                    lanes.job = job;
+                    return;
+                }
+            },
+            Out::Open(_) | Out::Ended(_) => return,
         };
-        self.question = Question::default();
-        match result {
+        let stop = cancel.stop();
+        // A quit waited for this end: the chat ends now, and what the rows below ask starts nothing.
+        let leaving = match cancel {
+            Cancel::Leaving(exit) => {
+                self.out = Out::Ended(exit);
+                true
+            }
+            Cancel::Armed(_) | Cancel::Fired => false,
+        };
+        match (finish, start) {
             // Refused before the run began (busy, a journal that cannot be read): no event says so.
-            Some(Err(error)) if !run.started => self.show(refusal_of(&Refusal::of(error))),
-            Some(_) => {}
-            None => self.show(UiEvent::Refusal {
+            (Finish::Returned(Err(error)), Start::Spawned) => {
+                self.show(refusal_of(&Refusal::of(&error)));
+            }
+            (Finish::Returned(Ok(_)), Start::Spawned | Start::Started)
+            | (Finish::Returned(Err(_)), Start::Started) => {}
+            (Finish::Dropped, Start::Spawned | Start::Started) => self.show(UiEvent::Refusal {
                 reason: "dropped: the run did not end after its cancel and was dropped".to_owned(),
                 next_step: "the session's next message repairs its journal first".to_owned(),
             }),
         }
-        // The UI's turn ends once: by the run's own events, else here. A UI that runs a message it sent meanwhile (a
-        // queued one) is past this run's end already.
-        if self.next.is_none() && self.ui.state().is_running() {
-            let stop = if run.cancelled {
-                Stop::Cancelled
-            } else {
-                Stop::Done
-            };
-            self.show(UiEvent::TurnEnded { stop });
+        match (leaving, shows) {
+            // The run's end: a UI whose turn its events ended already draws nothing.
+            (true | false, Shows::Run) => self.show(UiEvent::TurnEnded { stop }),
+            // The UI shows the next one's turn; the chat ends before it is sent.
+            (true, Shows::Prompt(_) | Shows::Edit(_)) => {}
+            (false, Shows::Prompt(text)) => self.begin(Begin::Message(text)),
+            (false, Shows::Edit(edit)) => self.edit(edit),
         }
-        self.next_message();
-        self.refresh(Request::default());
+        self.refresh(Request::plain(false).after(owed));
         self.pacer.mark_dirty();
     }
 
     /// The move is over: its `head` entry is synced (`Ok`), or it was refused and nothing was written.
     pub(crate) fn move_done(&mut self, result: Result<(), SessionError>) {
-        let Some(then) = self.moving.take() else {
-            return;
+        let Move { then, owed, moved } = match &mut self.out {
+            Out::Live(lanes) => match mem::take(&mut lanes.job) {
+                Job::Move(out) => out,
+                job @ (Job::Idle | Job::Run(_) | Job::Edit(_)) => {
+                    // The runtime reports a move's end only for the move it started, and the job leaves `Move` only
+                    // here.
+                    lanes.job = job;
+                    return;
+                }
+            },
+            Out::Open(_) | Out::Ended(_) => return,
         };
-        let moved = self.moved.take();
-        let owed = self.owing.take();
-        if result.is_ok() {
-            self.paying = owed;
-        }
         match (result, then) {
-            (Ok(()), Then::Stand) => self.refresh(Request { moved, card: false }),
-            (Ok(()), Then::Send(text)) => self.begin(Some(text)),
-            (Ok(()), Then::Resume { from_turn }) => {
+            (Ok(()), Then::Stand(waiting)) => {
+                self.paying = Some(owed);
+                self.refresh(Request {
+                    draws: Some(Draw { moved, waiting }),
+                    card: false,
+                });
+            }
+            (Ok(()), Then::Send(text)) => {
+                self.paying = Some(owed);
+                self.begin(Begin::Message(text));
+            }
+            (Ok(()), Then::Resume { from_turn, waiting }) => {
+                self.paying = Some(owed);
                 let kept_tokens = match &moved {
                     Some(Moved::Branched { price, .. }) => kept(price),
                     Some(Moved::Switched { .. }) | None => None,
@@ -515,57 +550,92 @@ impl Controller {
                     from_turn,
                     kept_tokens,
                 });
-                self.begin(None);
+                self.begin(Begin::Again);
+                self.release(waiting);
             }
             // A refusal row; for an edit, it also ends the turn the UI showed for the text it drew, and the breadcrumb
             // that went ahead to its branch comes back to the tree as it is.
-            (Err(error), then) => {
-                if matches!(then, Then::Send(_)) {
-                    self.show(UiEvent::TreeChanged {
-                        tree: self.shown.snapshot.clone(),
-                    });
-                }
+            (Err(error), Then::Send(_)) => {
+                self.show(UiEvent::TreeChanged {
+                    tree: self.shown.snapshot.clone(),
+                });
                 self.show(refusal_of(&Refusal::of(&error)));
             }
-        }
-        self.next_message();
-        self.pacer.mark_dirty();
-    }
-
-    /// The tree is read again: the overlay takes the tree, and what the move does on screen is drawn. A refresh
-    /// refused while a run was on is asked again when it ends.
-    pub(crate) fn refreshed(&mut self, result: Result<Refreshed, SessionError>) {
-        let Some(request) = self.refreshing.take() else {
-            return;
-        };
-        match result {
-            Ok(refreshed) => self.take_tree(refreshed),
-            Err(SessionError::Busy { .. }) => {
-                self.stale = Some(match self.stale.take() {
-                    Some(stale) => request.merge(stale),
-                    None => request,
-                });
+            (Err(error), Then::Stand(waiting) | Then::Resume { waiting, .. }) => {
+                self.show(refusal_of(&Refusal::of(&error)));
+                self.release(waiting);
             }
-            Err(error) => self.show(refusal_of(&Refusal::of(&error))),
         }
-        if self.run.is_none()
-            && let Some(stale) = self.stale.take()
-        {
-            self.refresh(stale);
-        }
-        self.next_message();
         self.pacer.mark_dirty();
     }
 
-    /// The saved sessions are read: the list opens with them, unless a run, a move or a refresh started meanwhile
-    /// (the list would take its keys), when the bell rings; a journal that could not be read is counted on a row.
+    /// The tree is read again: the overlay takes the tree, and what the move does on screen is drawn, then what the
+    /// terminal sent while it waited for that. A read refused while a run was on is asked again when it ends; an edit
+    /// that waited for the read goes on.
+    pub(crate) fn refreshed(&mut self, result: Result<Refreshed, SessionError>) {
+        let (request, then) = match &mut self.out {
+            Out::Live(lanes) => match mem::take(&mut lanes.reads) {
+                Reads::Out { request, then } => (request, then),
+                // The runtime reports a read's end only for the read it started, and the lane leaves `Out` only here.
+                Reads::Idle => return,
+            },
+            Out::Open(_) | Out::Ended(_) => return,
+        };
+        let (then, waiting) = match result {
+            Ok(refreshed) => {
+                self.take_tree(refreshed);
+                (then, request.draws.map(|draw| draw.waiting))
+            }
+            Err(SessionError::Busy { .. }) => {
+                let again = match then {
+                    Some(then) => request.merge(then),
+                    None => request,
+                };
+                (Some(again), None)
+            }
+            Err(error) => {
+                self.show(refusal_of(&Refusal::of(&error)));
+                (then, request.draws.map(|draw| draw.waiting))
+            }
+        };
+        if let Some(then) = then {
+            self.refresh(then);
+        }
+        // An edit that waited for the read goes on: it waits again if the read was asked again, else its move starts.
+        let edit = match &mut self.out {
+            Out::Live(lanes) => match mem::take(&mut lanes.job) {
+                Job::Edit(edit) => Some(edit),
+                job @ (Job::Idle | Job::Run(_) | Job::Move(_)) => {
+                    lanes.job = job;
+                    None
+                }
+            },
+            Out::Open(_) | Out::Ended(_) => None,
+        };
+        if let Some(edit) = edit {
+            self.edit(edit);
+        }
+        if let Some(waiting) = waiting {
+            self.release(waiting);
+        }
+        self.pacer.mark_dirty();
+    }
+
+    /// The saved sessions are read: the list opens with them, unless something started meanwhile (the list would take
+    /// its keys), when the bell rings; a journal that could not be read is counted on a row.
     pub(crate) fn listed(&mut self, result: Result<Listing, SessionError>) {
-        if !mem::take(&mut self.listing) {
-            return;
+        match &mut self.out {
+            Out::Live(lanes) => match mem::take(&mut lanes.list) {
+                List::Out => {}
+                // The runtime reports the list's read only for the read it started, and the lane leaves `Out` only
+                // here.
+                List::Idle => return,
+            },
+            // An opening starts with the list's lane idle, and the end reads nothing.
+            Out::Open(_) | Out::Ended(_) => return,
         }
         match result {
-            Ok(_) if self.busy() => self.bell(),
-            Ok(listing) => {
+            Ok(listing) if self.free() => {
                 if listing.unreadable > 0 {
                     self.show(UiEvent::Refusal {
                         reason: format!(
@@ -585,44 +655,36 @@ impl Controller {
                     sessions: listing.cards,
                 });
             }
+            Ok(_) => self.bell(),
             Err(error) => self.show(refusal_of(&Refusal::of(&error))),
         }
         self.pacer.mark_dirty();
     }
 
     /// The session chosen in the list is open (`Ok`: its id and transcript; the runtime holds it now), or it was
-    /// refused and the one open stays as it was. What belonged to the session left goes: its tree, its question.
+    /// refused and the one open stays as it was. What belonged to the session left goes: its tree, the row its last
+    /// move owed. Then what the terminal sent while it opened.
     pub(crate) fn opened(&mut self, result: Result<(SessionId, Replay), SessionError>) {
-        if !mem::take(&mut self.opening) {
-            return;
-        }
+        // Taken, an opening leaves the lanes idle: the session (this one, or the opened one) has nothing out.
+        let waiting = match mem::take(&mut self.out) {
+            Out::Open(waiting) => waiting,
+            out @ (Out::Live(_) | Out::Ended(_)) => {
+                // The runtime reports an opening only for the one it started, and the chat leaves `Open` only here.
+                self.out = out;
+                return;
+            }
+        };
         match result {
             Ok((session, replay)) => {
-                self.question = Question::default();
                 self.shown = Shown::default();
                 self.tip = None;
-                self.moved = None;
                 self.paying = None;
-                self.stale = None;
                 self.listed.clear();
                 self.enter(session, replay, true, self.last);
             }
             Err(error) => self.show(refusal_of(&Refusal::of(&error))),
         }
-        for message in mem::take(&mut self.waiting) {
-            self.input(message);
-        }
-        self.pacer.mark_dirty();
-    }
-
-    /// A job was dropped at the end of its grace: the run's end is drawn; a move or a refresh is forgotten.
-    pub(crate) fn dropped(&mut self) {
-        if self.run.is_some() {
-            self.run_done(None);
-        } else {
-            self.moving = None;
-            self.refreshing = None;
-        }
+        self.release(waiting);
     }
 
     /// Puts a refresh's tree on screen: the resume card first (it starts the UI's tree, title and context afresh),
@@ -663,31 +725,18 @@ impl Controller {
         self.tip = refreshed.tip;
     }
 
-    /// Starts what the person sent while a run, a move or its refresh was out, once nothing it waits for is.
-    fn next_message(&mut self) {
-        if self.run.is_some() || self.holds() || self.quit.is_some() {
-            return;
+    /// Whether a move, the list or an opening may start: no job is out and no tree read is.
+    fn free(&self) -> bool {
+        match &self.out {
+            Out::Live(lanes) => match (&lanes.job, &lanes.reads) {
+                (Job::Idle, Reads::Idle) => true,
+                (Job::Idle, Reads::Out { .. })
+                | (Job::Run(_) | Job::Edit(_) | Job::Move(_), Reads::Idle | Reads::Out { .. }) => {
+                    false
+                }
+            },
+            Out::Open(_) | Out::Ended(_) => false,
         }
-        match self.next.take() {
-            Some(Next::Prompt(text)) => self.begin(Some(text)),
-            Some(Next::Edit { node, text }) if self.refreshing.is_some() => {
-                self.next = Some(Next::Edit { node, text });
-            }
-            Some(Next::Edit { node, text }) => self.edit(node, text),
-            None => {}
-        }
-    }
-
-    /// Whether a message sent now waits: a move, or the refresh that draws one, is out.
-    fn holds(&self) -> bool {
-        self.moving.is_some()
-            || self.refreshing.as_ref().is_some_and(Request::holds)
-            || self.stale.as_ref().is_some_and(Request::holds)
-    }
-
-    /// Whether a move, the list or an opening cannot start now: a run, a move, a refresh or an opening is out.
-    const fn busy(&self) -> bool {
-        self.run.is_some() || self.moving.is_some() || self.refreshing.is_some() || self.opening
     }
 
     /// Whether the engine may still hold what the open session's journal says: the chat sent it no other session's
@@ -696,30 +745,47 @@ impl Controller {
         self.sent.is_none() || self.sent == self.current
     }
 
-    /// Asks for a refresh, or for one after the refresh that is out; a refresh asked earlier and not yet sent goes with
-    /// it.
+    /// Asks for a tree read: now, or after the read that is out, or once the run that is on has returned (a read
+    /// beside it is refused busy). A read asked earlier and not yet sent goes with it.
     fn refresh(&mut self, request: Request) {
-        let request = match self.stale.take() {
-            Some(stale) => stale.merge(request),
-            None => request,
-        };
-        if self.refreshing.is_some() || self.run.is_some() {
-            self.stale = Some(request);
-            return;
+        let held = self.held();
+        match &mut self.out {
+            Out::Live(lanes) => match &mut lanes.reads {
+                Reads::Out { then, .. } => *then = Some(request.after(then.take())),
+                Reads::Idle => match &mut lanes.job {
+                    Job::Run(run) => run.owed = Some(request.after(run.owed.take())),
+                    Job::Idle | Job::Edit(_) | Job::Move(_) => {
+                        self.actions.push(Action::Refresh {
+                            moved: request.draws.as_ref().and_then(|draw| draw.moved.clone()),
+                            card: request.card,
+                            held,
+                        });
+                        lanes.reads = Reads::Out {
+                            request,
+                            then: None,
+                        };
+                    }
+                },
+            },
+            // An opening asks its session's first read once it lands, and the end reads nothing.
+            Out::Open(_) | Out::Ended(_) => {}
         }
-        self.actions.push(Action::Refresh {
-            moved: request.moved.clone(),
-            card: request.card,
-            held: self.held(),
-        });
-        self.refreshing = Some(request);
     }
 
-    /// Starts a move and remembers what follows it and the row it owes.
+    /// Starts a move from no job: the runtime is asked for it, and the job remembers what follows it and the row it
+    /// owes.
     fn start_move(&mut self, action: Action, then: Then, owed: Owed) {
-        self.actions.push(action);
-        self.moving = Some(then);
-        self.owing = Some(owed);
+        match &mut self.out {
+            Out::Live(lanes) => {
+                self.actions.push(action);
+                lanes.job = Job::Move(Move {
+                    then,
+                    owed,
+                    moved: None,
+                });
+            }
+            Out::Open(_) | Out::Ended(_) => {}
+        }
     }
 
     /// Rings the bell: a key the chat cannot act on now.
@@ -733,6 +799,10 @@ impl Controller {
             // The node the conversation is at: there is nowhere to go.
             return;
         }
+        if !self.free() {
+            self.bell();
+            return;
+        }
         let target = self
             .shown
             .choices
@@ -740,20 +810,27 @@ impl Controller {
             .map(|choice| choice.target.clone());
         let quoted = self.quoted(node);
         match (target, self.shown.unused.clone()) {
-            _ if self.busy() => self.bell(),
             (Some(Target::Switch(head)), _) => {
                 let owed = Owed {
                     what: MoveKind::Switch,
                     quoted,
                 };
-                self.start_move(Action::Switch { head }, Then::Stand, owed);
+                self.start_move(
+                    Action::Switch { head },
+                    Then::Stand(Waiting::default()),
+                    owed,
+                );
             }
             (Some(Target::Branch(at)), Some(name)) => {
                 let owed = Owed {
                     what: MoveKind::Branch,
                     quoted,
                 };
-                self.start_move(Action::Branch { at, name }, Then::Stand, owed);
+                self.start_move(
+                    Action::Branch { at, name },
+                    Then::Stand(Waiting::default()),
+                    owed,
+                );
             }
             (Some(Target::Branch(_)), None) | (None, _) => self.bell(),
         }
@@ -770,22 +847,59 @@ impl Controller {
             .and_then(|to| to.price.reread)
     }
 
-    /// An edit of `node`'s prompt to `text`: a new head where the turn's messages began, and the text sent there. The
-    /// UI drew the fork rule and the text and shows the turn running; with a run, a move or a refresh out it waits,
-    /// and with nowhere to branch the turn ends with a refusal row.
-    fn edit(&mut self, node: NodeId, text: String) {
-        if self.busy() {
-            self.next = Some(Next::Edit { node, text });
-            return;
+    /// The person sent `text`: the UI echoed it and shows its turn running. It starts a run, or waits for the run
+    /// that is on. The UI sends only with no turn of its own running, so a turn the chat owed a waiting edit is over
+    /// on screen, and the message takes its place.
+    fn submit(&mut self, text: String) {
+        match &mut self.out {
+            Out::Live(lanes) => match &mut lanes.job {
+                Job::Run(run) => run.shows = Shows::Prompt(text),
+                Job::Idle | Job::Edit(_) => self.begin(Begin::Message(text)),
+                Job::Move(_) => self.not_sent(),
+            },
+            Out::Open(_) => self.not_sent(),
+            // The chat has ended: nothing more starts.
+            Out::Ended(_) => {}
         }
-        let at = self.shown.choices.get(&node).and_then(|choice| choice.edit);
+    }
+
+    /// An edit of `node`'s prompt to `edit.text`: a new head where the turn's messages began, and the text sent there.
+    /// The UI drew the fork rule and the text and shows the turn running; with a run on, or a tree read out, it waits
+    /// for it; with nowhere to branch the turn ends with a refusal row.
+    fn edit(&mut self, edit: Edit) {
+        match &mut self.out {
+            Out::Live(lanes) => match (&mut lanes.job, &lanes.reads) {
+                (Job::Run(run), Reads::Idle | Reads::Out { .. }) => {
+                    run.shows = Shows::Edit(edit);
+                }
+                (Job::Idle | Job::Edit(_), Reads::Out { .. }) => lanes.job = Job::Edit(edit),
+                (Job::Idle | Job::Edit(_), Reads::Idle) => {
+                    // A waiting edit the person replaced, or one whose read came back: this one goes now.
+                    lanes.job = Job::Idle;
+                    self.branch_for(edit);
+                }
+                (Job::Move(_), Reads::Idle | Reads::Out { .. }) => self.not_sent(),
+            },
+            Out::Open(_) => self.not_sent(),
+            // The chat has ended: nothing more starts.
+            Out::Ended(_) => {}
+        }
+    }
+
+    /// Starts an edit's move with nothing out, or refuses it where the turn cannot be branched.
+    fn branch_for(&mut self, edit: Edit) {
+        let at = self
+            .shown
+            .choices
+            .get(&edit.node)
+            .and_then(|choice| choice.edit);
         match (at, self.shown.unused.clone()) {
             (Some(at), Some(name)) => {
                 let owed = Owed {
                     what: MoveKind::Branch,
                     quoted: None,
                 };
-                self.start_move(Action::Branch { at, name }, Then::Send(text), owed);
+                self.start_move(Action::Branch { at, name }, Then::Send(edit.text), owed);
             }
             (None, _) | (_, None) => self.show(UiEvent::Refusal {
                 reason: "no_branch: the turn cannot be branched before its message".to_owned(),
@@ -794,15 +908,27 @@ impl Controller {
         }
     }
 
+    /// A message the UI started a turn for while a move or an opening is out: what the terminal sends then waits for
+    /// it, so only a turn ended by something else gets here. The turn ends with a row that says it was not sent.
+    fn not_sent(&mut self) {
+        self.show(UiEvent::Refusal {
+            reason: "not_sent: the message came while a move or an opening was out".to_owned(),
+            next_step: "send it again".to_owned(),
+        });
+    }
+
     /// `r` on `node` in the tree: retry its answer.
     fn retry(&mut self, node: NodeId) {
+        if !self.free() {
+            self.bell();
+            return;
+        }
         let retry = self
             .shown
             .choices
             .get(&node)
             .and_then(|choice| choice.retry);
         match (retry, self.shown.unused.clone()) {
-            _ if self.busy() => self.bell(),
             (Some((at, from_turn)), Some(name)) => {
                 let owed = Owed {
                     what: MoveKind::Retry,
@@ -810,7 +936,10 @@ impl Controller {
                 };
                 self.start_move(
                     Action::Branch { at, name },
-                    Then::Resume { from_turn },
+                    Then::Resume {
+                        from_turn,
+                        waiting: Waiting::default(),
+                    },
                     owed,
                 );
             }
@@ -845,8 +974,8 @@ impl Controller {
     }
 
     /// The exit the chat ends with, once it is asked to end and no run is on.
-    pub(crate) fn ending(&self) -> Option<Exit> {
-        self.quit.filter(|_| self.run.is_none())
+    pub(crate) const fn ending(&self) -> Option<Exit> {
+        self.out.ending()
     }
 
     /// The last bytes: the frame of what changed since the last one, then the UI's own end (the cursor below the
@@ -859,14 +988,8 @@ impl Controller {
     fn effects(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                Effect::Submit { text } => {
-                    if self.run.is_some() || self.holds() {
-                        self.next = Some(Next::Prompt(text));
-                    } else {
-                        self.begin(Some(text));
-                    }
-                }
-                Effect::Edit { node, text } => self.edit(node, text),
+                Effect::Submit { text } => self.submit(text),
+                Effect::Edit { node, text } => self.edit(Edit { node, text }),
                 Effect::Interrupt => self.interrupt(),
                 Effect::Decide { decision, .. } => self.decide(match decision {
                     UiDecision::AllowOnce => Decision::AllowOnce,
@@ -887,15 +1010,21 @@ impl Controller {
 
     /// Ctrl-O: the saved sessions are read for the list, unless something is out or the read already is.
     fn list(&mut self) {
-        match self.current {
-            Some(current) if !self.busy() && !self.listing => {
-                self.actions.push(Action::List {
-                    current,
-                    sent: self.sent,
-                });
-                self.listing = true;
-            }
-            Some(_) | None => self.bell(),
+        if !self.free() {
+            self.bell();
+            return;
+        }
+        let sent = self.sent;
+        match (&mut self.out, self.current) {
+            (Out::Live(lanes), Some(current)) => match lanes.list {
+                List::Idle => {
+                    self.actions.push(Action::List { current, sent });
+                    lanes.list = List::Out;
+                }
+                List::Out => self.bell(),
+            },
+            // Free is live; the current session is known from `open` on.
+            (Out::Live(_), None) | (Out::Open(_) | Out::Ended(_), Some(_) | None) => self.bell(),
         }
     }
 
@@ -904,80 +1033,100 @@ impl Controller {
         let chosen = usize::try_from(card.0)
             .ok()
             .and_then(|place| self.listed.get(place).copied());
-        match chosen {
-            Some(session) if !self.busy() => {
+        if !self.free() {
+            self.bell();
+            return;
+        }
+        // An opening takes the session's place with every lane idle: the list's read is not out either.
+        let list = match &self.out {
+            Out::Live(lanes) => lanes.list,
+            Out::Open(_) | Out::Ended(_) => List::Out,
+        };
+        match (list, chosen) {
+            (List::Idle, Some(session)) => {
                 self.actions.push(Action::Open { session });
-                self.opening = true;
+                self.out = Out::Open(Waiting::default());
             }
-            Some(_) | None => self.bell(),
+            (List::Out, Some(_)) | (List::Idle | List::Out, None) => self.bell(),
         }
     }
 
-    /// Starts a run: a prompt of `text` (the UI echoed it), or, `None`, the active path's last request sent again
+    /// Starts a run from no job: a prompt of the text the UI echoed, or the active path's last request sent again
     /// (the UI is told a turn started, as nothing was echoed). Its requests go to the engine: it holds this session's.
-    fn begin(&mut self, text: Option<String>) {
-        self.sent = self.current;
+    fn begin(&mut self, how: Begin) {
+        let lanes = match &mut self.out {
+            Out::Live(lanes) => lanes,
+            // The chat has ended or opens another session: nothing starts.
+            Out::Open(_) | Out::Ended(_) => return,
+        };
         let cancel = CancellationToken::new();
-        self.run = Some(Run {
-            cancel: cancel.clone(),
-            cancelled: false,
-            started: false,
-        });
-        let action = if let Some(text) = text {
-            Action::Prompt { text, cancel }
-        } else {
-            self.show(UiEvent::TurnStarted);
-            Action::Resume { cancel }
+        lanes.job = Job::Run(Run::new(cancel.clone()));
+        self.sent = self.current;
+        let action = match how {
+            Begin::Message(text) => Action::Prompt { text, cancel },
+            Begin::Again => {
+                self.show(UiEvent::TurnStarted);
+                Action::Resume { cancel }
+            }
         };
         self.actions.push(action);
     }
 
     /// The person asked to stop the turn on screen: a message that waits to start is dropped and its turn ends as
-    /// stopped (it was never sent); else the run's token fires; else an edit or a retry whose move is out runs
-    /// nothing when the move lands.
+    /// stopped (it was never sent); else the run's token fires; else an edit whose move is out runs nothing when the
+    /// move lands, which then stands where it went.
     fn interrupt(&mut self) {
-        if self.next.take().is_some() {
-            self.show(UiEvent::TurnEnded {
-                stop: Stop::Cancelled,
-            });
-        } else if self.run.is_some() {
-            self.cancel();
-        } else if matches!(self.moving, Some(Then::Send(_) | Then::Resume { .. })) {
-            self.moving = Some(Then::Stand);
+        let lanes = match &mut self.out {
+            Out::Live(lanes) => lanes,
+            Out::Open(_) | Out::Ended(_) => return,
+        };
+        let stopped = match mem::take(&mut lanes.job) {
+            Job::Run(mut run) => {
+                let stopped = match mem::replace(&mut run.shows, Shows::Run) {
+                    Shows::Prompt(_) | Shows::Edit(_) => true,
+                    Shows::Run => {
+                        run.cancel = run.cancel.fire();
+                        false
+                    }
+                };
+                lanes.job = Job::Run(run);
+                stopped
+            }
+            // The edit is dropped before its move starts: the job stays idle.
+            Job::Edit(_) => true,
+            Job::Move(Move { then, owed, moved }) => {
+                let (then, stopped) = match then {
+                    Then::Send(_) => (Then::Stand(Waiting::default()), true),
+                    Then::Resume { waiting, .. } => (Then::Stand(waiting), true),
+                    stand @ Then::Stand(_) => (stand, false),
+                };
+                lanes.job = Job::Move(Move { then, owed, moved });
+                stopped
+            }
+            Job::Idle => false,
+        };
+        if stopped {
             self.show(UiEvent::TurnEnded {
                 stop: Stop::Cancelled,
             });
         }
     }
 
-    /// Fires the running turn's token.
-    fn cancel(&mut self) {
-        if let Some(run) = self.run.as_mut() {
-            run.cancel.cancel();
-            run.cancelled = true;
-        }
-    }
-
-    /// Asks the chat to end with `exit` (the first reason given stands), cancelling the run first.
+    /// Asks the chat to end with `exit` (the first reason given stands): with a run on, its token fires and the chat
+    /// ends once it has returned; else at once.
     fn quit(&mut self, exit: Exit) {
-        self.quit.get_or_insert(exit);
-        self.cancel();
-    }
-
-    /// The person decided the open question.
-    fn decide(&mut self, decision: Decision) {
-        match self.question.reply.take() {
-            Some(reply) => answer(reply, decision),
-            None => self.question.early = Some(decision),
+        match &mut self.out {
+            Out::Live(lanes) => match mem::take(&mut lanes.job) {
+                Job::Run(mut run) => {
+                    run.cancel = run.cancel.leave(exit);
+                    lanes.job = Job::Run(run);
+                }
+                Job::Idle | Job::Edit(_) | Job::Move(_) => self.out = Out::Ended(exit),
+            },
+            Out::Open(_) => self.out = Out::Ended(exit),
+            // The first reason given stands.
+            Out::Ended(_) => {}
         }
-    }
-}
-
-/// Sends `decision` to the approver. A reply whose receiver is gone was withdrawn: the run's token fired or its
-/// future was dropped, and the gate answers the call itself (design §6.2), so there is no one left to tell.
-fn answer(reply: oneshot::Sender<Decision>, decision: Decision) {
-    match reply.send(decision) {
-        Ok(()) | Err(_) => {}
     }
 }
 

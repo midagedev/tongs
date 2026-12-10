@@ -33,7 +33,7 @@ use crate::view::{needed, plan};
 pub(crate) use mode::{
     Activity, Compose, Editing, Ember, Mode, Overlay, Reasoning, Run, RunningTool, Stage,
 };
-use mode::{Asked, Ending, Finished, Keyed, Opened, Rule, Sent};
+use mode::{Asked, Ending, Finished, Keyed, Opened, Rule, Sent, Wanted};
 
 /// What the UI needs to know before the first message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -453,6 +453,7 @@ impl State {
                     queued,
                     read,
                     answer,
+                    wanted: _,
                     since: _,
                     usage: _,
                     requests: _,
@@ -490,9 +491,9 @@ impl State {
         self.composer.insert(&text);
     }
 
-    /// The turn ended: its marks and meter, then the queue. A run the person stopped returns the queue to the
-    /// composer; any other end sends its next message, as if the person pressed Enter. With no turn running nothing
-    /// ended.
+    /// The turn ended: its marks and meter, then the queue. A run that was stopped, or that the person asked to stop
+    /// (the core may end it done or cut first), returns the queue to the composer; any other end sends its next
+    /// message, as if the person pressed Enter. With no turn running nothing ended.
     fn turn_ended(&mut self, stop: &Stop) -> Vec<Effect> {
         let (next, ending) = mem::take(&mut self.mode).end();
         let finished = match ending {
@@ -503,6 +504,7 @@ impl State {
             Ending::Ran(finished) => finished,
         };
         let Finished {
+            wanted,
             since,
             reasoning,
             tools,
@@ -551,13 +553,14 @@ impl State {
         }
         self.last_answer = answer;
         self.mode = next;
-        match stop {
-            Stop::Cancelled => {
+        match (stop, wanted) {
+            (Stop::Cancelled, Wanted::Answer | Wanted::Stop)
+            | (Stop::Done | Stop::Cut { .. }, Wanted::Stop) => {
                 self.return_queue(&queued);
                 Vec::new()
             }
             // The first queued message goes as if the person pressed Enter, and the rest wait behind its turn.
-            Stop::Done | Stop::Cut { .. } => {
+            (Stop::Done | Stop::Cut { .. }, Wanted::Answer) => {
                 queued.iter().filter_map(|text| self.send(text)).collect()
             }
         }
