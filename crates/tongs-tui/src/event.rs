@@ -303,6 +303,13 @@ pub enum UiEvent {
         /// What the opening picture's tongs hold: the engine's state for a reopened session, nothing for a new one.
         held: Held,
     },
+    /// The engines the config file names, for `/model` to list when there are several. Sent once, before the first
+    /// session opens; it draws nothing and an engine of the file is the same whatever session is open. Absent from a
+    /// log made before the command existed.
+    Engines {
+        /// Their names, as the file spells them.
+        names: Vec<String>,
+    },
     /// The saved sessions of this folder, newest first: the session list opens with them.
     SessionsListed {
         /// The sessions.

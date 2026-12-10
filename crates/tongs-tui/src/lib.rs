@@ -106,6 +106,7 @@ mod pacer;
 mod present;
 mod sessions;
 mod settle;
+pub mod slash;
 mod state;
 mod status;
 mod stream;

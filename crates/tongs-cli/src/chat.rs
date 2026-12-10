@@ -405,7 +405,9 @@ pub(crate) fn chat(
             );
         }
         let harness = Harness::new(harness).map_err(Failure::Config)?;
-        let (session, replay, began) = start.begin(&harness, &engine_id, names, &work).await?;
+        let (session, replay, began) = start
+            .begin(&harness, &engine_id, names.clone(), &work)
+            .await?;
         let first = session.id();
         let header = controller::Header {
             model: engine_id.served_model.as_str().to_owned(),
@@ -430,6 +432,12 @@ pub(crate) fn chat(
                 store,
                 engine: engine_id,
                 work,
+                fixed: runtime::Fixed {
+                    project: args.project,
+                    root: root.clone(),
+                    tools: names,
+                    engines: settings.engines.clone(),
+                },
             },
         };
         Ok::<_, Failure>((first, runtime::run(live).await))

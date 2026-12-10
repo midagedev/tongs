@@ -1,0 +1,59 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+
+ ─────╲ ╱──     ▀█▀ █▀█ █▄ █ █▀▀ █▀
+       ╳         █  █▄█ █ ▀█ █▄█ ▄█
+ ─────╱ ╲──     qwen3.8-27b q4 · bloomery · ~/src/parser
+
+refused: /model zai: a chat keeps the one model and engine it began with — `tongs chat --engine zai`
+starts a chat on it; the model there reads this conversation again, so its reuse is lost
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+›
+  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions                    qwen3.8-27b q4 · 44k/131k ctx · parser
+--
+cursor (2, 28)
+
+== styles, dark ==
+TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
+Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
+Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 1: [1..7) cold [8..11) cold [16..19) accent+bold [20..23) accent+bold [24..26) accent+bold [27..28) accent+bold [29..32) accent+bold [33..35) accent+bold
+ 2: [7..8) cold [17..18) accent+bold [20..23) accent+bold [24..25) accent+bold [26..28) accent+bold [29..32) accent+bold [33..35) accent+bold
+ 3: [1..7) cold [8..11) cold [11..16) faint [30..33) faint [33..41) ash [41..44) faint [44..56) ash
+ 5: [0..8) error+bold [9..15) error+bold [16..20) error+bold [21..22) error+bold [23..27) error+bold [28..33) error+bold [34..37) error+bold [38..41) error+bold [42..47) error+bold [48..51) error+bold [52..58) error+bold [59..61) error+bold [62..67) error+bold [68..72) error+bold [73..74) ash
+27: [0..100) faint
+28: [0..2) accent+bold
+29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [62..76) ash [76..79) faint [82..83) faint [83..91) ash [91..94) faint [94..100) ash
+
+== styles, light ==
+TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
+Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
+Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
+ 1: [1..7) cold [8..11) cold [16..19) accent+bold [20..23) accent+bold [24..26) accent+bold [27..28) accent+bold [29..32) accent+bold [33..35) accent+bold
+ 2: [7..8) cold [17..18) accent+bold [20..23) accent+bold [24..25) accent+bold [26..28) accent+bold [29..32) accent+bold [33..35) accent+bold
+ 3: [1..7) cold [8..11) cold [11..16) faint [30..33) faint [33..41) ash [41..44) faint [44..56) ash
+ 5: [0..8) error+bold [9..15) error+bold [16..20) error+bold [21..22) error+bold [23..27) error+bold [28..33) error+bold [34..37) error+bold [38..41) error+bold [42..47) error+bold [48..51) error+bold [52..58) error+bold [59..61) error+bold [62..67) error+bold [68..72) error+bold [73..74) ash
+27: [0..100) faint
+28: [0..2) accent+bold
+29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [62..76) ash [76..79) faint [82..83) faint [83..91) ash [91..94) faint [94..100) ash

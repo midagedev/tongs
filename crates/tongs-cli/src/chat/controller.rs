@@ -170,6 +170,9 @@ pub(crate) enum Action {
         /// the tests pin it; the runtime carries it into the opening's picture.
         engine_holds: bool,
     },
+    /// Make a new session in this folder in place of the one open now (`/new`), with the project file read as a new chat
+    /// reads it; its transcript is empty.
+    New,
     /// Write these bytes outside a frame: the bell, a clipboard copy.
     Bytes(Vec<u8>),
 }
@@ -184,6 +187,7 @@ impl Action {
             | Action::Refresh { .. }
             | Action::List { .. }
             | Action::Open { .. }
+            | Action::New
             | Action::Bytes(_) => false,
         }
     }
@@ -336,6 +340,8 @@ pub(crate) enum Wake {
     Listed(Result<Listing, SessionError>),
     /// An opening ended: the session's id, its transcript and what the engine holds of it.
     Opened(Result<(SessionId, Replay, Held), SessionError>),
+    /// A new session's making ended: its id and its (empty) transcript, or why none was made and the open one stays.
+    Made(Result<(SessionId, Replay), Refusal>),
     /// Nothing came: a frame or a tick fell due and the loop slept as long as it was told.
     Timer,
 }
@@ -354,6 +360,7 @@ impl Wake {
             | Wake::Refreshed(_)
             | Wake::Listed(_)
             | Wake::Opened(_)
+            | Wake::Made(_)
             | Wake::Timer => now.mono,
         }
     }
@@ -403,6 +410,12 @@ impl Controller {
             current: None,
             sent: None,
         }
+    }
+
+    /// Tells the UI which engines the config file names, once: `/model` lists them when there are several. It draws
+    /// nothing.
+    pub(crate) fn engines(&mut self, names: Vec<String>) {
+        self.show(UiEvent::Engines { names });
     }
 
     /// Opens the chat: the header, a reopened session's transcript, and the tree asked for (with the resume card for
@@ -519,6 +532,7 @@ impl Controller {
             Wake::Refreshed(result) => self.refreshed(result),
             Wake::Listed(result) => self.listed(result),
             Wake::Opened(result) => self.opened(result),
+            Wake::Made(result) => self.made(result),
         }
     }
 
@@ -666,12 +680,44 @@ impl Controller {
         }
     }
 
-    /// Hands what the terminal sent while it waited to the UI, in order, as if it came now.
+    /// Hands what the terminal sent while it waited to the UI, in order, as if it came now. An Enter that would run a
+    /// command line is not handed on: the person pressed it before they saw the screen it would run on (a session
+    /// opened, a move drawn), and a command is run only by an Enter pressed on the screen they saw. It is as a draft
+    /// reads it ([`Controller::held_enter`]): the line stays in the composer to be run by pressing Enter again.
     fn release(&mut self, waiting: Waiting) {
-        for typed in waiting.into_typed() {
-            self.apply(typed);
+        let mut held = waiting.into_typed();
+        held.reverse();
+        while let Some(typed) = held.pop() {
+            match typed.message {
+                Msg::Key(key) if self.ui.state().runs_command(key) => {
+                    let follows = held
+                        .iter()
+                        .any(|later| drafted(&later.message, Place::Composer).0 == Drafted::Text);
+                    self.held_enter(&typed, follows);
+                }
+                Msg::Key(_)
+                | Msg::Paste { .. }
+                | Msg::Event(_)
+                | Msg::Resize { .. }
+                | Msg::Tick { .. }
+                | Msg::Focus { .. } => self.apply(typed),
+            }
         }
         self.pacer.mark_dirty();
+    }
+
+    /// A held Enter that must not send or run what the composer holds: a new line where more text follows it, else
+    /// nothing, so what was typed stays in the composer.
+    fn held_enter(&mut self, typed: &Typed, text_after: bool) {
+        if let Msg::Key(key) = typed.message
+            && text_after
+            && self.ui.state().sends(key)
+        {
+            self.apply(Typed {
+                message: Msg::Key(Key::ctrl('j')),
+                at: typed.at,
+            });
+        }
     }
 
     /// Gives what the terminal sent behind something that did not happen (a request wrong at its turn, a move or an
@@ -706,20 +752,7 @@ impl Controller {
         for ((typed, drafted), text_after) in held.into_iter().zip(text_after) {
             match drafted {
                 Drafted::Text | Drafted::Cursor | Drafted::Terminal => self.apply(typed),
-                Drafted::Send => match typed.message {
-                    Msg::Key(key) if text_after && self.ui.state().sends(key) => {
-                        self.apply(Typed {
-                            message: Msg::Key(Key::ctrl('j')),
-                            at: typed.at,
-                        });
-                    }
-                    Msg::Key(_)
-                    | Msg::Paste { .. }
-                    | Msg::Event(_)
-                    | Msg::Resize { .. }
-                    | Msg::Tick { .. }
-                    | Msg::Focus { .. } => {}
-                },
+                Drafted::Send => self.held_enter(&typed, text_after),
                 Drafted::Dropped => {}
             }
         }
@@ -1132,6 +1165,23 @@ impl Controller {
     /// refused and the one open stays as it was. What belonged to the session left goes: its tree, the row its last
     /// move owed. Then what the terminal sent while it opened.
     fn opened(&mut self, result: Result<(SessionId, Replay, Held), SessionError>) {
+        self.entered(
+            result
+                .map(|(session, replay, held)| (session, replay, Began::Reopened(held)))
+                .map_err(|error| Refusal::of(&error)),
+        );
+    }
+
+    /// The new session `/new` asked for is open (`Ok`: its id and its empty transcript; the runtime holds it now), or it
+    /// was refused (the project file, the journal) and the one open stays as it was. The rest is an opening's.
+    fn made(&mut self, result: Result<(SessionId, Replay), Refusal>) {
+        self.entered(result.map(|(session, replay)| (session, replay, Began::New)));
+    }
+
+    /// An opening ended, whichever way it began ([`Controller::opened`], [`Controller::made`]): the session is drawn
+    /// as open and what the terminal sent meanwhile is handed on, or the refusal is shown and what was typed for the
+    /// session that did not open goes back to the composer, unsent.
+    fn entered(&mut self, result: Result<(SessionId, Replay, Began), Refusal>) {
         // Taken, an opening leaves the lanes idle: the session (this one, or the opened one) has nothing out.
         let waiting = match mem::take(&mut self.out) {
             Out::Open(waiting) => waiting,
@@ -1142,13 +1192,12 @@ impl Controller {
             }
         };
         match result {
-            Ok((session, replay, held)) => {
-                self.enter(session, replay, Began::Reopened(held), self.last);
+            Ok((session, replay, began)) => {
+                self.enter(session, replay, began, self.last);
                 self.release(waiting);
             }
-            // What was typed for the session that did not open goes back to the composer, unsent.
-            Err(error) => {
-                self.show(refusal_of(&Refusal::of(&error)));
+            Err(refusal) => {
+                self.show(refusal_of(&refusal));
                 self.draft(waiting);
             }
         }
@@ -1371,6 +1420,15 @@ impl Controller {
                     (Out::Open(_) | Out::Ended(_), Some(_) | None) => {}
                 }
             }
+            // A new session needs nothing of the tree or the list: it is made in this folder, and the one open stays
+            // saved as it is (a switch to another session leaves it the same way).
+            Want::New => match &self.out {
+                Out::Live(_) => {
+                    self.actions.push(Action::New);
+                    self.out = Out::Open(waiting);
+                }
+                Out::Open(_) | Out::Ended(_) => {}
+            },
         }
     }
 
@@ -1619,6 +1677,7 @@ impl Controller {
                 }),
                 Effect::SwitchTo { node } => self.go_to(node),
                 Effect::ListSessions => self.list(),
+                Effect::NewSession => self.ask_for(Want::New),
                 Effect::Resume { session } => self.resume(session),
                 Effect::Copy { text } => self.actions.push(Action::Bytes(copy_to_clipboard(&text))),
                 Effect::Bell => self.bell(),

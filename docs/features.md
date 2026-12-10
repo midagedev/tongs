@@ -20,9 +20,9 @@ Size: S is a day or less, M a few days, L a project.
 | Themes | colour theme choice | 7 | partial | S |
 | Notifications | alert when a turn ends or needs approval | 7 | no | S |
 | Logs and debug | a debug log or flag to find what went wrong | 7 | partial | S |
-| Slash commands | `/command` in the composer | 6 | no | M |
+| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/model`, `/quit`, one typed table; no commands from files or skills) | M |
 | MCP client | use tools from MCP servers | 6 | in progress | L |
-| Clear or new conversation | start empty context in place | 6 | partial | S |
+| Clear or new conversation | start empty context in place | 6 | yes (`/new`: a session in this folder, here; the one open stays saved) | - |
 | Continue the last session | one flag resumes the most recent | 6 | yes (`tongs chat -c`, the last one of this folder) | - |
 | Approval before effect | prompt before a write or a command | 6 | yes | - |
 | Skills | reusable instruction packages the agent loads | 6 | no | L |
@@ -73,4 +73,4 @@ Size: S is a day or less, M a few days, L a project.
 | Repo map | compact map of the repo in the prompt | 1 | no | L |
 | Auto-commit | commit after each edit | 1 | no | M |
 
-63 rows: 12 yes, 10 partial, 1 in progress, 40 no.
+63 rows: 13 yes, 10 partial, 1 in progress, 39 no.

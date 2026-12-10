@@ -1,0 +1,441 @@
+use super::*;
+
+fn message(text: &str) -> Line {
+    Line::Message(text.to_owned())
+}
+
+#[test]
+fn text_that_does_not_start_with_a_slash_is_a_message_as_typed() {
+    for text in [
+        "hello",
+        "",
+        " /help",
+        "a /help",
+        "\t/quit",
+        "help /help",
+        "  ",
+    ] {
+        assert_eq!(
+            classify(text),
+            message(text),
+            "{text:?} does not begin with `/`, so it is for the model, unchanged"
+        );
+    }
+}
+
+#[test]
+fn every_name_in_the_table_is_a_command_line_when_typed() {
+    for name in Name::ALL {
+        let typed = format!("/{}", name.word());
+        let Line::Command(command) = classify(&typed) else {
+            panic!("{typed} is in the table, so it is a command line, not a message or a refusal");
+        };
+        assert_eq!(
+            command.name(),
+            *name,
+            "{typed} parses to its own command, not another row's"
+        );
+    }
+}
+
+#[test]
+fn white_space_after_a_command_does_not_change_it() {
+    assert_eq!(
+        classify("/help  "),
+        Line::Command(Command::Help),
+        "trailing spaces are not an argument"
+    );
+    assert_eq!(
+        classify("/help\n"),
+        Line::Command(Command::Help),
+        "a pasted command's closing line break is not a second line"
+    );
+    assert_eq!(
+        classify("/help\n\n \n"),
+        Line::Command(Command::Help),
+        "nor are several"
+    );
+}
+
+#[test]
+fn a_path_is_a_message() {
+    for text in [
+        "/usr/bin",
+        "/usr/bin is on the path",
+        "/etc/hosts",
+        "/model/foo",
+        "/v2",
+        "/a.b",
+        "/a-b",
+        "/ help",
+        "/ is the root",
+        "/help.",
+        "/도움",
+    ] {
+        assert_eq!(
+            classify(text),
+            message(text),
+            "{text:?}: the word after the slash is not only ASCII letters, so it is a path or text, sent as typed"
+        );
+    }
+}
+
+#[test]
+fn a_lone_slash_names_no_command_and_is_refused_as_unknown() {
+    assert_eq!(
+        classify("/"),
+        Line::Unknown {
+            name: String::new(),
+            near: None
+        },
+        "a slash with no word is a command line that names nothing, the line the hint row lists every command for"
+    );
+    assert_eq!(
+        classify("/  \n"),
+        Line::Unknown {
+            name: String::new(),
+            near: None
+        },
+        "its trailing white space is ignored"
+    );
+}
+
+#[test]
+fn a_word_of_letters_that_names_no_command_is_answered_by_name_and_never_sent() {
+    assert_eq!(
+        classify("/etc is wrong"),
+        Line::Unknown {
+            name: "etc".to_owned(),
+            near: None
+        },
+        "a command line of letters that is not in the table is refused, not sent to the model"
+    );
+}
+
+#[test]
+fn a_second_slash_sends_the_command_line_as_a_message() {
+    assert_eq!(
+        classify("//help"),
+        message("/help"),
+        "the escape drops one slash"
+    );
+    assert_eq!(
+        classify("//etc is wrong"),
+        message("/etc is wrong"),
+        "it escapes a word that is no command too"
+    );
+    assert_eq!(
+        classify("//model gpt"),
+        message("/model gpt"),
+        "with its argument"
+    );
+    assert_eq!(
+        classify("//"),
+        message("/"),
+        "a lone slash is a command line (it names nothing), so `//` is how it is sent"
+    );
+}
+
+#[test]
+fn a_double_slash_that_needed_no_escape_is_sent_unchanged() {
+    for text in ["//usr/bin", "// comment", "///help", "//v2", "//\n/help"] {
+        assert_eq!(
+            classify(text),
+            message(text),
+            "{text:?} is a message already; dropping a slash would alter what the person wrote"
+        );
+    }
+}
+
+#[test]
+fn a_draft_of_several_lines_is_a_message_even_when_its_first_line_is_a_command() {
+    for text in [
+        "/quit\nand then",
+        "/help\n/help",
+        "/new\r\nx",
+        "//help\nmore",
+    ] {
+        assert_eq!(
+            classify(text),
+            message(text),
+            "{text:?} has more than one line: commands are one-line, so a draft is for the model, unchanged"
+        );
+    }
+}
+
+#[test]
+fn an_argument_a_command_does_not_take_is_malformed() {
+    assert_eq!(
+        classify("/new now"),
+        Line::Malformed {
+            command: Name::New,
+            why: Why::TakesNoArgument
+        },
+        "/new takes no argument, and is not run with one ignored"
+    );
+    assert_eq!(
+        classify("/quit  please now"),
+        Line::Malformed {
+            command: Name::Quit,
+            why: Why::TakesNoArgument
+        },
+        "any amount of words after a command that takes none"
+    );
+}
+
+#[test]
+fn model_takes_no_word_or_one_and_never_two() {
+    assert_eq!(
+        classify("/model"),
+        Line::Command(Command::Model(None)),
+        "no argument asks what is in use"
+    );
+    let Line::Command(Command::Model(Some(word))) = classify("/model  fast-engine ") else {
+        panic!("/model with one word is a command with that word as its argument");
+    };
+    assert_eq!(word.as_str(), "fast-engine", "the word as typed, unpadded");
+    assert_eq!(
+        classify("/model a b"),
+        Line::Malformed {
+            command: Name::Model,
+            why: Why::TakesOneWord("NAME")
+        },
+        "two words are not an engine's name"
+    );
+}
+
+#[test]
+fn names_are_exact_and_the_nearest_is_offered_within_two_edits() {
+    assert_eq!(
+        classify("/Help"),
+        Line::Unknown {
+            name: "Help".to_owned(),
+            near: Some("help")
+        },
+        "a name in another case is unknown, and its own is offered"
+    );
+    assert_eq!(
+        classify("/sesions"),
+        Line::Unknown {
+            name: "sesions".to_owned(),
+            near: Some("sessions")
+        },
+        "one letter short"
+    );
+    assert_eq!(
+        classify("/sesion"),
+        Line::Unknown {
+            name: "sesion".to_owned(),
+            near: Some("sessions")
+        },
+        "two letters short is still near"
+    );
+    assert_eq!(
+        classify("/sess"),
+        Line::Unknown {
+            name: "sess".to_owned(),
+            near: None
+        },
+        "three letters short is not near, and a prefix is not a command line: Tab is how a prefix is written out"
+    );
+    assert_eq!(
+        classify("/xyzzy"),
+        Line::Unknown {
+            name: "xyzzy".to_owned(),
+            near: None
+        },
+        "nothing is near a word like this, so nothing is offered"
+    );
+}
+
+#[test]
+fn the_distance_counts_inserts_removals_and_replacements() {
+    assert_eq!(distance("kitten", "sitting"), 3, "the textbook pair");
+    assert_eq!(distance("", "abc"), 3, "all inserted");
+    assert_eq!(distance("abc", ""), 3, "all removed");
+    assert_eq!(distance("tree", "tree"), 0, "the same word");
+}
+
+#[test]
+fn a_bare_slash_offers_every_command_and_letters_offer_those_they_start() {
+    assert_eq!(
+        offer("/"),
+        Some(Offer::Names(Name::ALL.to_vec())),
+        "a slash alone lists what can follow it"
+    );
+    assert_eq!(
+        offer("/s"),
+        Some(Offer::Names(vec![Name::Sessions])),
+        "one command starts with s"
+    );
+    assert_eq!(
+        offer("/ne"),
+        Some(Offer::Names(vec![Name::New])),
+        "one starts with ne"
+    );
+    assert_eq!(
+        offer("/help"),
+        Some(Offer::Names(vec![Name::Help])),
+        "a whole word offers itself"
+    );
+}
+
+#[test]
+fn nothing_is_offered_for_text_that_is_not_a_slash_and_letters() {
+    for text in [
+        "", "help", "/help ", "/help x", "/usr/bin", "//", "/a1", " /h", "/\n",
+    ] {
+        assert_eq!(
+            offer(text),
+            None,
+            "{text:?} is not a `/` and letters only, so the hint row says nothing about commands"
+        );
+    }
+}
+
+#[test]
+fn an_offer_with_no_name_that_starts_it_is_the_nearest_or_nothing() {
+    assert_eq!(
+        offer("/sesions"),
+        Some(Offer::DidYouMean(Name::Sessions)),
+        "the nearest, when no name starts the letters"
+    );
+    assert_eq!(
+        offer("/xyzzy"),
+        None,
+        "nothing starts it and nothing is near: the hint is silent, never a guess"
+    );
+}
+
+#[test]
+fn tab_writes_out_exactly_one_name_and_only_that() {
+    assert_eq!(
+        completed("/s").as_deref(),
+        Some("/sessions"),
+        "one name starts with s"
+    );
+    assert_eq!(
+        completed("/m").as_deref(),
+        Some("/model "),
+        "a command that takes an argument gets the space to type it after"
+    );
+    assert_eq!(
+        completed("/"),
+        None,
+        "every command starts a bare slash: Tab has no one to choose"
+    );
+    assert_eq!(
+        completed("/sessions"),
+        None,
+        "the name is already written out: no change to make"
+    );
+    assert_eq!(
+        completed("/sesions"),
+        None,
+        "a near name is a suggestion, never written into the composer"
+    );
+    assert_eq!(completed("hello"), None, "text that is not a command line");
+}
+
+#[test]
+fn the_hint_row_offers_names_only_for_text_that_enter_would_not_send_to_the_model() {
+    for text in [
+        "/",
+        "/s",
+        "/sessions",
+        "/xyzzy",
+        "/sesions",
+        "/ne",
+        "/Help",
+        "/h",
+    ] {
+        if offer(text).is_some() {
+            assert!(
+                !matches!(classify(text), Line::Message(_)),
+                "{text:?}: the hint row offers a name but Enter would send the text to the model"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_table_is_well_formed() {
+    let mut words = Vec::new();
+    for name in Name::ALL {
+        let word = name.word();
+        assert!(
+            shaped(word) == Some((word, "")) && word.chars().all(|c| c.is_ascii_lowercase()),
+            "/{word} is typed as a slash and ASCII letters, in lower case, or the line rule could never reach it"
+        );
+        assert!(
+            !words.contains(&word),
+            "/{word} is in the table twice: one command is one row"
+        );
+        words.push(word);
+        assert!(
+            !name.help().is_empty() && !name.help().contains('\n'),
+            "/{word} has a one-line help: `/help`, the README and completion print it as a row"
+        );
+        assert!(
+            !name.asks().is_empty(),
+            "/{word} says what it asks of the chat: the docs print it"
+        );
+    }
+}
+
+const README: &str = include_str!("../../../../README.md");
+const COMMANDS_DOC: &str = include_str!("../../../../docs/commands.md");
+
+/// The command rows of the markdown tables in `text`: the cells of each row whose first cell is a command in code
+/// (`/help`), without the backticks.
+fn command_rows(text: &str) -> Vec<Vec<String>> {
+    text.lines()
+        .filter(|line| line.trim_start().starts_with("| `/"))
+        .map(|line| {
+            line.trim()
+                .trim_matches('|')
+                .split('|')
+                .map(|cell| cell.trim().trim_matches('`').to_owned())
+                .collect()
+        })
+        .collect()
+}
+
+/// Checks that `file`'s command rows are the table's: every command has its row with the cells `cells` gives, and no
+/// row names a command the table lacks.
+fn check_rows(file: &str, text: &str, cells: impl Fn(Name) -> Vec<String>) {
+    let rows = command_rows(text);
+    for name in Name::ALL {
+        let usage = name.usage();
+        let Some(row) = rows.iter().find(|row| row.first() == Some(&usage)) else {
+            panic!(
+                "{usage} is in the command table but has no row in {file}: add `| `{usage}` | {} |`",
+                cells(*name).join(" | ")
+            );
+        };
+        assert_eq!(
+            row.get(1..).unwrap_or_default(),
+            cells(*name).as_slice(),
+            "{file}'s row for {usage} differs from the table's: the table is the one place a command's words are written"
+        );
+    }
+    for row in &rows {
+        let usage = row.first().cloned().unwrap_or_default();
+        assert!(
+            Name::ALL.iter().any(|name| name.usage() == usage),
+            "{file} has a row for {usage}, which is not in the command table"
+        );
+    }
+}
+
+#[test]
+fn the_readme_lists_every_command_with_the_table_s_help() {
+    check_rows("README.md", README, |name| vec![name.help().to_owned()]);
+}
+
+#[test]
+fn the_commands_doc_lists_every_command_with_its_help_and_what_it_asks_of_the_chat() {
+    check_rows("docs/commands.md", COMMANDS_DOC, |name| {
+        vec![name.help().to_owned(), name.asks().to_owned()]
+    });
+}

@@ -1,0 +1,251 @@
+//! What the commands say in the transcript: `/help`'s table, `/model`'s answer and the refusals. Roles only, the way
+//! the key hints are drawn: what is typed in the text tone, what it means in ash.
+
+use std::iter;
+
+use super::{Name, Offer, Why, completed};
+use crate::cards::wrap_pieces;
+use crate::style::{Palette, Role, Style};
+use crate::text::Line;
+use crate::width::{display_width, wrap_words};
+
+/// A row of `/help` that is a rule of the line, not a command: what the escape does.
+const ESCAPE: (&str, &str) = ("//WORD", "send /WORD as a message, not as a command");
+
+/// The rows' indent, in columns.
+const INDENT: u16 = 2;
+
+/// The columns between a usage and what it says.
+const GAP: u16 = 2;
+
+/// The fewest columns a help text may have beside its usage; narrower than that, the text goes under the usage.
+const MIN_HELP: u16 = 18;
+
+/// `/help`'s rows for a transcript `width` columns wide: the table, one command a row with its help in a second
+/// column, and the escape under it. The help wraps inside its column, so it is read whole at any width; where the
+/// column would be narrower than [`MIN_HELP`] each help goes under its usage instead.
+pub(crate) fn help_rows(width: u16, palette: Palette) -> Vec<Line> {
+    let entries: Vec<(String, &str)> = Name::ALL
+        .iter()
+        .map(|name| (name.usage(), name.help()))
+        .chain(iter::once((ESCAPE.0.to_owned(), ESCAPE.1)))
+        .collect();
+    let first = entries
+        .iter()
+        .map(|(usage, _)| display_width(usage))
+        .max()
+        .unwrap_or(0);
+    let beside = width.saturating_sub(INDENT + first + GAP);
+    let mut rows = Vec::new();
+    for (usage, help) in &entries {
+        if beside >= MIN_HELP {
+            let mut says = wrap_words(help, beside).into_iter();
+            let mut row = Line::new();
+            row.push_text(&" ".repeat(usize::from(INDENT)), Style::DEFAULT);
+            row.push_text(usage, palette.style(Role::Text));
+            let pad = first.saturating_sub(display_width(usage)) + GAP;
+            row.push_text(&" ".repeat(usize::from(pad)), Style::DEFAULT);
+            row.push_text(&says.next().unwrap_or_default(), palette.style(Role::Dim));
+            rows.push(row);
+            for more in says {
+                let mut row = Line::new();
+                let lead = INDENT + first + GAP;
+                row.push_text(&" ".repeat(usize::from(lead)), Style::DEFAULT);
+                row.push_text(&more, palette.style(Role::Dim));
+                rows.push(row);
+            }
+        } else {
+            let mut row = Line::new();
+            row.push_text(&" ".repeat(usize::from(INDENT)), Style::DEFAULT);
+            row.push_text(usage, palette.style(Role::Text));
+            rows.push(row);
+            for more in wrap_words(help, width.saturating_sub(2 * INDENT)) {
+                let mut row = Line::new();
+                row.push_text(&" ".repeat(usize::from(2 * INDENT)), Style::DEFAULT);
+                row.push_text(&more, palette.style(Role::Dim));
+                rows.push(row);
+            }
+        }
+    }
+    rows
+}
+
+/// `/model`'s answer: the model and engine in use, and the engines the config file names when it names more than one.
+pub(crate) fn model_rows(
+    model: &str,
+    engine: &str,
+    engines: &[String],
+    width: u16,
+    palette: Palette,
+) -> Vec<Line> {
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let faint = palette.style(Role::Faint);
+    let mut pieces = vec![
+        ("model".to_owned(), ash),
+        (model.to_owned(), text),
+        ("·".to_owned(), faint),
+        ("engine".to_owned(), ash),
+        (engine.to_owned(), text),
+    ];
+    if engines.len() > 1 {
+        pieces.push(("·".to_owned(), faint));
+        pieces.push(("engines in the config:".to_owned(), ash));
+        pieces.push((engines.join(", "), text));
+    }
+    // Indented as `/help`'s rows are: both are answers, set in from the refusals' grammar.
+    wrap_pieces(&pieces, width.saturating_sub(INDENT))
+        .into_iter()
+        .map(|row| {
+            let mut line = Line::styled(&" ".repeat(usize::from(INDENT)), Style::DEFAULT);
+            line.append(&row);
+            line
+        })
+        .collect()
+}
+
+/// One form of the hint row's left side.
+pub(crate) struct Form {
+    /// The form, with the row's two-column margin.
+    pub(crate) line: Line,
+    /// Whether the status line may stand beside it: false for a form that is already cut to fit (names dropped from the
+    /// list), which the status line must not cost more of.
+    pub(crate) beside_status: bool,
+}
+
+/// The hint row's left side while the composer is a `/` and letters, longest form first: the commands those letters
+/// start (cut whole from the end, and the cut says `…`), the one it is with its help and the Tab that writes it out, or
+/// the nearest name to a word that starts none. What is shown is what is true: `tab` is named only when Tab would
+/// change the composer's `text`, and a near name is never a promise Tab keeps.
+pub(crate) fn completion_forms(offer: &Offer, text: &str, palette: Palette) -> Vec<Form> {
+    let ash = palette.style(Role::Dim);
+    let bright = palette.style(Role::Text);
+    let lead = || Line::styled("  ", Style::DEFAULT);
+    match offer {
+        Offer::Names(names) => match names.as_slice() {
+            [one] => {
+                let form = |help: bool, tab: bool| {
+                    let mut line = lead();
+                    line.push_text(&one.to_string(), bright);
+                    if help {
+                        line.push_text(" ", Style::DEFAULT);
+                        line.push_text(one.help(), ash);
+                    }
+                    if tab {
+                        line.push_text("  ", Style::DEFAULT);
+                        line.push_text("tab", bright);
+                        line.push_text(" complete", ash);
+                    }
+                    line
+                };
+                // The name, with Tab when Tab writes something, is the core: the status line may stand beside that.
+                if completed(text).is_some() {
+                    vec![
+                        Form {
+                            line: form(true, true),
+                            beside_status: true,
+                        },
+                        Form {
+                            line: form(false, true),
+                            beside_status: true,
+                        },
+                        Form {
+                            line: form(false, false),
+                            beside_status: false,
+                        },
+                    ]
+                } else {
+                    vec![
+                        Form {
+                            line: form(true, false),
+                            beside_status: true,
+                        },
+                        Form {
+                            line: form(false, false),
+                            beside_status: true,
+                        },
+                    ]
+                }
+            }
+            several => (1..=several.len())
+                .rev()
+                .map(|shown| {
+                    let mut line = lead();
+                    for (place, name) in several.iter().take(shown).enumerate() {
+                        if place > 0 {
+                            line.push_text("  ", Style::DEFAULT);
+                        }
+                        line.push_text(&name.to_string(), bright);
+                    }
+                    if shown < several.len() {
+                        line.push_text("  …", ash);
+                    }
+                    // Only the whole list stands beside the status line: names are not given up for it.
+                    Form {
+                        line,
+                        beside_status: shown == several.len(),
+                    }
+                })
+                .collect(),
+        },
+        Offer::DidYouMean(near) => ["did you mean ", "mean ", ""]
+            .into_iter()
+            .enumerate()
+            .map(|(place, words)| {
+                let mut line = lead();
+                line.push_text(words, ash);
+                line.push_text(&near.to_string(), bright);
+                Form {
+                    line,
+                    beside_status: place == 0,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// The refusal of a word that names no command: its reason and next step, in the refusal grammar's two parts.
+pub(crate) fn unknown_refusal(name: &str, near: Option<&str>) -> (String, String) {
+    if name.is_empty() {
+        return (
+            "a / with no command after it".to_owned(),
+            "/help lists the commands; // sends a lone / as a message".to_owned(),
+        );
+    }
+    let next = match near {
+        Some(near) => format!("did you mean /{near}? //{name} sends it as a message"),
+        None => format!("/help lists the commands; //{name} sends it as a message"),
+    };
+    (format!("unknown command /{name}"), next)
+}
+
+/// The refusal of a command given arguments it does not take.
+pub(crate) fn malformed_refusal(command: Name, why: Why) -> (String, String) {
+    (why.says(command), format!("usage: {}", command.usage()))
+}
+
+/// The refusal of `/model NAME`: the chat keeps one model and engine, and why starting another chat is the way.
+pub(crate) fn model_refusal(name: &str) -> (String, String) {
+    (
+        format!("/model {name}: a chat keeps the one model and engine it began with"),
+        format!(
+            "`tongs chat --engine {name}` starts a chat on it; the model there reads this conversation again, so its reuse is lost"
+        ),
+    )
+}
+
+/// The refusal of a command that needs the chat idle, typed while a turn runs.
+pub(crate) fn busy_refusal(command: Name) -> (String, String) {
+    (
+        format!("/{} needs no turn running", command.word()),
+        "Esc stops the turn; send it again when it has ended".to_owned(),
+    )
+}
+
+/// The refusal of a command that needs the keys, typed while a card or an overlay holds them.
+pub(crate) fn held_refusal(command: Name) -> (String, String) {
+    (
+        format!("/{} needs the composer's keys", command.word()),
+        "answer the card first, or close what is open with Esc".to_owned(),
+    )
+}

@@ -57,6 +57,19 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   `Ctrl-O` lists this folder's sessions and `tongs sessions` lists all of them with their folder,
   `tongs chat --session ID` opens one again where it stopped, and `tongs chat -c` (`--continue`) opens the one of this
   folder used last. A session of another folder is opened only on purpose, with `--here`.
+- **Slash commands.** A line that starts with `/` and a word of letters is a command, not a message; `//` sends the
+  text with one slash dropped (`//help` sends `/help`), and a path such as `/usr/bin` is a message. Type `/` and the
+  hint row lists them; Tab writes out the one that matches. The rules are in `docs/commands.md`.
+
+  | command | what it does |
+  |---|---|
+  | `/help` | list these commands |
+  | `/sessions` | the saved sessions of this folder; Enter opens one (Ctrl-O) |
+  | `/tree` | the conversation's tree; Enter goes to a node (Ctrl-T) |
+  | `/new` | a new session in this folder, here; this one stays saved |
+  | `/model [NAME]` | the model and engine in use; another one starts a new chat |
+  | `/quit` | leave the chat (Ctrl-D) |
+
 - **A project file.** A new session reads `AGENTS.md` from the work folder and makes it the system text; see "The
   first hour" below.
 - **Stop anywhere.** `Esc` stops a run; the partial answer stays in the journal and the next message goes on from it.

@@ -167,6 +167,9 @@ pub enum Effect {
     },
     /// The person asked for the session list (the core answers with [`UiEvent::SessionsListed`]).
     ListSessions,
+    /// The person asked for a new session in this folder, in this chat's place (`/new`): the chat starts it when no turn
+    /// runs and no card waits, and the UI is told by [`UiEvent::Opened`], as for a session chosen in the list.
+    NewSession,
     /// The person chose a session to resume.
     Resume {
         /// The session.

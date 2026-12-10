@@ -6,11 +6,11 @@
 //!   input thread ──Msg──▶┐                         ┌─▶ Session::prompt / resume_run (JoinSet task, its token)
 //!   session events ─────▶│                         ├─▶ Session::branch / switch (JoinSet task)
 //!   approver's asks ────▶├─▶ Controller ─actions──▶┼─▶ Session::tree + prices (JoinSet blocking task)
-//!   tasks' ends ────────▶│     (no I/O)            ├─▶ the saved sessions read, one opened (JoinSet task)
+//!   tasks' ends ────────▶│     (no I/O)            ├─▶ the saved sessions read, one opened or made (JoinSet task)
 //!   signals, timers ────▶┘                         └─▶ bytes ─▶ Terminal (one write a frame)
 //! ```
 //!
-//! A session opened from the list takes the open one's place: the loop reads its events from then on, and the one it
+//! A session opened from the list, or made by `/new`, takes the open one's place: the loop reads its events from then on, and the one it
 //! left is dropped with its lock. Who can hold that lock is a matter of types and of one rule. A job (a run, a resume,
 //! a branch, a switch) is the only task that holds a [`Session`] handle, and [`Controller`] opens nothing while a job
 //! is out. A read of the session (the tree, its prices, the card) works on a [`Snapshot`], an owned copy of one state
@@ -23,6 +23,7 @@
 //! no other task's, and nothing else the loop sees moves that grace. A move out when the chat is quit gets the same
 //! grace from the quit. The loop's task set ([`Tasks`]) has no way to abort a task: each ends by itself.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -30,7 +31,7 @@ use tokio::select;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 use tongs_core::engine::EngineId;
-use tongs_core::events::EventStream;
+use tongs_core::events::{EventStream, Refusal};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::JournalError;
 use tongs_core::run::{Harness, RunEnd, RunError, Session, SessionError, Snapshot, UserInput};
@@ -40,7 +41,6 @@ use tongs_tui::{Config, Depth, Held, Keys, Mono, Motion, Theme};
 
 use self::grace::{Graced, with_grace};
 use self::tasks::Tasks;
-use super::ChatError;
 use super::approver::Ask;
 use super::controller::{Action, Controller, Opening, Wake};
 use super::listing::{Listing, listing};
@@ -50,6 +50,9 @@ use super::restore::{self, Replay};
 use super::term::Seam;
 use super::term::{Input, Read, Stamped, Terminal};
 use super::tree::{Moved, Refreshed, elsewhere, refreshed, reopened_held};
+use super::{ChatError, Start};
+use crate::app::project::Project;
+use crate::args::ProjectFile;
 use crate::exit::Exit;
 use crate::sessions::Admitted;
 
@@ -107,6 +110,22 @@ pub(crate) struct Saved {
     /// The folders the list admits sessions to: it offers only the sessions started in the first, and each is admitted
     /// to these, so a session chosen in it is opened with these granted.
     pub(crate) work: WorkFolder,
+    /// What the chat settled before it took the terminal and a new session in this folder needs again.
+    pub(crate) fixed: Fixed,
+}
+
+/// What the chat settled before it took the terminal: how a new session in this folder is made as the first was, and
+/// the engines the config names.
+#[derive(Clone)]
+pub(crate) struct Fixed {
+    /// Whether a new session reads the folder's project file.
+    pub(crate) project: ProjectFile,
+    /// The work folder's root, where the project file is looked for.
+    pub(crate) root: String,
+    /// The names of the tools a new session is granted.
+    pub(crate) tools: Vec<String>,
+    /// The engines the config file names, for `/model`.
+    pub(crate) engines: Vec<String>,
 }
 
 impl Saved {
@@ -161,6 +180,36 @@ pub(crate) async fn open(
     // floor gone once the chat sent the engine another session's request.
     let held = reopened_held(&session, engine_holds)?;
     Ok((session, replay, held))
+}
+
+/// A new session in this folder, made as the chat's first was: the project file is read now (the new session's header
+/// takes its text, and the file may have changed since the chat began) and the session made on `saved`'s harness.
+///
+/// # Errors
+///
+/// A [`Refusal`] naming the project file that cannot be used or the session that cannot be made; nothing was made, and
+/// the session open stays as it is.
+async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
+    let Fixed {
+        project,
+        root,
+        tools,
+        engines: _,
+    } = saved.fixed.clone();
+    // The file is read on the blocking pool: the loop's one thread does not wait on the disk.
+    let read = tokio::task::spawn_blocking(move || Project::read(project, Path::new(&root)))
+        .await
+        .map_err(|error| {
+            Refusal::of(&format!(
+                "new_session_failed: reading the project file did not finish: {error} — the open session stays as it is; report this as a tongs defect"
+            ))
+        })?;
+    let project = read.map_err(|error| Refusal::of(&error))?;
+    let (session, replay, _) = Start::New(project)
+        .begin(&saved.harness, &saved.engine, tools, &saved.work)
+        .await
+        .map_err(|failure| Refusal::of(&failure))?;
+    Ok((session, replay))
 }
 
 /// What the UI looks like, as far as it is known before the terminal is taken: the terminal's size and the person's
@@ -223,6 +272,8 @@ enum Done {
     Listed(Result<Listing, SessionError>),
     /// An opening's: the session and its transcript.
     Opened(Result<(Session, Replay, Held), SessionError>),
+    /// A new session's making: the session and its (empty) transcript, or why none was made.
+    Made(Result<(Session, Replay), Refusal>),
 }
 
 /// What the screen gets from one state of the journal: the tree, its prices and the card, all read off `snapshot`
@@ -374,6 +425,7 @@ async fn chat(
     #[cfg(debug_assertions)]
     terminal.arm(seam);
     let mut controller = Controller::new(look.config(terminal.keys()));
+    controller.engines(saved.fixed.engines.clone());
     controller.open(opening);
     let clock = Clock {
         start: Instant::now(),
@@ -435,6 +487,11 @@ async fn chat(
                         *session = opened;
                         events = session.events();
                         (session.id(), replay, held)
+                    })), now),
+                    Some(Ok(Done::Made(result))) => controller.wake(Wake::Made(result.map(|(made, replay)| {
+                        *session = made;
+                        events = session.events();
+                        (session.id(), replay)
                     })), now),
                     // Nothing aborts a task while the loop runs: a join error is a task that failed inside.
                     Some(Err(error)) => break Err(ChatError::Task(error)),
@@ -519,6 +576,10 @@ fn act(
                 tasks.spawn(async move {
                     Done::Opened(open(&saved.harness, admitted, engine_holds).await)
                 });
+            }
+            Action::New => {
+                let saved = saved.clone();
+                tasks.spawn(async move { Done::Made(make(&saved).await) });
             }
             Action::Bytes(bytes) => terminal.write(&bytes).map_err(ChatError::Terminal)?,
         }

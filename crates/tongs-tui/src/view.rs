@@ -24,6 +24,8 @@ use crate::composer::PROMPT_WIDTH;
 use crate::meter::{at_most, format_tokens, percent_warm};
 use crate::present::Frame;
 use crate::sessions::{SessionsModel, hints};
+use crate::slash::Offer;
+use crate::slash::rows::completion_forms;
 use crate::state::{
     Activity, After, Compose, Editing, Ember, Mode, Overlay, Run, RunningTool, Stage, State,
 };
@@ -405,8 +407,34 @@ fn gauge_forms(state: &State) -> Vec<(Line, bool)> {
     forms
 }
 
+/// The hint row's left side while the composer is a `/` and letters: what the commands offer, in the forms
+/// [`completion_forms`], with the status line on the right where the whole of it fits beside it, else alone, cut
+/// with `…` inside the width. The same row as the keys' and the same owner of what it may show: the state's offer,
+/// which Tab writes out ([`State::offer`]).
+fn draw_completion(state: &State, buf: &mut Buffer, y: u16, offer: &Offer) {
+    let width = buf.width();
+    let forms = completion_forms(offer, state.composer.text(), state.palette);
+    for (gauge, _) in gauge_forms(state) {
+        let beside = forms
+            .iter()
+            .filter(|form| form.beside_status)
+            .find(|form| form.line.width() + gauge.width() + 2 <= width);
+        if let Some(form) = beside {
+            buf.put_line(0, y, &form.line, width);
+            buf.put_line(width - gauge.width(), y, &gauge, width);
+            return;
+        }
+    }
+    let alone = first_fitting(forms.into_iter().map(|form| form.line), width);
+    buf.put_line(0, y, &alone, width);
+}
+
 fn draw_hint(state: &State, buf: &mut Buffer, y: u16) {
     let width = buf.width();
+    if let Some(offer) = state.offer() {
+        draw_completion(state, buf, y, &offer);
+        return;
+    }
     let pairs = hint_pairs(state);
     let forms = gauge_forms(state);
     // Priority: the first keys (`MIN_KEYS`), then the status, longest form first, then the rest of the keys one by

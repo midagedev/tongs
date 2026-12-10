@@ -2341,3 +2341,208 @@ fn the_line_a_chat_ends_with_is_a_command_that_opens_its_session_from_where_it_i
     );
     Ok(())
 }
+
+/// The ids of the sessions under `state`, each with its journal's text.
+fn saved(state: &Path) -> Res<Vec<(String, String)>> {
+    let mut all = Vec::new();
+    for session in fs::read_dir(state.join("sessions"))? {
+        let path = session?.path();
+        let id = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("a session directory with no name")?
+            .to_owned();
+        all.push((id, fs::read_to_string(path.join("journal.jsonl"))?));
+    }
+    Ok(all)
+}
+
+#[test]
+fn a_command_line_is_answered_on_screen_and_reaches_neither_the_server_nor_the_journal() -> Res<()>
+{
+    let dir = Tmp::new("slash-help")?;
+    let (_runtime, server) = fake(vec![Reply::text("First.")])?;
+    let how = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"/help\r")?;
+    chat.until("the commands listed", |text| {
+        text.contains("/sessions") && text.contains("leave the chat (Ctrl-D)")
+    })?;
+    chat.keys(b"/sesions\r")?;
+    chat.until("the unknown word refused with the nearest name", |text| {
+        text.contains("refused: unknown command /sesions")
+            && text.contains("did you mean /sessions")
+    })?;
+    // A real message after them: the session has a turn to journal, and the server's one request is that turn's.
+    chat.keys(b"hello there\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let requests = chat_requests(&server);
+    assert_eq!(
+        requests.len(),
+        1,
+        "only the message reached the server, not the two command lines: {requests:?}"
+    );
+    let body = &requests.first().ok_or("a request")?.body;
+    assert!(
+        body.contains("hello there")
+            && !body.contains("/help")
+            && !body.contains("/sesions")
+            && !body.contains("list these commands"),
+        "the request holds the message alone: {body}"
+    );
+    let journal = journals(&dir.0.join("state"))?;
+    assert!(
+        journal.contains("hello there")
+            && !journal.contains("/help")
+            && !journal.contains("/sesions")
+            && !journal.contains("list these commands")
+            && !journal.contains("unknown command"),
+        "no row of a command's answer was written to the journal: {journal}"
+    );
+    Ok(())
+}
+
+#[test]
+fn model_names_what_serves_the_chat_and_refuses_a_name_without_asking_the_server() -> Res<()> {
+    let dir = Tmp::new("slash-model")?;
+    let (_runtime, server) = fake(vec![Reply::text("First.")])?;
+    let how = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"/model\r")?;
+    chat.until("the model and the engine named", |text| {
+        text.lines()
+            .any(|line| line.trim_start().starts_with("model ") && line.contains(" · engine "))
+    })?;
+    chat.keys(b"/model other\r")?;
+    chat.until(
+        "the name refused with the way to start a chat on it",
+        |text| {
+            text.contains("refused: /model other:") && text.contains("`tongs chat --engine other`")
+        },
+    )?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    assert!(
+        chat_requests(&server).is_empty(),
+        "no request was made for either: {:?}",
+        server.requests()
+    );
+    Ok(())
+}
+
+#[test]
+fn quit_ends_the_chat_as_ctrl_d_does_and_names_the_session_to_open_again() -> Res<()> {
+    let dir = Tmp::new("slash-quit")?;
+    let (_runtime, server) = fake(vec![Reply::text("First.")])?;
+    let how = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"/qu")?;
+    chat.until("the name offered with its Tab", |text| {
+        text.lines()
+            .any(|line| line.starts_with("  /quit  tab complete"))
+    })?;
+    chat.keys(b"\t")?;
+    chat.until("the name written out", |text| {
+        text.lines().any(|line| line.starts_with("› /quit"))
+    })?;
+    chat.keys(b"\r")?;
+    assert_eq!(
+        chat.exit()?,
+        Some(0),
+        "/quit ends the chat with the exit Ctrl-D has"
+    );
+    let ended = chat.text();
+    let id = last_id(&ended)?;
+    let words = resume_words(&ended)?;
+    assert_eq!(
+        words.get(..4),
+        Some(
+            ["tongs", "chat", "--session", id.as_str()]
+                .map(str::to_owned)
+                .as_slice()
+        ),
+        "the line that opens the session again is printed, as it is on Ctrl-D: {ended}"
+    );
+    assert!(
+        gave_back(&chat).is_ok(),
+        "and the terminal was given back as it is on any quit"
+    );
+    Ok(())
+}
+
+#[test]
+fn new_starts_an_empty_session_in_place_and_the_one_it_leaves_stays_saved_whole() -> Res<()> {
+    let dir = Tmp::new("slash-new")?;
+    let (_runtime, server) = fake(vec![Reply::text("First."), Reply::text("Second.")])?;
+    let how = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"alpha question\r")?;
+    chat.expect("First.")?;
+    chat.until("the breadcrumb of the first session's turn", |text| {
+        crumb(text, "start › alpha question")
+    })?;
+    chat.keys(b"/new\r")?;
+    chat.until("the new session's tree, with no turn in it", |text| {
+        crumb(text, "start")
+            && !text
+                .lines()
+                .rev()
+                .take(6)
+                .any(|line| line.contains("alpha question"))
+    })?;
+    chat.keys(b"bravo question\r")?;
+    chat.expect("Second.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let requests = chat_requests(&server);
+    assert_eq!(
+        requests.len(),
+        2,
+        "one request for each message: {requests:?}"
+    );
+    let second = &requests.get(1).ok_or("a second request")?.body;
+    assert!(
+        second.contains("bravo question") && !second.contains("alpha question"),
+        "the new session's request holds nothing of the old conversation: {second}"
+    );
+    let sessions = saved(&dir.0.join("state"))?;
+    assert_eq!(sessions.len(), 2, "two sessions are saved: {sessions:?}");
+    let old = sessions
+        .iter()
+        .find(|(_, journal)| journal.contains("alpha question"))
+        .ok_or("the first session's journal")?;
+    let new = sessions
+        .iter()
+        .find(|(_, journal)| journal.contains("bravo question"))
+        .ok_or("the second session's journal")?;
+    assert!(
+        old.0 != new.0 && !old.1.contains("bravo question") && !new.1.contains("alpha question"),
+        "each message is in its own session's journal and no other: {sessions:?}"
+    );
+    assert_eq!(
+        last_id(&chat.text())?,
+        new.0,
+        "the line the chat ends with names the new session, the one open at the end"
+    );
+    Ok(())
+}

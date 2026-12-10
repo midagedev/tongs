@@ -184,6 +184,9 @@ pub(crate) struct Resolved {
     pub(crate) mcp_servers: Vec<McpServer>,
     /// `$TONGS_ENDPOINT` is set but not applied, because `--engine` names an engine.
     pub(crate) endpoint_var_ignored: bool,
+    /// The names of the engines the file lists, in the order of their names; none when there is no file. The chat's
+    /// `/model` tells the person which engines `tongs chat --engine NAME` could start.
+    pub(crate) engines: Vec<String>,
 }
 
 /// What one source sets; [`Layer::over`] puts them in the order of the rule.
@@ -371,6 +374,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     };
     let mut layer = Layer::of_flags(flags).over(Layer::of_env(from_env, motion));
     let mut mcp_servers = Vec::new();
+    let mut engines = Vec::new();
     let mut engine = None;
     if let Some((place, file)) = loaded.found() {
         if let Some((picked, listed)) = chosen {
@@ -383,6 +387,11 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
             &place.path,
         ));
         mcp_servers.clone_from(&file.mcp_servers);
+        engines = file
+            .engines
+            .keys()
+            .map(|name| name.as_str().to_owned())
+            .collect();
     }
     Ok(Resolved {
         engine,
@@ -399,6 +408,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         reduced_motion_origin: layer.reduced_motion.map(|switch| switch.origin),
         mcp_servers,
         endpoint_var_ignored,
+        engines,
     })
 }
 

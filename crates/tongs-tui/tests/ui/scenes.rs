@@ -606,7 +606,85 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("prices_unknown", prices_unknown()),
         ("tree_unknown", tree_unknown()),
         ("sessions_unknown", sessions_unknown()),
+        ("slash_help", slash_help()),
+        ("slash_model", slash_model()),
+        ("slash_model_refused", slash_model_refused()),
+        ("slash_unknown", slash_unknown()),
+        ("slash_complete_one", slash_complete_one()),
+        ("slash_complete_several", slash_complete_several()),
+        ("slash_complete_near", slash_complete_near()),
     ]
+}
+
+/// A session just opened, with the status line fed, so the hint row has its gauge beside what the commands offer.
+fn slash_session(s: &mut Script) {
+    opened(s).wait(SETTLED_MS);
+    s.ev(UiEvent::Context {
+        used: Tokens(44_000),
+        window: Some(Tokens(131_072)),
+    });
+    s.ev(UiEvent::SessionTitled {
+        title: "parser".to_owned(),
+    });
+}
+
+/// `/help` typed and sent: its rows are in the transcript, no prompt is echoed.
+pub(crate) fn slash_help() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("/help").enter().wait(160);
+    s.msgs
+}
+
+/// `/model` with several engines in the config: what serves the chat, and the engines.
+pub(crate) fn slash_model() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.ev(UiEvent::Engines {
+        names: vec!["fast".to_owned(), "local".to_owned(), "zai".to_owned()],
+    });
+    s.typed("/model").enter().wait(160);
+    s.msgs
+}
+
+/// `/model` with a name: refused by name, with the way to start a chat on it.
+pub(crate) fn slash_model_refused() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("/model zai").enter().wait(160);
+    s.msgs
+}
+
+/// A word that names no command, sent: refused with the nearest name, never sent to the model.
+pub(crate) fn slash_unknown() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("/sesions").enter().wait(160);
+    s.msgs
+}
+
+/// `/ses` typed: one command starts with it, so the hint row names it, says what it does and offers Tab.
+pub(crate) fn slash_complete_one() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("/ses").wait(160);
+    s.msgs
+}
+
+/// `/` typed: every command starts it, so the hint row lists their names.
+pub(crate) fn slash_complete_several() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("/").wait(160);
+    s.msgs
+}
+
+/// `/sesions` typed: no command starts it, so the hint row says which one is near; Tab does nothing with it.
+pub(crate) fn slash_complete_near() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("/sesions").code(KeyCode::Tab).wait(160);
+    s.msgs
 }
 
 /// The model stopped on its own limit: the partial answer gets the same calm mark as a stop, with what cut it.

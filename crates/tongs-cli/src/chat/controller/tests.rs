@@ -161,6 +161,7 @@ impl Rig {
                     | Action::Switch { .. }
                     | Action::List { .. }
                     | Action::Open { .. }
+                    | Action::New
                     | Action::Bytes(_) => {}
                 }
             }
@@ -3271,7 +3272,8 @@ fn branched_at(actions: &[Action]) -> Option<EntryId> {
         | Action::Switch { .. }
         | Action::Refresh { .. }
         | Action::List { .. }
-        | Action::Open { .. } => None,
+        | Action::Open { .. }
+        | Action::New => None,
     })
 }
 
@@ -4090,5 +4092,181 @@ fn an_opening_refused_because_this_process_still_holds_the_session_says_so_and_g
     assert!(
         text.contains("held_here: session") && text.contains("› for two"),
         "the refusal names this process as the holder, the chat stays where it was and the text is back in the composer:\n{text}"
+    );
+}
+
+/// A command line typed as a person types it, and Enter.
+fn command(rig: &mut Rig, line: &str) {
+    rig.keyed(line);
+    rig.key(Key::plain(KeyCode::Enter));
+}
+
+#[test]
+fn new_asks_the_runtime_for_a_session_and_draws_it_as_a_fresh_opening_with_no_card() {
+    let mut rig = Rig::with_tree(Shown::default());
+    command(&mut rig, "/new");
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::New]),
+        "/new asks for a new session, and nothing else: {actions:?}"
+    );
+    rig.chat.made(Ok((session(2), Replay::default())));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Refresh { card: false, .. }]),
+        "the new session's tree is read, and no resume card is asked for (nothing was restored): {actions:?}"
+    );
+    assert_eq!(
+        rig.chat.current,
+        Some(session(2)),
+        "the chat is on the new session"
+    );
+    let text = rig.draw();
+    assert!(
+        text.contains("fake"),
+        "the opening is drawn again, as one chosen in the list is:\n{text}"
+    );
+}
+
+#[test]
+fn new_while_a_turn_runs_is_refused_by_name_and_asks_nothing_not_even_the_bell() {
+    let mut rig = Rig::with_tree(Shown::default());
+    drop(rig.send("x"));
+    command(&mut rig, "/new");
+    let actions = rig.chat.actions();
+    assert!(
+        actions.is_empty(),
+        "no session is asked for beside a running turn, and the key's bell is not rung for a command: {actions:?}"
+    );
+    let text = rig.draw();
+    assert!(
+        text.contains("refused: /new needs no turn running"),
+        "the refusal is named on the screen:\n{text}"
+    );
+}
+
+#[test]
+fn new_waits_for_the_tree_read_that_is_out_as_a_session_chosen_in_the_list_does() {
+    let mut rig = Rig::new();
+    rig.chat.open(opening(Began::New));
+    drop(rig.chat.actions());
+    command(&mut rig, "/new");
+    assert!(
+        rig.chat.actions().is_empty(),
+        "the read of this session's tree is out: the new session waits for it"
+    );
+    rig.chat.refreshed(Ok(Refreshed::default()));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::New]),
+        "and is asked for once it lands: {actions:?}"
+    );
+}
+
+#[test]
+fn sessions_is_ctrl_o() {
+    let mut by_key = Rig::with_tree(Shown::default());
+    let mut by_command = Rig::with_tree(Shown::default());
+    let asked = by_key.list();
+    command(&mut by_command, "/sessions");
+    let actions = by_command.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::List { current, sent }] if (*current, *sent) == asked),
+        "/sessions reads the list as Ctrl-O does: {actions:?} against {asked:?}"
+    );
+}
+
+#[test]
+fn a_command_typed_while_a_session_opens_is_never_run_when_it_does_and_stays_for_the_person() {
+    for by_new in [false, true] {
+        let mut rig = Rig::with_tree(Shown::default());
+        if by_new {
+            command(&mut rig, "/new");
+            assert!(matches!(rig.chat.actions().as_slice(), [Action::New]));
+        } else {
+            rig.opening_two();
+            drop(rig.chat.actions());
+        }
+        command(&mut rig, "/quit");
+        assert_eq!(
+            rig.chat.ending(),
+            None,
+            "the Enter pressed before the screen showed the opening does not quit"
+        );
+        if by_new {
+            rig.chat.made(Ok((session(2), Replay::default())));
+        } else {
+            rig.chat
+                .opened(Ok((session(2), Replay::default(), Held::Empty)));
+        }
+        assert_eq!(
+            rig.chat.ending(),
+            None,
+            "released onto the opened session, a held Enter runs no command (by /new: {by_new})"
+        );
+        let text = rig.draw();
+        assert!(
+            text.contains("/quit"),
+            "the line is in the composer, to be run by pressing Enter on the screen the person sees (by /new: {by_new}):\n{text}"
+        );
+        rig.key(Key::plain(KeyCode::Enter));
+        assert_eq!(
+            rig.chat.ending(),
+            Some(Exit::Ok),
+            "and that Enter quits (by /new: {by_new})"
+        );
+    }
+}
+
+#[test]
+fn a_held_message_still_goes_to_the_session_that_opens_and_only_a_command_is_kept_back() {
+    let mut rig = Rig::with_tree(Shown::default());
+    command(&mut rig, "/new");
+    drop(rig.chat.actions());
+    command(&mut rig, "hello there");
+    rig.chat.made(Ok((session(2), Replay::default())));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Refresh { .. }, Action::Prompt { text, .. }] if text == "hello there"),
+        "a held message is sent to the new session as it always was: {actions:?}"
+    );
+}
+
+#[test]
+fn a_new_session_that_cannot_be_made_is_refused_and_what_was_typed_comes_back_as_a_draft() {
+    let mut rig = Rig::with_tree(Shown::default());
+    command(&mut rig, "/new");
+    drop(rig.chat.actions());
+    command(&mut rig, "/quit");
+    rig.chat.made(Err(tongs_core::events::Refusal::of(
+        &"project_file_unreadable: AGENTS.md is a directory — fix it and send /new again",
+    )));
+    assert_eq!(rig.chat.ending(), None, "the held command did not run");
+    assert!(
+        rig.chat.actions().is_empty(),
+        "nothing more is asked: the session open stays as it is"
+    );
+    let text = rig.draw();
+    assert!(
+        text.contains("refused: project_file_unreadable: AGENTS.md is a directory")
+            && text.contains("/quit"),
+        "the refusal is on the screen and the typed line is back in the composer:\n{text}"
+    );
+}
+
+#[test]
+fn model_lists_the_config_s_engines_the_chat_was_told_of() {
+    let mut rig = Rig::with_tree(Shown::default());
+    rig.chat
+        .engines(vec!["fast".to_owned(), "local".to_owned()]);
+    command(&mut rig, "/model");
+    assert!(
+        rig.chat.actions().is_empty(),
+        "/model asks the runtime for nothing"
+    );
+    let text = rig.draw();
+    assert!(
+        text.contains("model m · engine fake · engines in the config: fast, local"),
+        "the model and engine of the header, and the engines of the config:\n{text}"
     );
 }

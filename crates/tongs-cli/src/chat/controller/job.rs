@@ -516,6 +516,8 @@ pub(super) enum Want {
     RetryHere,
     /// Enter on a card of the list: open its session in this one's place.
     Open(SessionId),
+    /// `/new`: make a session in this folder in this one's place.
+    New,
 }
 
 /// The tree read's lane.

@@ -245,6 +245,11 @@ impl Composer {
         self.text.is_empty()
     }
 
+    /// The text as it stands.
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
     pub(crate) fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;

@@ -162,7 +162,7 @@ impl From<Span> for Line {
 }
 
 /// The first of `forms` that fits `width`, or the last one cut to it.
-pub(crate) fn first_fitting<const N: usize>(forms: [Line; N], width: u16) -> Line {
+pub(crate) fn first_fitting(forms: impl IntoIterator<Item = Line>, width: u16) -> Line {
     let mut last = Line::new();
     for form in forms {
         if form.width() <= width {
