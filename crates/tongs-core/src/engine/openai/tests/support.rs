@@ -51,13 +51,28 @@ pub(super) fn transport_with(url: &str, timeouts: Timeouts) -> Res<Transport> {
     Ok(Transport::new(&Endpoint::parse(url)?, None, timeouts)?)
 }
 
-/// A transport to `url` with generous limits.
+/// A transport to `url` with generous limits and the product's wait for a finished body's end.
 pub(super) fn transport(url: &str) -> Res<Transport> {
     transport_with(
         url,
         Timeouts {
             connect: GENEROUS,
             first_byte: GENEROUS,
+            ..Timeouts::default()
+        },
+    )
+}
+
+/// A transport to `url` with generous limits whose finished streams wait `drain` for the body's end. A test that
+/// decides what the body does after `[DONE]` gives a `drain` that never ends its wait ([`GENEROUS`] or more), or one
+/// whose outcome is the same at any length.
+pub(super) fn transport_draining(url: &str, drain: Duration) -> Res<Transport> {
+    transport_with(
+        url,
+        Timeouts {
+            connect: GENEROUS,
+            first_byte: GENEROUS,
+            drain,
         },
     )
 }

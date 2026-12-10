@@ -96,6 +96,7 @@ fn short() -> Timeouts {
     Timeouts {
         connect: Duration::from_secs(5),
         first_byte: Duration::from_secs(5),
+        ..Timeouts::default()
     }
 }
 

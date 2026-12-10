@@ -4,6 +4,9 @@
 //! Two stores ship: [`DirStore`], one directory a session under a root the host gives (`journal.jsonl` and `lock`),
 //! and [`MemStore`], in memory, for tests and hosts that keep nothing.
 //!
+//! A process names itself to `DirStore` by a [`Holder`] (a pid and a random token, made once at the top of its `main`),
+//! and a lock file holds that name, so a refused lock says whether the holder is this process (design §3.5).
+//!
 //! Both also keep engines' facts ([`FactStore`], design §4.2, M1): one fact file per [`EngineId`], shared by every
 //! session and by `tongs probe`. `DirStore` keeps them under the root's `facts` directory, which no session id names.
 //!
@@ -15,6 +18,7 @@
 //! every byte a dropped write will ever add.
 
 mod dir;
+mod holder;
 mod mem;
 
 use std::fmt;
@@ -22,6 +26,7 @@ use std::io;
 use std::path::PathBuf;
 
 pub use dir::DirStore;
+pub use holder::{Holder, HolderToken};
 pub use mem::MemStore;
 
 use crate::BoxFuture;
@@ -29,6 +34,16 @@ use crate::engine::EngineId;
 use crate::facts::{EngineFacts, FactFileError};
 use crate::ids::SessionId;
 use crate::units::Bytes;
+
+/// The most bytes of a journal's first line, its newline included, that a store reads: the header's bound.
+// PIN(2026-12-11): design value, 16 MiB; the format bounds no header (the system text and the tool specs are the
+// host's),
+// so this is a choice, not a derivation. It is the bound the MCP reader puts on one message of a tool server
+// (`MAX_MESSAGE`), the largest single line tongs reads from anywhere else; one server's tool listing, at most 256 tools
+// of 8 KiB of description and 32 KiB of schema (`mcp/listing.rs`) is 10 MiB as sent, so a header holding one fits. The
+// CLI's own system text, the project file, is at most 32 KiB (`app/project.rs`, 192 KiB with every byte escaped). A
+// first line past it is not a header tongs wrote, and a read of one stops here instead of holding what it finds.
+pub const FIRST_LINE_MAX: Bytes = Bytes::new(16 * 1024 * 1024);
 
 /// How far an append must get before it returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -114,15 +129,20 @@ pub enum StoreError {
     },
     /// Another client holds the session's lock.
     #[error(
-        "locked: session {session} is open in another client — close it there (`tongs sessions show` reads it)"
+        "locked: session {session} is open in another client{} — close it there (`tongs sessions show` reads it)",
+        by(*.holder)
     )]
     Locked {
         /// The session asked for.
         session: SessionId,
+        /// The pid the lock file names as the holder's, when it names one: a file that is empty, cut short, from an
+        /// earlier build or not a record names nobody, and the refusal says only that it is another client.
+        holder: Option<u32>,
     },
-    /// This process holds the session's lock: the handle that held it is gone or is another in this process, and a
+    /// This process holds the session's lock: the handle that held it is gone or is another of this process, and a
     /// command this process was starting (a child between its `fork` and its `exec`) may still have a copy of the
-    /// lock's descriptor, which keeps the lock for that instant.
+    /// lock's descriptor, which keeps the lock for that instant. Said only when the lock file names this process's
+    /// token ([`Holder`]).
     #[error(
         "held_here: session {session} is still held by this process — a command it is starting may keep the lock for an instant; try again, or close the other handle of it"
     )]
@@ -141,6 +161,16 @@ pub enum StoreError {
         to: Bytes,
         /// The journal's length.
         len: Bytes,
+    },
+    /// A journal's first line is longer than [`FIRST_LINE_MAX`]: it is not a header tongs wrote.
+    #[error(
+        "first_line_too_long: the first line of session {session}'s journal is longer than {bound} — it is not a journal tongs wrote; read the file itself, or remove the session"
+    )]
+    FirstLineTooLong {
+        /// The session.
+        session: SessionId,
+        /// The bound: [`FIRST_LINE_MAX`].
+        bound: Bytes,
     },
     /// The operating system refused a file operation.
     #[error("io: cannot {op} {}: {source} — check the path's permissions and the disk's free space", path.display())]
@@ -207,12 +237,14 @@ pub trait Store: Send + Sync {
 
     /// The first line of session `id`'s journal, with its newline: the header, which is the only line that records the
     /// folder the session was started in. A journal with no newline yet holds a torn first line, and what there is of
-    /// it is returned. A store that can read a part of a journal reads no further than the line; this default reads the
-    /// whole journal and cuts it, so a host's own store need not provide it.
+    /// it is returned. A store that can read a part of a journal reads no further than the line, and none reads more
+    /// than [`FIRST_LINE_MAX`]; this default reads the whole journal and cuts it, so a host's own store need not
+    /// provide it.
     ///
     /// # Errors
     ///
-    /// [`StoreError::NotFound`]; [`StoreError::Io`].
+    /// [`StoreError::NotFound`]; [`StoreError::FirstLineTooLong`] when the line, newline included, is longer than
+    /// [`FIRST_LINE_MAX`]; [`StoreError::Io`].
     fn read_first_line<'a>(
         &'a self,
         id: &'a SessionId,
@@ -220,7 +252,7 @@ pub trait Store: Send + Sync {
         Box::pin(async move {
             let mut bytes = self.read(id).await?;
             bytes.truncate(first_line_len(&bytes));
-            Ok(bytes)
+            first_line_within_bound(*id, bytes)
         })
     }
 
@@ -253,8 +285,10 @@ pub trait Store: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Locked`] when another holder has it; [`StoreError::HeldHere`] when the holder is this process
-    /// (a store that cannot tell holders apart answers `Locked`); [`StoreError::NotFound`]; [`StoreError::Io`].
+    /// [`StoreError::Locked`] when another holder has it, with its pid when the store knows it;
+    /// [`StoreError::HeldHere`]
+    /// when the holder is this process (a store that cannot tell holders apart answers `Locked`);
+    /// [`StoreError::NotFound`]; [`StoreError::Io`].
     fn lock<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<StoreLock, StoreError>>;
 
     /// Every session in the store, in id order (which is the order they were made in, to the millisecond).
@@ -271,6 +305,23 @@ fn first_line_len(bytes: &[u8]) -> usize {
         .iter()
         .position(|&byte| byte == b'\n')
         .map_or(bytes.len(), |at| at + 1)
+}
+
+/// Session `id`'s first line `line`, or [`StoreError::FirstLineTooLong`] when it is over [`FIRST_LINE_MAX`]: the one
+/// check every store's `read_first_line` ends in.
+fn first_line_within_bound(id: SessionId, line: Vec<u8>) -> Result<Vec<u8>, StoreError> {
+    if Bytes::of_len(line.len()) > FIRST_LINE_MAX {
+        return Err(StoreError::FirstLineTooLong {
+            session: id,
+            bound: FIRST_LINE_MAX,
+        });
+    }
+    Ok(line)
+}
+
+/// How a refusal names the process the lock file says holds the lock: ` (process 4242)`, or nothing.
+pub(crate) fn by(holder: Option<u32>) -> String {
+    holder.map_or_else(String::new, |pid| format!(" (process {pid})"))
 }
 
 /// Where engines' facts live (design §4.2, M1): one fact file per [`EngineId`] ([`EngineFacts::to_file`]). A sibling of

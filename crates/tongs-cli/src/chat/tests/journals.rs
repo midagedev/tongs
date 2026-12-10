@@ -10,7 +10,7 @@ use tongs_core::engine::{Engine as _, EngineId};
 use tongs_core::facts::EngineFacts;
 use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::run::{Harness, HarnessConfig, Toolset};
-use tongs_core::store::{DirStore, Store};
+use tongs_core::store::{DirStore, Holder, Store};
 use tongs_core::tools::{AllowAll, LocalExecutor, SchemaSubset, Toolbox};
 use tongs_fake::FakeServer;
 
@@ -41,7 +41,7 @@ pub(crate) async fn harness(
     fake: &FakeServer,
     reuse: Option<&str>,
 ) -> (Harness, Arc<DirStore>, EngineId) {
-    let store = Arc::new(DirStore::new(dir.join("sessions")));
+    let store = Arc::new(DirStore::new(dir.join("sessions"), Holder::fixed(1)));
     let (harness, id) = harness_over(Arc::clone(&store), fake, reuse).await;
     (harness, store, id)
 }

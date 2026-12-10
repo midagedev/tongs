@@ -205,8 +205,8 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
             ))
         })?;
     let project = read.map_err(|error| Refusal::of(&error))?;
-    let (session, replay, _) = Start::New(project)
-        .begin(&saved.harness, &saved.engine, tools, &saved.work)
+    let (session, replay, _) = Start::New(project, saved.work.clone())
+        .begin(&saved.harness, &saved.engine, tools)
         .await
         .map_err(|failure| Refusal::of(&failure))?;
     Ok((session, replay))

@@ -109,10 +109,13 @@ session's folder.
 - **Heads are entries** (D1, D10). Replaying the journal: a `head` entry sets its head and makes it active; a path entry
   whose parent is the active head's entry advances the active head to itself; nothing else moves a head. A session
   starts with `main` active at its first `header`. There is no separate heads file.
-- **Writes.** An entry is one `append` of one line. Synced: an `assistant` entry with a call whose plan has an effect
-  beyond `Read`, before any call runs; every `started`; the `tool` entry of an effectful call; every `head` and
-  `policy`; a run's last entry, however the run ends. Other appends are written and become durable at the next sync:
-  one sync a text turn, three more for each effectful call [d: from this list].
+- **Writes.** An entry is one `append` of one line. Synced: every `started`, before its call runs; the `tool` entry of
+  an effectful call; every `head` and `policy`; a run's last entry, however the run ends. Other appends are written
+  and become durable at the next sync, which also makes every line before it durable: an `assistant` entry is durable
+  by the `started` of its first effectful call, so no effect happens before the journal durably says what was asked
+  and that it began. One sync a text turn, two more for each effectful call [d: from this list; the counts are pinned
+  by `tests/loop_overhead.rs`]. Until that `started`, a crash loses the assistant line as it loses a text answer's:
+  nothing had happened.
 - **Guarantees.** (1) Every call on a path has exactly one `tool` entry after it on that path, before the next `user` or
   `assistant`, at every sync point and after a repair. (2) An entry never changes once written; a correction is a new
   entry, an edit a branch. (3) Every request on a path can be rebuilt from the journal: its header, the projection and
@@ -149,10 +152,21 @@ journal keeps it.
 ### 3.5 On disk
 
 A session is a directory under a root the host gives (the CLI's is §11.2): `journal.jsonl` and `lock`, an advisory lock
-held while the session is open; the lock file holds the id of the process that took it last, so that a refused open says
-whether the holder is this process. A new session is written under a temporary name and renamed into place. A session
-holds no engine bytes: spilled states live in the engine's folder, named by `cache` entries. JSONL rather than SQLite:
-one file a session, readable with `grep`, append-only by construction, no migration (D10).
+held while the session is open. A process names itself once, at the top of its `main`, with a `Holder`: its pid and a
+random 128-bit token from the operating system (R18: the host reads them and hands the `Holder` to every `DirStore`).
+The lock file holds one line, `<pid> <token as 32 lowercase hex digits>` and a newline, the record of the holder that
+took the lock last, and it stays after the lock is let go. A refused open reads it (at most 45 bytes) and says
+`held_here` only when the token is the asking store's own, which is this process's: the pid decides nothing, since two
+containers over one state directory can both be process 1. Any other holder is `locked`, naming its pid. A file that is
+not exactly a record (empty, a record cut before its newline, the pid-only line an earlier build wrote, other text, too
+long, or unreadable) names nobody: the refusal is `locked` with no pid, never a guess. In the instant between another
+holder's take and its write the file still names the one before. A `MemStore` has one process's handles only, cannot
+tell holders apart, and answers `locked` with no pid. A new session is written under a temporary name and renamed into
+place. The folder check of `--session` reads the journal's first line alone, at most 16 MiB: a first line past it is
+`first_line_too_long`, in every store (the format bounds no header; the bound is a design value, 16 MiB, the one the MCP
+reader puts on a message). A session holds no engine bytes: spilled states live in the engine's folder, named by `cache`
+entries. JSONL rather than SQLite: one file a session, readable with `grep`, append-only by construction, no migration
+(D10).
 
 ## 4. The engine contract (M0)
 
@@ -388,7 +402,9 @@ impl Harness {
     pub fn new(cfg: HarnessConfig) -> Result<Self, ConfigError>;
     /// Cancel safety: dropped, nothing carries the session's name; a temporary directory is swept by the next `new`.
     pub async fn new_session(&self, spec: SessionSpec) -> Result<Session, SessionError>;
-    /// Takes the lock (`SessionError::Locked`), reads and repairs (§3.3). Cancel safety: the repair is idempotent.
+    /// Takes the lock (`SessionError::Locked { holder }` when another client has it, with its pid when the lock file
+    /// names one, `SessionError::HeldHere` when this process does, §3.5), reads and repairs (§3.3). Cancel safety:
+    /// the repair is idempotent.
     pub async fn open_session(&self, id: &SessionId) -> Result<Session, SessionError>;
     pub async fn view_session(&self, id: &SessionId) -> Result<TreeView, SessionError>;  // M1: no lock, no write
 }
@@ -666,15 +682,23 @@ crush (FSL-1.1-MIT) is a reference for feel only: no code is taken from it.
   copies the body once (400 KB), hashes only its new messages (the chain is incremental), parses an answer of a few KB
   and serialises a few small entries, all far under 2 ms. `tongs-core/tests/overhead.rs` measures it on the fake,
   which stamps each answer's last byte and the next request's first byte; with a host tool that returns at once, the
-  gap is tongs's. The `DirStore` sync is printed beside it, not budgeted: it is the disk's.
+  gap is tongs's. The `DirStore` sync is printed beside it, not budgeted: it is the disk's. **What the budget stands for
+  is counted in the default run, and the time is run on request**: `tests/overhead.rs` and `tests/loop_overhead.rs`
+  assert, on a 400 KB history, that a turn asks the store for its own entries and nothing else (no read of the
+  journal, no cut, one `append` an entry and the closing sync) and that every request sends the history's messages as
+  the very bytes made when their entries were written; those hold at any load. The p99 against the budget is the
+  `#[ignore]`d tests of the same files, which print p50 and p99 and fail past ten times the budget:
+  `cargo test -p tongs-core --test overhead --test loop_overhead -- --ignored --nocapture`, on a quiet machine.
 - **Every wait has an event**: `request_sent { reread_estimate, first_token_limit }`, then `first_token`; `retry { why,
   attempt, after }`; `approval_needed { plan }`; `call_started`, `call_progress { elapsed, output_bytes }` each second
   [design value], `call_finished`; `break { why, reread_estimate }` before a compaction; `restoring { tokens }` (M3).
 - **Every refusal has a name and a next step**: an error's `Display` is `<name>: <what> — <next step>`, printed by the
-  CLI as is and sent by ACP as the error's message. `locked`: close the session in the other client (`tongs sessions
-  show` reads it meanwhile). `held_here`: the lock's holder is this process (a command it is starting keeps a copy of
-  the descriptor from its `fork` to its `exec`, which cannot be avoided with `flock`; or another handle of the
-  session is still open in it): try again, or close the other handle. `busy`: wait for `run_ended`, or cancel.
+  CLI as is and sent by ACP as the error's message. `locked`: close the session in the other client, which
+  the refusal names by its process when the lock file does (`open in another client (process N)`; `tongs sessions
+  show` reads it meanwhile). `held_here`: the lock file names this process's own token (§3.5), so the holder is this
+  process (a command it is starting keeps a copy of the descriptor from its `fork` to its `exec`, which cannot be
+  avoided with `flock`; or another handle of the session is still open in it): try again, or close the other handle.
+  `busy`: wait for `run_ended`, or cancel.
   `nothing_to_resume`: send a prompt.
   `context_full`: compact, or branch earlier. `not_a_branch_point`: §6.1's kinds. `outside_work_folder`,
   `not_granted`: grant the folder. `unreadable`: try another model. `live_gate_closed`, `vm_guest_only`: §15.4.

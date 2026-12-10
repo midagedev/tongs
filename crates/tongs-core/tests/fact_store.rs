@@ -14,7 +14,7 @@ use tongs_core::facts::{
     Echo, EngineFacts, FACT_FILE_VERSION, Fact, FactFileError, PastReasoning, PrefillRate, Tenancy,
 };
 use tongs_core::ids::SessionId;
-use tongs_core::store::{DirStore, FactStore, MemStore, Store, StoreError};
+use tongs_core::store::{DirStore, FactStore, Holder, MemStore, Store, StoreError};
 use tongs_core::units::Tokens;
 
 /// Every fact set, from three sources.
@@ -153,7 +153,7 @@ fn configured_facts_win_over_stored_ones_and_stored_ones_fill_the_rest() {
 #[tokio::test]
 async fn both_stores_keep_facts_per_engine_and_refuse_a_bad_file() {
     let dir = TempDir::new();
-    let on_disk = Arc::new(DirStore::new(dir.path().join("sessions")));
+    let on_disk = Arc::new(DirStore::new(dir.path().join("sessions"), Holder::fixed(1)));
     let in_memory = Arc::new(MemStore::new());
     let stores: [(&str, Arc<dyn FactStore>); 2] = [
         ("DirStore", Arc::clone(&on_disk) as _),

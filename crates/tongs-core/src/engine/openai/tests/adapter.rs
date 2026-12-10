@@ -523,6 +523,7 @@ async fn a_silent_server_is_a_first_token_timeout_at_the_adapters_limit() -> Res
     let config = OpenAiConfig::new(Endpoint::parse(&harness.url())?).timeouts(Timeouts {
         connect: GENEROUS,
         first_byte: Duration::from_millis(150),
+        ..Timeouts::default()
     });
     let engine = OpenAi::connect(config).await?;
     let result = engine
@@ -643,6 +644,7 @@ async fn a_server_that_never_answers_the_model_list_times_out_naming_itself() ->
     let config = OpenAiConfig::new(Endpoint::parse(&server.url())?).timeouts(Timeouts {
         connect: GENEROUS,
         first_byte: Duration::from_millis(150),
+        ..Timeouts::default()
     });
     let error = OpenAi::connect(config)
         .await

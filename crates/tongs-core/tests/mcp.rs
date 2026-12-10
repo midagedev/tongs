@@ -33,7 +33,7 @@ reply() { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$1}"; }
 say() { reply "{\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}"; }
 refuse() { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$1}}"; }
 PAGE1='{"name":"echo","description":"Says ok.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"}}}},{"name":"Bad.Name","inputSchema":{"type":"object"}}'
-PAGE2='{"name":"fail","inputSchema":{"type":"object"}},{"name":"pic","inputSchema":{"type":"object"}},{"name":"slow","inputSchema":{"type":"object"}},{"name":"hold","inputSchema":{"type":"object"}},{"name":"release","inputSchema":{"type":"object"}},{"name":"crash","inputSchema":{"type":"object"}},{"name":"garbage","inputSchema":{"type":"object"}},{"name":"ask","inputSchema":{"type":"object"}},{"name":"env","inputSchema":{"type":"object"}},{"name":"big","inputSchema":{"type":"object"}},{"name":"refuse","inputSchema":{"type":"object"}},{"name":"late","inputSchema":{"type":"object"}},{"name":"huge","inputSchema":{"type":"object"}},{"name":"flood","inputSchema":{"type":"object"}},{"name":"bigid","inputSchema":{"type":"object"}},{"name":"refuse_big","inputSchema":{"type":"object"}},{"name":"bad_big","inputSchema":{"type":"object"}},{"name":"echo","inputSchema":{"type":"object"}},{"name":"tuple","inputSchema":{"type":"array"}}'
+PAGE2='{"name":"fail","inputSchema":{"type":"object"}},{"name":"pic","inputSchema":{"type":"object"}},{"name":"slow","inputSchema":{"type":"object"}},{"name":"hold","inputSchema":{"type":"object"}},{"name":"release","inputSchema":{"type":"object"}},{"name":"crash","inputSchema":{"type":"object"}},{"name":"garbage","inputSchema":{"type":"object"}},{"name":"ask","inputSchema":{"type":"object"}},{"name":"env","inputSchema":{"type":"object"}},{"name":"big","inputSchema":{"type":"object"}},{"name":"refuse","inputSchema":{"type":"object"}},{"name":"huge","inputSchema":{"type":"object"}},{"name":"flood","inputSchema":{"type":"object"}},{"name":"bigid","inputSchema":{"type":"object"}},{"name":"refuse_big","inputSchema":{"type":"object"}},{"name":"bad_big","inputSchema":{"type":"object"}},{"name":"echo","inputSchema":{"type":"object"}},{"name":"tuple","inputSchema":{"type":"array"}}'
 case "$FAKE_START" in
   slow) /bin/sleep 30 & echo $! > "$log.child"; /bin/sleep 5 ;;
   grandchild) /bin/sleep 30 & echo $! > "$log.child" ;;
@@ -91,7 +91,6 @@ while IFS= read -r line; do
       say "asked" ;;
     *'"name":"env"'*) say "FOO=${FOO-unset} KEEP=${KEEP-unset} CARGO=${CARGO_MANIFEST_DIR-unset}" ;;
     *'"name":"big"'*) say "$(printf '%0200d' 0)" ;;
-    *'"name":"late"'*) /bin/sleep 1; say "late" ;;
     *'"name":"huge"'*) head -c 16777217 /dev/zero | tr '\0' 'a' ;;
     *'"name":"flood"'*) yes a | tr -d '\n' ;;
     *'"name":"bigid"'*) send "{\"jsonrpc\":\"2.0\",\"id\":\"$(printf '%0300d' 0)\",\"method\":\"ping\"}" ;;
@@ -349,7 +348,6 @@ async fn tools_keep_the_server_order_and_bytes_and_misfits_are_skipped_by_name()
             "env",
             "big",
             "refuse",
-            "late",
             "huge",
             "flood",
             "bigid",
@@ -624,15 +622,23 @@ async fn a_call_past_its_timeout_is_named_and_cancelled_at_the_server() {
 #[tokio::test]
 async fn a_reply_after_the_timeout_is_ignored_and_the_server_lives_on() {
     let rig = Rig::new("late");
-    let spec = rig.spec(&[]).with_call_timeout(Millis::new(700));
+    let spec = rig.spec(&[]).with_call_timeout(Millis::new(500));
     let server = connect(&spec, &inherited(), &CancellationToken::new())
         .await
         .expect("the fake starts");
-    let error = mcp_error(call(&rig, &server, "late").await);
+    // The fake answers `hold` only when `release` is called, so its reply comes after the timeout, however long the
+    // timeout took to fire: the test says when, and it says so once the call has failed.
+    let error = mcp_error(call(&rig, &server, "hold").await);
     assert!(
-        matches!(error, McpError::CallTimeout { .. }),
+        matches!(&error, McpError::CallTimeout { tool, .. } if tool.as_str() == "mcp__fake__hold"),
         "the call timed out first: {error}"
     );
+    let released = call(&rig, &server, "release")
+        .await
+        .expect("release answers");
+    assert_eq!(released.text(), "released", "the fake was told to answer");
+    // The fake answered `release` and then the timed-out call, in that order on its one pipe; this call's reply comes
+    // after both, so the late reply has been read when it returns.
     call(&rig, &server, "echo")
         .await
         .expect("the late reply, which comes first, did not end the connection");

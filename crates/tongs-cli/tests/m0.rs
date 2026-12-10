@@ -448,7 +448,7 @@ async fn a_reuse_fact_recorded_in_the_state_directory_backs_the_floor_without_th
     use tongs_core::engine::Engine as _;
     use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
     use tongs_core::facts::EngineFacts;
-    use tongs_core::store::{DirStore, FactStore as _};
+    use tongs_core::store::{DirStore, FactStore as _, Holder};
 
     let server = tongs_fake::FakeServer::builder(tongs_fake::Profile::Bloomery)
         .reuse(ReuseModel::LiveAppend { slack: tokens(1) })
@@ -464,7 +464,7 @@ async fn a_reuse_fact_recorded_in_the_state_directory_backs_the_floor_without_th
     // The facts a probe would record, under the id the binary's engine will have.
     let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&url)?)).await?;
     let facts = EngineFacts::from_flags(Some("live-append:1"), None)?;
-    DirStore::new(state.join("sessions"))
+    DirStore::new(state.join("sessions"), Holder::fixed(1))
         .write_facts(engine.id(), &facts)
         .await?;
     let script = tmp.path().join("s.txt");

@@ -1574,6 +1574,7 @@ fn a_list_a_key_came_after_is_not_shown_and_a_refused_opening_keeps_this_session
     assert_eq!(rig.pick(&[2], 0), session(2));
     rig.chat.opened(Err(SessionError::Locked {
         session: session(2),
+        holder: None,
     }));
     assert!(
         rig.draw().contains("locked: session"),
@@ -2833,6 +2834,7 @@ fn a_failed_read_ends_a_waiting_edit_with_its_row_and_the_edit_s_branch_never_go
     assert!(rig.chat.actions().is_empty(), "the edit waits for the read");
     rig.chat.refreshed(Err(SessionError::Locked {
         session: session(1),
+        holder: None,
     }));
     let actions = rig.chat.actions();
     assert!(actions.is_empty(), "no branch after the row: {actions:?}");
@@ -3090,6 +3092,7 @@ fn a_refused_switch_gives_what_was_typed_behind_it_back_as_a_draft() {
     rig.key(Key::plain(KeyCode::Enter));
     rig.chat.move_done(Err(SessionError::Locked {
         session: session(1),
+        holder: None,
     }));
     let actions = rig.chat.actions();
     assert!(
@@ -3111,6 +3114,7 @@ fn a_refused_opening_gives_what_was_typed_while_it_opened_back_as_a_draft() {
     rig.key(Key::plain(KeyCode::Enter));
     rig.chat.opened(Err(SessionError::Locked {
         session: session(2),
+        holder: None,
     }));
     let actions = rig.chat.actions();
     assert!(
@@ -3185,6 +3189,7 @@ fn keys_held_for_a_list_go_with_it_when_it_cannot_be_read_and_a_key_that_types_w
     rig.key(Key::plain(KeyCode::Up));
     rig.chat.listed(Err(SessionError::Locked {
         session: session(1),
+        holder: None,
     }));
     let text = rig.draw();
     assert!(
@@ -3333,6 +3338,7 @@ fn a_draft_gives_back_the_text_and_never_replays_a_quit_or_a_tree_key() {
         let prompts = if refused {
             rig.chat.move_done(Err(SessionError::Locked {
                 session: session(1),
+                holder: None,
             }));
             rig.prompts()
         } else {
@@ -3369,6 +3375,7 @@ fn a_draft_gives_back_the_text_and_never_replays_a_quit_or_a_tree_key() {
         rig.keyed("ab");
         rig.chat.move_done(Err(SessionError::Locked {
             session: session(1),
+            holder: None,
         }));
         let actions = rig.chat.actions();
         assert!(
@@ -3524,6 +3531,7 @@ fn a_tree_whose_first_read_failed_shows_why_and_an_empty_one_says_it_is_read() {
         }
         rig.chat.refreshed(Err(SessionError::Locked {
             session: session(1),
+            holder: None,
         }));
         if !key_first {
             rig.key(Key::ctrl('t'));
@@ -3542,6 +3550,7 @@ fn a_tree_whose_first_read_failed_shows_why_and_an_empty_one_says_it_is_read() {
     drop(rig.chat.actions());
     rig.chat.refreshed(Err(SessionError::Locked {
         session: session(1),
+        holder: None,
     }));
     drop(rig.send("x"));
     rig.key(Key::ctrl('t'));
@@ -3876,6 +3885,7 @@ fn typed_behind_a_refusal(sequence: &[Key], held: bool) -> String {
     let refuse = |rig: &mut Rig| {
         rig.chat.move_done(Err(SessionError::Locked {
             session: session(1),
+            holder: None,
         }));
         drop(rig.chat.actions());
     };
@@ -4048,16 +4058,19 @@ fn every_wake_moves_the_clock_to_its_instant_before_it_is_handled() {
         ("a refresh", || {
             Wake::Refreshed(Err(SessionError::Locked {
                 session: session(1),
+                holder: None,
             }))
         }),
         ("the list", || {
             Wake::Listed(Err(SessionError::Locked {
                 session: session(1),
+                holder: None,
             }))
         }),
         ("an opening", || {
             Wake::Opened(Err(SessionError::Locked {
                 session: session(1),
+                holder: None,
             }))
         }),
     ];
@@ -4278,6 +4291,7 @@ fn rig_with_an_unreadable_tree() -> Rig {
     drop(rig.chat.actions());
     rig.chat.refreshed(Err(SessionError::Locked {
         session: session(1),
+        holder: None,
     }));
     rig
 }

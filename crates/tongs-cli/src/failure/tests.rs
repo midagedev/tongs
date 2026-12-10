@@ -238,7 +238,10 @@ fn connect_failures() -> Vec<(Failure, Exit)> {
 fn session_failures() -> Vec<(Failure, Exit)> {
     vec![
         (
-            Failure::Session(SessionError::Locked { session: session() }),
+            Failure::Session(SessionError::Locked {
+                session: session(),
+                holder: None,
+            }),
             Exit::Internal,
         ),
         (
@@ -1115,8 +1118,18 @@ fn a_work_folder_refusal_names_the_flag_only_for_the_command_that_has_it() {
 fn a_session_that_is_held_is_try_again_whoever_holds_it_and_the_words_say_who() {
     for (error, who) in [
         (
-            SessionError::Locked { session: session() },
+            SessionError::Locked {
+                session: session(),
+                holder: None,
+            },
             "another client",
+        ),
+        (
+            SessionError::Locked {
+                session: session(),
+                holder: Some(4242),
+            },
+            "another client (process 4242)",
         ),
         (
             SessionError::HeldHere { session: session() },

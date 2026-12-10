@@ -1241,7 +1241,7 @@ fn a_reuse_fact_recorded_in_the_state_directory_prices_the_tree_without_the_flag
     use tongs_core::engine::Engine as _;
     use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
     use tongs_core::facts::EngineFacts;
-    use tongs_core::store::{DirStore, FactStore as _};
+    use tongs_core::store::{DirStore, FactStore as _, Holder};
 
     let dir = Tmp::new("facts")?;
     let (runtime, server) = fake(vec![Reply::text("First."), Reply::text("Second.")])?;
@@ -1249,7 +1249,7 @@ fn a_reuse_fact_recorded_in_the_state_directory_prices_the_tree_without_the_flag
     runtime.block_on(async {
         let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
         let facts = EngineFacts::from_flags(Some("live-append:1"), None)?;
-        DirStore::new(dir.0.join("state").join("sessions"))
+        DirStore::new(dir.0.join("state").join("sessions"), Holder::fixed(1))
             .write_facts(engine.id(), &facts)
             .await?;
         Res::Ok(())

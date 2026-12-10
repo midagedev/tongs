@@ -45,11 +45,14 @@ pub enum SessionError {
     Journal(JournalError),
     /// Another client has the session open.
     #[error(
-        "locked: session {session} is open in another client — close it there (`tongs sessions show` reads it)"
+        "locked: session {session} is open in another client{} — close it there (`tongs sessions show` reads it)",
+        crate::store::by(*.holder)
     )]
     Locked {
         /// The session.
         session: SessionId,
+        /// The pid the lock file names as the holder's, when it names one ([`crate::store::StoreError::Locked`]).
+        holder: Option<u32>,
     },
     /// This process holds the session's lock: a handle of it is still open in this process, or a command the process
     /// was starting still has a copy of the lock's descriptor for an instant.
@@ -135,8 +138,8 @@ impl From<JournalError> for SessionError {
     /// error stays as it is.
     fn from(error: JournalError) -> Self {
         match error {
-            JournalError::Store(crate::store::StoreError::Locked { session }) => {
-                Self::Locked { session }
+            JournalError::Store(crate::store::StoreError::Locked { session, holder }) => {
+                Self::Locked { session, holder }
             }
             JournalError::Store(crate::store::StoreError::HeldHere { session }) => {
                 Self::HeldHere { session }

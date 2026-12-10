@@ -10,7 +10,9 @@
 //! `connect` bounds the whole connect: name lookup, TCP and the TLS handshake. `first_byte` runs from the call until the
 //! first byte of the response *body* has arrived, connect time included; a server that holds its head back while it
 //! reads a long prompt, and one that sends its head early and its body late, are both waited for as long as it says.
-//! After that byte no limit is set here: the caller's cancellation token ends a stream that stalls.
+//! After that byte no limit is set here: the caller's cancellation token ends a stream that stalls. `drain` is the one
+//! wait after the answer: how long a finished stream waits for the body's closing bytes, so that its connection goes
+//! back to the pool.
 
 use std::error::Error;
 use std::fmt;
@@ -71,7 +73,7 @@ const ACCEPT_STREAM: &str = "text/event-stream";
 /// The media type of a chat stream.
 const EVENT_STREAM: &str = "text/event-stream";
 
-/// How long the client waits for a server, in two parts. See the module docs for what each covers.
+/// How long the client waits for a server, in three parts. See the module docs for what each covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timeouts {
     /// The longest the connect may take: name lookup, TCP, TLS handshake.
@@ -80,6 +82,9 @@ pub struct Timeouts {
     /// answers. Design §6.3's first-token limit is the run's, set from the engine's recorded prefill rate; this must
     /// never be the shorter of the two.
     pub first_byte: Duration,
+    /// How long a finished stream waits for the body's closing bytes after `[DONE]`, so that its connection goes back
+    /// to the pool. A body that does not end within it costs the next request a new connection, never an error.
+    pub drain: Duration,
 }
 
 impl Default for Timeouts {
@@ -92,6 +97,10 @@ impl Default for Timeouts {
             // (a cold 32k prompt on a laptop takes over a minute to read). So the ceiling is long, the wait is shown,
             // and the person cancels.
             first_byte: Duration::from_secs(600),
+            // PIN(2026-12-09): design value; a server ends the body right after `[DONE]`, microseconds on a LAN. One
+            // that
+            // is slower costs the next request a new connection, never an error.
+            drain: Duration::from_millis(100),
         }
     }
 }
@@ -337,7 +346,7 @@ impl Transport {
         let request = self.request(Method::POST, &self.chat_url, body, ACCEPT_STREAM);
         let started = Instant::now();
         match timeout(self.timeouts.first_byte, self.open_stream(request)).await {
-            Ok(opened) => opened.map(ChatStream::new),
+            Ok(opened) => opened.map(|body| ChatStream::new(body, self.timeouts.drain)),
             Err(_elapsed) => Err(too_slow(started)),
         }
     }

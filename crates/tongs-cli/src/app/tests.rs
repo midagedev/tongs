@@ -10,10 +10,12 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use tongs_core::store::Holder;
+
 use self::dir::TempDir;
 use super::input::{Input, STDIN_LIMIT};
 use super::project::NAME;
-use super::{Here, VERSION, execute, execute_with};
+use super::{Here, Process, VERSION, execute, execute_with};
 use crate::exit::Exit;
 use crate::state_dir::Os;
 
@@ -22,6 +24,11 @@ struct Ran {
     exit: Exit,
     out: String,
     err: String,
+}
+
+/// The process the tests run as: Linux's rules, and a holder that is the same on every run.
+fn process() -> Process {
+    Process::new(Os::Unix, Holder::fixed(1))
 }
 
 fn words(line: &str) -> Vec<OsString> {
@@ -38,7 +45,7 @@ fn run_with(line: &[OsString], vars: &[(&str, &str)]) -> Ran {
     let folder = TempDir::new("run-here");
     let here = || Ok(folder.path().to_path_buf());
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = execute(line, &env, &here, Os::Unix, &mut out, &mut err);
+    let exit = execute(line, &env, &here, process(), &mut out, &mut err);
     Ran {
         exit,
         out: String::from_utf8_lossy(&out).into_owned(),
@@ -63,7 +70,7 @@ fn run_input_in(line: &str, extra: &[&str], input: Input<'_>, here: Here<'_>) ->
     arguments.extend(extra.iter().map(OsString::from));
     let env = |name: &str| (name == "HOME").then(|| OsString::from("/home/test"));
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = execute_with(&arguments, &env, here, Os::Unix, input, &mut out, &mut err);
+    let exit = execute_with(&arguments, &env, here, process(), input, &mut out, &mut err);
     Ran {
         exit,
         out: String::from_utf8_lossy(&out).into_owned(),

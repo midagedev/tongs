@@ -23,11 +23,6 @@ use super::units::Tokens;
 // PIN(2026-12-09): design value; enough to see which field is wrong in a chat chunk, short enough for one line.
 const QUOTE_CHARS: usize = 120;
 
-/// How long a finished stream waits for the body's closing bytes, so that its connection goes back to the pool.
-// PIN(2026-12-09): design value; a server ends the body right after `[DONE]`, microseconds on a LAN. One that is slower
-// costs the next request a new connection, never an error.
-const DRAIN_GRACE: Duration = Duration::from_millis(100);
-
 /// The payload that ends a stream.
 const DONE: &[u8] = b"[DONE]";
 
@@ -459,14 +454,18 @@ pub(crate) fn already_read() -> OpenAiError {
 pub struct ChatStream {
     body: ResponseBody,
     phase: Phase,
+    /// How long a finished stream waits for the body's closing bytes ([`Timeouts::drain`](super::Timeouts::drain)).
+    drain: Duration,
 }
 
 impl ChatStream {
-    /// A stream over `body`, whose first bytes may already be read.
-    pub(crate) fn new(body: ResponseBody) -> Self {
+    /// A stream over `body`, whose first bytes may already be read, that waits `drain` for the body's end once the
+    /// answer is whole.
+    pub(crate) fn new(body: ResponseBody, drain: Duration) -> Self {
         Self {
             body,
             phase: Phase::Reading(Machine::default()),
+            drain,
         }
     }
 
@@ -508,7 +507,7 @@ impl ChatStream {
                     }
                 }
                 Phase::Finished(done) => {
-                    drain(&mut self.body).await;
+                    drain(&mut self.body, self.drain).await;
                     // The answer is whole whatever the body did after `[DONE]`.
                     let whole = moved_out(done);
                     self.phase = Phase::Spent;
@@ -563,9 +562,9 @@ fn moved_out(done: &mut Completion) -> Completion {
     }
 }
 
-/// Reads what follows `[DONE]` (the body's closing bytes), so the connection returns to the pool.
-async fn drain(body: &mut ResponseBody) {
-    let ended = timeout(DRAIN_GRACE, async {
+/// Reads what follows `[DONE]` (the body's closing bytes) for at most `grace`, so the connection returns to the pool.
+async fn drain(body: &mut ResponseBody, grace: Duration) {
+    let ended = timeout(grace, async {
         while let Ok(Some(_)) = body.chunk().await {}
     })
     .await;

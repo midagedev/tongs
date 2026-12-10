@@ -23,7 +23,10 @@ use tongs_core::entry::{
 use tongs_core::ids::{EntryId, RandomIds, SessionId};
 use tongs_core::journal::{Journal, JournalError, Repair, RepairedCall};
 use tongs_core::projection::{Projection, ProjectionError};
-use tongs_core::store::{DirStore, Durability, MemStore, Store, StoreError, StoreLock, StoreOp};
+use tongs_core::store::{
+    DirStore, Durability, FIRST_LINE_MAX, Holder, HolderToken, MemStore, Store, StoreError,
+    StoreLock, StoreOp,
+};
 use tongs_core::tree::TreeError;
 use tongs_core::units::Bytes;
 use tongs_core::wire::WireProfile;
@@ -47,7 +50,8 @@ fn started(entry: EntryId, call: &str) -> EntryBody {
 /// A store of each kind; the `TempDir` keeps a `DirStore`'s root alive.
 fn stores() -> Vec<(&'static str, Arc<dyn Store>, Option<TempDir>)> {
     let dir = TempDir::new();
-    let on_disk: Arc<dyn Store> = Arc::new(DirStore::new(dir.path().join("sessions")));
+    let on_disk: Arc<dyn Store> =
+        Arc::new(DirStore::new(dir.path().join("sessions"), Holder::fixed(1)));
     vec![
         ("MemStore", Arc::new(MemStore::new()), None),
         ("DirStore", on_disk, Some(dir)),
@@ -385,7 +389,7 @@ async fn a_torn_last_line_is_cut_at_every_byte_on_disk() {
     let dir = TempDir::new();
     torn_last_line_on(
         "DirStore",
-        Arc::new(DirStore::new(dir.path().join("sessions"))),
+        Arc::new(DirStore::new(dir.path().join("sessions"), Holder::fixed(1))),
     )
     .await;
 }
@@ -899,7 +903,8 @@ async fn a_settle_dropped_at_its_repair_leaves_the_journal_unsettled_until_a_set
 #[tokio::test(flavor = "multi_thread")]
 async fn on_disk_a_dropped_append_already_on_the_pool_lands_whole_before_the_next_operation() {
     let dir = TempDir::new();
-    let store: Arc<dyn Store> = Arc::new(DirStore::new(dir.path().join("sessions")));
+    let store: Arc<dyn Store> =
+        Arc::new(DirStore::new(dir.path().join("sessions"), Holder::fixed(1)));
     for round in 0..20 {
         let mut p = PathBuilder::new();
         let root = p.path(header("s"));
@@ -937,27 +942,43 @@ async fn on_disk_a_dropped_append_already_on_the_pool_lands_whole_before_the_nex
     }
 }
 
+/// A second handle on `store` that is another client's: for a `DirStore`, a store over the same directory whose holder
+/// is
+/// another process's (the same pid, as two containers over one state directory have, and another token); a `MemStore`
+/// has one process's handles only and cannot tell holders apart, so its other client is the same store.
+fn another_client(store: &Arc<dyn Store>, dir: Option<&TempDir>, holder: Holder) -> Arc<dyn Store> {
+    dir.map_or_else(
+        || Arc::clone(store),
+        |dir| Arc::new(DirStore::new(dir.path().join("sessions"), holder)),
+    )
+}
+
 #[tokio::test]
 async fn a_session_open_elsewhere_is_locked_and_still_viewable() {
-    for (name, store, _dir) in stores() {
+    for (name, store, dir) in stores() {
         let mut p = PathBuilder::new();
         let journal = Journal::create(Arc::clone(&store), session(1), p.path(header("s")))
             .await
             .unwrap();
-        let second = Journal::open(Arc::clone(&store), session(1), &p.clock, &p.ids).await;
-        // Re-pinned 2026-12-11 (tongs76, design §3.5): the lock file of a `DirStore` names the process that took the
-        // lock, and this second open is this process's, so its refusal says `held_here`; a `MemStore` has no file to
-        // name a holder in and keeps `locked`. Each store's answer is pinned exactly, where one answer stood for both.
-        let refused = match name {
-            "DirStore" => matches!(
-                second,
-                Err(JournalError::Store(StoreError::HeldHere { .. }))
-            ),
-            _ => matches!(second, Err(JournalError::Store(StoreError::Locked { .. }))),
-        };
+        // Another holder, with the pid of the first: its token is what tells them apart.
+        let elsewhere = another_client(
+            &store,
+            dir.as_ref(),
+            Holder::new(1, HolderToken::from_bytes([2; 16])),
+        );
+        let second = Journal::open(Arc::clone(&elsewhere), session(1), &p.clock, &p.ids).await;
+        // Re-pinned 2026-12-11 (tongs80; design §3.5): the test was named for another client and ran this process's
+        // own, which the lock file named by its pid. A `DirStore` over the same directory with another holder is
+        // another
+        // client, and its refusal is `locked`, with the holder's pid, whatever its own pid is; a `MemStore` cannot tell
+        // holders apart and says `locked` with no pid.
+        let want_pid = dir.as_ref().map(|_| 1);
         assert!(
-            refused,
-            "{name}: a second open is refused, by the store's own word for who holds it, got {second:?}"
+            matches!(
+                &second,
+                Err(JournalError::Store(StoreError::Locked { holder, .. })) if *holder == want_pid
+            ),
+            "{name}: another client's open is refused as locked, naming the holder's pid when the store knows it, got {second:?}"
         );
         let view = Journal::view(store.as_ref(), session(1)).await.unwrap();
         assert_eq!(
@@ -967,11 +988,35 @@ async fn a_session_open_elsewhere_is_locked_and_still_viewable() {
         );
         drop(journal);
         assert!(
-            Journal::open(Arc::clone(&store), session(1), &p.clock, &p.ids)
+            Journal::open(Arc::clone(&elsewhere), session(1), &p.clock, &p.ids)
                 .await
                 .is_ok(),
             "{name}: the lock goes with the journal that held it"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_session_open_through_another_handle_of_the_same_process_is_held_here() {
+    for (name, store, dir) in stores() {
+        let mut p = PathBuilder::new();
+        let journal = Journal::create(Arc::clone(&store), session(1), p.path(header("s")))
+            .await
+            .unwrap();
+        // The process's one holder, given to a second store over the same directory: this process's second handle.
+        let sibling = another_client(&store, dir.as_ref(), Holder::fixed(1));
+        let second = Journal::open(sibling, session(1), &p.clock, &p.ids).await;
+        let held_here = matches!(
+            second,
+            Err(JournalError::Store(StoreError::HeldHere { .. }))
+        );
+        let locked = matches!(second, Err(JournalError::Store(StoreError::Locked { .. })));
+        assert!(
+            // A `MemStore` cannot tell holders apart, so every handle of it is another client's.
+            if dir.is_some() { held_here } else { locked },
+            "{name}: the holder is this process's, so a `DirStore` says held_here and a `MemStore` locked, got {second:?}"
+        );
+        drop(journal);
     }
 }
 
@@ -1192,7 +1237,7 @@ async fn the_store_lists_its_sessions_in_id_order() {
             "{name}: a taken id is refused, got {again:?}"
         );
     }
-    let missing = DirStore::new(TempDir::new().path().join("never-made"));
+    let missing = DirStore::new(TempDir::new().path().join("never-made"), Holder::fixed(1));
     assert_eq!(
         missing.list().await.unwrap(),
         vec![],
@@ -1224,6 +1269,21 @@ fn every_store_tree_and_journal_error_names_itself_and_a_next_step() {
         .to_string(),
         StoreError::Locked {
             session: session(1),
+            holder: None,
+        }
+        .to_string(),
+        StoreError::Locked {
+            session: session(1),
+            holder: Some(4242),
+        }
+        .to_string(),
+        StoreError::HeldHere {
+            session: session(1),
+        }
+        .to_string(),
+        StoreError::FirstLineTooLong {
+            session: session(1),
+            bound: Bytes::new(16),
         }
         .to_string(),
         StoreError::BadLength {
@@ -1369,6 +1429,38 @@ async fn the_folder_of_a_session_is_read_from_its_first_line_alone_on_every_stor
                 Err(JournalError::Store(StoreError::NotFound { .. }))
             ),
             "{name}: no journal at all"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_first_line_past_the_bound_is_refused_by_name_on_every_store() {
+    let bound = usize::try_from(FIRST_LINE_MAX.get()).unwrap();
+    let recording = Arc::new(Recording::default());
+    let mut stores = stores();
+    stores.push(("default", Arc::clone(&recording) as Arc<dyn Store>, None));
+    for (name, store, _dir) in stores {
+        // One byte over the bound, newline or not: nothing tongs wrote.
+        let mut over = vec![b'x'; bound];
+        over.push(b'\n');
+        store.create(&session(1), &over).await.unwrap();
+        let refused = Journal::folder(store.as_ref(), session(1)).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(JournalError::Store(StoreError::FirstLineTooLong { bound: named, .. }))
+                    if *named == FIRST_LINE_MAX
+            ),
+            "{name}: a first line of the bound and a newline is over it, refused with the bound: {refused:?}"
+        );
+        // Exactly the bound, its newline included: read, and then refused as the entry it is not.
+        let mut within = vec![b'x'; bound - 1];
+        within.push(b'\n');
+        store.create(&session(2), &within).await.unwrap();
+        let read = Journal::folder(store.as_ref(), session(2)).await;
+        assert!(
+            matches!(&read, Err(JournalError::Format(_))),
+            "{name}: a first line of exactly the bound is read, and fails as an entry, not as too long: {read:?}"
         );
     }
 }

@@ -11,7 +11,7 @@ use tongs_core::entry::HeadName;
 use tongs_core::facts::{EngineFacts, Tenancy};
 use tongs_core::ids::RandomIds;
 use tongs_core::run::{Harness, HarnessConfig, Session, SessionSpec, UserInput};
-use tongs_core::store::DirStore;
+use tongs_core::store::{DirStore, Holder};
 use tongs_fake::{FakeServer, Profile, Reply};
 use tongs_tui::{Held, Msg, Price, UiEvent};
 
@@ -67,7 +67,7 @@ async fn no_turns(dir: &Dir, reuse: Option<&str>, more: &[&str]) -> (Session, Fa
         .await
         .unwrap();
     let id = engine.id().clone();
-    let store = Arc::new(DirStore::new(dir.0.join("sessions")));
+    let store = Arc::new(DirStore::new(dir.0.join("sessions"), Holder::fixed(1)));
     let harness = Harness::new(
         HarnessConfig::new(Arc::clone(&store) as _, Arc::new(RandomIds::new().unwrap()))
             .engine(Arc::new(engine))

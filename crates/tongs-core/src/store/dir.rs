@@ -1,5 +1,9 @@
 //! [`DirStore`]: one directory a session, `<root>/<session id>/journal.jsonl` and `lock` (design §3.5).
 //!
+//! A session's `lock` file holds the record of the [`Holder`] that took the lock last (`<pid> <token>`), so that a
+//! refused
+//! take says whether the lock is held by this store's own holder, which is this process, or by another.
+//!
 //! File work runs on tokio's blocking pool (R19). Each session has a gate, an async mutex whose owned guard moves
 //! into the blocking task: a task holds it until its file work is done, even when the future that started it was
 //! dropped, and the next operation on that session waits for it. So a dropped append is whole before any later
@@ -16,7 +20,10 @@ use tokio::sync::Mutex as Gate;
 
 use ring::digest::{SHA256, digest};
 
-use super::{Durability, FactStore, Store, StoreError, StoreLock, StoreOp};
+use super::{
+    Durability, FIRST_LINE_MAX, FactStore, Holder, Store, StoreError, StoreLock, StoreOp,
+    first_line_within_bound,
+};
 use crate::BoxFuture;
 use crate::engine::EngineId;
 use crate::facts::EngineFacts;
@@ -39,16 +46,24 @@ const FACTS: &str = "facts";
 pub struct DirStore {
     /// The directory that holds one directory a session.
     root: PathBuf,
+    /// What this process calls itself in a lock file: written when this store takes a lock, and what a refused take
+    /// compares the file's holder with.
+    holder: Holder,
     /// Each session's gate, made on first use (R9: shared by every task of the store).
     gates: Mutex<BTreeMap<SessionId, Arc<Gate<()>>>>,
 }
 
 impl DirStore {
-    /// A store under `root`. Nothing is read or made until the first operation.
+    /// A store under `root` whose locks name `holder`: the process's one holder, made at the top of its `main` and
+    /// given
+    /// to every store it opens, so that a lock one of them took is this process's to the others. Nothing is read or
+    /// made
+    /// until the first operation.
     #[must_use]
-    pub fn new(root: impl Into<PathBuf>) -> Self {
+    pub fn new(root: impl Into<PathBuf>, holder: Holder) -> Self {
         Self {
             root: root.into(),
+            holder,
             gates: Mutex::new(BTreeMap::new()),
         }
     }
@@ -143,31 +158,45 @@ fn create_session(root: &Path, id: SessionId, lines: &[u8]) -> Result<(), StoreE
     sync_dir(root).map_err(at(root))
 }
 
-/// Writes this process's id into the lock file whose lock `file` just took, so that a refusal can say who holds it. The
-/// file keeps the id after the lock is let go: the id of the last process that held it.
-fn record_holder(file: &mut File) -> io::Result<()> {
+/// Writes `holder`'s record into the lock file whose lock `file` just took, so that a refusal can say who holds it. The
+/// file keeps the record after the lock is let go: it names the holder that took the lock last, and that is what lets a
+/// copy of the descriptor in a child between `fork` and `exec` be told apart from another client. In the instant
+/// between
+/// another holder's take and its write the file still names the holder before it, and a refusal read then names that
+/// one; the instant is the two calls below.
+fn record_holder(file: &mut File, holder: Holder) -> io::Result<()> {
     file.set_len(0)?;
-    file.write_all(std::process::id().to_string().as_bytes())
+    file.write_all(holder.record().as_bytes())
 }
 
-/// The refusal of a lock another description holds: [`StoreError::HeldHere`] when the file names this process as the
-/// last that took it, else [`StoreError::Locked`]. A process holds the lock through a handle it dropped only while a
-/// child it was starting has a copy of the descriptor (a `fork` keeps every descriptor until the child's `exec`), and
-/// then the file still names it. A file that cannot be read (another process is writing it, or the platform locks the
-/// bytes against other readers) or does not hold an id names nobody, and the refusal keeps the words that say another
-/// client: it is never `HeldHere` on a guess.
-fn refusal(file: &mut File, id: SessionId) -> StoreError {
-    let mut text = String::new();
-    // R4 reason: a holder that cannot be read is an unknown holder, which `Locked` says.
-    let named = file
-        .read_to_string(&mut text)
-        .ok()
-        .and_then(|_| text.trim().parse::<u32>().ok());
-    if named == Some(std::process::id()) {
-        StoreError::HeldHere { session: id }
-    } else {
-        StoreError::Locked { session: id }
+/// The refusal of a lock another description holds: [`StoreError::HeldHere`] when the file names `ours`, this process's
+/// holder, as the last that took it, else [`StoreError::Locked`] with the holder's pid when the file names one. A
+/// process
+/// holds the lock through a handle it dropped only while a child it was starting has a copy of the descriptor (a `fork`
+/// keeps every descriptor until the child's `exec`), and then the file still names it. A file that does not name a
+/// holder (empty, cut short, from an earlier build, not a record, too long, or unreadable: [`Holder::read`]) names
+/// nobody, and the refusal keeps the words that say another client: it is never `HeldHere` on a guess. The read is
+/// bounded.
+fn refusal(file: &mut File, id: SessionId, ours: Holder) -> StoreError {
+    match Holder::read(file) {
+        Ok(theirs) if theirs.token() == ours.token() => StoreError::HeldHere { session: id },
+        Ok(theirs) => StoreError::Locked {
+            session: id,
+            holder: Some(theirs.pid()),
+        },
+        Err(_unnamed) => StoreError::Locked {
+            session: id,
+            holder: None,
+        },
     }
+}
+
+/// The first line of `source` with its newline, or all of it when it has none; reads at most one byte past
+/// [`FIRST_LINE_MAX`], so a file with no line end is not held whole.
+fn first_line_of(source: impl Read) -> io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    BufReader::new(source.take(FIRST_LINE_MAX.get() + 1)).read_until(b'\n', &mut line)?;
+    Ok(line)
 }
 
 impl Store for DirStore {
@@ -197,11 +226,8 @@ impl Store for DirStore {
         Box::pin(self.blocking(Some(id), StoreOp::Read, move || {
             let error = io_error(StoreOp::Read, &path, id);
             let file = File::open(&path).map_err(error)?;
-            let mut line = Vec::new();
-            BufReader::new(file)
-                .read_until(b'\n', &mut line)
-                .map_err(io_error(StoreOp::Read, &path, id))?;
-            Ok(line)
+            let line = first_line_of(file).map_err(io_error(StoreOp::Read, &path, id))?;
+            first_line_within_bound(id, line)
         }))
     }
 
@@ -252,7 +278,7 @@ impl Store for DirStore {
     }
 
     fn lock<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<StoreLock, StoreError>> {
-        let (path, id) = (self.session_dir(id).join(LOCK), *id);
+        let (path, id, holder) = (self.session_dir(id).join(LOCK), *id, self.holder);
         Box::pin(self.blocking(Some(id), StoreOp::Lock, move || {
             let error = || io_error(StoreOp::Lock, &path, id);
             let mut file = OpenOptions::new()
@@ -262,10 +288,10 @@ impl Store for DirStore {
                 .map_err(error())?;
             match file.try_lock() {
                 Ok(()) => {
-                    record_holder(&mut file).map_err(error())?;
+                    record_holder(&mut file, holder).map_err(error())?;
                     Ok(StoreLock::new(file))
                 }
-                Err(TryLockError::WouldBlock) => Err(refusal(&mut file, id)),
+                Err(TryLockError::WouldBlock) => Err(refusal(&mut file, id, holder)),
                 Err(TryLockError::Error(source)) => Err(error()(source)),
             }
         }))
@@ -326,8 +352,9 @@ fn facts_error(op: StoreOp, path: &Path) -> impl FnOnce(io::Error) -> StoreError
 }
 
 /// Replaces the file at `path` with `bytes`: written under a temporary name in the same directory, synced, renamed
-/// over it, the directory synced.
-fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+/// over it, the directory synced. The name carries `holder`'s pid and token, so two processes that replace one file at
+/// once, a pid they share included, write two temporary files and not one.
+fn replace_file(path: &Path, bytes: &[u8], holder: Holder) -> Result<(), StoreError> {
     let at = |path: &Path| facts_error(StoreOp::WriteFacts, path);
     let dir = path.parent().unwrap_or(path);
     fs::create_dir_all(dir).map_err(at(dir))?;
@@ -335,7 +362,11 @@ fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    let temporary = dir.join(format!("{TEMPORARY}{}-{name}", std::process::id()));
+    let temporary = dir.join(format!(
+        "{TEMPORARY}{}-{}-{name}",
+        holder.pid(),
+        holder.token()
+    ));
     let mut file = File::create(&temporary).map_err(at(&temporary))?;
     file.write_all(bytes).map_err(at(&temporary))?;
     file.sync_all().map_err(at(&temporary))?;
@@ -369,9 +400,12 @@ impl FactStore for DirStore {
         engine: &'a EngineId,
         facts: &'a EngineFacts,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        let (path, bytes) = (self.facts_path(engine), facts.to_file(engine));
+        let (path, bytes, holder) = (self.facts_path(engine), facts.to_file(engine), self.holder);
         Box::pin(self.blocking(None, StoreOp::WriteFacts, move || {
-            replace_file(&path, &bytes)
+            replace_file(&path, &bytes, holder)
         }))
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::{Durability, FactStore, Store, StoreError, StoreLock};
+use super::{Durability, FactStore, Store, StoreError, StoreLock, first_line_within_bound};
 use crate::BoxFuture;
 use crate::engine::EngineId;
 use crate::facts::EngineFacts;
@@ -105,7 +105,8 @@ impl Store for MemStore {
         Box::pin(async move {
             self.with(id, |journal| {
                 let end = super::first_line_len(&journal.bytes);
-                Ok(journal.bytes.get(..end).unwrap_or_default().to_vec())
+                let line = journal.bytes.get(..end).unwrap_or_default().to_vec();
+                first_line_within_bound(*id, line)
             })
         })
     }
@@ -150,7 +151,12 @@ impl Store for MemStore {
         Box::pin(async move {
             self.with(id, |journal| {
                 if journal.locked {
-                    return Err(StoreError::Locked { session: *id });
+                    // Every handle of a `MemStore` is one process's, so there is no other holder to name or to tell
+                    // from this one: a second take is `Locked`, with no pid.
+                    return Err(StoreError::Locked {
+                        session: *id,
+                        holder: None,
+                    });
                 }
                 journal.locked = true;
                 Ok(())

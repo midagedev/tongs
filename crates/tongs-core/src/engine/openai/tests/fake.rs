@@ -441,6 +441,7 @@ async fn a_server_that_goes_quiet_before_the_body_times_out_on_the_first_byte() 
         Timeouts {
             connect: GENEROUS,
             first_byte: Duration::from_millis(200),
+            ..Timeouts::default()
         },
     )?;
     let started = std::time::Instant::now();

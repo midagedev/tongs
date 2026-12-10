@@ -25,7 +25,7 @@ use tongs_core::engine::{Engine, ModelName};
 use tongs_core::facts::{EngineFacts, Tenancy};
 use tongs_core::ids::RandomIds;
 use tongs_core::run::{Harness, HarnessConfig, SessionSpec};
-use tongs_core::store::DirStore;
+use tongs_core::store::{DirStore, Holder};
 
 use self::current::Current;
 use self::input::{Input, Prompt};
@@ -52,17 +52,36 @@ pub(crate) type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 /// is `main`'s, as for [`Env`] (R18), so that a test hands in the folder it made and not the folder it was started in.
 pub(crate) type Here<'a> = &'a dyn Fn() -> io::Result<PathBuf>;
 
+/// What this process is, read once at the top of `main` and handed down (R18: only the CLI reads a process's inputs):
+/// the platform whose rules place the state, and the holder the process names itself as in a session's lock file, so
+/// that
+/// a lock one of its stores took is this process's to every other store of it and no other process's.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Process {
+    /// The platform.
+    pub(crate) os: Os,
+    /// The process's name in lock files.
+    pub(crate) holder: Holder,
+}
+
+impl Process {
+    /// A process on platform `os` that calls itself `holder`.
+    pub(crate) const fn new(os: Os, holder: Holder) -> Self {
+        Self { os, holder }
+    }
+}
+
 /// Runs the command on its arguments (without the program name), writing the answer to `out` and, with `--events`,
 /// the event log to `err`. A failure is written to `err` as `tongs: <failure>`. The standard input is this process's.
 pub(crate) fn execute(
     arguments: &[OsString],
     env: Env<'_>,
     here: Here<'_>,
-    os: Os,
+    process: Process,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Exit {
-    execute_with(arguments, env, here, os, Input::host(), out, err)
+    execute_with(arguments, env, here, process, Input::host(), out, err)
 }
 
 /// [`execute`] with the standard input handed in, so that a test runs a prompt without a process's real input.
@@ -70,26 +89,29 @@ pub(crate) fn execute_with(
     arguments: &[OsString],
     env: Env<'_>,
     here: Here<'_>,
-    os: Os,
+    process: Process,
     input: Input<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Exit {
-    match command(arguments, env, here, os, input, out, err) {
+    match command(arguments, env, here, process, input, out, err) {
         Ok(exit) => exit,
-        Err(failure) => {
-            // R4 reason: if standard error itself is closed there is nowhere to say so; the exit code still tells.
-            writeln!(err, "tongs: {failure}").ok();
-            failure.exit()
-        }
+        Err(failure) => refuse(&failure, err),
     }
+}
+
+/// Writes `failure` to `err` as `tongs: <failure>` and gives the exit code it ends the process with.
+pub(crate) fn refuse(failure: &Failure, err: &mut dyn Write) -> Exit {
+    // R4 reason: if standard error itself is closed there is nowhere to say so; the exit code still tells.
+    writeln!(err, "tongs: {failure}").ok();
+    failure.exit()
 }
 
 fn command(
     arguments: &[OsString],
     env: Env<'_>,
     here: Here<'_>,
-    os: Os,
+    process: Process,
     input: Input<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -101,10 +123,12 @@ fn command(
         Command::Help(Topic::Chat) => help::chat(VERSION),
         Command::Help(Topic::Sessions) => help::sessions(VERSION),
         Command::Help(Topic::Config) => help::config(VERSION),
-        Command::Run(args) => return run(&args, env, here, os, input, out, err).map(|()| Exit::Ok),
-        Command::Chat(args) => return chat::chat(&args, env, here, os, out),
-        Command::Sessions(args) => return sessions::list(&args, env, here, os, out),
-        Command::Config(args) => return config::show(&args, env, here, os, out),
+        Command::Run(args) => {
+            return run(&args, env, here, process, input, out, err).map(|()| Exit::Ok);
+        }
+        Command::Chat(args) => return chat::chat(&args, env, here, process, out),
+        Command::Sessions(args) => return sessions::list(&args, env, here, process, out),
+        Command::Config(args) => return config::show(&args, env, here, process.os, out),
     };
     out.write_all(text.as_bytes()).map_err(Failure::Output)?;
     Ok(Exit::Ok)
@@ -236,11 +260,12 @@ fn run(
     args: &RunArgs,
     env: Env<'_>,
     here: Here<'_>,
-    os: Os,
+    process: Process,
     input: Input<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), Failure> {
+    let Process { os, holder } = process;
     let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
         .map_err(Failure::ConfigFile)?;
     // Before the script is read: the flag is required unless the environment or an engine gives the address.
@@ -268,7 +293,7 @@ fn run(
         let id = engine.id().clone();
         let journal = state.join(SESSIONS);
         // One directory holds the journals and the facts a probe records; the run reads both.
-        let store = Arc::new(DirStore::new(&journal));
+        let store = Arc::new(DirStore::new(&journal, holder));
         let ids = RandomIds::new().map_err(Failure::Ids)?;
         let harness = Harness::new(
             HarnessConfig::new(Arc::clone(&store) as _, Arc::new(ids))

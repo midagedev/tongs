@@ -9,7 +9,7 @@ use tongs_core::clock::FixedClock;
 use tongs_core::entry::{Entry, EntryBody, HeaderEntry, Origin, UserEntry, Why};
 use tongs_core::ids::{Ids as _, SeqIds};
 use tongs_core::journal::Journal;
-use tongs_core::store::{DirStore, Durability, MemStore, Store, StoreError, StoreLock};
+use tongs_core::store::{DirStore, Durability, Holder, MemStore, Store, StoreError, StoreLock};
 use tongs_core::tree::{Listed, SessionCard};
 use tongs_core::units::{Bytes, UnixMillis};
 use tongs_core::wire::WireProfile;
@@ -425,7 +425,12 @@ async fn a_journal_that_cannot_be_read_is_the_opens_named_failure_and_not_a_pass
         ("a journal with no whole line", empty, Exit::CantCreate),
         ("no journal at all", id(8), Exit::Usage),
     ] {
-        let refused = belongs_here(&DirStore::new(&sessions), session, &here()).await;
+        let refused = belongs_here(
+            &DirStore::new(&sessions, Holder::fixed(1)),
+            session,
+            &here(),
+        )
+        .await;
         assert!(
             matches!(refused, Err(Failure::Open(_))),
             "{what}: the check cannot say the session belongs here, so the open's own refusal is the answer: {refused:?}"

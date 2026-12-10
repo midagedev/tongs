@@ -16,19 +16,19 @@ use tongs_core::entry::{Folder, Standing};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
 use tongs_core::run::SessionError;
-use tongs_core::store::{DirStore, Store};
+use tongs_core::store::{DirStore, Holder, Store};
 use tongs_core::tree::{Listed, SessionCard};
 use tongs_core::workfolder::WorkFolder;
 
 pub(crate) use self::admitted::{Admitted, Refused};
 use crate::app::current::Current;
-use crate::app::{Env, Here, SESSIONS};
+use crate::app::{Env, Here, Process, SESSIONS};
 use crate::args::SessionsArgs;
 use crate::chat;
 use crate::exit::Exit;
 use crate::failure::Failure;
 use crate::printed::inert;
-use crate::state_dir::{self, Os};
+use crate::state_dir;
 
 /// The title of a session nothing was asked in yet.
 pub(crate) const NOTHING_ASKED: &str = "(nothing asked yet)";
@@ -53,9 +53,10 @@ pub(crate) fn list(
     args: &SessionsArgs,
     env: Env<'_>,
     here: Here<'_>,
-    os: Os,
+    process: Process,
     out: &mut dyn Write,
 ) -> Result<Exit, Failure> {
+    let Process { os, holder } = process;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
     let current = Current::read(here);
@@ -68,7 +69,7 @@ pub(crate) fn list(
         .enable_all()
         .build()
         .map_err(Failure::Runtime)?;
-    let listed = runtime.block_on(read(&state.join(SESSIONS)))?;
+    let listed = runtime.block_on(read(&state.join(SESSIONS), holder))?;
     for session in listed.iter().filter(|listed| is_listed(listed)) {
         writeln!(out, "{}", line(session, &viewpoint)).map_err(Failure::Output)?;
     }
@@ -165,8 +166,8 @@ pub(crate) async fn belongs_here(
 }
 
 /// Every session of the journals under `root`, with its card or why it could not be read.
-pub(crate) async fn read(root: &Path) -> Result<Vec<Listed>, Failure> {
-    let store = DirStore::new(root);
+pub(crate) async fn read(root: &Path, holder: Holder) -> Result<Vec<Listed>, Failure> {
+    let store = DirStore::new(root, holder);
     let ids = store.list().await.map_err(Failure::List)?;
     let mut listed = Vec::with_capacity(ids.len());
     for session in ids {

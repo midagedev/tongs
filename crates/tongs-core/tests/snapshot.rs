@@ -19,12 +19,12 @@ use tongs_core::entry::{HeadName, Kind};
 use tongs_core::facts::EngineFacts;
 use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::run::{Harness, HarnessConfig, Session};
-use tongs_core::store::{DirStore, Store};
+use tongs_core::store::{DirStore, Holder, Store};
 
 /// A harness over a `DirStore` in `dir`, and a session in it of one turn with a call and its answer that no `Session`
 /// has locked before this open: the journal is stored whole, never made through a session that was then dropped.
 async fn opened(dir: &TempDir) -> (Harness, SessionId, Session) {
-    let store = Arc::new(DirStore::new(dir.path().join("sessions")));
+    let store = Arc::new(DirStore::new(dir.path().join("sessions"), Holder::fixed(1)));
     let mut p = PathBuilder::new();
     let entries = [
         p.path(header("s")),

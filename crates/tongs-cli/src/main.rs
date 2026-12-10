@@ -30,6 +30,11 @@ use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use tongs_core::store::Holder;
+
+use crate::app::Process;
+use crate::failure::Failure;
+
 /// The environment, read in one place (R18: the CLI alone reads the process's inputs).
 #[expect(
     clippy::disallowed_methods,
@@ -44,17 +49,27 @@ fn here() -> io::Result<PathBuf> {
     std::env::current_dir()
 }
 
+/// This process's name in session lock files, made once from its pid and the operating system's randomness: the pid and
+/// the random source are process inputs, read here and nowhere else (R18).
+fn holder() -> Result<Holder, Failure> {
+    Holder::random(std::process::id()).map_err(Failure::Ids)
+}
+
 /// Reads the arguments, runs the command and turns its end into an exit code.
 fn main() -> ExitCode {
     // `args_os`, unlike `args`, cannot panic on a non-UTF-8 argument.
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let exit = app::execute(
-        &arguments,
-        &var,
-        &here,
-        state_dir::Os::host(),
-        &mut io::stdout().lock(),
-        &mut io::stderr().lock(),
-    );
+    let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
+    let exit = match holder() {
+        Ok(holder) => app::execute(
+            &arguments,
+            &var,
+            &here,
+            Process::new(state_dir::Os::host(), holder),
+            &mut out,
+            &mut err,
+        ),
+        Err(failure) => app::refuse(&failure, &mut err),
+    };
     ExitCode::from(exit.code())
 }

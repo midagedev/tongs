@@ -357,7 +357,7 @@ async fn a_session_open_elsewhere_is_locked() {
     let rig = rig().build(vec![]);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     let error = rig.harness.open_session(&session.id()).await.unwrap_err();
-    assert!(matches!(error, SessionError::Locked { session: id } if id == session.id()));
+    assert!(matches!(error, SessionError::Locked { session: id, .. } if id == session.id()));
     assert!(error.to_string().starts_with("locked: "));
     drop(session);
     let id = rig.store.list().await.unwrap()[0];

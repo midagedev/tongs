@@ -43,7 +43,7 @@ use tongs_core::engine::openai::OpenAi;
 use tongs_core::engine::{Engine, EngineId};
 use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::run::{Harness, HarnessConfig, Session, SessionSpec, Toolset};
-use tongs_core::store::DirStore;
+use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{LocalExecutor, SchemaSubset, ShellConfig, ShellEnv, Toolbox};
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{Held, Motion, Theme};
@@ -54,14 +54,14 @@ pub(crate) use map::under_home;
 use self::resume::Resume;
 use crate::app::current::Current;
 use crate::app::project::Project;
-use crate::app::{Env, Here, SESSIONS, engine_config};
+use crate::app::{Env, Here, Process, SESSIONS, engine_config};
 use crate::args::{ChatArgs, Opening, Placing, ProjectFile};
 use crate::config::{self, Setting};
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
 use crate::printed::Shell;
 use crate::sessions::{self, Admitted};
-use crate::state_dir::{self, Os};
+use crate::state_dir;
 
 /// The variables a `shell` command gets, where set (design §7.5): never the whole environment.
 #[cfg(not(windows))]
@@ -221,15 +221,16 @@ fn work_folder(given: Option<&Path>, here: Here<'_>) -> Result<Chosen, Failure> 
 
 /// How the chat's session begins, with what that needs, settled before the terminal is taken.
 enum Start {
-    /// A new session, whose header's system text the project file may give.
-    New(Project),
+    /// A new session in the work folder, whose header's system text the project file may give.
+    New(Project, WorkFolder),
     /// A session saved before, admitted to the work folder: its header is in its journal and is not made again, so no
     /// project file is read for it and this variant has nowhere to hold one.
     Reopen(Admitted),
 }
 
 /// How the session `opening` asks for begins: the project file read for a new one, the id parsed for a saved one and
-/// checked against `work`'s folder, the session of that folder `--continue` names found in `journal`.
+/// checked against `work`'s folder, the session of that folder `--continue` names found in `journal`, whose store names
+/// this process `holder`.
 ///
 /// # Errors
 ///
@@ -243,23 +244,28 @@ fn start(
     work: &WorkFolder,
     root: &Path,
     journal: &Path,
+    holder: Holder,
     runtime: &tokio::runtime::Runtime,
 ) -> Result<Start, Failure> {
     match opening {
         Opening::New => Project::read(project, root)
-            .map(Start::New)
+            .map(|project| Start::New(project, work.clone()))
             .map_err(Failure::ProjectFile),
         Opening::Resume { id, placing } => {
             let id = id.parse::<SessionId>().map_err(Failure::SessionId)?;
             match placing {
                 Placing::HereAnyway => Ok(Start::Reopen(Admitted::anyway(id, work))),
                 Placing::OnlyHere => runtime
-                    .block_on(sessions::belongs_here(&DirStore::new(journal), id, work))
+                    .block_on(sessions::belongs_here(
+                        &DirStore::new(journal, holder),
+                        id,
+                        work,
+                    ))
                     .map(Start::Reopen),
             }
         }
         Opening::Continue => {
-            let listed = runtime.block_on(sessions::read(journal))?;
+            let listed = runtime.block_on(sessions::read(journal, holder))?;
             sessions::latest(&listed, work).map(Start::Reopen)
         }
     }
@@ -270,13 +276,15 @@ impl Start {
     /// or opened with `--here`.
     const fn placing(&self) -> Placing {
         match self {
-            Self::New(_) => Placing::OnlyHere,
+            Self::New(..) => Placing::OnlyHere,
             Self::Reopen(admitted) => admitted.how(),
         }
     }
 
-    /// The session this start gives on `harness`: a new one made with the project file's system text, or a saved one
-    /// opened. With it, the transcript to replay and whether the session was reopened.
+    /// The session this start gives on `harness`: a new one made in its work folder with the project file's system
+    /// text,
+    /// or a saved one opened in the folder it was admitted to. With it, the transcript to replay and whether the
+    /// session was reopened.
     ///
     /// # Errors
     ///
@@ -287,14 +295,13 @@ impl Start {
         harness: &Harness,
         engine: &EngineId,
         tools: Vec<String>,
-        work: &WorkFolder,
     ) -> Result<(Session, restore::Replay, Began), Failure> {
         match self {
-            Self::New(project) => {
+            Self::New(project, work) => {
                 let mut spec = SessionSpec::new()
                     .engine(engine.clone())
                     .tools(tools)
-                    .work(work.clone());
+                    .work(work);
                 if let Some(system) = project.system_text() {
                     spec = spec.system(system);
                 }
@@ -334,9 +341,10 @@ pub(crate) fn chat(
     args: &ChatArgs,
     env: Env<'_>,
     here: Here<'_>,
-    os: Os,
+    process: Process,
     out: &mut dyn Write,
 ) -> Result<Exit, Failure> {
+    let Process { os, holder } = process;
     let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
         .map_err(Failure::ConfigFile)?;
     let theme = theme(settings.theme.as_ref())?;
@@ -363,6 +371,7 @@ pub(crate) fn chat(
         &work,
         Path::new(&root),
         &journal,
+        holder,
         &runtime,
     )?;
     // How the session is placed in the work folder, for the line the chat ends with.
@@ -380,7 +389,7 @@ pub(crate) fn chat(
     let (first, (id, exit)) = runtime.block_on(async {
         let engine = OpenAi::connect(config).await.map_err(Failure::Connect)?;
         let engine_id = engine.id().clone();
-        let store = Arc::new(DirStore::new(&journal));
+        let store = Arc::new(DirStore::new(&journal, holder));
         let ids = RandomIds::new().map_err(Failure::Ids)?;
         let (asks_sent, asks) = mpsc::channel(ASKS);
         let mut harness = HarnessConfig::new(Arc::clone(&store) as _, Arc::new(ids))
@@ -405,9 +414,7 @@ pub(crate) fn chat(
             );
         }
         let harness = Harness::new(harness).map_err(Failure::Config)?;
-        let (session, replay, began) = start
-            .begin(&harness, &engine_id, names.clone(), &work)
-            .await?;
+        let (session, replay, began) = start.begin(&harness, &engine_id, names.clone()).await?;
         let first = session.id();
         let header = controller::Header {
             model: engine_id.served_model.as_str().to_owned(),
