@@ -25,6 +25,7 @@ mod state_dir;
 
 use std::ffi::OsString;
 use std::io;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// The environment, read in one place (R18: the CLI alone reads the process's inputs).
@@ -36,6 +37,11 @@ fn var(name: &str) -> Option<OsString> {
     std::env::var_os(name)
 }
 
+/// The current directory, read in one place like the environment: every other module gets it as a function.
+fn here() -> io::Result<PathBuf> {
+    std::env::current_dir()
+}
+
 /// Reads the arguments, runs the command and turns its end into an exit code.
 fn main() -> ExitCode {
     // `args_os`, unlike `args`, cannot panic on a non-UTF-8 argument.
@@ -43,6 +49,7 @@ fn main() -> ExitCode {
     let exit = app::execute(
         &arguments,
         &var,
+        &here,
         state_dir::Os::host(),
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),

@@ -56,19 +56,25 @@ $ git diff | tongs run --endpoint http://127.0.0.1:8080 -p "review this diff"
 $ tongs config                                       # its last line says whether AGENTS.md is found here
 ```
 
-- **`AGENTS.md`.** When `tongs chat` or `tongs run` starts a new session it reads `AGENTS.md` from the work folder's
-  root (`--work` for the chat, the current folder for `run`) and makes its text the session's system text, as it is.
+- **`AGENTS.md`.** When `tongs chat` or `tongs run -p` starts a new session it reads `AGENTS.md` from the work folder's
+  root (`--work` for the chat, the current folder for `run -p`) and makes its text the session's system text, as it is.
   It is read once: a reopened session (`--session`, `-c`) keeps the system text its journal holds, even if the file has
-  changed. Only that one name is read: no `CLAUDE.md`, no file in a parent folder, no file in your home folder. A file
-  over 32768 bytes or one that is not UTF-8 is refused by name (exit 78), never cut; no file is no refusal.
-  `--no-project-file` leaves it unread. A run script's own `system` line comes after the file's text, with a blank line
-  between.
+  changed. Only that one name is read: no `CLAUDE.md`, no file in a parent folder, no file in your home folder. The
+  name may be a link, which is read through. A link to nothing, a name that is not a file, a file over 32768 bytes and
+  one that is not UTF-8 are refused by name (exit 78), never cut; no file is no refusal. `--no-project-file` leaves it
+  unread. A script run (`tongs run --script`) never reads it, because a script measures and what it sends must not
+  depend on the folder it is run from; a script that wants a system text writes a `system` line.
 - **`tongs run -p TEXT`** (`--prompt`) runs one user turn. `--script` is then not needed, and giving both is a usage
   error. The answer's text goes to stdout and the outcome line to stderr, so `tongs run -p "..." > answer.txt` holds the
   answer alone. When standard input is not a terminal, it is read to its end (up to 1 MiB; more is refused by name) and
   put after the text with a blank line between. Standard input alone, with neither flag, is an error that names both.
-  A script run never reads standard input.
-- **`tongs chat -c`** (`--continue`) reopens the session whose journal was written last (the newest `LAST-ACTIVITY` of `tongs sessions`). With no session to go on from it says so and exits 64. It cannot be combined with `--session` or `--new`.
+  A script run never reads standard input. The exit code is 0 only when the model ended its turn by itself with an
+  answer: an answer cut by the length limit, an empty one, or one that ended on another finish reason is exit 79
+  (`incomplete`), with what arrived on stdout and the reason on stderr.
+- **`tongs chat -c`** (`--continue`) reopens the session used last in the state directory: the one whose journal was
+  written last (the newest `LAST-ACTIVITY` of `tongs sessions`), whatever folder it was started in, and a one-shot
+  `tongs run -p` session counts. With no session to go on from it says so and exits 64. It cannot be combined with
+  `--session` or `--new`.
 
 ## The config file
 

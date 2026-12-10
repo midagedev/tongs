@@ -125,14 +125,14 @@ async fn help_is_complete_on_stdout_and_exits_zero() -> Res<()> {
             Some((words.next()?.parse().ok()?, words.next()?))
         })
         .collect();
-    assert_eq!(named.len(), 15, "{named:?}");
+    assert_eq!(named.len(), 16, "{named:?}");
     assert_eq!(
         named
             .iter()
             .map(|(code, _)| code)
             .collect::<BTreeSet<_>>()
             .len(),
-        15,
+        16,
         "distinct numbers"
     );
     assert_eq!(
@@ -141,7 +141,7 @@ async fn help_is_complete_on_stdout_and_exits_zero() -> Res<()> {
             .map(|(_, name)| name)
             .collect::<BTreeSet<_>>()
             .len(),
-        15,
+        16,
         "distinct names"
     );
     Ok(())

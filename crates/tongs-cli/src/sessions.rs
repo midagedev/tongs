@@ -64,8 +64,9 @@ fn is_listed(session: &Listed) -> bool {
 /// modification time: a copy, a restore or a sync moves a file's time without anyone having used the session, and the
 /// time a journal records is what the list shows, so the flag and the list name the same session. The choice is made
 /// on the sessions' own data and never on the order they are given in or on any clock: the newest time wins, and of
-/// two sessions with the same time (a millisecond is the journal's resolution) the one with the smaller session id,
-/// which is the one `tongs sessions` lists first. Ids are unique, so the rule never ties. Only a session with turns
+/// two sessions with the same time (a millisecond is the journal's resolution) the one with the smaller session id. Ids
+/// are unique, so the rule never ties. `tongs sessions` lists in id order, which is the order the sessions were made,
+/// not this one. Only a session with turns
 /// can be it: one that asked nothing has nothing to go back to, and one whose journal cannot be read has no time.
 ///
 /// # Errors

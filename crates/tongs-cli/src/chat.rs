@@ -238,7 +238,7 @@ impl Start {
                     .engine(engine.clone())
                     .tools(tools)
                     .work(work.clone());
-                if let Some(system) = project.system_text(None) {
+                if let Some(system) = project.system_text() {
                     spec = spec.system(system);
                 }
                 let session = harness.new_session(spec).await.map_err(Failure::Session)?;

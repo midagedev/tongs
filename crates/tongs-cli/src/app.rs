@@ -2,8 +2,8 @@
 //! [`Exit`] the process ends with. Everything that can fail is a [`Failure`]; `main` prints it and ends the process.
 //!
 //! The order is the order of cheapness, what the person typed first: the arguments, the config file, the script (or the
-//! prompt, with the standard input that goes with it), the project file, the reuse fact, the key, the endpoint, the
-//! state directory, and only then the network. A typo is named before the server is asked anything.
+//! prompt, with the standard input that goes with it and the project file it reads), the reuse fact, the key, the
+//! endpoint, the state directory, and only then the network. A typo is named before the server is asked anything.
 //!
 //! - [`input`]: the prompt of `tongs run -p`, with the standard input that goes with it.
 //! - [`project`]: the project's instruction file, which a new session's system text is made from.
@@ -12,8 +12,8 @@ pub(crate) mod input;
 pub(crate) mod project;
 
 use std::ffi::OsString;
-use std::io::Write;
-use std::path::Path;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tongs_core::engine::openai::{
@@ -26,11 +26,11 @@ use tongs_core::run::{Harness, HarnessConfig, SessionSpec};
 use tongs_core::store::DirStore;
 
 use self::input::{Input, Prompt};
-use self::project::Project;
-use crate::args::{self, Command, RunArgs, RunSource, Topic};
+use self::project::{Presence, Project};
+use crate::args::{self, Command, ProjectFile, RunArgs, RunSource, Topic};
 use crate::config::{self, Origin, Resolved, Setting};
 use crate::exit::Exit;
-use crate::failure::{Failure, KeyError, Played};
+use crate::failure::{Failure, KeyError};
 use crate::player::{self, Lines, Printer};
 use crate::script::{self, Script};
 use crate::state_dir::{self, Os};
@@ -45,28 +45,34 @@ pub(crate) const SESSIONS: &str = "sessions";
 /// Reads an environment variable; the one function that touches the process's environment is `main`'s.
 pub(crate) type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 
+/// Reads the process's current directory, the work folder of a command that has no `--work`; the one function that does
+/// is `main`'s, as for [`Env`] (R18), so that a test hands in the folder it made and not the folder it was started in.
+pub(crate) type Here<'a> = &'a dyn Fn() -> io::Result<PathBuf>;
+
 /// Runs the command on its arguments (without the program name), writing the answer to `out` and, with `--events`,
 /// the event log to `err`. A failure is written to `err` as `tongs: <failure>`. The standard input is this process's.
 pub(crate) fn execute(
     arguments: &[OsString],
     env: Env<'_>,
+    here: Here<'_>,
     os: Os,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Exit {
-    execute_with(arguments, env, os, Input::host(), out, err)
+    execute_with(arguments, env, here, os, Input::host(), out, err)
 }
 
 /// [`execute`] with the standard input handed in, so that a test runs a prompt without a process's real input.
 pub(crate) fn execute_with(
     arguments: &[OsString],
     env: Env<'_>,
+    here: Here<'_>,
     os: Os,
     input: Input<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Exit {
-    match command(arguments, env, os, input, out, err) {
+    match command(arguments, env, here, os, input, out, err) {
         Ok(exit) => exit,
         Err(failure) => {
             // R4 reason: if standard error itself is closed there is nowhere to say so; the exit code still tells.
@@ -79,6 +85,7 @@ pub(crate) fn execute_with(
 fn command(
     arguments: &[OsString],
     env: Env<'_>,
+    here: Here<'_>,
     os: Os,
     input: Input<'_>,
     out: &mut dyn Write,
@@ -91,10 +98,10 @@ fn command(
         Command::Help(Topic::Chat) => help::chat(VERSION),
         Command::Help(Topic::Sessions) => help::sessions(VERSION),
         Command::Help(Topic::Config) => help::config(VERSION),
-        Command::Run(args) => return run(&args, env, os, input, out, err).map(|()| Exit::Ok),
+        Command::Run(args) => return run(&args, env, here, os, input, out, err).map(|()| Exit::Ok),
         Command::Chat(args) => return chat::chat(&args, env, os, out),
         Command::Sessions(args) => return sessions::list(&args, env, os, out),
-        Command::Config(args) => return config::show(&args, env, os, out),
+        Command::Config(args) => return config::show(&args, env, here, os, out),
     };
     out.write_all(text.as_bytes()).map_err(Failure::Output)?;
     Ok(Exit::Ok)
@@ -110,7 +117,7 @@ fn load_script(path: &Path) -> Result<Script, Failure> {
         path: path.to_path_buf(),
         valid_up_to: error.valid_up_to(),
     })?;
-    script::parse(text).map_err(|error| Failure::Script {
+    script::parse(path, text).map_err(|error| Failure::Script {
         path: path.to_path_buf(),
         error,
     })
@@ -185,15 +192,34 @@ pub(crate) fn engine_config(
     Ok((facts, config))
 }
 
+/// The project file as a new session of `policy` meets it: not looked for, or what the current directory's root holds
+/// under its name. The directory is asked for only when the file is.
+fn read_project(policy: ProjectFile, here: Here<'_>) -> Result<Project, Failure> {
+    match policy {
+        ProjectFile::Skip => Ok(Project::Skipped),
+        ProjectFile::Read => {
+            let folder = here().map_err(Failure::CurrentDir)?;
+            Presence::look(&folder)
+                .map(Project::Looked)
+                .map_err(Failure::ProjectFile)
+        }
+    }
+}
+
 /// What `tongs run` plays, and where its output goes: a script file as one line a model turn on stdout, or one prompt
-/// as the answer on stdout and its line on stderr. Blocking IO (the file, the standard input), done before the runtime
-/// starts (R19).
-fn load_source(source: &RunSource, input: Input<'_>) -> Result<(Script, Played), Failure> {
+/// as the answer on stdout and its line on stderr. A script's system text is its own `system` line; a prompt's is the
+/// project file's text, which is read here and only here, so that no run has both. Blocking IO (the files, the standard
+/// input), done before the runtime starts (R19).
+fn load_source(source: &RunSource, input: Input<'_>, here: Here<'_>) -> Result<Script, Failure> {
     match source {
-        RunSource::Script(path) => Ok((load_script(path)?, Played::Script(path.clone()))),
-        RunSource::Prompt(typed) => {
-            let prompt = Prompt::compose(typed, input).map_err(Failure::Prompt)?;
-            Ok((Script::prompt(prompt.into_text()), Played::Prompt))
+        RunSource::Script(path) => load_script(path),
+        RunSource::Prompt {
+            text,
+            project: policy,
+        } => {
+            let prompt = Prompt::compose(text, input).map_err(Failure::Prompt)?;
+            let file = read_project(*policy, here)?;
+            Ok(Script::prompt(prompt.into_text(), file.system_text()))
         }
     }
 }
@@ -203,13 +229,14 @@ fn load_source(source: &RunSource, input: Input<'_>) -> Result<(Script, Played),
 fn layout(args: &RunArgs) -> (bool, Lines) {
     match args.source {
         RunSource::Script(_) => (args.show, Lines::Stdout),
-        RunSource::Prompt(_) => (true, Lines::Stderr),
+        RunSource::Prompt { .. } => (true, Lines::Stderr),
     }
 }
 
 fn run(
     args: &RunArgs,
     env: Env<'_>,
+    here: Here<'_>,
     os: Os,
     input: Input<'_>,
     out: &mut dyn Write,
@@ -221,10 +248,7 @@ fn run(
     if settings.endpoint.is_none() {
         return Err(Failure::Args(args::missing_endpoint()));
     }
-    let (script, played) = load_source(&args.source, input)?;
-    // `tongs run` has no `--work`: its work folder is the current directory, where the project file is looked for.
-    let folder = std::env::current_dir().map_err(Failure::CurrentDir)?;
-    let project = Project::read(args.project, &folder).map_err(Failure::ProjectFile)?;
+    let script = load_source(&args.source, input, here)?;
     let (facts, config) = engine_config(&settings, env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
@@ -249,7 +273,7 @@ fn run(
         )
         .map_err(Failure::Config)?;
         let mut spec = SessionSpec::new().engine(id);
-        if let Some(system) = project.system_text(script.system.as_deref()) {
+        if let Some(system) = script.system.clone() {
             spec = spec.system(system);
         }
         if let Some(settings) = script.settings.clone() {
@@ -258,16 +282,10 @@ fn run(
         let session = harness.new_session(spec).await.map_err(Failure::Session)?;
         printer
             .log(&eventlog::session_line(&session.id(), &journal))
-            .map_err(|error| Failure::Play {
-                played: played.clone(),
-                error: Box::new(error),
-            })?;
+            .map_err(|error| Failure::Play(Box::new(error)))?;
         player::play(&session, &script, &mut printer)
             .await
-            .map_err(|error| Failure::Play {
-                played,
-                error: Box::new(error),
-            })
+            .map_err(|error| Failure::Play(Box::new(error)))
     })
 }
 

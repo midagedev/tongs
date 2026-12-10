@@ -1,16 +1,18 @@
 //! The exit codes of `tongs` (design §11.2): one enum, each variant named in `--help`. The numbers are `sysexits.h`'s
-//! where it has a name for the case, so a shell script reads them as it reads any other command's.
+//! where it has a name for the case, so a shell script reads them as it reads any other command's; a case it has no
+//! name for ([`Exit::Incomplete`]) takes the next number after its block, 79.
 
 /// How the process ended. `Ok` is 0; every other variant is a refusal that prints one `tongs: <name>: …` line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Exit {
-    /// Every step of the script ran to its end, or the chat was quit.
+    /// Every step of the script ran to its end, the chat was quit, or the prompt's answer was whole.
     Ok,
-    /// The command line was not accepted.
+    /// The command line was not accepted, or it asks for nothing: an empty prompt, no session to continue.
     Usage,
-    /// The script holds an error, or a step cannot run where it stands.
+    /// The script holds an error, or a step cannot run where it stands; for a prompt, standard input that is too large
+    /// or not UTF-8 text.
     BadScript,
-    /// The script file cannot be read.
+    /// The script file cannot be read, or the standard input of a prompt cannot.
     NoScript,
     /// The server is not there, or will not take the request as it is.
     Unavailable,
@@ -27,7 +29,7 @@ pub(crate) enum Exit {
     /// The server refused the credential.
     NoPermission,
     /// A setting does not fit the machine or the server: no state directory, an unusable key, a model it does not serve, a
-    /// config file that cannot be used.
+    /// config file or a project file that cannot be used, no terminal.
     Config,
     /// `tongs chat` was ended by SIGHUP (its terminal went away), after it cancelled the run and gave the terminal back.
     HungUp,
@@ -35,11 +37,14 @@ pub(crate) enum Exit {
     Interrupted,
     /// `tongs chat` was ended by SIGTERM, after it cancelled the run and gave the terminal back.
     Terminated,
+    /// `tongs run -p`: the run ended, but its answer is not whole: cut by the length limit, empty, or ended on something
+    /// other than a normal stop. What arrived is on stdout.
+    Incomplete,
 }
 
 impl Exit {
     /// Every code, in the order `--help` lists them.
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::Ok,
         Self::Usage,
         Self::BadScript,
@@ -55,6 +60,7 @@ impl Exit {
         Self::HungUp,
         Self::Interrupted,
         Self::Terminated,
+        Self::Incomplete,
     ];
 
     /// The process exit code.
@@ -76,6 +82,8 @@ impl Exit {
             Self::HungUp => 129,
             Self::Interrupted => 130,
             Self::Terminated => 143,
+            // sysexits.h ends at 78 (`EX_CONFIG`) and has no word for an answer that is not whole.
+            Self::Incomplete => 79,
         }
     }
 
@@ -97,16 +105,23 @@ impl Exit {
             Self::HungUp => "hung_up",
             Self::Interrupted => "interrupted",
             Self::Terminated => "terminated",
+            Self::Incomplete => "incomplete",
         }
     }
 
     /// What the code means, as `--help` words it.
     pub(crate) const fn meaning(self) -> &'static str {
         match self {
-            Self::Ok => "every step of the script ran to its end, or the chat was quit",
-            Self::Usage => "the command line was not accepted",
-            Self::BadScript => "the script has an error, or a step cannot run where it stands",
-            Self::NoScript => "the script file cannot be read",
+            Self::Ok => {
+                "every step of the script ran to its end, the chat was quit, or the prompt's answer was whole"
+            }
+            Self::Usage => {
+                "the command line was not accepted, or it asks for nothing (an empty prompt, no session to continue)"
+            }
+            Self::BadScript => {
+                "the script has an error, or a step cannot run where it stands; for -p, standard input that is too large or not UTF-8"
+            }
+            Self::NoScript => "the script file cannot be read, or the standard input of -p cannot",
             Self::Unavailable => "the server is not there, or will not take the request as it is",
             Self::Internal => "tongs failed inside; this is a defect to report",
             Self::CantCreate => {
@@ -119,7 +134,7 @@ impl Exit {
             Self::Protocol => "the server sent bytes that are not an OpenAI chat stream",
             Self::NoPermission => "the server refused the key",
             Self::Config => {
-                "a setting does not fit: no state directory, an unusable key, a model the server does not serve, a config file that cannot be used, no terminal"
+                "a setting does not fit: no state directory, an unusable key, a model the server does not serve, a config file or a project file that cannot be used, no terminal"
             }
             Self::HungUp => "chat: the terminal went away (SIGHUP); the run was cancelled first",
             Self::Interrupted => {
@@ -127,6 +142,9 @@ impl Exit {
             }
             Self::Terminated => {
                 "chat: SIGTERM; the run was cancelled and the terminal given back first"
+            }
+            Self::Incomplete => {
+                "-p: the answer is not whole (cut by the length limit, empty, or not ended by the model's stop); what arrived is on stdout"
             }
         }
     }

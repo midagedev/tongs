@@ -1,7 +1,7 @@
 //! Every failure: its text has the refusal shape, and its exit code is the one the design table gives.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tongs_core::engine::openai::{
     ConnectError, Endpoint, Millis as WireMillis, ServerError as WireError, SetupError,
@@ -10,17 +10,17 @@ use tongs_core::engine::{EngineError, ServerError};
 use tongs_core::entry::{HeadName, Kind, NameError};
 use tongs_core::facts::ReuseModel;
 use tongs_core::ids::{EntryId, IdsError, SessionId};
-use tongs_core::run::{ConfigError, RunError, SessionError};
+use tongs_core::run::{ConfigError, RunError, SessionError, Stop};
 use tongs_core::tools::ToolError;
 use tongs_core::units::Millis;
 
-use super::{Failure, KeyError, Played, attributed, of_engine, of_status, with_flag};
+use super::{Failure, KeyError, attributed, of_engine, of_status, with_flag};
 use crate::app::{input, project};
 use crate::args::ArgError;
 use crate::config::{self, Origin};
 use crate::exit::Exit;
-use crate::player::PlayError;
-use crate::script::{self, Place, ScriptError};
+use crate::player::{Incomplete, PlayError};
+use crate::script::{self, Place, ScriptError, ScriptLine};
 use crate::state_dir::{self, Os};
 
 fn path() -> PathBuf {
@@ -47,24 +47,27 @@ fn session() -> SessionId {
     SessionId::from_bytes([7; 16])
 }
 
-/// A run of line 2 of the script `path()` that ended in `error`.
+/// A run of a script or of a prompt that ended in `error`.
 fn play(error: PlayError) -> Failure {
-    Failure::Play {
-        played: Played::Script(path()),
-        error: Box::new(error),
-    }
+    Failure::Play(Box::new(error))
 }
 
-/// The place of a run on line `number` of a script, with no `cancel` before it.
-fn line(number: usize) -> Place {
-    Place::Line {
+/// Line `number` of the script `path()`, with no `cancel` before it.
+fn script_line(number: usize) -> ScriptLine {
+    ScriptLine {
+        script: path(),
         number,
         cancel_after: None,
     }
 }
 
+/// The place of a run on line `number` of the script `path()`.
+fn line(number: usize) -> Place {
+    Place::Line(Box::new(script_line(number)))
+}
+
 fn script_error() -> ScriptError {
-    script::parse("bogus x").unwrap_err()
+    script::parse(Path::new("s.txt"), "bogus x").unwrap_err()
 }
 
 fn setup_endpoint() -> SetupError {
@@ -349,13 +352,39 @@ fn run_failures() -> Vec<(Failure, Exit)> {
         (play(PlayError::Lagged { dropped: 3 }), Exit::Internal),
         (
             play(PlayError::CancelNotReached {
-                line: 4,
+                at: script_line(4),
                 after: 9,
                 seen: 2,
             }),
             Exit::BadScript,
         ),
         (play(PlayError::RunVanished { at: line(2) }), Exit::Internal),
+        (
+            play(PlayError::Incomplete(Incomplete::Stopped(Stop::Length))),
+            Exit::Incomplete,
+        ),
+        (
+            play(PlayError::Incomplete(Incomplete::Stopped(Stop::TurnLimit))),
+            Exit::Incomplete,
+        ),
+        (
+            play(PlayError::Incomplete(Incomplete::Finish(Some(
+                "content_filter".to_owned(),
+            )))),
+            Exit::Incomplete,
+        ),
+        (
+            play(PlayError::Incomplete(Incomplete::Finish(None))),
+            Exit::Incomplete,
+        ),
+        (
+            play(PlayError::Incomplete(Incomplete::Empty)),
+            Exit::Incomplete,
+        ),
+        (
+            play(PlayError::Incomplete(Incomplete::NoAnswer)),
+            Exit::Internal,
+        ),
         (
             Failure::Output(io::Error::from(io::ErrorKind::BrokenPipe)),
             Exit::Output,
@@ -392,6 +421,13 @@ fn first_hour_failures() -> Vec<(Failure, Exit)> {
         (
             Failure::ProjectFile(project::Error::NotAFile {
                 path: PathBuf::from("w/AGENTS.md"),
+            }),
+            Exit::Config,
+        ),
+        (
+            Failure::ProjectFile(project::Error::DanglingLink {
+                path: PathBuf::from("w/AGENTS.md"),
+                target: PathBuf::from("CLAUDE.md"),
             }),
             Exit::Config,
         ),
@@ -725,11 +761,7 @@ fn a_refused_key_in_the_middle_of_a_script_points_to_the_key_flag() {
 
 #[test]
 fn a_run_of_a_prompt_says_the_prompt_where_a_script_says_its_file_and_line() {
-    let prompt = |error| Failure::Play {
-        played: Played::Prompt,
-        error: Box::new(error),
-    };
-    let text = prompt(PlayError::Run {
+    let text = play(PlayError::Run {
         at: Place::Prompt,
         error: RunError::Engine(EngineError::Http {
             status: 401,
@@ -742,14 +774,14 @@ fn a_run_of_a_prompt_says_the_prompt_where_a_script_says_its_file_and_line() {
         text.starts_with("http_401: the server refused the key: m (the prompt)"),
         "{text}"
     );
-    let text = prompt(PlayError::Run {
+    let text = play(PlayError::Run {
         at: Place::Prompt,
         error: RunError::Busy { session: session() },
     })
     .to_string();
     assert!(text.ends_with("(the prompt)"), "{text}");
     assert!(
-        prompt(PlayError::RunVanished { at: Place::Prompt })
+        play(PlayError::RunVanished { at: Place::Prompt })
             .to_string()
             .contains("the run at the prompt vanished"),
     );
@@ -760,7 +792,7 @@ fn a_run_of_a_prompt_says_the_prompt_where_a_script_says_its_file_and_line() {
         "{text}"
     );
     let text = play(PlayError::CancelNotReached {
-        line: 4,
+        at: script_line(4),
         after: 9,
         seen: 2,
     })
@@ -772,13 +804,28 @@ fn a_run_of_a_prompt_says_the_prompt_where_a_script_says_its_file_and_line() {
 }
 
 #[test]
-fn the_two_places_a_run_is_never_made_with_still_read_as_the_truth() {
-    // `Played` and `Place` are made together from one `RunSource`; these are the combinations that never come.
-    assert_eq!(
-        Played::Script(path()).at(Place::Prompt),
-        "script s.txt, its prompt"
+fn an_answer_that_is_not_whole_says_what_ended_it_and_where_what_arrived_is() {
+    let text = play(PlayError::Incomplete(Incomplete::Stopped(Stop::Length))).to_string();
+    assert!(
+        text.starts_with(
+            "incomplete_answer: the answer was cut by the length limit (finish reason `length`)"
+        ),
+        "{text}"
     );
-    assert_eq!(Played::Prompt.at(line(3)), "the prompt, line 3");
+    assert!(
+        text.contains("on stdout") && text.contains("raise the server's limit"),
+        "{text}"
+    );
+    let text = play(PlayError::Incomplete(Incomplete::Finish(Some(
+        "content_filter".to_owned(),
+    ))))
+    .to_string();
+    assert!(
+        text.contains("finish reason `content_filter`, not `stop`"),
+        "{text}"
+    );
+    let text = play(PlayError::Incomplete(Incomplete::Empty)).to_string();
+    assert!(text.contains("no text"), "{text}");
 }
 
 #[test]

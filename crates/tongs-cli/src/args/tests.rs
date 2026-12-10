@@ -39,7 +39,6 @@ fn the_smallest_run_has_an_endpoint_and_a_script_and_nothing_else() {
             key_env: None,
             show: false,
             events: false,
-            project: ProjectFile::Read,
         }
     );
 }
@@ -64,7 +63,6 @@ fn every_flag_is_read_in_both_value_forms() {
         key_env: Some("KEY".to_owned()),
         show: true,
         events: true,
-        project: ProjectFile::Skip,
     };
     assert_eq!(
         run(separate).unwrap_or_else(|e| panic!("{e}")),
@@ -650,7 +648,10 @@ fn source_of(words: &[&str]) -> Result<RunSource, ArgError> {
 
 #[test]
 fn a_prompt_is_read_by_either_flag_in_either_value_form_with_its_spaces_and_newlines() {
-    let want = Ok(RunSource::Prompt("review this\nplease".to_owned()));
+    let want = Ok(RunSource::Prompt {
+        text: "review this\nplease".to_owned(),
+        project: ProjectFile::Read,
+    });
     for words in [
         &["run", "-p", "review this\nplease"][..],
         &["run", "--prompt", "review this\nplease"],
@@ -661,7 +662,10 @@ fn a_prompt_is_read_by_either_flag_in_either_value_form_with_its_spaces_and_newl
     }
     assert_eq!(
         source_of(&["run", "-p", ""]),
-        Ok(RunSource::Prompt(String::new())),
+        Ok(RunSource::Prompt {
+            text: String::new(),
+            project: ProjectFile::Read,
+        }),
         "an empty text is read: standard input may give the prompt; it is refused when it does not"
     );
 }
@@ -670,7 +674,10 @@ fn a_prompt_is_read_by_either_flag_in_either_value_form_with_its_spaces_and_newl
 fn a_prompt_may_start_with_one_dash_but_two_dashes_need_the_equals_form() {
     assert_eq!(
         source_of(&["run", "-p", "-5 degrees"]),
-        Ok(RunSource::Prompt("-5 degrees".to_owned()))
+        Ok(RunSource::Prompt {
+            text: "-5 degrees".to_owned(),
+            project: ProjectFile::Read,
+        })
     );
     assert_eq!(
         source_of(&["run", "-p", "--version please"]),
@@ -682,7 +689,10 @@ fn a_prompt_may_start_with_one_dash_but_two_dashes_need_the_equals_form() {
     );
     assert_eq!(
         source_of(&["run", "-p=--version please"]),
-        Ok(RunSource::Prompt("--version please".to_owned()))
+        Ok(RunSource::Prompt {
+            text: "--version please".to_owned(),
+            project: ProjectFile::Read,
+        })
     );
 }
 
@@ -768,19 +778,41 @@ fn a_one_letter_form_belongs_to_its_own_command() {
 }
 
 #[test]
-fn no_project_file_is_a_switch_of_run_and_chat_and_the_default_reads_it() {
+fn no_project_file_is_a_switch_of_run_and_chat_a_prompt_and_a_chat_read_it_by_default_and_a_script_never_does()
+ {
+    // Behaviour change (a script run no longer reads the project file; the first-hour review, 2026-12-10): a script run holds no choice about the file, and never reads it.
     let project = |words: &[&str]| match parse_words(words) {
-        Ok(Command::Run(args)) => args.project,
-        Ok(Command::Chat(args)) => args.project,
+        Ok(Command::Run(RunArgs {
+            source: RunSource::Prompt { project, .. },
+            ..
+        })) => Some(project),
+        Ok(Command::Run(RunArgs {
+            source: RunSource::Script(_),
+            ..
+        })) => None,
+        Ok(Command::Chat(args)) => Some(args.project),
         other => panic!("{words:?}: {other:?}"),
     };
-    assert_eq!(project(&["run", "-p", "x"]), ProjectFile::Read);
+    assert_eq!(project(&["run", "-p", "x"]), Some(ProjectFile::Read));
     assert_eq!(
         project(&["run", "-p", "x", "--no-project-file"]),
-        ProjectFile::Skip
+        Some(ProjectFile::Skip)
     );
-    assert_eq!(project(&["chat"]), ProjectFile::Read);
-    assert_eq!(project(&["chat", "--no-project-file"]), ProjectFile::Skip);
+    assert_eq!(project(&["chat"]), Some(ProjectFile::Read));
+    assert_eq!(
+        project(&["chat", "--no-project-file"]),
+        Some(ProjectFile::Skip)
+    );
+    assert_eq!(
+        project(&["run", "--script", "s.txt"]),
+        None,
+        "a script's source has no project file policy to hold"
+    );
+    assert_eq!(
+        project(&["run", "--script", "s.txt", "--no-project-file"]),
+        None,
+        "the switch is accepted with a script and changes nothing"
+    );
     assert_eq!(
         parse_words(&["run", "-p", "x", "--no-project-file=1"]),
         Err(ArgError::UnexpectedValue {

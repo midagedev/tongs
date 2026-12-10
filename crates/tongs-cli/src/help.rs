@@ -166,12 +166,14 @@ enum Commands {
 /// The project file's rules, from the constants the code runs on.
 fn project_file(out: &mut String, command: Commands) {
     let (name, limit) = (project::NAME, project::LIMIT);
-    let (folder, then) = match command {
+    let (when, folder, then) = match command {
         Commands::Run => (
+            "tongs run -p starts its session",
             "the current directory: tongs run has no --work",
-            "A script's own `system` line comes after the file's text, with a blank line between.",
+            "A script run (--script) never reads it: a script measures, so what it sends must not depend on the folder it is run from, and --no-project-file changes nothing for it; a script that wants a system text writes a `system` line.",
         ),
         Commands::Chat => (
+            "a new session starts",
             "--work DIR, else the current directory",
             "Only a new session reads it: --session and --continue keep the system text their journal holds, because a session's header is fixed for its life.",
         ),
@@ -179,7 +181,7 @@ fn project_file(out: &mut String, command: Commands) {
     paragraph(
         out,
         &format!(
-            "project file: when a new session starts, tongs reads {name} from the root of the work folder ({folder}) and makes its text the system text, as it is. {then} Only that one name is read: no CLAUDE.md, no parent folder's file, no file in your home folder. A file over {limit} bytes, or one that is not UTF-8, is refused by name and never cut; no file is no refusal. --no-project-file does not look for it. `tongs config` prints a `project_file` line for the current directory."
+            "project file: when {when}, tongs reads {name} from the root of the work folder ({folder}) and makes its text the system text, as it is. {then} Only that one name is read: no CLAUDE.md, no parent folder's file, no file in your home folder. The name may be a link, which is read through. A link to nothing, a name that is not a file, a file over {limit} bytes, and one that is not UTF-8 are refused by name (exit 78) and never cut; no file is no refusal. --no-project-file does not look for it. `tongs config` prints a `project_file` line for the current directory."
         ),
     );
 }
@@ -230,7 +232,7 @@ pub(crate) fn run(version: &str) -> String {
     paragraph(
         &mut out,
         &format!(
-            "prompt: -p TEXT (--prompt TEXT) runs one user turn with no script file; give it or --script, not both. TEXT is the turn as typed, with no escapes. The answer's text goes to stdout as it streams (--show is implied) and the outcome line goes to stderr, so `tongs run -p \"...\" > answer.txt` holds the answer alone. When standard input is not a terminal it is read to its end, up to {STDIN_LIMIT} bytes (more is refused as stdin_too_large), and put after the text with a blank line between, so `git diff | tongs run -p \"review this\"` works; a caller that leaves it open and silent needs `< /dev/null`. A script is never given standard input, and standard input alone, with neither flag, is refused. An empty prompt is exit 64, standard input that is not UTF-8 or is too large is 65, and one that cannot be read is 66."
+            "prompt: -p TEXT (--prompt TEXT) runs one user turn with no script file; give it or --script, not both. TEXT is the turn as typed, with no escapes. The answer's text goes to stdout as it streams (--show is implied) and the outcome line goes to stderr, so `tongs run -p \"...\" > answer.txt` holds the answer alone. When standard input is not a terminal it is read to its end, up to {STDIN_LIMIT} bytes (more is refused as stdin_too_large), and put after the text with a blank line between, so `git diff | tongs run -p \"review this\"` works; a caller that leaves it open and silent needs `< /dev/null`. A script is never given standard input, and standard input alone, with neither flag, is refused. An empty prompt is exit 64, standard input that is not UTF-8 or is too large is 65, and one that cannot be read is 66. The exit is 0 only when the model ended its turn by itself (finish reason stop) with an answer: an answer cut by the length limit, an empty one, or one that ended on another finish reason is exit 79 (incomplete), with what arrived on stdout and the reason on stderr."
         ),
     );
     project_file(&mut out, Commands::Run);
@@ -291,7 +293,7 @@ pub(crate) fn chat(version: &str) -> String {
     out.push('\n');
     paragraph(
         &mut out,
-        "continue: -c (--continue) reopens the session used last, as --session ID would: the one whose journal's last entry is the newest, which is the LAST-ACTIVITY column of `tongs sessions` and the order of the chat's own session list. Of two with the same time, the one with the smaller session id, which is the one `tongs sessions` lists first. A session that never asked anything, or whose journal cannot be read, is passed over; with none left the refusal is no_session_to_continue (exit 64). It cannot be combined with --session or --new (exit 64).",
+        "continue: -c (--continue) reopens the session used last in this state directory, as --session ID would, whatever folder it was started in: a session does not record its work folder, so one started in another project is reopened here, with this run's --work (or the current directory) as the folder its tools may touch. A one-shot `tongs run -p` session counts. The session used last is the one whose journal's last entry is the newest, which is the LAST-ACTIVITY column of `tongs sessions` (that list is in the order the sessions were made, not by activity) and the order of the chat's own session list. Of two with the same time, the one with the smaller session id. A session that never asked anything, or whose journal cannot be read, is passed over; with none left the refusal is no_session_to_continue (exit 64). It cannot be combined with --session or --new (exit 64).",
     );
     project_file(&mut out, Commands::Chat);
     out.push_str("keys (an open tree or session list takes its keys first, then an open prompt, whose keys count from\n");

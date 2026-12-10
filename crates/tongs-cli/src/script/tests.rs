@@ -1,8 +1,26 @@
 //! The script format: the worked example of design §15.3, every directive, and one test a named error with its line.
 
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 
-use super::{Input, Place, Run, Script, ScriptError, parse};
+use super::{Input, Place, Run, Script, ScriptError, ScriptLine, parse as parse_file};
+
+/// The file the test scripts are said to be of.
+const FILE: &str = "s.txt";
+
+/// `text` read as the script file [`FILE`].
+fn parse(text: &str) -> Result<Script, ScriptError> {
+    parse_file(Path::new(FILE), text)
+}
+
+/// The place of a run on line `number` of [`FILE`], with `cancel_after` deltas named before it.
+fn line(number: usize, cancel_after: Option<u32>) -> Place {
+    Place::Line(Box::new(ScriptLine {
+        script: PathBuf::from(FILE),
+        number,
+        cancel_after: cancel_after.and_then(NonZeroU32::new),
+    }))
+}
 
 const M0: &str = "\
 # tests/scripts/m0.txt: the M0 script (design §15.3).
@@ -15,12 +33,9 @@ resume
 user Thank you.
 ";
 
-fn user(line: usize, text: &str, cancel_after: Option<u32>) -> Run {
+fn user(number: usize, text: &str, cancel_after: Option<u32>) -> Run {
     Run {
-        at: Place::Line {
-            number: line,
-            cancel_after: cancel_after.and_then(NonZeroU32::new),
-        },
+        at: line(number, cancel_after),
         input: Input::User(text.to_owned()),
     }
 }
@@ -49,10 +64,7 @@ fn the_m0_script_is_five_runs_with_the_cancel_on_the_third() {
             user(4, "Name a second one.", None),
             user(6, "Describe the sea in three sentences.", Some(3)),
             Run {
-                at: Place::Line {
-                    number: 7,
-                    cancel_after: None
-                },
+                at: line(7, None),
                 input: Input::Resume,
             },
             user(8, "Thank you.", None),
@@ -334,11 +346,11 @@ fn a_prompt_is_a_script_of_one_run_that_comes_from_the_prompt_and_asks_nothing_o
 {
     // The text is the user's turn as it is: a `#`, a backslash and a directive word in it mean nothing.
     let text = "# not a comment\nuser \\n system x";
-    let script = Script::prompt(text.to_owned());
+    let script = Script::prompt(text.to_owned(), Some("House rules.".to_owned()));
     assert_eq!(
         script,
         Script {
-            system: None,
+            system: Some("House rules.".to_owned()),
             settings: None,
             runs: vec![Run {
                 at: Place::Prompt,
@@ -365,5 +377,26 @@ fn only_a_line_of_a_script_can_carry_a_cancel() {
         Place::Prompt.cancel_after(),
         None,
         "a prompt has no cancel to name"
+    );
+}
+
+#[test]
+fn a_run_says_where_it_comes_from_as_one_value_a_file_and_line_or_the_prompt() {
+    let script = parse("user a\n\nuser b\n").expect("parses");
+    let says: Vec<String> = script.runs.iter().map(|run| run.at.to_string()).collect();
+    assert_eq!(
+        says,
+        ["script s.txt, line 1", "script s.txt, line 3"],
+        "every run of a script file carries the file it was read from, and its own line"
+    );
+    assert_eq!(Place::Prompt.to_string(), "the prompt");
+    assert_eq!(
+        parse_file(Path::new("dir/other.txt"), "user a\n")
+            .expect("parses")
+            .runs
+            .first()
+            .map(|run| run.at.to_string()),
+        Some("script dir/other.txt, line 1".to_owned()),
+        "the name is the one the caller gave, as typed"
     );
 }

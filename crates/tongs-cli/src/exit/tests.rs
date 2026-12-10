@@ -1,4 +1,5 @@
-//! The exit table: distinct codes, the sysexits numbers, and a name and a meaning for each.
+//! The exit table: distinct codes, the sysexits numbers (and the one number after their block that the table adds), and a
+//! name and a meaning for each.
 
 use std::collections::BTreeSet;
 
@@ -14,7 +15,7 @@ fn every_variant_is_listed_once_with_its_own_code_and_name() {
 }
 
 #[test]
-fn the_numbers_are_the_ones_sysexits_names() {
+fn the_numbers_are_the_ones_sysexits_names_and_79_for_the_one_case_it_has_no_word_for() {
     let expected = [
         (Exit::Ok, 0),
         (Exit::Usage, 64),
@@ -31,6 +32,8 @@ fn the_numbers_are_the_ones_sysexits_names() {
         (Exit::HungUp, 129),
         (Exit::Interrupted, 130),
         (Exit::Terminated, 143),
+        // `sysexits.h` ends at 78: an answer that is not whole is the next number.
+        (Exit::Incomplete, 79),
     ];
     assert_eq!(
         expected.len(),

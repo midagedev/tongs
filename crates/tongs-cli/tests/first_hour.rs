@@ -10,7 +10,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
-use tongs_fake::{FakeServer, Reply, StatusCode};
+use tongs_fake::{Answer, FakeServer, Finish, Reply, StatusCode};
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, script, tongs, tongs_with};
 
@@ -48,7 +48,7 @@ impl Place {
         Ok(Self { tmp })
     }
 
-    /// The work folder: where `tongs run` is started, so where its project file is looked for.
+    /// The work folder: where `tongs run` is started, so where `tongs run -p` looks for its project file.
     fn work(&self) -> std::path::PathBuf {
         self.tmp.path().join("work")
     }
@@ -59,7 +59,8 @@ impl Place {
         Ok(())
     }
 
-    /// `tongs run` of `hi` against `url`, in the work folder, with `more` flags.
+    /// `tongs run --script` of `hi` against `url`, in the work folder, with `more` flags. A script run never reads the
+    /// project file, whatever the work folder holds.
     async fn script(&self, url: &str, more: &[&str]) -> Res<Ran> {
         let (script, state) = (at(self.tmp.path(), "s.txt")?, at(self.tmp.path(), "state")?);
         let mut words = vec![
@@ -163,12 +164,12 @@ async fn the_project_file_is_the_system_message_of_the_request_the_server_got() 
     let place = Place::new()?;
     let text = "Use tabs.\nNo trailing spaces.\n";
     place.project(text)?;
-    let ran = place.script(&server.url(), &[]).await?;
+    let ran = place.prompt(&server.url(), "hi", None, &[]).await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     assert_eq!(
         messages(&server)?,
         [pair("system", text), pair("user", "hi")],
-        "the file's text, as it is, is the first message; then the script's line"
+        "the file's text, as it is, is the first message; then the prompt"
     );
     // The evidence line of the round's report: the messages of the body the fake recorded
     // (`cargo test -p tongs-cli --test first_hour -- --nocapture`).
@@ -183,7 +184,7 @@ async fn no_file_no_system_message_and_only_the_name_agents_md_in_the_folder_its
     let server =
         FakeServer::start([Reply::text("ok"), Reply::text("ok"), Reply::text("ok")]).await?;
     let place = Place::new()?;
-    let ran = place.script(&server.url(), &[]).await?;
+    let ran = place.prompt(&server.url(), "hi", None, &[]).await?;
     assert_eq!(ran.code, Some(0), "no file is no refusal: {}", ran.stderr);
     assert_eq!(
         messages(&server)?,
@@ -194,7 +195,7 @@ async fn no_file_no_system_message_and_only_the_name_agents_md_in_the_folder_its
     // The names of the other harnesses, and a parent folder's AGENTS.md: none is read.
     fs::write(place.work().join("CLAUDE.md"), "not read")?;
     fs::write(place.tmp.path().join("AGENTS.md"), "the parent's, not read")?;
-    let ran = place.script(&server.url(), &[]).await?;
+    let ran = place.prompt(&server.url(), "hi", None, &[]).await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     let asked: Vec<_> = server
         .requests()
@@ -213,9 +214,13 @@ async fn no_file_no_system_message_and_only_the_name_agents_md_in_the_folder_its
 }
 
 #[tokio::test]
-async fn a_scripts_own_system_line_comes_after_the_project_file_with_a_blank_line_between()
--> Res<()> {
-    let server = FakeServer::start([Reply::text("ok")]).await?;
+async fn a_script_run_sends_its_own_system_line_alone_and_never_reads_the_project_file() -> Res<()>
+{
+    // Behaviour change (a script run no longer reads the project file; the first-hour review, 2026-12-10): this test asserted "the file's text, a blank line, the script's own
+    // system line". A script is the measuring tool, so the bytes it sends no longer depend on the folder it is run
+    // from, and the file is not read.
+    let server =
+        FakeServer::start([Reply::text("ok"), Reply::text("ok"), Reply::text("ok")]).await?;
     let place = Place::new()?;
     place.project("Project rules.\n")?;
     fs::write(
@@ -226,12 +231,20 @@ async fn a_scripts_own_system_line_comes_after_the_project_file_with_a_blank_lin
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     assert_eq!(
         messages(&server)?,
-        [
-            pair("system", "Project rules.\n\nScript rules."),
-            pair("user", "hi")
-        ],
-        "the file first, a blank line, the script's own"
+        [pair("system", "Script rules."), pair("user", "hi")],
+        "the script's own line alone: nothing of the file's text, no blank line"
     );
+    // A file a prompt would refuse is no concern of a script, with the switch or without it.
+    place.project(vec![b'a'; PROJECT_LIMIT + 1])?;
+    for more in [&[][..], &["--no-project-file"]] {
+        let ran = place.script(&server.url(), more).await?;
+        assert_eq!(
+            ran.code,
+            Some(0),
+            "the file is not looked at, so it is not refused: {}",
+            ran.stderr
+        );
+    }
     server.shutdown().await?;
     Ok(())
 }
@@ -241,7 +254,9 @@ async fn no_project_file_leaves_the_file_unread_even_when_it_would_be_refused() 
     let server = FakeServer::start([Reply::text("ok"), Reply::text("ok")]).await?;
     let place = Place::new()?;
     place.project("Rules.\n")?;
-    let ran = place.script(&server.url(), &["--no-project-file"]).await?;
+    let ran = place
+        .prompt(&server.url(), "hi", None, &["--no-project-file"])
+        .await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     assert_eq!(
         messages(&server)?,
@@ -249,7 +264,9 @@ async fn no_project_file_leaves_the_file_unread_even_when_it_would_be_refused() 
         "the file was not used"
     );
     place.project(vec![b'a'; PROJECT_LIMIT + 1])?;
-    let ran = place.script(&server.url(), &["--no-project-file"]).await?;
+    let ran = place
+        .prompt(&server.url(), "hi", None, &["--no-project-file"])
+        .await?;
     assert_eq!(
         ran.code,
         Some(0),
@@ -266,7 +283,7 @@ async fn a_file_over_the_limit_is_refused_by_name_with_nothing_sent_and_one_at_t
     let server = FakeServer::start([Reply::text("ok")]).await?;
     let place = Place::new()?;
     place.project(vec![b'a'; PROJECT_LIMIT + 1])?;
-    let ran = place.script(&server.url(), &[]).await?;
+    let ran = place.prompt(&server.url(), "hi", None, &[]).await?;
     let text = refusal(&ran, 78, "project_file_too_large");
     assert!(
         text.contains("AGENTS.md") && text.contains("--no-project-file") && text.contains("32768"),
@@ -277,7 +294,7 @@ async fn a_file_over_the_limit_is_refused_by_name_with_nothing_sent_and_one_at_t
         "the refusal comes before the server is asked anything"
     );
     place.project(vec![b'a'; PROJECT_LIMIT])?;
-    let ran = place.script(&server.url(), &[]).await?;
+    let ran = place.prompt(&server.url(), "hi", None, &[]).await?;
     assert_eq!(
         ran.code,
         Some(0),
@@ -301,7 +318,7 @@ async fn a_file_that_is_not_utf8_or_not_a_file_is_refused_by_name_before_the_ser
     let place = Place::new()?;
     place.project([b'o', b'k', 0xff])?;
     let text = refusal(
-        &place.script(&server.url(), &[]).await?,
+        &place.prompt(&server.url(), "hi", None, &[]).await?,
         78,
         "project_file_not_utf8",
     );
@@ -309,11 +326,76 @@ async fn a_file_that_is_not_utf8_or_not_a_file_is_refused_by_name_before_the_ser
     fs::remove_file(place.work().join("AGENTS.md"))?;
     fs::create_dir(place.work().join("AGENTS.md"))?;
     refusal(
-        &place.script(&server.url(), &[]).await?,
+        &place.prompt(&server.url(), "hi", None, &[]).await?,
         78,
         "project_file_not_a_file",
     );
     assert!(untouched(&server), "no request was made");
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_to_nothing_is_refused_by_name_a_link_to_a_file_is_read_and_config_says_what_a_session_meets()
+-> Res<()> {
+    let server = FakeServer::start([Reply::text("ok")]).await?;
+    let place = Place::new()?;
+    let link = place.work().join("AGENTS.md");
+    let home = at(place.tmp.path(), "home")?;
+    // The review's example: `AGENTS.md -> CLAUDE.md`, and `CLAUDE.md` is gone. The name is in `ls`, so it is not "no file".
+    std::os::unix::fs::symlink("CLAUDE.md", &link)?;
+    let text = refusal(
+        &place.prompt(&server.url(), "hi", None, &[]).await?,
+        78,
+        "project_file_dangling_link",
+    );
+    assert!(
+        text.contains("AGENTS.md")
+            && text.contains("CLAUDE.md")
+            && text.contains("--no-project-file"),
+        "{text}"
+    );
+    assert!(
+        untouched(&server),
+        "the refusal comes before the server is asked"
+    );
+    let work = place.work();
+    let config_line = || async {
+        let ran = tongs_with(
+            DEADLINE,
+            &[OsStr::new("config")],
+            &[("HOME", &home)],
+            Setup {
+                dir: Some(&work),
+                ..Setup::default()
+            },
+        )
+        .await?;
+        assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+        Ok::<_, Box<dyn std::error::Error>>(ran.lines().last().map(|line| (*line).to_owned()))
+    };
+    let path = at(&fs::canonicalize(&work)?, "AGENTS.md")?;
+    assert_eq!(
+        config_line().await?,
+        Some(format!(
+            "project_file {path} refused (project_file_dangling_link)"
+        )),
+        "`tongs config` says what a session would meet, and not `absent`"
+    );
+    // With the target there, the same link is read through.
+    fs::write(place.work().join("CLAUDE.md"), "Rules by link.\n")?;
+    let ran = place.prompt(&server.url(), "hi", None, &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(
+        messages(&server)?,
+        [pair("system", "Rules by link.\n"), pair("user", "hi")],
+        "the link's target is the system message"
+    );
+    assert_eq!(
+        config_line().await?,
+        Some(format!("project_file {path} found"))
+    );
     server.shutdown().await?;
     Ok(())
 }
@@ -627,27 +709,141 @@ async fn a_failure_of_a_prompt_names_the_prompt_where_a_script_names_its_line_an
 }
 
 #[tokio::test]
-async fn the_project_file_goes_with_a_prompt_too_and_no_project_file_turns_it_off() -> Res<()> {
-    let server = FakeServer::start([Reply::text("a"), Reply::text("b")]).await?;
+async fn in_one_folder_a_prompt_reads_the_project_file_and_a_script_does_not_and_the_switch_turns_the_prompts_off()
+-> Res<()> {
+    let server = FakeServer::start([Reply::text("a"), Reply::text("b"), Reply::text("c")]).await?;
     let place = Place::new()?;
     place.project("House rules.\n")?;
     let ran = place.prompt(&server.url(), "hi", None, &[]).await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
-    assert_eq!(
-        messages(&server)?,
-        [pair("system", "House rules.\n"), pair("user", "hi")]
-    );
     let ran = place
         .prompt(&server.url(), "hi", None, &["--no-project-file"])
         .await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
-    let second = server
+    let ran = place.script(&server.url(), &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    let bodies: Vec<String> = server
         .requests()
         .into_iter()
         .filter(|request| request.path.ends_with("/chat/completions"))
-        .nth(1)
-        .ok_or("a second request")?;
-    assert!(!second.body.contains("House rules"), "{}", second.body);
+        .map(|request| request.body)
+        .collect();
+    assert_eq!(bodies.len(), 3, "three requests");
+    let read: Vec<bool> = bodies
+        .iter()
+        .map(|body| body.contains("House rules"))
+        .collect();
+    assert_eq!(
+        read,
+        [true, false, false],
+        "the prompt read the file; the prompt with the switch and the script did not"
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+// ---- the answer of a prompt is whole, or the exit says it is not ----
+
+/// The outcome line and the one refusal line a prompt whose answer is not whole printed, in that order.
+fn incomplete(ran: &Ran) -> Res<(String, String)> {
+    assert_eq!(
+        ran.code,
+        Some(79),
+        "an answer that is not whole is exit 79; stderr: {}",
+        ran.stderr
+    );
+    let lines: Vec<&str> = ran.stderr.lines().collect();
+    let [outcome, refusal] = lines.as_slice() else {
+        return Err(format!(
+            "the outcome line and one refusal line wanted: {}",
+            ran.stderr
+        )
+        .into());
+    };
+    assert!(
+        refusal.starts_with("tongs: incomplete_answer: ") && refusal.contains(" — "),
+        "the refusal line names the reason and a next step: {refusal}"
+    );
+    Ok(((*outcome).to_owned(), (*refusal).to_owned()))
+}
+
+#[tokio::test]
+async fn an_answer_cut_by_the_length_limit_is_exit_79_with_what_arrived_on_stdout_and_the_reason_on_stderr()
+-> Res<()> {
+    let server = FakeServer::start([Reply::Answer(
+        Answer::text("The first half of the ans").with_finish(Finish::Length),
+    )])
+    .await?;
+    let place = Place::new()?;
+    let ran = place.prompt(&server.url(), "say it all", None, &[]).await?;
+    let (outcome, refusal) = incomplete(&ran)?;
+    assert_eq!(
+        ran.stdout, "The first half of the ans\n",
+        "what arrived is on stdout, so `> answer.txt` holds the part, and the exit code says it is a part"
+    );
+    assert_eq!(
+        outcome.split_whitespace().last(),
+        Some("length"),
+        "the outcome line ends in the finish reason as sent: {outcome}"
+    );
+    assert!(refusal.contains("cut by the length limit"), "{refusal}");
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_empty_answer_is_exit_79_and_says_so() -> Res<()> {
+    let server = FakeServer::start([Reply::text("")]).await?;
+    let place = Place::new()?;
+    let ran = place
+        .prompt(&server.url(), "say nothing", None, &[])
+        .await?;
+    let (outcome, refusal) = incomplete(&ran)?;
+    assert_eq!(ran.stdout, "", "nothing arrived");
+    assert_eq!(
+        outcome.split_whitespace().last(),
+        Some("stop"),
+        "the model did stop: {outcome}"
+    );
+    assert!(refusal.contains("no text"), "{refusal}");
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_whole_answer_is_exit_0_with_one_stderr_line_and_a_script_keeps_exit_0_for_a_cut_answer()
+-> Res<()> {
+    let server = FakeServer::start([
+        Reply::text("All of it."),
+        Reply::Answer(Answer::text("Half of").with_finish(Finish::Length)),
+    ])
+    .await?;
+    let place = Place::new()?;
+    let ran = place.prompt(&server.url(), "say it", None, &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(ran.stdout, "All of it.\n");
+    assert_eq!(
+        ran.stderr.lines().count(),
+        1,
+        "the outcome line only: {}",
+        ran.stderr
+    );
+    // A script measures: its outcome lines, `length` among them, are its result, and the run keeps exit 0.
+    let ran = place.script(&server.url(), &[]).await?;
+    assert_eq!(
+        ran.code,
+        Some(0),
+        "a script run is not checked for a whole answer: {}",
+        ran.stderr
+    );
+    assert_eq!(
+        ran.lines()
+            .last()
+            .and_then(|line| line.split_whitespace().last()),
+        Some("length"),
+        "the script's line says the answer was cut: {}",
+        ran.stdout
+    );
     server.shutdown().await?;
     Ok(())
 }
@@ -697,8 +893,11 @@ async fn continue_with_a_session_or_new_is_a_usage_error_and_with_nothing_to_con
 }
 
 #[tokio::test]
-async fn a_state_directory_whose_sessions_asked_nothing_has_nothing_to_continue() -> Res<()> {
-    // A journal that holds no whole line is a session that cannot be read: it is passed over and counted.
+async fn a_state_directory_whose_only_journal_cannot_be_read_has_nothing_to_continue_and_counts_it()
+-> Res<()> {
+    // A journal that holds no whole line is a session that cannot be read: it is passed over and counted. A session
+    // that was made and asked nothing is another case, and needs a chat to make it: it is in `tests/chat_pty.rs`
+    // (`a_chat_that_never_asked_anything_is_not_listed`), where `-c` finds none and counts no unreadable journal.
     let place = Place::new()?;
     let sessions = place.tmp.path().join("state").join("sessions");
     let id = "0123456789abcdef0123456789abcdef";
@@ -731,13 +930,36 @@ async fn a_state_directory_whose_sessions_asked_nothing_has_nothing_to_continue(
 }
 
 #[tokio::test]
-async fn a_one_shot_prompt_leaves_a_session_that_continue_would_find() -> Res<()> {
-    // `tongs sessions` lists what `tongs run -p` left; `--continue` reads the same listing.
-    let server = FakeServer::start([Reply::text("first"), Reply::text("second")]).await?;
+async fn a_one_shot_prompt_leaves_a_session_that_continue_finds_whatever_folder_it_was_started_in()
+-> Res<()> {
+    // `-c` resolves the session before the terminal is asked for, so the refusal that follows tells which it did: with
+    // no session, `no_session_to_continue` (64); with one, the next refusal in line, `not_a_terminal` (78).
+    let server = FakeServer::start([Reply::text("first")]).await?;
     let place = Place::new()?;
-    place.prompt(&server.url(), "one", None, &[]).await?;
-    let state = at(place.tmp.path(), "state")?;
-    let ran = tongs(
+    let (state, work, url) = (
+        at(place.tmp.path(), "state")?,
+        at(place.tmp.path(), "work")?,
+        server.url(),
+    );
+    let words = [
+        "chat",
+        "--endpoint",
+        &url,
+        "--state-dir",
+        &state,
+        "--work",
+        &work,
+        "-c",
+    ];
+    refusal(
+        &run_in(&words, Setup::default()).await?,
+        64,
+        "no_session_to_continue",
+    );
+    let ran = place.prompt(&server.url(), "one", None, &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    // `tongs sessions` lists what `tongs run -p` left.
+    let listed = tongs(
         DEADLINE,
         &[
             OsStr::new("sessions"),
@@ -747,9 +969,16 @@ async fn a_one_shot_prompt_leaves_a_session_that_continue_would_find() -> Res<()
         &[],
     )
     .await?;
-    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
-    assert_eq!(ran.lines().len(), 1, "{}", ran.stdout);
-    assert!(ran.stdout.contains("  1 turn  "), "{}", ran.stdout);
+    assert_eq!(listed.code, Some(0), "stderr: {}", listed.stderr);
+    assert_eq!(listed.lines().len(), 1, "{}", listed.stdout);
+    assert!(listed.stdout.contains("  1 turn  "), "{}", listed.stdout);
+    // And `-c` found it. The chat was started in another folder (a fresh one, not the work folder `run -p` was in): a
+    // session does not record its folder, so the one-shot session is still the one used last.
+    refusal(
+        &run_in(&words, Setup::default()).await?,
+        78,
+        "not_a_terminal",
+    );
     server.shutdown().await?;
     Ok(())
 }

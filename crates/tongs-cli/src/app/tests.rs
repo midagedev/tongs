@@ -3,13 +3,17 @@
 
 pub(crate) mod dir;
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use self::dir::TempDir;
 use super::input::{Input, STDIN_LIMIT};
-use super::{VERSION, execute, execute_with};
+use super::project::NAME;
+use super::{Here, VERSION, execute, execute_with};
 use crate::exit::Exit;
 use crate::state_dir::Os;
 
@@ -30,8 +34,11 @@ fn run_with(line: &[OsString], vars: &[(&str, &str)]) -> Ran {
             .find(|(key, _)| *key == name)
             .map(|(_, value)| OsString::from(*value))
     };
+    // The command's current directory is a new empty folder, never the folder the test binary was started in.
+    let folder = TempDir::new("run-here");
+    let here = || Ok(folder.path().to_path_buf());
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = execute(line, &env, Os::Unix, &mut out, &mut err);
+    let exit = execute(line, &env, &here, Os::Unix, &mut out, &mut err);
     Ran {
         exit,
         out: String::from_utf8_lossy(&out).into_owned(),
@@ -43,13 +50,20 @@ fn run(line: &str) -> Ran {
     run_with(&words(line), &[("HOME", "/home/test")])
 }
 
-/// `line` (split at blanks) run with `input` as its standard input; `extra` more arguments are added whole.
+/// `line` (split at blanks) run with `input` as its standard input and a new empty folder as its current directory;
+/// `extra` more arguments are added whole.
 fn run_input(line: &str, extra: &[&str], input: Input<'_>) -> Ran {
+    let folder = TempDir::new("input-here");
+    run_input_in(line, extra, input, &|| Ok(folder.path().to_path_buf()))
+}
+
+/// [`run_input`] with the current directory `here` gives.
+fn run_input_in(line: &str, extra: &[&str], input: Input<'_>, here: Here<'_>) -> Ran {
     let mut arguments = words(line);
     arguments.extend(extra.iter().map(OsString::from));
     let env = |name: &str| (name == "HOME").then(|| OsString::from("/home/test"));
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = execute_with(&arguments, &env, Os::Unix, input, &mut out, &mut err);
+    let exit = execute_with(&arguments, &env, here, Os::Unix, input, &mut out, &mut err);
     Ran {
         exit,
         out: String::from_utf8_lossy(&out).into_owned(),
@@ -489,11 +503,14 @@ fn a_piped_input_that_is_too_large_or_not_utf8_is_refused_by_name_before_the_net
 
 #[test]
 fn a_prompt_with_a_good_pipe_goes_on_to_the_network() {
+    // The folder is the test's own and holds no project file: what the prompt reads is what the test made.
+    let folder = TempDir::new("prompt-pipe");
     for input in [Input::Terminal, piped(b""), piped(b"diff text")] {
-        let ran = run_input(
+        let ran = run_input_in(
             CLOSED,
             &["-p", "review this", "--state-dir", "/nonexistent/state"],
             input,
+            &|| Ok(folder.path().to_path_buf()),
         );
         assert!(
             ran.err.starts_with("tongs: connect: "),
@@ -501,6 +518,106 @@ fn a_prompt_with_a_good_pipe_goes_on_to_the_network() {
             ran.err
         );
     }
+}
+
+/// `run --endpoint <closed port> --state-dir <none>` with `more`, in the folder `here` gives; the closed port makes a
+/// run that got past every refusal end in `connect`.
+fn run_closed(more: &[&str], here: Here<'_>) -> Ran {
+    run_input_in(
+        CLOSED,
+        &[&["--state-dir", "/nonexistent/state"][..], more].concat(),
+        Input::Terminal,
+        here,
+    )
+}
+
+#[test]
+fn a_script_run_never_asks_for_the_current_directory_so_its_request_does_not_depend_on_it() {
+    // Behaviour change (a script run no longer reads the project file; the first-hour review, 2026-12-10): a script run used to read the folder's project file. A folder that holds a
+    // file it would refuse, and a counter of the times the folder is asked for, show that it neither asks nor reads.
+    let folder = TempDir::new("script-folder");
+    folder.write(NAME, vec![b'a'; 40_000]);
+    let asked = Cell::new(0_u32);
+    let here = || {
+        asked.set(asked.get() + 1);
+        Ok(folder.path().to_path_buf())
+    };
+    let script = ScriptFile::new("user hi\n");
+    let path = script.path();
+    for more in [
+        vec!["--script", path.as_str()],
+        vec!["--script", path.as_str(), "--no-project-file"],
+    ] {
+        let ran = run_closed(&more, &here);
+        assert!(
+            ran.err.starts_with("tongs: connect: "),
+            "the script is run with the folder's oversized file unread: {}",
+            ran.err
+        );
+    }
+    assert_eq!(asked.get(), 0, "the folder was never asked for");
+}
+
+#[test]
+fn a_prompt_reads_the_folders_project_file_and_refuses_one_it_cannot_use_before_the_network() {
+    let folder = TempDir::new("prompt-folder");
+    folder.write(NAME, vec![b'a'; 40_000]);
+    let asked = Cell::new(0_u32);
+    let here = || {
+        asked.set(asked.get() + 1);
+        Ok(folder.path().to_path_buf())
+    };
+    let ran = run_closed(&["-p", "hi"], &here);
+    assert_eq!(ran.exit, Exit::Config, "{}", ran.err);
+    assert!(
+        ran.err.starts_with("tongs: project_file_too_large: "),
+        "{}",
+        ran.err
+    );
+    assert_eq!(asked.get(), 1, "the folder was asked for once");
+    let ran = run_closed(&["-p", "hi", "--no-project-file"], &here);
+    assert!(
+        ran.err.starts_with("tongs: connect: "),
+        "with the switch the file is not looked at: {}",
+        ran.err
+    );
+    assert_eq!(asked.get(), 1, "and the folder is not asked for at all");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_prompt_in_a_folder_whose_project_file_is_a_link_to_nothing_is_refused_by_name() {
+    let folder = TempDir::new("prompt-dangling");
+    std::os::unix::fs::symlink("CLAUDE.md", folder.path().join(NAME))
+        .unwrap_or_else(|error| panic!("symlink: {error}"));
+    let ran = run_closed(&["-p", "hi"], &|| Ok(folder.path().to_path_buf()));
+    assert_eq!(ran.exit, Exit::Config, "{}", ran.err);
+    assert!(
+        ran.err.starts_with("tongs: project_file_dangling_link: ") && ran.err.contains("CLAUDE.md"),
+        "{}",
+        ran.err
+    );
+}
+
+#[test]
+fn a_prompt_whose_current_directory_cannot_be_read_says_so_and_a_script_does_not_care() {
+    let nowhere =
+        || -> io::Result<PathBuf> { Err(io::Error::other("the test's directory is gone")) };
+    let ran = run_closed(&["-p", "hi"], &nowhere);
+    assert_eq!(ran.exit, Exit::Config, "{}", ran.err);
+    assert!(
+        ran.err.starts_with("tongs: no_work_folder: "),
+        "{}",
+        ran.err
+    );
+    let script = ScriptFile::new("user hi\n");
+    let path = script.path();
+    let ran = run_closed(&["--script", path.as_str()], &nowhere);
+    assert!(
+        ran.err.starts_with("tongs: connect: "),
+        "a script never asks for the folder: {}",
+        ran.err
+    );
 }
 
 #[test]

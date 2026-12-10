@@ -120,8 +120,10 @@ impl Chat {
             },
         )?;
         let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
+        // The test's own folder is the current directory, never the one the test binary was started in.
         command
             .arg("chat")
+            .current_dir(dir)
             .env_clear()
             .env("TERM", "xterm-256color");
         if how.by_variable {
@@ -935,6 +937,7 @@ fn a_message_edited_from_the_tree_forks_and_a_switch_brings_the_other_path_back(
     let listed = Command::new(env!("CARGO_BIN_EXE_tongs"))
         .args(["sessions", "list", "--state-dir"])
         .arg(dir.0.join("state"))
+        .current_dir(&dir.0)
         .env_clear()
         .output()?;
     let listed = String::from_utf8(listed.stdout)?;
@@ -1208,11 +1211,40 @@ fn a_chat_that_never_asked_anything_is_not_listed() -> Res<()> {
         let listed = Command::new(env!("CARGO_BIN_EXE_tongs"))
             .args(["sessions", "list", "--state-dir"])
             .arg(dir.0.join("state"))
+            .current_dir(&dir.0)
             .env_clear()
             .output()?;
         Ok(String::from_utf8(listed.stdout)?)
     };
     assert_eq!(list()?, "", "nothing asked, nothing to go back to");
+    // That session is a journal on disk with no turn (not an unreadable one): `-c` has nothing to go on from, and says
+    // so without counting an unreadable journal.
+    let sessions = dir.0.join("state").join("sessions");
+    assert_eq!(
+        std::fs::read_dir(&sessions)?.count(),
+        1,
+        "the chat that asked nothing left its session in the state directory"
+    );
+    let url = server.url();
+    let continued = Command::new(env!("CARGO_BIN_EXE_tongs"))
+        .args(["chat", "--endpoint", &url, "--state-dir"])
+        .arg(dir.0.join("state"))
+        .arg("--work")
+        .arg(dir.0.join("work"))
+        .arg("-c")
+        .current_dir(&dir.0)
+        .env_clear()
+        .output()?;
+    assert_eq!(
+        continued.status.code(),
+        Some(64),
+        "no_session_to_continue is exit 64"
+    );
+    assert_eq!(
+        String::from_utf8(continued.stderr)?,
+        "tongs: no_session_to_continue: the state directory holds no session to continue — start one with `tongs chat`, and `tongs chat --continue` goes on from it\n",
+        "a session with no turn is passed over, and is not counted as one that could not be read"
+    );
     let mut chat = Chat::start_with(&server.url(), &dir.0, &start)?;
     chat.expect("send")?;
     chat.keys(b"one\r")?;

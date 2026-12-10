@@ -13,12 +13,14 @@
 //! | `cancel N` | the next run is cancelled by its token after `N` text or reasoning deltas |
 //! | `resume` | a run that sends the path's last request again (`resume_run`) |
 //!
-//! This module reads text and knows nothing of the command line, the files or the harness: a host that runs scripts
-//! some other way (the live gate) reads the same type. `tongs run -p` makes the same type from one prompt
-//! ([`Script::prompt`]), so a prompt is played by the code that plays a script.
+//! This module reads text and knows nothing of the command line, the files or the harness (the name of the file the
+//! text came from is only carried along, to say where a run came from): a host that runs scripts some other way (the
+//! live gate) reads the same type. `tongs run -p` makes the same type from one prompt ([`Script::prompt`]), so a prompt
+//! is played by the code that plays a script.
 
 use std::fmt;
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 
 use tongs_core::wire::RenderSettings;
 
@@ -56,17 +58,31 @@ pub(crate) enum Input {
     Resume,
 }
 
-/// Where a run comes from: what a refusal that ends it points to, and what that source can say about the run. Only a
-/// line of a script file can be preceded by a `cancel`, so only that variant holds one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One line of a script file: where a run's directive is, and what a `cancel` before it said. Only a line of a script
+/// file can be preceded by a `cancel`, so only a line holds one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScriptLine {
+    /// The script file the line is in, as it was named on the command line.
+    pub(crate) script: PathBuf,
+    /// The line the run's directive is on, counted from 1.
+    pub(crate) number: usize,
+    /// The deltas after which the token fires, when a `cancel` line named some.
+    pub(crate) cancel_after: Option<NonZeroU32>,
+}
+
+impl fmt::Display for ScriptLine {
+    /// `script FILE, line N`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "script {}, line {}", self.script.display(), self.number)
+    }
+}
+
+/// Where a run comes from, as one value: what a refusal that ends it points to, and what that source can say about the
+/// run. A script file's line knows its file, so no run can name a file and a prompt together.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
-    /// A line of the script file.
-    Line {
-        /// The line the run's directive is on, counted from 1.
-        number: usize,
-        /// The deltas after which the token fires, when a `cancel` line named some.
-        cancel_after: Option<NonZeroU32>,
-    },
+    /// A line of a script file. Boxed so that the places a failure carries stay small (the line holds the file's name).
+    Line(Box<ScriptLine>),
     /// The one prompt of `tongs run --prompt`.
     Prompt,
 }
@@ -75,8 +91,18 @@ impl Place {
     /// The deltas after which the run's token fires: what a `cancel` line before it said, and nothing for a prompt.
     pub(crate) const fn cancel_after(&self) -> Option<NonZeroU32> {
         match self {
-            Self::Line { cancel_after, .. } => *cancel_after,
+            Self::Line(line) => line.cancel_after,
             Self::Prompt => None,
+        }
+    }
+}
+
+impl fmt::Display for Place {
+    /// Where the run is, as a refusal says it: `script FILE, line N`, or `the prompt`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Line(line) => fmt::Display::fmt(line, f),
+            Self::Prompt => f.write_str("the prompt"),
         }
     }
 }
@@ -93,7 +119,8 @@ pub(crate) struct Run {
 /// A parsed script.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Script {
-    /// The system text, when the script gave one.
+    /// The system text the session starts with: a script file's `system` line, or the project file's text for a prompt,
+    /// when there is one.
     pub(crate) system: Option<String>,
     /// The render settings, when the script gave them.
     pub(crate) settings: Option<RenderSettings>,
@@ -102,10 +129,11 @@ pub(crate) struct Script {
 }
 
 impl Script {
-    /// The script of one prompt: one run of `text` as the user's turn, no system text, no settings and no `cancel`.
-    pub(crate) fn prompt(text: String) -> Self {
+    /// The script of one prompt: one run of `text` as the user's turn, `system` as the session's system text, no
+    /// settings and no `cancel`.
+    pub(crate) fn prompt(text: String, system: Option<String>) -> Self {
         Self {
-            system: None,
+            system,
             settings: None,
             runs: vec![Run {
                 at: Place::Prompt,
@@ -290,8 +318,9 @@ fn unescape(text: &str, line: usize) -> Result<String, ScriptError> {
 }
 
 /// What the parse has so far.
-#[derive(Default)]
 struct Draft {
+    /// The script file the text is of.
+    script: PathBuf,
     system: Option<String>,
     settings: Option<RenderSettings>,
     runs: Vec<Run>,
@@ -300,6 +329,16 @@ struct Draft {
 }
 
 impl Draft {
+    fn new(script: &Path) -> Self {
+        Self {
+            script: script.to_path_buf(),
+            system: None,
+            settings: None,
+            runs: Vec::new(),
+            pending: None,
+        }
+    }
+
     fn line(&mut self, number: usize, raw: &str) -> Result<(), ScriptError> {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         let trimmed = line.trim_start();
@@ -412,10 +451,11 @@ impl Draft {
     fn run(&mut self, line: usize, input: Input) {
         let cancel_after = self.pending.take().map(|(_, count)| count);
         self.runs.push(Run {
-            at: Place::Line {
+            at: Place::Line(Box::new(ScriptLine {
+                script: self.script.clone(),
                 number: line,
                 cancel_after,
-            },
+            })),
             input,
         });
     }
@@ -435,13 +475,13 @@ impl Draft {
     }
 }
 
-/// Reads a script.
+/// Reads the script `text` of the file `script`, whose name every run carries to say where it came from.
 ///
 /// # Errors
 ///
 /// The first [`ScriptError`] in line order; a `cancel` with no run after it is reported at its own line.
-pub(crate) fn parse(text: &str) -> Result<Script, ScriptError> {
-    let mut draft = Draft::default();
+pub(crate) fn parse(script: &Path, text: &str) -> Result<Script, ScriptError> {
+    let mut draft = Draft::new(script);
     for (index, raw) in text.lines().enumerate() {
         draft.line(index + 1, raw)?;
     }

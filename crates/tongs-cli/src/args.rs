@@ -148,7 +148,7 @@ pub(crate) const RUN_FLAGS: [Flag; 13] = [
         name: "--no-project-file",
         short: None,
         value: None,
-        about: "do not read the project file (rules below) into the new session's system text",
+        about: "with -p, do not read the project file (rules below); a script run never reads it, so with --script this changes nothing",
     },
 ];
 
@@ -188,7 +188,7 @@ pub(crate) const CHAT_FLAGS: [Flag; 16] = [
         name: "--continue",
         short: Some("-c"),
         value: None,
-        about: "reopen the session that was used last, as --session ID would (\"last\" is below)",
+        about: "reopen the session used last in the state directory, whatever folder it was started in, as --session ID would (\"last\" is below)",
     },
     Flag {
         name: "--work",
@@ -303,9 +303,9 @@ pub(crate) struct SessionsArgs {
 /// Whether a new session reads the project's instruction file into its system text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectFile {
-    /// The default: read the folder's project file, when it has one.
+    /// The default of a chat and a prompt: read the folder's project file, when it has one.
     Read,
-    /// `--no-project-file`: do not look for it.
+    /// `--no-project-file`, and the only way of a script run: do not look for it.
     Skip,
 }
 
@@ -320,14 +320,17 @@ impl ProjectFile {
     }
 }
 
-/// What `tongs run` runs: exactly one of the two ways to say it.
+/// What `tongs run` runs: exactly one of the two ways to say it, and what each says of the project file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RunSource {
-    /// `--script FILE`: the file of directives.
+    /// `--script FILE`: the file of directives. A script is the measuring tool, so the bytes it sends do not depend on
+    /// the folder it is run from: it never reads the project file, and holds no choice about it. A script that wants
+    /// text in its system message says it in a `system` line.
     Script(PathBuf),
     /// `--prompt TEXT`: one user turn, the text as typed (standard input is put after it when the run starts, because
-    /// whether it is a terminal is a fact of the process, not of the command line).
-    Prompt(String),
+    /// whether it is a terminal is a fact of the process, not of the command line). It reads the project file unless
+    /// `--no-project-file` says not to.
+    Prompt { text: String, project: ProjectFile },
 }
 
 /// The arguments of `tongs run`, checked for shape; their values are checked where they are used.
@@ -345,7 +348,6 @@ pub(crate) struct RunArgs {
     pub(crate) key_env: Option<String>,
     pub(crate) show: bool,
     pub(crate) events: bool,
-    pub(crate) project: ProjectFile,
 }
 
 impl RunArgs {
@@ -712,7 +714,10 @@ fn parse_run(args: &[OsString]) -> Result<RunArgs, ArgError> {
     let given = parse_flags(Verb::Run, args)?;
     let source = match (given.value("--script"), given.text("--prompt")?) {
         (Some(path), None) => RunSource::Script(PathBuf::from(path)),
-        (None, Some(text)) => RunSource::Prompt(text),
+        (None, Some(text)) => RunSource::Prompt {
+            text,
+            project: ProjectFile::of(&given),
+        },
         (Some(_), Some(_)) => {
             return Err(ArgError::ConflictingFlags {
                 first: "--script",
@@ -733,7 +738,6 @@ fn parse_run(args: &[OsString]) -> Result<RunArgs, ArgError> {
         key_env: given.text("--key-env")?,
         show: given.has("--show"),
         events: given.has("--events"),
-        project: ProjectFile::of(&given),
     })
 }
 

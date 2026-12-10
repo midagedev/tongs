@@ -13,6 +13,11 @@
 //! cannot keep up slows the run and loses nothing). The events are a bounded ring (design §12); a reader that falls
 //! behind anyway reads [`Event::Lagged`], which ends the script by name: a line it dropped would be a turn the output
 //! lacks.
+//!
+//! A script's runs are played to their ends and their outcome lines are the result. The one run of a prompt
+//! (`tongs run -p`) is also checked for a whole answer ([`Incomplete`]), because its answer is what a caller saves.
+
+mod whole;
 
 use std::io::{self, Write};
 use std::num::NonZeroU32;
@@ -23,7 +28,8 @@ use tongs_core::engine::CancellationToken;
 use tongs_core::events::{Event, EventStream};
 use tongs_core::run::{RunEnd, RunError, Session, UserInput};
 
-use crate::script::{Input, Place, Run, Script};
+pub(crate) use self::whole::Incomplete;
+use crate::script::{Input, Place, Run, Script, ScriptLine};
 use crate::{eventlog, lines};
 
 /// Why a script stopped before its last run ended.
@@ -37,11 +43,17 @@ pub(crate) enum PlayError {
     Lagged { dropped: u64 },
     /// A `cancel` whose count the answer never reached: the run ended first. Only a script line has a `cancel`, so this
     /// names the line.
-    CancelNotReached { line: usize, after: u32, seen: u32 },
+    CancelNotReached {
+        at: ScriptLine,
+        after: u32,
+        seen: u32,
+    },
     /// The run's task panicked or was aborted.
     Task(JoinError),
     /// The run's task was not there to join.
     RunVanished { at: Place },
+    /// The run of a prompt ended, and what it ended with is not a whole answer.
+    Incomplete(Incomplete),
 }
 
 /// Counts the deltas of one run toward its `cancel N`.
@@ -237,20 +249,23 @@ async fn play_run(
     while let Some(event) = events.try_next() {
         printer.event(&event, &mut tally, &cancel)?;
     }
-    joined
-        .ok_or(PlayError::RunVanished { at: run.at })?
+    let end = joined
+        .ok_or_else(|| PlayError::RunVanished { at: run.at.clone() })?
         .map_err(PlayError::Task)?
-        .map_err(|error| PlayError::Run { at: run.at, error })?;
-    match run.at {
-        Place::Line {
-            number,
-            cancel_after: Some(after),
-        } if !tally.fired => Err(PlayError::CancelNotReached {
-            line: number,
-            after: after.get(),
-            seen: tally.seen,
-        }),
-        Place::Line { .. } | Place::Prompt => Ok(()),
+        .map_err(|error| PlayError::Run {
+            at: run.at.clone(),
+            error,
+        })?;
+    match &run.at {
+        Place::Line(line) => match line.cancel_after {
+            Some(after) if !tally.fired => Err(PlayError::CancelNotReached {
+                at: ScriptLine::clone(line),
+                after: after.get(),
+                seen: tally.seen,
+            }),
+            Some(_) | None => Ok(()),
+        },
+        Place::Prompt => Incomplete::of_end(&end).map_err(PlayError::Incomplete),
     }
 }
 

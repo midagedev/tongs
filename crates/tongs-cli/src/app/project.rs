@@ -6,16 +6,20 @@
 //!
 //! - one name, [`NAME`]: no other file name (no `CLAUDE.md`), no walk up through the parent folders, no file in the
 //!   user's home folder;
+//! - the name may be a link: it is read through, and a link whose target is missing is refused by name, not read as no
+//!   file;
 //! - a file longer than [`LIMIT`] bytes is refused by name, never cut, and so is one that is not UTF-8 text;
 //! - no file of that name is not an error: the session starts without it;
 //! - `--no-project-file` does not look for it;
 //! - the header of a session is fixed for the session's life, so the file is read once, when the session is made; a
 //!   reopened session keeps the system text its journal holds. The type says so: [`Project`] is built only where a new
-//!   session is, and the reopening code has no place to put one.
+//!   session is, and the reopening code has no place to put one;
+//! - a script run never reads it (`tongs run --script` measures, so its request bytes do not depend on the folder it is
+//!   run from): `tongs run -p` and `tongs chat` do. The choice is carried by `RunSource` in `crate::args`, so no run
+//!   holds both a script file's `system` line and a project file's text.
 //!
 //! The file is the system text as it is, with no wrapper of ours around it: what reaches the wire is what the project
-//! wrote. Where a `tongs run` script has a `system` directive of its own too, [`Project::system_text`] puts the file's
-//! text first and the script's second.
+//! wrote.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -33,9 +37,6 @@ pub(crate) const NAME: &str = "AGENTS.md";
 // 8k tokens at 4 bytes a token [u: the ratio varies with the tokenizer and the language]: a quarter of a 32k-token
 // window and all of an 8k one. A file that long is a manual, not instructions.
 pub(crate) const LIMIT: u64 = 32 * 1024;
-
-/// What stands between the file's text and a script's own system text.
-const SEPARATOR: &str = "\n\n";
 
 /// The project's instruction file as a new session meets it.
 #[derive(Debug, PartialEq, Eq)]
@@ -68,17 +69,30 @@ impl Presence {
     ///
     /// # Errors
     ///
-    /// [`Error`] for a file that is there and cannot be used: unreadable, not a file, over [`LIMIT`] or not UTF-8. A
-    /// file that is not there is [`Presence::Absent`], not an error.
+    /// [`Error`] for a name that is there and cannot be used: unreadable, not a file, a link to nothing, over [`LIMIT`] or
+    /// not UTF-8. A name that is not there is [`Presence::Absent`], not an error.
     pub(crate) fn look(folder: &Path) -> Result<Self, Error> {
         let path = folder.join(NAME);
-        // Looked at before it is opened: opening a named pipe waits for a writer, and a name that is not a file is
-        // refused, not waited for.
+        // The name itself first, a link not followed: only a name that is not there is `Absent`.
+        let named = match fs::symlink_metadata(&path) {
+            Ok(named) => named,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self::Absent { path });
+            }
+            Err(error) => return Err(Error::Unreadable { path, error }),
+        };
+        // Then what it leads to, looked at before it is opened: opening a named pipe waits for a writer, and a name
+        // that is not a file is refused, not waited for.
         match fs::metadata(&path) {
             Ok(found) if found.is_file() => {}
             Ok(_) => return Err(Error::NotAFile { path }),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self::Absent { path });
+                return if named.file_type().is_symlink() {
+                    Err(dangling(path))
+                } else {
+                    // Not a link, and gone since it was looked at: it is not there.
+                    Ok(Self::Absent { path })
+                };
             }
             Err(error) => return Err(Error::Unreadable { path, error }),
         }
@@ -111,22 +125,23 @@ impl Project {
         }
     }
 
-    /// The system text of a new session: the file's text, then (after a blank line) `own`, the system text the
-    /// session's script gives. The file comes first because it holds the project's standing rules and the script is
-    /// the more particular, so what the script says last reads as the refinement. A file that is only blank space adds
-    /// nothing, and neither does a missing or skipped one; with neither text there is no system message at all.
-    pub(crate) fn system_text(&self, own: Option<&str>) -> Option<String> {
-        let file = match self {
+    /// The system text of a new session: the file's text as it is. A file that is only blank space adds nothing, and
+    /// neither does a missing or skipped one: with no text there is no system message at all.
+    pub(crate) fn system_text(&self) -> Option<String> {
+        match self {
             Self::Looked(Presence::Found(found)) if !found.text.trim().is_empty() => {
-                Some(found.text.as_str())
+                Some(found.text.clone())
             }
             Self::Looked(Presence::Found(_) | Presence::Absent { .. }) | Self::Skipped => None,
-        };
-        match (file, own) {
-            (Some(file), Some(own)) => Some(format!("{}{SEPARATOR}{own}", file.trim_end())),
-            (Some(only), None) | (None, Some(only)) => Some(only.to_owned()),
-            (None, None) => None,
         }
+    }
+}
+
+/// The refusal of the link at `path`, whose target is missing: with the target it names, when that can be read.
+fn dangling(path: PathBuf) -> Error {
+    match fs::read_link(&path) {
+        Ok(target) => Error::DanglingLink { path, target },
+        Err(error) => Error::Unreadable { path, error },
     }
 }
 
@@ -170,8 +185,10 @@ fn read(file: File, path: PathBuf) -> Result<Instructions, Error> {
 pub(crate) enum Error {
     /// The file cannot be opened or read.
     Unreadable { path: PathBuf, error: io::Error },
-    /// The name is there but is not a file (a folder, a pipe).
+    /// The name is there but is not a file (a folder, a pipe, a link to one).
     NotAFile { path: PathBuf },
+    /// The name is a link, and what it names is not there.
+    DanglingLink { path: PathBuf, target: PathBuf },
     /// The file is longer than [`LIMIT`] bytes.
     TooLarge { path: PathBuf },
     /// The file is not UTF-8; `valid_up_to` is the offset of the first bad byte.
@@ -184,6 +201,7 @@ impl Error {
         match self {
             Self::Unreadable { path, .. }
             | Self::NotAFile { path }
+            | Self::DanglingLink { path, .. }
             | Self::TooLarge { path }
             | Self::NotUtf8 { path, .. } => path,
         }
@@ -194,6 +212,7 @@ impl Error {
         match self {
             Self::Unreadable { .. } => "project_file_unreadable",
             Self::NotAFile { .. } => "project_file_not_a_file",
+            Self::DanglingLink { .. } => "project_file_dangling_link",
             Self::TooLarge { .. } => "project_file_too_large",
             Self::NotUtf8 { .. } => "project_file_not_utf8",
         }
@@ -205,6 +224,7 @@ impl Error {
         match self {
             Self::Unreadable { .. }
             | Self::NotAFile { .. }
+            | Self::DanglingLink { .. }
             | Self::TooLarge { .. }
             | Self::NotUtf8 { .. } => Exit::Config,
         }
@@ -225,6 +245,12 @@ impl fmt::Display for Error {
                 f,
                 "{} is not a file — remove it or make it a file, or pass --no-project-file",
                 path.display()
+            ),
+            Self::DanglingLink { path, target } => write!(
+                f,
+                "{} is a link to {}, which is not there — point the link at a file, or remove it, or pass --no-project-file",
+                path.display(),
+                target.display()
             ),
             Self::TooLarge { path } => write!(
                 f,

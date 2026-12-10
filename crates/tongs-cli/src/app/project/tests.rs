@@ -50,7 +50,7 @@ fn the_file_of_the_name_is_read_as_it_is() {
     assert_eq!(
         read(&dir)
             .unwrap_or_else(|error| panic!("{error}"))
-            .system_text(None),
+            .system_text(),
         Some(text.to_owned()),
         "the system text is the file with nothing of ours around it"
     );
@@ -64,7 +64,7 @@ fn no_file_is_not_an_error_and_names_where_it_would_be() {
         other => panic!("expected nothing there: {other:?}"),
     }
     let project = read(&dir).unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(project.system_text(None), None, "no system message");
+    assert_eq!(project.system_text(), None, "no system message");
 }
 
 #[test]
@@ -175,35 +175,27 @@ fn without_the_file_policy_nothing_is_looked_at_so_nothing_is_refused() {
     let project = Project::read(ProjectFile::Skip, dir.path())
         .unwrap_or_else(|error| panic!("the file was looked at: {error}"));
     assert_eq!(project, Project::Skipped);
-    assert_eq!(project.system_text(Some("own")), Some("own".to_owned()));
+    assert_eq!(project.system_text(), None, "no system message either");
 }
 
 #[test]
-fn the_system_text_is_the_file_then_a_blank_line_then_the_scripts_own() {
+fn the_system_text_is_the_file_untouched_its_line_ends_and_trailing_blank_lines_too() {
+    // Behaviour change (a script run no longer reads the project file; the first-hour review, 2026-12-10): a script run no longer reads the file, so there is no script text to join
+    // after it, and the blank-line separator is gone with it. What remains is the file as it is.
     let dir = TempDir::new("project-order");
-    dir.write(NAME, "Project rules.\n");
-    let project = read(&dir).unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(
-        project.system_text(Some("Script rules.")),
-        Some("Project rules.\n\nScript rules.".to_owned()),
-        "the file first, exactly one blank line between"
-    );
-    assert_eq!(
-        project.system_text(None),
-        Some("Project rules.\n".to_owned()),
-        "alone, the file is untouched, its line end too"
-    );
-    dir.write(NAME, "Project rules.\n\n\n");
-    let project = read(&dir).unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(
-        project.system_text(Some("S")),
-        Some("Project rules.\n\nS".to_owned()),
-        "the file's own trailing blank lines do not add to the separator"
-    );
+    for text in ["Project rules.\n", "Project rules.\n\n\n", "Project rules."] {
+        dir.write(NAME, text);
+        let project = read(&dir).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            project.system_text(),
+            Some(text.to_owned()),
+            "alone, the file is untouched, its line end too"
+        );
+    }
 }
 
 #[test]
-fn a_blank_file_adds_nothing_and_leaves_the_scripts_text_alone() {
+fn a_blank_file_is_found_but_is_no_system_message() {
     let dir = TempDir::new("project-blank");
     dir.write(NAME, " \n\t\n");
     let project = read(&dir).unwrap_or_else(|error| panic!("{error}"));
@@ -211,25 +203,84 @@ fn a_blank_file_adds_nothing_and_leaves_the_scripts_text_alone() {
         matches!(project, Project::Looked(Presence::Found(_))),
         "it is found: `tongs config` says so"
     );
-    assert_eq!(
-        project.system_text(None),
-        None,
-        "but it is no system message"
-    );
-    assert_eq!(
-        project.system_text(Some("S")),
-        Some("S".to_owned()),
-        "and no stray blank line before the script's text"
-    );
+    assert_eq!(project.system_text(), None, "but it is no system message");
 }
 
 #[test]
-fn the_script_alone_and_nothing_at_all_make_the_texts_they_should() {
+fn a_missing_file_makes_no_system_message() {
     let absent = Project::Looked(Presence::Absent {
         path: "x/AGENTS.md".into(),
     });
-    assert_eq!(absent.system_text(Some("S")), Some("S".to_owned()));
-    assert_eq!(absent.system_text(None), None);
+    assert_eq!(absent.system_text(), None);
+}
+
+/// A link named [`NAME`] in the folder, to `target`.
+#[cfg(unix)]
+fn link(dir: &TempDir, target: &std::path::Path) {
+    std::os::unix::fs::symlink(target, dir.path().join(NAME))
+        .unwrap_or_else(|error| panic!("symlink: {error}"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_whose_target_is_missing_is_refused_by_name_and_names_the_target_not_read_as_no_file() {
+    let dir = TempDir::new("project-dangling");
+    // The example of the review: `AGENTS.md -> CLAUDE.md`, and `CLAUDE.md` is gone.
+    link(&dir, std::path::Path::new("CLAUDE.md"));
+    let error = refused(&dir);
+    let Error::DanglingLink { path, target } = &error else {
+        panic!("a link to nothing is not absent, and no other refusal: {error:?}")
+    };
+    assert_eq!(*path, dir.path().join(NAME));
+    assert_eq!(*target, std::path::Path::new("CLAUDE.md"));
+    let text = error.to_string();
+    assert!(
+        text.starts_with("project_file_dangling_link: ")
+            && text.contains("CLAUDE.md")
+            && text.contains("--no-project-file"),
+        "{text}"
+    );
+    assert_eq!(error.exit(), Exit::Config);
+    // With a file at the target the same link is read: the refusal was about the missing target.
+    dir.write("CLAUDE.md", "now there");
+    assert_eq!(found(&dir), "now there");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_regular_file_is_read_through_and_the_path_stays_the_links() {
+    let dir = TempDir::new("project-link-file");
+    let target = dir.write("CLAUDE.md", "Rules by link.\n");
+    link(&dir, &target);
+    assert_eq!(found(&dir), "Rules by link.\n");
+    match Presence::look(dir.path()) {
+        Ok(presence) => assert_eq!(
+            presence.path(),
+            dir.path().join(NAME),
+            "the path is the name the project gave, not the target's"
+        ),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_folder_is_not_a_file_and_a_link_to_a_file_over_the_limit_is_too_large() {
+    let dir = TempDir::new("project-link-refused");
+    let folder = dir.path().join("a-folder");
+    fs::create_dir(&folder).unwrap_or_else(|error| panic!("{error}"));
+    link(&dir, &folder);
+    assert!(
+        matches!(refused(&dir), Error::NotAFile { .. }),
+        "a link to a folder is a name that is not a file"
+    );
+    fs::remove_file(dir.path().join(NAME)).unwrap_or_else(|error| panic!("{error}"));
+    let big = dir.write("big.md", "a".repeat(limit() + 1));
+    link(&dir, &big);
+    assert!(
+        matches!(refused(&dir), Error::TooLarge { .. }),
+        "the limit counts the target's bytes, the link's size is no measure"
+    );
 }
 
 #[test]
@@ -244,6 +295,10 @@ fn every_refusal_reads_name_what_dash_next_step_on_one_line_and_exits_as_a_setti
         },
         Error::NotAFile {
             path: nothing.clone(),
+        },
+        Error::DanglingLink {
+            path: nothing.clone(),
+            target: "CLAUDE.md".into(),
         },
         Error::TooLarge {
             path: nothing.clone(),
@@ -275,10 +330,10 @@ fn every_refusal_reads_name_what_dash_next_step_on_one_line_and_exits_as_a_setti
     names.sort();
     names.dedup();
     assert_eq!(names.len(), errors.len(), "each variant has its own name");
-    let too_large = errors[2].to_string();
+    let too_large = errors[3].to_string();
     assert!(
         too_large.contains(&LIMIT.to_string()) && too_large.contains("does not cut"),
         "it states the limit and that nothing was cut: {too_large}"
     );
-    assert!(errors[3].to_string().contains("offset 7"), "{}", errors[3]);
+    assert!(errors[4].to_string().contains("offset 7"), "{}", errors[4]);
 }

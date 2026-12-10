@@ -319,6 +319,8 @@ fn the_run_help_states_the_prompt_rules_with_the_limit_the_code_runs_on() {
         "`< /dev/null`",
         "A script is never given standard input",
         "An empty prompt is exit 64",
+        "The exit is 0 only when the model ended its turn by itself (finish reason stop) with an answer",
+        "an answer cut by the length limit, an empty one, or one that ended on another finish reason is exit 79 (incomplete), with what arrived on stdout and the reason on stderr",
     ] {
         assert!(
             flat.contains(rule),
@@ -335,7 +337,7 @@ fn both_helps_state_the_project_file_rules_with_the_name_and_limit_the_code_runs
             "tongs reads AGENTS.md from the root of the work folder",
             "makes its text the system text, as it is",
             "Only that one name is read: no CLAUDE.md, no parent folder's file, no file in your home folder",
-            "A file over 32768 bytes, or one that is not UTF-8, is refused by name and never cut",
+            "The name may be a link, which is read through. A link to nothing, a name that is not a file, a file over 32768 bytes, and one that is not UTF-8 are refused by name (exit 78) and never cut",
             "no file is no refusal",
             "--no-project-file does not look for it",
             "`tongs config` prints a `project_file` line",
@@ -347,11 +349,13 @@ fn both_helps_state_the_project_file_rules_with_the_name_and_limit_the_code_runs
         }
     }
     let flat = |text: String| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Behaviour change (a script run no longer reads the project file; the first-hour review, 2026-12-10): a script run never reads the file, so the help says that where it used
+    // to say the order of the file's text and a script's own `system` line.
     assert!(
         flat(run("0.0.0")).contains(
-            "A script's own `system` line comes after the file's text, with a blank line between"
+            "A script run (--script) never reads it: a script measures, so what it sends must not depend on the folder it is run from, and --no-project-file changes nothing for it; a script that wants a system text writes a `system` line"
         ),
-        "the order of the file and a script's own system text"
+        "a script never reads the file, and says how to have a system text"
     );
     assert!(
         flat(chat("0.0.0")).contains(
@@ -367,8 +371,10 @@ fn the_chat_help_says_which_session_continue_goes_on_from() {
     assert!(text.contains("-c, --continue"), "the flag row: {text}");
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for rule in [
-        "continue: -c (--continue) reopens the session used last, as --session ID would",
-        "the LAST-ACTIVITY column of `tongs sessions`",
+        "continue: -c (--continue) reopens the session used last in this state directory, as --session ID would, whatever folder it was started in",
+        "a session does not record its work folder",
+        "A one-shot `tongs run -p` session counts",
+        "the LAST-ACTIVITY column of `tongs sessions` (that list is in the order the sessions were made, not by activity)",
         "passed over",
         "no_session_to_continue (exit 64)",
         "cannot be combined with --session or --new (exit 64)",

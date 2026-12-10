@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{LINES, project_line, report, show};
 use crate::app::tests::dir::TempDir;
@@ -273,10 +273,22 @@ impl Drop for Dir {
     }
 }
 
-fn run(args: &ConfigArgs, vars: &[(&str, &str)]) -> (Result<Exit, Failure>, String) {
+/// `tongs config` run with `args` and `vars` in the current directory `folder`.
+fn run_in(
+    args: &ConfigArgs,
+    vars: &[(&str, &str)],
+    folder: &Path,
+) -> (Result<Exit, Failure>, String) {
     let mut out = Vec::new();
-    let exit = show(args, &env(vars), Os::Unix, &mut out);
+    let here = || Ok(folder.to_path_buf());
+    let exit = show(args, &env(vars), &here, Os::Unix, &mut out);
     (exit, String::from_utf8_lossy(&out).into_owned())
+}
+
+/// `tongs config` run in a new empty folder: never the folder the test binary was started in.
+fn run(args: &ConfigArgs, vars: &[(&str, &str)]) -> (Result<Exit, Failure>, String) {
+    let folder = TempDir::new("config-here");
+    run_in(args, vars, folder.path())
 }
 
 #[test]
@@ -412,15 +424,40 @@ fn a_project_file_a_session_would_refuse_is_shown_refused_with_the_refusals_name
     );
 }
 
+#[cfg(unix)]
 #[test]
-fn show_ends_with_the_project_file_line_of_the_current_directory() {
-    let (exit, out) = run(&ConfigArgs::default(), &[]);
-    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
-    let last = out.lines().last().unwrap_or_default();
-    assert!(
-        last.starts_with("project_file ")
-            && (last.ends_with(" found") || last.ends_with(" absent")),
-        "{out}"
+fn a_link_to_nothing_is_shown_refused_not_absent() {
+    let dir = TempDir::new("config-project-dangling");
+    let path = dir.path().join("AGENTS.md");
+    std::os::unix::fs::symlink("CLAUDE.md", &path)
+        .unwrap_or_else(|error| panic!("symlink: {error}"));
+    assert_eq!(
+        project_line_of(dir.path()),
+        format!(
+            "project_file {} refused (project_file_dangling_link)\n",
+            path.display()
+        ),
+        "the name is there in `ls`, so the line must not say absent"
     );
-    assert!(last.contains("AGENTS.md"), "{last}");
+}
+
+#[test]
+fn show_ends_with_the_project_file_line_of_the_current_directory_the_command_was_given() {
+    let folder = TempDir::new("config-last-line");
+    let last = |folder: &TempDir| {
+        let (exit, out) = run_in(&ConfigArgs::default(), &[], folder.path());
+        assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+        out.lines().last().unwrap_or_default().to_owned()
+    };
+    let path = folder.path().join("AGENTS.md");
+    assert_eq!(
+        last(&folder),
+        format!("project_file {} absent", path.display()),
+        "the folder the command was given holds none"
+    );
+    folder.write("AGENTS.md", "rules");
+    assert_eq!(
+        last(&folder),
+        format!("project_file {} found", path.display())
+    );
 }

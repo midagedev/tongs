@@ -4,7 +4,7 @@
 //! names of its variables.
 //!
 //! The last line says whether the current directory holds a project file (`AGENTS.md`), which a new session of
-//! `tongs chat` or `tongs run` in it would read into its system text.
+//! `tongs chat` or `tongs run -p` in it would read into its system text (a script run never reads it).
 //!
 //! `tongs config --init` writes the starter file where the config goes, only if there is none.
 
@@ -14,8 +14,8 @@ use std::path::Path;
 
 use super::load::{self, Loaded};
 use super::resolve::{Flags, Origin, Pick, Resolved, resolve};
-use crate::app::Env;
 use crate::app::project::Presence;
+use crate::app::{Env, Here};
 use crate::args::ConfigArgs;
 use crate::exit::Exit;
 use crate::failure::Failure;
@@ -68,7 +68,7 @@ pub(crate) const LINES: &[(&str, &str)] = &[
     ),
     (
         "project_file",
-        "the current directory's AGENTS.md (path first): found, absent, or refused (and its name), as a new session would meet it",
+        "the current directory's AGENTS.md (path first): found, absent, or refused (and its name), as a new session of chat or run -p would meet it",
     ),
 ];
 
@@ -81,6 +81,7 @@ pub(crate) const LINES: &[(&str, &str)] = &[
 pub(crate) fn show(
     args: &ConfigArgs,
     env: Env<'_>,
+    here: Here<'_>,
     os: Os,
     out: &mut dyn Write,
 ) -> Result<Exit, Failure> {
@@ -97,7 +98,7 @@ pub(crate) fn show(
             ..Flags::default()
         };
         let resolved = resolve(&loaded, &flags, env).map_err(Failure::ConfigFile)?;
-        let folder = std::env::current_dir().map_err(Failure::CurrentDir)?;
+        let folder = here().map_err(Failure::CurrentDir)?;
         let mut text = report(&loaded, &resolved, env);
         project_line(&mut text, &folder);
         text

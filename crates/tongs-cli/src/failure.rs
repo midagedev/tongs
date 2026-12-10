@@ -22,7 +22,7 @@ use crate::chat::ChatError;
 use crate::config::{self, ENDPOINT_VAR, Origin};
 use crate::exit::Exit;
 use crate::player::PlayError;
-use crate::script::{Place, ScriptError};
+use crate::script::ScriptError;
 use crate::state_dir::NoStateDir;
 
 /// Why the key named by `--key-env` cannot be used.
@@ -62,38 +62,6 @@ impl fmt::Display for KeyError {
 
 impl std::error::Error for KeyError {}
 
-/// What `tongs run` was playing when a run ended in a refusal: the words a refusal uses to say where.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Played {
-    /// A script file.
-    Script(PathBuf),
-    /// The one prompt of `--prompt`.
-    Prompt,
-}
-
-impl Played {
-    /// Where the run at `at` is, as a refusal says it: `script FILE, line N`, or `the prompt`. `Played` and `Place` are
-    /// made together from one `RunSource` (`app::load_source`), so a line of a prompt or the prompt of a script file
-    /// does not come; the two combinations that never come still read as the truth.
-    fn at(&self, at: Place) -> String {
-        match at {
-            Place::Line { number, .. } => self.line(number),
-            Place::Prompt => match self {
-                Self::Script(path) => format!("script {}, its prompt", path.display()),
-                Self::Prompt => "the prompt".to_owned(),
-            },
-        }
-    }
-
-    /// Where line `number` is.
-    fn line(&self, number: usize) -> String {
-        match self {
-            Self::Script(path) => format!("script {}, line {number}", path.display()),
-            Self::Prompt => format!("the prompt, line {number}"),
-        }
-    }
-}
-
 /// Why the command did not finish.
 #[derive(Debug)]
 pub(crate) enum Failure {
@@ -127,11 +95,8 @@ pub(crate) enum Failure {
     Prompt(input::Error),
     /// The project's instruction file is there and cannot be used.
     ProjectFile(project::Error),
-    /// The script, or the prompt, stopped before its last run ended.
-    Play {
-        played: Played,
-        error: Box<PlayError>,
-    },
+    /// The script, or the prompt, stopped before its last run ended, or the prompt's run did not end in a whole answer.
+    Play(Box<PlayError>),
     /// The output cannot be written.
     Output(io::Error),
     /// The async runtime could not start.
@@ -277,10 +242,11 @@ impl Failure {
                 | SessionError::NoFactStore,
             ) => Exit::Internal,
             Self::Session(SessionError::Journal(_)) | Self::List(_) => Exit::CantCreate,
-            Self::Play { error, .. } => match &**error {
+            Self::Play(error) => match &**error {
                 PlayError::Run { error, .. } => of_run(error),
                 PlayError::Output(_) => Exit::Output,
                 PlayError::CancelNotReached { .. } => Exit::BadScript,
+                PlayError::Incomplete(why) => why.exit(),
                 PlayError::Lagged { .. } | PlayError::Task(_) | PlayError::RunVanished { .. } => {
                     Exit::Internal
                 }
@@ -366,7 +332,7 @@ impl fmt::Display for Failure {
                 }
                 f.write_str(" — start one with `tongs chat`, and `tongs chat --continue` goes on from it")
             }
-            Self::Play { played, error } => match &**error {
+            Self::Play(error) => match &**error {
                 PlayError::Run {
                     at,
                     error:
@@ -378,19 +344,17 @@ impl fmt::Display for Failure {
                 } => write!(
                     f,
                     "http_{status}: the server refused the key: {} ({}) — set the variable that holds the key and pass its name with --key-env NAME",
-                    error.message,
-                    played.at(*at)
+                    error.message, at
                 ),
-                PlayError::Run { at, error } => write!(f, "{error} ({})", played.at(*at)),
+                PlayError::Run { at, error } => write!(f, "{error} ({at})"),
                 PlayError::Output(error) => f.write_str(&output_failed(error)),
                 PlayError::Lagged { dropped } => write!(
                     f,
                     "events_lagged: {dropped} events were dropped before they were written, so the output may lack turns — read the journal under the state directory, and send the output somewhere that keeps up"
                 ),
-                PlayError::CancelNotReached { line, after, seen } => write!(
+                PlayError::CancelNotReached { at, after, seen } => write!(
                     f,
-                    "cancel_not_reached: {}: the run ended after {seen} deltas, before `cancel {after}` fired — use a smaller count, or a prompt with a longer answer",
-                    played.line(*line)
+                    "cancel_not_reached: {at}: the run ended after {seen} deltas, before `cancel {after}` fired — use a smaller count, or a prompt with a longer answer"
                 ),
                 PlayError::Task(error) => write!(
                     f,
@@ -398,9 +362,9 @@ impl fmt::Display for Failure {
                 ),
                 PlayError::RunVanished { at } => write!(
                     f,
-                    "internal: the run at {} vanished before it ended — this is a defect in tongs; report it",
-                    played.at(*at)
+                    "internal: the run at {at} vanished before it ended — this is a defect in tongs; report it"
                 ),
+                PlayError::Incomplete(why) => fmt::Display::fmt(why, f),
             },
             Self::Output(error) => f.write_str(&output_failed(error)),
             Self::Runtime(error) => write!(

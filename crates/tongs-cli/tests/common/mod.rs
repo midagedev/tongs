@@ -80,7 +80,8 @@ impl Ran {
 /// How a run of the binary is set up beyond its arguments and variables.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Setup<'a> {
-    /// The folder it runs in; `None` is the test's own.
+    /// The folder it runs in; `None` is a new empty folder made for this run, never the folder the test binary was
+    /// started in (what a command reads from its current directory must not depend on where `cargo test` ran).
     pub(crate) dir: Option<&'a Path>,
     /// What its standard input holds, as a file read to its end; `None` is an input that is empty and closed.
     pub(crate) stdin: Option<&'a [u8]>,
@@ -104,9 +105,8 @@ pub(crate) async fn tongs_with(
     for name in CLEARED {
         command.env_remove(name);
     }
-    if let Some(dir) = setup.dir {
-        command.current_dir(dir);
-    }
+    let own = Tmp::new()?;
+    command.current_dir(setup.dir.unwrap_or_else(|| own.path()));
     let input = Tmp::new()?;
     let stdin = match setup.stdin {
         Some(bytes) => {
