@@ -1,0 +1,76 @@
+# What a developer expects, and what tongs has
+
+A survey of seven terminal agent harnesses' documentation (2026-12-10): the features a developer expects on day one,
+how many of the seven document each, and where tongs stands. The count is of documented features, not of tested
+behaviour, and a few cells could not be verified from the pages read. This table is the work list: a row changes to
+`yes` in the commit that builds it.
+
+Size: S is a day or less, M a few days, L a project.
+
+| feature | what it is | of seven | tongs | size |
+|---|---|---:|---|---|
+| Config file | user and project settings file | 7 | in progress | M |
+| Project instruction file | repo file the agent reads first (AGENTS.md, CLAUDE.md, GEMINI.md, CONVENTIONS.md) | 7 | no | S |
+| Switch model mid-session | change model without leaving the chat | 7 | no | S |
+| Compaction | summarize old history to free context | 7 | no | L |
+| Resume a session | reopen an earlier session | 7 | yes | - |
+| External editor for the prompt | open `$EDITOR` for a long prompt | 7 | no | S |
+| One-shot headless prompt | run one prompt, print, exit | 7 | partial | S |
+| Login and provider keys | sign in or set a key per provider | 7 | partial | M |
+| Themes | colour theme choice | 7 | partial | S |
+| Notifications | alert when a turn ends or needs approval | 7 | no | S |
+| Logs and debug | a debug log or flag to find what went wrong | 7 | partial | S |
+| Slash commands | `/command` in the composer | 6 | no | M |
+| MCP client | use tools from MCP servers | 6 | in progress | L |
+| Clear or new conversation | start empty context in place | 6 | partial | S |
+| Continue the last session | one flag resumes the most recent | 6 | no | S |
+| Approval before effect | prompt before a write or a command | 6 | yes | - |
+| Skills | reusable instruction packages the agent loads | 6 | no | L |
+| Hooks | run a script at a lifecycle point | 6 | no | M |
+| Plugins or extensions | add tools, commands, providers by package | 6 | no | L |
+| Token usage display | tokens used in the session | 6 | partial | S |
+| Permission modes | plan, auto-edit, yolo style switch | 5 | no | M |
+| Allow and deny rules in config | persistent per-tool or per-command rules | 5 | no | M |
+| `@` file mention | attach a file by typing `@` | 5 | no | M |
+| Multi-line input | newline without sending | 5 | yes | - |
+| Prompt history | recall earlier prompts, search | 5 | no | S |
+| Message queueing | type while a turn runs | 5 | yes | - |
+| Shell passthrough | `!cmd` runs a command without the model | 5 | no | S |
+| Plan mode | read-only planning before edits | 5 | no | M |
+| Sub-agents | delegate to a child agent | 5 | no | L |
+| Background commands | long process keeps running while the agent works | 5 | no | L |
+| Custom commands or prompt templates | user-defined `/name` from a file | 5 | no | M |
+| Custom key bindings | rebind keys in a file | 5 | no | M |
+| IDE integration | editor companion or context sharing | 5 | no | L |
+| Auto-update | binary updates itself or notifies | 5 | no | M |
+| JSON or stream output | machine-readable output of a run | 5 | partial | S |
+| Git awareness | uses the repo state: diff, branch, ignore | 4 | no | M |
+| Web fetch | read a URL | 4 | no | S |
+| Web search | search the web | 4 | no | M |
+| Image paste or attach | send an image | 4 | no | L |
+| Export a session | write the session out | 4 | partial | S |
+| Branch or fork a session | continue from an earlier turn | 4 | yes | - |
+| Undo or rewind file edits | restore files to an earlier turn | 4 | no | L |
+| Context meter | share of the window used | 4 | no | S |
+| LSP or lint feedback | diagnostics or test output back to the agent | 4 | no | L |
+| Prompt-cache care | keep the cache warm or use it | 4 | partial | M |
+| Embed, RPC or SDK | drive the agent from another program | 4 | partial | L |
+| Custom provider endpoint | any OpenAI-style server | 3 | yes | - |
+| Documented exit codes | named process exit codes | 3 | yes | - |
+| Ignore file | keep files out of context | 3 | no | S |
+| Memory across sessions | the agent keeps notes | 3 | no | M |
+| Project trust | ask before loading project config | 3 | no | S |
+| OS sandbox | the OS limits what a command can touch | 3 | no | L |
+| Vim mode | vi keys in the composer | 3 | no | M |
+| Todo or task list | visible list of steps | 3 | no | M |
+| Structured final output | final answer must match a JSON schema | 2 | no | S |
+| ACP | Agent Client Protocol server mode | 2 | no | L |
+| Shell completions | bash, zsh, fish script | 2 | no | S |
+| Copy last answer | copy to clipboard | 2 | yes | - |
+| Voice input | dictate a prompt | 2 | no | L |
+| Share link | upload a session, get a URL | 1 | no | M |
+| Repo map | compact map of the repo in the prompt | 1 | no | L |
+| Auto-commit | commit after each edit | 1 | no | M |
+| Stdin pipe | `git diff \ | 0 | no | no |
+
+63 rows: 8 yes, 10 partial, 2 in progress, 43 no.
