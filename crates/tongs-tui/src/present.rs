@@ -11,6 +11,13 @@
 //! - **Committed lines are final.** A line the core commits is written once above the region and never touched again;
 //!   the region is erased and redrawn below it. Rows are never padded with spaces: a changed tail is erased with
 //!   "erase to end of line", so a terminal that re-wraps its rows on a narrower window has no trailing blanks to wrap.
+//!
+//! What the presenter believes of the terminal is one value, `Screen`: the main screen with the region on it, or the
+//! alternate screen an overlay fills with the main screen's region waiting under it. Each belief owns exactly the data
+//! that exists in it (the lines committed under an overlay exist only while it is up), and every change of belief is
+//! one function from the belief and what happened to the next belief.
+
+use std::mem;
 
 use crate::buffer::{Buffer, Cell};
 use crate::esc;
@@ -29,10 +36,119 @@ pub struct Frame {
     pub overlay: bool,
 }
 
+/// Whether the terminal draws its cursor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Visibility {
+    Shown,
+    Hidden,
+}
+
+/// The screen the terminal is on, and what the presenter believes of it.
+#[derive(Debug)]
 enum Screen {
-    Main,
-    Alt,
+    /// The main screen: the inline region is on it.
+    Main { region: Region, cursor: Visibility },
+    /// The alternate screen, which an overlay fills. The cursor is hidden for as long as it is up; the main screen's
+    /// region waits under it exactly as it was.
+    Alt {
+        under: Region,
+        painted: Painted,
+        /// Lines committed while the overlay is up: written when the inline region returns, or when the session ends.
+        held: Vec<Line>,
+    },
+}
+
+impl Default for Screen {
+    /// A terminal that has shown nothing of ours yet, its cursor drawn.
+    fn default() -> Screen {
+        Screen::Main {
+            region: Region::Stale { rows: 0, row: 0 },
+            cursor: Visibility::Shown,
+        }
+    }
+}
+
+/// The inline region as the main screen shows it. Rows are counted from the region's top; the screen's own row is never
+/// known.
+#[derive(Debug)]
+enum Region {
+    /// None of it is on the screen, and the cursor is at the start of the row where it will begin: the session ended
+    /// below the last one, or lines were written where it was.
+    Empty,
+    /// Its rows are on the screen as drawn.
+    Shown(Shown),
+    /// What the terminal shows of it may not be what was drawn (a resize; at first, nothing of ours has been drawn and
+    /// `rows` is 0): the next frame erases from the cursor, `row` rows below the region's top, and draws it again. A
+    /// session that ends over a stale region leaves it stale.
+    Stale { rows: u16, row: u16 },
+}
+
+/// A region on the screen as drawn, and where the terminal's cursor is within it.
+#[derive(Debug)]
+struct Shown {
+    /// The rows as the terminal shows them; its height is the rows the region owns.
+    front: Buffer,
+    /// The terminal cursor's row, counted from the region's top row.
+    row: u16,
+    /// The terminal cursor's column; `None` once cells were written, until the cursor is moved to a known one.
+    col: Option<u16>,
+}
+
+/// The bytes that move the terminal cursor from row `from` to row `to`, counted from the region's top row.
+fn move_rows(out: &mut Vec<u8>, from: u16, to: u16) {
+    if to < from {
+        esc::up(out, from - to);
+    } else {
+        esc::down(out, to - from);
+    }
+}
+
+impl Shown {
+    /// A region of no rows, with the cursor at its start.
+    fn none(cols: u16) -> Shown {
+        Shown {
+            front: Buffer::new(cols, 0),
+            row: 0,
+            col: Some(0),
+        }
+    }
+
+    fn move_to_row(&mut self, out: &mut Vec<u8>, row: u16) {
+        move_rows(out, self.row, row);
+        self.row = row;
+    }
+}
+
+impl Region {
+    /// The terminal cursor's row, counted from the region's top row.
+    fn row(&self) -> u16 {
+        match self {
+            Region::Empty => 0,
+            Region::Shown(shown) => shown.row,
+            Region::Stale { row, .. } => *row,
+        }
+    }
+
+    /// The terminal changed size: what it shows of the region is not to be trusted.
+    fn resized(self) -> Region {
+        match self {
+            Region::Empty => Region::Stale { rows: 0, row: 0 },
+            Region::Shown(shown) => Region::Stale {
+                rows: shown.front.height(),
+                row: shown.row,
+            },
+            stale @ Region::Stale { .. } => stale,
+        }
+    }
+}
+
+/// What the alternate screen shows.
+#[derive(Debug)]
+enum Painted {
+    /// Not what was drawn (the overlay just opened, or the terminal changed size): erase it and draw it all.
+    Stale,
+    /// The rows as the terminal shows them.
+    Shown(Buffer),
 }
 
 /// Turns frames into bytes and remembers what the terminal shows.
@@ -41,18 +157,6 @@ pub struct Presenter {
     cols: u16,
     rows: u16,
     screen: Screen,
-    /// The inline region as the terminal shows it; its height is the number of rows the region owns (0: none yet).
-    front: Buffer,
-    /// The terminal cursor's row, counted from the region's top row.
-    cursor_row: u16,
-    cursor_col: Option<u16>,
-    cursor_shown: bool,
-    /// The region must be erased and redrawn (first frame, resize).
-    stale: bool,
-    alt_front: Buffer,
-    alt_stale: bool,
-    /// Lines committed while an overlay was open: written when the inline region returns.
-    held: Vec<Line>,
 }
 
 impl Presenter {
@@ -62,15 +166,7 @@ impl Presenter {
         Presenter {
             cols,
             rows,
-            screen: Screen::Main,
-            front: Buffer::new(cols, 0),
-            cursor_row: 0,
-            cursor_col: Some(0),
-            cursor_shown: true,
-            stale: true,
-            alt_front: Buffer::new(cols, rows),
-            alt_stale: true,
-            held: Vec::new(),
+            screen: Screen::default(),
         }
     }
 
@@ -83,9 +179,17 @@ impl Presenter {
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.cols = cols;
         self.rows = rows;
-        self.stale = true;
-        self.alt_stale = true;
-        self.alt_front = Buffer::new(cols, rows);
+        self.screen = match mem::take(&mut self.screen) {
+            Screen::Main { region, cursor } => Screen::Main {
+                region: region.resized(),
+                cursor,
+            },
+            Screen::Alt { under, held, .. } => Screen::Alt {
+                under: under.resized(),
+                painted: Painted::Stale,
+                held,
+            },
+        };
     }
 
     /// Writes `scrollback` lines above the region (they are final) and brings the terminal to `frame`, which is the
@@ -95,12 +199,12 @@ impl Presenter {
         if self.cols == 0 || self.rows == 0 || buf.width() != self.cols {
             return draw;
         }
-        if frame.overlay {
-            self.held.extend_from_slice(scrollback);
-            self.present_overlay(buf, &mut draw);
+        let screen = mem::take(&mut self.screen);
+        self.screen = if frame.overlay {
+            self.overlaid(screen, scrollback, buf, &mut draw)
         } else {
-            self.present_inline(scrollback, buf, frame, &mut draw);
-        }
+            self.inlined(screen, scrollback, buf, frame, &mut draw)
+        };
         if draw.is_empty() {
             return draw;
         }
@@ -111,33 +215,57 @@ impl Presenter {
         out
     }
 
-    /// The bytes that end the session: the overlay closed, the cursor below the region and shown, attributes reset.
+    /// The bytes that end the session: the overlay closed and the lines committed under it written, the cursor below
+    /// the region and shown, attributes reset.
     pub fn finish(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
-        if self.screen == Screen::Alt {
-            out.extend_from_slice(esc::ALT_OFF);
-            self.screen = Screen::Main;
-        }
-        let rows = self.front.height();
-        if rows > 0 {
-            self.move_to_row(&mut out, rows - 1);
-            out.extend_from_slice(b"\r\n");
-            self.front = Buffer::new(self.cols, 0);
-            self.cursor_row = 0;
-        }
+        let (region, held) = match mem::take(&mut self.screen) {
+            Screen::Alt { under, held, .. } => {
+                out.extend_from_slice(esc::ALT_OFF);
+                (under, held)
+            }
+            Screen::Main { region, .. } => (region, Vec::new()),
+        };
+        let region = self.ended(region, &held, &mut out);
         out.extend_from_slice(esc::CURSOR_SHOW);
         out.extend_from_slice(esc::RESET);
-        self.cursor_shown = true;
+        self.screen = Screen::Main {
+            region,
+            cursor: Visibility::Shown,
+        };
         out
     }
 
-    fn move_to_row(&mut self, out: &mut Vec<u8>, row: u16) {
-        if row < self.cursor_row {
-            esc::up(out, self.cursor_row - row);
-        } else {
-            esc::down(out, row - self.cursor_row);
+    /// The session ends over `region`, with `held` lines still to write. Lines to write take the region's place (the
+    /// last frame is gone, and the shell's prompt follows the lines); otherwise the cursor goes below the region and
+    /// the region stays as it is.
+    fn ended(&self, region: Region, held: &[Line], out: &mut Vec<u8>) -> Region {
+        if !held.is_empty() {
+            move_rows(out, region.row(), 0);
+            out.push(b'\r');
+            out.extend_from_slice(esc::ERASE_BELOW);
+            for line in held {
+                self.commit_line(out, line);
+            }
+            return Region::Empty;
         }
-        self.cursor_row = row;
+        match region {
+            Region::Empty => Region::Empty,
+            Region::Shown(mut shown) => {
+                if let Some(last) = shown.front.height().checked_sub(1) {
+                    shown.move_to_row(out, last);
+                    out.extend_from_slice(b"\r\n");
+                }
+                Region::Empty
+            }
+            Region::Stale { rows, row } => {
+                if let Some(last) = rows.checked_sub(1) {
+                    move_rows(out, row, last);
+                    out.extend_from_slice(b"\r\n");
+                }
+                Region::Stale { rows: 0, row: 0 }
+            }
+        }
     }
 
     fn commit_line(&self, out: &mut Vec<u8>, line: &Line) {
@@ -160,57 +288,65 @@ impl Presenter {
         out.extend_from_slice(b"\r\n");
     }
 
-    fn present_inline(
-        &mut self,
+    /// The inline region is drawn: the overlay, if one was up, is closed and the lines committed under it are written
+    /// with `scrollback`; the region is erased and drawn again when lines are written or when it is stale.
+    fn inlined(
+        &self,
+        screen: Screen,
         scrollback: &[Line],
         buf: &Buffer,
         frame: Frame,
         draw: &mut Vec<u8>,
-    ) {
-        if self.screen == Screen::Alt {
-            draw.extend_from_slice(esc::ALT_OFF);
-            self.screen = Screen::Main;
-        }
-        let held = std::mem::take(&mut self.held);
-        let rows = frame.rows.clamp(1, self.rows);
-        if self.stale || !held.is_empty() || !scrollback.is_empty() {
-            self.move_to_row(draw, 0);
-            draw.push(b'\r');
-            draw.extend_from_slice(esc::ERASE_BELOW);
-            for line in held.iter().chain(scrollback) {
-                self.commit_line(draw, line);
+    ) -> Screen {
+        let (region, mut cursor, held) = match screen {
+            Screen::Alt { under, held, .. } => {
+                draw.extend_from_slice(esc::ALT_OFF);
+                (under, Visibility::Hidden, held)
             }
-            self.front = Buffer::new(self.cols, 0);
-            self.cursor_row = 0;
-            self.cursor_col = Some(0);
-            self.stale = false;
-        }
-        let have = self.front.height();
+            Screen::Main { region, cursor } => (region, cursor, Vec::new()),
+        };
+        let rows = frame.rows.clamp(1, self.rows);
+        let writing = !held.is_empty() || !scrollback.is_empty();
+        let from = region.row();
+        let mut shown = match region {
+            Region::Shown(shown) if !writing => shown,
+            Region::Empty if !writing => Shown::none(self.cols),
+            Region::Shown(_) | Region::Empty | Region::Stale { .. } => {
+                move_rows(draw, from, 0);
+                draw.push(b'\r');
+                draw.extend_from_slice(esc::ERASE_BELOW);
+                for line in held.iter().chain(scrollback) {
+                    self.commit_line(draw, line);
+                }
+                Shown::none(self.cols)
+            }
+        };
+        let have = shown.front.height();
         if rows > have {
             let last = have.max(1) - 1;
-            self.move_to_row(draw, last);
+            shown.move_to_row(draw, last);
             let extra = rows - 1 - last;
             for _ in 0..extra {
                 draw.extend_from_slice(b"\r\n");
             }
-            self.cursor_row = last + extra;
-            self.cursor_col = Some(0);
-            self.front.set_height(rows);
+            shown.row = last + extra;
+            shown.col = Some(0);
+            shown.front.set_height(rows);
         } else if rows < have {
-            self.move_to_row(draw, rows);
+            shown.move_to_row(draw, rows);
             draw.push(b'\r');
             draw.extend_from_slice(esc::ERASE_BELOW);
-            self.cursor_col = Some(0);
-            self.front.set_height(rows);
+            shown.col = Some(0);
+            shown.front.set_height(rows);
         }
         let mut cells = Vec::new();
         for y in 0..rows {
-            if let Some((start, bytes)) = patch(self.front.row(y), buf.row(y)) {
-                self.move_to_row(&mut cells, y);
+            if let Some((start, bytes)) = patch(shown.front.row(y), buf.row(y)) {
+                shown.move_to_row(&mut cells, y);
                 esc::column(&mut cells, start);
                 cells.extend(bytes);
-                self.cursor_col = None;
-                self.front.copy_row_from(y, buf);
+                shown.col = None;
+                shown.front.copy_row_from(y, buf);
             }
         }
         let want = frame
@@ -218,44 +354,73 @@ impl Presenter {
             .map(|(x, y)| (x.min(self.cols - 1), y.min(rows - 1)));
         let (caret_x, caret_y) = want.unwrap_or((0, rows - 1));
         let changed = !cells.is_empty();
-        if changed && self.cursor_shown {
+        if changed && cursor == Visibility::Shown {
             draw.extend_from_slice(esc::CURSOR_HIDE);
-            self.cursor_shown = false;
+            cursor = Visibility::Hidden;
         }
         draw.extend(cells);
-        if self.cursor_row != caret_y || self.cursor_col != Some(caret_x) {
-            self.move_to_row(draw, caret_y);
+        if shown.row != caret_y || shown.col != Some(caret_x) {
+            shown.move_to_row(draw, caret_y);
             esc::column(draw, caret_x);
-            self.cursor_col = Some(caret_x);
+            shown.col = Some(caret_x);
         }
-        if want.is_some() && !self.cursor_shown {
-            draw.extend_from_slice(esc::CURSOR_SHOW);
-            self.cursor_shown = true;
-        } else if want.is_none() && self.cursor_shown {
-            draw.extend_from_slice(esc::CURSOR_HIDE);
-            self.cursor_shown = false;
+        match (want.is_some(), cursor) {
+            (true, Visibility::Hidden) => {
+                draw.extend_from_slice(esc::CURSOR_SHOW);
+                cursor = Visibility::Shown;
+            }
+            (false, Visibility::Shown) => {
+                draw.extend_from_slice(esc::CURSOR_HIDE);
+                cursor = Visibility::Hidden;
+            }
+            (true, Visibility::Shown) | (false, Visibility::Hidden) => {}
+        }
+        Screen::Main {
+            region: Region::Shown(shown),
+            cursor,
         }
     }
 
-    fn present_overlay(&mut self, buf: &Buffer, draw: &mut Vec<u8>) {
-        if self.screen == Screen::Main {
-            draw.extend_from_slice(esc::ALT_ON);
-            draw.extend_from_slice(esc::CURSOR_HIDE);
-            self.cursor_shown = false;
-            self.screen = Screen::Alt;
-            self.alt_stale = true;
-        }
-        if self.alt_stale {
-            draw.extend_from_slice(esc::ERASE_ALL);
-            self.alt_front = Buffer::new(self.cols, self.rows);
-            self.alt_stale = false;
-        }
+    /// An overlay is drawn on the alternate screen, which is entered (cursor hidden) when the screen was the main
+    /// one. Lines committed meanwhile are held until the inline region returns.
+    fn overlaid(
+        &self,
+        screen: Screen,
+        scrollback: &[Line],
+        buf: &Buffer,
+        draw: &mut Vec<u8>,
+    ) -> Screen {
+        let (under, painted, mut held) = match screen {
+            Screen::Main { region, .. } => {
+                draw.extend_from_slice(esc::ALT_ON);
+                draw.extend_from_slice(esc::CURSOR_HIDE);
+                (region, Painted::Stale, Vec::new())
+            }
+            Screen::Alt {
+                under,
+                painted,
+                held,
+            } => (under, painted, held),
+        };
+        held.extend_from_slice(scrollback);
+        let mut front = match painted {
+            Painted::Stale => {
+                draw.extend_from_slice(esc::ERASE_ALL);
+                Buffer::new(self.cols, self.rows)
+            }
+            Painted::Shown(front) => front,
+        };
         for y in 0..self.rows {
-            if let Some((start, bytes)) = patch(self.alt_front.row(y), buf.row(y)) {
+            if let Some((start, bytes)) = patch(front.row(y), buf.row(y)) {
                 esc::position(draw, y, start);
                 draw.extend(bytes);
-                self.alt_front.copy_row_from(y, buf);
+                front.copy_row_from(y, buf);
             }
+        }
+        Screen::Alt {
+            under,
+            painted: Painted::Shown(front),
+            held,
         }
     }
 }
@@ -315,4 +480,300 @@ fn patch(old: &[Cell], new: &[Cell]) -> Option<(u16, Vec<u8>)> {
         out.extend_from_slice(esc::ERASE_LINE_END);
     }
     Some((u16::try_from(start).unwrap_or(u16::MAX), out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(rows: u16, overlay: bool) -> Frame {
+        Frame {
+            rows,
+            cursor: Some((0, 0)),
+            overlay,
+        }
+    }
+
+    fn drawn(text: &str) -> Buffer {
+        let mut buf = Buffer::new(10, 4);
+        buf.put_str(0, 0, text, Style::DEFAULT, 10);
+        buf
+    }
+
+    fn contains(bytes: &[u8], needle: &[u8]) -> bool {
+        bytes.windows(needle.len()).any(|window| window == needle)
+    }
+
+    #[test]
+    fn a_resize_makes_every_region_stale_and_keeps_where_its_rows_end_and_the_cursor_is() {
+        assert!(
+            matches!(Region::Empty.resized(), Region::Stale { rows: 0, row: 0 }),
+            "nothing of ours on the screen is still nothing, to be drawn from the cursor"
+        );
+        let mut shown = Shown::none(10);
+        shown.front.set_height(3);
+        shown.row = 2;
+        assert!(
+            matches!(
+                Region::Shown(shown).resized(),
+                Region::Stale { rows: 3, row: 2 }
+            ),
+            "a region on the screen is not to be trusted, but its rows and the cursor in them are where the erase starts"
+        );
+        assert!(
+            matches!(
+                Region::Stale { rows: 3, row: 1 }.resized(),
+                Region::Stale { rows: 3, row: 1 }
+            ),
+            "a second resize changes nothing"
+        );
+    }
+
+    #[test]
+    fn the_lines_committed_under_an_overlay_belong_to_it_and_leave_when_the_region_returns() {
+        let mut pres = Presenter::new(10, 4);
+        let held = [Line::styled("held", Style::DEFAULT)];
+        pres.present(&[], &drawn("live"), frame(1, false));
+        pres.present(&held, &drawn("tree"), frame(4, true));
+        pres.present(&held, &drawn("tree"), frame(4, true));
+        assert!(
+            matches!(&pres.screen, Screen::Alt { held, .. } if held.len() == 2),
+            "each frame under the overlay adds its lines: {:?}",
+            pres.screen
+        );
+        let back = pres.present(&[], &drawn("live"), frame(1, false));
+        assert_eq!(
+            back.windows(4).filter(|window| *window == b"held").count(),
+            2,
+            "the inline region writes them, once each, when it returns"
+        );
+        assert!(
+            matches!(
+                &pres.screen,
+                Screen::Main {
+                    region: Region::Shown(_),
+                    cursor: Visibility::Shown
+                }
+            ),
+            "and the screen is the main one with the region on it: {:?}",
+            pres.screen
+        );
+    }
+
+    #[test]
+    fn the_overlay_hides_the_cursor_and_the_region_shows_it_again_only_when_a_caret_asks() {
+        let mut pres = Presenter::new(10, 4);
+        pres.present(&[], &drawn("live"), frame(1, false));
+        pres.present(&[], &drawn("tree"), frame(4, true));
+        let back = pres.present(&[], &drawn("live"), frame(1, false));
+        assert!(
+            contains(&back, esc::CURSOR_SHOW),
+            "the overlay hid the cursor, so a frame with a caret shows it: {back:?}"
+        );
+        pres.present(&[], &drawn("tree"), frame(4, true));
+        let none = pres.present(
+            &[],
+            &drawn("live"),
+            Frame {
+                rows: 1,
+                cursor: None,
+                overlay: false,
+            },
+        );
+        assert!(
+            !contains(&none, esc::CURSOR_SHOW) && !contains(&none, esc::CURSOR_HIDE),
+            "a frame with no caret leaves it hidden without saying so again: {none:?}"
+        );
+        assert!(
+            matches!(
+                &pres.screen,
+                Screen::Main {
+                    cursor: Visibility::Hidden,
+                    ..
+                }
+            ),
+            "and the screen is the main one with the cursor hidden: {:?}",
+            pres.screen
+        );
+    }
+
+    #[test]
+    fn the_alternate_screen_is_erased_when_the_overlay_opens_and_when_the_terminal_changes_size() {
+        let mut pres = Presenter::new(10, 4);
+        pres.present(&[], &drawn("live"), frame(1, false));
+        let open = pres.present(&[], &drawn("tree"), frame(4, true));
+        assert!(
+            contains(&open, esc::ALT_ON) && contains(&open, esc::ERASE_ALL),
+            "an overlay enters the alternate screen and clears it: {open:?}"
+        );
+        let same = pres.present(&[], &drawn("tree!"), frame(4, true));
+        assert!(
+            !contains(&same, esc::ERASE_ALL) && !contains(&same, esc::ALT_ON),
+            "the next frame writes only what changed: {same:?}"
+        );
+        pres.resize(10, 5);
+        let wider = Buffer::new(10, 5);
+        let resized = pres.present(&[], &wider, frame(5, true));
+        assert!(
+            contains(&resized, esc::ERASE_ALL) && !contains(&resized, esc::ALT_ON),
+            "a resize under the overlay clears the alternate screen once, and the screen stays the alternate one: {resized:?}"
+        );
+    }
+
+    #[test]
+    fn ending_leaves_nothing_to_erase_unless_the_region_was_stale() {
+        let mut fresh = Presenter::new(10, 4);
+        assert!(
+            contains(
+                &fresh.present(&[], &drawn("a"), frame(1, false)),
+                esc::ERASE_BELOW
+            ),
+            "the first frame erases below the cursor, wherever the shell left it"
+        );
+        fresh.finish();
+        assert!(
+            matches!(
+                fresh.screen,
+                Screen::Main {
+                    region: Region::Empty,
+                    ..
+                }
+            ),
+            "a session that drew a region ends with none: {:?}",
+            fresh.screen
+        );
+        assert!(
+            !contains(
+                &fresh.present(&[], &drawn("b"), frame(1, false)),
+                esc::ERASE_BELOW
+            ),
+            "a frame after the end starts at the cursor, which is already below the old region"
+        );
+        let mut resized = Presenter::new(10, 4);
+        resized.present(&[], &drawn("a"), frame(2, false));
+        resized.resize(12, 4);
+        resized.finish();
+        assert!(
+            matches!(
+                resized.screen,
+                Screen::Main {
+                    region: Region::Stale { rows: 0, row: 0 },
+                    ..
+                }
+            ),
+            "ending over a stale region leaves it stale: {:?}",
+            resized.screen
+        );
+        let mut never = Presenter::new(10, 4);
+        let end = never.finish();
+        assert!(
+            !contains(&end, b"\r\n"),
+            "a session that drew nothing writes no line break: {end:?}"
+        );
+    }
+
+    #[test]
+    fn a_resize_and_the_first_frame_in_either_order_both_erase_below_the_cursor() {
+        let mut resized_first = Presenter::new(10, 4);
+        resized_first.resize(12, 5);
+        let wide = Buffer::new(12, 5);
+        let bytes = resized_first.present(&[], &wide, frame(1, false));
+        assert!(
+            contains(&bytes, esc::ERASE_BELOW),
+            "resize then the first frame: nothing of ours is drawn yet, so it erases from the cursor and draws: {bytes:?}"
+        );
+        let mut frame_first = Presenter::new(10, 4);
+        frame_first.present(&[], &drawn("a"), frame(2, false));
+        frame_first.resize(12, 5);
+        let bytes = frame_first.present(&[], &wide, frame(1, false));
+        assert!(
+            contains(&bytes, esc::ERASE_BELOW),
+            "the first frame then a resize: the old region is erased from where the cursor is: {bytes:?}"
+        );
+    }
+
+    #[test]
+    fn lines_held_under_an_overlay_come_before_the_lines_of_the_frame_that_closes_it() {
+        let mut pres = Presenter::new(10, 4);
+        pres.present(&[], &drawn("live"), frame(1, false));
+        pres.present(
+            &[Line::styled("held", Style::DEFAULT)],
+            &drawn("tree"),
+            frame(4, true),
+        );
+        let back = pres.present(
+            &[Line::styled("fresh", Style::DEFAULT)],
+            &drawn("live"),
+            frame(1, false),
+        );
+        let text = String::from_utf8_lossy(&back).into_owned();
+        assert!(
+            matches!((text.find("held"), text.find("fresh")), (Some(held), Some(fresh)) if held < fresh),
+            "the line that arrived first is written first: {text:?}"
+        );
+    }
+
+    #[test]
+    fn a_presenter_that_ended_can_be_resized_and_can_open_an_overlay_again() {
+        let mut pres = Presenter::new(10, 4);
+        pres.present(&[], &drawn("live"), frame(1, false));
+        pres.finish();
+        pres.resize(12, 5);
+        assert!(
+            matches!(
+                pres.screen,
+                Screen::Main {
+                    region: Region::Stale { rows: 0, row: 0 },
+                    ..
+                }
+            ),
+            "ended then resized: nothing of ours is drawn, to be drawn from the cursor: {:?}",
+            pres.screen
+        );
+        let tree = Buffer::new(12, 5);
+        let open = pres.present(&[], &tree, frame(5, true));
+        assert!(
+            contains(&open, esc::ALT_ON),
+            "and an overlay opens the alternate screen: {open:?}"
+        );
+        pres.present(&[], &tree, frame(1, false));
+        assert!(
+            matches!(
+                &pres.screen,
+                Screen::Main {
+                    region: Region::Shown(_),
+                    ..
+                }
+            ),
+            "and the region returns: {:?}",
+            pres.screen
+        );
+    }
+
+    #[test]
+    fn ending_under_an_overlay_writes_what_was_held_and_leaves_no_region() {
+        let mut pres = Presenter::new(10, 4);
+        pres.present(&[], &drawn("live"), frame(2, false));
+        pres.present(
+            &[Line::styled("held", Style::DEFAULT)],
+            &drawn("tree"),
+            frame(4, true),
+        );
+        let end = pres.finish();
+        assert!(
+            contains(&end, esc::ALT_OFF) && contains(&end, b"held\r\n"),
+            "the alternate screen is left and the held line written: {end:?}"
+        );
+        assert!(
+            matches!(
+                pres.screen,
+                Screen::Main {
+                    region: Region::Empty,
+                    cursor: Visibility::Shown
+                }
+            ),
+            "the lines took the region's place: {:?}",
+            pres.screen
+        );
+    }
 }

@@ -8,6 +8,7 @@
 use crate::msg::{Key, KeyCode};
 use crate::width::grapheme_width;
 use std::collections::VecDeque;
+use std::mem;
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -41,8 +42,78 @@ pub(crate) struct Composer {
     /// A byte offset on a grapheme boundary.
     cursor: usize,
     history: VecDeque<String>,
-    browsing: Option<usize>,
-    draft: String,
+    /// Whether the text is the person's own or an entry of the history, as recalled.
+    recall: Recall,
+}
+
+/// Where the composer's text came from.
+#[derive(Debug, Default)]
+enum Recall {
+    /// The person's own text.
+    #[default]
+    Typed,
+    /// Entry `at` of the history, as recalled: the walk through the history is on. Any edit ends it.
+    Recalled {
+        /// The entry the text is, an index of the history.
+        at: usize,
+        /// What was typed when the walk began; walking past the newest entry brings it back.
+        draft: String,
+    },
+}
+
+/// Which way a step through the history goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    /// Toward the first entry sent.
+    Older,
+    /// Toward the last entry sent, and past it to the draft.
+    Newer,
+}
+
+/// What a step through the history did.
+#[derive(Debug)]
+enum Stepped {
+    /// There was nowhere to go: the text is as it was.
+    Stayed(Recall),
+    /// The text is another entry, or the draft again.
+    Moved(Recall),
+}
+
+impl Recall {
+    /// One step through `history` from here. A move leaves the text in `text`: the entry the step lands on, or the
+    /// draft when it passes the newest; the first step takes what was typed and keeps it as the draft.
+    fn step(self, way: Way, text: &mut String, history: &VecDeque<String>) -> Stepped {
+        match (self, way) {
+            (Recall::Typed, Way::Older) => {
+                if let Some((at, entry)) = history.iter().enumerate().next_back() {
+                    let draft = mem::replace(text, entry.clone());
+                    Stepped::Moved(Recall::Recalled { at, draft })
+                } else {
+                    Stepped::Stayed(Recall::Typed)
+                }
+            }
+            (Recall::Typed, Way::Newer) => Stepped::Stayed(Recall::Typed),
+            (Recall::Recalled { at, draft }, Way::Older) => {
+                if let Some(older) = at.checked_sub(1)
+                    && let Some(entry) = history.get(older)
+                {
+                    text.clone_from(entry);
+                    Stepped::Moved(Recall::Recalled { at: older, draft })
+                } else {
+                    Stepped::Stayed(Recall::Recalled { at, draft })
+                }
+            }
+            (Recall::Recalled { at, draft }, Way::Newer) => {
+                if let Some(entry) = history.get(at + 1) {
+                    text.clone_from(entry);
+                    Stepped::Moved(Recall::Recalled { at: at + 1, draft })
+                } else {
+                    *text = draft;
+                    Stepped::Moved(Recall::Typed)
+                }
+            }
+        }
+    }
 }
 
 fn normalise(text: &str) -> String {
@@ -73,7 +144,13 @@ impl Composer {
     pub(crate) fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
-        self.browsing = None;
+        self.edited();
+    }
+
+    /// The text was changed by hand, sent or cleared: it is the person's own now, and the draft a walk through the
+    /// history kept does not come back.
+    fn edited(&mut self) {
+        self.recall = Recall::Typed;
     }
 
     /// Inserts text at the caret as one edit: line endings become `\n`, control characters are dropped, the text
@@ -89,7 +166,7 @@ impl Composer {
         self.cursor = composed.len();
         self.text = composed;
         self.text.push_str(&after);
-        self.browsing = None;
+        self.edited();
     }
 
     /// Takes the text to send, remembers it in the history and clears the composer. `None` when there is nothing but
@@ -100,7 +177,7 @@ impl Composer {
         }
         let text = std::mem::take(&mut self.text);
         self.cursor = 0;
-        self.browsing = None;
+        self.edited();
         if self.history.back() != Some(&text) {
             self.history.push_back(text.clone());
             if self.history.len() > HISTORY_LIMIT {
@@ -148,7 +225,7 @@ impl Composer {
         if from < to && to <= self.text.len() {
             self.text.replace_range(from..to, "");
             self.cursor = from;
-            self.browsing = None;
+            self.edited();
         }
     }
 
@@ -233,27 +310,18 @@ impl Composer {
         true
     }
 
-    fn history_step(&mut self, older: bool) -> bool {
-        let next = match (self.browsing, older) {
-            (None, true) => self.history.len().checked_sub(1),
-            (Some(i), true) => i.checked_sub(1),
-            (Some(i), false) if i + 1 < self.history.len() => Some(i + 1),
-            (Some(_), false) => None,
-            (None, false) => return false,
-        };
-        if older && next.is_none() {
-            return false;
+    fn history_step(&mut self, way: Way) -> bool {
+        match mem::take(&mut self.recall).step(way, &mut self.text, &self.history) {
+            Stepped::Stayed(recall) => {
+                self.recall = recall;
+                false
+            }
+            Stepped::Moved(recall) => {
+                self.recall = recall;
+                self.cursor = self.text.len();
+                true
+            }
         }
-        if self.browsing.is_none() {
-            self.draft = std::mem::take(&mut self.text);
-        }
-        self.browsing = next;
-        self.text = match next {
-            Some(i) => self.history.get(i).cloned().unwrap_or_default(),
-            None => std::mem::take(&mut self.draft),
-        };
-        self.cursor = self.text.len();
-        true
     }
 
     /// Applies a key. `width` is the composer's width in columns, for the vertical moves.
@@ -317,14 +385,14 @@ impl Composer {
             KeyCode::Home => self.set_cursor(self.line_start(self.cursor)),
             KeyCode::End => self.set_cursor(self.line_end(self.cursor)),
             KeyCode::Up => {
-                if self.move_vertical(width, false) || self.history_step(true) {
+                if self.move_vertical(width, false) || self.history_step(Way::Older) {
                     Outcome::Edited
                 } else {
                     Outcome::Ignored
                 }
             }
             KeyCode::Down => {
-                if self.move_vertical(width, true) || self.history_step(false) {
+                if self.move_vertical(width, true) || self.history_step(Way::Newer) {
                     Outcome::Edited
                 } else {
                     Outcome::Ignored
@@ -347,6 +415,7 @@ impl Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::Lcg;
 
     fn typed(composer: &mut Composer, text: &str) {
         for c in text.chars() {
@@ -485,6 +554,239 @@ mod tests {
             c.text, "dra",
             "walking past the newest restores what was being typed"
         );
+    }
+
+    /// A composer that has sent `entries` in order.
+    fn sent(entries: &[&str]) -> Composer {
+        let mut c = Composer::default();
+        for entry in entries {
+            c.insert(entry);
+            c.take_submit();
+        }
+        c
+    }
+
+    fn press(c: &mut Composer, code: KeyCode) -> Outcome {
+        c.on_key(Key::plain(code), 40)
+    }
+
+    #[test]
+    fn an_edit_ends_the_walk_and_the_draft_it_began_with_is_gone() {
+        let mut c = sent(&["one", "two"]);
+        typed(&mut c, "dra");
+        press(&mut c, KeyCode::Up);
+        typed(&mut c, "x");
+        assert_eq!(
+            c.text, "twox",
+            "the person edits the entry that was recalled"
+        );
+        assert!(
+            matches!(c.recall, Recall::Typed),
+            "an edit makes the text the person's own: {:?}",
+            c.recall
+        );
+        assert_eq!(
+            press(&mut c, KeyCode::Down),
+            Outcome::Ignored,
+            "with no walk on there is nothing newer to go to"
+        );
+        press(&mut c, KeyCode::Up);
+        assert_eq!(c.text, "two", "a new walk starts at the newest entry again");
+        press(&mut c, KeyCode::Down);
+        assert_eq!(
+            c.text, "twox",
+            "and walking past it brings back what was typed when this walk began, not the first draft"
+        );
+    }
+
+    #[test]
+    fn clearing_and_sending_end_the_walk_too() {
+        let mut c = sent(&["one", "two"]);
+        typed(&mut c, "dra");
+        press(&mut c, KeyCode::Up);
+        c.clear();
+        assert!(
+            matches!(c.recall, Recall::Typed) && c.is_empty(),
+            "clear empties the composer and ends the walk: {:?}",
+            c.recall
+        );
+        press(&mut c, KeyCode::Up);
+        press(&mut c, KeyCode::Down);
+        assert_eq!(
+            c.text, "",
+            "the draft of the walk that clear ended does not come back"
+        );
+        press(&mut c, KeyCode::Up);
+        assert_eq!(
+            c.take_submit().as_deref(),
+            Some("two"),
+            "a recalled entry can be sent as it is"
+        );
+        assert!(
+            matches!(c.recall, Recall::Typed),
+            "and sending it ends the walk: {:?}",
+            c.recall
+        );
+    }
+
+    #[test]
+    fn a_walk_and_an_edit_in_either_order() {
+        let mut walk_first = sent(&["one", "two"]);
+        typed(&mut walk_first, "dra");
+        press(&mut walk_first, KeyCode::Up);
+        typed(&mut walk_first, "x");
+        assert!(
+            matches!(walk_first.recall, Recall::Typed) && walk_first.text == "twox",
+            "walk then edit: the recalled entry, edited, is the person's own text: {:?} {:?}",
+            walk_first.text,
+            walk_first.recall
+        );
+        let mut edit_first = sent(&["one", "two"]);
+        typed(&mut edit_first, "dra");
+        typed(&mut edit_first, "x");
+        press(&mut edit_first, KeyCode::Up);
+        assert_eq!(
+            edit_first.text, "two",
+            "edit then walk: the walk begins at the newest entry"
+        );
+        press(&mut edit_first, KeyCode::Down);
+        assert_eq!(
+            edit_first.text, "drax",
+            "and the draft it keeps is the text as edited when the walk began"
+        );
+    }
+
+    #[test]
+    fn a_walk_and_a_clear_in_either_order() {
+        let mut walk_first = sent(&["one", "two"]);
+        typed(&mut walk_first, "dra");
+        press(&mut walk_first, KeyCode::Up);
+        walk_first.clear();
+        assert!(
+            walk_first.is_empty() && matches!(walk_first.recall, Recall::Typed),
+            "walk then clear: empty, and not walking: {:?}",
+            walk_first.recall
+        );
+        let mut clear_first = sent(&["one", "two"]);
+        typed(&mut clear_first, "dra");
+        clear_first.clear();
+        press(&mut clear_first, KeyCode::Up);
+        assert_eq!(
+            clear_first.text, "two",
+            "clear then walk: the walk begins at the newest entry"
+        );
+        press(&mut clear_first, KeyCode::Down);
+        assert_eq!(
+            clear_first.text, "",
+            "and the draft it keeps is the empty text that was there when it began"
+        );
+    }
+
+    #[test]
+    fn a_walk_and_a_send_in_either_order() {
+        let mut walk_first = sent(&["one", "two"]);
+        press(&mut walk_first, KeyCode::Up);
+        assert_eq!(
+            walk_first.take_submit().as_deref(),
+            Some("two"),
+            "walk then send: the recalled entry goes as it is"
+        );
+        assert_eq!(
+            (walk_first.history.len(), walk_first.is_empty()),
+            (2, true),
+            "it is already the newest entry, so the history keeps its length, and the composer is empty"
+        );
+        let mut send_first = sent(&["one", "two"]);
+        typed(&mut send_first, "dra");
+        send_first.take_submit();
+        press(&mut send_first, KeyCode::Up);
+        assert_eq!(
+            send_first.text, "dra",
+            "send then walk: what was just sent is the newest entry"
+        );
+        press(&mut send_first, KeyCode::Down);
+        assert_eq!(
+            send_first.text, "",
+            "and the draft the walk kept is the empty composer it began from"
+        );
+    }
+
+    #[test]
+    fn a_walk_stops_at_the_oldest_entry_and_an_empty_history_has_none() {
+        let mut empty = Composer::default();
+        assert_eq!(
+            press(&mut empty, KeyCode::Up),
+            Outcome::Ignored,
+            "no history, no walk"
+        );
+        let mut c = sent(&["one", "two"]);
+        press(&mut c, KeyCode::Up);
+        press(&mut c, KeyCode::Up);
+        assert_eq!(c.text, "one", "two steps back reach the oldest entry");
+        assert_eq!(
+            press(&mut c, KeyCode::Up),
+            Outcome::Ignored,
+            "and one more has nowhere to go"
+        );
+        assert_eq!(c.text, "one", "the text stays the oldest entry");
+    }
+
+    #[test]
+    fn the_history_keeps_the_newest_entries_and_a_walk_reaches_the_oldest_kept() {
+        let mut c = Composer::default();
+        for i in 0..HISTORY_LIMIT + 5 {
+            c.insert(&format!("m{i}"));
+            c.take_submit();
+        }
+        assert_eq!(
+            c.history.len(),
+            HISTORY_LIMIT,
+            "the history holds its limit and no more"
+        );
+        for _ in 0..HISTORY_LIMIT + 50 {
+            press(&mut c, KeyCode::Up);
+        }
+        assert_eq!(
+            c.text, "m5",
+            "the five oldest were dropped, so the walk ends at the sixth"
+        );
+    }
+
+    #[test]
+    fn a_recalled_text_is_its_entry_whatever_keys_came_before() {
+        for seed in 0..40u64 {
+            let mut rng = Lcg(seed + 1);
+            let mut c = Composer::default();
+            for step in 0..900 {
+                match rng.below(9) {
+                    0 => typed(&mut c, "a"),
+                    1 => {
+                        press(&mut c, KeyCode::Backspace);
+                    }
+                    2 | 3 => {
+                        press(&mut c, KeyCode::Up);
+                    }
+                    4 | 5 => {
+                        press(&mut c, KeyCode::Down);
+                    }
+                    6 => {
+                        press(&mut c, KeyCode::Left);
+                    }
+                    7 => {
+                        c.insert(&format!("m{step}"));
+                        c.take_submit();
+                    }
+                    _ => c.clear(),
+                }
+                if let Recall::Recalled { at, .. } = &c.recall {
+                    assert_eq!(
+                        c.history.get(*at),
+                        Some(&c.text),
+                        "seed {seed} step {step}: a text that is still as recalled is entry {at} of the history"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

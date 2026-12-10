@@ -64,6 +64,61 @@ enum Last {
 /// Ticks a breadcrumb glows after the conversation moves to another node.
 pub(crate) const CRUMB_GLOW_TICKS: u64 = 12;
 
+/// The breadcrumb's glow: white-hot when the conversation moves to another node, then cooling back to the ember.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Crumb {
+    /// At the ember.
+    #[default]
+    Cool,
+    /// Glowing since the move.
+    Glowing {
+        /// When the conversation moved.
+        since: Mono,
+        /// The glow's step of the heat scale as of the last clock reading.
+        heat: u8,
+    },
+}
+
+impl Crumb {
+    /// The conversation moved at `now`: it glows, except with reduced motion, whose animations are all end states.
+    fn moved(now: Mono, motion: Motion) -> Crumb {
+        match motion {
+            Motion::Full => Crumb::lit(now, now),
+            Motion::Reduced => Crumb::Cool,
+        }
+    }
+
+    /// The clock reads `now`: the glow has cooled a step, or all the way.
+    fn tick(self, now: Mono) -> Crumb {
+        match self {
+            Crumb::Cool => Crumb::Cool,
+            Crumb::Glowing { since, .. } => Crumb::lit(since, now),
+        }
+    }
+
+    /// The step of the heat scale, `None` at the ember.
+    fn heat(self) -> Option<u8> {
+        match self {
+            Crumb::Cool => None,
+            Crumb::Glowing { heat, .. } => Some(heat),
+        }
+    }
+
+    /// The glow of a move at `since`, read at `now`: a step from white-hot (6) down toward the ember, or cool once it
+    /// has lasted its ticks.
+    fn lit(since: Mono, now: Mono) -> Crumb {
+        match CRUMB_GLOW_TICKS.saturating_sub(now.since(since) / TICK_MS) {
+            0 => Crumb::Cool,
+            left => Crumb::Glowing {
+                since,
+                heat: u8::try_from(4 + (left * 3).div_ceil(CRUMB_GLOW_TICKS))
+                    .unwrap_or(6)
+                    .min(6),
+            },
+        }
+    }
+}
+
 /// One request's reuse counts and how they compare with the floor (`None`: no floor to compare with).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Reuse {
@@ -101,8 +156,8 @@ pub struct State {
     pub(crate) composer: Composer,
     pub(crate) tree: TreeModel,
     pub(crate) settle: Option<Settle>,
-    /// When the conversation last moved to another node (the breadcrumb glows).
-    pub(crate) moved_at: Option<Mono>,
+    /// The breadcrumb's glow, lit when the conversation moves to another node.
+    pub(crate) crumb: Crumb,
     last: Last,
     pending: Vec<Line>,
 }
@@ -129,7 +184,7 @@ impl State {
             composer: Composer::default(),
             tree: TreeModel::default(),
             settle: None,
-            moved_at: None,
+            crumb: Crumb::Cool,
             last: Last::Spaced,
             pending: Vec::new(),
         }
@@ -153,16 +208,9 @@ impl State {
         }
     }
 
-    /// The breadcrumb's glow at this instant: a step of the heat scale, `None` once it has cooled to the ember.
+    /// The breadcrumb's glow as of the last tick: a step of the heat scale, `None` once it has cooled to the ember.
     pub(crate) fn crumb_heat(&self) -> Option<u8> {
-        let moved = self.moved_at?;
-        let ticks = self.now.since(moved) / TICK_MS;
-        (self.motion == Motion::Full && ticks < CRUMB_GLOW_TICKS).then(|| {
-            let left = CRUMB_GLOW_TICKS - ticks;
-            u8::try_from(4 + (left * 3).div_ceil(CRUMB_GLOW_TICKS))
-                .unwrap_or(6)
-                .min(6)
-        })
+        self.crumb.heat()
     }
 
     fn animating(&self) -> bool {
@@ -527,7 +575,7 @@ impl State {
             .find(|node| node.id == tree.active)
             .is_some_and(|node| node.parent == Some(old));
         if !self.tree.is_empty() && tree.active != old && !stepped && !drawn {
-            self.moved_at = Some(self.now);
+            self.crumb = Crumb::moved(self.now, self.motion);
             // A move to a node that was already there is a switch; a new one is a branch, and its fork
             // rule says so.
             if let Some(to) = self.tree.node(tree.active) {
@@ -594,7 +642,7 @@ impl State {
         self.context = None;
         self.title = None;
         self.step(|mode, _| mode.resumed());
-        self.moved_at = None;
+        self.crumb = Crumb::Cool;
         card.push(Line::new());
         self.push_spaced(card);
     }
@@ -777,7 +825,7 @@ impl State {
                 // The conversation is on the new branch from here: the breadcrumb says so now, glowing for the
                 // move, and the tree read after the run takes over.
                 self.tree.follow_edit(editing.node, text);
-                self.moved_at = Some(self.now);
+                self.crumb = Crumb::moved(self.now, self.motion);
                 Effect::Edit {
                     node: editing.node,
                     text: text.to_owned(),
@@ -953,6 +1001,7 @@ impl State {
             }
             Msg::Tick { at } => {
                 self.now = self.now.max(at);
+                self.crumb = self.crumb.tick(self.now);
                 match &mut self.mode {
                     Mode::Running(run) => run.tick(self.now),
                     Mode::Idle { .. } => {}
@@ -2975,6 +3024,14 @@ mod tests {
         usage(&mut s);
         ended(&mut s, Stop::Done);
         assert!(s.last_usage.is_some());
+        let mut moved = tree_with_prompts();
+        moved.active = NodeId(2);
+        event(&mut s, UiEvent::TreeChanged { tree: moved });
+        committed(&mut s);
+        assert!(
+            s.crumb_heat().is_some(),
+            "the conversation moved within the old session, so its breadcrumb glows"
+        );
         event(
             &mut s,
             UiEvent::Resumed {
@@ -2993,7 +3050,11 @@ mod tests {
             !lines.iter().any(|l| l.contains("switched")),
             "the new session's tree is no move within the old one: {lines:?}"
         );
-        assert!(s.moved_at.is_none(), "and the breadcrumb does not glow");
+        assert_eq!(
+            s.crumb,
+            Crumb::Cool,
+            "and the old session's glow is out, the new tree's first move included"
+        );
     }
 
     #[test]
@@ -3059,6 +3120,168 @@ mod tests {
             reduce(&mut s, Msg::Key(Key::ctrl('o'))),
             [Effect::Bell],
             "not while a turn runs"
+        );
+    }
+
+    #[test]
+    fn a_glow_is_lit_by_a_move_cools_by_the_clock_and_never_lights_itself() {
+        let moved = Crumb::moved(Mono(1_000), Motion::Full);
+        assert_eq!(
+            moved,
+            Crumb::Glowing {
+                since: Mono(1_000),
+                heat: 6
+            },
+            "a move starts white-hot"
+        );
+        assert_eq!(
+            Crumb::moved(Mono(1_000), Motion::Reduced),
+            Crumb::Cool,
+            "reduced motion has no glow to show"
+        );
+        let heats: Vec<Option<u8>> = (0..=CRUMB_GLOW_TICKS)
+            .map(|ticks| moved.tick(Mono(1_000 + ticks * TICK_MS)).heat())
+            .collect();
+        assert_eq!(
+            heats.first(),
+            Some(&Some(6)),
+            "no time has passed at the move's own tick"
+        );
+        assert_eq!(
+            heats.last(),
+            Some(&None),
+            "after its ticks the glow is out: {heats:?}"
+        );
+        assert!(
+            heats.iter().flatten().all(|heat| (5..=6).contains(heat)),
+            "and until then it is between the ember's edge and white-hot: {heats:?}"
+        );
+        assert!(
+            heats.windows(2).all(|pair| pair[0] >= pair[1]),
+            "it only cools: {heats:?}"
+        );
+        assert_eq!(
+            Crumb::Cool.tick(Mono(5_000)),
+            Crumb::Cool,
+            "the clock does not light a cool crumb"
+        );
+        assert_eq!(Crumb::Cool.heat(), None, "a cool crumb shows the ember");
+    }
+
+    /// The tree the glow tests move on: node 2 is another branch of the same session.
+    fn moved_tree() -> TreeSnapshot {
+        let mut tree = tree_with_prompts();
+        tree.active = NodeId(2);
+        tree
+    }
+
+    #[test]
+    fn a_move_and_a_tick_in_either_order_differ_by_the_rule_that_time_enters_with_the_tick() {
+        let nine = 9 * TICK_MS;
+        let mut move_first = state(80, 20);
+        event(
+            &mut move_first,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        event(&mut move_first, UiEvent::TreeChanged { tree: moved_tree() });
+        at(&mut move_first, nine);
+        assert_eq!(
+            move_first.crumb_heat(),
+            Some(5),
+            "a move, then nine ticks: it has cooled for nine ticks"
+        );
+        let mut tick_first = state(80, 20);
+        event(
+            &mut tick_first,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        at(&mut tick_first, nine);
+        event(&mut tick_first, UiEvent::TreeChanged { tree: moved_tree() });
+        assert_eq!(
+            tick_first.crumb_heat(),
+            Some(6),
+            "nine ticks, then a move: it starts white-hot at the clock's last reading, since an event carries no time"
+        );
+    }
+
+    #[test]
+    fn a_second_move_while_the_glow_cools_lights_it_again() {
+        let mut s = state(80, 20);
+        event(
+            &mut s,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        let mut tree = moved_tree();
+        event(&mut s, UiEvent::TreeChanged { tree: tree.clone() });
+        at(&mut s, 9 * TICK_MS);
+        assert_eq!(s.crumb_heat(), Some(5), "the first move has cooled");
+        tree.nodes.push(TreeNode {
+            id: NodeId(9),
+            parent: Some(NodeId(1)),
+            label: "branch".to_owned(),
+            turn: 2,
+            tokens: Some(Tokens(1_500)),
+            price: Price::default(),
+            prompt: None,
+        });
+        tree.active = NodeId(9);
+        event(&mut s, UiEvent::TreeChanged { tree });
+        assert_eq!(
+            s.crumb_heat(),
+            Some(6),
+            "a move to another branch glows white-hot again from this tick"
+        );
+    }
+
+    #[test]
+    fn a_resume_and_a_move_in_either_order() {
+        let resumed = UiEvent::Resumed {
+            turns: 4,
+            warm: Some(Tokens(0)),
+            will_reread: Some(Tokens(9_000)),
+            seconds: Some(4),
+        };
+        let mut move_first = state(80, 20);
+        event(
+            &mut move_first,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        event(&mut move_first, UiEvent::TreeChanged { tree: moved_tree() });
+        event(&mut move_first, resumed.clone());
+        assert_eq!(
+            move_first.crumb,
+            Crumb::Cool,
+            "a move, then another session: the old session's glow goes"
+        );
+        let mut resume_first = state(80, 20);
+        event(&mut resume_first, resumed);
+        event(
+            &mut resume_first,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        assert_eq!(
+            resume_first.crumb,
+            Crumb::Cool,
+            "another session, then its first tree: no move"
+        );
+        event(
+            &mut resume_first,
+            UiEvent::TreeChanged { tree: moved_tree() },
+        );
+        assert_eq!(
+            resume_first.crumb_heat(),
+            Some(6),
+            "and a move within the new session glows"
         );
     }
 

@@ -7,6 +7,8 @@
 //! block carries on with the same hanging indent. Either way a committed row is never rewritten, and the committed
 //! rows are the same whatever the chunking of the stream was.
 
+use std::mem;
+
 use crate::markdown::{Row, fence_at, render, split_chunks};
 use crate::style::Palette;
 use crate::text::Line;
@@ -27,18 +29,106 @@ pub(crate) struct Layout {
 pub(crate) struct Stream {
     /// The source of the open block (after anything already committed).
     open: String,
-    /// The hanging indent of a paragraph whose first rows were committed.
-    cont: Option<Line>,
-    /// The fence the open block's source begins inside (its first rows were committed): the opening line is not in
-    /// `open`, so rendering puts one back.
-    fence: Option<(char, usize)>,
-    /// Something of this message has been committed: the next block gets a blank row before it.
-    committed_any: bool,
-    /// The first rows of the open chunk were committed: its next rows follow with no blank row.
-    mid_block: bool,
-    rows: Vec<Row>,
-    /// The open block drawn with its unclosed markers hidden; `None` when that is `rows` as they are.
-    masked: Option<Vec<Row>>,
+    /// What of the message reached the scrollback: what the open block's source and the next rows follow from.
+    committed: Committed,
+    /// The open block as laid out at the last `settle`.
+    tail: Tail,
+}
+
+/// What of a message has reached the scrollback, which decides how the rows still to come follow it.
+#[derive(Debug, Default)]
+enum Committed {
+    /// Nothing: the next rows are the message's first.
+    #[default]
+    Nothing,
+    /// Whole blocks, the last of them ended: the next rows get a blank row before them.
+    Blocks,
+    /// The first rows of the block now open, and where its source was cut: the next rows follow with no blank row.
+    Part(Resume),
+}
+
+/// How the source of the block now open carries on after the rows before the cut were committed.
+#[derive(Debug)]
+enum Resume {
+    /// Rows of a paragraph went: the rest hangs under the same indent.
+    Hang(Line),
+    /// Rows of a code block went: the rest is inside the same fence, whose opening line is not in the source, so
+    /// rendering puts one back.
+    Fence {
+        /// The fence's character.
+        mark: char,
+        /// How many of them open it.
+        run: usize,
+    },
+    /// The cut fell where a block begins that parses the same on its own (a list item, the code block after its
+    /// paragraph): the rest is rendered afresh.
+    Block,
+}
+
+impl Committed {
+    /// Whether a row committed now gets a blank row before it: a block ended and the next one starts.
+    fn blank_before(&self) -> bool {
+        match self {
+            Committed::Blocks => true,
+            Committed::Nothing | Committed::Part(_) => false,
+        }
+    }
+
+    /// The fence the open block's source begins inside, if its cut fell in a code block.
+    fn fence(&self) -> Option<(char, usize)> {
+        match self {
+            Committed::Part(Resume::Fence { mark, run }) => Some((*mark, *run)),
+            Committed::Nothing
+            | Committed::Blocks
+            | Committed::Part(Resume::Hang(_) | Resume::Block) => None,
+        }
+    }
+
+    /// The block open ended (a blank line closed it outside a fence) and its last rows were committed: a block that was
+    /// cut is whole blocks in the scrollback now, and with nothing committed there is still nothing.
+    fn ended(self) -> Committed {
+        match self {
+            Committed::Nothing => Committed::Nothing,
+            Committed::Blocks | Committed::Part(_) => Committed::Blocks,
+        }
+    }
+}
+
+/// The open block's rows, and how the screen shows them.
+#[derive(Debug)]
+enum Tail {
+    /// As rendered.
+    Plain(Vec<Row>),
+    /// An inline marker whose other half has not arrived is in the source: `shown` is the same text drawn with the
+    /// marker hidden. The cut logic reads `rows`, the source as it is.
+    Masked { rows: Vec<Row>, shown: Vec<Row> },
+}
+
+impl Default for Tail {
+    fn default() -> Tail {
+        Tail::Plain(Vec::new())
+    }
+}
+
+impl Tail {
+    fn rows(&self) -> &[Row] {
+        match self {
+            Tail::Plain(rows) | Tail::Masked { rows, .. } => rows,
+        }
+    }
+
+    fn into_rows(self) -> Vec<Row> {
+        match self {
+            Tail::Plain(rows) | Tail::Masked { rows, .. } => rows,
+        }
+    }
+}
+
+/// Where the open block's source can be cut, and how the rest of it carries on.
+struct Cut {
+    /// The source offset the first rows end at.
+    at: usize,
+    resume: Resume,
 }
 
 /// Whether text that begins a row could be read as the start of another block (a list item, a heading, a quote, a
@@ -160,13 +250,16 @@ impl Stream {
     /// is hidden, so the text after it reads plain until the closer comes. Such rows are never committed while they
     /// show open markup, so what reaches the scrollback is the one-shot rendering either way.
     pub(crate) fn shown(&self) -> &[Row] {
-        self.masked.as_deref().unwrap_or(&self.rows)
+        match &self.tail {
+            Tail::Plain(rows) => rows,
+            Tail::Masked { shown, .. } => shown,
+        }
     }
 
     /// Whether a blank row separates the live tail from what was committed before it: the row the tail will have in
     /// the scrollback, shown while it is still live so that committing it moves nothing.
     pub(crate) fn lead_blank(&self) -> bool {
-        self.committed_any && !self.mid_block && !self.rows.is_empty()
+        self.committed.blank_before() && !self.tail.rows().is_empty()
     }
 
     /// Adds text and returns the lines that became final.
@@ -184,46 +277,46 @@ impl Stream {
     /// The message ended: every row is final. Returns them and empties the stream.
     pub(crate) fn finish(&mut self, layout: Layout) -> Vec<Line> {
         let mut out = self.settle(layout);
-        let rows = std::mem::take(&mut self.rows);
+        let rows = mem::take(&mut self.tail).into_rows();
         self.append(&mut out, rows.into_iter().map(|row| row.line));
         *self = Stream::default();
         out
     }
 
+    /// Commits `rows` to `out`, a blank row first when a block ended before them.
     fn append(&mut self, out: &mut Vec<Line>, rows: impl Iterator<Item = Line>) {
         let mut rows = rows.peekable();
         if rows.peek().is_none() {
             return;
         }
-        if self.committed_any && !self.mid_block {
+        if self.committed.blank_before() {
             out.push(Line::new());
         }
         out.extend(rows);
-        self.committed_any = true;
-        self.mid_block = false;
-    }
-
-    fn opener(&self) -> String {
-        self.fence.map_or_else(String::new, |(mark, run)| {
-            format!("{}\n", mark.to_string().repeat(run))
-        })
+        self.committed = Committed::Blocks;
     }
 
     fn render_open(&self, src: &str, layout: Layout) -> Vec<Row> {
-        if self.fence.is_some() {
-            let opener = self.opener();
-            let mut rows = render(
-                &format!("{opener}{src}"),
-                layout.width,
-                layout.palette,
-                None,
-            );
-            for row in &mut rows {
-                row.src_end = row.src_end.and_then(|end| end.checked_sub(opener.len()));
+        match &self.committed {
+            Committed::Part(Resume::Fence { mark, run }) => {
+                let opener = format!("{}\n", mark.to_string().repeat(*run));
+                let mut rows = render(
+                    &format!("{opener}{src}"),
+                    layout.width,
+                    layout.palette,
+                    None,
+                );
+                for row in &mut rows {
+                    row.src_end = row.src_end.and_then(|end| end.checked_sub(opener.len()));
+                }
+                rows
             }
-            rows
-        } else {
-            render(src, layout.width, layout.palette, self.cont.as_ref())
+            Committed::Part(Resume::Hang(hang)) => {
+                render(src, layout.width, layout.palette, Some(hang))
+            }
+            Committed::Nothing | Committed::Blocks | Committed::Part(Resume::Block) => {
+                render(src, layout.width, layout.palette, None)
+            }
         }
     }
 
@@ -231,41 +324,37 @@ impl Stream {
     /// the live tail.
     fn settle(&mut self, layout: Layout) -> Vec<Line> {
         let mut out = Vec::new();
-        let (closed, _) = split_chunks(&self.open, self.fence);
+        let (closed, _) = split_chunks(&self.open, self.committed.fence());
         let consumed: usize = closed.iter().map(|chunk| chunk.len()).sum();
         let chunks: Vec<String> = closed.into_iter().map(str::to_owned).collect();
         for chunk in &chunks {
             let rows = self.render_open(chunk, layout);
             self.append(&mut out, rows.into_iter().map(|row| row.line));
-            self.cont = None;
-            self.fence = None;
-            self.mid_block = false;
+            self.committed = mem::take(&mut self.committed).ended();
         }
         self.open.drain(..consumed);
-        loop {
-            self.rows = self.render_open(&self.open, layout);
-            let lead = usize::from(self.lead_blank());
+        let rows = loop {
+            let rows = self.render_open(&self.open, layout);
+            let lead = usize::from(self.committed.blank_before() && !rows.is_empty());
             let budget = usize::from(layout.budget).saturating_sub(lead).max(1);
-            if self.rows.len() <= budget || !self.cut(budget, &mut out) {
-                break;
+            if rows.len() <= budget || !self.cut(&rows, budget, &mut out) {
+                break rows;
             }
-        }
-        self.masked = match hide_open_markers(&self.open) {
-            Some(masked) if self.fence.is_none() => Some(self.render_open(&masked, layout)),
-            Some(_) | None => None,
+        };
+        self.tail = match hide_open_markers(&self.open) {
+            Some(masked) if self.committed.fence().is_none() => Tail::Masked {
+                shown: self.render_open(&masked, layout),
+                rows,
+            },
+            Some(_) | None => Tail::Plain(rows),
         };
         out
     }
 
-    /// Whether the source can be cut after row `count - 1`, and how the rest continues: `(source offset, hanging
-    /// indent, fence)`.
-    #[expect(
-        clippy::type_complexity,
-        reason = "a private helper's one-off triple; a named struct would be used once"
-    )]
-    fn cut_at(&self, count: usize) -> Option<(usize, Option<Line>, Option<(char, usize)>)> {
-        let last = self.rows.get(count.checked_sub(1)?)?;
-        let next = self.rows.get(count)?;
+    /// Where the source can be cut after row `count - 1` of `rows`, and how the rest continues.
+    fn cut_at(&self, rows: &[Row], count: usize) -> Option<Cut> {
+        let last = rows.get(count.checked_sub(1)?)?;
+        let next = rows.get(count)?;
         let end = last.src_end?;
         if end >= self.open.len() {
             return None;
@@ -273,52 +362,54 @@ impl Stream {
         let remainder = self.open.get(end..)?;
         if last.leaf == next.leaf {
             if next.code {
-                let fence = fence_at(self.open.get(..end)?, self.fence)?;
-                return Some((end, None, Some(fence)));
+                let (mark, run) = fence_at(self.open.get(..end)?, self.committed.fence())?;
+                return Some(Cut {
+                    at: end,
+                    resume: Resume::Fence { mark, run },
+                });
             }
             let rest = remainder.trim_start_matches([' ', '\n']);
-            let shown: String = self
-                .rows
+            let shown: String = rows
                 .iter()
                 .take(count)
                 .map(|row| row.line.plain())
                 .collect::<Vec<_>>()
                 .join("\n");
             let safe = !starts_block(rest) && !shows_open_markup(&shown);
-            return safe.then(|| (self.open.len() - rest.len(), Some(last.rest.clone()), None));
+            return safe.then(|| Cut {
+                at: self.open.len() - rest.len(),
+                resume: Resume::Hang(last.rest.clone()),
+            });
         }
-        next.fresh.then_some((end, None, None))
+        next.fresh.then_some(Cut {
+            at: end,
+            resume: Resume::Block,
+        })
     }
 
     /// Commits the first rows of the open block, leaving `budget` rows or fewer where the source allows. False when
     /// there is no safe place to cut.
-    fn cut(&mut self, budget: usize, out: &mut Vec<Line>) -> bool {
-        let want = self.rows.len() - budget;
-        let Some((count, (end, hang, fence))) = (1..=want)
+    fn cut(&mut self, rows: &[Row], budget: usize, out: &mut Vec<Line>) -> bool {
+        let want = rows.len() - budget;
+        let Some((count, cut)) = (1..=want)
             .rev()
-            .find_map(|count| self.cut_at(count).map(|cut| (count, cut)))
+            .find_map(|count| self.cut_at(rows, count).map(|cut| (count, cut)))
         else {
             return false;
         };
-        let head: Vec<Line> = self
-            .rows
+        let head: Vec<Line> = rows
             .iter()
             .take(count)
             .map(|row| row.line.clone())
             .collect();
         self.append(out, head.into_iter());
-        let remainder = self.open.get(end..).unwrap_or("");
-        self.open = if fence.is_some() {
-            remainder.strip_prefix('\n').unwrap_or(remainder).to_owned()
-        } else {
-            remainder.to_owned()
+        let remainder = self.open.get(cut.at..).unwrap_or("");
+        self.open = match cut.resume {
+            Resume::Fence { .. } => remainder.strip_prefix('\n').unwrap_or(remainder).to_owned(),
+            Resume::Hang(_) => remainder.to_owned(),
+            Resume::Block => remainder.trim_start_matches('\n').to_owned(),
         };
-        if hang.is_none() && fence.is_none() {
-            self.open = self.open.trim_start_matches('\n').to_owned();
-        }
-        self.cont = hang;
-        self.fence = fence;
-        self.mid_block = true;
+        self.committed = Committed::Part(cut.resume);
         true
     }
 }
@@ -330,7 +421,7 @@ mod tests {
     impl Stream {
         /// The live tail: rows of the open block, at the layout of the last `settle`.
         fn live(&self) -> &[Row] {
-            &self.rows
+            self.tail.rows()
         }
     }
 
@@ -350,7 +441,7 @@ mod tests {
         }
         out
     }
-    use crate::style::{Depth, Theme};
+    use crate::style::{Depth, Style, Theme};
     use crate::testutil::Lcg;
 
     const CORPUS: &str = "Here is a plan for the change, written long enough that it wraps on a narrow terminal and keeps going for a while.\n\n- first item has quite a few words in it so that it wraps too\n- second item\n\n```rust\nfn main() {\n    let long_line = \"this code line is longer than a narrow terminal can show\";\n\n    println!(\"{}\", long_line);\n}\n```\n\n한글로 쓴 문장도 줄바꿈이 되어야 합니다. 두 글자씩 넓은 칸을 차지하는 글자가 섞여 있습니다.\n\nlast paragraph";
@@ -429,7 +520,7 @@ mod tests {
 
     fn rows_so_far(stream: &Stream, committed: &[Line]) -> Vec<String> {
         let mut shown: Vec<String> = texts(committed);
-        if stream.committed_any && !stream.mid_block && !stream.live().is_empty() {
+        if stream.lead_blank() {
             shown.push(String::new());
         }
         shown.extend(stream.live().iter().map(|row| row.line.plain()));
@@ -546,6 +637,212 @@ mod tests {
             words, want,
             "a resize between deltas must neither drop nor repeat text"
         );
+    }
+
+    /// Streams `text` in small pieces at `layout` and returns the stream with what it committed.
+    fn streamed(text: &str, layout: Layout) -> (Stream, Vec<Line>) {
+        let mut stream = Stream::default();
+        let mut out = Vec::new();
+        for piece in text.as_bytes().chunks(7) {
+            out.extend(stream.push(std::str::from_utf8(piece).unwrap_or(""), layout));
+        }
+        (stream, out)
+    }
+
+    #[test]
+    fn the_open_block_is_cut_in_a_paragraph_a_code_block_or_between_blocks() {
+        let narrow = layout(30, 3);
+        let (paragraph, _) = streamed(&"word ".repeat(80), narrow);
+        assert!(
+            matches!(paragraph.committed, Committed::Part(Resume::Hang(_))),
+            "a paragraph cut mid-way carries its hanging indent: {:?}",
+            paragraph.committed
+        );
+        let (code, _) = streamed(&format!("```rust\n{}", "let x = 1;\n".repeat(30)), narrow);
+        assert!(
+            matches!(
+                code.committed,
+                Committed::Part(Resume::Fence { mark: '`', run: 3 })
+            ),
+            "a code block cut mid-way carries its fence: {:?}",
+            code.committed
+        );
+        let (items, _) = streamed(&"- item\n".repeat(30), narrow);
+        assert!(
+            matches!(items.committed, Committed::Part(Resume::Block)),
+            "a cut between two list items carries neither an indent nor a fence: {:?}",
+            items.committed
+        );
+        for (name, stream) in [("paragraph", paragraph), ("code", code), ("items", items)] {
+            assert!(
+                !stream.lead_blank(),
+                "the rest of a cut block follows its first rows with no blank row ({name})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_blank_row_separates_blocks_and_only_blocks() {
+        let wide = layout(40, 30);
+        let mut stream = Stream::default();
+        assert!(
+            !stream.lead_blank(),
+            "nothing committed, nothing to separate from"
+        );
+        let first = stream.push("first\n\nsecond", wide);
+        assert_eq!(texts(&first), ["first"], "the first block ended");
+        assert!(
+            matches!(stream.committed, Committed::Blocks),
+            "a block ended and the next one is open: {:?}",
+            stream.committed
+        );
+        assert!(
+            stream.lead_blank(),
+            "the open block has a blank row before it"
+        );
+        let rest = stream.finish(wide);
+        assert_eq!(
+            texts(&rest),
+            ["", "second"],
+            "and it is committed with that blank row first"
+        );
+        assert!(
+            matches!(stream.committed, Committed::Nothing) && !stream.lead_blank(),
+            "a finished stream is a new one"
+        );
+    }
+
+    #[test]
+    fn a_relayout_and_a_delta_commute_while_the_layout_stays_the_same() {
+        for text in [CORPUS, RICH, TIGHT] {
+            for (width, budget) in [(17u16, 2u16), (23, 4), (40, 30)] {
+                for seed in 0..6u64 {
+                    let at = layout(width, budget);
+                    let mut rng = Lcg(seed + 1);
+                    let mut plain = Stream::default();
+                    let mut again = Stream::default();
+                    let (mut plain_out, mut again_out) = (Vec::new(), Vec::new());
+                    again_out.extend(again.relayout(at));
+                    let mut rest = text;
+                    while !rest.is_empty() {
+                        let mut size = 1 + rng.below(12);
+                        while !rest.is_char_boundary(size.min(rest.len())) {
+                            size += 1;
+                        }
+                        let (head, tail) = rest.split_at(size.min(rest.len()));
+                        rest = tail;
+                        plain_out.extend(plain.push(head, at));
+                        again_out.extend(again.push(head, at));
+                        again_out.extend(again.relayout(at));
+                        assert_eq!(
+                            (texts(&plain_out), plain.lead_blank()),
+                            (texts(&again_out), again.lead_blank()),
+                            "width {width} budget {budget} seed {seed}: a relayout at the layout the delta was laid out at changes nothing, before or after it"
+                        );
+                    }
+                    plain_out.extend(plain.finish(at));
+                    again_out.extend(again.finish(at));
+                    assert_eq!(
+                        texts(&plain_out),
+                        texts(&again_out),
+                        "width {width} budget {budget} seed {seed}: and the finished message is the same"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_stream_has_nothing_to_relayout_or_finish_and_a_finished_one_starts_over() {
+        let at = layout(30, 3);
+        let mut stream = Stream::default();
+        assert!(
+            stream.relayout(at).is_empty() && stream.finish(at).is_empty(),
+            "a stream that was given nothing commits nothing, whichever of the two comes first"
+        );
+        assert!(
+            matches!(stream.committed, Committed::Nothing) && stream.shown().is_empty(),
+            "and stays at its start: {:?}",
+            stream.committed
+        );
+        let first = stream.push("one\n\ntwo", at);
+        assert_eq!(texts(&first), ["one"], "a block ended");
+        stream.finish(at);
+        let again = stream.push("three", at);
+        assert!(
+            again.is_empty() && !stream.lead_blank(),
+            "a message that follows a finished one has no blank row before it: it starts over"
+        );
+        assert_eq!(
+            texts(&stream.finish(at)),
+            ["three"],
+            "and is committed on its own"
+        );
+    }
+
+    #[test]
+    fn a_cut_paragraph_resumes_under_the_indent_its_rows_recorded() {
+        let mut stream = Stream {
+            committed: Committed::Part(Resume::Hang(Line::styled("  ", Style::DEFAULT))),
+            ..Stream::default()
+        };
+        stream.push("the rest of it", layout(40, 4));
+        assert_eq!(
+            texts(
+                &stream
+                    .shown()
+                    .iter()
+                    .map(|row| row.line.clone())
+                    .collect::<Vec<_>>()
+            ),
+            ["  the rest of it"],
+            "the rows after a cut carry the indent the first rows' rendering recorded, not a fresh paragraph's"
+        );
+        assert!(
+            !stream.lead_blank(),
+            "and follow the committed rows with no blank row"
+        );
+    }
+
+    #[test]
+    fn each_phase_answers_the_questions_the_rows_ask() {
+        let hang = || Committed::Part(Resume::Hang(Line::new()));
+        let fence = || Committed::Part(Resume::Fence { mark: '~', run: 4 });
+        let block = || Committed::Part(Resume::Block);
+        let phases = [
+            (Committed::Nothing, false, None),
+            (Committed::Blocks, true, None),
+            (hang(), false, None),
+            (fence(), false, Some(('~', 4))),
+            (block(), false, None),
+        ];
+        for (phase, blank, in_fence) in phases {
+            assert_eq!(
+                phase.blank_before(),
+                blank,
+                "only a block that ended wants a blank row before the next: {phase:?}"
+            );
+            assert_eq!(
+                phase.fence(),
+                in_fence,
+                "only a cut code block has a fence to resume in: {phase:?}"
+            );
+        }
+        assert!(
+            matches!(Committed::Nothing.ended(), Committed::Nothing),
+            "a block that ended with nothing committed leaves nothing committed"
+        );
+        for (name, phase) in [
+            ("blocks", Committed::Blocks),
+            ("paragraph", hang()),
+            ("code", fence()),
+            ("between blocks", block()),
+        ] {
+            assert!(
+                matches!(phase.ended(), Committed::Blocks),
+                "a block that ended, cut or not, is whole blocks in the scrollback ({name})"
+            );
+        }
     }
 
     #[test]

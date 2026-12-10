@@ -1,8 +1,12 @@
 //! The presenter against a terminal emulator: what the bytes draw is checked on the emulator's screen and
 //! scrollback, never by reading the bytes.
 
+use super::scenes::{self, Script};
 use super::support::{Lcg, Term};
-use tongs_tui::{Buffer, Depth, Frame, Line, Palette, Presenter, Role, Style, Theme};
+use tongs_tui::{
+    Buffer, Config, Depth, Frame, Line, Motion, Palette, Presenter, Role, Stop, Style, Theme, Ui,
+    UiEvent,
+};
 
 const ALPHABET: &[&str] = &[
     "a",
@@ -363,6 +367,10 @@ fn overlay_leaves_the_main_screen_as_it_was() {
         "the main screen is exactly as it was before the overlay"
     );
     assert_eq!(rig.term.cursor(), before_cursor, "and so is the cursor");
+    assert!(
+        !rig.term.cursor_hidden(),
+        "and the cursor the overlay hid is drawn again at the caret"
+    );
 }
 
 #[test]
@@ -388,6 +396,187 @@ fn lines_committed_during_an_overlay_wait_for_the_inline_region() {
     rig.committed.push("arrived while open".to_owned());
     rig.show(&[], &["live".to_owned(), "> ".to_owned()], Some((2, 1)));
     rig.assert_matches("after the overlay");
+}
+
+/// Opens an overlay over the region `rig` shows, with `arrived` committed while it is up.
+fn open_overlay(rig: &mut Rig, arrived: &[Line]) {
+    let overlay = Buffer::new(rig.cols, rig.rows);
+    let bytes = rig.pres.present(
+        arrived,
+        &overlay,
+        Frame {
+            rows: rig.rows,
+            cursor: None,
+            overlay: true,
+        },
+    );
+    rig.term.feed(&bytes);
+}
+
+#[test]
+fn a_resize_and_an_overlay_in_either_order_end_with_the_region_drawn_once() {
+    let live = ["live a".to_owned(), "> hi".to_owned()];
+    for (name, resize_first) in [
+        ("resize then overlay", true),
+        ("overlay then resize", false),
+    ] {
+        let mut rig = Rig::new(20, 8);
+        for i in 0..3 {
+            let committed = format!("c{i}");
+            rig.show(&[committed.as_str()], &live, Some((4, 1)));
+        }
+        let (cols, rows) = (14, 8);
+        if resize_first {
+            rig.term.resize(cols, rows);
+            rig.pres.resize(cols, rows);
+            rig.cols = cols;
+            rig.rows = rows;
+            open_overlay(&mut rig, &[]);
+        } else {
+            open_overlay(&mut rig, &[]);
+            rig.term.resize(cols, rows);
+            rig.pres.resize(cols, rows);
+            rig.cols = cols;
+            rig.rows = rows;
+        }
+        rig.show(&[], &live, Some((4, 1)));
+        rig.assert_matches(name);
+        let all = rig.term.all_lines();
+        assert_eq!(
+            all.iter().filter(|l| *l == "live a").count(),
+            1,
+            "the region is on the screen once after {name}: {all:?}"
+        );
+        assert_eq!(
+            all.iter().filter(|l| l.starts_with('c')).count(),
+            3,
+            "and no committed line is lost or repeated after {name}: {all:?}"
+        );
+    }
+}
+
+#[test]
+fn lines_committed_under_an_overlay_reach_the_scrollback_when_the_session_ends() {
+    let mut rig = Rig::new(20, 6);
+    rig.show(
+        &["history"],
+        &["live".to_owned(), "> ".to_owned()],
+        Some((2, 1)),
+    );
+    open_overlay(
+        &mut rig,
+        &[
+            Line::styled("arrived one", Style::DEFAULT),
+            Line::styled("arrived two", Style::DEFAULT),
+        ],
+    );
+    let end = rig.pres.finish();
+    rig.term.feed(&end);
+    assert!(
+        !rig.term.alternate_screen(),
+        "the session ends on the main screen"
+    );
+    assert_eq!(
+        rig.term.all_lines(),
+        ["history", "arrived one", "arrived two"],
+        "the lines the core committed while the overlay was up are in the scrollback, once each, after what was there; \
+         the region they took the place of is not drawn again"
+    );
+    let (col, row) = rig.term.cursor();
+    let screen = rig.term.screen_rows();
+    assert_eq!(
+        (
+            col,
+            screen
+                .get(usize::from(row.saturating_sub(1)))
+                .map(String::as_str)
+        ),
+        (0, Some("arrived two")),
+        "the cursor is at the start of the row below the last line"
+    );
+    assert!(!rig.term.cursor_hidden(), "and it is shown, for the shell");
+}
+
+#[test]
+fn an_answer_that_arrives_while_the_tree_is_open_is_not_lost_when_the_chat_ends() {
+    let (cols, rows) = (60, 14);
+    let mut ui = Ui::new(Config {
+        cols,
+        rows,
+        theme: Theme::Dark,
+        depth: Depth::TrueColor,
+        motion: Motion::Full,
+    });
+    let mut term = Term::new(cols, rows);
+    let mut script = Script::new();
+    script.typed("why is the build red?").enter().wait(160);
+    let mut msgs = script.msgs;
+    msgs.extend(scenes::tree_overlay());
+    let mut after = Script::new();
+    after
+        .text("The answer arrives while the tree is open.\n\n")
+        .wait(80)
+        .text("It has a second paragraph.")
+        .wait(80)
+        .ev(UiEvent::TurnEnded { stop: Stop::Done })
+        .wait(80);
+    msgs.extend(after.msgs);
+    for msg in msgs {
+        ui.apply(msg);
+        term.feed(&ui.render());
+    }
+    assert!(
+        term.alternate_screen(),
+        "the tree is still open when the chat is told to end, as a signal would"
+    );
+    term.feed(&ui.finish());
+    assert_eq!(
+        term.all_lines(),
+        [
+            "› why is the build red?",
+            "",
+            "The answer arrives while the tree is open.",
+            "",
+            "It has a second paragraph."
+        ],
+        "the message and the answer that finished under the open tree are in the scrollback, once each, and the \
+         shell's prompt follows them"
+    );
+}
+
+#[test]
+fn a_session_that_ends_under_an_overlay_with_nothing_held_leaves_the_region_as_it_was() {
+    let mut rig = Rig::new(20, 6);
+    rig.show(
+        &["history"],
+        &["live".to_owned(), "> hi".to_owned()],
+        Some((4, 1)),
+    );
+    open_overlay(&mut rig, &[]);
+    let end = rig.pres.finish();
+    rig.term.feed(&end);
+    assert!(
+        !rig.term.alternate_screen(),
+        "the session ends on the main screen"
+    );
+    assert_eq!(
+        rig.term.all_lines(),
+        ["history", "live", "> hi"],
+        "the region is on the screen as it was before the overlay"
+    );
+    let (col, row) = rig.term.cursor();
+    assert_eq!(
+        (
+            col,
+            rig.term
+                .screen_rows()
+                .get(usize::from(row.saturating_sub(1)))
+                .map(String::as_str)
+        ),
+        (0, Some("> hi")),
+        "and the cursor is below it"
+    );
+    assert!(!rig.term.cursor_hidden(), "shown for the shell");
 }
 
 #[test]
