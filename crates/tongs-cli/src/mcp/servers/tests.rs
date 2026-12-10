@@ -1,0 +1,296 @@
+//! The owner of the MCP servers, on the outcomes that need no process: a start that failed or was cancelled. A running
+//! server is a process, so what it adds (its tools, its card, its shutdown) is read in `tests/chat_pty.rs` and
+//! `tests/cli.rs` against the fake server.
+
+use std::io;
+
+use super::*;
+
+fn name(text: &str) -> ServerName {
+    ServerName::new(text).expect("a server name")
+}
+
+/// The failure of a start whose program is not there.
+fn spawn_failed(server: &str) -> McpError {
+    McpError::Spawn {
+        server: name(server),
+        command: "/no/such/program".to_owned(),
+        kind: io::ErrorKind::NotFound,
+    }
+}
+
+fn entry(server: &str, outcome: Outcome) -> Entry {
+    Entry {
+        name: name(server),
+        outcome,
+    }
+}
+
+/// `files` failed to start and `notes` was cancelled.
+fn two_that_did_not_start() -> Servers {
+    Servers::listed(vec![
+        entry("files", Outcome::Failed(spawn_failed("files"))),
+        entry("notes", Outcome::Cancelled),
+    ])
+}
+
+#[test]
+fn a_server_that_did_not_start_is_one_named_row_and_the_rows_follow_the_order_of_the_names() {
+    assert_eq!(
+        two_that_did_not_start().start_rows(),
+        [
+            "mcp_start_failed: files: mcp_spawn_failed: files: /no/such/program could not be started (entity not found) — check the server's command and that it is installed",
+            "mcp_start_failed: notes: mcp_start_cancelled: starting notes was cancelled — nothing of it is left running",
+        ],
+        "a failure says its server and the core's own error, name and way out included; a cancel says the same by name"
+    );
+}
+
+#[test]
+fn a_process_that_started_none_says_nothing_at_the_start() {
+    assert!(
+        Servers::listed(Vec::new()).start_rows().is_empty(),
+        "no server listed: no row"
+    );
+    assert!(
+        Servers::off(Off::NoMcp).start_rows().is_empty(),
+        "--no-mcp starts none and says nothing"
+    );
+    assert!(
+        Servers::off(Off::NoTools).start_rows().is_empty(),
+        "--no-tools starts none and says nothing"
+    );
+}
+
+#[test]
+fn the_tool_list_is_the_one_gathered_when_the_servers_started_and_a_failed_server_has_none() {
+    assert!(
+        two_that_did_not_start().tools().is_empty(),
+        "a failed or cancelled server offers no tool"
+    );
+}
+
+#[test]
+fn the_listing_says_each_server_by_state_and_a_flag_by_its_name() {
+    assert_eq!(
+        Servers::off(Off::NoMcp).listing(),
+        McpListing::Off {
+            flag: "--no-mcp".to_owned()
+        }
+    );
+    assert_eq!(
+        Servers::off(Off::NoTools).listing(),
+        McpListing::Off {
+            flag: "--no-tools".to_owned()
+        }
+    );
+    assert_eq!(
+        Servers::listed(Vec::new()).listing(),
+        McpListing::Servers(Vec::new()),
+        "none listed is an empty list, which the UI words with where they are configured"
+    );
+    let McpListing::Servers(cards) = two_that_did_not_start().listing() else {
+        panic!("two servers are listed");
+    };
+    let states: Vec<(&str, &McpState)> = cards
+        .iter()
+        .map(|card| (card.name.as_str(), &card.state))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (
+                "files",
+                &McpState::Failed {
+                    why: spawn_failed("files").to_string()
+                }
+            ),
+            ("notes", &McpState::Cancelled),
+        ],
+        "each card says how its server stands, a failure with the core's words"
+    );
+    assert!(
+        cards
+            .iter()
+            .all(|card| card.tools == 0 && card.skipped.is_empty() && card.list_changed == 0),
+        "a server that is not running has no tools to count"
+    );
+}
+
+#[test]
+fn a_tool_belongs_to_the_longest_server_name_that_prefixes_it() {
+    let servers = Servers::listed(vec![
+        entry("a", Outcome::Cancelled),
+        entry("a__b", Outcome::Failed(spawn_failed("a__b"))),
+    ]);
+    let owned = |tool: &str| match servers.owner_of(tool) {
+        Owner::Listed { name, how } => Some((name.to_string(), how)),
+        Owner::Off(_) | Owner::NotListed => None,
+    };
+    assert_eq!(
+        owned("mcp__a__b__read"),
+        Some(("a__b".to_owned(), Standing::Failed)),
+        "`a__b` and `a` both prefix it; the longer one is the server"
+    );
+    assert_eq!(
+        owned("mcp__a__read"),
+        Some(("a".to_owned(), Standing::Cancelled))
+    );
+    assert_eq!(
+        servers.owner_of("mcp__other__read"),
+        Owner::NotListed,
+        "a server the file does not list"
+    );
+}
+
+/// The row text, for the tests of what each owner says.
+fn rows_for(servers: &Servers, names: &[&str]) -> Vec<String> {
+    servers.unavailable_rows(
+        &names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>(),
+    )
+}
+
+#[test]
+fn the_tools_of_a_reopened_session_that_are_not_here_are_one_row_a_server_with_why() {
+    let servers = two_that_did_not_start();
+    let rows = rows_for(
+        &servers,
+        &[
+            "mcp__files__read",
+            "read",
+            "mcp__notes__add",
+            "mcp__files__list",
+            "mcp__gone__x",
+        ],
+    );
+    assert_eq!(
+        rows.len(),
+        3,
+        "one row each for files, notes and gone: {rows:?}"
+    );
+    assert!(
+        rows[0].starts_with(
+            "mcp_tools_unavailable: 2 tools of the MCP server files are not here now (mcp__files__read, mcp__files__list) — it failed to start"
+        ) && rows[0].contains("a call to one fails as unknown_tool"),
+        "a failed server's tools, in the header's order, and what a call does: {}",
+        rows[0]
+    );
+    assert!(
+        rows[1].starts_with(
+            "mcp_tools_unavailable: 1 tool of the MCP server notes are not here now (mcp__notes__add) — its start was cancelled"
+        ),
+        "{}",
+        rows[1]
+    );
+    assert!(
+        rows[2].contains("(mcp__gone__x) — no server of that name is listed under mcpServers"),
+        "a server the file does not list: {}",
+        rows[2]
+    );
+    assert!(
+        rows.iter()
+            .all(|row| !row.contains("(read") && !row.contains(", read")),
+        "a tool that is not an MCP tool's gets no row: the core answers it unknown_tool as before"
+    );
+}
+
+#[test]
+fn a_flag_that_started_no_server_is_the_reason_every_mcp_tool_of_the_session_is_missing() {
+    let rows = rows_for(
+        &Servers::off(Off::NoMcp),
+        &["mcp__files__read", "mcp__notes__add"],
+    );
+    assert_eq!(rows.len(), 1, "no server is known to group by: {rows:?}");
+    assert!(
+        rows[0].contains(
+            "2 MCP tools of this session are not here now (mcp__files__read, mcp__notes__add)"
+        ) && rows[0].contains("started with --no-mcp"),
+        "{}",
+        rows[0]
+    );
+    let no_tools = rows_for(&Servers::off(Off::NoTools), &["mcp__files__read"]);
+    assert!(
+        no_tools[0].contains("started with --no-tools"),
+        "the flag that was given: {}",
+        no_tools[0]
+    );
+    assert!(
+        rows_for(&Servers::off(Off::NoMcp), &["shell", "read"]).is_empty(),
+        "names of the built-in tools are not this owner's to say"
+    );
+}
+
+#[test]
+fn a_row_lists_eight_names_and_counts_the_rest() {
+    let servers = Servers::listed(vec![entry("files", Outcome::Cancelled)]);
+    let names: Vec<String> = (0..10).map(|n| format!("mcp__files__t{n}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let rows = rows_for(&servers, &refs);
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0].contains("10 tools of the MCP server files")
+            && rows[0].contains("mcp__files__t7 and 2 more)"),
+        "eight names, then the count of the others: {}",
+        rows[0]
+    );
+    assert!(
+        !rows[0].contains("mcp__files__t8"),
+        "the ninth is counted, not listed: {}",
+        rows[0]
+    );
+}
+
+#[tokio::test]
+async fn a_program_that_is_not_there_is_a_failed_start_by_name_and_the_others_are_still_tried() {
+    let listed = |name: &str, command: &str| Listed {
+        name: name.to_owned(),
+        command: command.to_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+    };
+    let servers = Servers::start(
+        &[
+            listed("one", "/no/such/program-one"),
+            listed("two", "/no/such/program-two"),
+        ],
+        &ShellEnv::new([("PATH", "/usr/bin:/bin")]),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("both names are server names");
+    let rows = servers.start_rows();
+    assert_eq!(rows.len(), 2, "each server's outcome is its own: {rows:?}");
+    assert!(
+        rows[0].starts_with("mcp_start_failed: one: mcp_spawn_failed: one: /no/such/program-one"),
+        "{}",
+        rows[0]
+    );
+    assert!(
+        rows[1].starts_with("mcp_start_failed: two: mcp_spawn_failed: two: /no/such/program-two"),
+        "{}",
+        rows[1]
+    );
+    servers.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_name_the_client_refuses_is_named_and_starts_nothing() {
+    let result = Servers::start(
+        &[Listed {
+            name: "Bad Name".to_owned(),
+            command: "/no/such/program".to_owned(),
+            args: Vec::new(),
+            env: Vec::new(),
+        }],
+        &ShellEnv::new([("PATH", "/usr/bin:/bin")]),
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(McpError::BadServerName { .. })),
+        "the config file's rule and the client's are one rule, so a disagreement is said by name"
+    );
+}

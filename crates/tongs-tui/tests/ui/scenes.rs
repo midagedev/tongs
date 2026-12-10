@@ -422,6 +422,24 @@ pub(crate) fn approval() -> Vec<Msg> {
     s.msgs
 }
 
+/// A call to a tool of an MCP server whose arguments are longer than a card's line: the card names the tool and the server,
+/// and shows the arguments the model sent.
+pub(crate) fn approval_mcp() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("find it").enter().wait(160);
+    s.ev(UiEvent::ApprovalRequested {
+        id: 4,
+        tool: "mcp__files__search".to_owned(),
+        ask: Ask::Command {
+            command: r#"{"query":"error recovery after an unclosed bracket in the lexer","paths":["src/lexer.rs","src/parser.rs","tests/recovery.rs"],"max_results":50,"include_hidden":false}"#.to_owned(),
+            folder: Some("MCP server files".to_owned()),
+        },
+        always: Some("search of the MCP server files".to_owned()),
+    })
+    .wait(2_000);
+    s.msgs
+}
+
 pub(crate) fn approval_diff() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("fix it").enter().wait(160);
@@ -587,6 +605,7 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("refusal", refusal()),
         ("approval", approval()),
         ("approval_diff", approval_diff()),
+        ("approval_mcp", approval_mcp()),
         ("approval_long", approval_long()),
         ("approval_whole", approval_whole()),
         ("resume_fork", resume_fork()),

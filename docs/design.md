@@ -23,7 +23,7 @@ schema (@13c0c31) or of llama.cpp (master `a4e4ef8d00`) that the design review r
 3. **A server that offers more makes the same user-visible action cheaper.** The action stays; its path changes. A
    refused fast path falls back visibly, as a named event.
 
-Not in v0 (a caller that asks gets a refusal by name): MCP, as client or server (§11.3); an OS sandbox (v0 has an
+Not in v0 (a caller that asks gets a refusal by name): MCP as a server, and the MCP servers an ACP client hands over (§11.3; the MCP client of the config file's servers is built, `docs/mcp.md`); an OS sandbox (v0 has an
 approval hook and a work-folder limit, and where a command runs is a seat, §7.4); images and audio (bloomery refuses to
 save a state that holds an image, `docs/serving.md:991-992`, `:1014-1015`, and a resume needs the save); parallel
 branches from one prefix (§14, ask 7); pins of branch points, a two-request constrained step per call, pin methods for
@@ -655,6 +655,12 @@ Through the `agent-client-protocol` crate (Apache-2.0); names read from its sche
 review, `client.rs:135-147`, `:693-694`]; to others a refused MCP server is an `agent_message_chunk` naming
 `mcp_not_connected`, and a compaction a `tool_call` "Compacting". Extension methods: `_tongs/tree`, `branch`, `switch`,
 `compact`, `job/start`, `job/status`, `cache/view`, `caps`, and the notification `_tongs/outcome`.
+
+MCP servers: `tongs chat` starts the servers the person's config file lists and gives their tools to the
+session (`docs/mcp.md`, "In `tongs chat`"; `tongs run` has no tools yet), as the client in `tongs-core` (`tongs_core::mcp`) allows.
+Servers come only from that file. The `mcpServers` of ACP's `session/new` stay not connected: there is no `tongs acp`
+command yet, and a server a client hands over would be a program started on the client's say-so, which needs its own
+decision about who may start what.
 
 ### 11.4 The terminal UI (`tongs-tui`, M1b)
 

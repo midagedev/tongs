@@ -83,8 +83,13 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   | `/new` | a new session in this folder, here; this one stays saved |
   | `/edit` | write the message in your editor (Ctrl-G) |
   | `/model [NAME]` | the model and engine in use; another one starts a new chat |
+  | `/mcp` | the MCP servers of the config file and how each started |
   | `/quit` | leave the chat (Ctrl-D) |
 
+- **MCP tools.** The servers under `mcpServers` in your config file start with the chat, and the model can call the
+  tools they list; every call asks first, like a command does. A server that cannot start is a named row in the
+  transcript and the chat goes on without it; `/mcp` shows how each one started. Servers come only from your config
+  file, never from a folder you open. `--no-mcp` starts none. See `docs/mcp.md` and "The config file" below.
 - **A project file.** A new session reads `AGENTS.md` from the work folder and makes it the system text; see "The
   first hour" below.
 - **Stop anywhere.** `Esc` stops a run; the partial answer stays in the journal and the next message goes on from it.
@@ -177,8 +182,13 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 - **No secret in the file.** `key_env` names the environment variable that holds the key. The file's keys are checked
   strictly: an unknown key, a wrong type, a repeated key or invalid JSON is refused by its key path (or line and
   column) with exit code 78, before the server is asked.
-- **`mcpServers`** is read and checked today; the chat does not start them yet. A server's name is 1 to 32 of `a-z`,
-  `0-9` and `_` (it becomes part of a tool name, so no `-`).
+- **`mcpServers`** lists MCP servers that speak stdio: a name, the `command` and its `args` (run without a shell), and
+  the `env` that is set for that server beside the variables a `shell` command gets. `tongs chat` starts
+  them all at once before the first session, the model sees each tool as `mcp__NAME__TOOL`, and every call asks.
+  A server's name is 1 to 32 of `a-z`, `0-9` and `_` (it becomes part of a tool name, so no `-`). `--no-mcp` starts
+  none and says nothing; `--no-tools` starts none either. A server that fails to start is named (`mcp_start_failed`)
+  and the chat goes on without it. `tongs chat` only: `tongs run` has no tools yet, so it starts no server. Details,
+  including how the servers are ended, are in `docs/mcp.md`.
 
 ## What does not exist yet
 

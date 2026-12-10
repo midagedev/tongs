@@ -30,7 +30,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 › /
-  /help  /sessions  /tree  /new  /edit  /model  /quit         qwen3.8-27b q4 · 44k/131k ctx · parser
+  /help  /sessions  /tree  /new  /edit  /model  /mcp  /quit   qwen3.8-27b q4 · 44k/131k ctx · parser
 --
 cursor (3, 28)
 

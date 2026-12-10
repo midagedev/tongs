@@ -20,8 +20,8 @@ Size: S is a day or less, M a few days, L a project.
 | Themes | colour theme choice | 7 | partial | S |
 | Notifications | alert when a turn ends or needs approval | 7 | yes (a bell or an OSC 9 notification, only while the window is out of focus and the terminal reports focus: none does not ring, and tmux needs `focus-events on` and drops OSC 9, so `bell` there; `notify` in the config file, `off` silences it) | - |
 | Logs and debug | a debug log or flag to find what went wrong | 7 | partial | S |
-| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/model`, `/quit`, one typed table; no commands from files or skills) | M |
-| MCP client | use tools from MCP servers | 6 | in progress | L |
+| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/model`, `/mcp`, `/quit`, one typed table; no commands from files or skills) | M |
+| MCP client | use tools from MCP servers | 6 | yes (chat only; `tongs run` has no tools yet: stdio servers listed under `mcpServers` in the config file, started with the chat, each call approved; Streamable HTTP, OAuth, resources, prompts and sampling are not supported; `docs/mcp.md`) | - |
 | Clear or new conversation | start empty context in place | 6 | yes (`/new`: a session in this folder, here; the one open stays saved) | - |
 | Continue the last session | one flag resumes the most recent | 6 | yes (`tongs chat -c`, the last one of this folder) | - |
 | Approval before effect | prompt before a write or a command | 6 | yes | - |

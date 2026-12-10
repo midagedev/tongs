@@ -5,7 +5,7 @@ use std::iter;
 
 use super::{Name, Offer, Why, completed};
 use crate::cards::wrap_pieces;
-use crate::event::Engine;
+use crate::event::{Engine, McpCard, McpListing, McpState};
 use crate::style::{Palette, Role, Style};
 use crate::text::Line;
 use crate::width::{display_width, wrap_words};
@@ -108,6 +108,104 @@ pub(crate) fn model_rows(
             line
         })
         .collect()
+}
+
+/// `/mcp`'s answer: one card a server of the config file, as the host read it when the command was typed. A card is its
+/// name, how it stands and its counts, then under it what the person needs to read whole: why a start failed or a server
+/// exited, and each tool the chat does not offer with why. Nothing is cut: every row wraps.
+pub(crate) fn mcp_rows(listing: &McpListing, width: u16, palette: Palette) -> Vec<Line> {
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let faint = palette.style(Role::Faint);
+    let bad = palette.style(Role::Error);
+    let ok = palette.style(Role::Ok);
+    let mut rows = Vec::new();
+    let mut put = |pieces: &[(String, Style)], extra: u16| {
+        let lead = INDENT + extra;
+        for row in wrap_pieces(pieces, width.saturating_sub(lead)) {
+            let mut line = Line::styled(&" ".repeat(usize::from(lead)), Style::DEFAULT);
+            line.append(&row);
+            rows.push(line);
+        }
+    };
+    match listing {
+        McpListing::Off { flag } => put(
+            &[
+                ("MCP servers are off:".to_owned(), ash),
+                (flag.clone(), text),
+                ("was given, so none was read or started".to_owned(), ash),
+            ],
+            0,
+        ),
+        McpListing::Servers(cards) if cards.is_empty() => put(
+            &[(
+                "no MCP servers are listed: add them under `mcpServers` in the config file (`tongs config` shows where it is)"
+                    .to_owned(),
+                ash,
+            )],
+            0,
+        ),
+        McpListing::Servers(cards) => {
+            for card in cards {
+                put(&card_pieces(card, ash, text, faint, bad, ok), 0);
+                match &card.state {
+                    McpState::Failed { why } | McpState::Exited { why } => {
+                        put(&[(flat(why), ash)], INDENT);
+                    }
+                    McpState::Running | McpState::Cancelled => {}
+                }
+                for skipped in &card.skipped {
+                    put(
+                        &[
+                            ("skipped".to_owned(), ash),
+                            (skipped.name.clone(), text),
+                            ("—".to_owned(), faint),
+                            (flat(&skipped.why), ash),
+                        ],
+                        INDENT,
+                    );
+                }
+            }
+        }
+    }
+    rows
+}
+
+/// The first row of a card: name, state, and the counts that mean something in that state.
+fn card_pieces(
+    card: &McpCard,
+    ash: Style,
+    text: Style,
+    faint: Style,
+    bad: Style,
+    ok: Style,
+) -> Vec<(String, Style)> {
+    let mut pieces = vec![(card.name.clone(), text)];
+    let (word, style) = match &card.state {
+        McpState::Running => ("running", ok),
+        McpState::Failed { .. } => ("failed", bad),
+        McpState::Cancelled => ("cancelled", bad),
+        McpState::Exited { .. } => ("exited", bad),
+    };
+    pieces.push((word.to_owned(), style));
+    match &card.state {
+        McpState::Running | McpState::Exited { .. } => {
+            let tools = if card.tools == 1 { "tool" } else { "tools" };
+            pieces.push(("·".to_owned(), faint));
+            pieces.push((format!("{} {tools}", card.tools), ash));
+            pieces.push(("·".to_owned(), faint));
+            pieces.push((format!("{} skipped", card.skipped.len()), ash));
+            pieces.push(("·".to_owned(), faint));
+            pieces.push((format!("{} list_changed ignored", card.list_changed), ash));
+        }
+        McpState::Failed { .. } | McpState::Cancelled => {}
+    }
+    pieces
+}
+
+/// `text` on one line: a server's words may hold line breaks (its stderr's last lines), which a row must not.
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// One form of the hint row's left side.

@@ -10,13 +10,15 @@ use serde_json::json;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{EntryBody, EnvName, PolicyEvent, ToolResult};
 use tongs_core::events::{CallOutcome, Event};
-use tongs_core::run::{SessionSpec, Stop, UserInput};
+use tongs_core::run::{SessionSpec, Stop, Toolset, UserInput};
 use tongs_core::store::{Durability, Store};
-use tongs_core::tools::{AllowAll, Allowance, Decision, Scripted};
+use tongs_core::tools::{
+    AllowAll, Allowance, Decision, LocalExecutor, Registry, SchemaSubset, Scripted, Toolbox,
+};
 use tongs_core::workfolder::WorkFolder;
 
 use super::support::{
-    Recording, Step, TempDir, call_events, drain, kinds, result_of, rig, tool_spec,
+    Recording, Step, TEST_GRACE, TempDir, call_events, drain, kinds, result_of, rig, tool_spec,
 };
 
 fn typed(text: &str) -> UserInput {
@@ -203,6 +205,68 @@ async fn the_header_lists_the_session_tools_in_its_order_and_a_reopen_sends_the_
         tools(&seen[1].body),
         first,
         "a reopened session sends its header's bytes again"
+    );
+}
+
+#[tokio::test]
+async fn a_reopened_session_names_the_tools_of_its_header_the_harness_lacks_in_the_header_s_order()
+{
+    let dir = TempDir::new("unavailable");
+    let work = || WorkFolder::new([dir.path()]).unwrap();
+    // The first harness has every built-in tool, so its header can list four of them.
+    let author = rig()
+        .tools(Arc::new(AllowAll))
+        .build(vec![Step::reply(&["One."])]);
+    let made = author
+        .harness
+        .new_session(
+            SessionSpec::new()
+                .tools(["read", "grep", "shell", "write"])
+                .work(work()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        made.unavailable_tools().unwrap(),
+        Vec::<String>::new(),
+        "a session made with the tools it lists lacks none"
+    );
+    made.prompt(typed("Hello."), CancellationToken::new())
+        .await
+        .unwrap();
+    let id = made.id();
+    drop(made);
+
+    // The second has `read` and `shell` only: the header still lists the other two, and says so.
+    let all = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).unwrap();
+    let mut fewer = Registry::new(SchemaSubset::BLOOMERY);
+    for name in ["read", "shell"] {
+        fewer.register(Arc::clone(all.get(name).unwrap())).unwrap();
+    }
+    let toolset = Toolset::new(
+        fewer,
+        Arc::new(AllowAll),
+        Arc::new(LocalExecutor::new(TEST_GRACE)),
+    );
+    let reader = rig()
+        .store(Arc::clone(&author.store))
+        .toolset(toolset)
+        .build(vec![]);
+    let opened = reader.harness.open_session_with(&id, work()).await.unwrap();
+    assert_eq!(
+        opened.unavailable_tools().unwrap(),
+        ["grep", "write"],
+        "the names the header lists and the harness lacks, in the header's order"
+    );
+    drop(opened); // a session is open once: the next harness opens it after this one lets go
+
+    // A harness with no tools at all lacks every one of them.
+    let bare = rig().store(Arc::clone(&author.store)).build(vec![]);
+    let opened = bare.harness.open_session_with(&id, work()).await.unwrap();
+    assert_eq!(
+        opened.unavailable_tools().unwrap(),
+        ["read", "grep", "shell", "write"],
+        "with no toolset every listed name is one the session cannot call"
     );
 }
 

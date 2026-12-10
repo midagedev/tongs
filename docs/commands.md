@@ -14,6 +14,7 @@ fails by name when one of them disagrees with it.
 | `/new` | a new session in this folder, here; this one stays saved | a new session in this folder, once no turn is running and no card is waiting |
 | `/edit` | write the message in your editor (Ctrl-G) | the editor opened on an empty file, once the terminal is handed over: what the file holds when the editor ends is the composer's text, and nothing is sent |
 | `/model [NAME]` | the model and engine in use; another one starts a new chat | nothing: it is answered from what the screen holds, and a name is refused with the command that starts a new chat on that engine |
+| `/mcp` | the MCP servers of the config file and how each started | the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript |
 | `/quit` | leave the chat (Ctrl-D) | the chat ended, as Ctrl-D on an empty composer ends it |
 
 - `/sessions` and `/tree` are Ctrl-O and Ctrl-T: the same request, by the same rule. With a turn running, Ctrl-O rings
@@ -37,6 +38,11 @@ fails by name when one of them disagrees with it.
     the config names none, how an engine is named: it prints `tongs chat --endpoint URL` (`URL` is yours to fill in; it is
     not a command to paste) and says an engine is named under `engines` in the config file. No command that starts a
     chat on that word is printed.
+- `/mcp` lists one row for each server of the config file: its name, its state (`running`, `failed`, `cancelled` or
+  `exited`, read when the command is typed), its tool count, the tools skipped by name with the reason, and how many
+  `list_changed` notices were ignored; a failed or exited server adds its reason. With no server listed it says so and
+  where they are configured, and with `--no-mcp` or `--no-tools` it names the flag. Nothing is sent to the model or
+  journaled (`docs/mcp.md`).
 - `/quit` ends the chat as Ctrl-D does on an empty composer, including the line that names the command which opens the
   session again.
 

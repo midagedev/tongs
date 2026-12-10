@@ -64,7 +64,7 @@ pub(crate) const TOP: Shape = Shape {
         ),
         (
             "mcpServers",
-            "named MCP servers: NAME is a server (1 to 32 of a-z, 0-9 and `_`, no `-`), with the keys of an MCP server below; read and checked, not started yet",
+            "named MCP servers: NAME is a server (1 to 32 of a-z, 0-9 and `_`, no `-`), with the keys of an MCP server below; started by tongs chat (--no-mcp starts none); tongs run has no tools and starts none",
         ),
         ("theme", "dark or light, for tongs chat"),
         (
@@ -192,7 +192,7 @@ pub(crate) struct Engine {
     pub(crate) key_env: Option<String>,
 }
 
-/// One entry of `mcpServers`, as `tongs-core`'s MCP client will be handed it.
+/// One entry of `mcpServers`, as `tongs-core`'s MCP client is handed it (`crate::mcp`).
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct McpServer {
     /// Checked by [`mcp_server_name`].

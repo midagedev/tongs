@@ -1334,3 +1334,38 @@ async fn the_commands_that_draw_nothing_work_on_a_dumb_terminal_and_with_no_term
     server.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_run_starts_no_mcp_server_and_lists_no_tool_whatever_the_config_file_lists() -> Res<()> {
+    // `tongs run` has no tools yet: a server it started would cost a process and prompt for tools the model can never call.
+    let server = serving(1).await?;
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/mcp/fake-server.sh")
+        .display()
+        .to_string();
+    let setup = Setup::new("{}")?;
+    let log = setup.path("fake.log");
+    let extra = format!(
+        r#","mcpServers": {}"#,
+        serde_json::json!({"fake": {"command": "/bin/sh", "args": [script, log]}})
+    );
+    write(&setup.tmp, "c.json", &two_engines(&server.url(), &extra))?;
+    let ran = setup.run(&["--config", &setup.path("c.json")], &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert!(
+        !setup.tmp.path().join("fake.log.pid").exists(),
+        "the server was never started"
+    );
+    let request = server
+        .requests()
+        .into_iter()
+        .find(|request| request.path.ends_with("/chat/completions"))
+        .ok_or("no chat request was made")?;
+    assert!(
+        !request.body.contains("\"tools\"") && !request.body.contains("mcp__"),
+        "the request lists no tool: {}",
+        request.body
+    );
+    server.shutdown().await?;
+    Ok(())
+}

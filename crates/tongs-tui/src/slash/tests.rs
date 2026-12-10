@@ -32,6 +32,7 @@ fn name_of(command: &Command) -> Name {
         Command::New => Name::New,
         Command::Edit => Name::Edit,
         Command::Model(_) => Name::Model,
+        Command::Mcp => Name::Mcp,
         Command::Quit => Name::Quit,
     }
 }
@@ -364,8 +365,15 @@ fn tab_writes_out_exactly_one_name_and_only_that() {
         Some("/sessions"),
         "one name starts with s"
     );
+    // 2026-12-11: `/mcp` was added to the table, so `/m` starts two names and Tab has no one to choose; `/mo` is the
+    // one that starts `/model` alone, as `/m` did before.
     assert_eq!(
-        completed("/m").as_deref(),
+        completed("/m"),
+        None,
+        "two names start with m: Tab chooses none"
+    );
+    assert_eq!(
+        completed("/mo").as_deref(),
         Some("/model "),
         "a command that takes an argument gets the space to type it after"
     );
@@ -626,5 +634,9 @@ fn the_status_line_stands_beside_the_whole_list_or_the_list_without_its_last_nam
     // the status line lost the model name. Derivation: `  /help  /sessions  /tree  /new  /edit  /model  …` is 49 cells,
     // `qwen3.8-27b q4 · 44k/131k ctx` is 29, and the row keeps 2 apart: 49 + 29 + 2 = 80.
     let widths: Vec<u16> = forms.iter().map(|form| form.line.width()).collect();
-    assert_eq!(widths.get(1), Some(&49), "the list less its last name");
+    // Re-pinned 2026-12-11 for `/mcp` (the table's seventh name, before `/quit`): the list less its last name is
+    // `  /help  /sessions  /tree  /new  /edit  /model  /mcp  …`, the 49 cells above plus `  /mcp` (2 + 4 = 6) = 55 (seen
+    // failing at 55 before this edit). Beside the 29-cell status line it needs 55 + 29 + 2 = 86, so on 80 columns the
+    // hint row gives the status line a shorter form, as `gauge_forms` lists them.
+    assert_eq!(widths.get(1), Some(&55), "the list less its last name");
 }

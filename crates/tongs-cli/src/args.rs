@@ -8,7 +8,7 @@
 //!           [--no-project-file]
 //! tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]
 //!            [--no-tools] [--theme NAME] [--reduced-motion] [--model NAME] [--reuse SPEC] [--exclusive]
-//!            [--state-dir DIR] [--key-env NAME] [--no-project-file]
+//!            [--state-dir DIR] [--key-env NAME] [--no-project-file] [--no-mcp]
 //! tongs config [--config FILE] [--engine NAME] [--init]
 //! tongs --help | -h | help        tongs --version | -V        tongs run --help        tongs chat --help
 //! ```
@@ -153,7 +153,7 @@ pub(crate) const RUN_FLAGS: [Flag; 13] = [
 ];
 
 /// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
-pub(crate) const CHAT_FLAGS: [Flag; 17] = [
+pub(crate) const CHAT_FLAGS: [Flag; 18] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -206,7 +206,13 @@ pub(crate) const CHAT_FLAGS: [Flag; 17] = [
         name: "--no-tools",
         short: None,
         value: None,
-        about: "list no tools: the model only talks",
+        about: "list no tools: the model only talks (no MCP server is started either)",
+    },
+    Flag {
+        name: "--no-mcp",
+        short: None,
+        value: None,
+        about: "start none of the MCP servers the config file lists, and say nothing of them; the built-in tools stay",
     },
     Flag {
         name: "--no-project-file",
@@ -326,6 +332,26 @@ impl ProjectFile {
     }
 }
 
+/// Whether `tongs chat` starts the MCP servers the config file lists (`tongs run` has no tools, so it starts none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum McpUse {
+    /// The file's servers are started (the default).
+    Listed,
+    /// `--no-mcp`: none is started and nothing is said of them.
+    Off,
+}
+
+impl McpUse {
+    /// What the switch `--no-mcp` says: given, none is started.
+    fn of(given: &Given) -> Self {
+        if given.has("--no-mcp") {
+            Self::Off
+        } else {
+            Self::Listed
+        }
+    }
+}
+
 /// What `tongs run` runs: exactly one of the two ways to say it, and what each says of the project file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RunSource {
@@ -403,6 +429,8 @@ pub(crate) struct ChatArgs {
     pub(crate) opening: Opening,
     pub(crate) work: Option<PathBuf>,
     pub(crate) no_tools: bool,
+    /// Whether the config file's MCP servers are started.
+    pub(crate) mcp: McpUse,
     pub(crate) theme: Option<String>,
     pub(crate) reduced_motion: bool,
     pub(crate) model: Option<String>,
@@ -805,6 +833,7 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         opening,
         work: given.value("--work").map(PathBuf::from),
         no_tools: given.has("--no-tools"),
+        mcp: McpUse::of(&given),
         theme: given.text("--theme")?,
         reduced_motion: given.has("--reduced-motion"),
         model: given.text("--model")?,

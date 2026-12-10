@@ -4,13 +4,14 @@
 
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tongs_core::engine::EngineError;
 use tongs_core::engine::openai::{ConnectError, SetupError};
 use tongs_core::facts::FactError;
 use tongs_core::ids::{IdsError, ParseIdError, SessionId};
 use tongs_core::journal::JournalError;
+use tongs_core::mcp::McpError;
 use tongs_core::run::{ConfigError, RunError, SessionError};
 use tongs_core::store::StoreError;
 use tongs_core::tools::ToolError;
@@ -119,6 +120,11 @@ pub(crate) enum Failure {
     },
     /// The built-in tools could not be made.
     Tools(ToolError),
+    /// A server of the config file has a name the core's MCP client refuses: the file's rule and the client's are the
+    /// same rule, so this is a disagreement between them.
+    McpName(McpError),
+    /// Two servers of the config file register a tool under one name.
+    McpClash(ToolError),
     /// The session `--session` names could not be opened.
     Open(SessionError),
     /// The state directory's sessions could not be listed.
@@ -338,8 +344,11 @@ impl Failure {
             | Self::OtherFolder { .. }
             | Self::FolderNotRecorded { .. }
             | Self::FirstLineTooLong { .. } => Exit::Usage,
+            // Two servers of the person's own config file whose tool names clash: a setting that does not fit, as a config
+            // file that cannot be used is.
             Self::StateDir(_)
             | Self::Key(_)
+            | Self::McpClash(_)
             | Self::CurrentDir { .. }
             | Self::NotATerminal
             | Self::DumbTerminal { .. } => Exit::Config,
@@ -366,6 +375,7 @@ impl Failure {
             | Self::Config(_)
             | Self::Runtime(_)
             | Self::Tools(_)
+            | Self::McpName(_)
             | Self::Session(
                 SessionError::Locked { .. }
                 | SessionError::HeldHere { .. }
@@ -389,6 +399,31 @@ impl Failure {
             Self::Chat(error) => error.exit(),
         }
     }
+}
+
+/// A script's own refusal: its name, the file, the line when it has one, what is wrong and the next step.
+fn script_refusal(f: &mut fmt::Formatter<'_>, path: &Path, error: &ScriptError) -> fmt::Result {
+    write!(f, "{}: {}", error.name(), path.display())?;
+    if let Some(line) = error.line() {
+        write!(f, " line {line}")?;
+    }
+    write!(f, ": {} — {}", error.what(), error.next_step())
+}
+
+/// The `internal` refusal for a server name the config file's rule passed and the MCP client's refused.
+fn mcp_name(f: &mut fmt::Formatter<'_>, error: &McpError) -> fmt::Result {
+    write!(
+        f,
+        "internal: {error} — the config file's rule for a server's name and the MCP client's disagree; report this as a tongs defect"
+    )
+}
+
+/// The `mcp_tool_clash` refusal: two servers of the config file register one tool name.
+fn mcp_clash(f: &mut fmt::Formatter<'_>, error: &ToolError) -> fmt::Result {
+    write!(
+        f,
+        "mcp_tool_clash: two MCP servers of the config file register one tool name ({error}) — rename one of the servers under mcpServers"
+    )
 }
 
 /// The exit code of a session `--session` names that could not be opened.
@@ -473,13 +508,7 @@ impl fmt::Display for Failure {
                 "script_not_utf8: {} is not UTF-8 text (the first bad byte is at offset {valid_up_to}) — save the script as UTF-8",
                 path.display()
             ),
-            Self::Script { path, error } => {
-                write!(f, "{}: {}", error.name(), path.display())?;
-                if let Some(line) = error.line() {
-                    write!(f, " line {line}")?;
-                }
-                write!(f, ": {} — {}", error.what(), error.next_step())
-            }
+            Self::Script { path, error } => script_refusal(f, path, error),
             Self::Reuse { error, origin } => {
                 f.write_str(&attributed(&error.to_string(), origin, "--reuse"))
             }
@@ -573,6 +602,8 @@ impl fmt::Display for Failure {
             ),
             Self::Work { error, asker } => f.write_str(&inert(&work_refusal(error, *asker))),
             Self::Tools(error) => write!(f, "internal: the built-in tools could not be made: {error} — this is a defect in tongs; report it"),
+            Self::McpName(error) => mcp_name(f, error),
+            Self::McpClash(error) => mcp_clash(f, error),
             Self::NotATerminal => f.write_str(
                 "not_a_terminal: tongs chat draws on a terminal, and standard input or output is not one — run it in a terminal, or use tongs run for a script",
             ),

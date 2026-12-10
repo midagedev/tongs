@@ -598,7 +598,7 @@ fn a_bare_slash_lists_every_name_and_tab_chooses_none_of_them() {
     let mut s = opened_state(100, 24);
     type_text(&mut s, "/");
     assert!(
-        hint_row(&s).starts_with("  /help  /sessions  /tree  /new  /edit  /model  /quit"),
+        hint_row(&s).starts_with("  /help  /sessions  /tree  /new  /edit  /model  /mcp  /quit"),
         "every command, in the table's order: {:?}",
         hint_row(&s)
     );

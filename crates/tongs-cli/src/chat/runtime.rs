@@ -66,9 +66,12 @@ use super::term::{self, Handover, Input, Parked, Parting, Read, Stamped, Stopped
 use super::tree::{Moved, Refreshed, elsewhere, refreshed, reopened_held};
 use super::{ChatError, Start};
 use crate::app::project::{self, Project};
-use crate::args::ProjectFile;
+use crate::args::{ChatArgs, ProjectFile};
+use crate::config::Resolved;
 use crate::exit::Exit;
+use crate::mcp::Servers;
 use crate::sessions::Admitted;
+use crate::signals::Signals;
 
 /// How long a run whose token fired (a stop, a quit) may take to end before its future is dropped (the journal is
 /// repaired at the next open, design §6.2).
@@ -126,6 +129,9 @@ pub(crate) struct Saved {
     pub(crate) work: WorkFolder,
     /// What the chat settled before it took the terminal and a new session in this folder needs again.
     pub(crate) fixed: Fixed,
+    /// The MCP servers of this process: their tools are in `fixed.tools` and the harness's registry, frozen; this is
+    /// what says how each started, to `/mcp` and to the row about a reopened session's tools that are not here.
+    pub(crate) servers: Arc<Servers>,
 }
 
 /// What the chat settled before it took the terminal: how a new session in this folder is made as the first was, and
@@ -145,6 +151,30 @@ pub(crate) struct Fixed {
     pub(crate) chosen: Option<String>,
     /// The flags that placed the chat, which the command `/model NAME` prints repeats.
     pub(crate) placement: Placement,
+}
+
+impl Fixed {
+    /// What the chat settled from `args` and the config file, with the tools' `names` (the frozen list) and the folder's
+    /// `root`.
+    pub(super) fn of(
+        args: &ChatArgs,
+        settings: &Resolved,
+        root: String,
+        names: Vec<String>,
+        placement: &Placement,
+    ) -> Self {
+        Self {
+            project: args.project,
+            root,
+            tools: names,
+            engines: settings.engines.clone(),
+            chosen: settings
+                .engine
+                .as_ref()
+                .map(|engine| engine.name.to_string()),
+            placement: placement.clone(),
+        }
+    }
 }
 
 impl Saved {
@@ -178,7 +208,8 @@ impl Saved {
 
 /// Opens the admitted session with the folders it was admitted to granted, and the transcript it replays: the same for
 /// `--session` and for a session chosen in the list. It takes no bare id and no folder of its own: the admission is the
-/// folder check and the folder that check was made against, so the two cannot differ. `engine_holds` is whether the
+/// folder check and the folder that check was made against, so the two cannot differ. `servers` says which of the MCP
+/// tools the session's header lists are not here now. `engine_holds` is whether the
 /// engine may still hold what the session's journal says; the caller decides it
 /// ([`held_by_engine`](super::tree::held_by_engine)) and this only carries it into the opening's picture.
 ///
@@ -188,13 +219,17 @@ impl Saved {
 /// [`SessionError::HeldHere`] while this process does, its journal's errors.
 pub(crate) async fn open(
     harness: &Harness,
+    servers: &Servers,
     admitted: Admitted,
     engine_holds: bool,
 ) -> Result<(Session, Replay, Held), SessionError> {
     let session = harness
         .open_session_with(&admitted.session(), admitted.work().clone())
         .await?;
-    let replay = restore::replay(session.tree()?.tree());
+    let mut replay = restore::replay(session.tree()?.tree());
+    // The header is the session's tool list and is never made again: an MCP tool it lists that this process has no tool
+    // for stays in it, and a call to it fails as `unknown_tool`. The person is told which, by name, after the transcript.
+    replay.say(&servers.unavailable_rows(&session.unavailable_tools()?));
     // The opening's picture and its resume card read one price: what the engine holds of this session now, with its
     // floor gone once the chat sent the engine another session's request.
     let held = reopened_held(&session, engine_holds)?;
@@ -228,7 +263,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         })?;
     let project = read.map_err(|error| Refusal::of(&error.says(project::Asker::OpenChat)))?;
     let (session, replay, _) = Start::New(project, saved.work.clone())
-        .begin(&saved.harness, &saved.engine, tools)
+        .begin(&saved.harness, &saved.servers, &saved.engine, tools)
         .await
         .map_err(|failure| Refusal::of(&failure))?;
     Ok((session, replay))
@@ -269,6 +304,8 @@ impl Look {
 
 /// What the loop runs on.
 pub(crate) struct Live {
+    /// The signals that end the chat, listened for since before the MCP servers were started, so none falls between.
+    pub(crate) signals: Signals,
     /// The session the prompts run in.
     pub(crate) session: Session,
     /// The approver's questions.
@@ -377,62 +414,6 @@ fn tree_read(
     Ok(move || refresh(&snapshot, moved.as_ref(), card, held))
 }
 
-/// The signals that end the chat (SIGINT, SIGTERM, SIGHUP, SIGQUIT), each with its exit.
-#[cfg(unix)]
-struct Signals {
-    interrupt: tokio::signal::unix::Signal,
-    terminate: tokio::signal::unix::Signal,
-    hangup: tokio::signal::unix::Signal,
-    quit: tokio::signal::unix::Signal,
-}
-
-#[cfg(unix)]
-impl Signals {
-    fn new() -> Result<Self, ChatError> {
-        use tokio::signal::unix::{SignalKind, signal};
-        let listen = |kind| signal(kind).map_err(ChatError::Signals);
-        Ok(Self {
-            interrupt: listen(SignalKind::interrupt())?,
-            terminate: listen(SignalKind::terminate())?,
-            hangup: listen(SignalKind::hangup())?,
-            quit: listen(SignalKind::quit())?,
-        })
-    }
-
-    /// The exit of the next signal. Cancel safe: a signal that arrives while this is not awaited is kept for the next.
-    async fn next(&mut self) -> Exit {
-        select! {
-            _ = self.interrupt.recv() => Exit::Interrupted,
-            _ = self.terminate.recv() => Exit::Terminated,
-            _ = self.hangup.recv() => Exit::HungUp,
-            _ = self.quit.recv() => Exit::Quit,
-        }
-    }
-}
-
-/// The signal that ends the chat where there are no Unix signals: Ctrl-C (or Ctrl-Break) at the console.
-#[cfg(not(unix))]
-struct Signals;
-
-#[cfg(not(unix))]
-impl Signals {
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "the same signature as the Unix listener, which can fail"
-    )]
-    fn new() -> Result<Self, ChatError> {
-        Ok(Self)
-    }
-
-    async fn next(&mut self) -> Exit {
-        match tokio::signal::ctrl_c().await {
-            Ok(()) => Exit::Interrupted,
-            // No console to listen on: no signal will ever come.
-            Err(_) => std::future::pending().await,
-        }
-    }
-}
-
 /// Whether the approver can still ask.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Asks {
@@ -463,8 +444,9 @@ fn drain(events: &mut EventStream, controller: &mut Controller, now: Now) {
 /// guards and a run's future is dropped with its task set (the journal is repaired at the next open).
 pub(crate) async fn run(live: Live) -> (SessionId, Result<Exit, ChatError>) {
     let Live {
-        mut session,
-        mut asks,
+        signals,
+        session,
+        asks,
         look,
         #[cfg(debug_assertions)]
         seam,
@@ -472,34 +454,62 @@ pub(crate) async fn run(live: Live) -> (SessionId, Result<Exit, ChatError>) {
         saved,
         editing,
     } = live;
+    let mut sources = Sources {
+        signals,
+        session,
+        asks,
+    };
     // The seam is a parameter of the debug build only, so the call is written for each build.
     #[cfg(debug_assertions)]
-    let exit = chat(
-        &mut session,
-        &mut asks,
-        look,
-        seam,
-        opening,
-        &saved,
-        &editing,
-    )
-    .await;
+    let exit = chat(&mut sources, look, seam, opening, &saved, &editing).await;
     #[cfg(not(debug_assertions))]
-    let exit = chat(&mut session, &mut asks, look, opening, &saved, &editing).await;
-    (session.id(), exit)
+    let exit = chat(&mut sources, look, opening, &saved, &editing).await;
+    (sources.session.id(), exit)
 }
 
-/// The loop of [`run`], on `session` until one chosen in the list takes its place.
+/// What the loop reads from and acts on: the signals that end the chat, the session open (one chosen in the list takes
+/// its place), and the approver's questions.
+struct Sources {
+    signals: Signals,
+    session: Session,
+    asks: mpsc::Receiver<Ask>,
+}
+
+/// The controller of a chat with what the host settled before the terminal was taken, open on `opening`.
+fn controller_for(
+    look: Look,
+    keys: Keys,
+    saved: &Saved,
+    editing: &Editing,
+    opening: Opening,
+) -> Controller {
+    let mut controller = Controller::new(look.config(keys));
+    controller.engines(
+        saved.fixed.engines.clone(),
+        saved.fixed.chosen.clone(),
+        &saved.fixed.placement,
+    );
+    controller.editor(editing.editor.clone());
+    controller.servers(Arc::clone(&saved.servers));
+    controller.notify(look.notify);
+    controller.open(opening);
+    controller
+}
+
+/// The loop of [`run`], on the session of `sources` until one chosen in the list takes its place.
 async fn chat(
-    session: &mut Session,
-    asks: &mut mpsc::Receiver<Ask>,
+    sources: &mut Sources,
     look: Look,
     #[cfg(debug_assertions)] seam: Seam,
     opening: Opening,
     saved: &Saved,
     editing: &Editing,
 ) -> Result<Exit, ChatError> {
-    let mut signals = Signals::new()?;
+    let Sources {
+        signals,
+        session,
+        asks,
+    } = sources;
     let mut events = session.events();
     // The terminal is taken before the controller is built: its answer to the keyboard question is a fact the UI's
     // configuration holds (the hint row names the key that adds a line from it). The clock starts after the question,
@@ -507,15 +517,7 @@ async fn chat(
     let mut terminal = Terminal::take().map_err(ChatError::Terminal)?;
     #[cfg(debug_assertions)]
     terminal.arm(seam);
-    let mut controller = Controller::new(look.config(terminal.keys()));
-    controller.engines(
-        saved.fixed.engines.clone(),
-        saved.fixed.chosen.clone(),
-        &saved.fixed.placement,
-    );
-    controller.editor(editing.editor.clone());
-    controller.notify(look.notify);
-    controller.open(opening);
+    let mut controller = controller_for(look, terminal.keys(), saved, editing, opening);
     let clock = Clock {
         start: Instant::now(),
         base: Mono(0),
@@ -693,7 +695,7 @@ fn act(
             } => {
                 let saved = saved.clone();
                 tasks.spawn(async move {
-                    Done::Opened(open(&saved.harness, admitted, engine_holds).await)
+                    Done::Opened(open(&saved.harness, &saved.servers, admitted, engine_holds).await)
                 });
             }
             Action::New => {

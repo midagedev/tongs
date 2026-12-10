@@ -4,8 +4,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use super::{
-    ArgError, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Opening, Placing, ProjectFile, RUN_FLAGS,
-    RunArgs, RunSource, Topic, Verb, missing_endpoint, parse,
+    ArgError, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, McpUse, Opening, Placing, ProjectFile,
+    RUN_FLAGS, RunArgs, RunSource, Topic, Verb, missing_endpoint, parse,
 };
 
 fn words(line: &str) -> Vec<OsString> {
@@ -440,6 +440,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
             opening: Opening::New,
             work: None,
             no_tools: false,
+            mcp: McpUse::Listed,
             theme: None,
             reduced_motion: false,
             model: None,
@@ -456,7 +457,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
 #[test]
 fn every_chat_flag_is_read() {
     let args = chat(
-        "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --theme light \
+        "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --no-mcp --theme light \
          --reduced-motion --model m --reuse whole --exclusive --state-dir /st --key-env KEY --no-project-file",
     )
     .unwrap_or_else(|error| panic!("{error}"));
@@ -472,6 +473,7 @@ fn every_chat_flag_is_read() {
             },
             work: Some(PathBuf::from("/w")),
             no_tools: true,
+            mcp: McpUse::Off,
             theme: Some("light".to_owned()),
             reduced_motion: true,
             model: Some("m".to_owned()),
@@ -496,6 +498,7 @@ fn every_chat_flag_is_read() {
             "--continue",
             "--work",
             "--no-tools",
+            "--no-mcp",
             "--no-project-file",
             "--theme",
             "--reduced-motion",
@@ -938,5 +941,27 @@ fn here_opens_a_session_of_another_folder_on_purpose_and_only_with_a_session() {
         text.starts_with("needs_flag: --here only goes with --session")
             && text.contains("add `--session ID`"),
         "{text}"
+    );
+}
+
+#[test]
+fn no_mcp_is_a_switch_of_chat_only_and_the_servers_start_by_default() {
+    let mcp = |words: &[&str]| match parse_words(words) {
+        Ok(Command::Chat(args)) => args.mcp,
+        other => panic!("{words:?}: {other:?}"),
+    };
+    assert_eq!(
+        mcp(&["chat"]),
+        McpUse::Listed,
+        "a chat starts the servers unless told not to"
+    );
+    assert_eq!(mcp(&["chat", "--no-mcp"]), McpUse::Off);
+    assert!(
+        parse_words(&["chat", "--no-mcp=1"]).is_err(),
+        "a switch takes no value: a `--no-mcp=0` is not read as `on`"
+    );
+    assert!(
+        parse_words(&["run", "-p", "x", "--no-mcp"]).is_err(),
+        "`tongs run` has no tools, so it starts no server and has no flag to turn them off"
     );
 }

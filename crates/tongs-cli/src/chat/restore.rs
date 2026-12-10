@@ -19,12 +19,13 @@ use std::sync::Arc;
 use serde_json::Value;
 use tongs_core::engine::{Answer, CallId};
 use tongs_core::entry::{Class, Ended, Entry, EntryBody, HeadName, Origin, ToolResult};
+use tongs_core::events::Refusal;
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::tree::Tree;
 use tongs_tui::{Mono, MoveKind, Msg, SETTLE_MS, Stop, ToolOutcome, UiEvent};
 
-use super::map::{move_read_event, unreadable, usage_event};
+use super::map::{move_read_event, refusal_of, unreadable, usage_event};
 
 /// The transcript's messages, and the UI instant its last one was played at (the live clock starts after it).
 #[derive(Debug, Default)]
@@ -33,6 +34,18 @@ pub(crate) struct Replay {
     pub(crate) messages: Vec<Msg>,
     /// The instant of the last.
     pub(crate) end: Mono,
+}
+
+impl Replay {
+    /// `rows`, each in the refusal grammar `<name>: <what> — <next step>`, drawn after the transcript, as named rows the
+    /// person reads before the prompt. They are the chat's own words (an MCP tool this session lists is not here now),
+    /// never a journal entry and never sent.
+    pub(crate) fn say(&mut self, rows: &[String]) {
+        self.messages.extend(
+            rows.iter()
+                .map(|row| Msg::Event(refusal_of(&Refusal::of(row)))),
+        );
+    }
 }
 
 /// A call of the answer being replayed.

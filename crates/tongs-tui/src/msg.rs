@@ -242,6 +242,9 @@ pub enum Effect {
     /// The person asked for a new session in this folder, in this chat's place (`/new`): the chat starts it when no turn
     /// runs and no card waits, and the UI is told by [`UiEvent::Opened`], as for a session chosen in the list.
     NewSession,
+    /// The person asked for the MCP servers with `/mcp`: the host reads how each stands now and answers with
+    /// [`UiEvent::McpListed`], which the UI draws.
+    ListMcp,
     /// The person chose a session to resume.
     Resume {
         /// The session.

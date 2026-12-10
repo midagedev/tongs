@@ -363,6 +363,7 @@ fn notices(effects: &[Effect]) -> Vec<Notice> {
             | Effect::SwitchTo { .. }
             | Effect::Resume { .. }
             | Effect::ListSessions
+            | Effect::ListMcp
             | Effect::NewSession
             | Effect::Copy { .. }
             | Effect::OpenEditor { .. }

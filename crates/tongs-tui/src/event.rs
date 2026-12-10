@@ -296,6 +296,63 @@ pub struct Engine {
     pub start: String,
 }
 
+/// How one MCP server stands, as `/mcp` words it. Each variant owns what exists in that state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum McpState {
+    /// It answered its start and takes calls.
+    Running,
+    /// It could not start; `why` is the error as the core writes it, name and way out.
+    Failed {
+        /// The error.
+        why: String,
+    },
+    /// The person cancelled its start before it answered.
+    Cancelled,
+    /// It started, and has stopped since; `why` is the reason every call to its tools fails with.
+    Exited {
+        /// The reason.
+        why: String,
+    },
+}
+
+/// A tool a server listed that the chat does not offer, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedTool {
+    /// The tool's name as the server listed it (the head, when it is long).
+    pub name: String,
+    /// Why it was skipped, as the core writes it.
+    pub why: String,
+}
+
+/// One server of the config file, as `/mcp` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpCard {
+    /// The server's name.
+    pub name: String,
+    /// How it stands now.
+    pub state: McpState,
+    /// How many of its tools the chat offers; none for a server that did not start.
+    pub tools: usize,
+    /// The tools it listed that the chat does not offer.
+    pub skipped: Vec<SkippedTool>,
+    /// How many `notifications/tools/list_changed` it sent: counted, and never applied.
+    pub list_changed: u64,
+}
+
+/// What `/mcp` lists: servers, or why there are none to list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "listing", rename_all = "snake_case")]
+pub enum McpListing {
+    /// A flag of the chat left every MCP server out; `flag` is the flag as typed.
+    Off {
+        /// The flag.
+        flag: String,
+    },
+    /// The config file's servers, in the order of their names. Empty when the file lists none.
+    Servers(Vec<McpCard>),
+}
+
 /// What the editor the composer was lent to came back with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "edited", rename_all = "snake_case")]
@@ -353,6 +410,12 @@ pub enum UiEvent {
     Edited {
         /// What came of it.
         edited: Edited,
+    },
+    /// The MCP servers as they stand now, answering [`crate::Effect::ListMcp`]: the UI draws them in the transcript, as
+    /// rows nothing else sees. Absent from a log made before the command existed.
+    McpListed {
+        /// What the command lists.
+        listing: McpListing,
     },
     /// The saved sessions of this folder, newest first: the session list opens with them.
     SessionsListed {

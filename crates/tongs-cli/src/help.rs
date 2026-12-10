@@ -292,7 +292,9 @@ pub(crate) fn chat(version: &str) -> String {
     );
     out.push_str("usage: tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]\n");
     out.push_str("                  [--no-tools] [--no-project-file] [--theme NAME] [--reduced-motion] [--model NAME] [--reuse SPEC]\n");
-    out.push_str("                  [--exclusive] [--state-dir DIR] [--key-env NAME]\n\n");
+    out.push_str(
+        "                  [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-mcp]\n\n",
+    );
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &CHAT_FLAGS);
     out.push('\n');
@@ -320,6 +322,10 @@ pub(crate) fn chat(version: &str) -> String {
     out.push_str("every other effect asks, showing the exact command or path. `a` (always) is kept in the session's journal\n");
     out.push_str("and covers the exact same command, or the same tool writing in the same folder. The work folder is a limit\n");
     out.push_str("on paths, not a sandbox: a command you allow runs as you.\n\n");
+    paragraph(
+        &mut out,
+        "MCP tools: the servers under `mcpServers` of the config file start with the chat, all at once, before its first session; the model sees each tool as mcp__NAME__TOOL, and every call asks first (`a` covers that one tool of that one server). A server that cannot start is a named row (mcp_start_failed) and the chat goes on without it; /mcp shows how each one started. Ctrl-C while they start cancels the ones still starting. --no-mcp starts none and says nothing; --no-tools starts none either. Servers come only from the config file, never from the work folder.",
+    );
     out.push_str("state directory: as for tongs run (tongs run --help). The session's id is printed when the chat ends.\n\n");
     config_file(&mut out);
     exit_codes(&mut out);

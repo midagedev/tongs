@@ -19,10 +19,12 @@ mod exit;
 mod failure;
 mod help;
 mod lines;
+mod mcp;
 mod player;
 mod printed;
 mod script;
 mod sessions;
+mod signals;
 mod state_dir;
 
 use std::ffi::OsString;

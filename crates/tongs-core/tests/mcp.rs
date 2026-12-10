@@ -1,6 +1,6 @@
-//! The MCP client against a fake server: a POSIX `sh` script (below) that answers tongs's lines by pattern, keeps a
-//! transcript of every line it reads, and has one scripted behaviour per tool name or per `FAKE_START` mode. No network
-//! and no package runner; the commands it runs are literals in this file.
+//! The MCP client against a fake server: a POSIX `sh` script (`tests/mcp/fake-server.sh`, which the CLI's tests start as
+//! well) that answers tongs's lines by pattern, keeps a transcript of every line it reads, and has one scripted behaviour
+//! per tool name or per `FAKE_START` mode. No network and no package runner; the commands it runs are literals.
 #![cfg(test)]
 #![cfg(unix)]
 
@@ -25,81 +25,7 @@ use tongs_core::units::{Bytes, Millis};
 use tongs_core::workfolder::WorkFolder;
 
 /// The fake server. `$1` is the transcript's path; `$1.pid` gets its pid, `$1.child` a grandchild's.
-const FAKE: &str = r#"
-log=$1
-echo $$ > "$log.pid"
-send() { printf '%s\n' "$1"; }
-reply() { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$1}"; }
-say() { reply "{\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}"; }
-refuse() { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$1}}"; }
-PAGE1='{"name":"echo","description":"Says ok.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"}}}},{"name":"Bad.Name","inputSchema":{"type":"object"}}'
-PAGE2='{"name":"fail","inputSchema":{"type":"object"}},{"name":"pic","inputSchema":{"type":"object"}},{"name":"slow","inputSchema":{"type":"object"}},{"name":"hold","inputSchema":{"type":"object"}},{"name":"release","inputSchema":{"type":"object"}},{"name":"crash","inputSchema":{"type":"object"}},{"name":"garbage","inputSchema":{"type":"object"}},{"name":"ask","inputSchema":{"type":"object"}},{"name":"env","inputSchema":{"type":"object"}},{"name":"big","inputSchema":{"type":"object"}},{"name":"refuse","inputSchema":{"type":"object"}},{"name":"huge","inputSchema":{"type":"object"}},{"name":"flood","inputSchema":{"type":"object"}},{"name":"bigid","inputSchema":{"type":"object"}},{"name":"refuse_big","inputSchema":{"type":"object"}},{"name":"bad_big","inputSchema":{"type":"object"}},{"name":"echo","inputSchema":{"type":"object"}},{"name":"tuple","inputSchema":{"type":"array"}}'
-case "$FAKE_START" in
-  slow) /bin/sleep 30 & echo $! > "$log.child"; /bin/sleep 5 ;;
-  grandchild) /bin/sleep 30 & echo $! > "$log.child" ;;
-  noise) i=0; while [ $i -lt 70 ]; do printf '%01000d\n' 0 >&2; i=$((i+1)); done ;;
-  garbage) send 'Server running on stdio' ;;
-  exit) printf 'fatal: no config\n' >&2; exit 7 ;;
-esac
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$log"
-  rest=${line#*\"id\":}; id=${rest%%,*}
-  case "$line" in
-    *'"method":"initialize"'*)
-      case "$FAKE_START" in
-        modern) refuse '-32601,"message":"Method not found"' ;;
-        modern_named) refuse '-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28"],"requested":"2025-11-25"}' ;;
-        refuse) refuse '-32603,"message":"no config"' ;;
-        refuse_big) refuse "-32603,\"message\":\"$(printf '%050000d' 0)\"" ;;
-        notools) reply '{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"fake","version":"1.0"}}' ;;
-        *)
-          if [ "$FAKE_START" = foreign_id ]; then id=99; fi
-          reply "{\"protocolVersion\":\"${FAKE_VERSION:-2025-11-25}\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"fake\",\"version\":\"1.0\"}}" ;;
-      esac ;;
-    *'"method":"notifications/initialized"'*)
-      if [ "$FAKE_START" = list_changed ]; then
-        send '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
-        send '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
-      fi ;;
-    *'"method":"tools/list"'*'"cursor":"two"'*)
-      case "$FAKE_START" in
-        endless) reply '{"tools":[],"nextCursor":"two"}' ;;
-        listpages) reply "{\"tools\":[$(cat "$FAKE_LIST2")]}" ;;
-        *) reply "{\"tools\":[$PAGE2]}" ;;
-      esac ;;
-    *'"method":"tools/list"'*)
-      case "$FAKE_START" in
-        listfile) reply "{\"tools\":[$(cat "$FAKE_LIST")]}" ;;
-        listpages) reply "{\"tools\":[$(cat "$FAKE_LIST")],\"nextCursor\":\"two\"}" ;;
-        pages) reply "{\"tools\":[],\"nextCursor\":\"c$id\"}" ;;
-        deaf) reply "{\"tools\":[$PAGE2]}"; trap '' TERM; while :; do /bin/sleep 1; done ;;
-        *) reply "{\"tools\":[$PAGE1],\"nextCursor\":\"two\"}" ;;
-      esac ;;
-    *'"name":"echo"'*) say "echo ok" ;;
-    *'"name":"fail"'*) reply '{"content":[{"type":"text","text":"no such repo"}],"isError":true}' ;;
-    *'"name":"pic"'*) reply '{"content":[{"type":"text","text":"a chart"},{"type":"image","data":"AAAA","mimeType":"image/png"}]}' ;;
-    *'"name":"slow"'*) ;;
-    *'"name":"hold"'*) held=$id ;;
-    *'"name":"release"'*) say "released"; id=$held; say "held" ;;
-    *'"name":"crash"'*) printf 'fatal: the fake fell over\n' >&2; exit 3 ;;
-    *'"name":"garbage"'*) send 'this is not json' ;;
-    *'"name":"ask"'*)
-      send '{"jsonrpc":"2.0","id":"s1","method":"sampling/createMessage","params":{}}'
-      send '{"jsonrpc":"2.0","id":9,"method":"ping"}'
-      IFS= read -r first; IFS= read -r second
-      printf '%s\n%s\n' "$first" "$second" >> "$log"
-      say "asked" ;;
-    *'"name":"env"'*) say "FOO=${FOO-unset} KEEP=${KEEP-unset} CARGO=${CARGO_MANIFEST_DIR-unset}" ;;
-    *'"name":"big"'*) say "$(printf '%0200d' 0)" ;;
-    *'"name":"huge"'*) head -c 16777217 /dev/zero | tr '\0' 'a' ;;
-    *'"name":"flood"'*) yes a | tr -d '\n' ;;
-    *'"name":"bigid"'*) send "{\"jsonrpc\":\"2.0\",\"id\":\"$(printf '%0300d' 0)\",\"method\":\"ping\"}" ;;
-    *'"name":"bad_big"'*) reply "{\"content\":\"$(printf '%050000d' 0)\"}" ;;
-    *'"name":"refuse_big"'*) refuse "-32602,\"message\":\"$(printf '%050000d' 0)\"" ;;
-    *'"name":"refuse"'*) refuse '-32602,"message":"Unknown tool"' ;;
-  esac
-done
-"#;
+const FAKE: &str = include_str!("../../../tests/mcp/fake-server.sh");
 
 /// A test's directory: the transcript and the pid files live here.
 struct Rig {

@@ -129,6 +129,9 @@ table! {
     Model: "model", Shape::OptionalWord("NAME"),
         "the model and engine in use; another one starts a new chat",
         "nothing: it is answered from what the screen holds, and a name is refused with the command that starts a new chat on that engine";
+    Mcp: "mcp", Shape::NoArgument,
+        "the MCP servers of the config file and how each started",
+        "the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript";
     Quit: "quit", Shape::NoArgument,
         "leave the chat (Ctrl-D)",
         "the chat ended, as Ctrl-D on an empty composer ends it";
@@ -178,6 +181,8 @@ pub(crate) enum Command {
     Edit,
     /// `/model` with the engine or model asked for, when one was.
     Model(Option<Word>),
+    /// `/mcp`.
+    Mcp,
     /// `/quit`.
     Quit,
 }
@@ -192,6 +197,7 @@ impl Command {
             Name::New => Command::New,
             Name::Edit => Command::Edit,
             Name::Model => Command::Model(argument.map(|word| Word(word.to_owned()))),
+            Name::Mcp => Command::Mcp,
             Name::Quit => Command::Quit,
         }
     }

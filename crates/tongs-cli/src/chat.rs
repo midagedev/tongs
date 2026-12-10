@@ -56,12 +56,14 @@ use self::resume::{Placement, Resume};
 use crate::app::current::Current;
 use crate::app::project::Project;
 use crate::app::{Env, Here, Process, SESSIONS, engine_config};
-use crate::args::{ChatArgs, Opening, Placing, ProjectFile};
-use crate::config::{self, Setting};
+use crate::args::{ChatArgs, McpUse, Opening, Placing, ProjectFile};
+use crate::config::{self, McpServer, Resolved, Setting};
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
+use crate::mcp::{self, Off, Servers, Started};
 use crate::printed::Shell;
 use crate::sessions::{self, Admitted};
+use crate::signals::Signals;
 use crate::state_dir;
 
 /// The variables a `shell` command gets, where set (design §7.5): never the whole environment.
@@ -132,7 +134,7 @@ impl fmt::Display for ChatError {
             ),
             Self::Signals(error) => write!(
                 f,
-                "signals_failed: the chat could not listen for Ctrl-C and hang-ups: {error} — report this as a tongs defect"
+                "signals_failed: the command could not listen for Ctrl-C and hang-ups: {error} — report this as a tongs defect"
             ),
             Self::Task(error) => write!(
                 f,
@@ -160,7 +162,7 @@ fn theme(given: Option<&Setting>) -> Result<Theme, Failure> {
 }
 
 /// The shell's environment: the listed variables that are set and are text.
-fn shell_env(env: Env<'_>) -> ShellEnv {
+pub(crate) fn shell_env(env: Env<'_>) -> ShellEnv {
     ShellEnv::new(SHELL_VARS.iter().filter_map(|name| {
         env(name)
             .and_then(|value| value.into_string().ok())
@@ -293,10 +295,12 @@ impl Start {
     /// # Errors
     ///
     /// [`Failure::Session`] when a new session cannot be made; [`Failure::Open`] when a saved one cannot be opened
-    /// (locked by another client, or its journal's errors).
+    /// (locked by another client, or its journal's errors). `servers` says which MCP tools a saved session's header
+    /// lists that are not here now.
     async fn begin(
         self,
         harness: &Harness,
+        servers: &Servers,
         engine: &EngineId,
         tools: Vec<String>,
     ) -> Result<(Session, restore::Replay, Began), Failure> {
@@ -315,9 +319,10 @@ impl Start {
             Self::Reopen(admitted) => {
                 // The chat has sent the engine no request yet: it holds what the journal says.
                 let engine_holds = tree::held_by_engine(None, Some(admitted.session()));
-                let (session, replay, held) = runtime::open(harness, admitted, engine_holds)
-                    .await
-                    .map_err(Failure::Open)?;
+                let (session, replay, held) =
+                    runtime::open(harness, servers, admitted, engine_holds)
+                        .await
+                        .map_err(Failure::Open)?;
                 Ok((session, replay, Began::Reopened(held)))
             }
         }
@@ -357,7 +362,6 @@ pub(crate) fn chat(
         .as_ref()
         .map(|setting| setting.value.clone())
         .ok_or(Failure::NoEndpoint)?;
-    // `settings.mcp_servers` is the list the file gives for the harness's MCP client; the chat does not start them yet.
     let (facts, config) = engine_config(&settings, env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
@@ -401,12 +405,21 @@ pub(crate) fn chat(
     };
     // What an earlier chat that was killed left in that folder (its files' locks are let go): the prompt text it held.
     editor::sweep(&editing.dir);
+    // The variables a `shell` command gets are the ones an MCP server gets beside its own.
+    let allowed = shell_env(env);
     let shell = ShellConfig {
-        env: shell_env(env),
+        env: allowed.clone(),
         ..ShellConfig::default()
     };
-    let (first, (id, exit)) = runtime.block_on(async {
+    let mcp = Mcp::of(args, &settings, allowed);
+    let ran = runtime.block_on(async {
+        let mut signals =
+            Signals::new().map_err(|error| Failure::Chat(ChatError::Signals(error)))?;
         let engine = OpenAi::connect(config).await.map_err(Failure::Connect)?;
+        let servers = match started(&mcp, look.cols, &mut signals, out).await? {
+            Started::Ready(servers) => Arc::new(servers),
+            Started::Ended(exit) => return Ok(Ran::Ended(exit)),
+        };
         let engine_id = engine.id().clone();
         let store = Arc::new(DirStore::new(&journal, holder));
         let ids = RandomIds::new().map_err(Failure::Ids)?;
@@ -418,10 +431,12 @@ pub(crate) fn chat(
         let (harness, names) = if args.no_tools {
             (harness, Vec::new())
         } else {
-            with_tools(harness, shell, asks_sent)?
+            with_tools(harness, shell, asks_sent, &servers)?
         };
         let harness = Harness::new(harness).map_err(Failure::Config)?;
-        let (session, replay, began) = start.begin(&harness, &engine_id, names.clone()).await?;
+        let (session, replay, began) = start
+            .begin(&harness, &servers, &engine_id, names.clone())
+            .await?;
         let first = session.id();
         let header = controller::Header {
             model: engine_id.served_model.as_str().to_owned(),
@@ -429,12 +444,14 @@ pub(crate) fn chat(
             folder,
         };
         let live = runtime::Live {
+            signals,
             opening: controller::Opening {
                 session: session.id(),
                 header,
                 began,
                 home,
                 replay,
+                notes: servers.start_rows(),
             },
             session,
             asks,
@@ -447,21 +464,21 @@ pub(crate) fn chat(
                 store,
                 engine: engine_id,
                 work,
-                fixed: runtime::Fixed {
-                    project: args.project,
-                    root: root.clone(),
-                    tools: names,
-                    engines: settings.engines.clone(),
-                    chosen: settings
-                        .engine
-                        .as_ref()
-                        .map(|engine| engine.name.to_string()),
-                    placement: placement.clone(),
-                },
+                fixed: runtime::Fixed::of(args, &settings, root, names, &placement),
+                servers: Arc::clone(&servers),
             },
         };
-        Ok::<_, Failure>((first, runtime::run(live).await))
+        let (id, exit) = runtime::run(live).await;
+        // Every server is ended on the way out of the chat, a quit and a signal alike (a panic and an early return end them
+        // as their handles are dropped).
+        servers.shutdown().await;
+        Ok::<_, Failure>(Ran::Chatted { first, id, exit })
     })?;
+    let (first, id, exit) = match ran {
+        Ran::Chatted { first, id, exit } => (first, id, exit),
+        // A signal ended the chat while its servers were starting: nothing was opened, so there is no session to name.
+        Ran::Ended(exit) => return Ok(exit),
+    };
     // The id is printed whatever the chat's end, so a chat that failed can be reopened where it stopped; it is the
     // session open at the end, which one chosen in the list may have taken the first's place as. A session chosen in
     // the list is the work folder's own, so `--here` is repeated only for the one this chat opened with it.
@@ -470,13 +487,20 @@ pub(crate) fn chat(
     exit.map_err(Failure::Chat)
 }
 
-/// `harness` with the built-in tools, whose approvals the person answers through `asks`, and the tools' names.
+/// `harness` with the built-in tools and then the MCP servers' (in the order of the servers' names), whose approvals the
+/// person answers through `asks`, and the tools' names: the list every session of the chat is made with.
 fn with_tools(
     harness: HarnessConfig,
     shell: ShellConfig,
     asks: mpsc::Sender<approver::Ask>,
+    servers: &Servers,
 ) -> Result<(HarnessConfig, Vec<String>), Failure> {
-    let registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).map_err(Failure::Tools)?;
+    let mut registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).map_err(Failure::Tools)?;
+    for tool in servers.tools() {
+        registry
+            .register(Arc::clone(tool))
+            .map_err(Failure::McpClash)?;
+    }
     let names = registry
         .specs()
         .map(|spec| spec.name().as_str().to_owned())
@@ -488,6 +512,87 @@ fn with_tools(
     )
     .shell(shell);
     Ok((harness.tools(toolset), names))
+}
+
+/// What the chat starts MCP servers from: the flag that turns them off, the servers the config file lists, and the
+/// variables they get beside their own.
+struct Mcp {
+    /// Why none is started, when a flag says so.
+    off: Option<Off>,
+    /// The file's servers.
+    listed: Vec<McpServer>,
+    /// The allow-list the `shell` tool gets.
+    env: ShellEnv,
+}
+
+impl Mcp {
+    /// What `args` and the config file say of the servers: a flag turns them off (`--no-mcp` first, since it names itself;
+    /// `--no-tools` lists no tool at all, so no server's either), else the file's are listed.
+    fn of(args: &ChatArgs, settings: &Resolved, env: ShellEnv) -> Self {
+        let off = if args.mcp == McpUse::Off {
+            Some(Off::NoMcp)
+        } else if args.no_tools {
+            Some(Off::NoTools)
+        } else {
+            None
+        };
+        Self {
+            off,
+            listed: settings.mcp_servers.clone(),
+            env,
+        }
+    }
+}
+
+/// How the chat's async part ended.
+enum Ran {
+    /// A signal ended the chat while its MCP servers were starting: no session was opened.
+    Ended(Exit),
+    /// The chat ran: the session it opened with, the one open at the end, and how it ended.
+    Chatted {
+        first: SessionId,
+        id: SessionId,
+        exit: Result<Exit, ChatError>,
+    },
+}
+
+/// Starts the servers `mcp` names, all at the same time, before the terminal is taken. A server that cannot start is an
+/// outcome the chat says by name in its transcript; it does not end the chat. One line naming the servers being started,
+/// no wider than the terminal, is on the screen while they start and is erased when the start ends, so what stays on the
+/// screen is the chat's own opening; the first Ctrl-C cancels the starts ([`Servers::start_until`]).
+///
+/// # Errors
+///
+/// [`Failure::McpName`] for a listed name the MCP client refuses; [`Failure::Output`] when the line cannot be written.
+async fn started(
+    mcp: &Mcp,
+    cols: u16,
+    signals: &mut Signals,
+    out: &mut dyn Write,
+) -> Result<Started, Failure> {
+    if let Some(why) = mcp.off {
+        return Ok(Started::Ready(Servers::off(why)));
+    }
+    let said = !mcp.listed.is_empty();
+    if said {
+        let names: Vec<&str> = mcp
+            .listed
+            .iter()
+            .map(|server| server.name.as_str())
+            .collect();
+        write!(out, "{}", mcp::starting_line(&names, cols))
+            .and_then(|()| out.flush())
+            .map_err(Failure::Output)?;
+    }
+    let started = Servers::start_until(&mcp.listed, &mcp.env, signals).await;
+    if said {
+        // Back to the line's start and the line cleared: the terminal is a terminal (the chat refused any other before this),
+        // and the cursor is where the line left it, on the line.
+        write!(out, "{}", mcp::STARTING_ERASED)
+            .and_then(|()| out.flush())
+            .map_err(Failure::Output)?;
+    }
+    started.map_err(Failure::McpName)
 }
 
 /// What the UI looks like on the terminal this process has: refused by name when standard input and output are not both

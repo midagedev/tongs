@@ -80,6 +80,7 @@ mod job;
 mod lending;
 
 use std::mem;
+use std::sync::Arc;
 
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::HeadName;
@@ -110,6 +111,7 @@ use super::restore::Replay;
 use super::resume::Placement;
 use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
 use crate::exit::Exit;
+use crate::mcp::{Off, Servers};
 use crate::printed::Shell;
 use crate::sessions::Admitted;
 
@@ -291,6 +293,9 @@ pub(crate) struct Opening {
     pub(crate) home: Option<String>,
     /// A reopened session's transcript; empty for a new one.
     pub(crate) replay: Replay,
+    /// Named rows the chat says before the first prompt, each as `<name>: <what> — <next step>`: the MCP servers that
+    /// could not start.
+    pub(crate) notes: Vec<String>,
 }
 
 /// What belongs to the session open now: made whole when one opens, so nothing of the one it replaces stays.
@@ -431,6 +436,8 @@ pub(crate) struct Controller {
     notify: Notify,
     /// The notices to write with the next frame, in the order they happened.
     notices: Vec<Notice>,
+    /// The MCP servers of this process, which `/mcp` reads as they stand when it is typed.
+    servers: Arc<Servers>,
 }
 
 impl Controller {
@@ -453,7 +460,13 @@ impl Controller {
             editor: Editor::Unset,
             notify: Notify::default(),
             notices: Vec::new(),
+            servers: Arc::new(Servers::off(Off::NoMcp)),
         }
+    }
+
+    /// Tells the controller which MCP servers this process holds, for `/mcp`.
+    pub(crate) fn servers(&mut self, servers: Arc<Servers>) {
+        self.servers = servers;
     }
 
     /// Tells the controller which editor the person has: the key that opens it answers by name when there is none.
@@ -491,6 +504,9 @@ impl Controller {
         self.home = opening.home;
         self.header = Some(opening.header);
         self.enter(opening.session, opening.replay, opening.began, Mono(0));
+        for row in &opening.notes {
+            self.show(refusal_of(&Refusal::of(row)));
+        }
     }
 
     /// Draws `session` as open: the header, its transcript played at `at`, and its tree asked for (with the resume
@@ -1916,6 +1932,9 @@ impl Controller {
                 }),
                 Effect::SwitchTo { node } => self.go_to(node),
                 Effect::ListSessions => self.list(),
+                Effect::ListMcp => self.show(UiEvent::McpListed {
+                    listing: self.servers.listing(),
+                }),
                 Effect::OpenTree => self.tree_asked(),
                 Effect::NewSession => self.ask_for(Want::New),
                 Effect::Resume { session } => self.resume(session),

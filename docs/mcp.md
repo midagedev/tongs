@@ -4,6 +4,73 @@ tongs-core is an MCP client over stdio (`tongs_core::mcp`). A host starts a serv
 the server lists becomes a tool of the session. There is no MCP SDK: the wire is newline-delimited JSON-RPC 2.0 over the
 child's stdin and stdout, written with serde_json and tokio.
 
+## In `tongs chat`
+
+`tongs chat` starts the servers the config file's `mcpServers` lists (README, "The config file"). The rest of this page is
+the client in `tongs-core` that it uses; this section is what the binary does with it. `tongs run` has no tools yet, so it
+starts no server and has no `--no-mcp`; tools for `run` (the built-in ones, and MCP behind an explicit allow flag) are a
+follow-up.
+
+**Where servers come from.** Only from the config file the person named (`--config`, `$TONGS_CONFIG`, or the platform's
+default place). Never from the work folder (a `.mcp.json` there is not read), never from a project file (`AGENTS.md`), never
+from a session's journal: a folder you open cannot start a program on your machine. A test starts the chat in a work folder
+that holds a `.mcp.json` and checks that nothing starts. A server gets the variables the `shell` tool gets (`PATH`, `HOME`,
+`LANG`, `LC_ALL`, `TERM`, `TMPDIR`, `USER`, where set) and the `env` of its own entry, nothing else of tongs's environment.
+Its stderr is a pipe tongs reads, so it never reaches the terminal; a start that fails may carry the last kilobyte of it in
+the error row, where control characters are drawn inert.
+
+**When they start.** Once per process, all at the same time, after the config file is read and before the first session
+is made: the tool list is part of a session's header, so the servers' tools must be known by then. `/new` and a session
+chosen in the list reuse the running servers and the same list, which is frozen: a server that dies, or announces a
+different list later, changes nothing of it. `--no-mcp` starts none and says nothing. `--no-tools` lists no tool at all, so
+it starts no server either, and `/mcp` names the flag.
+
+**While they start.** The terminal is not taken yet, so one plain line on the screen names the servers:
+`tongs: starting MCP servers: files, notes (Ctrl-C cancels them)`, never wider than the terminal. It is erased when the
+start ends. Keys typed meanwhile wait in the terminal's input and are read when the chat takes it. The first Ctrl-C
+cancels the starts under way: each one is reported by name (`mcp_start_failed: NAME: mcp_start_cancelled: …`) and the
+chat opens without them. A second signal, and a first SIGTERM, SIGHUP or SIGQUIT, end the chat with that signal's exit; the
+servers still starting are ended first. Esc is not a cancel there: no key is read before the terminal is taken. A start
+that takes longer than the start timeout fails as `mcp_start_timeout`.
+
+**A server that fails to start.** It does not end the chat: its tools are not offered, and the transcript opens with one
+named row before the first prompt, `mcp_start_failed: NAME: <the client's error>` (name and way out included, as the table
+below words it). The other servers serve as usual.
+
+**What a call does.** Every MCP call asks, and the card shows the tool, the arguments as the model sent them, and the
+server (`in MCP server NAME`); `a` covers that one tool of that one server for the session and is kept in the journal's
+`policy` entries, so a reopened session keeps it. A control character or a bidirectional override in the arguments, a tool's
+name or a server's name is drawn as its visible symbol or U+FFFD, never as itself.
+
+**`/mcp`.** One row for each server of the config file: its name, how it stands (`running`, `failed`, `cancelled`,
+`exited`; read when the command is typed, so a server that died says so), how many tools it offers, the tools skipped
+(each by name with the reason), and how many `list_changed` notices were ignored; a failed or exited server adds its
+reason. With no server listed it says so and that they are listed under `mcpServers` in the config file; with a flag that
+turned them off it names the flag.
+
+**A reopened session.** A session's header lists its tools in the order they were given, as bytes, and is never made
+again. When a session is reopened (`--continue`, `--session`, the list): the tools it lists that the harness has now are
+registered; a name the harness lacks stays in the header, and a call to it is answered `unknown_tool` (the rule is
+`SessionTools::opened` in `tongs-core`, and MCP tools follow it as built-in ones do); a tool the harness has now that the
+header does not list is never offered to that session (it is not an error: `/new` starts a session that has it). The
+person is told which of the session's MCP tools are not here, by a named row after the transcript, one for each server:
+`mcp_tools_unavailable: N tools of the MCP server NAME are not here now (…) — <why>; a call to one fails as unknown_tool; …`,
+where the reason is that the server failed to start, that its start was cancelled, that it does not list them now, that no
+server of that name is in the config file, or that the chat was started with `--no-mcp` or `--no-tools`.
+
+**Ending the servers.** Every server's process group is ended on every exit path of the process but one:
+
+| Path | What ends them |
+|---|---|
+| Quit, a signal that ends the chat (SIGINT, SIGTERM, SIGHUP, SIGQUIT), or an error the chat ends with | After the loop returns, `Servers::shutdown`: each server's input is closed, then its group gets SIGTERM, then SIGKILL, each after a two-second grace. |
+| A signal while the servers start | The start is dropped, and the client kills the process group of a start that is dropped. |
+| An error before the chat runs, or a panic | The handles are dropped as the stack unwinds, and a dropped server kills its group (SIGKILL). The workspace sets no `panic = "abort"`, so a panic unwinds. |
+| SIGKILL of tongs, or the machine losing power | Nothing: tongs cannot run. A server learns by reading end of file on its input, and a well-behaved one exits then; one that does not keeps running. |
+
+Each path above but the last has a test that starts the fake server with a child of its own and checks that both are gone
+after tongs ended (quit, each of the four signals, a signal in the start, a panic). An error before the chat runs ends the
+servers by the same drop as a panic does, and has no test of its own.
+
 ## Starting a server
 
 The host builds a `ServerSpec` from its own config; tongs-core reads no file.

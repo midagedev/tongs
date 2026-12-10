@@ -724,6 +724,7 @@ fn opening(began: Began) -> Opening {
         began,
         home: None,
         replay: Replay::default(),
+        notes: Vec::new(),
     }
 }
 

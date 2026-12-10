@@ -33,6 +33,7 @@ use crate::msg::{Effect, Key, KeyCode, Msg, Notice};
 use crate::sessions::SessionsModel;
 use crate::settle::{Settle, Settling};
 use crate::slash;
+use crate::slash::rows::mcp_rows;
 use crate::status::{Motion, TICK_MS};
 use crate::stream::{Layout, Stream};
 use crate::style::{Depth, Palette, Theme};
@@ -1004,6 +1005,10 @@ impl State {
                 self.forget_session();
                 self.last_answer.clear();
                 self.open(&model, &engine, &folder, held);
+            }
+            UiEvent::McpListed { listing } => {
+                let rows = mcp_rows(&listing, self.cols, self.palette);
+                self.put_notice(rows);
             }
             UiEvent::SessionsListed { sessions, left_out } => {
                 return self.open_overlay(Overlay::Sessions(
@@ -4666,4 +4671,5 @@ mod tests {
 
     mod editor;
     mod leftover;
+    mod mcp;
 }

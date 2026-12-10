@@ -253,7 +253,11 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
     while let Some((effect, scripted)) = pending.pop_front() {
         let answer = match effect {
             Effect::Quit => return Ok(true),
-            Effect::Bell | Effect::Notice(_) | Effect::ListSessions | Effect::NewSession => {
+            Effect::Bell
+            | Effect::Notice(_)
+            | Effect::ListSessions
+            | Effect::ListMcp
+            | Effect::NewSession => {
                 out.write_all(b"\x07")?;
                 Vec::new()
             }

@@ -18,6 +18,9 @@ pub(crate) struct SessionTools {
     toolbox: Option<Arc<Toolbox>>,
     /// The folders granted, kept to make the toolbox again after a repair.
     work: WorkFolder,
+    /// The names the header lists that the harness has no tool for: they stay in the bytes sent, and their calls are
+    /// answered `unknown_tool`. Empty for a session made now, whose names the harness checked.
+    unavailable: Vec<String>,
 }
 
 impl SessionTools {
@@ -35,6 +38,7 @@ impl SessionTools {
             return Ok(Self {
                 toolbox: None,
                 work,
+                unavailable: Vec::new(),
             });
         };
         let Some(seat) = seat else {
@@ -49,6 +53,7 @@ impl SessionTools {
         Ok(Self {
             toolbox: Some(Arc::new(seat.set.toolbox(registry, work.clone()))),
             work,
+            unavailable: Vec::new(),
         })
     }
 
@@ -60,17 +65,21 @@ impl SessionTools {
     pub(crate) fn opened(seat: Option<&ToolSeat>, tree: &Tree, work: WorkFolder) -> Self {
         let names = header_names(tree);
         let Some(seat) = seat.filter(|_| !names.is_empty()) else {
+            // No toolset here: every name the header lists is one this session cannot call.
             return Self {
                 toolbox: None,
                 work,
+                unavailable: names,
             };
         };
         let mut registry = Registry::new(seat.set.registry().subset());
+        let mut unavailable = Vec::new();
         // A name the harness lacks is left out: its calls are `unknown_tool`.
-        for tool in names
-            .iter()
-            .filter_map(|name| seat.set.registry().get(name).ok())
-        {
+        for name in &names {
+            let Ok(tool) = seat.set.registry().get(name) else {
+                unavailable.push(name.clone());
+                continue;
+            };
             // A header lists each name once (`listed` refused a second); one that lists a name twice keeps the first,
             // which is what refusing the second leaves.
             registry.register(Arc::clone(tool)).unwrap_or_default();
@@ -91,7 +100,13 @@ impl SessionTools {
         Self {
             toolbox: Some(Arc::new(toolbox)),
             work,
+            unavailable,
         }
+    }
+
+    /// The names the session's header lists and the harness has no tool for, in the header's order.
+    pub(crate) fn unavailable(&self) -> &[String] {
+        &self.unavailable
     }
 
     /// The toolbox, when the session lists tools.

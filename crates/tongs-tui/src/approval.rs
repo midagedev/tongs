@@ -750,4 +750,121 @@ mod tests {
             }
         }
     }
+
+    /// The card of a call to a tool of an MCP server, as the chat asks for it: the arguments as the model sent them where a
+    /// shell card shows its command, and the server in the place of the folder.
+    fn mcp(arguments: &str, server: &str) -> Approval {
+        Approval::new(
+            4,
+            "mcp__files__search".to_owned(),
+            Ask::Command {
+                command: arguments.to_owned(),
+                folder: Some(format!("MCP server {server}")),
+            },
+            Some(format!("search of the MCP server {server}")),
+            Mono(0),
+        )
+    }
+
+    const LONG_ARGUMENTS: &str = r#"{"query":"error recovery after an unclosed bracket in the lexer","paths":["src/lexer.rs","src/parser.rs","tests/recovery.rs"],"max_results":50,"include_hidden":false}"#;
+
+    #[test]
+    fn an_mcp_card_names_the_tool_the_server_and_all_of_a_long_argument_at_80_and_40_columns() {
+        for width in [80_u16, 40] {
+            let rows = plain(&approval_rows(
+                &mcp(LONG_ARGUMENTS, "files"),
+                20,
+                width,
+                palette(),
+            ));
+            assert_eq!(
+                rows.first().map(String::as_str),
+                Some("╭─ mcp__files__search wants to run"),
+                "{width} columns: who asks"
+            );
+            for row in &rows {
+                assert!(
+                    display_width(row) <= width,
+                    "{width} columns: every row fits: {row:?}"
+                );
+            }
+            let server = rows
+                .iter()
+                .position(|row| row == "│    in MCP server files")
+                .unwrap_or_else(|| panic!("{width} columns: the server is named: {rows:?}"));
+            // Wrapping may break a long word, so the arguments are read back without the spaces the card adds: every
+            // character of them is on the card, in order.
+            let shown: String = rows
+                .iter()
+                .skip(1)
+                .take(server - 1)
+                .flat_map(|row| row.trim_start_matches("│  ").chars())
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            let wanted: String = format!("${LONG_ARGUMENTS}")
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            assert_eq!(
+                shown, wanted,
+                "{width} columns: the whole argument is shown, none cut"
+            );
+            let always = rows.get(server + 1).map_or("", String::as_str);
+            assert!(
+                always.starts_with("│  a always allows "),
+                "{width} columns: the card says what an always covers: {always:?}"
+            );
+            // A card row longer than the card is cut with `…` (as a shell card's is); `v` shows the whole call and
+            // what an always covers, wrapped and never cut.
+            let whole: Vec<String> = whole_rows(&mcp(LONG_ARGUMENTS, "files"), width, palette())
+                .iter()
+                .map(Line::plain)
+                .collect();
+            let flat: String = whole
+                .iter()
+                .flat_map(|row| row.chars())
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            assert!(
+                flat.contains("aalwaysallowssearchoftheMCPserverfiles"),
+                "{width} columns: the whole view names the one tool of the one server an always covers: {whole:?}"
+            );
+            assert_eq!(
+                rows.last().map(String::as_str),
+                Some("╰─ y allow once   a always   n reject")
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_a_server_or_a_model_wrote_reaches_the_terminal_as_itself_on_an_mcp_card() {
+        // An escape sequence (clear the screen, write the clipboard), a bell, a C1 control, a bidirectional override and a
+        // tab, in the arguments, the tool's name, the server's name and what an always covers.
+        let hostile =
+            "{\"q\":\"\u{1b}[2J\u{7}\u{9b}31m\u{202e}\u{1b}]52;c;AAAA\u{7}\",\"t\":\"a\tb\"}";
+        let card = Approval::new(
+            5,
+            "mcp__ev\u{1b}il__x".to_owned(),
+            Ask::Command {
+                command: hostile.to_owned(),
+                folder: Some("MCP server ev\u{1b}il".to_owned()),
+            },
+            Some("x of the MCP server ev\u{1b}il".to_owned()),
+            Mono(0),
+        );
+        for width in [80_u16, 40] {
+            let rows = plain(&approval_rows(&card, 20, width, palette()));
+            for row in &rows {
+                assert!(
+                    !row.chars().any(crate::width::is_terminal_hazard),
+                    "{width} columns: a control character or an override reached the card as itself: {row:?}"
+                );
+            }
+            let text = rows.join("");
+            assert!(
+                text.contains('\u{241b}') && text.contains('\u{2407}') && text.contains('\u{fffd}'),
+                "{width} columns: each is shown as its visible symbol or the replacement character: {text:?}"
+            );
+        }
+    }
 }

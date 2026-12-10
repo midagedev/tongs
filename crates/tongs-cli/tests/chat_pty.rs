@@ -3141,3 +3141,691 @@ fn files_a_dead_chat_left_in_the_state_folder_are_swept_at_the_start_and_a_live_
     );
     Ok(())
 }
+
+// ---- The MCP servers of the config file ----------------------------------------------------------------------------
+//
+// The servers are the repository's fake (`tests/mcp/fake-server.sh`, a POSIX `sh` script the core's tests start as
+// well), listed in a config file as a person lists a real one. The model is the fake engine; no test runs a command a
+// model chose, and the calls the fake MCP server answers are its own scripted tools.
+
+/// The fake MCP server's script.
+fn fake_mcp() -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/mcp/fake-server.sh")
+        .display()
+        .to_string()
+}
+
+/// A config file in `dir` listing the fake MCP server once under each name of `servers`, with its own variables. A
+/// server's transcript is `<dir>/<name>.log` and its pid is in `<dir>/<name>.log.pid`. Returns the file's path.
+fn mcp_config(dir: &Path, servers: &[(&str, &[(&str, &str)])]) -> Res<String> {
+    let script = fake_mcp();
+    let mut listed = serde_json::Map::new();
+    for (name, env) in servers {
+        let log = dir.join(format!("{name}.log")).display().to_string();
+        let env: serde_json::Map<String, serde_json::Value> = env
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), serde_json::Value::from(*value)))
+            .collect();
+        listed.insert(
+            (*name).to_owned(),
+            serde_json::json!({"command": "/bin/sh", "args": [&script, &log], "env": env}),
+        );
+    }
+    let path = dir.join("mcp-config.json");
+    fs::write(&path, serde_json::json!({"mcpServers": listed}).to_string())?;
+    Ok(path.display().to_string())
+}
+
+/// The pid the fake wrote to `file`.
+fn written_pid(file: &Path) -> Res<Pid> {
+    let text = fs::read_to_string(file)?;
+    Pid::from_raw(text.trim().parse()?)
+        .ok_or_else(|| format!("{} holds no pid", file.display()).into())
+}
+
+/// Fails unless the process whose pid `file` holds has ended. A process that was waited for is gone at once; one that
+/// outlived its parent is reaped by init, so the wait is for that fact, and bounded.
+fn ended(file: &Path) -> Res<()> {
+    let pid = written_pid(file)?;
+    let until = Instant::now() + STEP;
+    while test_kill_process(pid).is_ok() {
+        if Instant::now() >= until {
+            return Err(format!(
+                "the process in {} ({pid:?}) is still running",
+                file.display()
+            )
+            .into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+/// The flags and variables a chat of the MCP tests starts with: the config file, then `more`; `PATH` for the fake's own
+/// commands, then `env`. The chat's environment is only what it is given.
+fn with_mcp<'a>(
+    config: &'a str,
+    more: &[&'a str],
+    env: &[(&'a str, &'a str)],
+) -> (Vec<&'a str>, Vec<(&'a str, &'a str)>) {
+    let mut flags = vec!["--config", config];
+    flags.extend_from_slice(more);
+    let mut vars = vec![("PATH", "/usr/bin:/bin")];
+    vars.extend_from_slice(env);
+    (flags, vars)
+}
+
+/// A chat of the MCP tests against `url`, started with `config` and the rest as [`with_mcp`] makes them.
+fn chat_with_mcp(
+    url: &str,
+    dir: &Path,
+    config: &str,
+    more: &[&str],
+    env: &[(&str, &str)],
+) -> Res<Chat> {
+    let (flags, vars) = with_mcp(config, more, env);
+    Chat::start_with(
+        url,
+        dir,
+        &Start {
+            more: &flags,
+            env: &vars,
+            ..PLAIN
+        },
+    )
+}
+
+/// Answers the approval card on screen with `key` once its keys count.
+fn answer(chat: &mut Chat, key: &[u8]) -> Res<()> {
+    chat.until("the approval armed", armed)?;
+    chat.keys(key)?;
+    Ok(())
+}
+
+/// The calls the fake MCP server `name` logged to `<dir>/<name>.log` for `tool`.
+fn logged_calls(dir: &Path, name: &str, tool: &str) -> usize {
+    let log = fs::read_to_string(dir.join(format!("{name}.log"))).unwrap_or_default();
+    let wanted = format!("\"name\":\"{tool}\"");
+    log.lines()
+        .filter(|line| line.contains("\"method\":\"tools/call\"") && line.contains(&wanted))
+        .count()
+}
+
+/// The text of the chat requests the fake engine got, in order.
+fn bodies(server: &FakeServer) -> Vec<String> {
+    chat_requests(server)
+        .into_iter()
+        .map(|request| request.body)
+        .collect()
+}
+
+/// The last of a request body, where a tool's result is: a whole body holds every tool's schema.
+fn tail(body: &str) -> String {
+    let skip = body.chars().count().saturating_sub(700);
+    body.chars().skip(skip).collect()
+}
+
+/// The id of the session a chat's last line names.
+fn session_named(text: &str) -> Res<String> {
+    let at = text.rfind("\nsession ").ok_or("no session line")? + "\nsession ".len();
+    Ok(text
+        .get(at..at + 32)
+        .ok_or("a short session id")?
+        .to_owned())
+}
+
+#[test]
+fn an_mcp_tool_is_offered_asked_for_called_with_its_arguments_and_its_server_is_gone_when_the_chat_quits()
+-> Res<()> {
+    let dir = Tmp::new("mcp-call")?;
+    // The server writes a line to its stderr at its start and at each call: none of it may reach the terminal.
+    let config = mcp_config(
+        &dir.0,
+        &[("fake", &[("FAKE_START", "chatty"), ("FOO", "bar")])],
+    )?;
+    let (_runtime, server) = fake(vec![
+        Reply::tool_call(ToolCallReply::new("c1", "mcp__fake__echo", r#"{"x":1}"#)),
+        Reply::tool_call(ToolCallReply::new("c2", "mcp__fake__env", "{}")),
+        Reply::text("Echoed."),
+    ])?;
+    // `CARGO_MANIFEST_DIR` is a variable of the chat's environment that is not on the allow-list the shell tool gets.
+    let mut chat = chat_with_mcp(
+        &server.url(),
+        &dir.0,
+        &config,
+        &[],
+        &[("CARGO_MANIFEST_DIR", "/leaked")],
+    )?;
+    chat.expect("send")?;
+    assert!(
+        !chat.text().contains("starting MCP servers"),
+        "the line that says the servers are starting is gone when they have started:\n{}",
+        chat.text()
+    );
+    chat.keys(b"echo it\r")?;
+    // The card names the tool, the arguments as the model sent them, and the server; an \"always\" says what it covers.
+    chat.expect("y allow once")?;
+    let card = one_line(&chat.text());
+    for wanted in [
+        "mcp__fake__echo wants to run",
+        r#"$ {"x":1}"#,
+        "in MCP server fake",
+        "a always allows echo of the MCP server fake",
+    ] {
+        assert!(card.contains(wanted), "{wanted:?} is on the card:\n{card}");
+    }
+    assert_eq!(
+        logged_calls(&dir.0, "fake", "echo"),
+        0,
+        "nothing reached the server before the person answered"
+    );
+    answer(&mut chat, b"y")?;
+    chat.expect("✓ mcp__fake__echo")?;
+    assert_eq!(
+        logged_calls(&dir.0, "fake", "echo"),
+        1,
+        "the approved call reached the server once"
+    );
+    let log = fs::read_to_string(dir.0.join("fake.log"))?;
+    assert!(
+        log.contains(r#""arguments":{"x":1}"#),
+        "with the arguments the model sent:\n{log}"
+    );
+    chat.expect("mcp__fake__env wants to run")?;
+    answer(&mut chat, b"y")?;
+    chat.expect("Echoed.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit:\n{}", chat.text());
+    gave_back(&chat)?;
+
+    let bodies = bodies(&server);
+    let first = bodies.first().ok_or("no request")?;
+    assert!(
+        first.contains(r#""name":"mcp__fake__echo""#) && first.contains(r#""name":"shell""#),
+        "the model is offered the server's tools beside the built-in ones"
+    );
+    let last = bodies.last().ok_or("no request")?;
+    assert!(
+        last.contains(r#""content":"echo ok""#),
+        "the result the server sent is what the model reads next"
+    );
+    assert!(
+        last.contains("FOO=bar") && last.contains("CARGO=unset"),
+        "the server got its own variables and none of the chat's that are not on the shell's list:\n{last}"
+    );
+    let journals = journals(&dir.0.join("state"))?;
+    assert!(
+        journals.contains(r#""name":"mcp__fake__echo""#)
+            && journals.contains("echo ok")
+            && journals.contains(r#"\"x\":1"#),
+        "the call and its result are in the journal"
+    );
+    assert!(
+        !chat
+            .bytes()
+            .windows(b"chatty-stderr-line".len())
+            .any(|window| window == b"chatty-stderr-line"),
+        "the server's stderr never reaches the terminal"
+    );
+    // The fake leaves its input when it reads the end of it, so its own pid ending proves little: its child, which
+    // nothing but the end of the group takes away, is the proof that the chat ended the server's group.
+    ended(&dir.0.join("fake.log.pid"))?;
+    ended(&dir.0.join("fake.log.child"))
+}
+
+#[test]
+fn mcp_call_the_person_rejects_never_reaches_the_server_and_an_always_covers_that_one_tool_of_that_one_server()
+-> Res<()> {
+    let dir = Tmp::new("mcp-ask")?;
+    let config = mcp_config(&dir.0, &[("fake", &[])])?;
+    let call = |id: &str, tool: &str| {
+        Reply::tool_call(ToolCallReply::new(id, format!("mcp__fake__{tool}"), "{}"))
+    };
+    let (_runtime, server) = fake(vec![
+        call("c1", "echo"),
+        call("c2", "echo"),
+        call("c3", "echo"),
+        call("c4", "fail"),
+        Reply::text("Done."),
+    ])?;
+    let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
+    chat.expect("send")?;
+    chat.keys(b"go\r")?;
+    // c1: rejected. The server never hears of it, and the model is told by name that the person said no.
+    chat.expect("mcp__fake__echo wants to run")?;
+    answer(&mut chat, b"n")?;
+    // c2: allowed always. The row of the rejection is on screen with the next card, so the card read is c2's.
+    chat.until("c1 rejected and c2 asking", |text| {
+        text.contains("⊘ mcp__fake__echo  rejected") && text.contains("wants to run")
+    })?;
+    answer(&mut chat, b"a")?;
+    // c3 is the same tool of the same server, so it asks nothing; c4 is another tool of that server, so it asks: its card
+    // could not show if c3 had stopped for one.
+    chat.expect("mcp__fake__fail wants to run")?;
+    assert_eq!(
+        logged_calls(&dir.0, "fake", "echo"),
+        2,
+        "c2 and c3 ran; c1, which was rejected, never reached the server"
+    );
+    answer(&mut chat, b"n")?;
+    chat.expect("Done.")?;
+    assert_eq!(
+        logged_calls(&dir.0, "fake", "fail"),
+        0,
+        "a rejected call to another tool of the server never reached it either"
+    );
+    let bodies = bodies(&server);
+    let second = bodies.get(1).ok_or("no second request")?;
+    assert!(
+        second.contains("the person at the terminal rejected it"),
+        "the model reads that the person rejected the call:\n{second}"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    ended(&dir.0.join("fake.log.pid"))
+}
+
+#[test]
+fn mcp_server_that_dies_mid_call_is_named_everywhere_and_a_new_session_keeps_the_tool_list_it_started_with()
+-> Res<()> {
+    let dir = Tmp::new("mcp-dies")?;
+    let config = mcp_config(&dir.0, &[("fake", &[])])?;
+    let call = |id: &str, tool: &str| {
+        Reply::tool_call(ToolCallReply::new(id, format!("mcp__fake__{tool}"), "{}"))
+    };
+    let (_runtime, server) = fake(vec![
+        call("c1", "crash"),
+        Reply::text("It died."),
+        call("c2", "echo"),
+        Reply::text("Still named."),
+    ])?;
+    let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
+    chat.expect("send")?;
+    chat.keys(b"crash it\r")?;
+    chat.expect("mcp__fake__crash wants to run")?;
+    answer(&mut chat, b"y")?;
+    chat.expect("It died.")?;
+    let died = bodies(&server).last().cloned().ok_or("no request")?;
+    assert!(
+        died.contains("mcp_server_exited: the MCP server fake has stopped; its tools cannot be used in this session."),
+        "the model reads which server stopped and that its tools are gone:\n{}",
+        tail(&died)
+    );
+    // `/mcp` reads the state now: the server is listed as exited, with the reason.
+    chat.keys(b"/mcp\r")?;
+    chat.until("fake listed as exited", |text| {
+        let text = one_line(text);
+        text.contains("fake exited")
+            && text.contains("mcp_server_exited: fake stopped (exit code 3)")
+    })?;
+    // A new session lists the tools the chat started with, whatever the server did since: its call is answered by the
+    // server's own name for what happened, not as a tool tongs never heard of.
+    chat.keys(b"/new\r")?;
+    chat.until("the new session's tree, with no turn in it", |text| {
+        crumb(text, "start")
+            && !text
+                .lines()
+                .rev()
+                .take(6)
+                .any(|line| line.contains("crash it"))
+    })?;
+    chat.keys(b"again\r")?;
+    chat.expect("mcp__fake__echo wants to run")?;
+    answer(&mut chat, b"y")?;
+    chat.expect("Still named.")?;
+    let again = bodies(&server).last().cloned().ok_or("no request")?;
+    assert!(
+        again.contains(r#""name":"mcp__fake__echo""#)
+            && again.contains("mcp_server_exited: the MCP server fake has stopped")
+            && !again.contains("unknown_tool"),
+        "the new session offers the tool and the call fails by the server's name:\n{}",
+        tail(&again)
+    );
+    let headers = journals(&dir.0.join("state"))?
+        .lines()
+        .filter(|line| line.contains(r#""kind":"header""#) && line.contains("mcp__fake__echo"))
+        .count();
+    assert_eq!(headers, 2, "both sessions' headers list the server's tools");
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[test]
+fn mcp_server_that_cannot_start_is_a_named_row_before_the_first_prompt_and_the_others_still_serve()
+-> Res<()> {
+    let dir = Tmp::new("mcp-failed")?;
+    let script = fake_mcp();
+    let log = dir.0.join("good.log").display().to_string();
+    let config = dir.0.join("mixed.json");
+    fs::write(
+        &config,
+        serde_json::json!({"mcpServers": {
+            "bad": {"command": "/no/such/mcp-server"},
+            "good": {"command": "/bin/sh", "args": [&script, &log], "env": {"FAKE_START": "list_changed"}},
+        }})
+        .to_string(),
+    )?;
+    let config = config.display().to_string();
+    let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
+    let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
+    chat.expect("send")?;
+    let screen = one_line(&chat.text());
+    assert!(
+        screen.contains(
+            "mcp_start_failed: bad: mcp_spawn_failed: bad: /no/such/mcp-server could not be started"
+        ) && screen.contains("check the server's command and that it is installed"),
+        "the failed server is named in the transcript with the client's own error, before any prompt:\n{screen}"
+    );
+    assert!(
+        !screen.contains("mcp_start_failed: good"),
+        "the server that started is not reported as failed"
+    );
+    chat.keys(b"hello\r")?;
+    chat.expect("Fine.")?;
+    let first = bodies(&server).first().cloned().ok_or("no request")?;
+    assert!(
+        first.contains(r#""name":"mcp__good__echo""#) && !first.contains("mcp__bad__"),
+        "the model is offered the running server's tools and none of the failed one's"
+    );
+    chat.keys(b"/mcp\r")?;
+    chat.until("both servers listed", |text| {
+        let text = one_line(text);
+        text.contains("bad failed")
+            && text.contains("good running · 17 tools · 3 skipped · 2 list_changed ignored")
+            && text.contains("skipped Bad.Name")
+    })?;
+    chat.keys(b"\x04")?;
+    assert_eq!(
+        chat.exit()?,
+        Some(0),
+        "a chat that lost a server is still a chat"
+    );
+    ended(&dir.0.join("good.log.pid"))
+}
+
+#[test]
+fn no_mcp_starts_none_and_says_nothing_and_a_work_folder_s_own_file_never_lists_a_server() -> Res<()>
+{
+    let dir = Tmp::new("mcp-off")?;
+    let config = mcp_config(&dir.0, &[("fake", &[])])?;
+    let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
+    // `--no-mcp`: the file lists a server and none is started.
+    let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &["--no-mcp"], &[])?;
+    chat.expect("send")?;
+    assert!(
+        !chat.text().contains("starting MCP servers") && !chat.text().contains("mcp_"),
+        "nothing is said of servers the person turned off:\n{}",
+        chat.text()
+    );
+    assert!(
+        !dir.0.join("fake.log.pid").exists(),
+        "the server was never started"
+    );
+    chat.keys(b"hello\r")?;
+    chat.expect("Fine.")?;
+    assert!(
+        !bodies(&server)
+            .first()
+            .ok_or("no request")?
+            .contains("mcp__"),
+        "the model is offered none of its tools"
+    );
+    chat.keys(b"/mcp\r")?;
+    chat.until("the flag named", |text| {
+        one_line(text).contains("MCP servers are off: --no-mcp")
+    })?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+
+    // A chat with no config file at all, in a work folder that holds a `.mcp.json` listing the fake server: servers
+    // come only from the person's own config file, so none starts.
+    let script = fake_mcp();
+    let log = dir.0.join("folder.log").display().to_string();
+    fs::write(
+        dir.0.join("work").join(".mcp.json"),
+        serde_json::json!({"mcpServers": {"fake": {"command": "/bin/sh", "args": [&script, &log]}}})
+            .to_string(),
+    )?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            env: &[("PATH", "/usr/bin:/bin")],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.keys(b"/mcp\r")?;
+    chat.until("no servers listed, and where they are configured", |text| {
+        let text = one_line(text);
+        text.contains("no MCP servers are listed") && text.contains("mcpServers")
+    })?;
+    assert!(
+        !dir.0.join("folder.log.pid").exists(),
+        "a server a work folder's file lists is never started"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+/// Creates a fifo at `path`.
+fn mkfifo(path: &Path) -> Res<()> {
+    let made = Command::new("mkfifo").arg(path).status()?;
+    if made.success() {
+        Ok(())
+    } else {
+        Err(format!("mkfifo {} failed: {made}", path.display()).into())
+    }
+}
+
+/// Reads the chat's output until `path` exists: the fake wrote its pid, so it is started and in its start.
+fn until_exists(chat: &mut Chat, path: &Path) -> Res<()> {
+    let until = Instant::now() + STEP;
+    while !path.exists() {
+        if Instant::now() >= until {
+            return Err(format!("{} never appeared:\n{}", path.display(), chat.text()).into());
+        }
+        chat.pump(Instant::now() + Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+/// A chat whose one server holds its start on a fifo nothing writes to: the start ends only if the chat ends it.
+fn chat_held_in_the_start(dir: &Tmp, url: &str) -> Res<Chat> {
+    let gate = dir.0.join("gate");
+    mkfifo(&gate)?;
+    let gate = gate.display().to_string();
+    let config = mcp_config(
+        &dir.0,
+        &[("fake", &[("FAKE_START", "gate"), ("FAKE_GATE", &gate)])],
+    )?;
+    let mut chat = chat_with_mcp(url, &dir.0, &config, &[], &[])?;
+    chat.expect("starting MCP servers: fake (Ctrl-C cancels them)")?;
+    until_exists(&mut chat, &dir.0.join("fake.log.pid"))?;
+    Ok(chat)
+}
+
+#[test]
+fn mcp_first_ctrl_c_during_the_start_cancels_the_servers_by_name_and_the_chat_opens_without_them()
+-> Res<()> {
+    let dir = Tmp::new("mcp-cancel")?;
+    let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
+    let mut chat = chat_held_in_the_start(&dir, &server.url())?;
+    kill_process(Pid::from_child(&chat.child), Signal::INT)?;
+    chat.expect("send")?;
+    let screen = one_line(&chat.text());
+    assert!(
+        screen.contains("mcp_start_failed: fake: mcp_start_cancelled: starting fake was cancelled")
+            && !screen.contains("starting MCP servers"),
+        "the chat opens with a row naming the cancelled server, and the line that said it was starting is gone:\n{screen}"
+    );
+    chat.keys(b"/mcp\r")?;
+    chat.until("fake listed as cancelled", |text| {
+        one_line(text).contains("fake cancelled")
+    })?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    assert!(
+        dir.0.join("fake.log.child").exists(),
+        "the fake had started its own child"
+    );
+    ended(&dir.0.join("fake.log.pid"))?;
+    ended(&dir.0.join("fake.log.child"))
+}
+
+#[test]
+fn mcp_signal_that_ends_the_chat_during_the_start_ends_the_servers_and_their_children_first()
+-> Res<()> {
+    let dir = Tmp::new("mcp-start-term")?;
+    let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
+    let mut chat = chat_held_in_the_start(&dir, &server.url())?;
+    kill_process(Pid::from_child(&chat.child), Signal::TERM)?;
+    assert_eq!(
+        chat.exit()?,
+        Some(143),
+        "SIGTERM ends the chat with its exit:\n{}",
+        chat.text()
+    );
+    assert!(
+        chat.cooked()?,
+        "the terminal was never taken, so it is as it was"
+    );
+    ended(&dir.0.join("fake.log.pid"))?;
+    ended(&dir.0.join("fake.log.child"))
+}
+
+#[test]
+fn mcp_every_signal_that_ends_a_running_chat_ends_its_servers_and_their_children() -> Res<()> {
+    for (signal, code) in [(Signal::TERM, 143), (Signal::HUP, 129), (Signal::QUIT, 131)] {
+        let dir = Tmp::new(&format!("mcp-signal-{code}"))?;
+        let config = mcp_config(&dir.0, &[("fake", &[("FAKE_START", "grandchild")])])?;
+        let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
+        let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
+        chat.expect("send")?;
+        kill_process(Pid::from_child(&chat.child), signal)?;
+        assert_eq!(chat.exit()?, Some(code), "{signal:?}:\n{}", chat.text());
+        ended(&dir.0.join("fake.log.pid"))?;
+        ended(&dir.0.join("fake.log.child"))?;
+    }
+    Ok(())
+}
+
+/// A chat on the last session of `dir`'s state, started the way `reopened` does, with `config` and `more`.
+fn reopen_with(
+    server: &FakeServer,
+    dir: &Path,
+    id: &str,
+    config: &str,
+    more: &[&str],
+) -> Res<Chat> {
+    let mut flags = vec!["--session", id];
+    flags.extend_from_slice(more);
+    chat_with_mcp(&server.url(), dir, config, &flags, &[])
+}
+
+#[test]
+fn a_reopened_session_whose_header_lists_mcp_tools_not_here_now_says_which_by_server_and_its_calls_fail_by_name()
+-> Res<()> {
+    let dir = Tmp::new("mcp-reopen")?;
+    let config = mcp_config(&dir.0, &[("fake", &[])])?;
+    let call = |id: &str| Reply::tool_call(ToolCallReply::new(id, "mcp__fake__echo", "{}"));
+    let (_runtime, server) = fake(vec![
+        // The first chat: the server is there, and one call runs.
+        call("c1"),
+        Reply::text("First."),
+        // The reopened chat, whose server cannot start: the model calls a tool of the session's list.
+        call("c2"),
+        Reply::text("Second."),
+        // The chat started with --no-mcp.
+        Reply::text("Third."),
+    ])?;
+    let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
+    chat.expect("send")?;
+    chat.keys(b"echo\r")?;
+    chat.expect("mcp__fake__echo wants to run")?;
+    answer(&mut chat, b"y")?;
+    chat.expect("First.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let id = session_named(&chat.text())?;
+    drop(chat);
+
+    // The same session, its server not startable now: the file lists it, and it fails.
+    let broken = dir.0.join("broken.json");
+    fs::write(
+        &broken,
+        r#"{"mcpServers": {"fake": {"command": "/no/such/mcp-server"}}}"#,
+    )?;
+    let broken = broken.display().to_string();
+    let mut chat = reopen_with(&server, &dir.0, &id, &broken, &[])?;
+    chat.expect("send")?;
+    let screen = one_line(&chat.text());
+    assert!(
+        screen.contains("mcp_start_failed: fake: mcp_spawn_failed")
+            && screen.contains("mcp_tools_unavailable: 17 tools of the MCP server fake are not here now (mcp__fake__echo, mcp__fake__fail,")
+            && screen.contains("and 9 more) — it failed to start")
+            && screen.contains("a call to one fails as unknown_tool"),
+        "two named rows: the server that did not start, and the session's tools of it that are not here:\n{screen}"
+    );
+    chat.keys(b"echo again\r")?;
+    chat.expect("Second.")?;
+    let last = bodies(&server).last().cloned().ok_or("no request")?;
+    assert!(
+        last.contains("unknown_tool"),
+        "a call to a tool of the session's list that is not here fails by name:\n{last}"
+    );
+    assert_eq!(
+        logged_calls(&dir.0, "fake", "echo"),
+        1,
+        "and it never reached a server"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    drop(chat);
+
+    // The same session with --no-mcp: the flag is named as the reason.
+    let mut chat = reopen_with(&server, &dir.0, &id, &config, &["--no-mcp"])?;
+    chat.expect("send")?;
+    let screen = one_line(&chat.text());
+    assert!(
+        screen.contains("mcp_tools_unavailable: 17 MCP tools of this session are not here now")
+            && screen.contains("started with --no-mcp"),
+        "the flag the chat was started with is the reason:\n{screen}"
+    );
+    assert!(
+        !screen.contains("mcp_start_failed"),
+        "no server was started, so none failed"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn mcp_panic_ends_the_servers_and_their_children_as_the_chat_unwinds() -> Res<()> {
+    let dir = Tmp::new("mcp-panic")?;
+    let config = mcp_config(&dir.0, &[("fake", &[("FAKE_START", "grandchild")])])?;
+    let (_runtime, server) = fake(vec![Reply::text("never")])?;
+    let mut chat = chat_with_mcp(
+        &server.url(),
+        &dir.0,
+        &config,
+        &[],
+        &[("TONGS_DEBUG_PANIC_AFTER", "\x1b[?2026h")],
+    )?;
+    // The second frame is the write that panics; a key makes sure there is one.
+    chat.wrote(FRAME)?;
+    chat.keys(b"x")?;
+    assert_eq!(
+        chat.exit()?,
+        Some(101),
+        "a panic ends the process with 101:\n{}",
+        chat.text()
+    );
+    ended(&dir.0.join("fake.log.pid"))?;
+    ended(&dir.0.join("fake.log.child"))
+}

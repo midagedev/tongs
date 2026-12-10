@@ -541,6 +541,22 @@ impl Session {
             })
     }
 
+    /// The tools the session's header lists that this harness has no tool for, in the header's order: the session keeps
+    /// them in the bytes it sends (the header is the session's list, never made again) and a call to one is answered
+    /// `unknown_tool`. Empty for a session made now.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on.
+    pub fn unavailable_tools(&self) -> Result<Vec<String>, SessionError> {
+        self.inner
+            .door
+            .read(|state| state.tools.unavailable().to_vec())
+            .map_err(|Busy| SessionError::Busy {
+                session: self.inner.id,
+            })
+    }
+
     /// Repairs the journal when the last call did not finish: a run future dropped inside a write, or while a call
     /// waited for its approval or ran, left it unsettled or a call without its `tool` entry (design §3.3: the repair
     /// at the next call). Sends [`Event::JournalRepaired`] when the repair changed anything.

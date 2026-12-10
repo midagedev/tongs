@@ -80,6 +80,7 @@ fn drawn_in(tree: &tongs_core::tree::Tree, motion: Motion) -> String {
         began: Began::New,
         home: None,
         replay,
+        notes: Vec::new(),
     });
     let now = Mono(FRAME_MS + 1);
     chat.wake(

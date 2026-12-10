@@ -33,6 +33,11 @@ tongs
     another one
     starts a new
     chat
+  /mcp
+    the MCP servers
+    of the config
+    file and how
+    each started
   /quit
     leave the chat
     (Ctrl-D)

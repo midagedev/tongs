@@ -123,8 +123,9 @@ pub use buffer::{Buffer, Cell};
 pub use composer::{KeyUse, is_interrupt_key, key_use, opens_editor};
 pub use esc::{Keys, Newline, Surface, copy_to_clipboard, fresh_line, scrub, setup, teardown};
 pub use event::{
-    Ask, Edited, Engine, Held, LeftOut, Mono, MoveKind, NodeId, Price, SessionCard, SessionId,
-    Stop, Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
+    Ask, Edited, Engine, Held, LeftOut, McpCard, McpListing, McpState, Mono, MoveKind, NodeId,
+    Price, SessionCard, SessionId, SkippedTool, Stop, Tokens, ToolOutcome, TreeNode, TreeSnapshot,
+    UiEvent, UiVerdict, WaitKind,
 };
 pub use log::{LogError, decode, encode};
 pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg, Notice, Notify};

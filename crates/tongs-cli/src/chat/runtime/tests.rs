@@ -4,6 +4,12 @@ use tokio::task::yield_now;
 
 use super::*;
 use crate::chat::term::given_back;
+use crate::mcp::Off;
+
+/// The owner of a chat started with `--no-mcp`: these tests open sessions that list no MCP tool.
+fn no_servers() -> Servers {
+    Servers::off(Off::NoMcp)
+}
 
 /// A runtime on this thread, as the chat's, to run `body` on.
 fn on_one_thread<T>(body: impl Future<Output = T>) -> T {
@@ -129,9 +135,10 @@ async fn a_saved_session_opens_only_as_an_admitted_one_with_its_replay_and_the_h
 
         let (_stored, reader, _store) =
             stored(&format!("{name}-stored"), &fake, reuse, id, &journal).await;
-        let (opened, replay, held) = open(&reader, Admitted::anyway(id, &work), true)
-            .await
-            .unwrap_or_else(|error| panic!("{name}: the open is refused: {error}"));
+        let (opened, replay, held) =
+            open(&reader, &no_servers(), Admitted::anyway(id, &work), true)
+                .await
+                .unwrap_or_else(|error| panic!("{name}: the open is refused: {error}"));
         assert_eq!(opened.id(), id, "{name}: the session the admission names");
         assert!(
             !replay.messages.is_empty(),
@@ -172,7 +179,7 @@ async fn a_tree_read_that_has_not_run_holds_no_lock_on_the_session_it_was_read_f
     let id = made.id();
     let unfinished = tree_read(&made, None, true, true).expect("a session with no run on is read");
     drop(made);
-    let (again, _replay, _held) = open(&harness, Admitted::anyway(id, &work), true)
+    let (again, _replay, _held) = open(&harness, &no_servers(), Admitted::anyway(id, &work), true)
         .await
         .unwrap_or_else(|error| {
             panic!("the open of the session the chat left is refused while its read is unfinished: {error}")
@@ -243,9 +250,14 @@ async fn a_reopened_session_is_warm_where_the_engine_holds_it_and_cold_once_the_
 
         let (_stored, reader, _store) =
             stored(&format!("{name}-stored"), &fake, reuse, id, &journal).await;
-        let (_opened, _replay, held) = open(&reader, Admitted::anyway(id, &work), engine_holds)
-            .await
-            .unwrap_or_else(|error| panic!("{name}: the open is refused: {error}"));
+        let (_opened, _replay, held) = open(
+            &reader,
+            &no_servers(),
+            Admitted::anyway(id, &work),
+            engine_holds,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{name}: the open is refused: {error}"));
         assert_eq!(
             held, expected,
             "{name}: the picture of a session whose next request was answered, engine_holds {engine_holds}"

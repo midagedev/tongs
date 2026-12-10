@@ -130,6 +130,8 @@ impl State {
             }
             Command::Model(None) => self.say_model(),
             Command::Model(Some(word)) => self.refuse(&model_refusal(word.as_str(), &self.engines)),
+            // How the servers stand is the host's to read now: the command asks, and the answer is drawn when it comes.
+            Command::Mcp => Answered::Used(vec![Effect::ListMcp]),
             Command::Sessions => match self.sessions_ask() {
                 Some(effect) => Answered::Used(vec![effect]),
                 None => self.refuse(&busy_refusal(Name::Sessions)),
