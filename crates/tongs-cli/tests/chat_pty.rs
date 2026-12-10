@@ -18,7 +18,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 use tongs_fake::{FakeServer, Profile, RecordedRequest, Reply, ToolCallReply};
@@ -2841,5 +2841,303 @@ fn ctrl_g_with_no_editor_set_says_so_by_name_and_hands_nothing_over() -> Res<()>
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     gave_back(&chat)?;
+    Ok(())
+}
+
+/// The bytes written to a terminal an editor ended abruptly on, before raw mode is entered again: the alternate screen
+/// left first, the mouse and application modes off, then the modes a teardown undoes.
+const SCRUBBED: &[u8] = b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1l\x1b>\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m";
+
+/// An editor that waits for a line and has the default disposition of every signal.
+const WAITING: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+echo $$ > "$dir/pid"
+printf '%s' "$1" > "$dir/path.txt"
+: > "$dir/started"
+IFS= read -r typed
+"#;
+
+/// An editor that writes the name of each signal it is passed to a line of `signals`, and goes on waiting: it ends on
+/// HUP and QUIT, and on TERM only when `obey` exists.
+const TRAPPING: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+echo $$ > "$dir/pid"
+printf '%s' "$1" > "$dir/path.txt"
+trap 'echo TERM >> "$dir/signals"; [ -e "$dir/obey" ] && exit 0' TERM
+trap 'echo HUP >> "$dir/signals"; exit 0' HUP
+trap 'echo QUIT >> "$dir/signals"; exit 0' QUIT
+: > "$dir/started"
+while :; do sleep 1 & wait $!; done
+"#;
+
+/// An editor that puts the terminal in raw mode, as a program killed in the middle of its work leaves it, and is killed.
+const LEAVES_RAW: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+echo $$ > "$dir/pid"
+printf '%s' "$1" > "$dir/path.txt"
+stty raw -echo
+: > "$dir/started"
+kill -9 $$
+"#;
+
+/// A chat whose editor is the script `script`, written into the test's folder, with the editor's file and the chat's
+/// composer holding `draft`, and the editor started.
+fn chat_with_editor_out(dir: &Tmp, url: &str, script: &str, draft: &str) -> Res<(Chat, Holding)> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let editor = dir.0.join("ed.sh");
+    fs::write(&editor, script)?;
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o755))?;
+    let editor_path = editor.display().to_string();
+    let how = Start {
+        more: &["--no-tools"],
+        env: &[("EDITOR", &editor_path)],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(url, &dir.0, &how)?;
+    let holding = Holding(dir.0.join("pid"));
+    chat.expect("send")?;
+    chat.keys(draft.as_bytes())?;
+    chat.expect(&format!("› {draft}"))?;
+    chat.keys(b"\x07")?;
+    exists(&mut chat, &dir.0.join("started"))?;
+    Ok((chat, holding))
+}
+
+/// The position of the first `needle` in `bytes` at or after `from`.
+fn found_after(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    bytes
+        .get(from..)?
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|at| at + from)
+}
+
+/// Fails unless the bytes of the editor's time and return are in the order the contract names: handed over, the
+/// terminal scrubbed (`scrubbed` says whether the editor ended abruptly), the modes set again, the final undoing.
+fn handed_and_returned(chat: &Chat, scrubbed: bool) -> Res<()> {
+    let bytes = chat.bytes();
+    let over = found_after(&bytes, 0, HANDED_OVER).ok_or("the terminal was never handed over")?;
+    let mut at = over + HANDED_OVER.len();
+    if scrubbed {
+        at = found_after(&bytes, at, SCRUBBED).ok_or("no scrub after the hand-over")?
+            + SCRUBBED.len();
+    }
+    assert_eq!(
+        count(&bytes, SCRUBBED),
+        usize::from(scrubbed),
+        "the scrub is written after an editor that was ended abruptly, once, and after none other"
+    );
+    let set = found_after(&bytes, at, SET_AGAIN).ok_or("the modes were never set again")?;
+    found_after(&bytes, set, TEARDOWN).ok_or("the terminal was never given back at the end")?;
+    Ok(())
+}
+
+#[test]
+fn a_term_while_the_editor_has_the_terminal_is_passed_to_it_and_the_chat_ends_once_it_has_with_everything_given_back()
+-> Res<()> {
+    let dir = Tmp::new("editor-term")?;
+    let (_runtime, server) = fake(Vec::new())?;
+    let (mut chat, _holding) = chat_with_editor_out(&dir, &server.url(), WAITING, "draft")?;
+    let path = fs::read_to_string(dir.0.join("path.txt"))?;
+    assert!(Path::new(&path).exists(), "the editor's file is there");
+    kill_process(Pid::from_child(&chat.child), Signal::TERM)?;
+    let exit = chat.exit()?;
+    assert_eq!(
+        exit,
+        Some(143),
+        "the chat ends with the signal's exit:\n{}",
+        chat.text()
+    );
+    assert!(
+        !Path::new(&path).exists(),
+        "the editor's file is gone: {path}"
+    );
+    handed_and_returned(&chat, true)?;
+    assert_eq!(
+        count(&chat.bytes(), &TEARDOWN[..TEARDOWN.len() - 1]),
+        3,
+        "the modes are undone for the editor, for the scrub and at the end, and at no other time"
+    );
+    assert!(chat.cooked()?, "the terminal is cooked again");
+    let pid = Pid::from_raw(
+        fs::read_to_string(dir.0.join("pid"))?
+            .trim()
+            .parse::<i32>()?,
+    )
+    .ok_or("the editor's pid")?;
+    assert!(
+        test_kill_process(pid).is_err(),
+        "the editor was ended, and is not left running"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_hup_or_a_quit_while_the_editor_has_the_terminal_reaches_the_editor_as_that_signal_and_nothing_is_scrubbed_after_an_editor_that_ended_by_itself()
+-> Res<()> {
+    for (signal, name, code) in [(Signal::HUP, "HUP", 129), (Signal::QUIT, "QUIT", 131)] {
+        let dir = Tmp::new(&format!("editor-{name}"))?;
+        let (_runtime, server) = fake(Vec::new())?;
+        let (mut chat, _holding) = chat_with_editor_out(&dir, &server.url(), TRAPPING, "draft")?;
+        kill_process(Pid::from_child(&chat.child), signal)?;
+        let exit = chat.exit()?;
+        assert_eq!(
+            exit,
+            Some(code),
+            "{name}: the chat's exit:\n{}",
+            chat.text()
+        );
+        assert_eq!(
+            fs::read_to_string(dir.0.join("signals"))?,
+            format!("{name}\n"),
+            "{name}: the editor was passed that signal, once, and no other"
+        );
+        handed_and_returned(&chat, false)?;
+        assert!(chat.cooked()?, "{name}: the terminal is cooked again");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_editor_that_does_not_end_on_the_first_signal_is_killed_by_the_second_and_no_clock_decides_it()
+-> Res<()> {
+    let dir = Tmp::new("editor-stuck")?;
+    let (_runtime, server) = fake(Vec::new())?;
+    let (mut chat, _holding) = chat_with_editor_out(&dir, &server.url(), TRAPPING, "draft")?;
+    let path = fs::read_to_string(dir.0.join("path.txt"))?;
+    kill_process(Pid::from_child(&chat.child), Signal::TERM)?;
+    // The editor's own line says the first TERM reached it; it went on, and so did the chat.
+    exists(&mut chat, &dir.0.join("signals"))?;
+    assert!(
+        chat.child.try_wait()?.is_none(),
+        "the chat waits for an editor that has not ended"
+    );
+    assert!(
+        Path::new(&path).exists(),
+        "the editor's file is still there"
+    );
+    kill_process(Pid::from_child(&chat.child), Signal::TERM)?;
+    let exit = chat.exit()?;
+    assert_eq!(
+        exit,
+        Some(143),
+        "the second TERM ended it:\n{}",
+        chat.text()
+    );
+    assert_eq!(
+        fs::read_to_string(dir.0.join("signals"))?,
+        "TERM\n",
+        "the editor saw the first TERM and was killed by the second, which it could not see"
+    );
+    assert!(!Path::new(&path).exists(), "the editor's file is gone");
+    handed_and_returned(&chat, true)?;
+    assert!(chat.cooked()?, "the terminal is cooked again");
+    Ok(())
+}
+
+#[test]
+fn an_editor_killed_in_raw_mode_leaves_the_terminal_the_chat_found_when_the_chat_ends() -> Res<()> {
+    let dir = Tmp::new("editor-raw")?;
+    let (_runtime, server) = fake(Vec::new())?;
+    let (mut chat, _holding) = chat_with_editor_out(&dir, &server.url(), LEAVES_RAW, "draft")?;
+    chat.until("the kill named", |text| {
+        text.contains("editor_killed") && text.contains("signal 9")
+    })?;
+    handed_and_returned_so_far(&chat)?;
+    chat.keys(b"!")?;
+    chat.expect("› draft!")?;
+    chat.keys(b"\x03")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    assert!(
+        chat.cooked()?,
+        "the terminal the chat ends on is the one it found, not the raw one the editor left"
+    );
+    gave_back(&chat)?;
+    Ok(())
+}
+
+/// Fails unless the editor's time so far has the order of an abrupt end: handed over, then scrubbed, then the modes set.
+fn handed_and_returned_so_far(chat: &Chat) -> Res<()> {
+    let bytes = chat.bytes();
+    let over = found_after(&bytes, 0, HANDED_OVER).ok_or("the terminal was never handed over")?;
+    let scrubbed = found_after(&bytes, over + HANDED_OVER.len(), SCRUBBED).ok_or("no scrub")?;
+    found_after(&bytes, scrubbed + SCRUBBED.len(), SET_AGAIN)
+        .ok_or("the modes were not set after the scrub")?;
+    Ok(())
+}
+
+#[test]
+fn files_a_dead_chat_left_in_the_state_folder_are_swept_at_the_start_and_a_live_one_s_are_not()
+-> Res<()> {
+    let dir = Tmp::new("editor-sweep")?;
+    let (_runtime, server) = fake(Vec::new())?;
+    let tmp = dir.0.join("state").join("tmp");
+    fs::create_dir_all(&tmp)?;
+    // What a chat killed by SIGKILL leaves: the text, its lock (held by no one), what vim and a backup made from it.
+    let token = "0a".repeat(16);
+    let stem = format!("tongs-{token}-4");
+    let dead: Vec<PathBuf> = [
+        format!("{stem}.md"),
+        format!("{stem}.lock"),
+        format!(".{stem}.md.swp"),
+        format!("{stem}.md~"),
+    ]
+    .iter()
+    .map(|name| tmp.join(name))
+    .collect();
+    for path in &dead {
+        fs::write(path, "a dead chat's prompt text")?;
+    }
+    let foreign = tmp.join("notes.md");
+    fs::write(&foreign, "not ours")?;
+    // A live chat: its editor is out, so its file and its lock are in the same folder.
+    let (mut live, _holding) = chat_with_editor_out(&dir, &server.url(), WAITING, "mine")?;
+    let live_file = PathBuf::from(fs::read_to_string(dir.0.join("path.txt"))?);
+    assert!(live_file.exists(), "the live chat's file is there");
+    // The first chat swept the dead files when it started.
+    assert!(
+        dead.iter().all(|path| !path.exists()),
+        "a dead chat's files are gone: {:?}",
+        dead.iter().filter(|path| path.exists()).collect::<Vec<_>>()
+    );
+    assert!(foreign.exists(), "a file that is none of ours stays");
+    // A second chat in the same folder starts: it must not sweep the live chat's file or lock.
+    let mut second = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools"],
+            ..PLAIN
+        },
+    )?;
+    second.expect("send")?;
+    assert!(
+        live_file.exists(),
+        "a chat that starts while another's editor is out leaves its file"
+    );
+    let locks = fs::read_dir(&tmp)?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "lock"))
+        .count();
+    assert_eq!(locks, 1, "and its lock");
+    second.keys(b"\x04")?;
+    assert_eq!(second.exit()?, Some(0), "the second chat quits");
+    live.keys(b"line\n")?;
+    let until = Instant::now() + STEP;
+    while live_file.exists() {
+        if Instant::now() >= until {
+            return Err(format!("the editor's file stayed:\n{}", live.text()).into());
+        }
+        live.pump(Instant::now() + Duration::from_millis(10));
+    }
+    live.expect("› mine")?;
+    live.keys(b"\x03")?;
+    live.keys(b"\x04")?;
+    assert_eq!(live.exit()?, Some(0), "the first chat quits");
+    assert!(
+        !live_file.exists(),
+        "the live chat's file went with its session"
+    );
     Ok(())
 }

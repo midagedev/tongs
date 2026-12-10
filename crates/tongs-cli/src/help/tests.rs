@@ -59,7 +59,7 @@ const EVENT_KINDS: [&str; 23] = [
 ];
 
 /// Exit codes by number and name.
-const EXITS: [(u8, &str); 15] = [
+const EXITS: [(u8, &str); 16] = [
     (0, "ok"),
     (64, "usage"),
     (65, "bad_script"),
@@ -75,6 +75,7 @@ const EXITS: [(u8, &str); 15] = [
     (129, "hung_up"),
     (130, "interrupted"),
     (143, "terminated"),
+    (131, "quit"),
 ];
 
 const VERDICTS: [&str; 6] = [

@@ -18,7 +18,7 @@ Size: S is a day or less, M a few days, L a project.
 | One-shot headless prompt | run one prompt, print, exit | 7 | yes (`tongs run -p`) | - |
 | Login and provider keys | sign in or set a key per provider | 7 | partial | M |
 | Themes | colour theme choice | 7 | partial | S |
-| Notifications | alert when a turn ends or needs approval | 7 | yes (a bell or an OSC 9 notification, only while the window is out of focus; `notify` in the config file, `off` silences it) | - |
+| Notifications | alert when a turn ends or needs approval | 7 | yes (a bell or an OSC 9 notification, only while the window is out of focus and the terminal reports focus: none does not ring, and tmux needs `focus-events on` and, for OSC 9, passthrough; `notify` in the config file, `off` silences it) | - |
 | Logs and debug | a debug log or flag to find what went wrong | 7 | partial | S |
 | Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/model`, `/quit`, one typed table; no commands from files or skills) | M |
 | MCP client | use tools from MCP servers | 6 | in progress | L |

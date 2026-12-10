@@ -6,21 +6,33 @@
 //! - **The value is a command line**, split into words by one rule ([`CommandLine::split`]) and never run through a
 //!   shell: the editor is the first word, and the file is added as the last argument.
 //! - **The file** is private (mode 0600, in a directory the chat makes under its state directory, mode 0700), named
-//!   `*.md` so an editor picks a prose mode, and removed on every way out ([`Scratch`]: its drop removes it, so a
-//!   panic, a dropped task and an editor that failed all leave nothing). It holds the composer's text and one newline.
+//!   `tongs-<the chat's holder token>-<n>.md` so an editor picks a prose mode, and removed when the session ends by any
+//!   way a process lets code run ([`Scratch`]: its drop removes it, with the swap and backup files an editor made from its
+//!   name, so a panic, a dropped task and an editor that failed all leave nothing). It holds the composer's text and one
+//!   newline. A chat that is killed (SIGKILL, an abort, the machine's end) runs no drop: its files are what [`sweep`]
+//!   removes at the next chat's start, and which of them are nobody's is decided by a lock, not by a guess.
+//! - **The lock** is a file of its own beside the text file, `tongs-<token>-<n>.lock`, locked while the session lives. It is
+//!   not the text file that is locked because an editor may save by writing a new file and renaming it over the old
+//!   one (vim does, by default), after which a lock on the old file would guard nothing. A lock that can be taken is
+//!   nobody's: the operating system lets a dead process's go.
 //! - **What comes back** is an [`Outcome`], one variant for every way it can end. The composer's text is replaced
 //!   only by [`Outcome::Replaced`]; every other outcome leaves it as it was, and each is named to the person.
-//! - **Running it** is one seam ([`Run`]): the real one spawns the process with the terminal's three descriptors; a test's
-//!   writes the file and answers with an exit.
+//! - **Running it** is one seam ([`Run`]): the real one spawns the process with the terminal's three descriptors and
+//!   passes on to it what the chat is told while it runs ([`Word`]); a test's writes the file and answers with an exit.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::future::Future;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use tokio::sync::mpsc;
+use tongs_core::store::{Holder, HolderToken};
 use tongs_tui::Edited;
+
+use crate::exit::Exit;
 
 /// The most bytes of text the editor may bring back. Over it the composer keeps its old text.
 // PIN(2026-12-11): design value; 1 MiB is far past any prompt a person writes, and a composer that held more would be
@@ -37,8 +49,9 @@ pub(crate) struct Editing {
     pub(crate) editor: Editor,
     /// The folder the editor's file is made in: the chat's own, under its state directory.
     pub(crate) dir: PathBuf,
-    /// This process's id, which names the file so that two chats never share one.
-    pub(crate) pid: u32,
+    /// This process, whose token names the file so that two chats never share one, and tells a dead chat's files from a
+    /// live one's.
+    pub(crate) holder: Holder,
 }
 
 /// The words of an editor's command line: the program and its arguments, at least the program.
@@ -261,15 +274,66 @@ pub(crate) struct NotStarted {
     pub(crate) error: io::Error,
 }
 
+/// A signal that ends the chat, as it is passed on to the editor that has the terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Passed {
+    /// SIGTERM.
+    Terminate,
+    /// SIGHUP: the terminal went away.
+    HangUp,
+    /// SIGQUIT.
+    Quit,
+}
+
+impl Passed {
+    /// The signal that ended the chat with `exit`, when it is one that is passed on: an interrupt is not (the terminal
+    /// sent it to the editor itself), and the other exits are no signal.
+    pub(crate) const fn of(exit: Exit) -> Option<Passed> {
+        match exit {
+            Exit::Terminated => Some(Passed::Terminate),
+            Exit::HungUp => Some(Passed::HangUp),
+            Exit::Quit => Some(Passed::Quit),
+            Exit::Ok
+            | Exit::Usage
+            | Exit::BadScript
+            | Exit::NoScript
+            | Exit::Unavailable
+            | Exit::Internal
+            | Exit::CantCreate
+            | Exit::Output
+            | Exit::TryAgain
+            | Exit::Protocol
+            | Exit::NoPermission
+            | Exit::Config
+            | Exit::Interrupted
+            | Exit::Incomplete => None,
+        }
+    }
+}
+
+/// What the chat says to the editor while it has the terminal. No clock decides when: the first signal that ends the
+/// chat is passed on, and the next one, while the editor is still out, kills it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Word {
+    /// The chat was asked to end by this signal: the editor is sent the same one.
+    Pass(Passed),
+    /// The chat was asked to end again and the editor has not ended: it is killed.
+    Kill,
+}
+
+/// The chat's end of what it tells the editor: the loop holds the sender, the run of the editor this.
+pub(crate) type Words = mpsc::UnboundedReceiver<Word>;
+
 /// Runs the editor on a file, with the terminal. The one place a process is spawned: the real seam is [`Spawn`], a
 /// test's writes the file and says how it ended.
 pub(crate) trait Run: Send + Sync {
-    /// Starts `line` with `file` as its last argument and waits for it to end. The process is killed if the future is
-    /// dropped.
+    /// Starts `line` with `file` as its last argument and waits for it to end, telling it what comes on `words` (the
+    /// process itself, never its group). The process is killed if the future is dropped.
     fn run(
         &self,
         line: &CommandLine,
         file: &Path,
+        words: &mut Words,
     ) -> impl Future<Output = Result<Ended, NotStarted>> + Send;
 }
 
@@ -278,7 +342,12 @@ pub(crate) trait Run: Send + Sync {
 pub(crate) struct Spawn;
 
 impl Run for Spawn {
-    async fn run(&self, line: &CommandLine, file: &Path) -> Result<Ended, NotStarted> {
+    async fn run(
+        &self,
+        line: &CommandLine,
+        file: &Path,
+        words: &mut Words,
+    ) -> Result<Ended, NotStarted> {
         let not_started = |error| NotStarted {
             program: line.program().to_owned(),
             error,
@@ -289,9 +358,57 @@ impl Run for Spawn {
             .kill_on_drop(true)
             .spawn()
             .map_err(not_started)?;
-        let status = child.wait().await.map_err(not_started)?;
-        Ok(ended(status))
+        let status = loop {
+            tokio::select! {
+                status = child.wait() => break status,
+                word = words.recv() => match word {
+                    Some(word) => tell(&mut child, word),
+                    // The loop let go of its end: nothing more is told, and the editor is still waited for.
+                    None => break child.wait().await,
+                },
+            }
+        };
+        Ok(ended(status.map_err(not_started)?))
     }
+}
+
+/// Tells `child` (the editor, this process's own) `word`. A child that has ended already, or that a signal cannot reach,
+/// is what the word wanted.
+fn tell(child: &mut tokio::process::Child, word: Word) {
+    match word {
+        Word::Kill => {
+            // R4 reason: a child that has ended already is what a kill wants.
+            child.start_kill().ok();
+        }
+        Word::Pass(passed) => pass(child, passed),
+    }
+}
+
+/// Sends `child` the signal `passed`: to its pid, which is the child's own until it is waited for (`id` is `None` after,
+/// when the number could be anyone's, and nothing is sent). Never to a group and never to a name.
+#[cfg(unix)]
+fn pass(child: &tokio::process::Child, passed: Passed) {
+    use rustix::process::{Pid, Signal, kill_process};
+    let signal = match passed {
+        Passed::Terminate => Signal::TERM,
+        Passed::HangUp => Signal::HUP,
+        Passed::Quit => Signal::QUIT,
+    };
+    let pid = child
+        .id()
+        .and_then(|id| i32::try_from(id).ok())
+        .and_then(Pid::from_raw);
+    if let Some(pid) = pid {
+        // R4 reason: a process that ended between the check and the signal is what the signal wanted.
+        kill_process(pid, signal).ok();
+    }
+}
+
+/// Where there are no Unix signals the editor is ended: it is what a signal asks for.
+#[cfg(not(unix))]
+fn pass(child: &mut tokio::process::Child, _passed: Passed) {
+    // R4 reason: a child that has ended already is what this wants.
+    child.start_kill().ok();
 }
 
 /// How `status` ended the process.
@@ -358,6 +475,12 @@ pub(crate) enum Outcome {
         /// What the system said.
         reason: String,
     },
+    /// The editor was not started because the terminal could not be handed over now, or the chat was asked to end before
+    /// it was.
+    Unavailable {
+        /// Why.
+        reason: String,
+    },
 }
 
 impl Outcome {
@@ -410,33 +533,200 @@ impl Outcome {
                 &format!("edit_file: {what} failed: {reason}"),
                 "the composer keeps its text",
             ),
+            Outcome::Unavailable { reason } => kept(
+                &format!("edit_unavailable: the editor did not open: {reason}"),
+                "the composer keeps its text",
+            ),
         }
     }
 }
 
+/// What names one editor session's files in the folder: `tongs-<holder token>-<n>`. The token is the process's
+/// ([`Holder`]), so two chats never share a name, and `n` counts the sessions of one chat that found a name taken.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Stem(String);
+
+impl Stem {
+    /// The stem of session `n` of `holder`'s chat.
+    fn new(holder: Holder, n: u32) -> Stem {
+        Stem(format!("tongs-{}-{n}", holder.token()))
+    }
+
+    /// The stem a file name in the folder belongs to: the text file, its lock, or what an editor derives from the text
+    /// file's name ([`derived`]). `None` for every other name, which is never touched.
+    fn of(name: &str) -> Option<Stem> {
+        let file = name
+            .strip_suffix(".lock")
+            .map(|stem| format!("{stem}.md"))
+            .or_else(|| name.strip_suffix('~').map(str::to_owned))
+            .or_else(|| {
+                name.strip_prefix('.')
+                    .and_then(|swap| swap.strip_suffix(".swp"))
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| name.to_owned());
+        let stem = file.strip_suffix(".md")?.to_owned();
+        let (token, n) = stem.strip_prefix("tongs-")?.split_once('-')?;
+        let ours = token.parse::<HolderToken>().is_ok()
+            && !n.is_empty()
+            && n.bytes().all(|digit| digit.is_ascii_digit());
+        ours.then_some(Stem(stem))
+    }
+
+    /// The text file's name.
+    fn file(&self) -> String {
+        format!("{}.md", self.0)
+    }
+
+    /// The lock file's name.
+    fn lock(&self) -> String {
+        format!("{}.lock", self.0)
+    }
+
+    /// Every name the session may have in the folder, the lock last.
+    fn names(&self) -> Vec<String> {
+        let file = self.file();
+        let mut names = derived(&file).to_vec();
+        names.insert(0, file);
+        names.push(self.lock());
+        names
+    }
+
+    /// Removes the session's files when nobody holds its lock, which is how a chat that is gone shows: a lock that can
+    /// be taken is nobody's. A lock that is held is a live chat's, and a lock that cannot be read leaves the files for
+    /// the next start (housekeeping fails no chat).
+    fn sweep(&self, dir: &Path) {
+        let held = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join(self.lock()))
+        {
+            Ok(file) => match file.try_lock() {
+                Ok(()) => Some(file),
+                Err(TryLockError::WouldBlock | TryLockError::Error(_)) => return,
+            },
+            // No lock file: the session's files are no live chat's, which makes its lock first and removes it last.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return,
+        };
+        for name in self.names() {
+            // R4 reason: a name that is not there is what this wants; one that cannot be removed waits for the next start.
+            fs::remove_file(dir.join(name)).ok();
+        }
+        if let Some(file) = held {
+            // Let the lock go by name, as `Lock` does.
+            file.unlock().ok();
+        }
+    }
+}
+
+/// The names an editor makes from the text file's name `file` beside it: vim's and nano's swap file and the backup
+/// (`file~`). Other editors' files are not these, and are left.
+fn derived(file: &str) -> [String; 2] {
+    [format!(".{file}.swp"), format!("{file}~")]
+}
+
+/// Removes what editor sessions of chats that are gone left in `dir`: for every session whose name is found there, its
+/// files, when nobody holds its lock. Only names this module makes are touched ([`Stem::of`]), and only in `dir`.
+pub(crate) fn sweep(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let stems: BTreeSet<Stem> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().and_then(Stem::of))
+        .collect();
+    for stem in stems {
+        stem.sweep(dir);
+    }
+}
+
+/// The lock that says a session's files are in use: a file of its own, locked while the session lives and removed with
+/// it. The lock is let go by name: a child forked meanwhile holds a copy of the open file until its `exec`, and a lock
+/// left to the close would outlive the session by that long (see `Writing` in `tongs-core`'s store).
+#[derive(Debug)]
+struct Lock {
+    path: PathBuf,
+    file: File,
+}
+
+impl Lock {
+    /// Makes `path` and locks it. `None` when the name is taken, or when a sweep that opened the new file before it was
+    /// locked took the lock first or removed the file: the file the lock is on is then not the one the name leads to.
+    fn take(path: PathBuf) -> io::Result<Option<Lock>> {
+        let file = match open_new(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        // From here the guard owns the path.
+        let lock = Lock { path, file };
+        match lock.file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+        Ok(names_it(&lock.file, &lock.path)?.then_some(lock))
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // R4 reason: a drop has no one to report to; a file that is gone already is what this wants.
+        fs::remove_file(&self.path).ok();
+        self.file.unlock().ok();
+    }
+}
+
+/// Whether `path` still leads to the file `file` is open on.
+#[cfg(unix)]
+fn names_it(file: &File, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt as _;
+    let open = file.metadata()?;
+    match fs::symlink_metadata(path) {
+        Ok(named) => Ok((named.dev(), named.ino()) == (open.dev(), open.ino())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `path` still leads to the file `file` is open on: a console's file cannot be told apart, and its lock is
+/// taken as it is.
+#[cfg(not(unix))]
+fn names_it(_file: &File, _path: &Path) -> io::Result<bool> {
+    Ok(true)
+}
+
 /// The file the editor works on. Its drop removes it, whatever ends the session: a normal end, an editor that failed, a
-/// dropped task, an unwinding panic.
+/// dropped task, an unwinding panic; and with it the swap and backup files the editor made from its name, then the
+/// lock.
 #[derive(Debug)]
 pub(crate) struct Scratch {
     path: PathBuf,
+    /// Dropped after the files are removed: a sweep never finds a file whose lock is gone.
+    _lock: Lock,
 }
 
 impl Scratch {
-    /// Makes the file `<dir>/<stem>-<n>.md` (the first `n` from 0 that is free) with mode 0600, holding `text` and one
-    /// newline. `dir` is made (mode 0700) when it is not there.
+    /// Makes the file `<dir>/tongs-<holder's token>-<n>.md` (the first `n` from 0 that is free) with mode 0600, holding
+    /// `text` and one newline, and the lock beside it, taken. `dir` is made (mode 0700) when it is not there.
     ///
     /// # Errors
     ///
     /// The system's error when the directory or the file cannot be made or written, or when [`NAME_TRIES`] names are
     /// taken.
-    pub(crate) fn create(dir: &Path, stem: &str, text: &str) -> io::Result<Scratch> {
+    pub(crate) fn create(dir: &Path, holder: Holder, text: &str) -> io::Result<Scratch> {
         make_dir(dir)?;
         for n in 0..NAME_TRIES {
-            let path = dir.join(format!("{stem}-{n}.md"));
+            let stem = Stem::new(holder, n);
+            let Some(lock) = Lock::take(dir.join(stem.lock()))? else {
+                continue;
+            };
+            let path = dir.join(stem.file());
             match open_new(&path) {
                 Ok(mut file) => {
                     // From here the guard owns the path: a failed write removes the file it made.
-                    let scratch = Scratch { path };
+                    let scratch = Scratch { path, _lock: lock };
                     file.write_all(text.as_bytes())?;
                     file.write_all(b"\n")?;
                     file.flush()?;
@@ -472,6 +762,14 @@ impl Drop for Scratch {
         // R4 reason: a drop has no one to report to; a file that is gone already is what this wants, and one that cannot
         // be removed is in a directory the chat owns and holds the person's own text.
         fs::remove_file(&self.path).ok();
+        let name = self
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        for sibling in derived(&name) {
+            fs::remove_file(self.path.with_file_name(sibling)).ok();
+        }
     }
 }
 
@@ -550,11 +848,12 @@ pub(crate) async fn session<R: Run>(
     run: &R,
     line: &CommandLine,
     dir: PathBuf,
-    stem: String,
+    holder: Holder,
     given: String,
+    words: &mut Words,
 ) -> Outcome {
     let text = given.clone();
-    let made = tokio::task::spawn_blocking(move || Scratch::create(&dir, &stem, &text)).await;
+    let made = tokio::task::spawn_blocking(move || Scratch::create(&dir, holder, &text)).await;
     let scratch = match made {
         Ok(Ok(scratch)) => scratch,
         Ok(Err(error)) => {
@@ -570,7 +869,7 @@ pub(crate) async fn session<R: Run>(
             };
         }
     };
-    let ended = match run.run(line, scratch.path()).await {
+    let ended = match run.run(line, scratch.path(), words).await {
         Ok(ended) => ended,
         Err(NotStarted { program, error }) => {
             return Outcome::NotStarted {

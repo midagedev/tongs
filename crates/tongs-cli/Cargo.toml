@@ -39,8 +39,9 @@ tokio = { workspace = true, features = ["macros", "process", "rt", "signal", "sy
 [target.'cfg(unix)'.dependencies]
 # rustix: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (taken as MIT); already in the tree under crossterm. The
 # size of the terminal on standard output: crossterm asks /dev/tty first, which is the controlling terminal and not
-# necessarily the one `tongs chat` draws on.
-rustix = { version = "1", default-features = false, features = ["std", "termios"] }
+# necessarily the one `tongs chat` draws on; its attributes, kept while the person's editor has it; and, with the `process`
+# feature (already on for the tests below), the signal the chat passes on to that editor's process, by its pid.
+rustix = { version = "1", default-features = false, features = ["std", "process", "termios"] }
 
 [dev-dependencies]
 # The fake server the integration tests run the binary against (AGENTS.md: the default suite never reaches an engine).

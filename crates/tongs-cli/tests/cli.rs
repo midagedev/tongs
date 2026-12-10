@@ -125,14 +125,16 @@ async fn help_is_complete_on_stdout_and_exits_zero() -> Res<()> {
             Some((words.next()?.parse().ok()?, words.next()?))
         })
         .collect();
-    assert_eq!(named.len(), 16, "{named:?}");
+    // 2026-12-11: 17, not 16. SIGQUIT while the editor is out ends the chat with 131 (`quit`), as SIGTERM ends it with 143:
+    // the 16 codes the table had plus that one (`Exit::ALL` and the table in `exit/tests.rs` say the same).
+    assert_eq!(named.len(), 17, "{named:?}");
     assert_eq!(
         named
             .iter()
             .map(|(code, _)| code)
             .collect::<BTreeSet<_>>()
             .len(),
-        16,
+        17,
         "distinct numbers"
     );
     assert_eq!(
@@ -141,7 +143,7 @@ async fn help_is_complete_on_stdout_and_exits_zero() -> Res<()> {
             .map(|(_, name)| name)
             .collect::<BTreeSet<_>>()
             .len(),
-        16,
+        17,
         "distinct names"
     );
     Ok(())

@@ -32,6 +32,7 @@ fn the_numbers_are_the_ones_sysexits_names_and_79_for_the_one_case_it_has_no_wor
         (Exit::HungUp, 129),
         (Exit::Interrupted, 130),
         (Exit::Terminated, 143),
+        (Exit::Quit, 131),
         // `sysexits.h` ends at 78: an answer that is not whole is the next number.
         (Exit::Incomplete, 79),
     ];

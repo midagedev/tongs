@@ -22,7 +22,19 @@
 //! ended [`QUIT_GRACE`] after its token fired is dropped by its own task ([`with_grace`]), so its end is the run's and
 //! no other task's, and nothing else the loop sees moves that grace. A move out when the chat is quit gets the same
 //! grace from the quit. The loop's task set ([`Tasks`]) has no way to abort a task: each ends by itself.
+//!
+//! The person's editor takes the terminal in a fixed order, one step per event of the loop, none of them a wait the loop
+//! sits in. **Out:** the controller asks ([`Action::Edit`]) and the loop asks the input thread to stop reading
+//! ([`Input::ask`]), the screen staying as it is; when the thread answers ([`Input::parked`]; it has by then read and dropped
+//! everything the terminal had delivered) the terminal is handed over ([`Terminal::hand_over`]) and the editor is
+//! started on its own task. A thread that cannot answer (blocked in a read of a sequence the terminal cut in two) keeps
+//! the loop waiting for its answer, not for the thread: signals, the run and the clock go on, and a signal that ends
+//! the chat withdraws the request, and the editor is never started. **Back:** the editor's task ends, the terminal is
+//! taken back ([`Terminal::take_back`]), and only then is the input thread resumed ([`Input::resume`]), so nothing the
+//! thread reads is read in the editor's terminal. While the editor is out the loop tells it what the chat is asked
+//! ([`Action::Tell`]): a signal that ends the chat is passed on to the editor's process, and a second one kills it.
 
+use std::mem;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -43,14 +55,14 @@ use self::grace::{Graced, with_grace};
 use self::tasks::Tasks;
 use super::approver::Ask;
 use super::controller::{Action, Controller, Opening, Wake};
-use super::editor::{self, Editing, Outcome, Spawn};
+use super::editor::{self, CommandLine, Editing, Outcome, Spawn, Word};
 use super::listing::{Listing, listing};
 use super::map::Now;
 use super::restore::{self, Replay};
 use super::resume::Placement;
 #[cfg(debug_assertions)]
 use super::term::Seam;
-use super::term::{self, Handover, Input, Parked, Read, Stamped, Terminal};
+use super::term::{self, Handover, Input, Parked, Parting, Read, Stamped, Stopped, Terminal};
 use super::tree::{Moved, Refreshed, elsewhere, refreshed, reopened_held};
 use super::{ChatError, Start};
 use crate::app::project::{self, Project};
@@ -67,11 +79,6 @@ const QUIT_GRACE: Duration = Duration::from_secs(5);
 /// How many terminal messages may wait for the loop: the input thread blocks when the loop falls this far behind.
 // PIN(2026-12-09): design value; a paste is one message, so 256 is seconds of the fastest typing.
 const INPUT_QUEUE: usize = 256;
-
-/// How long the loop waits for the input thread to answer a request to park before it takes one message from the queue
-/// (a thread blocked in a send to a full queue answers only then). PIN(2026-12-11): a design value, a tenth of the
-/// thread's own poll (`term::POLL`, 50 ms), which is the longest an answering thread takes; no measurement behind it.
-const PARK_STEP: Duration = Duration::from_millis(5);
 
 /// The chat's two clocks: the UI's, counted from `base` at the loop's start, and the wall clock.
 struct Clock {
@@ -298,6 +305,46 @@ enum Done {
     Edited(Outcome),
 }
 
+/// The editor that was asked for, before the input thread has stopped reading.
+struct Pending {
+    /// What the composer held: the file's text.
+    given: String,
+    /// The editor.
+    line: CommandLine,
+    /// The bytes that take the UI's live region off the screen.
+    erase: Vec<u8>,
+}
+
+/// Where the person's editor stands. One at a time: the composer is lent while one is asked for or out, and takes no
+/// second request.
+enum Hand {
+    /// No editor is asked for or out.
+    None,
+    /// The editor was asked for and the input thread was asked to stop reading: the terminal is still the chat's, and
+    /// the loop waits for the thread's answer ([`Input::parked`]) like for any other event.
+    Parking(Pending),
+    /// The editor runs on the terminal: this is where the chat tells it what it was asked ([`Word`]).
+    Out(mpsc::UnboundedSender<Word>),
+}
+
+impl Hand {
+    /// The editor `pending` is asked for. Taken only when none is: the controller asks for one while the composer is
+    /// not lent, so a second request finds the first, which keeps the terminal.
+    fn ask(&mut self, pending: Pending) {
+        if matches!(self, Hand::None) {
+            *self = Hand::Parking(pending);
+        }
+    }
+}
+
+/// What the loop knows of the editor beside the terminal and the tasks.
+struct Lend<'a> {
+    /// The input thread, which stops reading while the editor has the terminal.
+    input: &'a Input,
+    /// Where the editor stands.
+    hand: &'a mut Hand,
+}
+
 /// What the screen gets from one state of the journal: the tree, its prices and the card, all read off `snapshot`
 /// (without `held`, every floor is gone). Pure, and it holds no session, so it runs on the blocking pool (prices walk
 /// the journal) beside a session that is dropped, reopened or run.
@@ -330,12 +377,13 @@ fn tree_read(
     Ok(move || refresh(&snapshot, moved.as_ref(), card, held))
 }
 
-/// The signals that end the chat, each with its exit.
+/// The signals that end the chat (SIGINT, SIGTERM, SIGHUP, SIGQUIT), each with its exit.
 #[cfg(unix)]
 struct Signals {
     interrupt: tokio::signal::unix::Signal,
     terminate: tokio::signal::unix::Signal,
     hangup: tokio::signal::unix::Signal,
+    quit: tokio::signal::unix::Signal,
 }
 
 #[cfg(unix)]
@@ -347,6 +395,7 @@ impl Signals {
             interrupt: listen(SignalKind::interrupt())?,
             terminate: listen(SignalKind::terminate())?,
             hangup: listen(SignalKind::hangup())?,
+            quit: listen(SignalKind::quit())?,
         })
     }
 
@@ -356,6 +405,7 @@ impl Signals {
             _ = self.interrupt.recv() => Exit::Interrupted,
             _ = self.terminate.recv() => Exit::Terminated,
             _ = self.hangup.recv() => Exit::HungUp,
+            _ = self.quit.recv() => Exit::Quit,
         }
     }
 }
@@ -474,14 +524,13 @@ async fn chat(
     let input = Input::start(sent);
     let mut tasks = Tasks::new();
     let mut asking = Asks::Open;
+    let mut hand = Hand::None;
     let ended = loop {
         // First in the pass, so what the controller asked before the first wake (the tree's first read, and with it a
         // reopened session's card) does not wait for a key.
         let mut lend = Lend {
             input: &input,
-            keys: &mut keys,
-            clock: &clock,
-            editing,
+            hand: &mut hand,
         };
         if let Err(error) = act(
             &mut controller,
@@ -546,19 +595,22 @@ async fn chat(
                         (session.id(), replay)
                     })), now),
                     Some(Ok(Done::Edited(outcome))) => {
-                        // The instant is taken before the terminal is: a key read after the input thread resumes is later than it.
-                        let now = clock.now();
-                        match terminal.take_back() {
-                            Ok(())
-                            | Err(Handover::NotHandedOver | Handover::NotHeld | Handover::OnAltScreen) => {}
-                            Err(Handover::Terminal(error)) => break Err(ChatError::Terminal(error)),
+                        // The terminal first, the input thread after: what the thread reads from here is read in the chat's
+                        // terminal, and the terminal's answers to the modes just set are among it.
+                        hand = Hand::None;
+                        if let Err(error) = take_back(&mut terminal, &input, &outcome) {
+                            break Err(error);
                         }
-                        input.resume();
                         controller.wake(Wake::Edited { outcome, size: term::size().ok() }, now);
                     }
                     // Nothing aborts a task while the loop runs: a join error is a task that failed inside.
                     Some(Err(error)) => break Err(ChatError::Task(error)),
                     None => {}
+                }
+            },
+            parked = input.parked(), if matches!(hand, Hand::Parking(_)) => {
+                if let Err(error) = parked_for_editor(parked, &mut hand, &mut terminal, &mut tasks, editing) {
+                    break Err(error);
                 }
             },
             () = sleep(wait.unwrap_or_default()), if wait.is_some() => controller.wake(Wake::Timer, clock.now()),
@@ -570,7 +622,7 @@ async fn chat(
     drop(tasks);
     let last = controller.finish();
     let given = terminal.give_back(&last).map_err(ChatError::Terminal);
-    // Closed first, so the input thread is never left blocked on a full queue while it is joined.
+    // Closed first, so the input thread is never left blocked on a full queue when it is stopped.
     keys.close();
     input.stop();
     let exit = ended?;
@@ -648,88 +700,133 @@ fn act(
                 let saved = saved.clone();
                 tasks.spawn(async move { Done::Made(make(&saved).await) });
             }
-            Action::Bytes(bytes) => terminal.write(&bytes).map_err(ChatError::Terminal)?,
+            Action::Bytes(written) => terminal
+                .write(written.bytes())
+                .map_err(ChatError::Terminal)?,
+            Action::Tell(word) => tell(lend, tasks, word),
             Action::Edit { given, line, erase } => {
-                if hand_over(terminal, lend, tasks, controller, &erase)? {
-                    let (dir, stem) = (
-                        lend.editing.dir.clone(),
-                        format!("tongs-{}", lend.editing.pid),
-                    );
-                    tasks.spawn(async move {
-                        Done::Edited(editor::session(&Spawn, &line, dir, stem, given).await)
-                    });
-                }
+                // The input thread stops reading first; the terminal is handed over when it has.
+                lend.input.ask();
+                lend.hand.ask(Pending { given, line, erase });
             }
         }
     }
     Ok(())
 }
 
-/// What handing the terminal over needs besides the terminal and the tasks.
-struct Lend<'a> {
-    /// The input thread, parked while the editor has the terminal.
-    input: &'a Input,
-    /// The queue the input thread sends into. It is drained while the thread is asked to park: a thread blocked in a send
-    /// to a full queue only reaches its checkpoint when the loop, which waits for it, takes a message.
-    keys: &'a mut mpsc::Receiver<Read>,
-    /// The clock the messages taken that way are stamped by.
-    clock: &'a Clock,
-    /// The person's editor and where its file goes.
-    editing: &'a Editing,
+/// Tells the editor `word`. With the editor out it is sent to the task that runs it (a word for an editor that ended
+/// already is what the word wanted). With the editor only asked for and the input thread not yet stopped, the request is
+/// withdrawn: the thread reads again, the editor is never started, and its end is an editor session that came back at
+/// once.
+fn tell(lend: &mut Lend<'_>, tasks: &mut Tasks, word: Word) {
+    match &*lend.hand {
+        Hand::Out(words) => {
+            // R4 reason: the run of the editor ended, and a word for it is what its end already answers.
+            words.send(word).ok();
+        }
+        Hand::Parking(_) => {
+            *lend.hand = Hand::None;
+            lend.input.withdraw();
+            let outcome = Outcome::Unavailable {
+                reason: "the chat was asked to end before the terminal was handed over".to_owned(),
+            };
+            tasks.spawn(async move { Done::Edited(outcome) });
+        }
+        Hand::None => {}
+    }
 }
 
-/// Hands the terminal over for the editor: the UI's region is off the screen already (the controller's bytes, `erase`),
-/// the modes are undone ([`Terminal::hand_over`]), then the input thread is parked, in that order, so that when the
-/// editor starts nothing of the chat's is on the screen or reads the keys. A hand-over the terminal refuses by name (not
-/// held, on the alternate screen) is not the chat's end: it is an editor session that came back at once, `File`, and
-/// the controller says so.
+/// How the editor that ended with `outcome` parted from the terminal: by itself unless a signal ended it or its end is
+/// not known.
+const fn parting(outcome: &Outcome) -> Parting {
+    match outcome {
+        Outcome::Killed { .. } => Parting::Abrupt,
+        Outcome::Replaced(_)
+        | Outcome::Unchanged
+        | Outcome::Empty
+        | Outcome::TooLarge { .. }
+        | Outcome::NotText
+        | Outcome::Failed { .. }
+        | Outcome::NotStarted { .. }
+        | Outcome::File { .. }
+        | Outcome::Unavailable { .. } => Parting::Clean,
+    }
+}
+
+/// The input thread answered the request to stop reading: the terminal is handed over and the editor started. A thread
+/// that ended instead (its reader failed) is the chat's end.
 ///
 /// # Errors
 ///
-/// [`ChatError::Terminal`] when the terminal failed, which has given it back; [`ChatError::Input`] when the input
-/// thread has ended or failed.
+/// [`ChatError::Input`] when the thread ended; [`ChatError::Terminal`] as [`hand_over`] has it.
+fn parked_for_editor(
+    answer: Parked,
+    hand: &mut Hand,
+    terminal: &mut Terminal,
+    tasks: &mut Tasks,
+    editing: &Editing,
+) -> Result<(), ChatError> {
+    match answer {
+        Parked::Yes(stopped) => {
+            if let Hand::Parking(pending) = mem::replace(hand, Hand::None) {
+                *hand = hand_over(terminal, tasks, editing, pending, stopped)?;
+            }
+            Ok(())
+        }
+        Parked::Ended => Err(ChatError::Input(std::io::Error::other(
+            "the input thread ended",
+        ))),
+    }
+}
+
+/// The editor ended with `outcome`: the terminal is taken back, then the input thread resumed. A terminal that was not
+/// handed over (the hand-over was refused or withdrawn) has nothing to take back.
+///
+/// # Errors
+///
+/// [`ChatError::Terminal`] when the terminal failed, which has given it back.
+fn take_back(terminal: &mut Terminal, input: &Input, outcome: &Outcome) -> Result<(), ChatError> {
+    let back = terminal
+        .take_back(parting(outcome))
+        .map_err(ChatError::Terminal)?;
+    input.resume(back);
+    Ok(())
+}
+
+/// Hands the terminal over for the editor, the input thread having stopped reading: the UI's region is taken off the
+/// screen, the modes are undone and raw mode left ([`Terminal::hand_over`]), and the editor is started on its own task,
+/// where the chat's words reach it. A hand-over the terminal refuses by name (not held, on the alternate screen) is not
+/// the chat's end: it is an editor session that came back at once, `Unavailable` (`edit_unavailable`), and the
+/// controller says so.
+///
+/// # Errors
+///
+/// [`ChatError::Terminal`] when the terminal failed, which has given it back.
 fn hand_over(
     terminal: &mut Terminal,
-    lend: &mut Lend<'_>,
     tasks: &mut Tasks,
-    controller: &mut Controller,
-    erase: &[u8],
-) -> Result<bool, ChatError> {
-    match terminal.hand_over(erase) {
+    editing: &Editing,
+    pending: Pending,
+    stopped: Stopped,
+) -> Result<Hand, ChatError> {
+    let Pending { given, line, erase } = pending;
+    match terminal.hand_over(stopped, &erase) {
         Ok(()) => {}
         Err(Handover::Terminal(error)) => return Err(ChatError::Terminal(error)),
         Err(refused @ (Handover::NotHeld | Handover::NotHandedOver | Handover::OnAltScreen)) => {
-            let outcome = Outcome::File {
-                what: "handing the terminal over to the editor",
+            let outcome = Outcome::Unavailable {
                 reason: refused.to_string(),
             };
             tasks.spawn(async move { Done::Edited(outcome) });
-            return Ok(false);
+            return Ok(Hand::None);
         }
     }
-    loop {
-        match lend.input.park_within(PARK_STEP) {
-            Some(Parked::Yes) => return Ok(true),
-            Some(Parked::Ended) => {
-                return Err(ChatError::Input(std::io::Error::other(
-                    "the input thread ended",
-                )));
-            }
-            None => match lend.keys.try_recv() {
-                Ok(Ok(Stamped { message, at })) => {
-                    let at = lend.clock.mono_at(at);
-                    controller.wake(Wake::Input { message, at }, lend.clock.now());
-                }
-                Ok(Err(error)) => return Err(ChatError::Input(error)),
-                Err(mpsc::error::TryRecvError::Empty) => {}
-                Err(mpsc::error::TryRecvError::Disconnected) => {
-                    return Err(ChatError::Input(std::io::Error::other(
-                        "the input thread ended",
-                    )));
-                }
-            },
-        }
-    }
+    let (words, mut heard) = mpsc::unbounded_channel();
+    let (dir, holder) = (editing.dir.clone(), editing.holder);
+    tasks.spawn(async move {
+        Done::Edited(editor::session(&Spawn, &line, dir, holder, given, &mut heard).await)
+    });
+    Ok(Hand::Out(words))
 }
 
 mod grace;

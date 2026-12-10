@@ -422,6 +422,40 @@ fn a_turn_ends_and_a_card_shows_each_call_the_person_back_only_when_the_window_i
 }
 
 #[test]
+fn the_editor_s_return_reads_the_window_as_seen_until_the_next_focus_report() {
+    // Focus reports are off while the editor is out: a window last reported lost is not known to be lost at the return.
+    // The control is the same turn with no editor: it rings.
+    let control = {
+        let mut s = running();
+        reduce(&mut s, Msg::Focus { focused: false });
+        notices(&event(&mut s, UiEvent::TurnEnded { stop: Stop::Done }))
+    };
+    assert_eq!(
+        control,
+        vec![Notice::TurnEnded],
+        "premise: a lost window rings"
+    );
+    let mut s = running();
+    reduce(&mut s, Msg::Focus { focused: false });
+    reduce(&mut s, Msg::Key(Key::ctrl('g')));
+    edited(&mut s, Edited::Unchanged);
+    assert_eq!(
+        notices(&event(&mut s, UiEvent::TurnEnded { stop: Stop::Done })),
+        Vec::<Notice>::new(),
+        "after the editor the window is seen: nothing rings"
+    );
+    let mut s = running();
+    reduce(&mut s, Msg::Key(Key::ctrl('g')));
+    edited(&mut s, Edited::Unchanged);
+    reduce(&mut s, Msg::Focus { focused: false });
+    assert_eq!(
+        notices(&event(&mut s, UiEvent::TurnEnded { stop: Stop::Done })),
+        vec![Notice::TurnEnded],
+        "and the next report that says it is lost is believed"
+    );
+}
+
+#[test]
 fn a_card_rings_once_while_the_person_is_away_and_again_after_a_turn_end_or_regained_focus() {
     let second_card = || UiEvent::ApprovalRequested {
         id: 8,

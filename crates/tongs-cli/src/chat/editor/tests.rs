@@ -5,6 +5,11 @@ use std::sync::Mutex;
 use super::*;
 use crate::app::tests::dir::TempDir;
 
+/// What the chat tells an editor that is not told anything: the sender is kept so the editor's end of it stays open.
+fn silence() -> (mpsc::UnboundedSender<Word>, Words) {
+    mpsc::unbounded_channel()
+}
+
 fn words(value: &str) -> Vec<String> {
     let line = CommandLine::split(value)
         .expect("the value can be read")
@@ -156,7 +161,12 @@ impl Scripted {
 }
 
 impl Run for Scripted {
-    async fn run(&self, _line: &CommandLine, file: &Path) -> Result<Ended, NotStarted> {
+    async fn run(
+        &self,
+        _line: &CommandLine,
+        file: &Path,
+        _words: &mut Words,
+    ) -> Result<Ended, NotStarted> {
         self.saw.lock().expect("lock").push(file.to_path_buf());
         (self.act)(file)
     }
@@ -174,12 +184,14 @@ fn session_of(run: &Scripted, given: &str) -> (Outcome, TempDir, PathBuf) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
+    let (_told, mut words) = silence();
     let outcome = runtime.block_on(session(
         run,
         &line(),
         dir.path().join("tmp"),
-        "tongs-1".to_owned(),
+        Holder::fixed(1),
         given.to_owned(),
+        &mut words,
     ));
     let file = run
         .saw
@@ -370,12 +382,14 @@ fn a_folder_that_cannot_be_made_is_a_named_outcome_and_runs_no_editor() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
+    let (_told, mut words) = silence();
     let outcome = runtime.block_on(session(
         &run,
         &line(),
         blocker,
-        "tongs-1".to_owned(),
+        Holder::fixed(1),
         "x".to_owned(),
+        &mut words,
     ));
     assert!(matches!(outcome, Outcome::File { .. }), "{outcome:?}");
     assert!(
@@ -390,8 +404,8 @@ fn the_file_is_private_and_so_is_its_folder_and_a_name_that_is_taken_is_skipped(
     use std::os::unix::fs::PermissionsExt as _;
     let dir = TempDir::new("editor-modes");
     let folder = dir.path().join("tmp");
-    let first = Scratch::create(&folder, "tongs-7", "a").expect("made");
-    let second = Scratch::create(&folder, "tongs-7", "b").expect("the next name");
+    let first = Scratch::create(&folder, Holder::fixed(7), "a").expect("made");
+    let second = Scratch::create(&folder, Holder::fixed(7), "b").expect("the next name");
     assert_ne!(
         first.path(),
         second.path(),
@@ -399,6 +413,11 @@ fn the_file_is_private_and_so_is_its_folder_and_a_name_that_is_taken_is_skipped(
     );
     let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
     assert_eq!(mode(first.path()), 0o600, "the file");
+    assert_eq!(
+        mode(&first.path().with_extension("lock")),
+        0o600,
+        "and the lock beside it"
+    );
     assert_eq!(mode(&folder), 0o700, "the folder");
     assert_eq!(fs::read_to_string(first.path()).expect("read"), "a\n");
     let (one, two) = (first.path().to_path_buf(), second.path().to_path_buf());
@@ -415,7 +434,12 @@ fn a_dropped_session_removes_its_file() {
     // The editor never ends: the future is dropped while it waits, as a quit that kills the task does.
     struct Never(tokio::sync::mpsc::UnboundedSender<PathBuf>);
     impl Run for Never {
-        async fn run(&self, _line: &CommandLine, file: &Path) -> Result<Ended, NotStarted> {
+        async fn run(
+            &self,
+            _line: &CommandLine,
+            file: &Path,
+            _words: &mut Words,
+        ) -> Result<Ended, NotStarted> {
             self.0.send(file.to_path_buf()).expect("the test listens");
             std::future::pending().await
         }
@@ -429,12 +453,14 @@ fn a_dropped_session_removes_its_file() {
     runtime.block_on(async {
         let never = Never(started);
         let command = line();
+        let (_told, mut words) = silence();
         let mut waiting = std::pin::pin!(session(
             &never,
             &command,
             folder.clone(),
-            "tongs-3".to_owned(),
-            "x".to_owned()
+            Holder::fixed(3),
+            "x".to_owned(),
+            &mut words
         ));
         tokio::select! {
             outcome = &mut waiting => panic!("the editor never ends, but the session did: {outcome:?}"),
@@ -447,4 +473,239 @@ fn a_dropped_session_removes_its_file() {
     // The future was dropped at the end of the block, the editor not ended.
     let left: Vec<_> = fs::read_dir(&folder).expect("the folder").collect();
     assert!(left.is_empty(), "the file is gone: {left:?}");
+}
+
+// What names a session's files, and the lock that tells a live chat's from a dead one's.
+
+/// A holder's token as it is written in a name.
+fn token(n: u8) -> String {
+    Holder::fixed(n).token().to_string()
+}
+
+/// Makes the files a dead chat's session `n` leaves: the text, the lock (not held), and what vim and a backup make.
+fn leave(folder: &Path, n: u8) -> Vec<PathBuf> {
+    let stem = Stem::new(Holder::fixed(n), 0);
+    fs::create_dir_all(folder).expect("the folder");
+    stem.names()
+        .into_iter()
+        .map(|name| {
+            let path = folder.join(name);
+            fs::write(&path, "the prompt text a dead chat held").expect("a leftover");
+            path
+        })
+        .collect()
+}
+
+#[test]
+fn every_name_a_session_may_have_leads_back_to_its_stem_and_no_other_name_does() {
+    for n in [0_u32, 7, 4_000_000_000] {
+        let stem = Stem::new(Holder::fixed(5), n);
+        let names = stem.names();
+        assert_eq!(names.len(), 4, "the file, what an editor derives, the lock");
+        assert_eq!(names.last(), Some(&stem.lock()), "the lock is last");
+        for name in names {
+            assert_eq!(Stem::of(&name), Some(stem.clone()), "{name}");
+        }
+    }
+    // A token with letters, so that its upper-case form is another name.
+    let t = token(0xab);
+    for foreign in [
+        "notes.md".to_owned(),
+        "tongs-1-0.md".to_owned(),
+        format!("tongs-{t}-x.md"),
+        format!("tongs-{t}-.md"),
+        format!("tongs-{t}.md"),
+        format!("tongs-{t}-0.txt"),
+        format!("tongs-{t}-0.md.bak"),
+        format!("tongs-{t}-0.md.orig"),
+        format!(".tongs-{t}-0.md"),
+        format!("tongs-{}-0.md", t.to_uppercase()),
+        format!("tongs-{t}0-0.md"),
+        ".swp".to_owned(),
+        "x.lock".to_owned(),
+        "~".to_owned(),
+    ] {
+        assert_eq!(Stem::of(&foreign), None, "{foreign} is no name of ours");
+    }
+}
+
+#[test]
+fn a_sweep_removes_the_files_of_a_session_nobody_holds_with_what_an_editor_made_from_the_name_and_nothing_else()
+ {
+    let dir = TempDir::new("editor-sweep");
+    let folder = dir.path().join("tmp");
+    let dead = leave(&folder, 1);
+    let t = token(1);
+    // A name that is not derived from ours, a name that is nobody's, and a folder named like a file.
+    let keep: Vec<PathBuf> = [
+        "notes.md".to_owned(),
+        format!("tongs-{t}-0.md.orig"),
+        format!(".tongs-{t}-0.md.swo"),
+        "tongs-x-0.md".to_owned(),
+    ]
+    .into_iter()
+    .map(|name| dir.write(&format!("tmp/{name}"), "someone's"))
+    .collect();
+    sweep(&folder);
+    for path in &dead {
+        assert!(!path.exists(), "{path:?} was a dead chat's and is removed");
+    }
+    for path in &keep {
+        assert!(path.exists(), "{path:?} is not one of ours and stays");
+    }
+}
+
+#[test]
+fn a_session_whose_lock_is_held_is_left_alone_and_one_whose_lock_is_gone_is_removed() {
+    let dir = TempDir::new("editor-sweep-live");
+    let folder = dir.path().join("tmp");
+    // A live chat's session (its Scratch holds the lock), and a dead chat's beside it.
+    let live = Scratch::create(&folder, Holder::fixed(2), "mine").expect("made");
+    let swap = live.path().with_file_name(format!(
+        ".{}.swp",
+        live.path().file_name().expect("a name").to_string_lossy()
+    ));
+    fs::write(&swap, "vim's swap").expect("a swap");
+    let dead = leave(&folder, 3);
+    sweep(&folder);
+    assert!(
+        live.path().exists() && swap.exists(),
+        "a live session's files are not swept"
+    );
+    assert!(
+        dead.iter().all(|path| !path.exists()),
+        "and a dead one's are"
+    );
+    let lock = live.path().with_extension("lock");
+    assert!(lock.exists(), "the live lock stays");
+    let text = live.path().to_path_buf();
+    drop(live);
+    assert!(
+        !text.exists() && !swap.exists() && !lock.exists(),
+        "a session that ends removes its file, what the editor made from its name, and its lock"
+    );
+    assert!(
+        fs::read_dir(&folder).expect("the folder").next().is_none(),
+        "nothing is left in the folder"
+    );
+}
+
+#[test]
+fn files_without_a_lock_file_cannot_belong_to_a_live_session_and_are_swept() {
+    let dir = TempDir::new("editor-sweep-nolock");
+    let folder = dir.path().join("tmp");
+    let files = leave(&folder, 4);
+    let lock = files.last().expect("the lock").clone();
+    fs::remove_file(&lock).expect("the lock is gone");
+    sweep(&folder);
+    assert!(
+        files.iter().all(|path| !path.exists()),
+        "a session makes its lock first and removes it last: files with none are a dead one's"
+    );
+}
+
+#[test]
+fn an_editor_that_saves_by_renaming_a_new_file_over_the_old_does_not_make_a_live_session_look_dead()
+{
+    // vim's default: the file written is a new one under the same name. A lock on the text file would be left on the
+    // old file; the lock beside it is not.
+    let dir = TempDir::new("editor-sweep-rename");
+    let folder = dir.path().join("tmp");
+    let live = Scratch::create(&folder, Holder::fixed(6), "draft").expect("made");
+    let replacement = folder.join("saved-by-the-editor");
+    fs::write(&replacement, "new text\n").expect("written");
+    fs::rename(&replacement, live.path()).expect("renamed over");
+    sweep(&folder);
+    assert_eq!(
+        fs::read_to_string(live.path()).expect("the file is still there"),
+        "new text\n",
+        "the sweep of another chat's start finds the lock held and leaves the editor's file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_lock_is_let_go_when_its_guard_ends_even_while_a_child_holds_a_copy_of_the_open_file() {
+    let dir = TempDir::new("editor-lock-name");
+    let path = dir.path().join("x.lock");
+    let lock = Lock::take(path.clone())
+        .expect("made")
+        .expect("the name is free");
+    // A child forked meanwhile holds a copy of the descriptor until it execs: a duplicate shares the lock as it does.
+    let copy = lock.file.try_clone().expect("a copy of the open file");
+    let probe = File::open(&path).expect("another open of the lock");
+    assert!(
+        matches!(probe.try_lock(), Err(TryLockError::WouldBlock)),
+        "the lock is held while the guard lives"
+    );
+    drop(lock);
+    assert!(!path.exists(), "the file went with the guard");
+    assert!(
+        probe.try_lock().is_ok(),
+        "the lock went with the guard, not with the last copy of the file"
+    );
+    drop(copy);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_whose_name_no_longer_leads_to_its_file_is_not_the_session_s() {
+    let dir = TempDir::new("editor-lock-identity");
+    let path = dir.path().join("x.lock");
+    let file = open_new(&path).expect("made");
+    assert!(names_it(&file, &path).expect("read"), "the file it names");
+    fs::remove_file(&path).expect("removed by a sweep");
+    assert!(
+        !names_it(&file, &path).expect("read"),
+        "the name leads nowhere: a sweep took the file before it was locked"
+    );
+    fs::write(&path, "another file").expect("a new file under the name");
+    assert!(!names_it(&file, &path).expect("read"), "or to another file");
+}
+
+#[test]
+fn a_lock_a_sweep_holds_is_not_taken_and_the_next_name_is_tried() {
+    let dir = TempDir::new("editor-lock-swept");
+    let folder = dir.path().join("tmp");
+    fs::create_dir_all(&folder).expect("the folder");
+    // A sweep that opened the new lock file and holds it: the session has to take the next name.
+    let first = folder.join(Stem::new(Holder::fixed(9), 0).lock());
+    let sweeper = open_new(&first).expect("made");
+    sweeper.try_lock().expect("the sweep holds it");
+    let made = Scratch::create(&folder, Holder::fixed(9), "x").expect("made under the next name");
+    assert!(
+        made.path()
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with("-1.md")),
+        "the first name is taken: {:?}",
+        made.path()
+    );
+}
+
+#[test]
+fn only_the_signals_that_end_a_chat_are_passed_on_to_the_editor() {
+    assert_eq!(Passed::of(Exit::Terminated), Some(Passed::Terminate));
+    assert_eq!(Passed::of(Exit::HungUp), Some(Passed::HangUp));
+    assert_eq!(Passed::of(Exit::Quit), Some(Passed::Quit));
+    assert_eq!(
+        Passed::of(Exit::Interrupted),
+        None,
+        "an interrupt is the editor's: the terminal sent it to the editor itself"
+    );
+    assert_eq!(Passed::of(Exit::Ok), None, "and a quit is no signal");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_lock_file_is_closed_on_exec_so_an_editor_never_holds_the_session_s_lock() {
+    use rustix::io::{FdFlags, fcntl_getfd};
+    let dir = TempDir::new("editor-cloexec");
+    let lock = Lock::take(dir.path().join("x.lock"))
+        .expect("made")
+        .expect("the name is free");
+    let flags = fcntl_getfd(&lock.file).expect("the descriptor's flags");
+    assert!(
+        flags.contains(FdFlags::CLOEXEC),
+        "a child that execs does not keep the descriptor, and with it the lock: {flags:?}"
+    );
 }

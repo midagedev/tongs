@@ -397,8 +397,10 @@ pub(crate) fn chat(
     let editing = editor::Editing {
         editor: editor::Editor::of(env("VISUAL"), env("EDITOR")),
         dir: state.join(EDITOR_DIR),
-        pid: holder.pid(),
+        holder,
     };
+    // What an earlier chat that was killed left in that folder (its files' locks are let go): the prompt text it held.
+    editor::sweep(&editing.dir);
     let shell = ShellConfig {
         env: shell_env(env),
         ..ShellConfig::default()
@@ -409,27 +411,15 @@ pub(crate) fn chat(
         let store = Arc::new(DirStore::new(&journal, holder));
         let ids = RandomIds::new().map_err(Failure::Ids)?;
         let (asks_sent, asks) = mpsc::channel(ASKS);
-        let mut harness = HarnessConfig::new(Arc::clone(&store) as _, Arc::new(ids))
+        let harness = HarnessConfig::new(Arc::clone(&store) as _, Arc::new(ids))
             .engine(Arc::new(engine))
             .facts(engine_id.clone(), facts)
             .fact_store(Arc::clone(&store) as _);
-        let mut names = Vec::new();
-        if !args.no_tools {
-            let registry =
-                Toolbox::builtin_registry(SchemaSubset::BLOOMERY).map_err(Failure::Tools)?;
-            names = registry
-                .specs()
-                .map(|spec| spec.name().as_str().to_owned())
-                .collect();
-            harness = harness.tools(
-                Toolset::new(
-                    registry,
-                    Arc::new(approver::TerminalApprover::new(asks_sent)),
-                    Arc::new(LocalExecutor::default()),
-                )
-                .shell(shell),
-            );
-        }
+        let (harness, names) = if args.no_tools {
+            (harness, Vec::new())
+        } else {
+            with_tools(harness, shell, asks_sent)?
+        };
         let harness = Harness::new(harness).map_err(Failure::Config)?;
         let (session, replay, began) = start.begin(&harness, &engine_id, names.clone()).await?;
         let first = session.id();
@@ -478,6 +468,26 @@ pub(crate) fn chat(
     let resume = Resume::after(id, first, placed, &placement, Shell::HOST);
     writeln!(out, "{resume}").map_err(Failure::Output)?;
     exit.map_err(Failure::Chat)
+}
+
+/// `harness` with the built-in tools, whose approvals the person answers through `asks`, and the tools' names.
+fn with_tools(
+    harness: HarnessConfig,
+    shell: ShellConfig,
+    asks: mpsc::Sender<approver::Ask>,
+) -> Result<(HarnessConfig, Vec<String>), Failure> {
+    let registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).map_err(Failure::Tools)?;
+    let names = registry
+        .specs()
+        .map(|spec| spec.name().as_str().to_owned())
+        .collect();
+    let toolset = Toolset::new(
+        registry,
+        Arc::new(approver::TerminalApprover::new(asks)),
+        Arc::new(LocalExecutor::default()),
+    )
+    .shell(shell);
+    Ok((harness.tools(toolset), names))
 }
 
 /// What the UI looks like on the terminal this process has: refused by name when standard input and output are not both

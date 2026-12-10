@@ -77,6 +77,7 @@
 //!   counts or without.
 
 mod job;
+mod lending;
 
 use std::mem;
 
@@ -97,9 +98,11 @@ use self::job::{
     Run, Shows, Start, Then, Waiting, Want,
 };
 use self::job::{Drafted, Place, Typed, drafted};
+pub(crate) use self::lending::Written;
+use self::lending::{Lending, Told};
 use super::Began;
 use super::approver::Ask;
-use super::editor::{CommandLine, Editor, Outcome};
+use super::editor::{CommandLine, Editor, Outcome, Passed, Word};
 use super::keys::{self, Facts, Picked, Route, TreeKey};
 use super::listing::Listing;
 use super::map::{Mapper, Now, move_read_event, refusal_of};
@@ -177,10 +180,14 @@ pub(crate) enum Action {
     /// Make a new session in this folder in place of the one open now (`/new`), with the project file read as a new chat
     /// reads it; its transcript is empty.
     New,
-    /// Write these bytes outside a frame: the bell, a clipboard copy.
-    Bytes(Vec<u8>),
+    /// Write these bytes outside a frame: the bell, a clipboard copy. Never made while the editor has the terminal
+    /// ([`Written`]).
+    Bytes(Written),
+    /// Tell the editor that has the terminal what the chat was asked: pass on the signal, or kill it.
+    Tell(Word),
     /// Hand the terminal to the person's editor on `given`: write `erase` (the live region taken off the screen), undo the
-    /// terminal's modes, park the input thread, and run `line` on a file holding `given`; its end is [`Wake::Edited`].
+    /// terminal's modes, and run `line` on a file holding `given`, once the input thread has stopped reading; its end is
+    /// [`Wake::Edited`].
     Edit {
         /// What the composer held: the file's text.
         given: String,
@@ -203,6 +210,7 @@ impl Action {
             | Action::Open { .. }
             | Action::New
             | Action::Bytes(_)
+            | Action::Tell(_)
             | Action::Edit { .. } => false,
         }
     }
@@ -390,20 +398,6 @@ impl Wake {
     }
 }
 
-/// Whom the terminal belongs to: the chat, or the person's editor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lending {
-    /// The chat draws on it and reads its keys. A key or a paste the input thread read before this instant (the runtime's
-    /// clock) is from before the editor's return, whenever the loop takes it, and is dropped.
-    Ours {
-        /// The instant the editor's return was taken at.
-        typed_after: Mono,
-    },
-    /// The editor has it: no frame is drawn, no tick is asked for, no key or paste is taken, an interrupt signal is the
-    /// editor's (the terminal sent it to the editor too), and the chat does not end until the editor has.
-    Lent,
-}
-
 /// The chat's state and rules.
 #[derive(Debug)]
 pub(crate) struct Controller {
@@ -455,9 +449,7 @@ impl Controller {
             home: None,
             current: None,
             sent: None,
-            terminal: Lending::Ours {
-                typed_after: Mono(0),
-            },
+            terminal: Lending::Ours,
             editor: Editor::Unset,
             notify: Notify::default(),
             notices: Vec::new(),
@@ -608,25 +600,47 @@ impl Controller {
             Wake::Listed(result) => self.listed(result),
             Wake::Opened(result) => self.opened(result),
             Wake::Made(result) => self.made(result),
-            Wake::Edited { outcome, size } => self.edited(outcome, size, now.mono),
+            Wake::Edited { outcome, size } => self.edited(outcome, size),
         }
     }
 
     /// A signal asked the chat to end. While the editor has the terminal an interrupt is the editor's (the terminal sent
     /// it to the whole foreground group, the editor included), so it ends nothing here; any other signal is asked of
-    /// the chat itself, and the chat ends once the editor has ([`Controller::ending`]).
+    /// the chat itself, and the chat ends once the editor has ([`Controller::ending`]). The editor is told, so that it
+    /// does: the first such signal is passed on to it, and the next one, while it is still out, kills it. No clock
+    /// decides when a person's second signal comes.
     fn signal(&mut self, exit: Exit) {
         match (self.terminal, exit) {
-            (Lending::Lent, Exit::Interrupted) => {}
-            (Lending::Lent | Lending::Ours { .. }, _) => self.quit(exit),
+            (Lending::Lent(_), Exit::Interrupted) => {}
+            (Lending::Lent(told), exit) => {
+                self.quit(exit);
+                self.tell(told, exit);
+            }
+            (Lending::Ours, exit) => self.quit(exit),
         }
     }
 
-    /// The editor the composer was lent to ended ([`Action::Edit`]): the terminal is the chat's again, what the person
-    /// typed before this instant is not, and the UI is told what came back: the new text, the old text and why it stays,
-    /// or that nothing changed. The size is applied first, so what is drawn next fits the terminal as it is.
-    fn edited(&mut self, outcome: Outcome, size: Option<(u16, u16)>, at: Mono) {
-        self.terminal = Lending::Ours { typed_after: at };
+    /// Tells the editor what the chat was asked to end by (`exit`), as far as `told` says it was told: the signal
+    /// itself the first time, a kill after. An exit that is no signal to pass on tells nothing.
+    fn tell(&mut self, told: Told, exit: Exit) {
+        let word = match (told, Passed::of(exit)) {
+            (Told::Nothing, Some(passed)) => {
+                self.terminal = Lending::Lent(Told::Passed);
+                Word::Pass(passed)
+            }
+            (Told::Passed, Some(_)) => Word::Kill,
+            (Told::Nothing | Told::Passed, None) => return,
+        };
+        self.actions.push(Action::Tell(word));
+    }
+
+    /// The editor the composer was lent to ended ([`Action::Edit`]): the terminal is the chat's again, and the UI is told
+    /// what came back: the new text, the old text and why it stays, or that nothing changed. The size is applied first,
+    /// so what is drawn next fits the terminal as it is. Everything the input thread read before the editor started was
+    /// taken while the terminal was lent, so none of it is waiting: the loop takes the keys' queue before the tasks' end
+    /// (a biased select), and the thread reads nothing between its park and the return.
+    fn edited(&mut self, outcome: Outcome, size: Option<(u16, u16)>) {
+        self.terminal = Lending::Ours;
         if let Some((cols, rows)) = size {
             drop(self.ui.apply(Msg::Resize { cols, rows }));
         }
@@ -644,7 +658,7 @@ impl Controller {
             Ok(line) => {
                 let line = line.clone();
                 let erase = self.ui.suspend();
-                self.terminal = Lending::Lent;
+                self.terminal = Lending::Lent(Told::Nothing);
                 self.actions.push(Action::Edit {
                     given: text,
                     line,
@@ -655,18 +669,24 @@ impl Controller {
         }
     }
 
-    /// Whether `typed` is a key or a paste of the editor's time: read while the editor has the terminal, or before the
-    /// instant it came back (what the input thread had read when it was parked, which the loop takes later). It is not the
-    /// person's to the chat, and is dropped.
+    /// Whether `typed` is a key or a paste of the editor's time: taken while the editor has the terminal (what the input
+    /// thread sent before it was parked, and the keys that were typed after the one that asked for the editor). It is not
+    /// the person's to the chat, and is dropped.
     fn is_editors(&self, typed: &Typed) -> bool {
         match (&typed.message, self.terminal) {
-            (Msg::Key(_) | Msg::Paste { .. }, Lending::Lent) => true,
-            (Msg::Key(_) | Msg::Paste { .. }, Lending::Ours { typed_after }) => {
-                typed.at < typed_after
-            }
+            (Msg::Key(_) | Msg::Paste { .. }, Lending::Lent(_)) => true,
             (
+                Msg::Key(_)
+                | Msg::Paste { .. }
+                | Msg::Event(_)
+                | Msg::Resize { .. }
+                | Msg::Tick { .. }
+                | Msg::Focus { .. },
+                Lending::Ours,
+            )
+            | (
                 Msg::Event(_) | Msg::Resize { .. } | Msg::Tick { .. } | Msg::Focus { .. },
-                Lending::Lent | Lending::Ours { .. },
+                Lending::Lent(_),
             ) => false,
         }
     }
@@ -912,7 +932,7 @@ impl Controller {
     /// a turn that runs. A key that would send the text makes a new line where more text follows it and goes where none
     /// does, so what was typed stays in the composer, as a stopped turn's queue does; an Enter that goes so rings the
     /// bell, once, unless `rang` says the bell was rung for this hold already, so a held Enter never vanishes without a
-    /// sign. Quit keys and every key meant for the tree are not replayed.
+    /// sign; a held Ctrl-G, which opens no editor from a screen the person did not see, rings it the same way. Quit keys and every key meant for the tree are not replayed.
     fn draft(&mut self, waiting: Waiting, rang: bool) {
         let mut place = Place::Composer;
         let held: Vec<(Typed, Drafted)> = waiting
@@ -942,7 +962,10 @@ impl Controller {
                 Drafted::Text | Drafted::Cursor | Drafted::Terminal => self.apply(typed),
                 Drafted::Send => vanished |= self.held_enter(&typed, text_after),
                 Drafted::Interrupt => self.held_interrupt(typed),
-                Drafted::Dropped => {}
+                // A held Ctrl-G is dropped as it is when the hold is released ([`Controller::release`]): with a sign.
+                Drafted::Dropped => {
+                    vanished |= matches!(typed.message, Msg::Key(key) if opens_editor(key));
+                }
             }
         }
         if vanished && !rang {
@@ -1661,9 +1684,17 @@ impl Controller {
         }
     }
 
-    /// Rings the bell: a key the chat cannot act on now.
+    /// Asks the runtime to write `bytes` to the terminal outside a frame, unless the editor has it ([`Lending::write`]):
+    /// the one place [`Action::Bytes`] is made.
+    fn write(&mut self, bytes: Vec<u8>) {
+        if let Some(written) = self.terminal.write(bytes) {
+            self.actions.push(Action::Bytes(written));
+        }
+    }
+
+    /// Rings the bell: a key the chat cannot act on now. While the editor has the terminal there is none to ring.
     fn bell(&mut self) {
-        self.actions.push(Action::Bytes(b"\x07".to_vec()));
+        self.write(b"\x07".to_vec());
     }
 
     /// A request that means nothing at its turn: the bell, and what was typed behind it back as a draft.
@@ -1819,7 +1850,7 @@ impl Controller {
     pub(crate) fn frame(&mut self, now: Mono) -> Option<Vec<u8>> {
         // The editor has the screen: nothing is drawn, and what the UI holds (lines committed, a streaming tail) is drawn
         // by the first frame after its return.
-        if self.terminal == Lending::Lent {
+        if self.terminal.is_lent() {
             return None;
         }
         let now = self.local(now);
@@ -1837,8 +1868,8 @@ impl Controller {
     /// Milliseconds until a frame or a tick is due; `None` waits for input alone.
     pub(crate) fn wait(&self, now: Mono) -> Option<u64> {
         match self.terminal {
-            Lending::Lent => None,
-            Lending::Ours { .. } => self.pacer.wait(self.local(now), self.ui.tick_interval()),
+            Lending::Lent(_) => None,
+            Lending::Ours => self.pacer.wait(self.local(now), self.ui.tick_interval()),
         }
     }
 
@@ -1858,8 +1889,8 @@ impl Controller {
     pub(crate) fn ending(&self) -> Option<Exit> {
         match self.terminal {
             // The editor is the person's foreground program: the chat ends when it has, with the exit it was asked to.
-            Lending::Lent => None,
-            Lending::Ours { .. } => self.out.ending(),
+            Lending::Lent(_) => None,
+            Lending::Ours => self.out.ending(),
         }
     }
 
@@ -1888,7 +1919,7 @@ impl Controller {
                 Effect::OpenTree => self.tree_asked(),
                 Effect::NewSession => self.ask_for(Want::New),
                 Effect::Resume { session } => self.resume(session),
-                Effect::Copy { text } => self.actions.push(Action::Bytes(copy_to_clipboard(&text))),
+                Effect::Copy { text } => self.write(copy_to_clipboard(&text)),
                 Effect::Bell => self.bell(),
                 Effect::Notice(notice) => {
                     self.notices.push(notice);

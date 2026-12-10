@@ -164,6 +164,7 @@ impl Rig {
                     | Action::Open { .. }
                     | Action::New
                     | Action::Edit { .. }
+                    | Action::Tell(_)
                     | Action::Bytes(_) => {}
                 }
             }
@@ -1428,7 +1429,7 @@ const BELL: &[u8] = b"\x07";
 
 /// Whether the actions are the bell alone.
 fn rang(actions: &[Action]) -> bool {
-    matches!(actions, [Action::Bytes(bytes)] if bytes == BELL)
+    matches!(actions, [Action::Bytes(bytes)] if bytes.bytes() == BELL)
 }
 
 impl Rig {
@@ -3283,6 +3284,7 @@ fn branched_at(actions: &[Action]) -> Option<EntryId> {
         | Action::List { .. }
         | Action::Open { .. }
         | Action::Edit { .. }
+        | Action::Tell(_)
         | Action::New => None,
     })
 }
@@ -4272,7 +4274,7 @@ fn a_new_session_that_cannot_be_made_is_refused_and_what_was_typed_comes_back_as
     // silently before); nothing else is asked, and the session open stays as it is.
     let actions = rig.chat.actions();
     assert!(
-        matches!(actions.as_slice(), [Action::Bytes(bell)] if bell == b"\x07"),
+        matches!(actions.as_slice(), [Action::Bytes(bell)] if bell.bytes() == b"\x07"),
         "nothing more is asked but the one bell: the session open stays as it is: {actions:?}"
     );
     let text = rig.draw();
@@ -4419,7 +4421,7 @@ fn a_message_held_before_a_command_is_sent_and_the_command_stays_for_the_person(
     let actions = rig.chat.actions();
     // 2026-12-11: the kept-back `/quit` Enter has nothing after it and rings the bell once, after the message's send.
     assert!(
-        matches!(actions.as_slice(), [Action::Refresh { .. }, Action::Prompt { text, .. }, Action::Bytes(bell)] if text == "hello" && bell == b"\x07"),
+        matches!(actions.as_slice(), [Action::Refresh { .. }, Action::Prompt { text, .. }, Action::Bytes(bell)] if text == "hello" && bell.bytes() == b"\x07"),
         "the message is sent to the new session, and the command's vanished Enter rings once: {actions:?}"
     );
     assert_eq!(rig.chat.ending(), None, "the command did not run");
@@ -4530,7 +4532,7 @@ fn one_row(text: &str) -> String {
 /// The person's editor: Ctrl-G and `/edit` hand the terminal over and take it back, through the controller alone.
 mod editing {
     use super::*;
-    use crate::chat::editor::{CommandLine, Editor, Outcome, Unusable, Variable};
+    use crate::chat::editor::{CommandLine, Editor, Outcome, Passed, Unusable, Variable, Word};
 
     /// A rig whose person has the editor `ed`.
     fn rig() -> Rig {
@@ -4558,6 +4560,7 @@ mod editing {
                 | Action::List { .. }
                 | Action::Open { .. }
                 | Action::New
+                | Action::Tell(_)
                 | Action::Bytes(_) => None,
             })
     }
@@ -4616,11 +4619,22 @@ mod editing {
             None,
             "an interrupt is the editor's: the terminal sent it to the editor too"
         );
+        assert!(
+            rig.chat.actions().is_empty(),
+            "an interrupt is told to no one: the editor got it from the terminal"
+        );
         rig.signal(Exit::Terminated);
         assert_eq!(
             rig.chat.ending(),
             None,
             "any other signal waits for the editor to end"
+        );
+        assert!(
+            matches!(
+                rig.chat.actions().as_slice(),
+                [Action::Tell(Word::Pass(Passed::Terminate))]
+            ),
+            "and is passed on to the editor, so that it does end"
         );
         back(&mut rig, Outcome::Unchanged);
         assert_eq!(
@@ -4638,38 +4652,6 @@ mod editing {
         rig.signal(Exit::Interrupted);
         back(&mut rig, Outcome::Unchanged);
         assert_eq!(rig.chat.ending(), None);
-    }
-
-    #[test]
-    fn keys_the_input_thread_read_before_the_return_are_dropped_and_the_return_instant_is_the_first_that_counts()
-     {
-        let mut rig = rig();
-        rig.key(Key::ctrl('g'));
-        edit(&mut rig);
-        let returned = rig.now + 1_000;
-        // Read during the editor's time (while lent), taken later.
-        rig.read(Msg::Key(Key::char('a')), rig.now + 500);
-        rig.now = returned;
-        back(&mut rig, Outcome::Replaced("T".to_owned()));
-        // Read before the return instant but taken after it (the thread had them when it was parked).
-        rig.read(Msg::Key(Key::char('b')), returned - 1);
-        rig.read(
-            Msg::Paste {
-                text: "p".to_owned(),
-            },
-            returned - 1,
-        );
-        // Read at the return instant: the person's.
-        rig.read(Msg::Key(Key::char('c')), returned);
-        let text = rig.draw();
-        assert!(
-            text.contains("› Tc") || text.contains("Tc"),
-            "the text the editor brought, then only the key read at the return:\n{text}"
-        );
-        assert!(
-            !text.contains("Tb") && !text.contains("Tp"),
-            "nothing older got in:\n{text}"
-        );
     }
 
     #[test]
@@ -4844,6 +4826,184 @@ mod editing {
             "a Ctrl-G typed behind a session's opening opens no editor"
         );
     }
+
+    /// Ctrl-O with the list's read out, then Ctrl-G (which the list's hold lets through), an approval card, and the list
+    /// landing: the list cannot open over the card, which rings the bell. Returns what the chat asked of the runtime when
+    /// the list landed. `editor` says whether the Ctrl-G opens the editor (it does not when the person has none).
+    fn list_lands_over_a_card(with_editor: bool) -> (Rig, Vec<Action>) {
+        let mut rig = Rig::with_tree(Shown::default());
+        if with_editor {
+            rig.chat.editor(Editor::Set(
+                Variable::Editor,
+                CommandLine::split("ed").expect("readable").expect("a word"),
+            ));
+        }
+        rig.list();
+        if with_editor {
+            rig.key(Key::ctrl('g'));
+            assert!(
+                edit(&mut rig).is_some(),
+                "the Ctrl-G the list let through opens the editor"
+            );
+        }
+        // A run that was started before the Ctrl-O could be the person's (a message queued behind a read whose Enter
+        // was pressed first): its events arrive, and its tool's approval card with them.
+        rig.core(&Event::RunStarted {
+            how: RunStart::Prompt,
+            engine: engine(),
+        });
+        rig.core(&Event::TurnStarted { turn: 1 });
+        let (reply, _answer) = oneshot::channel();
+        rig.chat.ask(Ask { reply });
+        rig.core(&planned("c1", "ls"));
+        rig.core(&asked("c1", "ls"));
+        drop(rig.chat.actions());
+        rig.chat.listed(Ok(listing_of(&[3, 2])));
+        let actions = rig.chat.actions();
+        (rig, actions)
+    }
+
+    #[test]
+    fn a_list_that_lands_over_an_approval_card_while_the_editor_is_out_asks_nothing_of_the_terminal()
+     {
+        // The control: with no editor out the same landing rings the bell, so the path the review traced does produce
+        // one; with the editor out nothing is written to its terminal, and what is drawn waits for the return.
+        let (_, ours) = list_lands_over_a_card(false);
+        assert!(
+            rang(&ours),
+            "premise: a list that lands over a card rings the bell: {ours:?}"
+        );
+        let (mut rig, lent) = list_lands_over_a_card(true);
+        assert!(
+            !lent.iter().any(|action| matches!(action, Action::Bytes(_))),
+            "the bell is dropped while the editor has the terminal: {lent:?}"
+        );
+        assert_eq!(rig.chat.frame(Mono(rig.now)), None, "and no frame either");
+        back(&mut rig, Outcome::Unchanged);
+        assert_eq!(rig.chat.ending(), None, "the chat goes on after the return");
+    }
+
+    #[test]
+    fn every_byte_the_chat_asks_the_terminal_to_write_is_made_by_the_one_place_that_refuses_while_the_editor_has_it()
+     {
+        use super::super::lending::{Lending, Told};
+        assert!(
+            Lending::Ours.write(b"\x07".to_vec()).is_some(),
+            "the chat's own terminal takes a write"
+        );
+        assert!(
+            Lending::Lent(Told::Nothing)
+                .write(b"\x07".to_vec())
+                .is_none()
+                && Lending::Lent(Told::Passed)
+                    .write(b"\x1b]52;c;\x07".to_vec())
+                    .is_none(),
+            "a lent terminal takes none, a copy included, whatever the editor was told"
+        );
+    }
+
+    #[test]
+    fn a_copy_is_written_while_the_chat_has_the_terminal_and_the_key_for_it_is_the_editors_while_it_does_not()
+     {
+        let mut rig = rig();
+        rig.send("hello");
+        rig.core(&delta("an answer"));
+        rig.key(Key::ctrl('y'));
+        let copied: Vec<Action> = rig.chat.actions();
+        assert!(
+            copied.iter().any(
+                |action| matches!(action, Action::Bytes(bytes) if bytes.bytes().starts_with(b"\x1b]52;"))
+            ),
+            "premise: Ctrl-Y writes the answer as a clipboard sequence: {copied:?}"
+        );
+        rig.key(Key::ctrl('g'));
+        edit(&mut rig).expect("asked");
+        rig.key(Key::ctrl('y'));
+        assert!(
+            rig.chat
+                .actions()
+                .iter()
+                .all(|action| !matches!(action, Action::Bytes(_))),
+            "a Ctrl-Y read while the editor has the terminal is not the chat's: nothing is written"
+        );
+    }
+
+    #[test]
+    fn the_first_signal_that_ends_the_chat_is_passed_on_to_the_editor_and_the_second_kills_it_whatever_they_are()
+     {
+        for (first, passed) in [
+            (Exit::Terminated, Passed::Terminate),
+            (Exit::HungUp, Passed::HangUp),
+            (Exit::Quit, Passed::Quit),
+        ] {
+            for second in [Exit::Terminated, Exit::HungUp, Exit::Quit] {
+                let mut rig = rig();
+                rig.key(Key::ctrl('g'));
+                edit(&mut rig).expect("asked");
+                rig.signal(first);
+                let told = rig.chat.actions();
+                assert!(
+                    matches!(told.as_slice(), [Action::Tell(Word::Pass(got))] if *got == passed),
+                    "{first:?}: passed on as itself: {told:?}"
+                );
+                rig.signal(second);
+                let told = rig.chat.actions();
+                assert!(
+                    matches!(told.as_slice(), [Action::Tell(Word::Kill)]),
+                    "{first:?} then {second:?}: the editor that did not end by the first is killed by the second: {told:?}"
+                );
+                rig.signal(second);
+                assert!(
+                    matches!(rig.chat.actions().as_slice(), [Action::Tell(Word::Kill)]),
+                    "a third is a kill again, and the chat has not ended: {:?}",
+                    rig.chat.ending()
+                );
+                assert_eq!(rig.chat.ending(), None, "the chat waits for the editor");
+                back(
+                    &mut rig,
+                    Outcome::Killed {
+                        program: "ed".to_owned(),
+                        signal: Some(9),
+                    },
+                );
+                assert_eq!(
+                    rig.chat.ending(),
+                    Some(first),
+                    "{first:?}: it ends once, with the first reason, when the editor has ended"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_interrupt_between_two_ending_signals_neither_counts_as_the_second_nor_is_passed_on() {
+        let mut rig = rig();
+        rig.key(Key::ctrl('g'));
+        edit(&mut rig).expect("asked");
+        rig.signal(Exit::Terminated);
+        drop(rig.chat.actions());
+        rig.signal(Exit::Interrupted);
+        assert!(
+            rig.chat.actions().is_empty(),
+            "an interrupt is the editor's"
+        );
+        rig.signal(Exit::HungUp);
+        assert!(
+            matches!(rig.chat.actions().as_slice(), [Action::Tell(Word::Kill)]),
+            "the second signal that ends the chat kills"
+        );
+    }
+
+    #[test]
+    fn a_signal_with_the_editor_not_out_tells_no_one() {
+        let mut rig = rig();
+        rig.signal(Exit::Terminated);
+        assert!(
+            rig.chat.actions().is_empty(),
+            "a chat with its own terminal ends by itself"
+        );
+        assert_eq!(rig.chat.ending(), Some(Exit::Terminated));
+    }
 }
 
 /// What is held while a session opens is replayed, with an Enter that would run a command kept back: the interrupt
@@ -4875,6 +5035,7 @@ mod held {
             | Action::Open { .. }
             | Action::New
             | Action::Edit { .. }
+            | Action::Tell(_)
             | Action::Bytes(_) => None,
         })
     }
@@ -4882,7 +5043,7 @@ mod held {
     fn bells(actions: &[Action]) -> usize {
         actions
             .iter()
-            .filter(|action| matches!(action, Action::Bytes(bytes) if bytes == b"\x07"))
+            .filter(|action| matches!(action, Action::Bytes(bytes) if bytes.bytes() == b"\x07"))
             .count()
     }
 
@@ -4980,6 +5141,40 @@ mod held {
             1,
             "it was dropped with a sign, once: {actions:?}"
         );
+    }
+
+    #[test]
+    fn a_ctrl_g_held_behind_a_kept_back_command_rings_the_bell_once_as_a_released_one_does() {
+        // The draft path (a command's Enter was kept back): the Ctrl-G behind it is dropped with a sign, and the sign is
+        // one bell however many keys went, the kept-back Enter's included.
+        for (what, keys) in [
+            // The Enter becomes a new line here (text follows it), so only the Ctrl-G is dropped: its bell is the one.
+            (
+                "a command, an Enter that is a new line, then Ctrl-G",
+                &["/quit", "\r", "more", "\x07"][..],
+            ),
+            (
+                "a command, an Enter that goes nowhere, then Ctrl-G",
+                &["/quit", "\r", "\r", "\x07"][..],
+            ),
+        ] {
+            let (_, actions) = replayed(|rig| {
+                for key in keys {
+                    match *key {
+                        "\r" => rig.key(Key::plain(KeyCode::Enter)),
+                        "\x07" => rig.key(Key::ctrl('g')),
+                        text => rig.keyed(text),
+                    }
+                }
+            });
+            assert!(
+                !actions
+                    .iter()
+                    .any(|action| matches!(action, Action::Edit { .. })),
+                "{what}: no editor: {actions:?}"
+            );
+            assert_eq!(bells(&actions), 1, "{what}: one bell: {actions:?}");
+        }
     }
 
     /// The keys a list asked for holds are replayed with the instants they were read, as every held key is: the list

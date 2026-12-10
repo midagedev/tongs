@@ -114,8 +114,8 @@ pub(crate) fn model_rows(
 pub(crate) struct Form {
     /// The form, with the row's two-column margin.
     pub(crate) line: Line,
-    /// Whether the status line may stand beside it: false for a form that is already cut to fit (names dropped from the
-    /// list), which the status line must not cost more of.
+    /// Whether the status line may stand beside it: false for a form that is already cut to fit (more than the last name
+    /// dropped from the list), which the status line must not cost more of.
     pub(crate) beside_status: bool,
 }
 
@@ -186,10 +186,11 @@ pub(crate) fn completion_forms(offer: &Offer, text: &str, palette: Palette) -> V
                     if shown < several.len() {
                         line.push_text("  …", ash);
                     }
-                    // Only the whole list stands beside the status line: names are not given up for it.
+                    // The whole list stands beside the status line, and so does the list without its last name (the `…`
+                    // says it): one name is given up for the status line's model name, no more.
                     Form {
                         line,
-                        beside_status: shown == several.len(),
+                        beside_status: shown + 1 >= several.len(),
                     }
                 })
                 .collect(),

@@ -136,6 +136,16 @@ pub fn teardown(keys: Keys) -> Vec<u8> {
     out
 }
 
+/// The bytes that take back a terminal from a program that was ended without a chance to clean up (a signal killed it, or
+/// how it ended is unknown): the alternate screen left, mouse reporting, application cursor keys and the application
+/// keypad off, then the modes [`teardown`] undoes without a keyboard level (bracketed paste, focus reports, the cursor
+/// shown, attributes reset). A host writes it once before it sets its own modes again. What it cannot undo is a keyboard
+/// level the program pushed itself: the terminal's stack is the program's to pop.
+#[must_use]
+pub fn scrub() -> &'static [u8] {
+    b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1l\x1b>\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m"
+}
+
 fn number(out: &mut Vec<u8>, n: u16) {
     let mut digits = [0u8; 5];
     let mut len = 0usize;
@@ -299,6 +309,34 @@ mod tests {
             teardown(Keys::Disambiguated),
             b"\x1b[<1u\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m",
             "and popped first, one level for the one pushed"
+        );
+    }
+
+    #[test]
+    fn scrubbing_a_terminal_leaves_the_alternate_screen_first_and_ends_with_the_modes_a_teardown_undoes()
+     {
+        let scrub = scrub();
+        assert!(
+            scrub.starts_with(ALT_OFF),
+            "the screen is the main one before anything else is reset"
+        );
+        let modes = teardown(Keys::Legacy);
+        assert!(
+            scrub.ends_with(&modes),
+            "and what a teardown undoes without a keyboard level is undone last"
+        );
+        for set in ["?1000", "?1002", "?1003", "?1006", "?1"] {
+            let off = format!("\x1b[{set}l");
+            assert!(
+                scrub
+                    .windows(off.len())
+                    .any(|window| window == off.as_bytes()),
+                "{set} is reset"
+            );
+        }
+        assert!(
+            !scrub.windows(3).any(|window| window == b"\x1b[<"),
+            "a keyboard level is the program's own to pop: none is popped here"
         );
     }
 

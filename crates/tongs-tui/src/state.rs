@@ -1342,6 +1342,9 @@ impl State {
             Put::Keep => {}
         }
         self.mode.rearm(now);
+        // Focus reports were off while the editor was out, so the window is not known: the person has just left the
+        // editor in this terminal's window, and is read as looking at it until the next report says otherwise.
+        self.window = Window::Seen;
         if let Some((reason, next_step)) = kept {
             let rows = refusal_rows(&reason, &next_step, self.cols, self.palette);
             self.put_notice(rows);

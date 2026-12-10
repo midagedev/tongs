@@ -4,11 +4,14 @@
 //! that needs the terminal (the person's editor), or given back. The transition from held to given back is
 //! [`Phase::give_back`]; whoever makes it first writes the undoing of what was set, and everyone after finds the
 //! terminal already given back and writes nothing. The two between held and handed over are [`Shared::hand_over`] and
-//! [`Shared::take_back`]: the first undoes the modes in the order a give back does and keeps what it undid, the second
-//! sets exactly that again. A give back that finds the terminal handed over has nothing to undo, since the modes are
-//! off already. Writes and the transitions take one lock, so a frame is never cut by the undoing, and a frame
-//! written while the terminal is not held is refused by name instead of being drawn on a cooked terminal or under an
-//! editor.
+//! [`Shared::take_back`]: the first undoes the modes in the order a give back does and keeps what it undid, with the
+//! terminal's cooked attributes as they are once raw mode is off (the ones the chat found when it started: raw mode's
+//! own undoing restores them); the second sets the attributes kept, then the modes, exactly as before. The attributes
+//! are the chat's to keep: raw mode remembers as "prior" whatever it finds when it is entered, and an editor that was
+//! killed in raw mode would otherwise have its leftover remembered, and restored when the chat ends. A give back that
+//! finds the terminal handed over has nothing to undo, since the modes are off already. Writes and the transitions take
+//! one lock, so a frame is never cut by the undoing, and a frame written while the terminal is not held is refused by
+//! name instead of being drawn on a cooked terminal or under an editor.
 
 use std::fmt;
 use std::io;
@@ -16,25 +19,40 @@ use std::mem;
 use std::panic::{self, PanicHookInfo};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tongs_tui::{Keys, Surface, fresh_line, setup, teardown};
+use tongs_tui::{Keys, Surface, fresh_line, scrub, setup, teardown};
 
 /// The terminal as the chat reaches it: raw mode is entered and left, and bytes go to it. The real one is [`Real`]; a
 /// test's is a recorder.
 pub(super) trait Tty {
+    /// The terminal's attributes (on Unix its termios), as [`Tty::cooked`] reads them and [`Tty::restore`] sets them.
+    type Cooked: Send;
     /// Writes all of `bytes`.
     fn write_all(&self, bytes: &[u8]) -> io::Result<()>;
     /// Enters raw mode.
     fn raw_on(&self) -> io::Result<()>;
-    /// Leaves raw mode.
+    /// Leaves raw mode, which sets the attributes it found when it was entered.
     fn raw_off(&self) -> io::Result<()>;
     /// Throws away what the terminal has received and nobody has read.
     fn flush_input(&self) -> io::Result<()>;
+    /// The attributes the terminal has now. Read with raw mode off, they are the ones the chat found.
+    fn cooked(&self) -> io::Result<Self::Cooked>;
+    /// Sets the terminal's attributes to `cooked`, whatever they are now.
+    fn restore(&self, cooked: &Self::Cooked) -> io::Result<()>;
 }
+
+/// The terminal's attributes: its termios on Unix; a console has none the chat keeps.
+#[cfg(unix)]
+pub(super) type Attributes = rustix::termios::Termios;
+/// The terminal's attributes: its termios on Unix; a console has none the chat keeps.
+#[cfg(not(unix))]
+pub(super) type Attributes = ();
 
 /// The terminal on standard output's descriptor.
 pub(super) struct Real;
 
 impl Tty for Real {
+    type Cooked = Attributes;
+
     #[cfg(unix)]
     fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
         // The descriptor itself, not `Stdout`: its line buffer would cut a frame at the last line break it holds, and
@@ -69,8 +87,29 @@ impl Tty for Real {
 
     #[cfg(not(unix))]
     fn flush_input(&self) -> io::Result<()> {
-        // No such call on a console through crossterm: what a console holds unread is read and dropped by the input
-        // thread when it resumes.
+        // No such call on a console through crossterm: what a console holds unread is left to the input thread, which
+        // reads it as the chat's.
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn cooked(&self) -> io::Result<Attributes> {
+        rustix::termios::tcgetattr(io::stdin()).map_err(io::Error::from)
+    }
+
+    #[cfg(not(unix))]
+    fn cooked(&self) -> io::Result<Attributes> {
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn restore(&self, cooked: &Attributes) -> io::Result<()> {
+        rustix::termios::tcsetattr(io::stdin(), rustix::termios::OptionalActions::Now, cooked)
+            .map_err(io::Error::from)
+    }
+
+    #[cfg(not(unix))]
+    fn restore(&self, _cooked: &Attributes) -> io::Result<()> {
         Ok(())
     }
 }
@@ -169,14 +208,20 @@ impl Held {
     }
 }
 
-/// Whether the chat holds the terminal.
+/// Whether the chat holds the terminal. `C` is the terminal's attributes ([`Tty::Cooked`]).
 #[derive(Debug)]
-enum Phase {
+enum Phase<C> {
     /// The modes are on and raw mode is on.
     Held(Held),
     /// Lent to a program that needs the terminal as the shell gave it (the editor): the modes are undone and raw mode
-    /// is off, and the value is what was set, so that taking the terminal back sets it again and nothing else.
-    HandedOver(Held),
+    /// is off. `held` is what was set, and `cooked` the attributes the terminal had then, so that taking the terminal
+    /// back sets them and the modes again and nothing else.
+    HandedOver {
+        /// What was set.
+        held: Held,
+        /// The terminal's attributes with raw mode off.
+        cooked: C,
+    },
     /// Given back: nothing more is written.
     GivenBack,
 }
@@ -191,16 +236,26 @@ enum Undo {
     Done,
 }
 
-impl Phase {
+impl<C> Phase<C> {
     /// The transition to given back, handing the caller what is left to undo. The first caller gets [`Undo::Modes`] or
     /// [`Undo::Nothing`]; every caller after it gets [`Undo::Done`].
     fn give_back(&mut self) -> Undo {
         match mem::replace(self, Phase::GivenBack) {
             Phase::Held(held) => Undo::Modes(held),
-            Phase::HandedOver(_) => Undo::Nothing,
+            Phase::HandedOver { .. } => Undo::Nothing,
             Phase::GivenBack => Undo::Done,
         }
     }
+}
+
+/// How the program the terminal was handed to parted from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Parting {
+    /// It ended by itself (an exit, with any status): it put the terminal back as it found it.
+    Clean,
+    /// A signal ended it, or how it ended is not known: whatever it set may be set still (the alternate screen, mouse
+    /// reporting, bracketed paste), and the terminal is scrubbed before the chat sets its own modes.
+    Abrupt,
 }
 
 /// Why the terminal was not handed over or taken back: a phase it is not in, or the terminal's own error.
@@ -240,7 +295,7 @@ impl std::error::Error for Handover {}
 
 /// The terminal and its phase, shared by the chat's loop and the panic hook.
 pub(super) struct Shared<T: Tty> {
-    phase: Mutex<Phase>,
+    phase: Mutex<Phase<T::Cooked>>,
     tty: T,
 }
 
@@ -281,7 +336,7 @@ impl<T: Tty> Shared<T> {
 
     /// The phase. A thread that panicked holding the lock left it consistent (nothing under it can panic), so a
     /// poisoned lock is taken as it is.
-    fn lock(&self) -> MutexGuard<'_, Phase> {
+    fn lock(&self) -> MutexGuard<'_, Phase<T::Cooked>> {
         self.phase.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -298,7 +353,7 @@ impl<T: Tty> Shared<T> {
                 held.surface = held.surface.after(bytes);
                 Ok(())
             }
-            Phase::HandedOver(_) => Err(handed_over()),
+            Phase::HandedOver { .. } => Err(handed_over()),
             Phase::GivenBack => Err(given_back()),
         }
     }
@@ -334,9 +389,10 @@ impl<T: Tty> Shared<T> {
     }
 
     /// Hands the terminal to a program that needs it as the shell gave it, in the order a give back has: `last` (what
-    /// leaves the UI's region as the editor finds the screen: it is erased), the modes undone, raw mode off. The phase
-    /// is then [`Phase::HandedOver`], and a write is refused until [`Shared::take_back`]. Every step is tried; a step
-    /// that failed gives the terminal back instead, and the first error is returned.
+    /// leaves the UI's region as the editor finds the screen: it is erased), the modes undone, raw mode off, and the
+    /// attributes it left kept. The phase is then [`Phase::HandedOver`], and a write is refused until
+    /// [`Shared::take_back`]. Every step is tried; a step that failed gives the terminal back instead, and the first
+    /// error is returned.
     ///
     /// # Errors
     ///
@@ -346,7 +402,7 @@ impl<T: Tty> Shared<T> {
         let mut phase = self.lock();
         let mut held = match &*phase {
             Phase::Held(held) => *held,
-            Phase::HandedOver(_) | Phase::GivenBack => return Err(Handover::NotHeld),
+            Phase::HandedOver { .. } | Phase::GivenBack => return Err(Handover::NotHeld),
         };
         if held.surface == Surface::Alternate {
             return Err(Handover::OnAltScreen);
@@ -356,10 +412,12 @@ impl<T: Tty> Shared<T> {
             held.surface = held.surface.after(last);
         }
         let undone = self.tty.write_all(&held.undo());
-        let cooked = self.tty.raw_off();
-        match wrote.and(undone).and(cooked) {
-            Ok(()) => {
-                *phase = Phase::HandedOver(held);
+        let off = self.tty.raw_off();
+        // Read once raw mode is off: these are the attributes raw mode's own undoing restored, the chat's original ones.
+        let kept = wrote.and(undone).and(off).and_then(|()| self.tty.cooked());
+        match kept {
+            Ok(cooked) => {
+                *phase = Phase::HandedOver { held, cooked };
                 Ok(())
             }
             Err(error) => {
@@ -369,24 +427,31 @@ impl<T: Tty> Shared<T> {
         }
     }
 
-    /// Takes the terminal back from the program it was handed to: raw mode on, what the terminal received meanwhile and
-    /// nobody read thrown away, then the modes set again exactly as they were set (the first keyboard level only if it
-    /// was pushed). The flush is before the modes' bytes, so an answer the terminal gives to them is read. The phase is
+    /// Takes the terminal back from the program it was handed to: the attributes kept at the hand-over set (before raw
+    /// mode is entered, so that raw mode remembers these and no leftover of the program's), the terminal scrubbed when
+    /// the program parted [`Parting::Abrupt`]ly, raw mode on, what the terminal received meanwhile and nobody read
+    /// thrown away, then the modes set again exactly as they were set (the first keyboard level only if it was
+    /// pushed). The flush is before the modes' bytes, so an answer the terminal gives to them is read. The phase is
     /// then held, on the main screen.
     ///
     /// # Errors
     ///
     /// [`Handover::NotHandedOver`] when the terminal is held or given back (nothing is done);
     /// [`Handover::Terminal`] for a step's own error, after which the terminal is given back.
-    pub(super) fn take_back(&self) -> Result<(), Handover> {
+    pub(super) fn take_back(&self, parting: Parting) -> Result<(), Handover> {
         let mut phase = self.lock();
-        let held = match &*phase {
-            Phase::HandedOver(held) => *held,
+        let (held, cooked) = match &*phase {
+            Phase::HandedOver { held, cooked } => (*held, cooked),
             Phase::Held(_) | Phase::GivenBack => return Err(Handover::NotHandedOver),
         };
         let taken = self
             .tty
-            .raw_on()
+            .restore(cooked)
+            .and_then(|()| match parting {
+                Parting::Clean => Ok(()),
+                Parting::Abrupt => self.tty.write_all(scrub()),
+            })
+            .and_then(|()| self.tty.raw_on())
             .and_then(|()| self.tty.flush_input())
             .and_then(|()| self.tty.write_all(&setup(held.keys)));
         match taken {

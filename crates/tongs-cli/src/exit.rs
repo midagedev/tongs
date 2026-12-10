@@ -37,6 +37,8 @@ pub(crate) enum Exit {
     Interrupted,
     /// `tongs chat` was ended by SIGTERM, after it cancelled the run and gave the terminal back.
     Terminated,
+    /// `tongs chat` was ended by SIGQUIT, after it cancelled the run and gave the terminal back.
+    Quit,
     /// `tongs run -p`: the run ended, but its answer is not whole: cut by the length limit, empty, or ended on something
     /// other than a normal stop. What arrived is on stdout.
     Incomplete,
@@ -44,7 +46,7 @@ pub(crate) enum Exit {
 
 impl Exit {
     /// Every code, in the order `--help` lists them.
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::Ok,
         Self::Usage,
         Self::BadScript,
@@ -60,6 +62,7 @@ impl Exit {
         Self::HungUp,
         Self::Interrupted,
         Self::Terminated,
+        Self::Quit,
         Self::Incomplete,
     ];
 
@@ -82,6 +85,7 @@ impl Exit {
             Self::HungUp => 129,
             Self::Interrupted => 130,
             Self::Terminated => 143,
+            Self::Quit => 131,
             // sysexits.h ends at 78 (`EX_CONFIG`) and has no word for an answer that is not whole.
             Self::Incomplete => 79,
         }
@@ -105,6 +109,7 @@ impl Exit {
             Self::HungUp => "hung_up",
             Self::Interrupted => "interrupted",
             Self::Terminated => "terminated",
+            Self::Quit => "quit",
             Self::Incomplete => "incomplete",
         }
     }
@@ -143,6 +148,7 @@ impl Exit {
             Self::Terminated => {
                 "chat: SIGTERM; the run was cancelled and the terminal given back first"
             }
+            Self::Quit => "chat: SIGQUIT; the run was cancelled and the terminal given back first",
             Self::Incomplete => {
                 "-p: the answer is not whole (cut by the length limit, empty, or not ended by the model's stop); what arrived is on stdout"
             }

@@ -55,7 +55,10 @@ $ tongs chat --endpoint http://127.0.0.1:8080
 - **A call back when you are away.** In a terminal that reports focus, a turn that ends, and an approval card that
   shows (once while you are away, not again for the next card of the turn), ring the bell when the window is out of
   focus; `notify` in the config file picks `bell` (the default), `osc9` (a desktop notification, with fixed text) or
-  `off`. `TONGS_REDUCED_MOTION` does not silence it.
+  `off`. `TONGS_REDUCED_MOTION` does not silence it. A terminal that reports no focus (Terminal.app, say) never rings:
+  the window is read as seen. In tmux the reports need `set -g focus-events on`, and `osc9` needs `set -g
+  allow-passthrough on`, or tmux drops the notification without a word. Focus reports are off while your editor has
+  the terminal.
 - **Approval before effect.** A write shows the diff it would make and a command shows itself; `y` allows once, `a`
   allows that kind for the branch, `n` rejects. Nothing is written or run before the answer.
 - **The reuse meter.** After every run: how many prompt tokens the server reused and how many it read again, as the

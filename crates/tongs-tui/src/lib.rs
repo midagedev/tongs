@@ -121,7 +121,7 @@ mod width;
 
 pub use buffer::{Buffer, Cell};
 pub use composer::{KeyUse, is_interrupt_key, key_use, opens_editor};
-pub use esc::{Keys, Newline, Surface, copy_to_clipboard, fresh_line, setup, teardown};
+pub use esc::{Keys, Newline, Surface, copy_to_clipboard, fresh_line, scrub, setup, teardown};
 pub use event::{
     Ask, Edited, Engine, Held, LeftOut, Mono, MoveKind, NodeId, Price, SessionCard, SessionId,
     Stop, Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,

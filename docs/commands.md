@@ -55,26 +55,67 @@ composer with the caret at its end, and **nothing is sent**: Enter sends, and a 
   the text next to them and `""` is an empty word; nothing is expanded (`$`, `~`, `*`, `;`, `|` and `&` are
   ordinary characters). An open quote or a trailing backslash is refused by name (`editor_unusable`). The file's path
   is added as the last argument, so a GUI editor needs its wait flag (`VISUAL='code --wait'`).
-- **The hand-over.** The chat writes, in this order: the live region erased from its top down; the modes undone as a
-  give-back undoes them (the keyboard level popped when it was pushed, focus reports off, bracketed paste off, cursor
-  shown, attributes reset); raw mode off. When the editor ends: raw mode on; what the terminal had not delivered yet
-  is flushed; the modes set again as at the start (bracketed paste, focus reports, the keyboard level). Each is done
-  once per hand-over. A panic, a signal that ends the chat, or an editor that cannot start leave the terminal as the
-  shell expects it (the modes undone once, never twice), and the editor is killed with the chat. The input thread is
-  parked before the editor starts, and waits for nothing but its own checkpoint; it drops what it had parsed when it is
-  resumed. **What you type between the editor's exit and the chat's return is dropped**: the flush takes what the
-  terminal had not delivered, and a key the chat read before the return instant is dropped by that instant.
+- **The hand-over**, one step after the other, each once:
+  1. The chat asks its input thread to stop reading. At its next checkpoint (a poll is at most 50 ms) the thread reads
+     and drops everything the terminal had delivered or its reader had parsed, then parks. The screen stays as it is.
+  2. The live region is erased from its top down; the modes are undone as a give-back undoes them (the keyboard level
+     popped when it was pushed, focus reports off, bracketed paste off, cursor shown, attributes reset); raw mode off;
+     the terminal's cooked attributes, as the shell gave them when the chat started, are kept.
+  3. The editor starts on the file.
+
+  The return, in this order: the editor ended; the kept attributes are set again; **when a signal ended the editor** the
+  terminal is scrubbed (the alternate screen left first, the mouse and application-cursor modes off, then the modes a
+  give-back undoes), because such an editor may have left any of them on (a kitty keyboard level the editor pushed
+  stays: the chat cannot know it); raw mode on; what the terminal had not delivered yet is flushed; the modes are set
+  again as at the start (bracketed paste, focus reports, the keyboard level); and only then is the input thread
+  resumed, so every key it reads is the chat's. Raw mode's own memory of the attributes to restore is the one taken when
+  the chat started, so an editor that was killed in raw mode cannot become what the chat ends on.
+
+  A panic, an error or a quit that comes while the editor is out gives the terminal back once, as it does without an
+  editor (the modes undone once, never twice), and ends the editor with it (the chat's own end kills an editor still
+  running). A hand-over the terminal refuses (it is not held, or the UI is on the alternate screen) or that a signal
+  withdraws before the thread has parked starts no editor and says `edit_unavailable`; a chat that is asked to end
+  then ends as it would have. A thread that is blocked in the middle of an escape sequence the terminal cut in two
+  (crossterm reads on until the sequence is whole) does not park: the chat waits for it as for any other event, so the
+  next key completes the sequence, the thread parks and the editor starts; a signal still ends the chat, which does not
+  wait for that thread.
+- **Signals while the editor is out.** SIGINT is the editor's: the terminal sent it to the editor too, and the chat
+  neither passes it on nor counts it. The first SIGTERM, SIGHUP or SIGQUIT is passed on to the editor's process (that
+  process by its pid, never its group and never by name) and the chat goes on waiting; it ends when the editor has,
+  with the exit of the first signal (143, 129, 131), the terminal given back once, and the file removed. If the editor
+  is still out, **the next such signal kills it** (SIGKILL): no timer decides, a second signal is the person saying the
+  first was not enough. An editor that ended by the signal is reported as `editor_killed`, and the terminal is
+  scrubbed as above.
+- **Type-ahead.** Keys typed in the same burst as the `Ctrl-G` or just behind it are dropped if the input thread had
+  read them when it parked (it reads and drops them at its checkpoint), and are the editor's if they reach the
+  terminal after it parked. Which of the two a key is depends on whether it arrived before the thread reached its
+  checkpoint, not on a clock; type nothing behind `Ctrl-G` that you want to keep. What you type between the editor's
+  exit and the return is dropped (the flush takes what the terminal had not delivered); from the input thread's resume
+  on, a key is the chat's.
+- **The window.** Focus reports are off while the editor is out (the modes are undone), so the chat does not know
+  whether the window was left meanwhile. At the return the window is read as seen, until the next report says
+  otherwise: a turn that ended while you were in the editor rings nothing, and a window you leave later rings as before.
+  A terminal that reports no focus never rings (the README says so); in tmux, focus reports need `set -g focus-events
+  on`, and an OSC 9 notification needs passthrough (`set -g allow-passthrough on`), or tmux drops it silently.
 - **The file.** A private file of the chat's own: a `tmp` folder under its state directory (mode 0700), a file in it
-  named `tongs-PID-N.md` (mode 0600, never a name that exists), removed on every path, including a panic and a quit
-  that kills the editor. It holds the text and a final newline. On return the text is the file minus **one** trailing
-  newline (`\r\n` counts as one), at most 1 MiB (1048576 bytes).
+  named `tongs-TOKEN-N.md` (mode 0600, never a name that exists; `TOKEN` is 32 hex digits that name this chat), and
+  beside it `tongs-TOKEN-N.lock`, a file of its own that the chat locks while the session lives (the text file cannot
+  carry the lock: vim and others save by writing a new file over the old one, which a lock on the old file would
+  not follow). It holds the text and a final newline. On return the text is the file minus **one** trailing newline
+  (`\r\n` counts as one), at most 1 MiB (1048576 bytes). **Removed**, when the session ends by any path the chat's own
+  code runs (the editor's end however it came, a failed start, a quit, a panic, a dropped task): the file, the files an
+  editor makes from its name (`.tongs-TOKEN-N.md.swp`, `tongs-TOKEN-N.md~`) and the lock, in that order. **Not
+  removed** by the chat that dies of SIGKILL, an abort, an out-of-memory kill or a power loss: those files stay until
+  the next `tongs chat` starts, which sweeps the `tmp` folder before it takes the terminal. The sweep removes only
+  names of the shapes above whose lock no process holds (a chat that is alive holds it, so a second chat never takes a
+  live one's file), and nothing else in the folder.
 - **What the person sees.** The composer never loses text. Every outcome that does not bring a new text leaves it as
   it was and puts a row in the transcript (it does not end a running turn):
 
   | outcome | row |
   |---|---|
   | saved, text changed | none: the composer holds the new text |
-  | saved, text the same | none |
+  | saved, text the same | none (an editor that returns at once, as `code` does without `--wait`, is this row: give it its wait flag) |
   | the file is empty | `edit_empty` |
   | over 1 MiB | `edit_too_large` |
   | not UTF-8 | `edit_not_text` |
@@ -83,7 +124,7 @@ composer with the caret at its end, and **nothing is sent**: Enter sends, and a 
   | the program is not found or cannot be run | `editor_not_started`, with the system's reason |
   | the folder or file cannot be made, written or read | `edit_file` |
   | neither variable set, or one unusable | `no_editor`, `editor_unusable` |
-  | the terminal could not be handed over | `edit_file` |
+  | the terminal was refused to the editor (not held, on the alternate screen), or the chat was asked to end before the editor started | `edit_unavailable` |
 
 - **Where it opens.** From the plain message composer and from a branch edit's, wherever the composer takes keys. On an
   approval card, in the tree or the session list, `Ctrl-G` opens nothing and a row says so (`edit_unavailable`); keys
@@ -94,8 +135,8 @@ composer with the caret at its end, and **nothing is sent**: Enter sends, and a 
   behind the turn that goes back to the composer meanwhile (the turn was stopped) is kept: the editor's text goes after
   it, on a line of its own. An approval card that comes up while the editor is out **is not armed until you are back**:
   its arming counts from the return, as a card's from its showing, so the key you press to leave the editor decides
-  nothing. Interrupt signals (Ctrl-C reaches the editor too) are the editor's while it has the terminal; any other
-  signal ends the chat once the editor has ended.
+  nothing. Interrupt signals (Ctrl-C reaches the editor too) are the editor's while it has the terminal; the signals
+  that end the chat are passed on to it (see "Signals while the editor is out").
 - **While it is out**, the composer takes no key and no paste.
 
 ## The line rule

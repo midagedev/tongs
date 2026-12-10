@@ -7,6 +7,18 @@ fn is_handed_over(error: &io::Error) -> bool {
     matches!(error.get_ref(), Some(inner) if inner.is::<HandedOver>())
 }
 
+/// The terminal's attributes as the fake models them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Attr {
+    /// As the shell gave them: what the chat found when it started.
+    #[default]
+    Cooked,
+    /// What raw mode sets.
+    Raw,
+    /// What a program that was killed in the middle of its work left (not the chat's, and not raw mode's).
+    Left,
+}
+
 /// What a fake terminal was asked, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Asked {
@@ -14,13 +26,21 @@ enum Asked {
     RawOn,
     RawOff,
     FlushInput,
+    /// The attributes were read.
+    Cooked,
+    /// The attributes were set to these.
+    Restore(Attr),
 }
 
-/// A terminal that records, and can be told to fail its writes.
+/// A terminal that records, and can be told to fail its writes. Its attributes behave as crossterm's raw mode does to a
+/// real terminal's: entering raw mode remembers what it finds as the attributes to restore (unless it is on already),
+/// and leaving it sets them and forgets them.
 #[derive(Default)]
 struct Fake {
     log: Arc<Mutex<Vec<Asked>>>,
     fails: bool,
+    attributes: Mutex<Attr>,
+    prior: Mutex<Option<Attr>>,
 }
 
 impl Fake {
@@ -33,13 +53,31 @@ impl Fake {
             .into_iter()
             .flat_map(|asked| match asked {
                 Asked::Wrote(bytes) => bytes,
-                Asked::RawOn | Asked::RawOff | Asked::FlushInput => Vec::new(),
+                Asked::RawOn
+                | Asked::RawOff
+                | Asked::FlushInput
+                | Asked::Cooked
+                | Asked::Restore(_) => Vec::new(),
             })
             .collect()
+    }
+
+    /// The attributes the terminal has now.
+    fn attributes(&self) -> Attr {
+        self.attributes.lock().map(|attr| *attr).unwrap_or_default()
+    }
+
+    /// What a program running on the terminal does to its attributes.
+    fn left(&self, attr: Attr) {
+        if let Ok(mut attributes) = self.attributes.lock() {
+            *attributes = attr;
+        }
     }
 }
 
 impl Tty for Fake {
+    type Cooked = Attr;
+
     fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
         if self.fails {
             return Err(io::Error::from(io::ErrorKind::BrokenPipe));
@@ -58,6 +96,12 @@ impl Tty for Fake {
         if let Ok(mut log) = self.log.lock() {
             log.push(Asked::RawOn);
         }
+        if let (Ok(mut prior), Ok(mut attributes)) = (self.prior.lock(), self.attributes.lock())
+            && prior.is_none()
+        {
+            *prior = Some(*attributes);
+            *attributes = Attr::Raw;
+        }
         Ok(())
     }
 
@@ -65,6 +109,26 @@ impl Tty for Fake {
         if let Ok(mut log) = self.log.lock() {
             log.push(Asked::RawOff);
         }
+        if let (Ok(mut prior), Ok(mut attributes)) = (self.prior.lock(), self.attributes.lock())
+            && let Some(found) = prior.take()
+        {
+            *attributes = found;
+        }
+        Ok(())
+    }
+
+    fn cooked(&self) -> io::Result<Attr> {
+        if let Ok(mut log) = self.log.lock() {
+            log.push(Asked::Cooked);
+        }
+        Ok(self.attributes())
+    }
+
+    fn restore(&self, cooked: &Attr) -> io::Result<()> {
+        if let Ok(mut log) = self.log.lock() {
+            log.push(Asked::Restore(*cooked));
+        }
+        self.left(*cooked);
         Ok(())
     }
 
@@ -442,8 +506,9 @@ fn a_first_write_that_fails_is_the_error_and_leaves_raw_mode_off_again() {
 }
 
 /// What the editor finds when it is handed the terminal: the UI's erase of its region, then the modes undone in the order
-/// a give back has them (the keyboard level popped first), then cooked. What the chat finds when it takes it back: raw
-/// mode, the unread input thrown away, then the modes set as they were.
+/// a give back has them (the keyboard level popped first), then cooked, the attributes read once it is. What the chat finds
+/// when it takes it back: the attributes it kept set, raw mode, the unread input thrown away, then the modes set as they
+/// were.
 #[test]
 fn handing_the_terminal_over_undoes_the_modes_in_the_order_of_a_give_back_and_taking_it_back_sets_them_once()
  {
@@ -451,7 +516,7 @@ fn handing_the_terminal_over_undoes_the_modes_in_the_order_of_a_give_back_and_ta
         let shared = held(keys);
         shared.write(b"frame").expect("held");
         shared.hand_over(b"erase").expect("handed over");
-        shared.take_back().expect("taken back");
+        shared.take_back(Parting::Clean).expect("taken back");
         let mut out = vec![
             Asked::Wrote(b"frame".to_vec()),
             Asked::Wrote(b"erase".to_vec()),
@@ -463,6 +528,8 @@ fn handing_the_terminal_over_undoes_the_modes_in_the_order_of_a_give_back_and_ta
         off.extend_from_slice(MODES_OFF);
         out.push(Asked::Wrote(off));
         out.push(Asked::RawOff);
+        out.push(Asked::Cooked);
+        out.push(Asked::Restore(Attr::Cooked));
         out.push(Asked::RawOn);
         out.push(Asked::FlushInput);
         let mut on = MODES_ON.to_vec();
@@ -473,12 +540,14 @@ fn handing_the_terminal_over_undoes_the_modes_in_the_order_of_a_give_back_and_ta
         assert_eq!(
             shared.tty.log(),
             out,
-            "{keys:?}: erase, modes off, cooked; then raw, flush, modes on: each once, in that order"
+            "{keys:?}: erase, modes off, cooked, the attributes kept; then the attributes set, raw, flush, modes on: each once, in that order"
         );
         // Held again: a frame is drawn, and the terminal can be handed over a second time (a second edit).
         shared.write(b"again").expect("held again");
         shared.hand_over(&[]).expect("handed over a second time");
-        shared.take_back().expect("taken back a second time");
+        shared
+            .take_back(Parting::Clean)
+            .expect("taken back a second time");
     }
 }
 
@@ -487,7 +556,10 @@ fn a_hand_over_that_is_asked_twice_and_a_take_back_that_is_asked_without_one_are
  {
     let shared = held(Keys::Legacy);
     assert!(
-        matches!(shared.take_back(), Err(Handover::NotHandedOver)),
+        matches!(
+            shared.take_back(Parting::Clean),
+            Err(Handover::NotHandedOver)
+        ),
         "a held terminal has nothing to take back"
     );
     shared.hand_over(&[]).expect("handed over");
@@ -506,7 +578,7 @@ fn a_hand_over_that_is_asked_twice_and_a_take_back_that_is_asked_without_one_are
         "a frame written to a terminal that is handed over is refused (not drawn under the editor)"
     );
     assert_eq!(shared.tty.log(), handed, "and nothing was written for it");
-    shared.take_back().expect("taken back");
+    shared.take_back(Parting::Clean).expect("taken back");
     let given = held(Keys::Legacy);
     given.give_back(&[], &[]).expect("given back");
     assert!(
@@ -514,7 +586,10 @@ fn a_hand_over_that_is_asked_twice_and_a_take_back_that_is_asked_without_one_are
         "a terminal that was given back is not handed over"
     );
     assert!(
-        matches!(given.take_back(), Err(Handover::NotHandedOver)),
+        matches!(
+            given.take_back(Parting::Clean),
+            Err(Handover::NotHandedOver)
+        ),
         "and not taken back"
     );
 }
@@ -560,7 +635,10 @@ fn a_give_back_while_the_terminal_is_handed_over_undoes_nothing_twice_and_still_
         "the second give back finds it given back and writes nothing"
     );
     assert!(
-        matches!(shared.take_back(), Err(Handover::NotHandedOver)),
+        matches!(
+            shared.take_back(Parting::Clean),
+            Err(Handover::NotHandedOver)
+        ),
         "a terminal given back while handed over is not taken back after"
     );
     assert_eq!(
@@ -591,5 +669,117 @@ fn a_hand_over_whose_write_fails_gives_the_terminal_back_and_the_error_is_return
     assert!(
         matches!(shared.hand_over(&[]), Err(Handover::NotHeld)),
         "it is given back, not held and not handed over: the chat ends"
+    );
+}
+
+/// A program that was killed on the terminal leaves it in whatever mode it had set, and raw mode's own memory of the
+/// attributes to restore is whatever it finds when it is entered again: the chat sets the attributes it found first.
+/// A real editor killed in raw mode is the pty test's; this one pins the order and the owner of the value.
+#[test]
+fn the_attributes_given_back_at_the_end_are_the_ones_the_chat_found_even_when_the_editor_left_the_terminal_raw()
+ {
+    let (shared, _, _) = taken(|| Ok(false));
+    assert_eq!(shared.tty.attributes(), Attr::Raw, "the chat is raw");
+    shared.hand_over(&[]).expect("handed over");
+    assert_eq!(
+        shared.tty.attributes(),
+        Attr::Cooked,
+        "the editor finds the attributes the chat found"
+    );
+    // The editor is killed in the middle of its work.
+    shared.tty.left(Attr::Left);
+    shared
+        .take_back(Parting::Abrupt)
+        .expect("taken back after a kill");
+    assert_eq!(
+        shared.tty.attributes(),
+        Attr::Raw,
+        "raw mode is on again, over the attributes the chat kept and not over the editor's leftover"
+    );
+    shared.give_back(&[], &[]).expect("given back");
+    assert_eq!(
+        shared.tty.attributes(),
+        Attr::Cooked,
+        "the terminal the chat ends on is the one it found: the leftover of the editor was never remembered"
+    );
+}
+
+#[test]
+fn after_an_editor_that_was_ended_abruptly_the_terminal_is_scrubbed_before_raw_mode_and_the_modes_are_set()
+ {
+    for (keys, pushed) in [(Keys::Disambiguated, true), (Keys::Legacy, false)] {
+        let shared = held(keys);
+        shared.hand_over(&[]).expect("handed over");
+        let handed = shared.tty.log().len();
+        shared.take_back(Parting::Abrupt).expect("taken back");
+        let mut on = MODES_ON.to_vec();
+        if pushed {
+            on.extend_from_slice(PUSH);
+        }
+        assert_eq!(
+            shared.tty.log().split_off(handed),
+            [
+                Asked::Restore(Attr::Cooked),
+                Asked::Wrote(tongs_tui::scrub().to_vec()),
+                Asked::RawOn,
+                Asked::FlushInput,
+                Asked::Wrote(on),
+            ],
+            "{keys:?}: the attributes, the scrub (the alternate screen first), raw mode, the flush, the modes: once each, in this order"
+        );
+        assert!(
+            tongs_tui::scrub().starts_with(ALT_OFF),
+            "the scrub leaves the alternate screen"
+        );
+    }
+}
+
+#[test]
+fn after_an_editor_that_ended_by_itself_nothing_is_scrubbed() {
+    let shared = held(Keys::Legacy);
+    shared.hand_over(&[]).expect("handed over");
+    shared.take_back(Parting::Clean).expect("taken back");
+    assert!(
+        !shared
+            .tty
+            .bytes()
+            .windows(ALT_OFF.len())
+            .any(|window| window == ALT_OFF),
+        "an editor that ended by itself left the screen it was on: no byte of the scrub is written"
+    );
+}
+
+#[test]
+fn a_hand_over_whose_attributes_cannot_be_read_gives_the_terminal_back() {
+    struct Unreadable(Fake);
+    impl Tty for Unreadable {
+        type Cooked = Attr;
+        fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
+            self.0.write_all(bytes)
+        }
+        fn raw_on(&self) -> io::Result<()> {
+            self.0.raw_on()
+        }
+        fn raw_off(&self) -> io::Result<()> {
+            self.0.raw_off()
+        }
+        fn flush_input(&self) -> io::Result<()> {
+            self.0.flush_input()
+        }
+        fn cooked(&self) -> io::Result<Attr> {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        }
+        fn restore(&self, cooked: &Attr) -> io::Result<()> {
+            self.0.restore(cooked)
+        }
+    }
+    let shared = Shared::new(Unreadable(Fake::default()), Keys::Legacy);
+    assert!(
+        matches!(shared.hand_over(&[]), Err(Handover::Terminal(_))),
+        "the attributes are the editor's way back: without them the terminal is not lent"
+    );
+    assert!(
+        matches!(shared.hand_over(&[]), Err(Handover::NotHeld)),
+        "it was given back, not held and not handed over"
     );
 }

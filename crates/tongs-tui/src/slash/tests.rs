@@ -607,3 +607,24 @@ fn the_one_message_the_escape_cannot_write_is_one_the_composer_never_makes() {
     }
     assert!(cannot > 0, "the class exists: `//new` is in it");
 }
+
+#[test]
+fn the_status_line_stands_beside_the_whole_list_or_the_list_without_its_last_name_and_no_shorter_one()
+ {
+    use crate::style::{Depth, Palette, Theme};
+    let offer = offer("/").expect("a bare slash offers every command");
+    let forms = rows::completion_forms(&offer, "/", Palette::new(Theme::Dark, Depth::TrueColor));
+    let names = Name::ALL.len();
+    assert_eq!(forms.len(), names, "one form for each count of names shown");
+    let beside: Vec<bool> = forms.iter().map(|form| form.beside_status).collect();
+    let expected: Vec<bool> = (0..names).map(|cut| cut < 2).collect();
+    assert_eq!(
+        beside, expected,
+        "the whole list and the list less its last name, longest form first"
+    );
+    // 2026-12-11: at 80 columns the list with `/edit` and the model name of the status line did not fit together, and
+    // the status line lost the model name. Derivation: `  /help  /sessions  /tree  /new  /edit  /model  …` is 49 cells,
+    // `qwen3.8-27b q4 · 44k/131k ctx` is 29, and the row keeps 2 apart: 49 + 29 + 2 = 80.
+    let widths: Vec<u16> = forms.iter().map(|form| form.line.width()).collect();
+    assert_eq!(widths.get(1), Some(&49), "the list less its last name");
+}
