@@ -33,7 +33,7 @@ fn run(msgs: &[Msg], cols: u16, rows: u16, theme: Theme, depth: Depth, motion: M
         motion,
     });
     let mut term = Term::new(cols, rows);
-    let mut bytes = tongs_tui::setup();
+    let mut bytes = tongs_tui::setup(tongs_tui::Keys::Legacy);
     term.feed(&bytes);
     for msg in msgs {
         ui.apply(msg.clone());
@@ -258,12 +258,80 @@ fn the_text_is_the_same_at_every_colour_depth() {
     for (name, msgs) in scenes::all() {
         let mut full = play(&msgs, 80, 24, Theme::Dark, Depth::TrueColor);
         let mut low = play(&msgs, 80, 24, Theme::Light, Depth::Ansi16);
+        let mut none = play(&msgs, 80, 24, Theme::Dark, Depth::NoColor);
+        let text = text_plane(&mut full.term);
         assert_eq!(
-            text_plane(&mut full.term),
+            text,
             text_plane(&mut low.term),
             "{name}: colour depth must not change the text"
         );
+        assert_eq!(
+            text,
+            text_plane(&mut none.term),
+            "{name}: and no colour at all must not change it either"
+        );
     }
+}
+
+/// Whether an SGR parameter list sets a foreground or a background colour, in any of the forms.
+fn sets_a_colour(params: &[u32]) -> bool {
+    params
+        .iter()
+        .any(|p| matches!(p, 30..=38 | 40..=48 | 90..=97 | 100..=107))
+}
+
+/// The colourless depth (`NO_COLOR`, a terminal with no colour) writes no colour: not the 16, not the 256, not the
+/// 24-bit, in any screen at any size. Bold, underline and reverse are the marks that remain.
+#[test]
+fn the_colourless_depth_writes_no_colour_in_any_screen() {
+    for (name, msgs) in scenes::all() {
+        for (cols, rows) in SIZES {
+            let played = play(&msgs, cols, rows, Theme::Dark, Depth::NoColor);
+            for params in sgr_params(&played.bytes) {
+                assert!(
+                    !sets_a_colour(&params),
+                    "{name} {cols}x{rows}: SGR {params:?} sets a colour at the colourless depth"
+                );
+            }
+        }
+    }
+}
+
+/// The screens that say something by colour at the other depths (an approval, a tool that worked and one that failed,
+/// the price the meter shows, the warm and cold sessions, the tree), at the colourless depth: the words are the same
+/// (asserted above for every screen), and the styles that are left are the marks the snapshot shows.
+const WITHOUT_COLOUR: [&str; 5] = [
+    "approval",
+    "tool_outcomes",
+    "meter_good",
+    "sessions",
+    "tree_overlay",
+];
+
+#[test]
+fn without_colour_the_screens_that_lean_on_it_keep_their_meaning_in_words_and_marks() {
+    let mut shown = 0;
+    for (name, msgs) in scenes::all() {
+        if !WITHOUT_COLOUR.contains(&name) {
+            continue;
+        }
+        shown += 1;
+        let mut played = play(&msgs, 80, 24, Theme::Dark, Depth::NoColor);
+        let snapshot = format!(
+            "{}\n\n== styles, no colour ==\n{}",
+            text_plane(&mut played.term),
+            style_plane(
+                &played.term,
+                Palette::new(Theme::Dark, Depth::NoColor),
+                80,
+                24
+            )
+        );
+        insta::with_settings!({ snapshot_path => "snapshots", prepend_module_to_snapshot => false, omit_expression => true }, {
+            insta::assert_snapshot!(format!("nocolor_{name}_80x24"), snapshot);
+        });
+    }
+    assert_eq!(shown, WITHOUT_COLOUR.len(), "every named screen is a scene");
 }
 
 /// Faint (about 2:1 against the background) is for rules, separators and glyphs; a word or a number in it is a word a

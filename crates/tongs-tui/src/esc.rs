@@ -15,16 +15,125 @@ pub(crate) const ERASE_LINE_END: &[u8] = b"\x1b[K";
 pub(crate) const ERASE_ALL: &[u8] = b"\x1b[2J";
 pub(crate) const RESET: &[u8] = b"\x1b[0m";
 
-/// The bytes that put the terminal in the modes the UI needs: bracketed paste and focus reports.
-#[must_use]
-pub fn setup() -> Vec<u8> {
-    b"\x1b[?2004h\x1b[?1004h".to_vec()
+/// Push the kitty keyboard protocol's first level ("disambiguate escape codes"): the terminal then tells Shift+Enter
+/// from Enter (`CSI 13;2u`), and Esc, Alt and Ctrl chords from the bytes they share with each other.
+pub(crate) const KEYS_PUSH: &[u8] = b"\x1b[>1u";
+/// Pop one level the protocol was pushed by [`KEYS_PUSH`].
+pub(crate) const KEYS_POP: &[u8] = b"\x1b[<1u";
+/// A line break the terminal will not mistake for a continuation of the row the cursor was on, then everything below
+/// it erased: the next text starts on a clean row under whatever was drawn above.
+const FRESH_LINE: &[u8] = b"\r\n\x1b[J";
+
+/// How the terminal reports keys to the chat; the runtime asks the terminal once, when it takes it, and holds the
+/// answer for as long as it holds the terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keys {
+    /// The terminal's own encoding: Shift+Enter arrives as Enter, so the chat's new-line keys are Alt-Enter and
+    /// Ctrl-J. Nothing is sent to the terminal for it.
+    Legacy,
+    /// The kitty keyboard protocol's first level is on: [`setup`] pushed it and [`teardown`] pops it, and Shift+Enter
+    /// arrives as itself.
+    Disambiguated,
 }
 
-/// The bytes that undo [`setup`] and leave the terminal usable: modes off, cursor shown, attributes reset.
+/// How the keys that add a line are named for one encoding of keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Newline {
+    /// Every key that adds a line, as the help names them.
+    pub help: &'static str,
+    /// The one key the hint row under the composer names, in the glyphs the hint row uses.
+    pub hint: &'static str,
+}
+
+impl Keys {
+    /// The keys that add a line under this encoding: only what works is named.
+    #[must_use]
+    pub const fn newline(self) -> Newline {
+        match self {
+            Keys::Legacy => Newline {
+                help: "Alt-Enter, Ctrl-J",
+                hint: "^J",
+            },
+            Keys::Disambiguated => Newline {
+                help: "Shift-Enter, Alt-Enter, Ctrl-J",
+                hint: "⇧⏎",
+            },
+        }
+    }
+}
+
+/// Which screen of the terminal the UI is drawing on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Surface {
+    /// The main screen: the inline region and the scrollback.
+    #[default]
+    Main,
+    /// The alternate screen, which an overlay fills.
+    Alternate,
+}
+
+impl Surface {
+    /// The screen the terminal is on after it was written `written`: the one the last switch in it names, or this one
+    /// when it holds none. The presenter is the only writer of the switches, and a frame is written whole, so a
+    /// switch is never split between two writes.
+    #[must_use]
+    pub fn after(self, written: &[u8]) -> Surface {
+        written
+            .windows(ALT_ON.len())
+            .rev()
+            .find_map(|window| {
+                if window == ALT_ON {
+                    Some(Surface::Alternate)
+                } else if window == ALT_OFF {
+                    Some(Surface::Main)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(self)
+    }
+
+    /// The bytes that bring the terminal back to the main screen from this one: nothing when it is there already.
+    #[must_use]
+    pub const fn leave(self) -> &'static [u8] {
+        match self {
+            Surface::Main => b"",
+            Surface::Alternate => ALT_OFF,
+        }
+    }
+}
+
+/// The bytes that move to a clean row below what the UI drew: for a host that has to print text of its own after a
+/// failure, when the UI's own end bytes are not to be had.
 #[must_use]
-pub fn teardown() -> Vec<u8> {
-    b"\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m".to_vec()
+pub fn fresh_line() -> &'static [u8] {
+    FRESH_LINE
+}
+
+/// The bytes that put the terminal in the modes the UI needs: bracketed paste and focus reports, and, when the
+/// terminal speaks it, the keyboard protocol's first level.
+#[must_use]
+pub fn setup(keys: Keys) -> Vec<u8> {
+    let mut out = b"\x1b[?2004h\x1b[?1004h".to_vec();
+    match keys {
+        Keys::Legacy => {}
+        Keys::Disambiguated => out.extend_from_slice(KEYS_PUSH),
+    }
+    out
+}
+
+/// The bytes that undo [`setup`] and leave the terminal usable: the keyboard level popped if `keys` pushed it, modes
+/// off, cursor shown, attributes reset. The pop is first, as the last mode on is the first off. It pops the screen
+/// the terminal is on, so a host that may be on the alternate screen writes [`Surface::leave`] before it.
+#[must_use]
+pub fn teardown(keys: Keys) -> Vec<u8> {
+    let mut out = Vec::new();
+    match keys {
+        Keys::Legacy => {}
+        Keys::Disambiguated => out.extend_from_slice(KEYS_POP),
+    }
+    out.extend_from_slice(b"\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m");
+    out
 }
 
 fn number(out: &mut Vec<u8>, n: u16) {
@@ -168,6 +277,91 @@ pub fn copy_to_clipboard(text: &str) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::style::{Color, Palette, Role, Theme};
+
+    #[test]
+    fn the_keyboard_protocol_is_pushed_and_popped_only_for_a_terminal_that_speaks_it() {
+        assert_eq!(
+            setup(Keys::Legacy),
+            b"\x1b[?2004h\x1b[?1004h",
+            "a terminal without the protocol is sent the modes it had before and nothing more"
+        );
+        assert_eq!(
+            teardown(Keys::Legacy),
+            b"\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m",
+            "and gets back exactly those"
+        );
+        assert_eq!(
+            setup(Keys::Disambiguated),
+            b"\x1b[?2004h\x1b[?1004h\x1b[>1u",
+            "level 1 (disambiguate) is pushed after the modes"
+        );
+        assert_eq!(
+            teardown(Keys::Disambiguated),
+            b"\x1b[<1u\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m",
+            "and popped first, one level for the one pushed"
+        );
+    }
+
+    #[test]
+    fn a_surface_is_the_one_the_last_switch_in_the_written_bytes_names() {
+        let enter = [b"live".as_slice(), ALT_ON, b"tree"].concat();
+        let leave = [b"tree".as_slice(), ALT_OFF, b"live"].concat();
+        let both = [ALT_ON, b"x".as_slice(), ALT_OFF, b"y", ALT_ON].concat();
+        for (before, written, after, what) in [
+            (
+                Surface::Main,
+                enter.as_slice(),
+                Surface::Alternate,
+                "entering",
+            ),
+            (
+                Surface::Alternate,
+                leave.as_slice(),
+                Surface::Main,
+                "leaving",
+            ),
+            (
+                Surface::Main,
+                both.as_slice(),
+                Surface::Alternate,
+                "the last of several wins",
+            ),
+            (
+                Surface::Alternate,
+                b"plain text".as_slice(),
+                Surface::Alternate,
+                "no switch keeps it",
+            ),
+            (
+                Surface::Main,
+                b"".as_slice(),
+                Surface::Main,
+                "nothing written keeps it",
+            ),
+        ] {
+            assert_eq!(before.after(written), after, "{what}");
+        }
+        assert_eq!(Surface::Main.leave(), b"", "the main screen is not left");
+        assert_eq!(Surface::Alternate.leave(), ALT_OFF, "the alternate one is");
+    }
+
+    #[test]
+    fn each_encoding_names_only_the_keys_that_add_a_line_under_it() {
+        let legacy = Keys::Legacy.newline();
+        let protocol = Keys::Disambiguated.newline();
+        assert!(
+            !legacy.help.contains("Shift") && legacy.hint != "⇧⏎",
+            "Shift-Enter arrives as Enter and sends: a legacy terminal is not told to use it ({legacy:?})"
+        );
+        assert!(
+            protocol.help.starts_with("Shift-Enter") && protocol.hint == "⇧⏎",
+            "a terminal that tells it apart is told to ({protocol:?})"
+        );
+        assert!(
+            legacy.help.contains("Ctrl-J") && protocol.help.contains("Ctrl-J"),
+            "Ctrl-J works under both"
+        );
+    }
 
     #[test]
     fn numbers_and_moves() {

@@ -11,14 +11,15 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, kill_process, setsid};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 use tongs_fake::{FakeServer, Profile, RecordedRequest, Reply, ToolCallReply};
@@ -38,6 +39,17 @@ const FRAME: &[u8] = b"\x1b[?2026h";
 
 /// The UI's modes undone, in the order tongs-tui's teardown writes them.
 const TEARDOWN: &[u8] = b"\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m";
+
+/// The keyboard protocol's first level pushed (`CSI > 1 u`) and popped (`CSI < 1 u`).
+const PUSH: &[u8] = b"\x1b[>1u";
+const POP: &[u8] = b"\x1b[<1u";
+
+/// What the chat asks a terminal at the start: the protocol's flags, then the primary device attributes.
+const QUERY: &[u8] = b"\x1b[?u\x1b[c";
+
+/// The alternate screen entered and left.
+const ALT_ON: &[u8] = b"\x1b[?1049h";
+const ALT_OFF: &[u8] = b"\x1b[?1049l";
 
 /// A directory under the system's temporary one, removed at the end.
 struct Tmp(PathBuf);
@@ -89,13 +101,44 @@ struct Start<'a> {
     keyboard: bool,
     /// The endpoint is passed in `TONGS_ENDPOINT` (else by `--endpoint`).
     by_variable: bool,
+    /// What `TERM` holds; `None` leaves it unset.
+    term: Option<&'a str>,
+    /// Further variables of the chat's environment (it starts with none but `TERM`).
+    env: &'a [(&'a str, &'a str)],
+    /// What the terminal answers to the chat's start-up query.
+    answers: Answers,
+}
+
+/// What the test's terminal answers when the chat asks it for the keyboard protocol and the device attributes.
+#[derive(Clone, Copy)]
+enum Answers {
+    /// Only the device attributes (`CSI ? 62 ; c`): a terminal that does not speak the protocol, as Terminal.app.
+    Da1,
+    /// The protocol's flags (none set) and then the device attributes: a terminal that speaks it, as kitty.
+    Kitty,
+}
+
+impl Answers {
+    /// The bytes written to the chat's input when it asks.
+    const fn reply(self) -> &'static [u8] {
+        match self {
+            Self::Da1 => b"\x1b[?62;c",
+            Self::Kitty => b"\x1b[?0u\x1b[?62;c",
+        }
+    }
 }
 
 const PLAIN: Start<'static> = Start {
     more: &[],
     keyboard: true,
     by_variable: false,
+    term: Some("xterm-256color"),
+    env: &[],
+    answers: Answers::Da1,
 };
+
+/// The variable that carries what [`launch`] starts.
+const LAUNCH: &str = "TONGS_PTY_LAUNCH";
 
 impl Chat {
     /// Starts `tongs chat` against `url`, its state and work folder under `dir`.
@@ -119,43 +162,81 @@ impl Chat {
                 ws_ypixel: 0,
             },
         )?;
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
-        // The test's own folder is the current directory, never the one the test binary was started in.
-        command
-            .arg("chat")
-            .current_dir(dir)
-            .env_clear()
-            .env("TERM", "xterm-256color");
-        if how.by_variable {
-            command.env("TONGS_ENDPOINT", url);
-        } else {
-            command.args(["--endpoint", url]);
+        // The chat's command line, working folder and environment: the ones every test gives, then the test's.
+        let mut lines = vec![format!("cwd={}", dir.display())];
+        if let Some(term) = how.term {
+            lines.push(format!("env=TERM={term}"));
         }
-        command
-            .arg("--state-dir")
-            .arg(dir.join("state"))
-            .arg("--work")
-            .arg(dir.join("work"))
-            .args(how.more)
-            .stdin(if how.keyboard {
-                Stdio::from(slave.try_clone()?)
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::from(slave.try_clone()?))
-            .stderr(Stdio::from(slave.try_clone()?));
+        if how.by_variable {
+            lines.push(format!("env=TONGS_ENDPOINT={url}"));
+        }
+        lines.extend(
+            how.env
+                .iter()
+                .map(|(name, value)| format!("env={name}={value}")),
+        );
+        lines.push("arg=chat".to_owned());
+        if !how.by_variable {
+            lines.extend(["arg=--endpoint".to_owned(), format!("arg={url}")]);
+        }
+        lines.extend([
+            "arg=--state-dir".to_owned(),
+            format!("arg={}", dir.join("state").display()),
+            "arg=--work".to_owned(),
+            format!("arg={}", dir.join("work").display()),
+        ]);
+        lines.extend(how.more.iter().map(|flag| format!("arg={flag}")));
+        if let Some(bad) = lines.iter().find(|line| line.contains('\n')) {
+            return Err(format!("a line break in what the chat is started with: {bad:?}").into());
+        }
+        // A chat with a keyboard is started through `launch`, in a session of its own: it has no controlling
+        // terminal, so the terminal it asks and reads is the slave it was given, whatever terminal the test run has.
+        // A chat without one is refused before it asks anything, and is started directly.
+        let mut command = if how.keyboard {
+            let mut command = Command::new(std::env::current_exe()?);
+            command
+                .args(["--ignored", "--exact", "launch", "--test-threads=1"])
+                .env_clear()
+                .env(LAUNCH, lines.join("\n"))
+                .stdin(Stdio::from(slave.try_clone()?))
+                // The test harness's own lines (`running 1 test`) are not the chat's screen.
+                .stdout(Stdio::null())
+                .stderr(Stdio::from(slave.try_clone()?));
+            command
+        } else {
+            let mut command = chat_command(&lines)?;
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(slave.try_clone()?))
+                .stderr(Stdio::from(slave.try_clone()?));
+            command
+        };
         let child = command.spawn()?;
         // The command's copies of the slave go with it; the one the test holds is closed when the chat is dropped.
         drop(command);
         let master = File::from(master);
         let mut reading = master.try_clone()?;
+        let mut answering = master.try_clone()?;
+        let reply = how.answers.reply();
         let (sent, chunks) = mpsc::channel();
         let reader = std::thread::spawn(move || {
             let mut buffer = [0_u8; 8192];
+            // The last bytes read, so a query split between two reads is still seen once.
+            let mut tail: Vec<u8> = Vec::new();
             loop {
                 match reading.read(&mut buffer) {
                     Ok(0) | Err(_) => return,
                     Ok(n) => {
+                        let chunk = buffer.get(..n).unwrap_or_default();
+                        tail.extend_from_slice(chunk);
+                        for _ in tail.windows(QUERY.len()).filter(|window| *window == QUERY) {
+                            // A terminal answers a query in the order it was asked, as bytes on the chat's input.
+                            if answering.write_all(reply).is_err() {
+                                return;
+                            }
+                        }
+                        let keep = tail.len().saturating_sub(QUERY.len() - 1);
+                        tail.drain(..keep);
                         if sent
                             .send((Instant::now(), buffer.get(..n).unwrap_or_default().to_vec()))
                             .is_err()
@@ -255,6 +336,24 @@ impl Chat {
         }
     }
 
+    /// Waits until the chat has written `wanted`, whatever the screen shows of it now.
+    fn wrote(&mut self, wanted: &[u8]) -> Res<()> {
+        let until = Instant::now() + STEP;
+        loop {
+            if count(&self.bytes(), wanted) > 0 {
+                return Ok(());
+            }
+            if !self.pump(until) && Instant::now() >= until {
+                return Err(format!(
+                    "the chat never wrote {:?}:\n{}",
+                    String::from_utf8_lossy(wanted),
+                    self.text()
+                )
+                .into());
+            }
+        }
+    }
+
     /// Sends `bytes` as typed keys.
     fn keys(&mut self, bytes: &[u8]) -> Res<Instant> {
         self.master.write_all(bytes)?;
@@ -320,7 +419,8 @@ impl Chat {
             .screen_mut()
             .set_size(nonzero(rows), nonzero(cols));
         self.cols = cols;
-        // The chat is not the terminal's session leader, so the kernel does not signal it: the test does.
+        // The chat has no controlling terminal (it was started in a session of its own), so the kernel does not signal
+        // it: the test does.
         kill_process(Pid::from_child(&self.child), Signal::WINCH)?;
         Ok(())
     }
@@ -338,6 +438,99 @@ impl Drop for Chat {
             reader.join().ok();
         }
     }
+}
+
+/// The chat's command, built from the lines [`Chat::start_with`] wrote: `cwd=DIR`, `env=NAME=VALUE` and `arg=ARG`, in
+/// the order they were given. The chat's environment is only what they name.
+fn chat_command(lines: &[String]) -> Res<Command> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
+    command.env_clear();
+    for line in lines {
+        match line.split_once('=') {
+            Some(("cwd", dir)) => {
+                command.current_dir(dir);
+            }
+            Some(("env", pair)) => {
+                let (name, value) = pair
+                    .split_once('=')
+                    .ok_or_else(|| format!("a variable without a value: {line:?}"))?;
+                command.env(name, value);
+            }
+            Some(("arg", arg)) => {
+                command.arg(arg);
+            }
+            _ => return Err(format!("a line the chat is not started with: {line:?}").into()),
+        }
+    }
+    Ok(command)
+}
+
+/// Starts the chat in a session of its own, with the slave it was given as its terminal and no controlling one. Not a
+/// test: it is ignored, and [`Chat::start_with`] runs it by name. A terminal that is the process's controlling one is
+/// what `/dev/tty` opens, and crossterm asks that first; a chat in a session of its own can only ask the slave, so the
+/// test's terminal answers it whether the test run has a terminal (a person at a keyboard) or none (CI).
+#[test]
+#[ignore = "the program a chat with a keyboard is started through, not a test"]
+fn launch() -> Res<()> {
+    // The one place the lines are read: without them this is the ignored test run by hand, and has nothing to launch.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test launcher's one input, named by LAUNCH"
+    )]
+    let Some(spec) = std::env::var_os(LAUNCH) else {
+        return Ok(());
+    };
+    let spec = spec.to_str().ok_or("the launch lines are not text")?;
+    let lines: Vec<String> = spec.split('\n').map(str::to_owned).collect();
+    let mut command = chat_command(&lines)?;
+    // The slave this process was started with (standard input) is the chat's terminal on all three descriptors.
+    let slave = std::io::stdin().as_fd().try_clone_to_owned()?;
+    command
+        .stdout(Stdio::from(slave.try_clone()?))
+        .stderr(Stdio::from(slave));
+    setsid()?;
+    // `exec` replaces this process and returns only with the reason it could not.
+    let error = command.exec();
+    // The test harness's own output goes nowhere; the slave is where the test reads from.
+    writeln!(
+        std::io::stderr(),
+        "launch: the chat could not be started: {error}"
+    )
+    .ok();
+    Err(error.into())
+}
+
+/// How many times `needle` is in `bytes`.
+fn count(bytes: &[u8], needle: &[u8]) -> usize {
+    bytes
+        .windows(needle.len())
+        .filter(|window| *window == needle)
+        .count()
+}
+
+/// Every SGR sequence in `bytes` that sets a foreground or background colour (16, 256 or 24-bit), as text.
+fn colour_sgrs(bytes: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut found = Vec::new();
+    let mut rest: &str = &text;
+    while let Some(at) = rest.find("\x1b[") {
+        let after = rest.get(at + 2..).unwrap_or_default();
+        // A control sequence ends at its first byte from `@` to `~`.
+        let end = after
+            .find(|c: char| ('@'..='~').contains(&c))
+            .unwrap_or(after.len());
+        let params = after.get(..end).unwrap_or_default();
+        if after.get(end..=end) == Some("m")
+            && params
+                .split([';', ':'])
+                .filter_map(|param| param.parse::<u16>().ok())
+                .any(|n| matches!(n, 30..=38 | 40..=48 | 90..=97 | 100..=107))
+        {
+            found.push(format!("ESC[{params}m"));
+        }
+        rest = after.get(end..).unwrap_or_default();
+    }
+    found
 }
 
 /// The fake server on a runtime of its own, for the test's length.
@@ -752,8 +945,8 @@ fn without_tools_by_the_variable_a_paste_and_a_resize_reach_the_composer() -> Re
         &dir.0,
         &Start {
             more: &["--no-tools"],
-            keyboard: true,
             by_variable: true,
+            ..PLAIN
         },
     )?;
     chat.expect("send")?;
@@ -830,8 +1023,7 @@ fn an_engine_of_the_config_file_gives_the_chat_its_model_without_a_flag() -> Res
         &dir.0,
         &Start {
             more: &["--no-tools", "--config", &config, "--engine", "mine"],
-            keyboard: true,
-            by_variable: false,
+            ..PLAIN
         },
     )?;
     chat.expect("send")?;
@@ -1634,6 +1826,316 @@ fn continue_reopens_the_session_used_last_and_only_a_new_session_reads_the_proje
             None,
         ],
         "new sessions read the file as it was when they began; the continued one kept its own; the last was told not to"
+    );
+    Ok(())
+}
+
+/// A body of a chat request carries `text` as one message, its line breaks as `\n`.
+fn asked_with(server: &FakeServer, text: &str) -> bool {
+    let wanted = text.replace('\n', "\\n");
+    chat_requests(server)
+        .iter()
+        .any(|request| request.body.contains(&wanted))
+}
+
+#[test]
+fn a_terminal_that_speaks_the_keyboard_protocol_gets_its_first_level_and_gives_it_back_and_shift_enter_is_a_new_line()
+-> Res<()> {
+    let dir = Tmp::new("protocol")?;
+    let (_runtime, server) = fake(vec![Reply::text("Four lines read.")])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools"],
+            answers: Answers::Kitty,
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    let bytes = chat.bytes();
+    assert_eq!(count(&bytes, QUERY), 1, "the chat asked once");
+    assert_eq!(
+        count(&bytes, PUSH),
+        1,
+        "the answer had flags: level 1 is pushed once"
+    );
+    assert_eq!(count(&bytes, POP), 0, "and not popped while the chat runs");
+
+    // The chords as a terminal that speaks the protocol sends them: Shift-Enter, Ctrl-J and Alt-Enter each a line break
+    // that sends nothing, in the CSI-u form.
+    chat.keys(b"first\x1b[13;2usecond\x1b[106;5uthird\x1b[13;3ufourth")?;
+    chat.until("the four lines in the composer", |text| {
+        text.contains("first") && text.contains("fourth")
+    })?;
+    let chats = || {
+        server
+            .requests()
+            .iter()
+            .filter(|request| request.path.ends_with("/chat/completions"))
+            .count()
+    };
+    assert_eq!(chats(), 0, "a line break sends nothing");
+    // Enter stays a plain CR under level 1, and sends all four as one message.
+    chat.keys(b"\r")?;
+    chat.expect("Four lines read.")?;
+    assert!(
+        asked_with(&server, "first\nsecond\nthird\nfourth"),
+        "one message of four lines: {:?}",
+        chat_requests(&server)
+            .iter()
+            .map(|request| request.body.clone())
+            .collect::<Vec<_>>()
+    );
+
+    // The tree opens with Ctrl-T and closes with Esc, each as the protocol sends it.
+    chat.until("the breadcrumb", |text| crumb(text, "start › first"))?;
+    chat.keys(b"\x1b[116;5u")?;
+    chat.until("the tree open", |text| text.contains("esc close"))?;
+    chat.keys(b"\x1b[27u")?;
+    chat.until("the tree closed", |text| !text.contains("esc close"))?;
+
+    // Ctrl-D quits.
+    chat.keys(b"\x1b[100;5u")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    gave_back(&chat)?;
+    let bytes = chat.bytes();
+    assert_eq!(
+        count(&bytes, &[POP, TEARDOWN].concat()),
+        1,
+        "the level is popped once, first of the modes undone"
+    );
+    assert_eq!(count(&bytes, PUSH), 1, "and was pushed only once");
+    Ok(())
+}
+
+#[test]
+fn a_terminal_without_the_protocol_is_asked_once_gets_no_push_and_no_pop_and_keeps_its_line_breaks()
+-> Res<()> {
+    let dir = Tmp::new("legacy")?;
+    let (_runtime, server) = fake(vec![Reply::text("Three lines read.")])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools"],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    // Alt-Enter is ESC CR and Ctrl-J is LF in a terminal that has only the legacy keys.
+    chat.keys(b"one\x1b\rtwo\nthree\r")?;
+    chat.expect("Three lines read.")?;
+    assert!(
+        asked_with(&server, "one\ntwo\nthree"),
+        "the legacy line breaks still work"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    gave_back(&chat)?;
+    let bytes = chat.bytes();
+    assert_eq!(count(&bytes, QUERY), 1, "asked once");
+    assert_eq!(
+        count(&bytes, PUSH),
+        0,
+        "no level is pushed to a terminal that answered no flags"
+    );
+    assert_eq!(count(&bytes, POP), 0, "so none is popped");
+    assert_eq!(
+        count(&bytes, b"\x1b[>"),
+        0,
+        "and nothing of the keyboard protocol's stack is written at all"
+    );
+    assert_eq!(count(&bytes, b"\x1b[<"), 0, "neither pop");
+    Ok(())
+}
+
+#[test]
+fn a_terminal_that_cannot_move_the_cursor_is_refused_by_name_before_it_is_taken_or_asked() -> Res<()>
+{
+    for (term, said) in [
+        (Some("dumb"), "TERM=dumb"),
+        (Some(""), "TERM is empty"),
+        (None, "TERM is not set"),
+    ] {
+        let dir = Tmp::new("dumb")?;
+        let (_runtime, server) = fake(vec![Reply::text("never")])?;
+        let mut chat = Chat::start_with(&server.url(), &dir.0, &Start { term, ..PLAIN })?;
+        let code = chat.exit()?;
+        let text = chat.text();
+        assert_eq!(code, Some(78), "{said}: a configuration error:\n{text}");
+        assert!(
+            text.contains("tongs: dumb_terminal: ")
+                && text.contains(said)
+                && text.contains("tongs run -p"),
+            "{said}: named, with what TERM held and the way that works:\n{text}"
+        );
+        let bytes = chat.bytes();
+        assert_eq!(
+            count(&bytes, b"\x1b[?2004h"),
+            0,
+            "{said}: the terminal was never taken"
+        );
+        assert_eq!(count(&bytes, QUERY), 0, "{said}: and never asked");
+        assert!(chat.cooked()?, "{said}: and is still cooked");
+        assert!(
+            server.requests().is_empty(),
+            "{said}: the server is not asked anything"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_set_no_color_draws_the_chat_with_no_colour_and_an_unset_one_with_colour() -> Res<()> {
+    for (env, coloured) in [(&[][..], true), (&[("NO_COLOR", "1")][..], false)] {
+        let dir = Tmp::new("colour")?;
+        let (_runtime, server) = fake(vec![Reply::text("Plain words.")])?;
+        let mut chat = Chat::start_with(
+            &server.url(),
+            &dir.0,
+            &Start {
+                more: &["--no-tools"],
+                env,
+                ..PLAIN
+            },
+        )?;
+        chat.expect("send")?;
+        chat.keys(b"hi\r")?;
+        chat.expect("Plain words.")?;
+        chat.keys(b"\x04")?;
+        assert_eq!(chat.exit()?, Some(0), "quit");
+        let found = colour_sgrs(&chat.bytes());
+        if coloured {
+            assert!(
+                !found.is_empty(),
+                "without NO_COLOR at TERM=xterm-256color the chat is drawn with colour (the check can see it)"
+            );
+        } else {
+            assert!(
+                found.is_empty(),
+                "NO_COLOR=1: no colour is set, found {found:?}"
+            );
+            assert!(
+                chat.text().contains("Plain words."),
+                "and what was said is still said:\n{}",
+                chat.text()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A chat that panics at the write after one that carried `after`, its terminal answering as `answers`: the chat's
+/// exit code, and the bytes and screen it left.
+#[cfg(debug_assertions)]
+fn panicked(
+    name: &str,
+    after: &str,
+    answers: Answers,
+    before_the_panic: impl FnOnce(&mut Chat) -> Res<()>,
+) -> Res<Chat> {
+    let dir = Tmp::new(name)?;
+    let (_runtime, server) = fake(vec![Reply::text("never")])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools"],
+            env: &[("TONGS_DEBUG_PANIC_AFTER", after)],
+            answers,
+            ..PLAIN
+        },
+    )?;
+    chat.wrote(FRAME)?;
+    before_the_panic(&mut chat)?;
+    let code = chat.exit()?;
+    assert_eq!(
+        code,
+        Some(101),
+        "a panic ends the process with 101:\n{}",
+        chat.text()
+    );
+    Ok(chat)
+}
+
+/// Fails unless the terminal the panicked chat left is the person's again, and the panic's message is read on lines of
+/// its own, after the modes were undone.
+#[cfg(debug_assertions)]
+fn handed_back_before_the_message(chat: &mut Chat) -> Res<()> {
+    let bytes = chat.bytes();
+    let undone = bytes
+        .windows(TEARDOWN.len())
+        .rposition(|window| window == TEARDOWN)
+        .ok_or("the teardown bytes were never written")?;
+    let message = bytes
+        .windows(b"panicked at".len())
+        .position(|window| window == b"panicked at")
+        .ok_or("the panic's message was never written")?;
+    assert!(
+        undone < message,
+        "the modes are undone ({undone}) before the message prints ({message})"
+    );
+    let text = chat.text();
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("thread '") && line.contains("panicked at ")),
+        "the message's first line starts at column 0 (a terminal still raw would stair-step it):\n{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("TONGS_DEBUG_PANIC_AFTER: ")),
+        "and so does its second:\n{text}"
+    );
+    let screen = chat.parser.screen();
+    assert!(!screen.alternate_screen(), "the main screen is shown");
+    assert!(!screen.bracketed_paste(), "bracketed paste is off");
+    assert!(!screen.hide_cursor(), "the cursor is shown");
+    assert!(chat.cooked()?, "the terminal is cooked again");
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_panic_on_the_main_screen_gives_the_terminal_back_before_its_message_prints() -> Res<()> {
+    // The second frame is the write that panics; a key makes sure there is one.
+    let mut chat = panicked("panic-main", "\x1b[?2026h", Answers::Kitty, |chat| {
+        chat.keys(b"x")?;
+        Ok(())
+    })?;
+    handed_back_before_the_message(&mut chat)?;
+    let bytes = chat.bytes();
+    assert_eq!(
+        count(&bytes, &[POP, TEARDOWN].concat()),
+        1,
+        "the keyboard level is popped on the panic's way out, once"
+    );
+    assert_eq!(
+        count(&bytes, ALT_OFF),
+        0,
+        "the UI was never on the alternate screen, so none is left"
+    );
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_panic_with_the_tree_open_leaves_the_alternate_screen_first() -> Res<()> {
+    // The write that opens the tree enters the alternate screen; the one after it is where it panics.
+    let mut chat = panicked("panic-alt", "\x1b[?1049h", Answers::Kitty, |chat| {
+        chat.until("the breadcrumb", |text| crumb(text, "start"))?;
+        chat.keys(b"\x14")?;
+        chat.wrote(ALT_ON)?;
+        chat.keys(b"\x1b")?;
+        Ok(())
+    })?;
+    handed_back_before_the_message(&mut chat)?;
+    let bytes = chat.bytes();
+    assert_eq!(
+        count(&bytes, &[ALT_OFF, POP, TEARDOWN].concat()),
+        1,
+        "the alternate screen is left first, then the level popped (the stack it was pushed on is the main screen's), \
+         then the modes undone"
     );
     Ok(())
 }

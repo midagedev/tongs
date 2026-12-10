@@ -28,6 +28,12 @@ $ tongs chat --endpoint http://127.0.0.1:8080
 
 - **`tongs chat`**: a terminal chat with tools in the work folder (`read`, `list`, `grep`, `edit`, `write`, `mv`, `shell`) against any
   OpenAI-compatible `/v1/chat/completions` server. It draws inline, so the conversation stays in your scrollback.
+- **The terminal is yours again, whatever happens.** The chat takes it in one place and gives it back at the end, on a
+  signal, and on a panic (before the panic's message prints, so it is readable). Colour follows the environment:
+  `NO_COLOR` set and not empty draws none (bold and underline mark what must be noticed), else `COLORTERM`, else
+  `TERM`; a `TERM` that is unset, empty or `dumb` is refused by name, with `tongs run -p` as the way there.
+  Shift-Enter adds a line where the terminal speaks the kitty keyboard protocol (the chat asks it once at the start);
+  Alt-Enter and Ctrl-J work everywhere.
 - **Approval before effect.** A write shows the diff it would make and a command shows itself; `y` allows once, `a`
   allows that kind for the branch, `n` rejects. Nothing is written or run before the answer.
 - **The reuse meter.** After every run: how many prompt tokens the server reused and how many it read again, as the
@@ -112,7 +118,9 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   the default engine's model and key never ride along to an address it did not name. With `--engine NAME`,
   `$TONGS_ENDPOINT` is not read at all: the engine's key goes to the engine's own address, or to one you typed as
   `--endpoint`, never to one that was only exported. `tongs config` prints `tongs_endpoint ignored (an engine is
-  named)` when that happens.
+  named)` when that happens. The one other variable is `$TONGS_REDUCED_MOTION`: any value but `0` turns reduced
+  motion on, `0` turns it off, empty is as unset. The flag wins over it and it wins over the file, whichever engine is
+  named; `tongs config` shows what set it as `reduced_motion_source`.
 - **No secret in the file.** `key_env` names the environment variable that holds the key. The file's keys are checked
   strictly: an unknown key, a wrong type, a repeated key or invalid JSON is refused by its key path (or line and
   column) with exit code 78, before the server is asked.

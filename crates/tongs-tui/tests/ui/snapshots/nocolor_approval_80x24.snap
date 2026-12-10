@@ -1,0 +1,39 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+› clean the build
+
+· thought: The target directory is stale.
+• read Cargo.toml (2s)
+╭─ shell wants to run
+│  $ rm -rf target && cargo build --release
+│    in ~/src/parser
+│  a always allows this command in ~/src/parser
+╰─ y allow once   a always   n reject
+
+
+
+
+
+
+
+
+
+
+
+
+• waiting: approval (2s) ───────────────────────────────────────────────────────
+›
+  ←→ choose  ⏎ confirm
+--
+cursor (0, 23) hidden
+
+== styles, no colour ==
+ 0: [0..2) bold
+ 2: [2..41) italic
+ 3: [2..6) bold
+ 4: [0..8) bold
+ 5: [0..3) bold
+ 6: [0..3) bold
+ 7: [0..4) bold
+ 8: [0..4) bold [5..15) bold+underline [18..19) bold [29..30) bold

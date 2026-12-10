@@ -17,7 +17,7 @@ use tongs_core::units::Millis;
 use super::{Failure, KeyError, attributed, of_engine, of_status, with_flag};
 use crate::app::{input, project};
 use crate::args::ArgError;
-use crate::config::{self, Origin};
+use crate::config::{self, Origin, Var};
 use crate::exit::Exit;
 use crate::player::{Incomplete, PlayError};
 use crate::script::{self, Place, ScriptError, ScriptLine};
@@ -146,7 +146,7 @@ fn setup_failures() -> Vec<(Failure, Exit)> {
         (
             Failure::Endpoint {
                 error: setup_endpoint(),
-                origin: Origin::Env,
+                origin: Origin::Env(Var::Endpoint),
             },
             Exit::Usage,
         ),
@@ -446,6 +446,19 @@ fn first_hour_failures() -> Vec<(Failure, Exit)> {
         ),
         (Failure::NoSessionToContinue { unreadable: 0 }, Exit::Usage),
         (Failure::NoSessionToContinue { unreadable: 2 }, Exit::Usage),
+        (Failure::DumbTerminal { term: None }, Exit::Config),
+        (
+            Failure::DumbTerminal {
+                term: Some(String::new()),
+            },
+            Exit::Config,
+        ),
+        (
+            Failure::DumbTerminal {
+                term: Some("dumb".to_owned()),
+            },
+            Exit::Config,
+        ),
     ]
 }
 
@@ -485,6 +498,28 @@ fn every_failure_reads_name_what_dash_next_step_on_one_line() {
             "{text}: starts with a snake-case name"
         );
         assert!(rest.contains(" — "), "{text}: a next step follows the dash");
+    }
+}
+
+#[test]
+fn a_dumb_terminal_is_refused_by_name_with_what_term_held_and_the_way_that_works() {
+    for (term, said) in [
+        (None, "TERM is not set"),
+        (Some(""), "TERM is empty"),
+        (Some("dumb"), "TERM=dumb"),
+    ] {
+        let text = Failure::DumbTerminal {
+            term: term.map(str::to_owned),
+        }
+        .to_string();
+        assert!(
+            text.starts_with("dumb_terminal: ") && text.contains(said),
+            "named, and says what TERM held ({said}): {text}"
+        );
+        assert!(
+            text.contains("tongs run -p"),
+            "and names the way that needs no cursor: {text}"
+        );
     }
 }
 
@@ -629,7 +664,7 @@ fn in_file(key: &str) -> Origin {
 fn a_value_from_the_environment_or_the_file_names_that_place_and_not_the_flag() {
     let text = "bad_x: `v` is no good — fix it";
     assert_eq!(
-        attributed(text, &Origin::Env, "--endpoint"),
+        attributed(text, &Origin::Env(Var::Endpoint), "--endpoint"),
         "bad_x: $TONGS_ENDPOINT `v` is no good — fix it",
         "the variable"
     );

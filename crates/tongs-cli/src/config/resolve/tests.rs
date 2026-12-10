@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::{Chosen, Flags, Origin, Pick, Resolved, Setting, resolve};
+use super::{Chosen, Flags, Origin, Pick, Resolved, Setting, Var, resolve};
 use crate::config::Error;
 use crate::config::file::{File, Name};
 use crate::config::load::Loaded;
@@ -154,7 +154,7 @@ fn the_flag_wins_over_the_variable_when_no_engine_is_named() {
     let vars = [("TONGS_ENDPOINT", "http://env:1")];
     assert_eq!(
         settled(&Flags::default(), &vars).endpoint,
-        Some(setting("http://env:1", Origin::Env)),
+        Some(setting("http://env:1", Origin::Env(Var::Endpoint))),
         "the variable is the address"
     );
     assert_eq!(
@@ -292,6 +292,179 @@ fn a_switch_only_turns_its_setting_on() {
     assert!(named.exclusive, "the flag turns an engine's false on");
 }
 
+/// `flags` resolved against a file whose `reduced_motion` is `file` (absent when `None`) and the variables `vars`.
+fn motion(flags: &Flags<'_>, vars: &[(&str, &str)], file: Option<bool>) -> Resolved {
+    let text = match file {
+        None => "{}".to_owned(),
+        Some(on) => format!(r#"{{ "reduced_motion": {on} }}"#),
+    };
+    resolve(&loaded(&text), flags, &env(vars)).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// Fails unless reduced motion resolves to `on`, set by `origin` (`None`: by no one), when the flag is `flag`, the
+/// variable holds `var` and the file's `reduced_motion` is `file`.
+#[track_caller]
+fn motion_is(
+    flag: bool,
+    var: Option<&str>,
+    file: Option<bool>,
+    on: bool,
+    origin: Option<&Origin>,
+    what: &str,
+) {
+    let vars: Vec<(&str, &str)> = var
+        .map(|value| ("TONGS_REDUCED_MOTION", value))
+        .into_iter()
+        .collect();
+    let flags = Flags {
+        reduced_motion: flag,
+        ..Flags::default()
+    };
+    let got = motion(&flags, &vars, file);
+    assert_eq!(got.reduced_motion, on, "{what}: whether it is on");
+    assert_eq!(
+        got.reduced_motion_origin.as_ref(),
+        origin,
+        "{what}: what set it"
+    );
+}
+
+#[test]
+fn without_the_flag_reduced_motion_comes_from_the_variable_then_the_file() {
+    let var = Origin::Env(Var::ReducedMotion);
+    let var = Some(&var);
+    let file = in_file("reduced_motion");
+    let file = Some(&file);
+    motion_is(
+        false,
+        None,
+        None,
+        false,
+        None,
+        "nothing sets it: off, set by no one",
+    );
+    motion_is(
+        false,
+        None,
+        Some(false),
+        false,
+        None,
+        "a file that says false sets nothing: a switch can only turn on",
+    );
+    motion_is(false, None, Some(true), true, file, "the file's true");
+    motion_is(false, Some("1"), None, true, var, "the variable: 1");
+    motion_is(false, Some("yes"), None, true, var, "any value but 0 is on");
+    motion_is(
+        false,
+        Some("false"),
+        None,
+        true,
+        var,
+        "even the word false: the rule is present, not empty, not 0",
+    );
+    motion_is(
+        false,
+        Some("0"),
+        None,
+        false,
+        var,
+        "0 is off, and the variable is what said so",
+    );
+    motion_is(
+        false,
+        Some("0"),
+        Some(true),
+        false,
+        var,
+        "the variable beats the file, as the endpoint's does",
+    );
+    motion_is(
+        false,
+        Some("1"),
+        Some(true),
+        true,
+        var,
+        "both on: the variable is the origin, being the nearer",
+    );
+    motion_is(
+        false,
+        Some(""),
+        Some(true),
+        true,
+        file,
+        "empty is as unset: the file stands",
+    );
+}
+
+#[test]
+fn the_flag_comes_before_the_variable_and_the_file() {
+    let flag = Origin::Flag;
+    let flag = Some(&flag);
+    motion_is(true, None, None, true, flag, "the flag");
+    motion_is(
+        true,
+        Some("0"),
+        Some(false),
+        true,
+        flag,
+        "the flag beats the variable's 0: a switch only turns on",
+    );
+    motion_is(
+        true,
+        Some("1"),
+        Some(true),
+        true,
+        flag,
+        "the flag is the origin when all three say on",
+    );
+    motion_is(
+        true,
+        Some(""),
+        None,
+        true,
+        flag,
+        "the flag with an empty variable",
+    );
+}
+
+#[test]
+fn the_motion_variable_is_read_whichever_engine_is_named() {
+    // `$TONGS_ENDPOINT` is not read with `--engine`, so that a named engine's key never goes to an address that was only
+    // exported; reduced motion has no key to protect and is a look, so the variable stands.
+    let got = settled(
+        &Flags {
+            engine: Some("zai"),
+            ..Flags::default()
+        },
+        &[("TONGS_REDUCED_MOTION", "0")],
+    );
+    assert!(
+        !got.reduced_motion,
+        "the variable's 0 beats the file's true"
+    );
+    assert_eq!(
+        got.reduced_motion_origin,
+        Some(Origin::Env(Var::ReducedMotion)),
+        "with an engine named too"
+    );
+}
+
+#[test]
+fn a_motion_variable_that_is_not_text_still_counts_as_set() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt as _;
+        let not_text = OsString::from_vec(vec![0xff]);
+        let env = move |name: &str| (name == "TONGS_REDUCED_MOTION").then(|| not_text.clone());
+        let got = resolve(&loaded("{}"), &Flags::default(), &env)
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(
+            got.reduced_motion,
+            "present, not empty and not 0: on, whatever its bytes"
+        );
+    }
+}
+
 #[test]
 fn the_look_comes_from_the_flag_then_the_file() {
     assert_eq!(
@@ -404,7 +577,10 @@ fn without_a_file_the_flags_and_the_variable_are_all_there_is() {
         &env(&[("TONGS_ENDPOINT", "http://e:1")]),
     )
     .unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(from_env.endpoint, Some(setting("http://e:1", Origin::Env)));
+    assert_eq!(
+        from_env.endpoint,
+        Some(setting("http://e:1", Origin::Env(Var::Endpoint)))
+    );
     let nothing = resolve(&none, &Flags::default(), &env(&[])).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         nothing,

@@ -1,0 +1,35 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+› and the docs?
+
+Updated the docs to say so.
+
+███████████████████░  99% warm · 41k reused · 312 re-read
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+›
+  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions                    42k ctx · 99% warm
+--
+cursor (2, 22)
+
+== styles, no colour ==
+ 0: [0..2) bold
+ 4: [22..30) bold
+22: [0..2) bold
+23: [72..75) bold

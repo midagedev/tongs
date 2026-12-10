@@ -18,6 +18,7 @@
 mod approver;
 mod change;
 mod controller;
+mod facts;
 mod keys;
 mod listing;
 mod map;
@@ -42,7 +43,7 @@ use tongs_core::run::{Harness, HarnessConfig, Session, SessionSpec, Toolset};
 use tongs_core::store::DirStore;
 use tongs_core::tools::{LocalExecutor, SchemaSubset, ShellConfig, ShellEnv, Toolbox};
 use tongs_core::workfolder::WorkFolder;
-use tongs_tui::{Config, Depth, Held, Motion, Theme};
+use tongs_tui::{Config, Held, Motion, Theme};
 
 pub(crate) use keys::KEYS;
 
@@ -135,22 +136,6 @@ fn theme(given: Option<&Setting>) -> Result<Theme, Failure> {
                 origin: setting.origin.clone(),
             }),
         },
-    }
-}
-
-/// The colours the terminal shows, from what it says of itself: `COLORTERM` for 24-bit colour, `TERM` for 256.
-fn depth(env: Env<'_>) -> Depth {
-    let says = |name: &str, words: &[&str]| {
-        env(name)
-            .and_then(|value| value.into_string().ok())
-            .is_some_and(|value| words.iter().any(|word| value.contains(word)))
-    };
-    if says("COLORTERM", &["truecolor", "24bit"]) {
-        Depth::TrueColor
-    } else if says("TERM", &["256color"]) {
-        Depth::Ansi256
-    } else {
-        Depth::Ansi16
     }
 }
 
@@ -307,12 +292,18 @@ pub(crate) fn chat(
     if !term::is_terminal() {
         return Err(Failure::NotATerminal);
     }
+    let terminal = facts::Facts::read(env);
+    if terminal.dumb() {
+        return Err(Failure::DumbTerminal {
+            term: terminal.term,
+        });
+    }
     let (cols, rows) = term::size().map_err(|_| Failure::NotATerminal)?;
     let ui = Config {
         cols,
         rows,
         theme,
-        depth: depth(env),
+        depth: terminal.depth(),
         motion: if settings.reduced_motion {
             Motion::Reduced
         } else {

@@ -119,7 +119,8 @@ fn config_file(out: &mut String) {
     out.push_str("unless a server is given by hand (--endpoint or $TONGS_ENDPOINT): an address you give is a server of its own,\n");
     out.push_str("and no engine's model or key goes with it. With --engine NAME, $TONGS_ENDPOINT is not read, so an engine's key\n");
     out.push_str("goes to the engine's own address or to the one you typed as --endpoint, never to one that was only exported.\n");
-    out.push_str("A switch (--exclusive, --reduced-motion) can only turn its setting on.\n\n");
+    out.push_str("A switch (--exclusive, --reduced-motion) can only turn its setting on. $TONGS_REDUCED_MOTION is read between the\n");
+    out.push_str("flag and the file, whichever engine is named: any value but 0 turns reduced motion on, 0 turns it off, empty is unset.\n\n");
 }
 
 /// The keys of one place in the config file as two columns.
@@ -296,6 +297,10 @@ pub(crate) fn chat(version: &str) -> String {
         "continue: -c (--continue) reopens the session used last in this state directory, as --session ID would, whatever folder it was started in: a session does not record its work folder, so one started in another project is reopened here, with this run's --work (or the current directory) as the folder its tools may touch. A one-shot `tongs run -p` session counts. The session used last is the one whose journal's last entry is the newest, which is the LAST-ACTIVITY column of `tongs sessions` (that list is in the order the sessions were made, not by activity) and the order of the chat's own session list. Of two with the same time, the one with the smaller session id. A session that never asked anything, or whose journal cannot be read, is passed over; with none left the refusal is no_session_to_continue (exit 64). It cannot be combined with --session or --new (exit 64).",
     );
     project_file(&mut out, Commands::Chat);
+    paragraph(
+        &mut out,
+        "terminal: colours follow the environment. NO_COLOR set and not empty means none: bold and underline mark what must be noticed, and every state is also in its words. Else COLORTERM=truecolor or 24bit gives 24-bit colour, a TERM that names 256color gives 256, else 16. TERM unset, empty or `dumb` names a terminal that cannot move the cursor the live region is drawn with: the chat is refused as dumb_terminal (exit 78), and `tongs run -p` is the way there. Shift-Enter adds a line only where the terminal speaks the kitty keyboard protocol, which the chat asks once when it starts (the standard query, then the device attributes query every terminal answers; a terminal that answers neither is taken as not speaking it); Alt-Enter and Ctrl-J work everywhere.",
+    );
     out.push_str("keys (an open tree or session list takes its keys first, then an open prompt, whose keys count from\n");
     out.push_str("0.4 s after it shows, then a running turn its stop and queue, then the composer the rest):\n");
     let rows: Vec<(String, String)> = KEYS

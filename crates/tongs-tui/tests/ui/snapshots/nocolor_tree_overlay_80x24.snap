@@ -1,0 +1,36 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+tongs · tree                                ↑↓ move  ⏎ switch  e edit  esc close
+
+  ● start                                          4.4k  warm
+  ├─● fix parser                                   8.8k  warm
+  │ └─◉ add test                                    13k  here
+▸ └─○ try nom                                      8.8k  re-read up to 14k ≈ 3 s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+⏎ switches to turn 2 · try nom · re-reads up to 14k tokens ≈ 3 s
+--
+cursor (64, 23) hidden
+
+== styles, no colour ==
+ 0: [0..5) bold [8..12) bold
+ 2: [2..3) bold [57..61) bold
+ 3: [2..5) bold [57..61) bold
+ 4: [4..7) bold [57..61) bold
+ 5: [0..2) bold [6..13) bold

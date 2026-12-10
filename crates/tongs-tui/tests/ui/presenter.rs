@@ -301,12 +301,12 @@ fn setup_and_teardown_toggle_bracketed_paste() {
         !term.bracketed_paste(),
         "a fresh terminal has bracketed paste off"
     );
-    term.feed(&tongs_tui::setup());
+    term.feed(&tongs_tui::setup(tongs_tui::Keys::Legacy));
     assert!(
         term.bracketed_paste(),
         "setup turns bracketed paste on, so a paste arrives as one event"
     );
-    term.feed(&tongs_tui::teardown());
+    term.feed(&tongs_tui::teardown(tongs_tui::Keys::Legacy));
     assert!(!term.bracketed_paste(), "teardown turns it off again");
     assert!(!term.cursor_hidden(), "teardown leaves the cursor shown");
 }

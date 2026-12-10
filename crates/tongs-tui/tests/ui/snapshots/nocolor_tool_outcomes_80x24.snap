@@ -1,0 +1,41 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+› tidy the crate
+
+✓ read src/lib.rs  12 ms
+✗ shell cargo fmt --check  exit 1  840 ms
+! fetch docs.rs/nom  failed: timeout  30s
+⊘ shell rm -rf target  rejected
+◌ shell cargo build  cancelled  2s
+○ edit src/lib.rs  not run
+◐ shell cargo test  interrupted  1s
+◌ stopped after 3s
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+›
+  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions
+--
+cursor (2, 22)
+
+== styles, no colour ==
+ 0: [0..2) bold
+ 2: [2..6) bold
+ 3: [0..7) bold [25..41) bold
+ 4: [0..7) bold [19..41) bold
+ 5: [0..7) bold [21..31) bold
+ 6: [2..7) bold
+ 7: [2..6) bold
+ 8: [2..7) bold
+ 9: [2..18) bold
+22: [0..2) bold

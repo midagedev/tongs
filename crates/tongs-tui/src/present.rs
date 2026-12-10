@@ -529,6 +529,45 @@ mod tests {
         );
     }
 
+    /// Reads `bytes` as a host that only sees the bytes does, and fails unless that is the screen the presenter holds.
+    fn agrees(pres: &Presenter, seen: &mut esc::Surface, bytes: &[u8], what: &str) {
+        *seen = seen.after(bytes);
+        let believed = match &pres.screen {
+            Screen::Alt { .. } => esc::Surface::Alternate,
+            Screen::Main { .. } => esc::Surface::Main,
+        };
+        assert_eq!(
+            *seen, believed,
+            "{what}: the bytes say what the presenter believes"
+        );
+    }
+
+    #[test]
+    fn the_screen_a_host_reads_from_the_bytes_is_the_one_the_presenter_believes() {
+        let mut pres = Presenter::new(10, 4);
+        let mut seen = esc::Surface::default();
+        let held = [Line::styled("held", Style::DEFAULT)];
+        let bytes = pres.present(&[], &drawn("live"), frame(1, false));
+        agrees(&pres, &mut seen, &bytes, "the first inline frame");
+        let bytes = pres.present(&[], &drawn("tree"), frame(4, true));
+        agrees(&pres, &mut seen, &bytes, "an overlay opens");
+        let bytes = pres.present(&held, &drawn("tree2"), frame(4, true));
+        agrees(&pres, &mut seen, &bytes, "a frame under the overlay");
+        let bytes = pres.present(&[], &drawn("live"), frame(1, false));
+        agrees(&pres, &mut seen, &bytes, "the inline region returns");
+        let bytes = pres.present(&[], &drawn("tree"), frame(4, true));
+        agrees(&pres, &mut seen, &bytes, "an overlay again");
+        assert_eq!(seen, esc::Surface::Alternate, "the overlay is up");
+        let bytes = pres.finish();
+        agrees(
+            &pres,
+            &mut seen,
+            &bytes,
+            "the session ends under an overlay",
+        );
+        assert_eq!(seen, esc::Surface::Main, "and leaves it");
+    }
+
     #[test]
     fn the_lines_committed_under_an_overlay_belong_to_it_and_leave_when_the_region_returns() {
         let mut pres = Presenter::new(10, 4);

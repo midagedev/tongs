@@ -56,6 +56,10 @@ pub(crate) const LINES: &[(&str, &str)] = &[
     ),
     ("theme", "dark or light, for tongs chat"),
     ("reduced_motion", "true or false, for tongs chat"),
+    (
+        "reduced_motion_source",
+        "$TONGS_REDUCED_MOTION, or the key of the file it came from; - when nothing set it",
+    ),
     ("mcp_servers", "how many MCP servers the file lists"),
     ("mcp.NAME.command", "the program to start"),
     (
@@ -152,7 +156,7 @@ fn optional(out: &mut String, key: &str, text: Option<&str>) {
 fn source(origin: &Origin) -> String {
     match origin {
         Origin::Flag => "flag".to_owned(),
-        Origin::Env => format!("${}", super::ENDPOINT_VAR),
+        Origin::Env(var) => format!("${}", var.name()),
         Origin::File(at) => at.key.clone(),
     }
 }
@@ -248,6 +252,15 @@ fn report(loaded: &Loaded, resolved: &Resolved, env: Env<'_>) -> String {
         &mut out,
         "reduced_motion",
         &resolved.reduced_motion.to_string(),
+    );
+    optional(
+        &mut out,
+        "reduced_motion_source",
+        resolved
+            .reduced_motion_origin
+            .as_ref()
+            .map(source)
+            .as_deref(),
     );
     line(
         &mut out,

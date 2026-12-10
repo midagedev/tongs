@@ -26,8 +26,8 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tongs_tui::{
-    Buffer, Config, Depth, Effect, Key, KeyCode, LogError, Mods, Mono, Motion, Msg, NodeId, Pacer,
-    Price, SessionCard, SessionId, Stop, Theme, Tokens, TreeNode, TreeSnapshot, Ui, UiEvent,
+    Buffer, Config, Depth, Effect, Key, KeyCode, Keys, LogError, Mods, Mono, Motion, Msg, NodeId,
+    Pacer, Price, SessionCard, SessionId, Stop, Theme, Tokens, TreeNode, TreeSnapshot, Ui, UiEvent,
     UiVerdict, copy_to_clipboard, decode, setup, teardown, view,
 };
 
@@ -312,7 +312,7 @@ fn play(args: &Args) -> Result<(), DemoError> {
     });
     let mut out = io::stdout().lock();
     let _raw = RawMode::enter()?;
-    out.write_all(&setup())?;
+    out.write_all(&setup(Keys::Legacy))?;
     out.flush()?;
     let (tx, rx) = mpsc::channel::<Msg>();
     std::thread::spawn(move || read_input(&tx));
@@ -374,7 +374,7 @@ fn play(args: &Args) -> Result<(), DemoError> {
         };
     }
     out.write_all(&ui.finish())?;
-    out.write_all(&teardown())?;
+    out.write_all(&teardown(Keys::Legacy))?;
     out.flush()?;
     Ok(())
 }

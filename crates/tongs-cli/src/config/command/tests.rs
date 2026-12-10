@@ -79,11 +79,27 @@ key_env -
 key_env_status -
 theme dark
 reduced_motion false
+reduced_motion_source -
 mcp_servers 1
 mcp.files.command some-mcp-server
 mcp.files.args 2
 mcp.files.env TOKEN_ENV
 "
+    );
+}
+
+#[test]
+fn reduced_motion_shows_what_set_it_as_the_address_does() {
+    let by_variable = shown(EXAMPLE, &Flags::default(), &[("TONGS_REDUCED_MOTION", "1")]);
+    assert!(
+        by_variable.contains("reduced_motion true\nreduced_motion_source $TONGS_REDUCED_MOTION\n"),
+        "the variable is the source:\n{by_variable}"
+    );
+    let off_by_variable = shown(EXAMPLE, &Flags::default(), &[("TONGS_REDUCED_MOTION", "0")]);
+    assert!(
+        off_by_variable
+            .contains("reduced_motion false\nreduced_motion_source $TONGS_REDUCED_MOTION\n"),
+        "a 0 is a setting too, and names itself:\n{off_by_variable}"
     );
 }
 
@@ -191,6 +207,7 @@ key_env -
 key_env_status -
 theme -
 reduced_motion false
+reduced_motion_source -
 mcp_servers 0
 "
     );

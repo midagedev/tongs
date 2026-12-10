@@ -140,7 +140,7 @@ pub enum Theme {
     Light,
 }
 
-/// How many colours the terminal shows.
+/// How many colours the terminal shows, down to none: the person asked for none (`NO_COLOR`), or the terminal cannot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Depth {
     /// 24-bit colour.
@@ -149,6 +149,10 @@ pub enum Depth {
     Ansi256,
     /// The 16 ANSI colours.
     Ansi16,
+    /// No colour at all. A role that needs a mark beyond its glyph and its words (what has to be pressed, what failed,
+    /// what waits for the person, a link) gets bold or underline; no role is told apart by colour alone, so a screen
+    /// reads the same as plain text, and the heat scale is one neutral style.
+    NoColor,
 }
 
 /// What a piece of text means. Screens name roles, never colours.
@@ -300,20 +304,39 @@ impl Palette {
             Depth::TrueColor => Color::Rgb(tone.rgb.0, tone.rgb.1, tone.rgb.2),
             Depth::Ansi256 => Color::Indexed(tone.indexed),
             Depth::Ansi16 => Color::Ansi(tone.ansi),
+            Depth::NoColor => Color::Default,
         }
     }
 
-    /// Secondary tones: their own colour where the depth allows it, SGR faint on the theme's foreground at 16 colours.
+    /// Secondary tones: their own colour where the depth allows it, SGR faint on the theme's foreground at 16 colours,
+    /// and the terminal's own text where there is no colour.
     fn quiet(self, tone: Tone) -> Style {
         match self.depth {
             Depth::Ansi16 => Style::DEFAULT.dim(),
             Depth::TrueColor | Depth::Ansi256 => Style::DEFAULT.fg(self.color(tone)),
+            Depth::NoColor => Style::DEFAULT,
+        }
+    }
+
+    /// The style of a role where there is no colour: the terminal's own text, with bold where the role is what the
+    /// person has to act on or has to notice (the prompt, a key to press, a wait for the person, a failure) and
+    /// underline for a link. The rest is told apart by its glyph and its words, which every screen already carries.
+    const fn marked(role: Role) -> Style {
+        match role {
+            Role::Text | Role::Dim | Role::Faint | Role::Cold | Role::Ok | Role::Code => {
+                Style::DEFAULT
+            }
+            Role::Accent | Role::Hot | Role::Warn | Role::Error => Style::DEFAULT.bold(),
+            Role::Link => Style::DEFAULT.underline(),
         }
     }
 
     /// The style of a role.
     #[must_use]
     pub fn style(self, role: Role) -> Style {
+        if self.depth == Depth::NoColor {
+            return Self::marked(role);
+        }
         let tones = self.tones();
         let plain = |tone: Tone| Style::DEFAULT.fg(self.color(tone));
         match role {
@@ -333,6 +356,7 @@ impl Palette {
 
     /// A step of the heat scale: 0 is cold iron (as faint), [`EMBER_HEAT`] is the ember (as the accent), 6 is white
     /// heat. A level past the top is white heat. At 16 colours the scale has three steps: faint, the ember, bright.
+    /// With no colour it is one neutral style at every level, and what moves is the glyph the caller draws.
     #[must_use]
     pub(crate) fn heat(self, level: u8) -> Style {
         let tones = self.tones();
@@ -340,6 +364,7 @@ impl Palette {
         let index = usize::from(level).min(top);
         let tone = tones.heat.get(index).copied().unwrap_or(tones.ember);
         match self.depth {
+            Depth::NoColor => Style::DEFAULT,
             Depth::Ansi16 if index == 0 => Style::DEFAULT.dim(),
             Depth::Ansi16 if index < usize::from(EMBER_HEAT) => Style::DEFAULT.fg(Color::Ansi(1)),
             Depth::Ansi16 if index == usize::from(EMBER_HEAT) => self.style(Role::Accent),
@@ -500,6 +525,47 @@ mod tests {
             palette.heat(6),
             "past the top is white heat"
         );
+    }
+
+    #[test]
+    fn without_colour_a_role_is_bold_or_underlined_where_it_has_to_be_noticed_and_plain_otherwise()
+    {
+        let table = [
+            (Role::Text, Style::DEFAULT),
+            (Role::Dim, Style::DEFAULT),
+            (Role::Faint, Style::DEFAULT),
+            (Role::Accent, Style::DEFAULT.bold()),
+            (Role::Hot, Style::DEFAULT.bold()),
+            (Role::Cold, Style::DEFAULT),
+            (Role::Ok, Style::DEFAULT),
+            (Role::Warn, Style::DEFAULT.bold()),
+            (Role::Error, Style::DEFAULT.bold()),
+            (Role::Code, Style::DEFAULT),
+            (Role::Link, Style::DEFAULT.underline()),
+        ];
+        for theme in [Theme::Dark, Theme::Light] {
+            let palette = Palette::new(theme, Depth::NoColor);
+            for (role, expected) in table {
+                assert_eq!(
+                    palette.style(role),
+                    expected,
+                    "{theme:?} {role:?}: no colour, and the mark the table gives it"
+                );
+            }
+            let neutral = palette.heat(0);
+            assert_eq!(
+                neutral,
+                Style::DEFAULT,
+                "{theme:?}: the heat scale is neutral"
+            );
+            for level in 0..=u8::try_from(HEAT_LEVELS).unwrap_or(u8::MAX) {
+                assert_eq!(
+                    palette.heat(level),
+                    neutral,
+                    "{theme:?}: heat {level} is the same one style; the glyph is what changes"
+                );
+            }
+        }
     }
 
     #[test]

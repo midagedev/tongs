@@ -18,7 +18,7 @@
 //!
 //! The rule is a pure function of the key and two facts, so it is tested here without a terminal.
 
-use tongs_tui::{Key, KeyCode, NodeId};
+use tongs_tui::{Key, KeyCode, Keys, NodeId};
 
 /// The keys `tongs chat --help` lists.
 pub(crate) const KEYS: [(&str, &str); 13] = [
@@ -53,7 +53,12 @@ pub(crate) const KEYS: [(&str, &str); 13] = [
         "Up",
         "on an empty composer: take the last queued message back",
     ),
-    ("Alt-Enter, Ctrl-J", "a new line in the composer"),
+    // The help is read where no terminal is asked: it names the keys that work in every terminal, and Shift-Enter as a
+    // condition.
+    (
+        Keys::Legacy.newline().help,
+        "a new line in the composer (Shift-Enter too, in a terminal that speaks the kitty keyboard protocol)",
+    ),
     ("Ctrl-Y", "copy the last answer (OSC 52)"),
     (
         "Ctrl-C twice, Ctrl-D",

@@ -1,15 +1,25 @@
 //! The terminal `tongs chat` draws on: taken into raw mode with the UI's modes on, and given back on every way out.
 //!
-//! - **One owner of the modes.** [`Terminal::take`] turns raw mode and the UI's modes (bracketed paste, focus reports)
-//!   on; [`Terminal::give_back`] writes the UI's last bytes and the modes' undoing, and turns raw mode off. If the
-//!   guard is dropped without that (an error returned through `?`, an unwinding panic), its `Drop` gives the terminal
-//!   back all the same, so a shell is never left raw.
+//! - **One owner of the modes.** [`Terminal::take`] turns raw mode and the UI's modes (bracketed paste, focus reports,
+//!   and the keyboard protocol when the terminal answers that it has it) on; [`Terminal::give_back`] writes the UI's
+//!   last bytes and the modes' undoing, and turns raw mode off. If the guard is dropped without that (an error
+//!   returned through `?`, an unwinding panic), its `Drop` gives the terminal back all the same, so a shell is never
+//!   left raw.
+//! - **A panic gives the terminal back before it speaks.** `take` puts a panic hook in place that leaves the alternate
+//!   screen if the UI is on it, undoes the modes, leaves raw mode and moves to a clean row, and only then calls the
+//!   hook that was there, which prints the message into a cooked terminal. The terminal's state is one value
+//!   ([`hold`]) that the loop, the drop and the hook share; whoever gives the terminal back first writes the undoing,
+//!   and nobody after writes it again.
+//! - **A frame is one write(2).** Bytes go to the terminal's descriptor directly, never through standard output's
+//!   line buffer, which would cut a frame at its last line break.
 //! - **The size is standard output's.** crossterm asks `/dev/tty` first, which is the controlling terminal; the chat
 //!   draws on standard output, so its size is read there.
 //! - **Input on its own thread**, which only reads, converts and sends ([`Input`]): a slow frame never delays a key.
 //!   It polls with a short timeout so it can be told to stop and be joined.
 
-use std::io::{self, IsTerminal, Stdout, Write};
+mod hold;
+
+use std::io::{self, IsTerminal};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
@@ -17,7 +27,9 @@ use std::time::Duration;
 
 use crossterm::event::{self, Event as TermEvent, KeyCode as TermKey, KeyEventKind, KeyModifiers};
 use tokio::sync::mpsc;
-use tongs_tui::{Key, KeyCode, Mods, Msg, setup, teardown};
+use tongs_tui::{Key, KeyCode, Keys, Mods, Msg, setup};
+
+use self::hold::{Previous, Real, Shared};
 
 /// How long the input thread waits for input before it looks at its stop flag: the longest a quit waits for it.
 // PIN(2026-12-09): design value; a person does not notice 50 ms at exit, and the thread wakes 20 times a second at
@@ -53,36 +65,60 @@ pub(crate) fn size() -> io::Result<(u16, u16)> {
 
 /// The terminal while the chat holds it.
 pub(crate) struct Terminal {
-    out: Stdout,
-    /// Whether the modes are still on (cleared by [`Terminal::give_back`]).
-    held: bool,
+    shared: Arc<Shared<Real>>,
+    /// The panic hook that was in place before the chat's, to be put back; `None` once it was.
+    previous: Option<Previous>,
+    /// The debug build's seam for the panic hook's tests.
+    #[cfg(debug_assertions)]
+    seam: Seam,
+}
+
+/// Asks the terminal whether it speaks the keyboard protocol: `CSI ? u` and then the primary device attributes query
+/// `CSI c`, which every terminal answers, so the wait ends with an answer. A terminal that answers the second only
+/// has no protocol. crossterm sends the pair and reads the reply from the same queue the input thread reads, so a key
+/// the person typed meanwhile stays in that queue, in order, for the input thread to take.
+fn probe() -> Keys {
+    match crossterm::terminal::supports_keyboard_enhancement() {
+        Ok(true) => Keys::Disambiguated,
+        // `Ok(false)` is a terminal that answered the device attributes query and no flags. `Err` is R4's reason:
+        // crossterm waits two seconds for that answer, and a terminal that gives none (or a tty that cannot be asked)
+        // is one the chat cannot tell apart from one without the protocol; its keys are then the legacy ones the chat
+        // has always read, so it loses nothing it had, and its key help names only what works there.
+        Ok(false) | Err(_) => Keys::Legacy,
+    }
 }
 
 impl Terminal {
-    /// Takes the terminal: raw mode, then the UI's modes.
+    /// Takes the terminal: raw mode, the question whether it has the keyboard protocol, then the UI's modes (and the
+    /// protocol's first level, when it has it) and the panic hook.
     ///
     /// # Errors
     ///
     /// The terminal's error when raw mode or the first write fails; raw mode is off again by then.
     pub(crate) fn take() -> io::Result<Self> {
         crossterm::terminal::enable_raw_mode()?;
+        let keys = probe();
         let mut terminal = Self {
-            out: io::stdout(),
-            held: true,
+            shared: Arc::new(Shared::new(Real, keys)),
+            previous: None,
+            #[cfg(debug_assertions)]
+            seam: Seam::read(),
         };
-        terminal.write(&setup())?;
+        terminal.write(&setup(keys))?;
+        terminal.previous = Some(hold::install(&terminal.shared));
         Ok(terminal)
     }
 
-    /// Writes `bytes` and flushes them: one write a frame.
+    /// Writes `bytes` to the terminal in one write(2) (more only where the terminal takes less than it is given).
     ///
     /// # Errors
     ///
-    /// The terminal's error when it cannot be written (it went away).
+    /// The terminal's error when it cannot be written (it went away), or when a panic has already given the terminal
+    /// back: nothing is drawn on a terminal that is cooked again.
     pub(crate) fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let mut out = self.out.lock();
-        out.write_all(bytes)?;
-        out.flush()
+        #[cfg(debug_assertions)]
+        self.seam.before(bytes);
+        self.shared.write(bytes)
     }
 
     /// Gives the terminal back: `last` (the UI's last frame and its end), the modes' undoing, raw mode off.
@@ -91,22 +127,70 @@ impl Terminal {
     ///
     /// The first error of the writes or of leaving raw mode; every step is tried whatever an earlier one did.
     pub(crate) fn give_back(mut self, last: &[u8]) -> io::Result<()> {
-        self.held = false;
-        let wrote = self.write(last);
-        let undone = self.write(&teardown());
-        let cooked = crossterm::terminal::disable_raw_mode();
-        wrote.and(undone).and(cooked)
+        self.leave(last)
+    }
+
+    fn leave(&mut self, last: &[u8]) -> io::Result<()> {
+        let given = self.shared.give_back(last, &[]);
+        if let Some(previous) = self.previous.take() {
+            previous.restore();
+        }
+        given
     }
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        if self.held {
-            // R4 reason: a drop has no one to report to; the bytes and the mode change are each tried, and a terminal
-            // that cannot take them is gone already.
-            self.write(&teardown()).ok();
-            crossterm::terminal::disable_raw_mode().ok();
+        // R4 reason: a drop has no one to report to; the bytes and the mode change are each tried, and a terminal
+        // that cannot take them is gone already. After a give back (or a panic hook's) this writes nothing.
+        self.leave(&[]).ok();
+    }
+}
+
+/// The debug build's seam for the pty test of the panic hook: while `$TONGS_DEBUG_PANIC_AFTER` names text, the write
+/// after the first one that carried it panics. A release build has no such code, so no flag of the product does it.
+#[cfg(debug_assertions)]
+struct Seam {
+    /// The bytes whose write arms the seam; `None` when the variable is not set, and an empty text never matches.
+    needle: Option<Vec<u8>>,
+    /// A write has carried the needle.
+    armed: bool,
+}
+
+#[cfg(debug_assertions)]
+impl Seam {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "R18: the debug-build seam of the panic hook's pty test reads its one variable here, once"
+    )]
+    fn read() -> Self {
+        Self {
+            needle: std::env::var_os("TONGS_DEBUG_PANIC_AFTER")
+                .map(|text| text.as_encoded_bytes().to_vec()),
+            armed: false,
         }
+    }
+
+    // R2 bans the panicking macros in shipped code, and `tools/check-asserts.sh` holds that for every form of them. This
+    // is code that exists only in a debug build, whose one job is to panic on the loop's thread when a test asks, so the
+    // panic hook can be tested end to end in a pty. It raises the panic with `panic_any`, which that grep does not
+    // match, under the `#[expect]` clippy's `panic` lint asks for. The exception is this function and no other, and a
+    // release build has none of it.
+    #[expect(
+        clippy::panic,
+        reason = "the seam exists to make the chat panic on the loop's thread, for the panic hook's pty test"
+    )]
+    fn before(&mut self, bytes: &[u8]) {
+        let Some(needle) = &self.needle else {
+            return;
+        };
+        if self.armed {
+            std::panic::panic_any(String::from(
+                "TONGS_DEBUG_PANIC_AFTER: the write after the one that carried the text",
+            ));
+        }
+        self.armed =
+            !needle.is_empty() && bytes.windows(needle.len()).any(|window| window == needle);
     }
 }
 
@@ -221,3 +305,6 @@ fn convert_key(code: TermKey, modifiers: KeyModifiers) -> Option<Key> {
     };
     Some(Key { code, mods })
 }
+
+#[cfg(test)]
+mod tests;

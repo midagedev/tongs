@@ -1,8 +1,9 @@
 //! The settings a command runs with: the command line, the environment and the chosen engine of the config file,
 //! combined by one rule that [`crate::help`] prints and `tongs config` shows the result of.
 //!
-//! For each setting the command line wins over the chosen engine's field; only the server's address has an
-//! environment variable (`$TONGS_ENDPOINT`). Which engine is chosen: `--engine NAME`; else the file's `default`, unless
+//! For each setting the command line wins over the chosen engine's field; two settings have an environment variable,
+//! which comes between the command line and the file: the server's address (`$TONGS_ENDPOINT`) and reduced motion
+//! (`$TONGS_REDUCED_MOTION`, on for any value but `0`, off for `0`, not read when empty). Which engine is chosen: `--engine NAME`; else the file's `default`, unless
 //! a server is given by hand (`--endpoint` or `$TONGS_ENDPOINT`), which is a server of its own: no engine's model or
 //! key rides along to an address it never named. With `--engine NAME` given, `$TONGS_ENDPOINT` is not applied at all,
 //! so a named engine's key goes to the engine's own address, or to one typed as `--endpoint`, and never to an address
@@ -18,6 +19,29 @@ use crate::app::Env;
 
 /// The variable that names the server's address when `--endpoint` is not given.
 pub(crate) const ENDPOINT_VAR: &str = "TONGS_ENDPOINT";
+
+/// The variable that turns reduced motion on (any value but `0`) or off (`0`) when `--reduced-motion` is not given;
+/// empty is as if unset.
+pub(crate) const REDUCED_MOTION_VAR: &str = "TONGS_REDUCED_MOTION";
+
+/// An environment variable a setting can come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Var {
+    /// `$TONGS_ENDPOINT`.
+    Endpoint,
+    /// `$TONGS_REDUCED_MOTION`.
+    ReducedMotion,
+}
+
+impl Var {
+    /// The variable's name, without the `$`.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Endpoint => ENDPOINT_VAR,
+            Self::ReducedMotion => REDUCED_MOTION_VAR,
+        }
+    }
+}
 
 /// What the command line says of the settings; `tongs run` has no look to give, so its `theme` and `reduced_motion`
 /// stay as they are.
@@ -46,8 +70,8 @@ pub(crate) struct Flags<'a> {
 pub(crate) enum Origin {
     /// The command line.
     Flag,
-    /// `$TONGS_ENDPOINT`.
-    Env,
+    /// An environment variable.
+    Env(Var),
     /// A key of the config file.
     File(Box<Located>),
 }
@@ -76,6 +100,13 @@ pub(crate) struct Setting {
     pub(crate) origin: Origin,
 }
 
+/// A switch some source set, on or off, and where it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Switch {
+    on: bool,
+    origin: Origin,
+}
+
 /// How the engine was chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pick {
@@ -102,7 +133,12 @@ pub(crate) struct Resolved {
     pub(crate) exclusive: bool,
     pub(crate) key_env: Option<Setting>,
     pub(crate) theme: Option<Setting>,
+    /// Whether reduced motion is on: the command line's switch (on only), else `$TONGS_REDUCED_MOTION`, else the
+    /// file's `reduced_motion`.
     pub(crate) reduced_motion: bool,
+    /// What set [`Resolved::reduced_motion`], on or off; `None` when nothing did (it is off). Only [`resolve`] builds
+    /// a value, so it is `Some` whenever the setting is on.
+    pub(crate) reduced_motion_origin: Option<Origin>,
     /// The servers the file lists, for the harness's MCP client; nothing on the command line changes them.
     pub(crate) mcp_servers: Vec<McpServer>,
     /// `$TONGS_ENDPOINT` is set but not applied, because `--engine` names an engine.
@@ -118,7 +154,7 @@ struct Layer {
     exclusive: bool,
     key_env: Option<Setting>,
     theme: Option<Setting>,
-    reduced_motion: bool,
+    reduced_motion: Option<Switch>,
 }
 
 impl Layer {
@@ -131,7 +167,7 @@ impl Layer {
             exclusive: self.exclusive || lower.exclusive,
             key_env: self.key_env.or(lower.key_env),
             theme: self.theme.or(lower.theme),
-            reduced_motion: self.reduced_motion || lower.reduced_motion,
+            reduced_motion: self.reduced_motion.or(lower.reduced_motion),
         }
     }
 
@@ -150,16 +186,23 @@ impl Layer {
             exclusive: flags.exclusive,
             key_env: given(flags.key_env),
             theme: given(flags.theme),
-            reduced_motion: flags.reduced_motion,
+            reduced_motion: flags.reduced_motion.then_some(Switch {
+                on: true,
+                origin: Origin::Flag,
+            }),
         }
     }
 
-    /// What `$TONGS_ENDPOINT` sets.
-    fn of_env(endpoint: Option<String>) -> Self {
+    /// What `$TONGS_ENDPOINT` and `$TONGS_REDUCED_MOTION` set.
+    fn of_env(endpoint: Option<String>, reduced_motion: Option<bool>) -> Self {
         Self {
             endpoint: endpoint.map(|value| Setting {
                 value,
-                origin: Origin::Env,
+                origin: Origin::Env(Var::Endpoint),
+            }),
+            reduced_motion: reduced_motion.map(|on| Switch {
+                on,
+                origin: Origin::Env(Var::ReducedMotion),
             }),
             ..Self::default()
         }
@@ -190,10 +233,21 @@ impl Layer {
                 value: theme.clone(),
                 origin: Origin::file(path, "theme".to_owned()),
             }),
-            reduced_motion,
+            // A file that says `false` (or nothing) sets nothing: the key is a switch that can only turn it on.
+            reduced_motion: reduced_motion.then(|| Switch {
+                on: true,
+                origin: Origin::file(path, "reduced_motion".to_owned()),
+            }),
             ..Self::default()
         }
     }
+}
+
+/// `$TONGS_REDUCED_MOTION` as a setting: `None` when it is unset or empty, off for `0`, on for any other value.
+fn reduced_motion_var(env: Env<'_>) -> Option<bool> {
+    env(REDUCED_MOTION_VAR)
+        .filter(|value| !value.is_empty())
+        .map(|value| value != "0")
 }
 
 /// `$TONGS_ENDPOINT`, when it is set and not empty.
@@ -256,7 +310,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     };
     let by_hand = flags.endpoint.is_some() || from_env.is_some();
     let chosen = choose(loaded, flags, by_hand)?;
-    let mut layer = Layer::of_flags(flags).over(Layer::of_env(from_env));
+    let mut layer = Layer::of_flags(flags).over(Layer::of_env(from_env, reduced_motion_var(env)));
     let mut mcp_servers = Vec::new();
     let mut engine = None;
     if let Some((place, file)) = loaded.found() {
@@ -279,7 +333,11 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         exclusive: layer.exclusive,
         key_env: layer.key_env,
         theme: layer.theme,
-        reduced_motion: layer.reduced_motion,
+        reduced_motion: layer
+            .reduced_motion
+            .as_ref()
+            .is_some_and(|switch| switch.on),
+        reduced_motion_origin: layer.reduced_motion.map(|switch| switch.origin),
         mcp_servers,
         endpoint_var_ignored,
     })

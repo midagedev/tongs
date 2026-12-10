@@ -45,7 +45,7 @@ impl fmt::Display for KeyError {
                 "key_env_unset: ${name} is unset or empty — export it (export {name}=KEY), or {}",
                 match origin {
                     Origin::File(at) => format!("remove `{}` from {}", at.key, at.path.display()),
-                    Origin::Flag | Origin::Env => "leave out --key-env".to_owned(),
+                    Origin::Flag | Origin::Env(_) => "leave out --key-env".to_owned(),
                 }
             ),
             Self::NotUnicode { name } => write!(
@@ -121,6 +121,9 @@ pub(crate) enum Failure {
     NoSessionToContinue { unreadable: usize },
     /// Standard input or output is not a terminal.
     NotATerminal,
+    /// `TERM` is unset, empty or `dumb`: the terminal cannot move the cursor the live region is drawn with. `term` is
+    /// what `TERM` held, `None` when it is not set.
+    DumbTerminal { term: Option<String> },
     /// The chat failed after it took the terminal.
     Chat(ChatError),
 }
@@ -138,7 +141,7 @@ fn with_flag(text: &str, flag: &str) -> String {
 fn attributed(text: &str, origin: &Origin, flag: &str) -> String {
     match origin {
         Origin::Flag => with_flag(text, flag),
-        Origin::Env => with_flag(text, &format!("${ENDPOINT_VAR}")),
+        Origin::Env(var) => with_flag(text, &format!("${}", var.name())),
         Origin::File(at) => {
             format!("{} (in {})", with_flag(text, &at.key), at.path.display())
         }
@@ -208,9 +211,11 @@ impl Failure {
             | Self::SessionId(_)
             | Self::Work(_)
             | Self::NoSessionToContinue { .. } => Exit::Usage,
-            Self::StateDir(_) | Self::Key(_) | Self::CurrentDir(_) | Self::NotATerminal => {
-                Exit::Config
-            }
+            Self::StateDir(_)
+            | Self::Key(_)
+            | Self::CurrentDir(_)
+            | Self::NotATerminal
+            | Self::DumbTerminal { .. } => Exit::Config,
             Self::ScriptRead { .. } => Exit::NoScript,
             // A step that names a place the tree lacks cannot run where it stands, as `NothingToResume` cannot;
             // `tongs run` has no branch or switch step, so none comes today.
@@ -274,6 +279,19 @@ const fn of_open(error: &SessionError) -> Exit {
         | SessionError::UnknownHead { .. }
         | SessionError::HeadExists { .. } => Exit::Internal,
     }
+}
+
+/// The `dumb_terminal` refusal: what `TERM` held, and the way that works.
+fn dumb_terminal(f: &mut fmt::Formatter<'_>, term: Option<&str>) -> fmt::Result {
+    let named = match term {
+        None => "TERM is not set".to_owned(),
+        Some("") => "TERM is empty".to_owned(),
+        Some(name) => format!("TERM={name}"),
+    };
+    write!(
+        f,
+        "dumb_terminal: tongs chat draws a live region by moving the cursor, and this terminal cannot ({named}) — run it in a terminal that sets TERM to its name, or use `tongs run -p \"...\"` for one answer on standard output"
+    )
 }
 
 fn output_failed(error: &io::Error) -> String {
@@ -382,7 +400,7 @@ impl fmt::Display for Failure {
                     at.key,
                     at.path.display()
                 ),
-                Origin::Flag | Origin::Env => write!(
+                Origin::Flag | Origin::Env(_) => write!(
                     f,
                     "bad_theme: --theme {given} is not a theme — use dark or light"
                 ),
@@ -397,6 +415,7 @@ impl fmt::Display for Failure {
             Self::NotATerminal => f.write_str(
                 "not_a_terminal: tongs chat draws on a terminal, and standard input or output is not one — run it in a terminal, or use tongs run for a script",
             ),
+            Self::DumbTerminal { term } => dumb_terminal(f, term.as_deref()),
             Self::Chat(error) => error.fmt(f),
         }
     }

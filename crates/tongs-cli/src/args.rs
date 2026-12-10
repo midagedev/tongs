@@ -218,7 +218,7 @@ pub(crate) const CHAT_FLAGS: [Flag; 16] = [
         name: "--reduced-motion",
         short: None,
         value: None,
-        about: "nothing moves on screen; the counters alone show time passing (the config file's `reduced_motion` turns it on too)",
+        about: "nothing moves on screen; the counters alone show time passing (the config file's `reduced_motion` and $TONGS_REDUCED_MOTION turn it on too)",
     },
     Flag {
         name: "--model",

@@ -119,7 +119,7 @@ mod view;
 mod width;
 
 pub use buffer::{Buffer, Cell};
-pub use esc::{copy_to_clipboard, setup, teardown};
+pub use esc::{Keys, Newline, Surface, copy_to_clipboard, fresh_line, setup, teardown};
 pub use event::{
     Ask, Held, Mono, MoveKind, NodeId, Price, SessionCard, SessionId, Stop, Tokens, ToolOutcome,
     TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
