@@ -5,15 +5,18 @@
 //!
 //! - **[`Job`]**: what acts on the session, at most one at a time: a run, an edit that waits for the tree, a move, or
 //!   none. Each variant owns what exists only while it is out: a run its token, its question and what was sent after
-//!   its turn ended on screen; a move what follows it, the row it owes and what the session said it did. A run and a
-//!   move hold the session ([`Job::holds`]); an edit that waits holds nothing.
+//!   its turn ended on screen; a move what follows it, the row it owes, what the session said it did and the token
+//!   that starts its grace when the chat is quit. A run and a move hold the session ([`Job::holds`]); an edit that
+//!   waits holds nothing.
 //! - **[`Reads`]**: the tree read, off the loop's thread; one at a time, and one asked meanwhile follows it. A read
 //!   never starts while a job holds the session (beside a run it is refused busy, beside a move it races it): it is
 //!   owed to the job's end. One already out when a run starts may be refused busy, and is owed to the run's end.
 //! - **[`List`]**: the saved sessions' read. It reads only other sessions, so it starts beside anything; it is shown
-//!   when it lands only if no key came after the Ctrl-O that asked it (until it is on screen, keys are the composer's).
-//! - **[`Pending`]**: a move or an opening the person asked while something was out that it must not start beside:
-//!   one slot, checked against the state when the session is free. What the terminal sends after it waits with it.
+//!   when it lands only if no key that types came after the Ctrl-O that asked it (until it is on screen, the text is
+//!   the composer's), and the keys that move in a list wait for it.
+//! - **[`Hold`]**: what the terminal's input waits for, in one place: nothing, the move that is out being drawn, or a
+//!   request the person asked that waits for the session to be free (bound, when its key was pressed, to what the
+//!   screen showed: [`Want`]).
 //!
 //! An opening has no lanes: it starts with all four idle, and what the terminal sends meanwhile waits in it. The end
 //! has none either: nothing more is read or started.
@@ -23,22 +26,27 @@
 //!   Idle ─────────────────────────────▶ Run ──────────────────────────────▶ Idle (or Run: what waited)
 //!    │ ▲  edit (a read is out)   ▲         interrupt: fire · quit: Leaving ─▶ Out::Ended once it returns
 //!    │ └──────────── Edit ───────┘ read back: the edit's move    quit before it is taken ─▶ Out::Ended
-//!    │ go, retry, edit (or the pending one, once free)  move_done
+//!    │ go, retry, edit (or the asked one, once free)    move_done
 //!    ├──────────────────────────────────────────────▶ Move ───▶ Idle + the read that draws it (Stand), Run (Send, Resume)
-//!    │ resume (or the pending one, once free)                     opened
+//!    │                                                  │ quit: Leave ─▶ Out::Ended once it returns or its grace ends
+//!    │ resume (or the asked one, once free)                       opened
 //!    ├──────────────────────────────────────────────▶ Out::Open ─▶ Idle + the opened session's first read
 //!    │ quit, a signal
 //!    └──────────────────────────▶ Out::Ended
+//!
+//!   Hold:  Nothing ── a request asked while not free ──▶ Asked ── free: it starts ──▶ Drawn (a move) │ Open │ Nothing
+//!            ▲  ◀──────────── the move's read lands, its retry is sent again: handed on ─────────────┘
+//!            └─── a move or an opening refused, or a request wrong at its turn: the text given back as a draft
 //! ```
 
 use tokio::sync::oneshot;
 use tongs_core::engine::CancellationToken;
-use tongs_core::ids::SessionId;
+use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::tools::Decision;
-use tongs_tui::{MoveKind, Msg, NodeId, Stop, Tokens};
+use tongs_tui::{Key, MoveKind, Msg, NodeId, State, Stop, Tokens};
 
 use crate::chat::keys::Turn;
-use crate::chat::tree::Moved;
+use crate::chat::tree::{Moved, Target};
 use crate::exit::Exit;
 
 /// What the chat has out.
@@ -49,8 +57,8 @@ pub(super) enum Out {
     /// A session chosen in the list opens in place of this one: nothing else is out, and what the terminal sends
     /// meanwhile waits for it.
     Open(Waiting),
-    /// The chat ends with this exit: it was quit with no run on, or its run has ended since. Nothing more is read or
-    /// started.
+    /// The chat ends with this exit: it was quit with nothing on that must end first, or that has ended since.
+    /// Nothing more is read or started.
     Ended(Exit),
 }
 
@@ -78,7 +86,8 @@ impl Out {
     }
 }
 
-/// The lanes of a live session.
+/// The lanes of a live session. They are the session's own: an opening replaces them whole, so nothing asked in one
+/// session (a request bound to its tree) outlives it.
 #[derive(Debug, Default)]
 pub(super) struct Lanes {
     /// What acts on the session.
@@ -87,8 +96,8 @@ pub(super) struct Lanes {
     pub(super) reads: Reads,
     /// The saved sessions' read.
     pub(super) list: List,
-    /// What the person asked that waits for the session to be free.
-    pub(super) pending: Pending,
+    /// What the terminal's input waits for.
+    pub(super) hold: Hold,
 }
 
 /// What acts on the session.
@@ -295,24 +304,43 @@ pub(super) struct Move {
     pub(super) owed: Owed,
     /// What the session said it did (`Branched`, `HeadSwitched`); `None` until that event is read, or when it was lost.
     pub(super) moved: Option<Moved>,
+    /// Fired when the chat is quit while the move is out: the move's task gives it its grace from then on, and drops
+    /// it if it has not returned by the grace's end (the core's move is cancel safe: the next open repairs the
+    /// journal).
+    pub(super) leave: CancellationToken,
+}
+
+impl Move {
+    /// The chat is asked to end with `exit` once the move has returned: its grace starts; the first exit asked stands.
+    #[must_use]
+    pub(super) fn quit(self, exit: Exit) -> Self {
+        self.leave.cancel();
+        let then = match self.then {
+            Then::Stand | Then::Send(_) | Then::Resume { .. } => Then::Leave(exit),
+            leave @ Then::Leave(_) => leave,
+        };
+        Self { then, ..self }
+    }
 }
 
 /// What follows a move.
 #[derive(Debug)]
 pub(super) enum Then {
     /// The person stands at the new place: the tree read after the move draws it (the switch line, the path it went
-    /// to). What the terminal sends meanwhile waits until it is drawn, so a message typed then is drawn below it.
-    Stand(Waiting),
+    /// to). What the terminal sends meanwhile waits until it is drawn ([`Hold::Drawn`]), so a message typed then is
+    /// drawn below it.
+    Stand,
     /// An edit: the UI drew its fork rule and the text and runs its turn; the text is sent on the new head.
     Send(String),
     /// A retry: the fork rule from `from_turn` is drawn and the request sent again. What the terminal sends meanwhile
-    /// waits for the retry's turn, so a message typed then is queued behind it.
+    /// waits for the retry's turn ([`Hold::Drawn`]), so a message typed then is queued behind it.
     Resume {
         /// The turn the retried request ended in.
         from_turn: u32,
-        /// What the terminal sent meanwhile.
-        waiting: Waiting,
     },
+    /// The chat was quit while the move was out: it ends with this exit once the move has returned, or its grace has
+    /// ended, and nothing follows.
+    Leave(Exit),
 }
 
 /// The row a move owes: the move's word and the bound the screen quoted for it (`None`: it quoted none).
@@ -324,7 +352,7 @@ pub(super) struct Owed {
     pub(super) quoted: Option<Tokens>,
 }
 
-/// What the terminal sent while the screen waited for a job to draw: handed to the UI, in order, once it has.
+/// What the terminal sent while its input was held: handed to the UI, in order, once what it waited for is done.
 #[derive(Debug, Default)]
 pub(super) struct Waiting(Vec<Msg>);
 
@@ -339,12 +367,96 @@ impl Waiting {
         self.0
     }
 
+    /// Whether any message kept changes or sends the composer's text: a quit key that comes now is held behind it,
+    /// to be judged once that text is on screen.
+    pub(super) fn edits(&self) -> bool {
+        self.0.iter().any(edits)
+    }
+
     /// These messages, then `later`'s.
     #[must_use]
     fn and(mut self, later: Self) -> Self {
         self.0.extend(later.0);
         self
     }
+}
+
+/// Whether `message` changes or sends the composer's text: a paste, or a key the composer types, deletes or sends
+/// with ([`State::edits`]).
+pub(super) fn edits(message: &Msg) -> bool {
+    match message {
+        Msg::Paste { .. } => true,
+        Msg::Key(key) => State::edits(*key),
+        Msg::Event(_) | Msg::Resize { .. } | Msg::Tick { .. } | Msg::Focus { .. } => false,
+    }
+}
+
+/// What the terminal's input waits for while the session is live. One lane: input is held in one place or none.
+#[derive(Debug, Default)]
+pub(super) enum Hold {
+    /// Nothing: what the terminal sends goes to the UI as it comes.
+    #[default]
+    Nothing,
+    /// The move that is out is drawn first: a switch's or a branch's read lands, a retry's request is sent again.
+    Drawn(Waiting),
+    /// A request the person asked waits for the session to be free (a tree read, a run whose end is drawn and whose
+    /// future has not returned): it goes then, checked against the tree as it is, and what the terminal sent since
+    /// goes after it.
+    Asked {
+        /// What the person asked, bound to what the screen showed.
+        want: Want,
+        /// What the terminal sent since.
+        waiting: Waiting,
+    },
+}
+
+impl Hold {
+    /// The person asks `want` while the session is not free: it waits. A request asked while one waits takes its
+    /// place, and what the terminal sent while that one waited waits for this one, in order; input held for a move to
+    /// be drawn waits for this request too (the session is not free until the move is drawn).
+    #[must_use]
+    pub(super) fn ask(self, want: Want) -> Self {
+        let waiting = match self {
+            Hold::Nothing => Waiting::default(),
+            Hold::Drawn(waiting) | Hold::Asked { waiting, .. } => waiting,
+        };
+        Hold::Asked { want, waiting }
+    }
+
+    /// A move whose drawing input waits for starts, with `waiting`, what the terminal sent since the request that
+    /// started it: input waits for the move to be drawn, after what was held already. A request that waits stays
+    /// asked: it goes once the move is drawn and the session is free.
+    #[must_use]
+    pub(super) fn draw(self, waiting: Waiting) -> Self {
+        match self {
+            Hold::Nothing => Hold::Drawn(waiting),
+            Hold::Drawn(held) => Hold::Drawn(held.and(waiting)),
+            Hold::Asked {
+                want,
+                waiting: held,
+            } => Hold::Asked {
+                want,
+                waiting: held.and(waiting),
+            },
+        }
+    }
+}
+
+/// What a request asks, bound when its key was pressed to what the screen showed then: never a row number resolved
+/// against a tree read since. The session it was asked in is the lanes' own ([`Lanes`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Want {
+    /// Enter on a turn in the tree: go where the node's Enter went on screen (a switch to its head, a branch at it).
+    Go(Target),
+    /// `r` on an answer in the tree: a new head where its request ended, and the request sent again.
+    Retry {
+        /// Where the new head is made.
+        at: EntryId,
+        /// The turn the retried request ended in.
+        from_turn: u32,
+    },
+    /// Enter on a card of the list: open its session in this one's place.
+    Open(SessionId),
 }
 
 /// The tree read's lane.
@@ -364,20 +476,6 @@ pub(super) enum Reads {
     Owed(Request),
 }
 
-impl Reads {
-    /// Where what the terminal sends waits while a read draws a move; `None` when none does.
-    pub(super) fn waiting(&mut self) -> Option<&mut Waiting> {
-        match self {
-            Reads::Out { request, then } => match request.waiting() {
-                Some(waiting) => Some(waiting),
-                None => then.as_mut().and_then(Request::waiting),
-            },
-            Reads::Owed(request) => request.waiting(),
-            Reads::Idle => None,
-        }
-    }
-}
-
 /// A tree read asked for.
 #[derive(Debug, Default)]
 pub(super) struct Request {
@@ -393,14 +491,12 @@ impl Request {
         Self { draws: None, card }
     }
 
-    /// This request and `later` as one: the later move wins, what waited for either waits for both, a card asked by
-    /// either stays.
+    /// This request and `later` as one: the later move wins, a card asked by either stays.
     #[must_use]
     pub(super) fn merge(self, later: Self) -> Self {
         let draws = match (self.draws, later.draws) {
             (Some(earlier), Some(later)) => Some(Draw {
                 moved: later.moved.or(earlier.moved),
-                waiting: earlier.waiting.and(later.waiting),
             }),
             (Some(draw), None) | (None, Some(draw)) => Some(draw),
             (None, None) => None,
@@ -419,91 +515,66 @@ impl Request {
             None => self,
         }
     }
-
-    /// Where what the terminal sends waits for this read; `None` when it draws no move.
-    pub(super) fn waiting(&mut self) -> Option<&mut Waiting> {
-        self.draws.as_mut().map(|draw| &mut draw.waiting)
-    }
 }
 
-/// A move that stands somewhere, drawn from the tree read after it.
+/// A move that stands somewhere, drawn from the tree read after it; input held for it ([`Hold::Drawn`]) is handed on
+/// once the read lands.
 #[derive(Debug)]
 pub(super) struct Draw {
     /// What the session said the move did; `None` when its event was lost (the tree is drawn, the path is not).
     pub(super) moved: Option<Moved>,
-    /// What the terminal sent since the move started.
-    pub(super) waiting: Waiting,
 }
 
-/// The saved sessions' read: until the list is on screen, keys are the composer's, so a key after Ctrl-O withdraws it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The saved sessions' read: until the list is on screen, the text typed is the composer's, so a key that types after
+/// Ctrl-O withdraws it; a key that moves in a list waits for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) enum List {
     /// None is out.
     #[default]
     Idle,
-    /// It is out, and opens when it lands: no key came since Ctrl-O.
-    Asked,
-    /// It is out, and is dropped when it lands: a key came after Ctrl-O.
+    /// It is out, and opens when it lands, then takes these keys (↑ ↓ Page Up, Page Down, Home, End pressed since
+    /// Ctrl-O), in order.
+    Asked(Vec<Key>),
+    /// It is out, and is dropped when it lands: a key that types came after Ctrl-O.
     Withdrawn,
 }
 
-impl List {
-    /// A key came: a list not yet on screen is no longer wanted.
-    #[must_use]
-    pub(super) const fn key(self) -> Self {
-        match self {
-            List::Asked | List::Withdrawn => List::Withdrawn,
-            List::Idle => List::Idle,
-        }
-    }
-}
-
-/// A move or an opening the person asked while something was out that it must not start beside (a tree read, a run
-/// whose end is drawn and whose future has not returned): it goes once the session is free, checked against the
-/// tree and the list as they are then. One slot: what the terminal sends after it waits with it, so the next thing
-/// the person asks comes after it is drawn; a request put in the slot while one waits takes its place.
-#[derive(Debug, Default)]
-pub(super) enum Pending {
-    /// Nothing waits.
-    #[default]
-    Nothing,
-    /// `want` waits, and what the terminal sent since with it.
-    Waits {
-        /// What the person asked.
-        want: Want,
-        /// What the terminal sent since.
-        waiting: Waiting,
-    },
-}
-
-/// What a pending request asks.
+/// What a key from the terminal is to a list asked and not yet on screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Want {
-    /// Enter on this node in the tree: go there.
-    Go(NodeId),
-    /// `r` on this node in the tree: retry its answer.
-    Retry(NodeId),
-    /// Enter on a card of the list: open its session in this one's place.
-    Open(SessionId),
+pub(super) enum ForList {
+    /// It changes or sends the composer's text, or it is Esc: the list is no longer wanted.
+    Withdraws,
+    /// It moves in a list, and the composer has the keys: it waits for the list.
+    Browses(Key),
+    /// Anything else: it goes on as it comes.
+    Passes,
 }
 
-impl Pending {
-    /// `want` waits: in the slot's place when it is empty, else in the place of the one waiting, and what the terminal
-    /// sent while that one waited waits for this one, in order.
-    #[must_use]
-    pub(super) fn put(self, want: Want) -> Self {
-        let waiting = match self {
-            Pending::Nothing => Waiting::default(),
-            Pending::Waits { waiting, .. } => waiting,
-        };
-        Pending::Waits { want, waiting }
-    }
+/// Whether a key went on or waits for the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Keyed {
+    /// It goes on to the router and the UI.
+    Passes,
+    /// It waits for the list.
+    Held,
+}
 
-    /// Where what the terminal sends waits for it; `None` when nothing waits.
-    pub(super) fn waiting(&mut self) -> Option<&mut Waiting> {
-        match self {
-            Pending::Waits { waiting, .. } => Some(waiting),
-            Pending::Nothing => None,
+impl List {
+    /// A key that is `what` to a list not yet on screen came.
+    #[must_use]
+    pub(super) fn key(self, what: ForList) -> (Self, Keyed) {
+        match (self, what) {
+            // The keys it held were meant for a list the person then left: they go with it.
+            (List::Asked(_), ForList::Withdraws) => (List::Withdrawn, Keyed::Passes),
+            (List::Asked(mut keys), ForList::Browses(key)) => {
+                keys.push(key);
+                (List::Asked(keys), Keyed::Held)
+            }
+            (asked @ List::Asked(_), ForList::Passes) => (asked, Keyed::Passes),
+            (
+                quiet @ (List::Idle | List::Withdrawn),
+                ForList::Withdraws | ForList::Browses(_) | ForList::Passes,
+            ) => (quiet, Keyed::Passes),
         }
     }
 }

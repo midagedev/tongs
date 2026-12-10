@@ -412,6 +412,41 @@ impl State {
         }
     }
 
+    /// Whether `key`, given to the composer, changes or sends its text: a character, Enter (a send, or a new line with
+    /// Shift or Alt), Backspace, Delete, and the chords that insert or delete (Ctrl-J, Ctrl-U, Ctrl-K, Ctrl-W). A host
+    /// that holds keys back asks it of what it holds (a paste changes the text too), without the screen: it says what
+    /// the key is, not what it does where it lands.
+    #[must_use]
+    pub fn edits(key: Key) -> bool {
+        let mods = key.mods;
+        match key.code {
+            KeyCode::Char(_) if !mods.ctrl && !mods.alt => true,
+            KeyCode::Char('j' | 'u' | 'k' | 'w') if mods.ctrl => true,
+            KeyCode::Enter | KeyCode::Backspace | KeyCode::Delete => true,
+            KeyCode::Char(_)
+            | KeyCode::Esc
+            | KeyCode::Tab
+            | KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Home
+            | KeyCode::End
+            | KeyCode::PageUp
+            | KeyCode::PageDown => false,
+        }
+    }
+
+    /// Whether `key` sends the composer's text if it comes now: Enter without Shift or Alt while the composer has the
+    /// keys (no overlay up, no card waiting) and holds text. It starts a turn, or is queued behind the one running.
+    #[must_use]
+    pub fn sends(&self, key: Key) -> bool {
+        let plain_enter = key.code == KeyCode::Enter && !key.mods.shift && !key.mods.alt;
+        plain_enter
+            && matches!(self.mode.overlay(), Some(Overlay::Closed))
+            && !self.composer.is_empty()
+    }
+
     /// The node the tree overlay has selected, while the tree overlay is open: a host that adds a key of its own to
     /// the tree (a retry) reads which node it names here, and never feeds the UI a key to find out.
     #[must_use]
@@ -747,8 +782,12 @@ impl State {
             } => {
                 self.model = Some(model.clone());
                 // Another session opens in place of this one: an edit of this one's turn ends before its transcript
-                // is drawn, so nothing sent meanwhile goes as a branch of a turn the opened session does not have.
+                // is drawn, so nothing sent meanwhile goes as a branch of a turn the opened session does not have; and
+                // this one's tree goes, so no key reaches a tree that is not the open session's (a tree overlay up
+                // stays up, empty, until the opened session's tree is read).
                 self.step(|mode, _| mode.resumed());
+                self.tree = TreeModel::default();
+                self.crumb = Crumb::Cool;
                 self.open(&model, &engine, &folder);
             }
             UiEvent::SessionsListed { sessions } => {
@@ -940,10 +979,9 @@ impl State {
         let ctrl = key.mods.ctrl;
         match key.code {
             KeyCode::Char('c') if ctrl => return self.ctrl_c(),
+            // Before the tree is read (a chat's first read, a session just opened) it opens empty and shows the tree
+            // when it arrives: the keys meant for it stay with it meanwhile, never reaching the composer.
             KeyCode::Char('t') if ctrl => {
-                if self.tree.is_empty() {
-                    return vec![Effect::Bell];
-                }
                 self.tree.select_active();
                 return self.open_overlay(Overlay::Tree);
             }
@@ -1756,24 +1794,34 @@ mod tests {
             price: Price::default(),
             prompt: None,
         };
-        assert_eq!(
-            reduce(&mut s, Msg::Key(Key::ctrl('t'))),
-            [Effect::Bell],
-            "no tree yet: the key says so"
+        // No tree yet: the overlay opens empty and keeps the keys meant for it; Enter picks nothing and closes it.
+        assert!(
+            reduce(&mut s, Msg::Key(Key::ctrl('t'))).is_empty() && s.holds_keys(),
+            "no tree yet: the overlay opens, empty, without a bell"
         );
-        event(
-            &mut s,
-            UiEvent::TreeChanged {
-                tree: TreeSnapshot {
-                    nodes: vec![
-                        node(1, None, "start"),
-                        node(2, Some(1), "plan"),
-                        node(3, Some(1), "alt"),
-                    ],
-                    active: NodeId(2),
-                },
-            },
+        for key in [
+            Key::plain(KeyCode::Up),
+            Key::char('r'),
+            Key::plain(KeyCode::Enter),
+        ] {
+            assert!(
+                reduce(&mut s, Msg::Key(key)).is_empty(),
+                "{key:?} on the empty tree goes nowhere"
+            );
+        }
+        assert!(
+            !s.holds_keys() && s.composer.is_empty(),
+            "Enter closed it, and nothing reached the composer"
         );
+        let tree = TreeSnapshot {
+            nodes: vec![
+                node(1, None, "start"),
+                node(2, Some(1), "plan"),
+                node(3, Some(1), "alt"),
+            ],
+            active: NodeId(2),
+        };
+        event(&mut s, UiEvent::TreeChanged { tree });
         event(
             &mut s,
             UiEvent::Forked {
@@ -3982,5 +4030,97 @@ mod tests {
             matches!(enter(&mut s).as_slice(), [Effect::Submit { text }] if text == "add test please"),
             "its text goes as a message"
         );
+    }
+
+    fn opened() -> UiEvent {
+        UiEvent::Opened {
+            model: "m".to_owned(),
+            engine: "e".to_owned(),
+            folder: "~/w".to_owned(),
+        }
+    }
+
+    #[test]
+    fn another_session_opening_takes_the_tree_away_and_an_open_tree_shows_the_new_one_once_read() {
+        for open_first in [false, true] {
+            let mut s = state(80, 24);
+            event(
+                &mut s,
+                UiEvent::TreeChanged {
+                    tree: tree_with_prompts(),
+                },
+            );
+            if open_first {
+                reduce(&mut s, Msg::Key(Key::ctrl('t')));
+            }
+            event(&mut s, opened());
+            if !open_first {
+                reduce(&mut s, Msg::Key(Key::ctrl('t')));
+            }
+            reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
+            assert_eq!(
+                s.tree_selection(),
+                None,
+                "the left session's tree is gone, open or not (open first: {open_first})"
+            );
+            assert!(
+                reduce(&mut s, Msg::Key(Key::plain(KeyCode::Enter))).is_empty(),
+                "Enter picks nothing of it (open first: {open_first})"
+            );
+            reduce(&mut s, Msg::Key(Key::ctrl('t')));
+            event(
+                &mut s,
+                UiEvent::TreeChanged {
+                    tree: tree_with_prompts(),
+                },
+            );
+            assert_eq!(
+                s.tree_selection(),
+                Some(NodeId(3)),
+                "the tree read for the opened session shows in the overlay up, on where it is"
+            );
+        }
+    }
+
+    #[test]
+    fn the_keys_that_edit_and_the_enter_that_sends_are_told_apart_as_the_composer_takes_them() {
+        for (key, edits) in [
+            (Key::char('a'), true),
+            (Key::plain(KeyCode::Enter), true),
+            (Key::plain(KeyCode::Backspace), true),
+            (Key::plain(KeyCode::Delete), true),
+            (Key::ctrl('j'), true),
+            (Key::ctrl('w'), true),
+            (Key::ctrl('c'), false),
+            (Key::ctrl('d'), false),
+            (Key::ctrl('t'), false),
+            (Key::plain(KeyCode::Esc), false),
+            (Key::plain(KeyCode::Up), false),
+            (Key::plain(KeyCode::Home), false),
+            (Key::plain(KeyCode::Left), false),
+        ] {
+            assert_eq!(State::edits(key), edits, "{key:?} edits the text: {edits}");
+        }
+        let mut s = state(80, 24);
+        let enter = Key::plain(KeyCode::Enter);
+        assert!(!s.sends(enter), "an empty composer sends nothing");
+        type_text(&mut s, "hi");
+        assert!(s.sends(enter), "Enter sends the text");
+        let newline = Key {
+            code: KeyCode::Enter,
+            mods: Mods {
+                alt: true,
+                ..Mods::default()
+            },
+        };
+        assert!(!s.sends(newline), "Alt-Enter makes a new line");
+        event(
+            &mut s,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        assert!(!s.sends(enter), "with the tree up, Enter is the tree's");
     }
 }

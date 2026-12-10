@@ -1,5 +1,5 @@
-//! The run's grace, driven by channels: each test decides which future is ready and waits for that, so no test waits
-//! a length of time and none depends on the scheduler.
+//! The grace of a run and of a move, driven by channels: each test decides which future is ready and waits for that,
+//! so no test waits a length of time and none depends on the scheduler.
 
 use std::future::{pending, ready};
 use std::pin::pin;
@@ -8,12 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::select;
 use tokio::sync::oneshot;
-use tokio::task::JoinSet;
 use tongs_core::engine::CancellationToken;
 use tongs_core::ids::SessionId;
 use tongs_core::run::{RunEnd, RunError, SessionError, Stop};
 
-use super::{Done, given_up, graced};
+use super::{Done, Tasks, given_up, graced};
 use crate::chat::controller::Finish;
 use crate::chat::tests::fixtures::run_end;
 
@@ -120,7 +119,7 @@ async fn once_the_token_fired_the_run_is_given_up_when_its_grace_ends_and_not_be
 }
 
 /// A task of the loop's set that ends with `done` once `go` is sent.
-fn lands(set: &mut JoinSet<Done>, done: Done) -> oneshot::Sender<()> {
+fn lands(set: &mut Tasks, done: Done) -> oneshot::Sender<()> {
     let (go, gone) = oneshot::channel::<()>();
     set.spawn(async move {
         drop(gone.await);
@@ -138,7 +137,7 @@ fn busy() -> SessionError {
 #[tokio::test]
 async fn a_run_given_up_after_its_grace_ends_its_own_task_and_the_list_read_and_opening_still_land()
 {
-    let mut tasks: JoinSet<Done> = JoinSet::new();
+    let mut tasks = Tasks::new();
     let cancel = CancellationToken::new();
     let (end, ended) = oneshot::channel::<()>();
     let fired = cancel.clone();
@@ -197,4 +196,49 @@ async fn a_run_given_up_after_its_grace_ends_its_own_task_and_the_list_read_and_
         ),
         "the list's read, the tree's and the opening land after it, each once"
     );
+}
+
+#[tokio::test]
+async fn a_move_out_when_the_chat_is_quit_returns_within_its_grace_or_is_dropped_at_its_end_by_its_own_task()
+ {
+    for returns in [false, true] {
+        let mut tasks = Tasks::new();
+        let leave = CancellationToken::new();
+        let (end, ended) = oneshot::channel::<()>();
+        let (back, came_back) = oneshot::channel::<()>();
+        let fired = leave.clone();
+        // The move's task as the runtime spawns it, with its grace a channel instead of a sleep.
+        tasks.spawn(async move {
+            let grace = move || async move { drop(ended.await) };
+            let moved = async move {
+                drop(came_back.await);
+                Ok::<(), SessionError>(())
+            };
+            Done::Move(graced(moved, given_up(fired.cancelled_owned(), grace)).await)
+        });
+        leave.cancel();
+        if returns {
+            back.send(()).unwrap();
+            assert!(
+                matches!(
+                    tasks.join_next().await,
+                    Some(Ok(Done::Move(Finish::Returned(Ok(())))))
+                ),
+                "the move that returns within its grace is waited for"
+            );
+        } else {
+            end.send(()).unwrap();
+            assert!(
+                matches!(
+                    tasks.join_next().await,
+                    Some(Ok(Done::Move(Finish::Dropped)))
+                ),
+                "the move still out at the end of its grace is dropped by its own task"
+            );
+        }
+        assert!(
+            tasks.is_empty(),
+            "and its task is gone (returns: {returns})"
+        );
+    }
 }

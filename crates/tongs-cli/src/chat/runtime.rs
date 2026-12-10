@@ -16,15 +16,15 @@
 //! The run is a task beside the loop on the runtime's one thread: the loop reads its events as they come and fires
 //! its token, and nothing the loop does waits on the network. Every event the run sent before its future returned is
 //! read before its end is handled, so the last row is on screen before the turn is called over. A run that has not
-//! ended [`QUIT_GRACE`] after its token fired is dropped by its own task ([`run_graced`]), so its end is the run's and
-//! no other task's, and nothing else the loop sees moves that grace.
+//! ended [`QUIT_GRACE`] after its token fired is dropped by its own task ([`with_grace`]), so its end is the run's and
+//! no other task's, and nothing else the loop sees moves that grace. A move out when the chat is quit gets the same
+//! grace from the quit. The loop's task set ([`Tasks`]) has no way to abort a task: each ends by itself.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::select;
 use tokio::sync::mpsc;
-use tokio::task::JoinSet;
 use tokio::time::sleep;
 use tongs_core::engine::{CancellationToken, EngineId};
 use tongs_core::events::EventStream;
@@ -35,6 +35,7 @@ use tongs_core::store::{DirStore, Store as _};
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{Config, Mono};
 
+use self::tasks::Tasks;
 use super::ChatError;
 use super::approver::Ask;
 use super::controller::{Action, Controller, Finish, Opening};
@@ -150,9 +151,9 @@ pub(crate) struct Live {
 /// A task's end.
 enum Done {
     /// A run's.
-    Run(Finish),
-    /// A move's.
-    Move(Result<(), SessionError>),
+    Run(Finish<Result<RunEnd, RunError>>),
+    /// A move's: it returned, or was dropped at the end of its grace after a quit.
+    Move(Finish<Result<(), SessionError>>),
     /// A refresh's.
     Refresh(Result<Refreshed, SessionError>),
     /// The list's read.
@@ -235,19 +236,16 @@ impl Signals {
     }
 }
 
-/// The run `run`: its result, or [`Finish::Dropped`] once `given_up` resolves first ([`given_up`]: its grace after its
-/// token fired is over). When both are ready at once the run's end wins: what it returned is kept.
+/// The run or the move `work`: its result, or [`Finish::Dropped`] once `given_up` resolves first ([`given_up`]: its
+/// grace after its token fired is over). When both are ready at once the work's end wins: what it returned is kept.
 ///
 /// # Cancel safety
 ///
-/// Dropped, the run's future is dropped with it, as at the end of its grace: the next open repairs the journal.
-async fn graced(
-    run: impl Future<Output = Result<RunEnd, RunError>>,
-    given_up: impl Future<Output = ()>,
-) -> Finish {
+/// Dropped, the work's future is dropped with it, as at the end of its grace: the next open repairs the journal.
+async fn graced<T>(work: impl Future<Output = T>, given_up: impl Future<Output = ()>) -> Finish<T> {
     select! {
         biased;
-        result = run => Finish::Returned(result),
+        result = work => Finish::Returned(result),
         () = given_up => Finish::Dropped,
     }
 }
@@ -262,14 +260,12 @@ async fn given_up<F: Future<Output = ()>>(
     grace().await;
 }
 
-/// The run `run` whose token is `cancel`, given [`QUIT_GRACE`] once the token fires.
-async fn run_graced(
-    run: impl Future<Output = Result<RunEnd, RunError>>,
-    cancel: CancellationToken,
-) -> Finish {
+/// The run or the move `work` whose token is `fired`, given [`QUIT_GRACE`] once the token fires (a run's stop or
+/// quit, a move's quit).
+async fn with_grace<T>(work: impl Future<Output = T>, fired: CancellationToken) -> Finish<T> {
     graced(
-        run,
-        given_up(cancel.cancelled_owned(), || sleep(QUIT_GRACE)),
+        work,
+        given_up(fired.cancelled_owned(), || sleep(QUIT_GRACE)),
     )
     .await
 }
@@ -333,7 +329,7 @@ async fn chat(
     let mut terminal = Terminal::take().map_err(ChatError::Terminal)?;
     let (sent, mut keys) = mpsc::channel::<Read>(INPUT_QUEUE);
     let input = Input::start(sent);
-    let mut tasks: JoinSet<Done> = JoinSet::new();
+    let mut tasks = Tasks::new();
     let mut asking = Asks::Open;
     let ended = loop {
         // First in the pass, so what the controller asked before the first wake (the tree's first read, and with it a
@@ -376,7 +372,8 @@ async fn chat(
                 drain(&mut events, &mut controller, &clock);
                 match joined {
                     Some(Ok(Done::Run(finish))) => controller.run_done(finish),
-                    Some(Ok(Done::Move(result))) => controller.move_done(result),
+                    Some(Ok(Done::Move(Finish::Returned(result)))) => controller.move_done(result),
+                    Some(Ok(Done::Move(Finish::Dropped))) => controller.move_dropped(),
                     Some(Ok(Done::Refresh(result))) => controller.refreshed(result),
                     Some(Ok(Done::Listed(result))) => controller.listed(result),
                     Some(Ok(Done::Opened(result))) => controller.opened(result.map(|(opened, replay)| {
@@ -406,7 +403,7 @@ async fn chat(
 fn act(
     controller: &mut Controller,
     terminal: &mut Terminal,
-    tasks: &mut JoinSet<Done>,
+    tasks: &mut Tasks,
     session: &Session,
     saved: &Saved,
 ) -> Result<(), ChatError> {
@@ -416,20 +413,24 @@ fn act(
             Action::Prompt { text, cancel } => {
                 tasks.spawn(async move {
                     let run = session.prompt(UserInput::typed(text), cancel.clone());
-                    Done::Run(run_graced(run, cancel).await)
+                    Done::Run(with_grace(run, cancel).await)
                 });
             }
             Action::Resume { cancel } => {
                 tasks.spawn(async move {
                     let run = session.resume_run(cancel.clone());
-                    Done::Run(run_graced(run, cancel).await)
+                    Done::Run(with_grace(run, cancel).await)
                 });
             }
-            Action::Branch { at, name } => {
-                tasks.spawn(async move { Done::Move(session.branch(at, name).await) });
+            Action::Branch { at, name, leave } => {
+                tasks.spawn(async move {
+                    Done::Move(with_grace(session.branch(at, name), leave).await)
+                });
             }
-            Action::Switch { head } => {
-                tasks.spawn(async move { Done::Move(session.switch(&head).await) });
+            Action::Switch { head, leave } => {
+                tasks.spawn(
+                    async move { Done::Move(with_grace(session.switch(&head), leave).await) },
+                );
             }
             Action::Refresh { moved, card, held } => {
                 tasks.spawn_blocking(move || {
@@ -452,5 +453,6 @@ fn act(
     Ok(())
 }
 
+mod tasks;
 #[cfg(test)]
 mod tests;

@@ -1365,3 +1365,99 @@ fn ctrl_o_lists_the_other_sessions_and_enter_resumes_one_in_the_chat_s_place() -
     assert!(!journal(&second)?.contains("three"), "and to no other");
     Ok(())
 }
+
+#[test]
+fn tree_keys_typed_with_the_enter_that_opens_a_session_never_act_on_the_tree_left() -> Res<()> {
+    let dir = Tmp::new("treeleft")?;
+    let (_runtime, server) = fake(vec![
+        Reply::text("First."),
+        Reply::text("Second."),
+        Reply::text("Third."),
+        Reply::text("Fourth."),
+    ])?;
+    let how = Start {
+        more: &["--no-tools", "--reuse", "live-append:1", "--exclusive"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"two\r")?;
+    chat.expect("Second.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+
+    // A second chat with a turn of its own: its tree is the start and "three".
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"three\r")?;
+    chat.expect("Third.")?;
+    chat.until("the tree read after the run", |text| {
+        crumb(text, "start › three")
+    })?;
+    chat.keys(b"\x0f")?;
+    chat.until("the list on the first session", |text| {
+        text.contains("esc close") && text.contains("one")
+    })?;
+    // Enter opens the first session; Ctrl-T, ↑ and Enter come with it, before its tree is read: on the tree left
+    // they would go to its start, which the first session also has at that row.
+    chat.keys(b"\r\x14\x1b[A\r")?;
+    chat.expect("resumed · ")?;
+    chat.until("the first session's tree read, no tree up", |text| {
+        let read = ["start › one › two", "start › one", "start"];
+        !text.contains("esc close") && read.iter().any(|path| crumb(text, path))
+    })?;
+    chat.keys(b"four\r")?;
+    chat.expect("Fourth.")?;
+    chat.until("the tree read after the run", |text| {
+        crumb(text, "start › one › two › four")
+            || crumb(text, "start › one › four")
+            || crumb(text, "start › four")
+    })?;
+    let text = chat.text();
+    assert!(
+        !crumb(&text, "start › four"),
+        "the keys typed for the tree left did not take the session to its start:\n{text}"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[test]
+fn a_key_that_moves_typed_with_the_ctrl_o_asking_the_list_moves_in_it_once_shown() -> Res<()> {
+    let dir = Tmp::new("listdown")?;
+    let (_runtime, server) = fake(vec![
+        Reply::text("First."),
+        Reply::text("Second."),
+        Reply::text("Third."),
+    ])?;
+    let how = Start {
+        more: &["--no-tools", "--reuse", "live-append:1", "--exclusive"],
+        ..PLAIN
+    };
+    for said in ["one", "two"] {
+        let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+        chat.expect("send")?;
+        chat.keys(format!("{said}\r").as_bytes())?;
+        chat.expect(if said == "one" { "First." } else { "Second." })?;
+        chat.keys(b"\x04")?;
+        assert_eq!(chat.exit()?, Some(0), "quit");
+    }
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("^O sessions")?;
+    // Ctrl-O and ↓ in one write: ↓ comes before the list is read, and waits for it.
+    chat.keys(b"\x0f\x1b[B")?;
+    chat.until("the list, on its second card", |text| {
+        text.contains("esc close") && selected(text, "one")
+    })?;
+    chat.keys(b"\r")?;
+    chat.expect("resumed · ")?;
+    chat.until("the first session's transcript", |text| {
+        text.contains("› one") && text.contains("First.")
+    })?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
