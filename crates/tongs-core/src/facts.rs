@@ -90,24 +90,79 @@ pub enum Grid {
     },
 }
 
-/// Each form of `--reuse`: its name, how it is written, and the names of its numbers.
-const FORMS: [(&str, &str, &[&str]); 5] = [
-    ("live-append", "live-append:SLACK", &["SLACK"]),
-    ("message-starts", "message-starts", &[]),
-    ("doubling", "doubling:FIRST", &["FIRST"]),
-    ("whole", "whole", &[]),
-    ("granular", "granular:MIN:STEP", &["MIN", "STEP"]),
-];
+/// The forms `--reuse` is written in, one for each shape of [`ReuseModel`]. The one place that maps a name in the
+/// grammar to a case: what follows matches the form, so a new form is a compile error wherever it must be decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    LiveAppend,
+    MessageStarts,
+    Doubling,
+    Whole,
+    Granular,
+}
 
-/// The `--reuse` forms, as an error names them.
-const ALL_FORMS: &str =
-    "live-append:SLACK, message-starts, doubling:FIRST, whole or granular:MIN:STEP";
+impl Form {
+    /// Every form, in the order an error lists them.
+    const ALL: [Self; 5] = [
+        Self::LiveAppend,
+        Self::MessageStarts,
+        Self::Doubling,
+        Self::Whole,
+        Self::Granular,
+    ];
+
+    /// The form a name before the first `:` is, or `None` when it is not one.
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|form| form.name() == name)
+    }
+
+    /// The name before the first `:`.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::LiveAppend => "live-append",
+            Self::MessageStarts => "message-starts",
+            Self::Doubling => "doubling",
+            Self::Whole => "whole",
+            Self::Granular => "granular",
+        }
+    }
+
+    /// The forms as an error names them: each as [`Form::written`] has it, in [`Form::ALL`]'s order, the last after
+    /// `or`.
+    fn listed() -> String {
+        let mut text = String::new();
+        for (at, form) in Self::ALL.iter().enumerate() {
+            let before = match at {
+                0 => "",
+                last if last + 1 == Self::ALL.len() => " or ",
+                _ => ", ",
+            };
+            text.push_str(before);
+            text.push_str(form.written());
+        }
+        text
+    }
+
+    /// How it is written: its name, then each number it takes under its name.
+    const fn written(self) -> &'static str {
+        match self {
+            Self::LiveAppend => "live-append:SLACK",
+            Self::MessageStarts => "message-starts",
+            Self::Doubling => "doubling:FIRST",
+            Self::Whole => "whole",
+            Self::Granular => "granular:MIN:STEP",
+        }
+    }
+}
 
 /// A `--reuse` value or a fact that is not one this build reads (design §11.2).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FactError {
     /// The name before the first `:` is not a reuse model.
-    #[error("unknown_reuse: `{given}` is not a reuse model — pass {ALL_FORMS}")]
+    #[error(
+        "unknown_reuse: `{given}` is not a reuse model — pass {}",
+        Form::listed()
+    )]
     UnknownReuse {
         /// The value as given.
         given: String,
@@ -159,92 +214,135 @@ impl FromStr for ReuseModel {
     /// Reads `--reuse`'s grammar: `live-append:SLACK`, `message-starts`, `doubling:FIRST`, `whole` or
     /// `granular:MIN:STEP`, each number decimal digits; SLACK, FIRST and STEP at least 1.
     fn from_str(given: &str) -> Result<Self, FactError> {
-        let mut parts = given.split(':');
-        let name = parts.next().unwrap_or_default();
-        let numbers: Vec<&str> = parts.collect();
-        let Some(&(_, form, fields)) = FORMS.iter().find(|(known, _, _)| *known == name) else {
+        let (name, texts) = match given.split_once(':') {
+            Some((name, numbers)) => (name, numbers.split(':').collect()),
+            None => (given, Vec::new()),
+        };
+        let Some(form) = Form::named(name) else {
             return Err(FactError::UnknownReuse {
                 given: given.to_owned(),
             });
         };
-        if numbers.len() != fields.len() {
-            return Err(FactError::ReuseArity {
-                given: given.to_owned(),
-                count: numbers.len(),
-                takes: fields.len(),
-                form,
-            });
-        }
-        let mut counts = Vec::with_capacity(numbers.len());
-        for (&text, &field) in numbers.iter().zip(fields) {
-            counts.push(number(given, field, text, form)?);
-        }
-        let positive = |at: usize| -> Result<PositiveTokens, FactError> {
-            let field = fields.get(at).copied().unwrap_or_default();
-            counts
-                .get(at)
-                .copied()
-                .and_then(PositiveTokens::new)
-                .ok_or_else(|| FactError::ReuseZero {
-                    given: given.to_owned(),
-                    field,
-                    form,
-                })
+        let reading = Reading {
+            given,
+            form,
+            texts: &texts,
         };
-        Ok(match name {
-            "live-append" => Self::LiveAppend {
-                slack: positive(0)?,
-            },
-            "message-starts" => Self::Checkpoints {
-                grid: Grid::MessageStarts,
-            },
-            "doubling" => Self::Checkpoints {
-                grid: Grid::Doubling {
-                    first: positive(0)?,
-                },
-            },
-            "granular" => Self::Granular {
-                min: counts.first().copied().unwrap_or_default(),
-                step: positive(1)?,
-            },
-            // `FORMS` holds five names and the `find` above matched one of them; `whole` is the last.
-            _ => Self::Whole,
+        Ok(match form {
+            Form::LiveAppend => {
+                let [slack] = reading.texts()?;
+                Self::LiveAppend {
+                    slack: reading.positive("SLACK", slack)?,
+                }
+            }
+            Form::MessageStarts => {
+                let [] = reading.texts()?;
+                Self::Checkpoints {
+                    grid: Grid::MessageStarts,
+                }
+            }
+            Form::Doubling => {
+                let [first] = reading.texts()?;
+                Self::Checkpoints {
+                    grid: Grid::Doubling {
+                        first: reading.positive("FIRST", first)?,
+                    },
+                }
+            }
+            Form::Whole => {
+                let [] = reading.texts()?;
+                Self::Whole
+            }
+            Form::Granular => {
+                let [min, step] = reading.texts()?;
+                Self::Granular {
+                    min: reading.count("MIN", min)?,
+                    step: reading.positive("STEP", step)?,
+                }
+            }
         })
     }
 }
 
-/// One number of a `--reuse` value: decimal digits only (no sign, no space), within a `u64`.
-fn number(
-    given: &str,
-    field: &'static str,
-    text: &str,
-    form: &'static str,
-) -> Result<Tokens, FactError> {
-    let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    match text.parse::<u64>() {
-        Ok(count) if digits => Ok(Tokens::new(count)),
-        Ok(_) | Err(_) => Err(FactError::ReuseNumber {
-            given: given.to_owned(),
+/// A `--reuse` value whose name chose a form: what is left to read are its numbers.
+struct Reading<'a> {
+    /// The value as given.
+    given: &'a str,
+    /// The form its name chose.
+    form: Form,
+    /// The texts after the name, split on `:`.
+    texts: &'a [&'a str],
+}
+
+impl<'a> Reading<'a> {
+    /// The texts of the value's numbers, as many as the form takes: `N` is how many the caller reads (`let [min, step]`
+    /// is two), so a form read as taking two numbers cannot be read as three. Another count is an arity error naming
+    /// the form.
+    fn texts<const N: usize>(&self) -> Result<[&'a str; N], FactError> {
+        <[&str; N]>::try_from(self.texts).map_err(|_| FactError::ReuseArity {
+            given: self.given.to_owned(),
+            count: self.texts.len(),
+            takes: N,
+            form: self.form.written(),
+        })
+    }
+
+    /// `text`, the number the form writes as `field`, as a count of tokens: decimal digits only (no sign, no space),
+    /// within a `u64`.
+    fn count(&self, field: &'static str, text: &str) -> Result<Tokens, FactError> {
+        let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        match text.parse::<u64>() {
+            Ok(count) if digits => Ok(Tokens::new(count)),
+            Ok(_) | Err(_) => Err(FactError::ReuseNumber {
+                given: self.given.to_owned(),
+                field,
+                text: text.to_owned(),
+                form: self.form.written(),
+            }),
+        }
+    }
+
+    /// As [`Reading::count`], for a number the form needs to be at least 1.
+    fn positive(&self, field: &'static str, text: &str) -> Result<PositiveTokens, FactError> {
+        PositiveTokens::new(self.count(field, text)?).ok_or_else(|| FactError::ReuseZero {
+            given: self.given.to_owned(),
             field,
-            text: text.to_owned(),
-            form,
-        }),
+            form: self.form.written(),
+        })
+    }
+}
+
+impl ReuseModel {
+    /// The form this model is written in.
+    const fn form(&self) -> Form {
+        match self {
+            Self::LiveAppend { .. } => Form::LiveAppend,
+            Self::Checkpoints {
+                grid: Grid::MessageStarts,
+            } => Form::MessageStarts,
+            Self::Checkpoints {
+                grid: Grid::Doubling { .. },
+            } => Form::Doubling,
+            Self::Whole => Form::Whole,
+            Self::Granular { .. } => Form::Granular,
+        }
     }
 }
 
 impl fmt::Display for ReuseModel {
     /// Writes the model in `--reuse`'s grammar, which [`ReuseModel::from_str`] reads back.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = self.form().name();
         match self {
-            Self::LiveAppend { slack } => write!(f, "live-append:{slack}"),
+            Self::LiveAppend { slack } => write!(f, "{name}:{slack}"),
             Self::Checkpoints {
                 grid: Grid::MessageStarts,
-            } => f.write_str("message-starts"),
+            }
+            | Self::Whole => f.write_str(name),
             Self::Checkpoints {
                 grid: Grid::Doubling { first },
-            } => write!(f, "doubling:{first}"),
-            Self::Whole => f.write_str("whole"),
-            Self::Granular { min, step } => write!(f, "granular:{}:{step}", min.get()),
+            } => write!(f, "{name}:{first}"),
+            Self::Granular { min, step } => write!(f, "{name}:{}:{step}", min.get()),
         }
     }
 }
@@ -461,9 +559,9 @@ mod tests {
         PositiveTokens::new(Tokens::new(n)).unwrap()
     }
 
-    #[test]
-    fn every_form_reads_and_writes_back() {
-        let cases = [
+    /// A value for each form, and the model it reads as; `granular` has the zero MIN it allows besides.
+    fn cases() -> [(&'static str, ReuseModel); 6] {
+        [
             (
                 "live-append:1",
                 ReuseModel::LiveAppend { slack: positive(1) },
@@ -497,8 +595,12 @@ mod tests {
                     step: positive(1),
                 },
             ),
-        ];
-        for (text, model) in cases {
+        ]
+    }
+
+    #[test]
+    fn every_form_reads_and_writes_back() {
+        for (text, model) in cases() {
             assert_eq!(
                 text.parse::<ReuseModel>(),
                 Ok(model),
@@ -542,6 +644,145 @@ mod tests {
                 error.to_string().contains(" — "),
                 "every refusal names its next step: `{error}`"
             );
+        }
+    }
+
+    /// Each refusal in the words a person reads, and in the order the checks run: the name, then how many numbers,
+    /// then each number in the order written, then the zeros.
+    #[test]
+    fn a_value_off_the_grammar_fails_in_these_words() {
+        let tail =
+            "pass live-append:SLACK, message-starts, doubling:FIRST, whole or granular:MIN:STEP";
+        let cases = [
+            (
+                "",
+                format!("unknown_reuse: `` is not a reuse model — {tail}"),
+            ),
+            (
+                "live-append",
+                "reuse_arity: `live-append` gives 0 numbers; live-append:SLACK takes 1 — write it as live-append:SLACK"
+                    .to_owned(),
+            ),
+            (
+                "whole:",
+                "reuse_arity: `whole:` gives 1 numbers; whole takes 0 — write it as whole".to_owned(),
+            ),
+            (
+                "granular:x",
+                "reuse_arity: `granular:x` gives 1 numbers; granular:MIN:STEP takes 2 — write it as granular:MIN:STEP"
+                    .to_owned(),
+            ),
+            (
+                "live-append:+1",
+                "reuse_number: SLACK `+1` in `live-append:+1` is not a whole number of tokens — write it as decimal digits, as in live-append:SLACK"
+                    .to_owned(),
+            ),
+            (
+                "granular:x:0",
+                "reuse_number: MIN `x` in `granular:x:0` is not a whole number of tokens — write it as decimal digits, as in granular:MIN:STEP"
+                    .to_owned(),
+            ),
+            (
+                "granular:1:y",
+                "reuse_number: STEP `y` in `granular:1:y` is not a whole number of tokens — write it as decimal digits, as in granular:MIN:STEP"
+                    .to_owned(),
+            ),
+            (
+                "doubling:0",
+                "reuse_zero: FIRST in `doubling:0` is 0 — doubling:FIRST needs FIRST of at least 1"
+                    .to_owned(),
+            ),
+            (
+                "granular:0:0",
+                "reuse_zero: STEP in `granular:0:0` is 0 — granular:MIN:STEP needs STEP of at least 1"
+                    .to_owned(),
+            ),
+        ];
+        for (text, words) in cases {
+            assert_eq!(
+                text.parse::<ReuseModel>().unwrap_err().to_string(),
+                words,
+                "`{text}` is refused in these words"
+            );
+        }
+    }
+
+    #[test]
+    fn the_forms_are_listed_as_the_errors_print_them_and_each_has_a_case() {
+        assert_eq!(
+            Form::listed(),
+            "live-append:SLACK, message-starts, doubling:FIRST, whole or granular:MIN:STEP",
+            "the unknown-reuse error lists every form, written, in the list's order, the last after `or`"
+        );
+        for form in Form::ALL {
+            assert!(
+                cases().iter().any(|(_, model)| model.form() == form),
+                "{form:?} has a value in `cases`, so a form added to the list is read and written back by a test"
+            );
+            assert_eq!(
+                Form::named(form.name()),
+                Some(form),
+                "a form is found by its own name"
+            );
+            assert!(
+                form.written().starts_with(form.name()),
+                "a form is written from its name: {}",
+                form.written()
+            );
+        }
+        for (text, model) in cases() {
+            assert!(
+                Form::ALL.contains(&model.form()),
+                "`{text}` is written in a form the list holds: a variant left out of `Form::ALL` is never read"
+            );
+        }
+    }
+
+    /// The numbers a form takes are named in how it is written (`granular:MIN:STEP`): reading it takes that many, and
+    /// a number that is not digits is named as the field written in its place.
+    #[test]
+    fn a_form_takes_and_names_the_numbers_it_is_written_with() {
+        for form in Form::ALL {
+            let fields: Vec<&str> = form.written().split(':').skip(1).collect();
+            let name = form.name();
+            let ones = vec!["1"; fields.len()];
+            let right = std::iter::once(name)
+                .chain(ones.iter().copied())
+                .collect::<Vec<_>>()
+                .join(":");
+            assert_eq!(
+                right.parse::<ReuseModel>().map(|model| model.form()),
+                Ok(form),
+                "`{right}` gives the numbers {form:?} is written with and reads as it"
+            );
+            let more = format!("{right}:1");
+            assert_eq!(
+                more.parse::<ReuseModel>(),
+                Err(FactError::ReuseArity {
+                    given: more.clone(),
+                    count: fields.len() + 1,
+                    takes: fields.len(),
+                    form: form.written(),
+                }),
+                "one number more than {form:?} is written with is an arity error naming its form"
+            );
+            for (at, field) in fields.iter().enumerate() {
+                let mut texts = ones.clone();
+                if let Some(text) = texts.get_mut(at) {
+                    *text = "x";
+                }
+                let bad = std::iter::once(name)
+                    .chain(texts.iter().copied())
+                    .collect::<Vec<_>>()
+                    .join(":");
+                assert!(
+                    matches!(
+                        bad.parse::<ReuseModel>(),
+                        Err(FactError::ReuseNumber { field: named, .. }) if named == *field
+                    ),
+                    "`{bad}` names the {at}th number of {form:?} as {field}"
+                );
+            }
         }
     }
 

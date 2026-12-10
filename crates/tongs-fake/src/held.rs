@@ -1,6 +1,8 @@
 //! The sequence the server holds: the last prompt it read and as much of its answer as it has sent.
 
+use std::mem;
 use std::sync::Arc;
+use std::vec;
 
 use crate::answer::{Answer, Piece};
 use crate::config::Config;
@@ -26,26 +28,106 @@ pub(crate) enum Progress {
     Finished,
 }
 
-/// The answer the held sequence ends in, as far as it was sent.
+/// The answer the held sequence ends in, as far as the server sent it. One value says how far, and each state holds
+/// what exists in it: a stream that has not begun has all its deltas to send, one that has begun holds the deltas it
+/// sent and those still to send, and a finished answer is the whole answer.
 #[derive(Debug)]
-struct Sent {
-    answer: Arc<Answer>,
-    /// The deltas the stream of this answer sends, in order: what `deltas` counts into.
-    pieces: Arc<[Piece]>,
-    deltas: usize,
-    finished: bool,
+enum Sent {
+    /// No delta went out and the finish did not. `pieces` are the deltas its stream sends, in order.
+    Unsent {
+        answer: Arc<Answer>,
+        pieces: vec::IntoIter<Piece>,
+    },
+    /// At least one delta went out and the finish did not: a client that leaves now has `said`. `unsent` are the
+    /// deltas not sent yet, none once the stream ended without its finish (cut, stalled or in error).
+    Streaming {
+        answer: Arc<Answer>,
+        said: Vec<Piece>,
+        unsent: vec::IntoIter<Piece>,
+    },
+    /// The finish went out (a stream's finish chunk, or a whole non-stream body): the whole answer is held, whatever
+    /// deltas went before it.
+    Finished { answer: Arc<Answer> },
 }
 
 impl Sent {
+    /// `answer`, none of it sent, whose stream sends `pieces`.
+    fn unsent(answer: Arc<Answer>, pieces: Vec<Piece>) -> Self {
+        Self::Unsent {
+            answer,
+            pieces: pieces.into_iter(),
+        }
+    }
+
     /// The answer's unit, or `None` when nothing of it was sent (a finished answer is a unit even when empty).
     fn unit(&self) -> Option<Unit> {
-        (self.deltas > 0 || self.finished).then(|| {
-            if self.finished {
-                self.answer.unit()
-            } else {
-                Answer::said(self.pieces.get(..self.deltas).unwrap_or_default()).unit()
+        match self {
+            Self::Unsent { .. } => None,
+            Self::Streaming { said, .. } => Some(Answer::said(said).unit()),
+            Self::Finished { answer } => Some(answer.unit()),
+        }
+    }
+
+    /// The state after one frame that `progress` places in the answer. `Finished` is the end: a frame after it leaves
+    /// the whole answer held. A delta the answer has no piece for (its stream sends one frame for each piece, so none
+    /// does) takes nothing from it.
+    fn after(self, progress: Progress) -> Self {
+        match (self, progress) {
+            (sent, Progress::Nothing) => sent,
+            (Self::Unsent { answer, mut pieces }, Progress::Delta) => match pieces.next() {
+                Some(first) => Self::Streaming {
+                    answer,
+                    said: vec![first],
+                    unsent: pieces,
+                },
+                None => Self::Unsent { answer, pieces },
+            },
+            (
+                Self::Streaming {
+                    answer,
+                    mut said,
+                    mut unsent,
+                },
+                Progress::Delta,
+            ) => {
+                said.extend(unsent.next());
+                Self::Streaming {
+                    answer,
+                    said,
+                    unsent,
+                }
             }
-        })
+            (finished @ Self::Finished { .. }, Progress::Delta) => finished,
+            (
+                Self::Unsent { answer, .. }
+                | Self::Streaming { answer, .. }
+                | Self::Finished { answer },
+                Progress::Finished,
+            ) => Self::Finished { answer },
+        }
+    }
+}
+
+/// What the server holds.
+#[derive(Debug, Default)]
+enum Slot {
+    /// Nothing: a server that answered no request yet, or one whose sequence [`Held::displace`] dropped.
+    #[default]
+    Empty,
+    /// A request's prompt and its answer, as far as it was sent.
+    Holding { prompt: Vec<Unit>, answer: Sent },
+}
+
+impl Slot {
+    /// The slot after one frame of the answer it holds.
+    fn after(self, progress: Progress) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Holding { prompt, answer } => Self::Holding {
+                prompt,
+                answer: answer.after(progress),
+            },
+        }
     }
 }
 
@@ -58,8 +140,7 @@ impl Sent {
 #[derive(Debug, Default)]
 pub(crate) struct Held {
     epoch: u64,
-    prompt: Vec<Unit>,
-    answer: Option<Sent>,
+    slot: Slot,
 }
 
 impl Held {
@@ -72,8 +153,11 @@ impl Held {
                 cached: Tokens::new(0),
             };
         };
-        let answer = self.answer.as_ref().and_then(Sent::unit);
-        let held: Vec<&Unit> = self.prompt.iter().chain(answer.as_ref()).collect();
+        let (held_prompt, answer) = match &self.slot {
+            Slot::Empty => (&[][..], None),
+            Slot::Holding { prompt, answer } => (prompt.as_slice(), answer.unit()),
+        };
+        let held: Vec<&Unit> = held_prompt.iter().chain(answer.as_ref()).collect();
         let shared = prompt
             .units()
             .iter()
@@ -102,24 +186,20 @@ impl Held {
         &mut self,
         prompt: Prompt,
         answer: Arc<Answer>,
-        pieces: Arc<[Piece]>,
+        pieces: Vec<Piece>,
     ) -> u64 {
         self.epoch += 1;
-        self.prompt = prompt.into_units();
-        self.answer = Some(Sent {
-            answer,
-            pieces,
-            deltas: 0,
-            finished: false,
-        });
+        self.slot = Slot::Holding {
+            prompt: prompt.into_units(),
+            answer: Sent::unsent(answer, pieces),
+        };
         self.epoch
     }
 
     /// Drops the sequence, as another client's request would take the slot.
     pub(crate) fn displace(&mut self) {
         self.epoch += 1;
-        self.prompt.clear();
-        self.answer = None;
+        self.slot = Slot::Empty;
     }
 
     /// Takes the answer of sequence `epoch` as far as `progress` says. A sequence that was replaced since is left
@@ -128,14 +208,7 @@ impl Held {
         if epoch != self.epoch {
             return;
         }
-        let Some(sent) = self.answer.as_mut() else {
-            return;
-        };
-        match progress {
-            Progress::Nothing => {}
-            Progress::Delta => sent.deltas += 1,
-            Progress::Finished => sent.finished = true,
-        }
+        self.slot = mem::take(&mut self.slot).after(progress);
     }
 
     /// The sequence the next `replace` or `displace` will follow, for a stream that starts now.
@@ -188,7 +261,7 @@ mod tests {
     /// `held.replace` for a text answer, with the deltas its stream sends.
     fn replace(held: &mut Held, prompt: Prompt, text: &str) -> u64 {
         let answer = Answer::text(text);
-        let pieces: Arc<[Piece]> = answer.pieces(FirstCallDelta::EmptyArguments).into();
+        let pieces = answer.pieces(FirstCallDelta::EmptyArguments);
         held.replace(prompt, Arc::new(answer), pieces)
     }
 
@@ -325,6 +398,139 @@ mod tests {
                 .cached,
             t(7),
             "a repeat does not share the answer, so the short echo costs it nothing"
+        );
+        Ok(())
+    }
+
+    /// The state a sequence of frames leads to: its name, and how many deltas the stream has sent.
+    fn state_after(frames: &[Progress]) -> (&'static str, usize) {
+        // A 12-character answer is sent as `abcdefgh` and `ijkl`: two deltas.
+        let answer = Answer::text("abcdefghijkl");
+        let pieces = answer.pieces(FirstCallDelta::EmptyArguments);
+        let sent = frames
+            .iter()
+            .fold(Sent::unsent(Arc::new(answer), pieces), |sent, frame| {
+                sent.after(*frame)
+            });
+        match sent {
+            Sent::Unsent { .. } => ("unsent", 0),
+            Sent::Streaming { said, .. } => ("streaming", said.len()),
+            Sent::Finished { .. } => ("finished", 0),
+        }
+    }
+
+    #[test]
+    fn each_frame_leads_the_answer_to_one_named_state() {
+        use Progress::{Delta, Finished, Nothing};
+        let table: [(&[Progress], (&str, usize), &str); 9] = [
+            (&[], ("unsent", 0), "no frame yet"),
+            (
+                &[Nothing, Nothing],
+                ("unsent", 0),
+                "a frame that says nothing of the answer leaves it unsent",
+            ),
+            (
+                &[Delta],
+                ("streaming", 1),
+                "a first delta begins the stream",
+            ),
+            (
+                &[Delta, Nothing, Delta],
+                ("streaming", 2),
+                "each delta takes the next piece, and a frame between them takes none",
+            ),
+            (
+                &[Delta, Delta, Delta],
+                ("streaming", 2),
+                "the answer has two pieces: a third delta takes nothing, and does not lose the two sent",
+            ),
+            (
+                &[Finished],
+                ("finished", 0),
+                "a whole body is a finished answer with no delta before it",
+            ),
+            (
+                &[Delta, Finished],
+                ("finished", 0),
+                "the finish after some deltas holds the whole answer",
+            ),
+            (
+                &[Finished, Delta],
+                ("finished", 0),
+                "a delta after the finish does not reopen the stream",
+            ),
+            (
+                &[Finished, Nothing],
+                ("finished", 0),
+                "the frames after the finish (usage, [DONE]) leave it finished",
+            ),
+        ];
+        for (frames, state, why) in table {
+            assert_eq!(state_after(frames), state, "{frames:?}: {why}");
+        }
+    }
+
+    /// Both deltas sent and no finish is where a cut, a stall and a stream error end: held as the whole answer says it,
+    /// and still not a finished one.
+    #[test]
+    fn a_stream_that_sent_every_delta_but_no_finish_holds_the_answer_and_a_delta_past_it_changes_nothing()
+    -> Res<()> {
+        let mut held = Held::default();
+        let epoch = replace(&mut held, prompt(&[("user", "hi")])?, "abcdefghijkl");
+        let whole = prompt(&[
+            ("user", "hi"),
+            ("assistant", "abcdefghijkl"),
+            ("user", "more"),
+        ])?;
+        // {"content":"abcdefghijkl","role":"assistant"} is 45 bytes: 12 tokens.
+        for sent in 1..=4 {
+            held.advance(epoch, Progress::Delta);
+            let expected = if sent == 1 { t(8) } else { t(8 + 12) };
+            assert_eq!(
+                held.measure(&whole, &config(slot(), 0)).cached,
+                expected,
+                "after {sent} delta(s) of 2: one delta holds `abcdefgh` and no more, two hold the whole answer, a third and a fourth hold it still"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_finish_holds_the_whole_answer_whatever_went_before_it() -> Res<()> {
+        let whole = prompt(&[
+            ("user", "hi"),
+            ("assistant", "abcdefghijkl"),
+            ("user", "more"),
+        ])?;
+        for deltas in 0..=2 {
+            let mut held = Held::default();
+            let epoch = replace(&mut held, prompt(&[("user", "hi")])?, "abcdefghijkl");
+            for _ in 0..deltas {
+                held.advance(epoch, Progress::Delta);
+            }
+            held.advance(epoch, Progress::Finished);
+            held.advance(epoch, Progress::Delta);
+            held.advance(epoch, Progress::Nothing);
+            assert_eq!(
+                held.measure(&whole, &config(slot(), 0)).cached,
+                t(8 + 12),
+                "{deltas} delta(s), then the finish: the whole 12-token answer follows the 8-token prompt"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_frame_to_an_empty_slot_leaves_it_empty() -> Res<()> {
+        let mut held = Held::default();
+        for progress in [Progress::Nothing, Progress::Delta, Progress::Finished] {
+            held.advance(held.epoch(), progress);
+        }
+        assert_eq!(
+            held.measure(&prompt(&[("user", "hi")])?, &config(slot(), 0))
+                .cached,
+            t(0),
+            "a server that holds nothing holds nothing after frames of no sequence"
         );
         Ok(())
     }

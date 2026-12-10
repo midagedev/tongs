@@ -396,7 +396,7 @@ fn chat(
     let measured = state.held.measure(&prompt, config);
     let answer = Arc::new(answer);
     // The prompt is held from here on; the answer joins it as its stream's deltas go out.
-    let pieces = answer.pieces(dialect.first_call_delta()).into();
+    let pieces = answer.pieces(dialect.first_call_delta());
     let epoch = state.held.replace(prompt, Arc::clone(&answer), pieces);
     let tap = Tap::new(
         Arc::clone(shared),

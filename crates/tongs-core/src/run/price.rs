@@ -21,8 +21,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::requests::{Held, Requests, Tally, ThisRequest};
-use crate::digest::PrefixDigest;
+use super::requests::{Held, Requests, Served, Tally, ThisRequest};
 use crate::engine::EngineId;
 use crate::entry::{Capability, Class, Entry, EntryBody};
 use crate::facts::EngineFacts;
@@ -38,20 +37,14 @@ use crate::units::{Millis, Tokens};
 pub struct Cached {
     /// The engine.
     engine: EngineId,
-    /// Its requests, oldest first.
-    sent: Vec<Prior>,
-    /// L's last path entry and the digest of L's list plus its answer, when L's answer is on a path.
-    last: Option<(EntryId, Option<PrefixDigest>)>,
+    /// Its requests and L; `None` when the session sent it none.
+    served: Option<Served>,
 }
 
 impl Cached {
     /// From the requests a session read.
-    pub(crate) const fn new(
-        engine: EngineId,
-        sent: Vec<Prior>,
-        last: Option<(EntryId, Option<PrefixDigest>)>,
-    ) -> Self {
-        Self { engine, sent, last }
+    pub(crate) const fn new(engine: EngineId, served: Option<Served>) -> Self {
+        Self { engine, served }
     }
 
     /// What `engine` holds by `tree`'s requests: the last request it answered and every earlier one. An engine the
@@ -71,7 +64,12 @@ impl Cached {
     /// How many requests the session sent it.
     #[must_use]
     pub fn requests(&self) -> usize {
-        self.sent.len()
+        self.sent().len()
+    }
+
+    /// Its requests, oldest first.
+    fn sent(&self) -> &[Prior] {
+        self.served.as_ref().map_or(&[], Served::sent)
     }
 }
 
@@ -180,8 +178,9 @@ pub fn prices(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> Vec<(EntryId
     }
     // L's path, projected once for every branch point whose own list does not hold L's.
     let held = cached
-        .last
-        .and_then(|(parent, _)| tree.path_to(parent))
+        .served
+        .as_ref()
+        .and_then(|served| tree.path_to(served.last().parent()))
         .and_then(|path| Projection::new(path).ok());
     let mut priced: Vec<Option<Price>> = vec![None; entries.len()];
     let mut walk: Vec<(EntryId, Projection, Tally)> = Vec::new();
@@ -204,19 +203,19 @@ pub fn prices(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> Vec<(EntryId
             ));
         }
         let next = children.get(&id).map(Vec::as_slice).unwrap_or_default();
-        let mut projection = Some(projection);
-        for (left, child) in next.iter().enumerate().rev() {
-            // The first child takes the projection, walked last here; the others take a copy.
-            let own = if left == 0 {
-                projection.take()
-            } else {
-                projection.clone()
-            };
-            if let Some(mut own) = own
-                && own.push(Arc::clone(child)).is_ok()
-            {
+        // The first child takes the projection, and is walked first (it is pushed last); the others take a copy.
+        let Some((first, others)) = next.split_first() else {
+            continue;
+        };
+        for child in others.iter().rev() {
+            let mut own = projection.clone();
+            if own.push(Arc::clone(child)).is_ok() {
                 walk.push((child.id, own, tally.after(child)));
             }
+        }
+        let mut own = projection;
+        if own.push(Arc::clone(first)).is_ok() {
+            walk.push((first.id, own, tally.after(first)));
         }
     }
     entries
@@ -258,18 +257,17 @@ pub(crate) fn projected(
         messages,
         tree,
     };
-    let held = match (cached.sent.last(), cached.last, last_path) {
-        (Some(last), Some(place), LastPath::Project) => Held::of(&n, last, place),
-        (Some(last), Some((_, answer)), LastPath::Given(Some(path))) => {
-            Held::given(&n, last, answer, path)
-        }
-        _ => Held::Nothing,
+    let held = match (&cached.served, last_path) {
+        (None, LastPath::Project | LastPath::Given(_)) => Held::NoLast,
+        (Some(served), LastPath::Project) => Held::of(&n, served.last()),
+        (Some(served), LastPath::Given(Some(path))) => Held::given(&n, served.last(), path),
+        (Some(_), LastPath::Given(None)) => Held::Unreadable,
     };
     let series = Series {
         request: projection,
         messages,
         users: tally.users,
-        sent: &cached.sent,
+        sent: cached.sent(),
         held: &held,
     };
     let time = |tokens: Tokens| facts.prefill.as_ref().map(|rate| rate.value.time(tokens));
@@ -294,7 +292,7 @@ pub(crate) fn projected(
 /// path's last entry when it is an answer the engine gave with both counts.
 fn prompt_of(projection: &Projection, messages: u32, cached: &Cached) -> Option<Tokens> {
     let whole = projection.digest_at(usize::try_from(messages).ok()?);
-    let repeat = cached.sent.iter().rev().find_map(|prior| {
+    let repeat = cached.sent().iter().rev().find_map(|prior| {
         let same = prior.messages == messages && Some(prior.digest) == whole;
         if same { prior.prompt } else { None }
     });
