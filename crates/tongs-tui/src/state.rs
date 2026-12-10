@@ -1389,6 +1389,49 @@ mod tests {
     }
 
     #[test]
+    fn a_chord_on_an_armed_card_decides_nothing() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "run");
+        enter(&mut s);
+        event(
+            &mut s,
+            UiEvent::ApprovalRequested {
+                id: 7,
+                tool: "shell".to_owned(),
+                ask: Ask::Command {
+                    command: "cargo test".to_owned(),
+                    folder: None,
+                },
+                always: Some("this exact command".to_owned()),
+            },
+        );
+        at(&mut s, crate::approval::ARM_MS);
+        for letter in ['y', 'a', 'n'] {
+            let alt = Key {
+                code: KeyCode::Char(letter),
+                mods: Mods {
+                    shift: false,
+                    ctrl: false,
+                    alt: true,
+                },
+            };
+            assert!(
+                reduce(&mut s, Msg::Key(Key::ctrl(letter))).is_empty()
+                    && reduce(&mut s, Msg::Key(alt)).is_empty(),
+                "ctrl or alt with {letter} is the composer's chord, not an answer to the card"
+            );
+        }
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::char('y'))),
+            vec![Effect::Decide {
+                id: 7,
+                decision: Decision::AllowOnce
+            }],
+            "the card is still up and armed, and the bare letter decides"
+        );
+    }
+
+    #[test]
     fn an_approval_takes_the_keys_until_it_is_decided() {
         let mut s = state(60, 12);
         type_text(&mut s, "run");

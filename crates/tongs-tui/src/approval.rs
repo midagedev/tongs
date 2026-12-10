@@ -150,11 +150,14 @@ impl Approval {
         Response::Kept
     }
 
-    /// A key on the card: `y`, `a` and `n` choose and Enter takes the selection once it has armed, Esc rejects at
-    /// once, the arrows and Tab move the selection, `v` shows the call whole, Ctrl-C asks the turn to stop.
+    /// A key on the card: `y`, `a` and `n` alone (no Ctrl, no Alt) choose and Enter takes the selection once it has
+    /// armed, Esc rejects at once, the arrows and Tab move the selection, `v` shows the call whole, Ctrl-C asks the turn to stop.
     fn card_key(&mut self, view: &mut CardView, key: Key) -> Response {
         match key.code {
             KeyCode::Char('c') if key.mods.ctrl => Response::Stop,
+            // A chord is not a decision: Ctrl-Y copies the last answer and Ctrl-A goes to the line's start in the
+            // composer, and neither may allow a call because a card came up under the hand.
+            KeyCode::Char(_) if key.mods.ctrl || key.mods.alt => Response::Kept,
             KeyCode::Char('y' | 'Y') => self.once_armed(Decision::AllowOnce),
             KeyCode::Char('a' | 'A') if self.always.is_some() => {
                 self.once_armed(Decision::AllowAlways)
