@@ -143,6 +143,50 @@ async fn a_run_that_writes_nothing_after_a_dropped_one_still_ends_with_the_journ
     );
 }
 
+#[tokio::test]
+async fn a_run_that_writes_nothing_after_a_reopen_still_ends_with_the_journal_synced() {
+    let store = Recording::new();
+    let rig = rig()
+        .store(Arc::clone(&store) as Arc<dyn Store>)
+        .build(vec![Step::hang(&["The "])]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut run = pin!(session.prompt(
+            UserInput::typed("Describe the sea."),
+            CancellationToken::new()
+        ));
+        for _ in 0..8 {
+            assert!(run.as_mut().poll(&mut cx).is_pending());
+        }
+    }
+    let dropped = store.appends();
+    assert!(
+        matches!(dropped.last(), Some(&(len, Durability::Written)) if len > 0),
+        "the dropped run wrote its input and was dropped before its closing sync: {dropped:?}"
+    );
+
+    // The handle is closed with the debt: the next one is another handle, which cannot see that the input was never
+    // synced, and a run that writes nothing still ends with its last entry durable.
+    let id = session.id();
+    drop(session);
+    let session = rig.harness.open_session(&id).await.unwrap();
+    let fired = CancellationToken::new();
+    fired.cancel();
+    let end = session.resume_run(fired).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::Cancelled, 0));
+    assert_eq!(
+        end.last.kind(),
+        Kind::User,
+        "the run's last entry is the input"
+    );
+    assert_eq!(
+        store.appends().last(),
+        Some(&(0, Durability::Synced)),
+        "the run's last entry is synced however the run ends (design §3.3), though another handle wrote it"
+    );
+}
+
 async fn fresh() -> (Rig, Session) {
     let rig = rig().store(Tearing::new()).build(script());
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();

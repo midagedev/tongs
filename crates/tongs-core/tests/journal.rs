@@ -552,6 +552,67 @@ async fn a_sync_writes_only_when_a_written_line_waits_for_one() {
     );
 }
 
+#[tokio::test]
+async fn a_journal_opened_clean_owes_one_sync_and_one_opened_after_a_repair_that_wrote_owes_none() {
+    let store = Arc::new(Recording::default());
+    // Another handle wrote a line and was dropped before it synced: this one cannot see that.
+    let mut p = PathBuilder::new();
+    let mut journal = Journal::create(store.clone(), session(1), p.path(header("s")))
+        .await
+        .unwrap();
+    journal
+        .append(p.path(user("q")), Durability::Written)
+        .await
+        .unwrap();
+    drop(journal);
+    let (mut journal, repair) = Journal::open(store.clone(), session(1), &p.clock, &p.ids)
+        .await
+        .unwrap();
+    assert!(repair.is_clean(), "nothing to repair: {repair:?}");
+    journal.sync().await.unwrap();
+    journal.sync().await.unwrap();
+    assert_eq!(
+        store.appends.lock().unwrap().clone(),
+        vec![
+            (vec![Kind::User], Durability::Written),
+            (vec![], Durability::Synced),
+        ],
+        "the open could not know the line was synced, so the first sync pays it, once"
+    );
+    drop(journal);
+
+    // An open whose repair wrote (the unanswered call's `tool` entry is one synced append) owes nothing after it.
+    store.appends.lock().unwrap().clear();
+    let mut q = PathBuilder::new();
+    let mut journal = Journal::create(store.clone(), session(2), q.path(header("s")))
+        .await
+        .unwrap();
+    journal
+        .append(q.path(user("q")), Durability::Written)
+        .await
+        .unwrap();
+    journal
+        .append(q.path(assistant("", &["a"])), Durability::Written)
+        .await
+        .unwrap();
+    drop(journal);
+    let (mut journal, repair) = Journal::open(store.clone(), session(2), &q.clock, &q.ids)
+        .await
+        .unwrap();
+    assert_eq!(
+        repair.calls,
+        repaired(&[("a", ToolResult::NotRun)]),
+        "the unanswered call is repaired"
+    );
+    journal.sync().await.unwrap();
+    let appends = store.appends.lock().unwrap().clone();
+    assert_eq!(
+        appends.last(),
+        Some(&(vec![Kind::Tool], Durability::Synced)),
+        "the repair's one synced append made every line durable, so the sync after the open writes nothing: {appends:?}"
+    );
+}
+
 /// A store whose next armed append writes only its first `keep` bytes and then never returns, like a write cut off
 /// by a dropped future mid-way. It records the byte count and durability of every append that returns.
 #[derive(Default)]
@@ -668,7 +729,8 @@ async fn a_dropped_append_unsettles_the_journal_until_settle_cuts_its_torn_line(
 }
 
 #[tokio::test]
-async fn a_journal_left_unsettled_refuses_a_sync_and_a_settle_says_whether_one_is_owed() {
+async fn a_journal_left_unsettled_syncs_the_store_and_says_so_and_a_settle_says_whether_one_is_owed()
+ {
     let store = Arc::new(Tearing::default());
     let mut p = PathBuilder::new();
     let mut journal = Journal::create(store.clone(), session(1), p.path(header("s")))
@@ -679,18 +741,31 @@ async fn a_journal_left_unsettled_refuses_a_sync_and_a_settle_says_whether_one_i
     let whole = p.path(user("whole"));
     *store.keep.lock().unwrap() = Some(lines(std::slice::from_ref(&whole)).len());
     assert!(poll_once(journal.append(whole, Durability::Synced)).is_pending());
-    let refused = journal.sync().await;
+    // PIN(2026-12-10): an unsettled journal's sync is made, and answers `unsettled`; it was refused with nothing
+    // written. A sync writes no line, so it cannot tear one, and a run that a failed write ended makes the lines
+    // written before it durable (design §3.3: a run's last entry is synced however the run ends). FAIL-first: on the
+    // parent the store saw no append here.
+    let unsettled = journal.sync().await;
     assert!(
-        matches!(refused, Err(JournalError::Unsettled { .. })),
-        "a sync of an unsettled journal is refused by name, got {refused:?}"
+        matches!(unsettled, Err(JournalError::Unsettled { .. })),
+        "a sync of an unsettled journal says so by name, got {unsettled:?}"
     );
-    let repair = journal.settle(&p.clock, &p.ids).await.unwrap();
-    assert!(repair.is_clean(), "the line landed whole: {repair:?}");
-    assert!(store.appends.lock().unwrap().is_empty());
-    journal.sync().await.unwrap();
     assert_eq!(
         store.appends.lock().unwrap().clone(),
         vec![(0, Durability::Synced)],
+        "the sync was made all the same: it writes no line"
+    );
+    let repair = journal.settle(&p.clock, &p.ids).await.unwrap();
+    assert!(repair.is_clean(), "the line landed whole: {repair:?}");
+    assert_eq!(
+        store.appends.lock().unwrap().len(),
+        1,
+        "the settle writes nothing"
+    );
+    journal.sync().await.unwrap();
+    assert_eq!(
+        store.appends.lock().unwrap().clone(),
+        vec![(0, Durability::Synced), (0, Durability::Synced)],
         "the line may have landed without its sync, so the settled journal owes one"
     );
 
@@ -703,7 +778,7 @@ async fn a_journal_left_unsettled_refuses_a_sync_and_a_settle_says_whether_one_i
     journal.sync().await.unwrap();
     assert_eq!(
         store.appends.lock().unwrap().len(),
-        1,
+        2,
         "a cut syncs every line, so the sync after it writes nothing"
     );
 }

@@ -415,7 +415,7 @@ impl Run<'_, '_> {
             .plan()
             .effects()
             .iter()
-            .any(|effect| !matches!(effect, Effect::Read(_)));
+            .any(Effect::is_beyond_reading);
         if effectful {
             self.append_side(EntryBody::Started(StartedEntry {
                 entry: assistant,
@@ -477,10 +477,7 @@ impl Run<'_, '_> {
         repeats: &mut Repeats,
     ) -> Result<Answered, RunError> {
         let named = Named::of(error)?;
-        let outcome = if matches!(
-            error,
-            ToolError::UnknownTool { .. } | ToolError::BadArguments { .. }
-        ) {
+        let outcome = if error.is_slip() {
             Outcome::Slip
         } else {
             Outcome::Usable
@@ -561,6 +558,59 @@ impl Run<'_, '_> {
             outcome,
         });
         Ok(entry)
+    }
+}
+
+/// Which refusals tongs answers as a slip (design §6.4). A method of the enum that lives beside its one caller: a
+/// variant added to [`ToolError`] stops this build until it is placed here, not silently on the usable side.
+impl ToolError {
+    /// Whether a call refused with this error is a slip: tongs could not run it at all, the tool is not one it has
+    /// or the arguments do not fit. Every other refusal is the model's next input.
+    const fn is_slip(&self) -> bool {
+        match self {
+            Self::UnknownTool { .. } | Self::BadArguments { .. } => true,
+            Self::DuplicateTool { .. }
+            | Self::BadToolName { .. }
+            | Self::BadSchema { .. }
+            | Self::WorkFolder(_)
+            | Self::Approval(_)
+            | Self::Exec(_)
+            | Self::Mcp(_)
+            | Self::Rejected { .. }
+            | Self::NotFound { .. }
+            | Self::NotAFile { .. }
+            | Self::NotADirectory { .. }
+            | Self::AlreadyExists { .. }
+            | Self::NotText { .. }
+            | Self::FileTooLarge { .. }
+            | Self::ContentTooLarge { .. }
+            | Self::NoMatch { .. }
+            | Self::AmbiguousMatch { .. }
+            | Self::NoChange { .. }
+            | Self::BadPattern { .. }
+            | Self::IsRoot { .. }
+            | Self::CrossDevice { .. }
+            | Self::Io { .. }
+            | Self::Cancelled { .. }
+            | Self::Unsupported { .. }
+            | Self::WorkerLost => false,
+        }
+    }
+}
+
+/// Which effects change something beyond what a read does, and so are written ahead (design §3.3, D13).
+impl Effect {
+    /// Whether the effect is more than a read: every kind but [`Effect::Read`].
+    const fn is_beyond_reading(&self) -> bool {
+        match self {
+            Self::Read(_) => false,
+            Self::Write(_)
+            | Self::Move { .. }
+            | Self::Network { .. }
+            | Self::Process { .. }
+            | Self::Host { .. }
+            | Self::Mcp { .. } => true,
+        }
     }
 }
 

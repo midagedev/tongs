@@ -94,12 +94,12 @@ impl Streak {
         }
     }
 
-    /// The streak after `call` gave `result`: one longer when it is the same call with the same result (a blocked
-    /// call that comes again stops the run before it runs, so a blocked streak only ever ends here), else a new one.
+    /// The streak after `call` gave `result`: one longer when it is the same call with the same result, else a new
+    /// one. A call that ran ends a blocked streak (the blocked call itself is stopped before it runs, so it is another
+    /// call that ran), and a blocked streak has no count to lengthen.
     fn record(self, call: &Call, result: &ToolResult) -> Self {
         match self {
             Self::Going(last) if last.goes_on(call, result) => Self::Going(last.again()),
-            Self::Blocked(last) if last.goes_on(call, result) => Self::Blocked(last.again()),
             Self::None | Self::Going(_) | Self::Blocked(_) => {
                 Self::Going(Last::first(call, result))
             }
@@ -229,6 +229,23 @@ mod tests {
             rule.check(&read),
             Check::Run,
             "another call that ran ended the blocked streak"
+        );
+    }
+
+    #[test]
+    fn a_result_recorded_while_blocked_ends_the_block_and_begins_a_streak_of_one() {
+        let mut rule = Repeats::new(2);
+        let read = call("read", "{}");
+        rule.record(&read, &output("x"));
+        rule.record(&read, &output("x"));
+        assert_eq!(rule.check(&read), Check::Block, "two results in a row");
+        // The rule never lets the blocked call run, so this is not a case a run reaches; the streak it ends is the
+        // block, and the new one begins at one, under the limit.
+        rule.record(&read, &output("x"));
+        assert_eq!(
+            rule.check(&read),
+            Check::Run,
+            "a result after a block starts the count again, with no block left over"
         );
     }
 

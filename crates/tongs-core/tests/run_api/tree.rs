@@ -4,6 +4,7 @@
 
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Waker};
 
 use serde_json::json;
@@ -12,13 +13,15 @@ use tongs_core::entry::{EntryBody, HeadName, Kind, ToolResult};
 use tongs_core::events::{Event, Wait};
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::Verdict;
-use tongs_core::run::{Price, SessionError, SessionSpec, UserInput};
-use tongs_core::store::Durability;
+use tongs_core::run::{Price, RunError, SessionError, SessionSpec, Stop, UserInput};
+use tongs_core::store::{Durability, Store};
 use tongs_core::tools::{Decision, Scripted};
 use tongs_core::units::{Bytes, Tokens};
 use tongs_core::workfolder::WorkFolder;
 
-use super::support::{Step, Tearing, TempDir, drain, kinds, result_of, rig, tool_spec, within};
+use super::support::{
+    Stalling, Step, Tearing, TempDir, drain, kinds, result_of, rig, tool_spec, within,
+};
 
 fn typed(text: &str) -> UserInput {
     UserInput::typed(text)
@@ -375,6 +378,126 @@ async fn a_head_move_while_a_run_is_on_is_busy() {
     cancel.cancel();
     run.await.unwrap().unwrap();
     session.branch(root, head("x")).await.unwrap();
+}
+
+/// A call that arrives while a run's closing sync is in flight is [`SessionError::Busy`] or [`RunError::Busy`], by
+/// the door's rule: the run holds the state until its end, the sync included.
+#[tokio::test]
+async fn a_call_while_the_run_syncs_its_last_write_is_busy_and_a_dropped_sync_leaves_the_session_usable()
+ {
+    let store = Stalling::new();
+    // A text run writes the input, writes the answer and syncs: the third append from now is that sync.
+    store.stall_on(3);
+    let rig = rig()
+        .store(Arc::clone(&store) as Arc<dyn Store>)
+        .build(vec![Step::reply(&["Hi."]), Step::reply(&["Again."])]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let root = session.tree().unwrap().nodes()[0].id;
+    let run = tokio::spawn({
+        let session = session.clone();
+        async move { session.prompt(typed("Hi."), token()).await }
+    });
+    store.held().await;
+
+    assert!(
+        matches!(
+            session.prompt(typed("And?"), token()).await,
+            Err(RunError::Busy { .. })
+        ),
+        "a prompt meets the run in its sync"
+    );
+    assert!(
+        matches!(
+            session.resume_run(token()).await,
+            Err(RunError::Busy { .. })
+        ),
+        "a resume meets the run in its sync"
+    );
+    assert!(
+        matches!(
+            session.branch(root, head("x")).await,
+            Err(SessionError::Busy { .. })
+        ),
+        "a branch meets the run in its sync"
+    );
+    assert!(
+        matches!(
+            session.switch(&head("x")).await,
+            Err(SessionError::Busy { .. })
+        ),
+        "a switch meets the run in its sync"
+    );
+    assert!(
+        matches!(session.tree(), Err(SessionError::Busy { .. })),
+        "a read meets the run in its sync"
+    );
+
+    // The future is dropped inside the sync, which writes no line: the lines are whole and the session is the next
+    // call's again.
+    run.abort();
+    assert!(run.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        kinds(&rig.entries(session.id()).await),
+        ["header", "user", "assistant"]
+    );
+    session.tree().unwrap();
+    let end = session.prompt(typed("Again."), token()).await.unwrap();
+    assert_eq!(end.stop, Stop::EndTurn);
+}
+
+/// A read and a call after one another leave the state free each time (design §6.1).
+#[tokio::test]
+async fn a_read_then_a_call_then_a_read_find_the_state_free() {
+    let rig = rig().build(vec![Step::reply(&["A."]), Step::reply(&["B."])]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    session.tree().unwrap();
+    session.prices().unwrap();
+    session.prompt(typed("q"), token()).await.unwrap();
+    session.tree().unwrap();
+    session.prices().unwrap();
+    session.prompt(typed("r"), token()).await.unwrap();
+    assert_eq!(session.tree().unwrap().nodes().len(), 5);
+}
+
+/// A call that meets reads on other threads goes after the copy it met, by the order of the tries, and so is never
+/// found busy by a read: only a call that holds the state makes the other busy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_meets_reads_on_other_threads_waits_for_them_and_is_never_busy() {
+    const PROMPTS: usize = 100;
+    const READERS: usize = 3;
+    let rig = rig().build((0..PROMPTS).map(|_| Step::reply(&["A."])).collect());
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let readers: Vec<_> = (0..READERS)
+        .map(|_| {
+            let (session, stop) = (session.clone(), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let mut reads = 0_u32;
+                while !stop.load(Ordering::Acquire) {
+                    // A read that meets the call is busy, which is the call's right; one that meets a read waits.
+                    if session.tree().is_ok() {
+                        reads += 1;
+                    }
+                }
+                reads
+            })
+        })
+        .collect();
+    let mut busy_at = None;
+    for n in 0..PROMPTS {
+        if session.prompt(typed("q"), token()).await.is_err() {
+            busy_at = Some(n);
+            break;
+        }
+    }
+    stop.store(true, Ordering::Release);
+    for reader in readers {
+        reader.join().unwrap();
+    }
+    assert_eq!(
+        busy_at, None,
+        "a call that meets a read waits for its copy and is never found busy"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

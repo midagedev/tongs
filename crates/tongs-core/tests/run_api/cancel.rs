@@ -12,7 +12,7 @@ use tongs_core::ids::SessionId;
 use tongs_core::run::{SessionSpec, Stop, UserInput};
 use tongs_core::store::{Durability, Store};
 
-use super::support::{NeverTimer, Recording, Step, drain, http, kinds, rig, within};
+use super::support::{FiringTimer, NeverTimer, Recording, Step, drain, http, kinds, rig, within};
 
 fn typed(text: &str) -> UserInput {
     UserInput::typed(text)
@@ -156,6 +156,113 @@ async fn a_retry_wait_cut_by_the_token_sends_nothing_more() {
             ..
         })
     ));
+}
+
+/// The three orders of a retry's wait and the run's token (design §6.2, §6.3), one test each:
+///
+/// 1. the token first: the wait is cut and nothing is sent (`a_retry_wait_cut_by_the_token_sends_nothing_more`);
+/// 2. the wait ends and the token has fired by then, whichever of the two a poll saw first: the token wins by rule and
+///    nothing is sent (this test);
+/// 3. the wait ends first and the token fires while the retried request waits: that request was sent, so a `partial`
+///    is written for it (`a_retried_request_the_token_cuts_once_it_was_sent_journals_a_partial_for_it`).
+#[tokio::test]
+async fn a_retry_wait_that_ends_as_the_token_fires_sends_nothing_more() {
+    let cancel = CancellationToken::new();
+    let rig = rig().timer(FiringTimer::new(cancel.clone())).build(vec![
+        Step::refuse(http(503, "unavailable", None)),
+        Step::reply(&["Hi."]),
+    ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let mut events = session.events();
+    let end = session.prompt(typed("Hi."), cancel).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::Cancelled, 1));
+    assert_eq!(rig.engine.seen().len(), 1, "the retry was never sent");
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(
+        kinds(&entries),
+        ["header", "user"],
+        "nothing is written for a request that was not sent"
+    );
+    assert_eq!(end.last, entries[1]);
+    let events = drain(&mut events);
+    let announced = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::Waiting {
+                    wait: Wait::RequestSent { .. },
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(announced, 1, "the retry was not announced as sent");
+    assert!(matches!(
+        events.last(),
+        Some(Event::RunEnded {
+            stop: Stop::Cancelled,
+            turns: 1
+        })
+    ));
+
+    // The cancelled run left the input as the path's end: resume sends the same list, once.
+    let end = session.resume_run(CancellationToken::new()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 1));
+    let seen = rig.engine.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[1].digest, seen[0].digest, "the list is sent again");
+}
+
+#[tokio::test]
+async fn a_retried_request_the_token_cuts_once_it_was_sent_journals_a_partial_for_it() {
+    let store = Recording::new();
+    let rig = rig()
+        .store(Arc::clone(&store) as Arc<dyn Store>)
+        .build(vec![
+            Step::refuse(http(503, "unavailable", None)),
+            Step::hang(&[]),
+        ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let mut events = session.events();
+    let cancel = CancellationToken::new();
+    let run = tokio::spawn({
+        let (session, cancel) = (session.clone(), cancel.clone());
+        async move { session.prompt(typed("Hi."), cancel).await }
+    });
+    // The wait elapsed on the timer seat and the request went again: its announcement is the second.
+    within(async {
+        let mut announced = 0;
+        while announced < 2 {
+            if let Some(Event::Waiting {
+                wait: Wait::RequestSent { .. },
+                ..
+            }) = events.next().await
+            {
+                announced += 1;
+            }
+        }
+    })
+    .await;
+    cancel.cancel();
+    let end = run.await.unwrap().unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::Cancelled, 1));
+    let seen = rig.engine.seen();
+    assert_eq!(seen.len(), 2, "the retry was sent");
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(kinds(&entries), ["header", "user", "partial"]);
+    let EntryBody::Partial(partial) = &entries[2].body else {
+        panic!("a partial entry");
+    };
+    assert_eq!(partial.ended, Ended::Cancelled);
+    assert_eq!(
+        partial.request.digest, seen[1].digest,
+        "the partial names the request that was sent"
+    );
+    assert_eq!(
+        store.appends().last().map(|&(_, durability)| durability),
+        Some(Durability::Synced)
+    );
 }
 
 #[tokio::test]

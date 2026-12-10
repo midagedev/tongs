@@ -28,7 +28,7 @@ use tongs_core::run::{
     FixedTimer, Harness, HarnessConfig, Limits, Session, SessionSpec, Stop, Timer, Toolset,
     UserInput,
 };
-use tongs_core::store::{Durability, FactStore, MemStore, Store, StoreError, StoreLock};
+use tongs_core::store::{Durability, FactStore, MemStore, Store, StoreError, StoreLock, StoreOp};
 use tongs_core::tools::{
     ApprovalError, ApprovalRequest, Approver, Decision, LocalExecutor, SchemaSubset, ShellConfig,
     ShellEnv, Toolbox,
@@ -292,6 +292,13 @@ impl Engine for Scripted {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<Completion, EngineError>> {
         Box::pin(async move {
+            // Like the `OpenAi` adapter, which sends nothing for a token that fired before the call: no request is
+            // seen and no step is taken, and what comes back is a `Cancelled` with nothing arrived.
+            if cancel.is_cancelled() {
+                return Err(EngineError::Cancelled {
+                    partial: Box::default(),
+                });
+            }
             self.live.fetch_add(1, Ordering::SeqCst);
             let mut alive = Alive {
                 live: Arc::clone(&self.live),
@@ -557,8 +564,107 @@ impl Store for Recording {
     }
 }
 
+/// A store over `MemStore` that records each append's size and durability, and fails the `n`-th append from the
+/// arming (when armed) with an I/O error before it writes a byte: a disk that refuses a write.
+pub(crate) struct Failing {
+    inner: MemStore,
+    appends: Mutex<Vec<(usize, Durability)>>,
+    fail: Mutex<Option<usize>>,
+}
+
+impl Failing {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: MemStore::new(),
+            appends: Mutex::new(Vec::new()),
+            fail: Mutex::new(None),
+        })
+    }
+
+    /// Fails the `n`-th append from now.
+    pub(crate) fn fail_on(&self, n: usize) {
+        *self.fail.lock().unwrap() = Some(n);
+    }
+
+    /// Every append asked for so far, the failed one included: its bytes and its durability.
+    pub(crate) fn appends(&self) -> Vec<(usize, Durability)> {
+        self.appends.lock().unwrap().clone()
+    }
+}
+
+impl Store for Failing {
+    fn create<'a>(
+        &'a self,
+        id: &'a SessionId,
+        lines: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.create(id, lines)
+    }
+
+    fn read<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<Vec<u8>, StoreError>> {
+        self.inner.read(id)
+    }
+
+    fn append<'a>(
+        &'a self,
+        id: &'a SessionId,
+        lines: &'a [u8],
+        durability: Durability,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.appends.lock().unwrap().push((lines.len(), durability));
+        let mut fail = self.fail.lock().unwrap();
+        if let Some(n) = fail.as_mut() {
+            *n -= 1;
+            if *n == 0 {
+                *fail = None;
+                return Box::pin(std::future::ready(Err(StoreError::Io {
+                    op: StoreOp::Append,
+                    path: std::path::PathBuf::from("journal"),
+                    source: std::io::Error::other("no space left on device"),
+                })));
+            }
+        }
+        self.inner.append(id, lines, durability)
+    }
+
+    fn truncate<'a>(
+        &'a self,
+        id: &'a SessionId,
+        len: tongs_core::units::Bytes,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.truncate(id, len)
+    }
+
+    fn lock<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<StoreLock, StoreError>> {
+        self.inner.lock(id)
+    }
+
+    fn list(&self) -> BoxFuture<'_, Result<Vec<SessionId>, StoreError>> {
+        self.inner.list()
+    }
+}
+
 /// A timer whose waits never end: a retry's wait lasts until the token fires.
 pub(crate) struct NeverTimer;
+
+/// A timer whose waits end at once and fire `token` as they do: a retry's wait and the run's token are ready in the
+/// same poll.
+pub(crate) struct FiringTimer {
+    token: CancellationToken,
+}
+
+impl FiringTimer {
+    /// A timer whose every wait fires `token`.
+    pub(crate) fn new(token: CancellationToken) -> Arc<Self> {
+        Arc::new(Self { token })
+    }
+}
+
+impl Timer for FiringTimer {
+    fn sleep(&self, _duration: Millis) -> BoxFuture<'_, ()> {
+        Box::pin(async move { self.token.cancel() })
+    }
+}
 
 impl Timer for NeverTimer {
     fn sleep(&self, _duration: Millis) -> BoxFuture<'_, ()> {

@@ -13,11 +13,21 @@
 //! Settled(Synced) --a written append lands--> Settled(Unsynced) --a sync, or a synced append, lands--> Settled(Synced)
 //!        |                                            |
 //!        +--a write goes out (append, settle)---------+------> Unsettled --a settle lands--> Settled(..)
+//!                                                                 |  ^
+//!                                                                 +--+ a sync: the store is synced, the journal stays so
+//!
+//! a journal made: Settled(Synced)
+//! a journal opened: Settled(Unsynced), or Settled(Synced) when its repair wrote
 //! ```
 //!
 //! A write whose future is dropped, or that fails, leaves the journal `Unsettled`: the store may hold a line, whole or
 //! torn, that the tree does not, and nothing is written until [`Journal::settle`] reads the store again. A sync writes
-//! no line, so a dropped or failed one leaves the journal as it was.
+//! no line, so a dropped or failed one leaves the journal as it was, and an unsettled journal may make one: it syncs
+//! the store and stays unsettled.
+//!
+//! The lines an open journal reads were another handle's, whose last sync this handle cannot see (a run's future may
+//! have been dropped before its sync, or its sync may have failed), so a journal opened clean owes one sync, which the
+//! first run's end pays: a run's last entry is durable whichever handle wrote it (design §3.3).
 //!
 //! # Repair
 //!
@@ -263,8 +273,9 @@ impl Journal {
             tree: loaded.tree,
             len: loaded.len,
             calls: loaded.calls,
-            // The lines read were another handle's; this one has written none.
-            standing: Standing::Settled(Tail::Synced),
+            // The lines read were another handle's: whether they reached the disk is not known here, so a clean open
+            // owes a sync; a repair that wrote synced the store (the module's diagram).
+            standing: Standing::Settled(Tail::Unsynced).settled(&loaded.repair),
         };
         Ok((journal, loaded.repair))
     }
@@ -379,17 +390,20 @@ impl Journal {
     }
 
     /// Makes every line the journal wrote durable: one sync of the store when a written line waits for one, nothing
-    /// when none does (design §3.3: a run's last entry is synced however the run ends).
+    /// when none does (design §3.3: a run's last entry is synced however the run ends). An unsettled journal makes the
+    /// sync too, since a sync writes no line and cannot tear one, so the lines written before the failed write are
+    /// durable all the same; it stays unsettled, and says so.
     ///
     /// # Errors
     ///
-    /// [`JournalError::Unsettled`] after a write that did not finish, which [`Journal::settle`] repairs first;
-    /// [`JournalError::Store`] when the sync fails, after which the lines still wait for one.
+    /// [`JournalError::Unsettled`] after a write that did not finish, once the store was synced: the journal is not
+    /// whole until [`Journal::settle`] repairs it; [`JournalError::Store`] when the sync fails, after which the lines
+    /// still wait for one.
     ///
     /// # Cancel safety
     ///
     /// A sync writes no line. Dropped, the lines are as durable as the store got them and still wait for a sync, and
-    /// the journal is settled as before.
+    /// the journal stands as before.
     pub async fn sync(&mut self) -> Result<(), JournalError> {
         match self.standing {
             Standing::Settled(Tail::Synced) => Ok(()),
@@ -401,9 +415,14 @@ impl Journal {
                 self.standing = Standing::Settled(Tail::Synced);
                 Ok(())
             }
-            Standing::Unsettled => Err(JournalError::Unsettled {
-                session: self.session,
-            }),
+            Standing::Unsettled => {
+                self.store
+                    .append(&self.session, &[], Durability::Synced)
+                    .await?;
+                Err(JournalError::Unsettled {
+                    session: self.session,
+                })
+            }
         }
     }
 

@@ -1,9 +1,10 @@
 //! The turns of one run (design §6.2): render, send with retries, decide, answer the calls, and again.
 //!
-//! The loop's state between two requests is explicit: what the next request is ([`Ask`]: a fresh one, or the one
-//! retry of an unreadable answer), how many turns in a row slipped ([`Slips`]), the repeat rule's streak
-//! ([`Repeats`]) and the run's last entry. The run's closing sync is one step after the loop, on every way out of it
-//! ([`Run::end`]), and the journal knows whether a line waits for it.
+//! The loop's state between two requests is explicit, and each part moves by a named transition from its state and
+//! the one input that arrived: what the next request is ([`Ask`]: a fresh one, or the one retry of an unreadable
+//! answer; [`Ask::after_readable`], [`Ask::after_unreadable`]), how many turns in a row slipped ([`Slips::after`]),
+//! the repeat rule's streak ([`Repeats`]) and the run's last entry. The run's closing sync is one step after the loop,
+//! on every way out of it ([`Run::end`], [`closing`]), and the journal knows whether a line waits for it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +17,7 @@ use super::repeats::Repeats;
 use super::requests::{ThisRequest, reported};
 use super::retry::{self, Next};
 use super::session::{Seats, State};
+use super::timer::Timer;
 use crate::BoxFuture;
 use crate::clock::Clock;
 use crate::engine::{
@@ -97,12 +99,27 @@ impl Ask {
         }
     }
 
-    /// The retry an unreadable answer to this request gets: forced when every tool can be constrained
-    /// (`all_constrainable`), else noted; `None` when this request was the retry, whose unreadable answer ends the run.
-    const fn after_unreadable(self, all_constrainable: bool) -> Option<Retry> {
+    /// The context note a request of this kind ends with: the noted retry's, and no other's.
+    const fn note(self) -> Option<&'static str> {
         match self {
-            Self::Fresh if all_constrainable => Some(Retry::Forced),
-            Self::Fresh => Some(Retry::Noted),
+            Self::Retry(Retry::Noted) => Some(UNREADABLE_NOTE),
+            Self::Fresh | Self::Retry(Retry::Forced) => None,
+        }
+    }
+
+    /// The request after a readable answer to this one, retry or not: a fresh one.
+    const fn after_readable(self) -> Self {
+        match self {
+            Self::Fresh | Self::Retry(Retry::Forced | Retry::Noted) => Self::Fresh,
+        }
+    }
+
+    /// The request after an unreadable answer to this one: the retry, forced when every tool can be constrained
+    /// (`all_constrainable`), else noted; `None` when this request was the retry, whose unreadable answer ends the run.
+    const fn after_unreadable(self, all_constrainable: bool) -> Option<Self> {
+        match self {
+            Self::Fresh if all_constrainable => Some(Self::Retry(Retry::Forced)),
+            Self::Fresh => Some(Self::Retry(Retry::Noted)),
             Self::Retry(Retry::Forced | Retry::Noted) => None,
         }
     }
@@ -113,17 +130,42 @@ impl Ask {
 struct Slips(u32);
 
 impl Slips {
-    /// The count the run starts with, and goes back to after a turn with a usable call.
+    /// The count the run starts with.
     const NONE: Self = Self(0);
 
-    /// The count after one more turn whose every call was a slip.
-    const fn one_more(self) -> Self {
-        Self(self.0.saturating_add(1))
+    /// The count after a turn whose calls left it `open`: a turn with a usable call starts the count again, and one
+    /// whose every call was a slip adds one.
+    const fn after(self, open: Open) -> Self {
+        match open {
+            Open::Usable => Self::NONE,
+            Open::Slipping => Self(self.0.saturating_add(1)),
+        }
     }
 
     /// Whether the count reached `limit`, which ends the run [`Stop::SlipLimit`].
     const fn reached(self, limit: u32) -> bool {
         self.0 >= limit
+    }
+}
+
+/// What a run answers once the journal's closing sync went as `synced`, from how the run ended (design §3.3). Three
+/// outcomes, each by its pair:
+///
+/// - ended well, synced well: the end;
+/// - failed, and the sync either went well or is the unsettled journal's, which the failure itself left (a store error
+///   in a write, after which the journal still synced the store, so the lines written before it are durable): the
+///   failure is what the caller reads, and the session's next call settles the journal first;
+/// - the sync failed: its error, the later one, is the one a caller can act on. So is the journal's `unsettled` over a
+///   run that ended well, which a run does not do (a write that fails or is dropped ends the run in an error): a run
+///   is never reported to have ended well over a journal that cannot vouch for it.
+fn closing(
+    ended: Result<RunEnd, RunError>,
+    synced: Result<(), JournalError>,
+) -> Result<RunEnd, RunError> {
+    match (ended, synced) {
+        (Ok(end), Ok(())) => Ok(end),
+        (Err(error), Ok(()) | Err(JournalError::Unsettled { .. })) => Err(error),
+        (Ok(_) | Err(_), Err(error)) => Err(error.into()),
     }
 }
 
@@ -142,7 +184,7 @@ enum Sending {
     },
     /// The engine refused the request as longer than its context.
     ContextFull(ServerError),
-    /// The token fired during a retry's wait; nothing more was sent.
+    /// The token fired before a retry's wait ended, or by the time it did ([`retry_wait`]); nothing more was sent.
     Cancelled,
 }
 
@@ -235,27 +277,24 @@ impl Run<'_, '_> {
                 Sending::Unreadable { error, answer } => {
                     last = self.refused(turns, sent, answer, &error).await?;
                     let all_constrainable = self.state.tools.all_constrainable();
-                    let Some(retry) = ask.after_unreadable(all_constrainable) else {
+                    let Some(next) = ask.after_unreadable(all_constrainable) else {
                         return Err(RunError::Unreadable { error });
                     };
-                    match retry {
-                        Retry::Forced => {}
-                        Retry::Noted => {
-                            last = self
-                                .append_path(EntryBody::User(UserEntry {
-                                    text: UNREADABLE_NOTE.to_owned(),
-                                    origin: Origin::Note,
-                                }))
-                                .await?;
-                        }
+                    if let Some(note) = next.note() {
+                        last = self
+                            .append_path(EntryBody::User(UserEntry {
+                                text: note.to_owned(),
+                                origin: Origin::Note,
+                            }))
+                            .await?;
                     }
-                    ask = Ask::Retry(retry);
+                    ask = next;
                     continue;
                 }
                 Sending::ContextFull(error) => return Err(RunError::ContextFull { error }),
                 Sending::Cancelled => break Stop::Cancelled,
             };
-            ask = Ask::Fresh;
+            ask = ask.after_readable();
             last = Arc::clone(&decided.entry);
             let calls = match decided.then {
                 Then::Stop(stop) => break stop,
@@ -266,15 +305,15 @@ impl Run<'_, '_> {
                 .await?;
             last = answered.last;
             // A turn whose every call was `unknown_tool` or `bad_arguments` is a slip (design §6.2).
-            match answered.came {
+            let open = match answered.came {
                 Answering::Halted(Halt::Cancelled) => break Stop::Cancelled,
                 Answering::Halted(Halt::RepeatLimit) => break Stop::RepeatLimit,
                 Answering::Halted(Halt::Fail(error)) => return Err(error),
-                Answering::Halted(Halt::Rejected) | Answering::Open(Open::Usable) => {
-                    slips = Slips::NONE;
-                }
-                Answering::Open(Open::Slipping) => slips = slips.one_more(),
-            }
+                // The host's rejection is the model's next input, not a slip (design §6.4).
+                Answering::Halted(Halt::Rejected) => Open::Usable,
+                Answering::Open(open) => open,
+            };
+            slips = slips.after(open);
             if cancel.is_cancelled() {
                 break Stop::Cancelled;
             }
@@ -286,14 +325,10 @@ impl Run<'_, '_> {
     }
 
     /// Ends the run `ended` with the journal synced (design §3.3: a run's last entry is synced however the run
-    /// ends): `ended`, or the sync's error when the sync fails. A journal a failed write left unsettled is not
-    /// synced: `ended` is that failure, and the session's next call settles the journal first.
+    /// ends), and answers as [`closing`] says.
     async fn end(&mut self, ended: Result<RunEnd, RunError>) -> Result<RunEnd, RunError> {
-        if self.state.journal.is_unsettled() {
-            return ended;
-        }
-        self.state.journal.sync().await?;
-        ended
+        let synced = self.state.journal.sync().await;
+        closing(ended, synced)
     }
 
     /// The active path's last entry.
@@ -467,12 +502,9 @@ impl Run<'_, '_> {
                 },
                 since: seats.clock.now(),
             });
-            if cancel
-                .run_until_cancelled(seats.timer.sleep(after))
-                .await
-                .is_none()
-            {
-                return Sending::Cancelled;
+            match retry_wait(seats.timer.as_ref(), after, cancel).await {
+                Waited::Elapsed => {}
+                Waited::Cancelled => return Sending::Cancelled,
             }
         }
     }
@@ -640,6 +672,31 @@ impl Run<'_, '_> {
     }
 }
 
+/// How a retry's wait ended.
+enum Waited {
+    /// The wait elapsed and the token had not fired: the request goes again.
+    Elapsed,
+    /// The token fired before the wait elapsed, or by the time it did: no further request is made (design §6.2,
+    /// Rendering: a fired token sends nothing).
+    Cancelled,
+}
+
+/// Waits `after` on `timer` before a request goes again, and says which ended it. A token that fired before the wait
+/// elapsed cuts it. A token that is fired by the time it elapsed wins the tie by this rule: it is read once more after
+/// the wait, so the outcome does not depend on which of the two a poll saw first (`run_until_cancelled` prefers the
+/// wait). A token that fires after that read finds the request sent: the run then writes a `partial` for it, as for
+/// any request cut while it waits.
+///
+/// Cancel safety: dropped, nothing happened, as the timer's `sleep` is.
+async fn retry_wait(timer: &dyn Timer, after: Millis, cancel: &CancellationToken) -> Waited {
+    let elapsed = cancel.run_until_cancelled(timer.sleep(after)).await;
+    if elapsed.is_some() && !cancel.is_cancelled() {
+        Waited::Elapsed
+    } else {
+        Waited::Cancelled
+    }
+}
+
 /// The sink a turn streams into: each delta becomes an event, the first preceded by [`Event::FirstToken`].
 struct Events<'a> {
     /// The session's events.
@@ -728,25 +785,146 @@ async fn first_token_within(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::ServerError;
+    use crate::ids::{Ids, SeqIds};
 
     #[test]
     fn an_unreadable_answer_gets_one_retry_whichever_answer_came_before_it() {
         // A first request, or one after a readable answer: one retry, forced when every tool can be.
-        assert_eq!(Ask::Fresh.after_unreadable(true), Some(Retry::Forced));
-        assert_eq!(Ask::Fresh.after_unreadable(false), Some(Retry::Noted));
+        assert_eq!(
+            Ask::Fresh.after_unreadable(true),
+            Some(Ask::Retry(Retry::Forced))
+        );
+        assert_eq!(
+            Ask::Fresh.after_unreadable(false),
+            Some(Ask::Retry(Retry::Noted))
+        );
         // The retry's own unreadable answer ends the run, however the retry was made.
         for retry in [Retry::Forced, Retry::Noted] {
             for all_constrainable in [true, false] {
-                assert_eq!(Ask::Retry(retry).after_unreadable(all_constrainable), None);
+                assert_eq!(
+                    Ask::Retry(retry).after_unreadable(all_constrainable),
+                    None,
+                    "the retry's own unreadable answer ends the run"
+                );
             }
         }
     }
 
     #[test]
+    fn a_readable_answer_asks_afresh_after_a_fresh_request_and_after_either_retry() {
+        for ask in [
+            Ask::Fresh,
+            Ask::Retry(Retry::Forced),
+            Ask::Retry(Retry::Noted),
+        ] {
+            assert_eq!(
+                ask.after_readable(),
+                Ask::Fresh,
+                "a readable answer clears the retry"
+            );
+        }
+        // Unreadable, readable, unreadable: the second unreadable answer is the first of its own run of misses, so it
+        // gets its own retry.
+        let retry = Ask::Fresh.after_unreadable(true);
+        let again = retry
+            .map(Ask::after_readable)
+            .and_then(|ask| ask.after_unreadable(true));
+        assert_eq!(again, Some(Ask::Retry(Retry::Forced)));
+    }
+
+    #[test]
+    fn only_the_noted_retry_ends_with_the_note() {
+        assert_eq!(Ask::Retry(Retry::Noted).note(), Some(UNREADABLE_NOTE));
+        assert_eq!(Ask::Retry(Retry::Forced).note(), None);
+        assert_eq!(Ask::Fresh.note(), None);
+    }
+
+    #[test]
     fn slips_reach_the_limit_only_in_a_row() {
-        let one = Slips::NONE.one_more();
-        assert!(!one.reached(2));
-        assert!(one.one_more().reached(2));
+        let one = Slips::NONE.after(Open::Slipping);
+        assert!(!one.reached(2), "one slip is under a limit of two");
+        assert!(
+            one.after(Open::Slipping).reached(2),
+            "two slips in a row reach it"
+        );
+        assert!(
+            !one.after(Open::Usable).after(Open::Slipping).reached(2),
+            "a turn with a usable call between two slips starts the count again"
+        );
         assert!(Slips::NONE.reached(0), "a limit of zero is reached at once");
+    }
+
+    /// A run that ended well, over an entry made for the test.
+    fn ended_well() -> RunEnd {
+        let ids = SeqIds::new();
+        RunEnd {
+            stop: Stop::EndTurn,
+            turns: 1,
+            last: Arc::new(Entry {
+                id: ids.entry(),
+                parent: None,
+                at: UnixMillis::new(0),
+                body: EntryBody::User(UserEntry {
+                    text: String::new(),
+                    origin: Origin::Typed,
+                }),
+            }),
+        }
+    }
+
+    fn unsettled() -> JournalError {
+        JournalError::Unsettled {
+            session: SeqIds::new().session(),
+        }
+    }
+
+    fn engine_failure() -> RunError {
+        RunError::Unreadable {
+            error: ServerError {
+                kind: None,
+                code: None,
+                message: "unreadable".to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_runs_end_answers_by_how_it_ended_and_how_its_sync_went() {
+        assert!(
+            matches!(closing(Ok(ended_well()), Ok(())), Ok(end) if end.turns == 1),
+            "a run that ended well and synced is its end"
+        );
+        assert!(
+            matches!(
+                closing(Ok(ended_well()), Err(unsettled())),
+                Err(RunError::Journal(JournalError::Unsettled { .. }))
+            ),
+            "a run that ended well over a journal that cannot vouch for it is the journal's error, not a good end"
+        );
+        assert!(
+            matches!(
+                closing(Err(engine_failure()), Ok(())),
+                Err(RunError::Unreadable { .. })
+            ),
+            "a failed run whose sync went well is its own failure"
+        );
+        assert!(
+            matches!(
+                closing(Err(engine_failure()), Err(unsettled())),
+                Err(RunError::Unreadable { .. })
+            ),
+            "a failure that left the journal unsettled is the failure the caller reads"
+        );
+        let store = JournalError::Store(crate::store::StoreError::NotFound {
+            session: SeqIds::new().session(),
+        });
+        assert!(
+            matches!(
+                closing(Err(engine_failure()), Err(store)),
+                Err(RunError::Journal(JournalError::Store(_)))
+            ),
+            "a failed run whose sync failed too is the sync's error"
+        );
     }
 }

@@ -393,6 +393,98 @@ async fn the_same_call_with_the_same_result_is_blocked_once_then_ends_the_run() 
     rig.path_is_whole(session.id()).await;
 }
 
+/// Approval and the repeat rule (design §6.2, §6.4) meet on one call, and the order between them is the code's:
+/// the repeat rule is read before the host is asked, and a rejection is a result like another, so it counts. Two
+/// rejections with the same reason are two identical results: the third call is blocked without the host being asked,
+/// and the fourth ends the run. The script holds two answers only, so a request for a third fails the run by name.
+#[tokio::test]
+async fn a_rejected_call_counts_for_the_repeat_rule_which_is_read_before_the_host_is_asked() {
+    let dir = TempDir::new("rejected-repeat");
+    let reject = || {
+        Ok(Decision::RejectOnce {
+            why: "not today".to_owned(),
+        })
+    };
+    let answers = Arc::new(Answers::new(vec![reject(), reject()]));
+    let write = json!({"path": "w.txt", "content": "x"});
+    let rig = rig().tools(Arc::clone(&answers) as _).build(vec![
+        Step::reply(&[]).call("c1", "write", &write),
+        Step::reply(&[]).call("c2", "write", &write),
+        Step::reply(&[]).call("c3", "write", &write),
+        Step::reply(&[]).call("c4", "write", &write),
+    ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let mut events = session.events();
+    let end = session.prompt(typed("Write."), go()).await.unwrap();
+    assert_eq!(
+        (end.stop, end.turns),
+        (Stop::RepeatLimit, 4),
+        "the host was not asked a third time: the repeat rule ended the run, not an approver that ran dry"
+    );
+    let entries = rig.entries(session.id()).await;
+    let rejected = ToolResult::Rejected {
+        why: Some("not today".to_owned()),
+    };
+    assert_eq!(result_of(&entries, "c1"), rejected);
+    assert_eq!(result_of(&entries, "c2"), rejected);
+    let ToolResult::Error { name, .. } = result_of(&entries, "c3") else {
+        panic!("the third call is answered by the rule");
+    };
+    assert_eq!(name.as_str(), "repeat_blocked");
+    assert_eq!(result_of(&entries, "c4"), ToolResult::NotRun);
+    let events = drain(&mut events);
+    let asked: Vec<&str> = events
+        .iter()
+        .filter_map(|event| {
+            if let Event::ApprovalRequested { call, .. } = event {
+                Some(call.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        ["c1", "c2"],
+        "only the first two calls reached the host"
+    );
+    assert_eq!(dir.read("w.txt"), None);
+    rig.path_is_whole(session.id()).await;
+}
+
+/// The other half: a rejection counts only with the same result. A host that gives another reason each time gets
+/// asked each time, the turn limit being the bound.
+#[tokio::test]
+async fn rejections_with_other_reasons_are_other_results_and_the_host_is_asked_each_time() {
+    let dir = TempDir::new("rejected-reasons");
+    let reject = |why: &str| {
+        Ok(Decision::RejectOnce {
+            why: why.to_owned(),
+        })
+    };
+    let answers = Arc::new(Answers::new(vec![
+        reject("first"),
+        reject("second"),
+        reject("third"),
+    ]));
+    let write = json!({"path": "w.txt", "content": "x"});
+    let rig = rig().tools(Arc::clone(&answers) as _).build(vec![
+        Step::reply(&[]).call("c1", "write", &write),
+        Step::reply(&[]).call("c2", "write", &write),
+        Step::reply(&[]).call("c3", "write", &write),
+        Step::reply(&["Understood."]),
+    ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let mut events = session.events();
+    let end = session.prompt(typed("Write."), go()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 4));
+    let asked = drain(&mut events)
+        .iter()
+        .filter(|event| matches!(event, Event::ApprovalRequested { .. }))
+        .count();
+    assert_eq!(asked, 3, "each call with its own reason reached the host");
+}
+
 /// The error bloomery streams for a call it could not read.
 fn unreadable() -> tongs_core::engine::ServerError {
     server_error("server_error", "tool-call markup: unclosed arguments")

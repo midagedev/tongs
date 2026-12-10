@@ -23,7 +23,7 @@ use crate::events::{Channel, Event, EventStream, Refusal, RunStart};
 use crate::facts::{EngineFacts, Facts};
 use crate::ids::{EntryId, Ids, SessionId};
 use crate::journal::{Journal, JournalError, Repair};
-use crate::projection::Projection;
+use crate::projection::{Projection, ProjectionError};
 use crate::store::{Durability, FactStore, Store};
 use crate::tree::{Tree, TreeView};
 use crate::units::{Bytes, Tokens};
@@ -566,12 +566,14 @@ impl Session {
         let seats = self.inner.seats.as_ref();
         self.settle_interrupted(&mut state).await?;
         if how == RunStart::Resume {
+            // A projection's path holds at least its root header; an empty one fails to project, as here.
             let last = state
                 .projection
                 .path()
                 .last()
-                .map_or(Kind::Header, |entry| entry.kind());
-            if !matches!(last, Kind::User | Kind::Tool) {
+                .map(|entry| entry.kind())
+                .ok_or(JournalError::Path(ProjectionError::NoHeader))?;
+            if !last.can_resume() {
                 return Err(RunError::NothingToResume { session, last });
             }
         }
@@ -595,6 +597,26 @@ impl Session {
             },
         });
         result
+    }
+}
+
+/// Which path ends a run can go on from. A method of the enum that lives beside its one caller: a kind added to
+/// [`Kind`] stops this build until it is placed here, not silently on the side that cannot resume.
+impl Kind {
+    /// Whether a path whose last entry is of this kind can be resumed (design §6.1): the input or a tool result is
+    /// the end a cancelled, cut or failed run leaves, and the next request is built from it.
+    const fn can_resume(self) -> bool {
+        match self {
+            Self::User | Self::Tool => true,
+            Self::Header
+            | Self::Assistant
+            | Self::Partial
+            | Self::Refused
+            | Self::Head
+            | Self::Started
+            | Self::Fact
+            | Self::Policy => false,
+        }
     }
 }
 

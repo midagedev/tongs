@@ -8,6 +8,7 @@ use tongs_core::engine::{CancellationToken, Engine, EngineError};
 use tongs_core::entry::{Ended, EntryBody, Kind, ToolResult};
 use tongs_core::events::Event;
 use tongs_core::ids::SeqIds;
+use tongs_core::journal::JournalError;
 use tongs_core::outcome::{Reused, Verdict};
 use tongs_core::run::{
     ConfigError, EventCapacity, Harness, HarnessConfig, Limits, RunError, Session, SessionError,
@@ -17,7 +18,8 @@ use tongs_core::store::{Durability, MemStore, Store};
 use tongs_core::units::Tokens;
 
 use super::support::{
-    End, Recording, Scripted, Step, drain, engine_id, http, kinds, rig, server_error, within,
+    End, Failing, Recording, Scripted, Step, drain, engine_id, http, kinds, rig, server_error,
+    within,
 };
 
 fn typed(text: &str) -> UserInput {
@@ -455,4 +457,40 @@ async fn the_runs_last_write_is_synced_however_it_ends() {
             "{name}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_run_a_store_failure_ends_still_syncs_the_lines_it_had_written() {
+    let store = Failing::new();
+    // The input and the answer are written; the slip's `tool` entry, the third append, is refused by the disk.
+    store.fail_on(3);
+    let rig = rig()
+        .store(Arc::clone(&store) as Arc<dyn Store>)
+        .build(vec![
+            Step::reply(&[]).calls(&[("c1", "read")]),
+            Step::reply(&["Fine."]),
+        ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let error = session.prompt(typed("Go."), token()).await.unwrap_err();
+    assert!(
+        matches!(error, RunError::Journal(JournalError::Store(_))),
+        "the run's own failure is what is returned: {error}"
+    );
+    let appends = store.appends();
+    assert_eq!(
+        appends.len(),
+        4,
+        "the input, the answer, the refused write, and then the run's closing sync: {appends:?}"
+    );
+    assert_eq!(
+        appends.last(),
+        Some(&(0, Durability::Synced)),
+        "the two lines written before the failure are made durable though the journal is unsettled: a sync writes no \
+         line, so it cannot tear one (design §3.3: a run's last entry is synced however the run ends)"
+    );
+
+    // The next call settles the journal first, and goes on.
+    let end = session.prompt(typed("Again."), token()).await.unwrap();
+    assert_eq!(end.stop, Stop::EndTurn);
+    rig.path_is_whole(session.id()).await;
 }
