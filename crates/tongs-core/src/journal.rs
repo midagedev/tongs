@@ -48,7 +48,7 @@ use crate::engine::CallId;
 use crate::entry::{Class, Entry, EntryBody, Folder, FormatError, Kind, ToolEntry, ToolResult};
 use crate::ids::{EntryId, Ids, SessionId};
 use crate::projection::{OpenCalls, ProjectionError};
-use crate::store::{Durability, Store, StoreError, StoreLock};
+use crate::store::{Durability, FIRST_LINE_MAX, Store, StoreError, StoreLock};
 use crate::tree::{Tree, TreeError};
 use crate::units::Bytes;
 
@@ -83,6 +83,23 @@ pub enum JournalError {
     Unsettled {
         /// The session.
         session: SessionId,
+    },
+    /// The header's line would be longer than a store reads ([`FIRST_LINE_MAX`]), so the session would be made and then
+    /// refused by every later look at its first line; refused before anything is written.
+    #[error(
+        "header_too_large: the first line of session {session}'s journal would be {size}, over the {bound} a store reads (the system text is {system}, the tool specs {tools}) — shorten the system text or give the session fewer tools"
+    )]
+    HeaderTooLarge {
+        /// The session.
+        session: SessionId,
+        /// The line's length, its newline included.
+        size: Bytes,
+        /// The bound: [`FIRST_LINE_MAX`].
+        bound: Bytes,
+        /// The header's system text.
+        system: Bytes,
+        /// The header's tool specs, as they are written.
+        tools: Bytes,
     },
 }
 
@@ -217,8 +234,9 @@ impl Journal {
     ///
     /// # Errors
     ///
-    /// [`JournalError::Tree`] when `root` is not a header without a parent; [`JournalError::Store`] when the store
-    /// refuses ([`StoreError::Exists`] for a taken id).
+    /// [`JournalError::Tree`] when `root` is not a header without a parent; [`JournalError::HeaderTooLarge`] when its
+    /// line is longer than [`FIRST_LINE_MAX`] (nothing is written); [`JournalError::Store`] when the store refuses
+    /// ([`StoreError::Exists`] for a taken id).
     ///
     /// # Cancel safety
     ///
@@ -233,6 +251,25 @@ impl Journal {
         let tree = Tree::new(Arc::clone(&root))?;
         let mut line = Vec::new();
         root.write_line(&mut line)?;
+        let size = Bytes::of_len(line.len());
+        // `Tree::new` took `root` for a header, so this is the check of every header: a line no store reads back is
+        // refused here, where the system text and the tool specs that made it long can still be named.
+        if let EntryBody::Header(header) = &root.body
+            && size > FIRST_LINE_MAX
+        {
+            return Err(JournalError::HeaderTooLarge {
+                session,
+                size,
+                bound: FIRST_LINE_MAX,
+                system: Bytes::of_len(header.system.len()),
+                tools: Bytes::of_len(
+                    header
+                        .tools
+                        .as_ref()
+                        .map_or(0, |specs| specs.as_json().len()),
+                ),
+            });
+        }
         store.create(&session, &line).await?;
         let lock = store.lock(&session).await?;
         Ok(Self {
@@ -240,7 +277,7 @@ impl Journal {
             session,
             _lock: lock,
             tree,
-            len: Bytes::of_len(line.len()),
+            len: size,
             calls: OpenCalls::default(),
             standing: Standing::Settled(Tail::Synced),
         })

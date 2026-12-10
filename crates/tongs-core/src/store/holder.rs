@@ -46,12 +46,18 @@ impl Holder {
     ///
     /// # Errors
     ///
-    /// [`IdsError::NoRandomness`] when the system's random source fails.
+    /// [`IdsError::NoHolderToken`] when the system's random source fails.
     pub fn random(pid: u32) -> Result<Self, IdsError> {
+        Self::drawn(pid, |bytes| SystemRandom::new().fill(bytes))
+    }
+
+    /// [`Holder::random`] with the bytes' source given, so that the refusal of a source that fails is reached by a test.
+    fn drawn(
+        pid: u32,
+        fill: impl FnOnce(&mut [u8]) -> Result<(), ring::error::Unspecified>,
+    ) -> Result<Self, IdsError> {
         let mut token = [0_u8; 16];
-        SystemRandom::new()
-            .fill(&mut token)
-            .map_err(|_unspecified| IdsError::NoRandomness)?;
+        fill(&mut token).map_err(|_unspecified| IdsError::NoHolderToken)?;
         Ok(Self::new(pid, HolderToken::from_bytes(token)))
     }
 

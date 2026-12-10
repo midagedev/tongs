@@ -149,7 +149,8 @@ impl From<JournalError> for SessionError {
             | JournalError::Tree(_)
             | JournalError::Path(_)
             | JournalError::Empty { .. }
-            | JournalError::Unsettled { .. }) => Self::Journal(other),
+            | JournalError::Unsettled { .. }
+            | JournalError::HeaderTooLarge { .. }) => Self::Journal(other),
         }
     }
 }

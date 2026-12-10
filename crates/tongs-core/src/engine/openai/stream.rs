@@ -507,7 +507,10 @@ impl ChatStream {
                     }
                 }
                 Phase::Finished(done) => {
-                    drain(&mut self.body, self.drain).await;
+                    // R4 reason: the answer is complete. A body that lingers or breaks after `[DONE]` costs the next
+                    // request a new connection, which is no reason to fail this one, so whether it ended in time is
+                    // not looked at here (the drain's own tests read it).
+                    ended_within(body_end(&mut self.body), self.drain).await;
                     // The answer is whole whatever the body did after `[DONE]`.
                     let whole = moved_out(done);
                     self.phase = Phase::Spent;
@@ -562,15 +565,17 @@ fn moved_out(done: &mut Completion) -> Completion {
     }
 }
 
-/// Reads what follows `[DONE]` (the body's closing bytes) for at most `grace`, so the connection returns to the pool.
-async fn drain(body: &mut ResponseBody, grace: Duration) {
-    let ended = timeout(grace, async {
-        while let Ok(Some(_)) = body.chunk().await {}
-    })
-    .await;
-    // R4 reason: the answer is complete. A body that lingers or breaks after `[DONE]` costs the next request a new
-    // connection, which is no reason to fail this one.
-    ended.ok();
+/// Reads what follows `[DONE]` until the body is over: its closing bytes, or the cut that ends it. The product's `end`
+/// for [`ended_within`].
+async fn body_end(body: &mut ResponseBody) {
+    while let Ok(Some(_)) = body.chunk().await {}
+}
+
+/// Waits for `end` for at most `grace` and says whether it came in time, so a connection whose body ends right after
+/// `[DONE]` returns to the pool. `end` is a seam: the product passes [`body_end`] and a test passes a future that ends
+/// when it says, so what the wait is worth is checked on the clock a test can pause, with no socket.
+async fn ended_within(end: impl Future<Output = ()>, grace: Duration) -> bool {
+    timeout(grace, end).await.is_ok()
 }
 
 #[cfg(test)]

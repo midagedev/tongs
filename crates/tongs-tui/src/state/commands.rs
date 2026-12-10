@@ -170,9 +170,14 @@ impl State {
     /// The `/model` answer: what serves this chat, from what the header said.
     fn say_model(&mut self) {
         let rows = match (&self.model, &self.engine) {
-            (Some(model), Some(engine)) => {
-                model_rows(model, engine, &self.engines, self.cols, self.palette)
-            }
+            (Some(model), Some(engine)) => model_rows(
+                model,
+                engine,
+                self.chosen.as_deref(),
+                &self.engines,
+                self.cols,
+                self.palette,
+            ),
             (None, _) | (_, None) => refusal_rows(
                 "no session is open yet",
                 "the header names the model once the session has opened",

@@ -170,4 +170,41 @@ fn the_defaults_are_the_design_values() {
     );
 }
 
+#[test]
+fn each_builder_sets_its_part_and_keeps_the_other_two() {
+    let base = Timeouts::default()
+        .with_connect(Duration::from_millis(1))
+        .with_first_byte(Duration::from_millis(2))
+        .with_drain(Duration::from_millis(3));
+    assert_eq!(
+        (base.connect, base.first_byte, base.drain),
+        (
+            Duration::from_millis(1),
+            Duration::from_millis(2),
+            Duration::from_millis(3)
+        ),
+        "three builders in a row set three different parts"
+    );
+    let moved = [
+        base.with_connect(Duration::from_secs(9)),
+        base.with_first_byte(Duration::from_secs(9)),
+        base.with_drain(Duration::from_secs(9)),
+    ];
+    for (n, timeouts) in moved.iter().enumerate() {
+        let parts = [timeouts.connect, timeouts.first_byte, timeouts.drain];
+        let expected = [
+            Duration::from_millis(1),
+            Duration::from_millis(2),
+            Duration::from_millis(3),
+        ];
+        for (at, (part, was)) in parts.iter().zip(expected).enumerate() {
+            let want = if at == n { Duration::from_secs(9) } else { was };
+            assert_eq!(
+                *part, want,
+                "builder {n} moves part {n} and leaves part {at} as it was"
+            );
+        }
+    }
+}
+
 mod tls;

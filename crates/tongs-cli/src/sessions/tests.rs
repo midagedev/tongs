@@ -665,3 +665,65 @@ async fn a_journal_whose_header_is_torn_or_not_a_header_is_the_opens_failure_and
         );
     }
 }
+
+#[tokio::test]
+async fn a_session_whose_first_line_is_past_the_bound_is_refused_with_the_way_out_that_names_here()
+{
+    // A header written by a host that bounds nothing: its system text alone is the bound, so its line is over it. The
+    // open reads the whole journal, so `--here` opens it; the folder check reads one line, and cannot.
+    let work = here();
+    let ids = SeqIds::new();
+    let header = Entry {
+        id: ids.entry(),
+        parent: None,
+        at: UnixMillis::new(1),
+        body: EntryBody::Header(HeaderEntry {
+            system: "x".repeat(usize::try_from(tongs_core::store::FIRST_LINE_MAX.get()).unwrap()),
+            tools: None,
+            settings: None,
+            wire: WireProfile::default(),
+            why: Why::Start,
+            folder: Folder::started_in(&work),
+        }),
+    };
+    let mut lines = Vec::new();
+    header.write_line(&mut lines).unwrap();
+    let store = Arc::new(MemStore::new());
+    store.create(&id(5), &lines).await.unwrap();
+
+    let refused = belongs_here(&*store, id(5), &work).await;
+    let Err(failure) = refused else {
+        panic!("a first line over the bound is not admitted by the folder check");
+    };
+    assert!(
+        matches!(
+            &failure,
+            Failure::FirstLineTooLong { session, bound }
+                if *session == id(5) && *bound == tongs_core::store::FIRST_LINE_MAX
+        ),
+        "the refusal is its own, not the open's: {failure:?}"
+    );
+    let text = failure.to_string();
+    assert!(
+        text.starts_with("session_first_line_too_long: ") && text.contains("pass --here"),
+        "the way out is the flag that opens it anyway: {text}"
+    );
+    assert_eq!(
+        failure.exit(),
+        Exit::Usage,
+        "a flag is the way out, so it is a usage refusal"
+    );
+
+    let opened = Journal::open(
+        Arc::clone(&store) as Arc<dyn Store>,
+        id(5),
+        &FixedClock::new(UnixMillis::new(9)),
+        &SeqIds::new(),
+    )
+    .await;
+    assert!(
+        opened.is_ok(),
+        "what the refusal promises: the open `--here` makes reads the whole journal and takes it: {:?}",
+        opened.map(|_| ())
+    );
+}

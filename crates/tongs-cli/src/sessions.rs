@@ -14,9 +14,9 @@ use std::path::Path;
 
 use tongs_core::entry::{Folder, Standing};
 use tongs_core::ids::SessionId;
-use tongs_core::journal::Journal;
+use tongs_core::journal::{Journal, JournalError};
 use tongs_core::run::SessionError;
-use tongs_core::store::{DirStore, Holder, Store};
+use tongs_core::store::{DirStore, Holder, Store, StoreError};
 use tongs_core::tree::{Listed, SessionCard};
 use tongs_core::workfolder::WorkFolder;
 
@@ -139,16 +139,21 @@ pub(crate) fn latest(listed: &[Listed], work: &WorkFolder) -> Result<Admitted, F
 /// # Errors
 ///
 /// [`Failure::OtherFolder`] for a session started in another folder; [`Failure::FolderNotRecorded`] for one whose
-/// journal records none; [`Failure::Open`] for one whose first line cannot be read, which is not known to belong
-/// anywhere and so is refused with the reason the open would give.
+/// journal records none; [`Failure::FirstLineTooLong`] for one whose first line is over what a store reads, which
+/// `--here` opens anyway (the open reads the whole journal); [`Failure::Open`] for one whose first line cannot be read
+/// otherwise, which is not known to belong anywhere and so is refused with the reason the open would give.
 pub(crate) async fn belongs_here(
     store: &dyn Store,
     id: SessionId,
     work: &WorkFolder,
 ) -> Result<Admitted, Failure> {
-    let folder = Journal::folder(store, id)
-        .await
-        .map_err(|error| Failure::Open(SessionError::from(error)))?;
+    let folder = match Journal::folder(store, id).await {
+        Ok(folder) => folder,
+        Err(JournalError::Store(StoreError::FirstLineTooLong { bound, .. })) => {
+            return Err(Failure::FirstLineTooLong { session: id, bound });
+        }
+        Err(error) => return Err(Failure::Open(SessionError::from(error))),
+    };
     Admitted::of_folder(id, &folder, work).map_err(|refused| {
         // Every folder the chat is handed was granted a root; the words stay true for a work folder with none.
         let here = work

@@ -665,3 +665,80 @@ impl Sink for Count {
         self.0 += 1;
     }
 }
+
+/// What the wait after `[DONE]` is worth, on the clock a test pauses: [`ended_within`] takes the body's end as a future,
+/// so no socket is involved (a socket and a paused clock do not mix: with the runtime idle on I/O the clock jumps to the
+/// nearest timer, which is some other wait's limit).
+mod the_drain {
+    use std::time::Duration;
+
+    use tokio::time::{Instant, sleep};
+
+    use super::super::ended_within;
+    use crate::engine::openai::Timeouts;
+
+    fn millis(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// The most the paused clock rounds a timer up by: tokio's timer ticks in whole milliseconds.
+    const TICK: Duration = Duration::from_millis(1);
+
+    /// Waits `end` out under `grace` and returns whether it came in time and the virtual time that passed.
+    async fn waited(end: Duration, grace: Duration) -> (bool, Duration) {
+        let started = Instant::now();
+        let in_time = ended_within(sleep(end), grace).await;
+        (in_time, started.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_ends_inside_the_product_grace_is_in_time() {
+        let (in_time, passed) = waited(millis(50), Timeouts::default().drain).await;
+        assert!(
+            in_time,
+            "an end at 50 ms is inside the product's grace (a body that closes a beat after [DONE] keeps its connection)"
+        );
+        assert!(
+            passed < Timeouts::default().drain,
+            "the wait ended with the body ({passed:?}), not with the limit"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_ends_after_the_product_grace_is_not_and_the_wait_is_the_grace() {
+        let grace = Timeouts::default().drain;
+        let (in_time, passed) = waited(millis(150), grace).await;
+        assert!(
+            !in_time,
+            "an end at 150 ms is past the product's grace, and a wait with no limit would hold the answer back"
+        );
+        assert!(
+            passed >= grace && passed <= grace + TICK,
+            "the wait lasted the grace ({grace:?}) and no longer, to the timer's tick: {passed:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_grace_is_the_one_given_and_not_the_product_default() {
+        // The two cases above hold for a drain that ignores its argument and waits the default; these two do not.
+        let (short_in_time, short_passed) = waited(millis(50), millis(20)).await;
+        assert!(
+            !short_in_time && short_passed >= millis(20) && short_passed <= millis(20) + TICK,
+            "a 20 ms grace gives up at 20 ms on a body ending at 50 ms: in time {short_in_time}, after {short_passed:?}"
+        );
+        let (long_in_time, long_passed) = waited(millis(150), millis(500)).await;
+        assert!(
+            long_in_time && long_passed < millis(500),
+            "a 500 ms grace waits out a body ending at 150 ms: in time {long_in_time}, after {long_passed:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_zero_grace_waits_for_nothing() {
+        let (in_time, passed) = waited(millis(1), Duration::ZERO).await;
+        assert!(
+            !in_time && passed <= TICK,
+            "no grace, no wait: in time {in_time}, after {passed:?}"
+        );
+    }
+}

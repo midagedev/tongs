@@ -628,7 +628,11 @@ async fn a_reply_after_the_timeout_is_ignored_and_the_server_lives_on() {
         .expect("the fake starts");
     // The fake answers `hold` only when `release` is called, so its reply comes after the timeout, however long the
     // timeout took to fire: the test says when, and it says so once the call has failed.
-    let error = mcp_error(call(&rig, &server, "hold").await);
+    // The guard only turns a call timeout that never fires into a red test instead of a hang; it decides nothing.
+    let held = tokio::time::timeout(FAKE_GUARD, call(&rig, &server, "hold"))
+        .await
+        .expect("the call ends at its own timeout, which a regression that never fires it would hang past");
+    let error = mcp_error(held);
     assert!(
         matches!(&error, McpError::CallTimeout { tool, .. } if tool.as_str() == "mcp__fake__hold"),
         "the call timed out first: {error}"

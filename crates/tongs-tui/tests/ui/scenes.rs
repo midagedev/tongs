@@ -642,6 +642,7 @@ pub(crate) fn slash_model() -> Vec<Msg> {
     slash_session(&mut s);
     s.ev(UiEvent::Engines {
         engines: config_engines(),
+        chosen: None,
     });
     s.typed("/model").enter().wait(160);
     s.msgs
@@ -665,6 +666,7 @@ pub(crate) fn slash_model_refused() -> Vec<Msg> {
     slash_session(&mut s);
     s.ev(UiEvent::Engines {
         engines: config_engines(),
+        chosen: None,
     });
     s.typed("/model zai").enter().wait(160);
     s.msgs

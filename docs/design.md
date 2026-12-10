@@ -160,7 +160,11 @@ took the lock last, and it stays after the lock is let go. A refused open reads 
 containers over one state directory can both be process 1. Any other holder is `locked`, naming its pid. A file that is
 not exactly a record (empty, a record cut before its newline, the pid-only line an earlier build wrote, other text, too
 long, or unreadable) names nobody: the refusal is `locked` with no pid, never a guess. In the instant between another
-holder's take and its write the file still names the one before. A `MemStore` has one process's handles only, cannot
+holder's take and its write the file still names the one before, and so it does for as long as a build older than the
+record (one that takes the lock and writes no line) holds it: over one state directory with mixed builds the refusal
+names the holder before that build, which may be this very process (`held_here`) or one that has long let go. The pid in
+`locked`'s "process N" is the number its holder saw in its own pid namespace: a person on the host, or in another
+container, may find no such process there, or another one. A `MemStore` has one process's handles only, cannot
 tell holders apart, and answers `locked` with no pid. A new session is written under a temporary name and renamed into
 place. The folder check of `--session` reads the journal's first line alone, at most 16 MiB: a first line past it is
 `first_line_too_long`, in every store (the format bounds no header; the bound is a design value, 16 MiB, the one the MCP
@@ -269,7 +273,13 @@ bytes, files) and `chat_template` (`crates/serve/src/api.rs:2909-2932`, `:3037-3
 `chat_template` [u]. A fact is `Fact<T> { value, source }`, `source` one of `Declared(route)`, `Probed { requests,
 server_version }`, `Configured`, `Default`. M0 has configured facts only (`HarnessConfig::facts`, the CLI's `--reuse`);
 M1 adds a fact file per EngineId in the store, shared by `tongs probe` and every session; a session journals a `fact`
-copy of each fact it uses, and a fact probed under another server version is probed again.
+copy of each fact it uses, and a fact probed under another server version is probed again. The fact files are
+`<root>/facts/<SHA-256 of the id>.json`, each written under a temporary name of its own (the writer's pid and token, and a
+counter the file system settles with `create_new`, so two overlapping writes of one engine never share one), synced and
+renamed over it. A write that fails removes its temporary file. One that dies leaves it, and the next write that ends with
+none in flight deletes it: every write holds a shared lock on `<root>/facts.lock` for its temporary file's life, and the
+sweep deletes only under the exclusive one, which the operating system takes back from a dead process, so staleness needs
+no clock and no pid. Facts belong to an engine and not to a session, so a session's lock decides nothing about them.
 
 | capability | values | declared by bloomery today? |
 |---|---|---|
@@ -687,8 +697,11 @@ crush (FSL-1.1-MIT) is a reference for feel only: no code is taken from it.
   assert, on a 400 KB history, that a turn asks the store for its own entries and nothing else (no read of the
   journal, no cut, one `append` an entry and the closing sync) and that every request sends the history's messages as
   the very bytes made when their entries were written; those hold at any load. The p99 against the budget is the
-  `#[ignore]`d tests of the same files, which print p50 and p99 and fail past ten times the budget:
-  `cargo test -p tongs-core --test overhead --test loop_overhead -- --ignored --nocapture`, on a quiet machine.
+  `#[ignore]`d tests of the same files, which print p50 and p99 and fail past ten times the budget, on a quiet
+  machine. `just budgets` runs every wall budget of the workspace, one test at a time (`cargo test --workspace --
+  --ignored --nocapture --test-threads=1 inside_the_budget`: the `#[ignore]`d tests of `overhead.rs`,
+  `loop_overhead.rs` and `tree_overhead.rs` and the SSE decoder's one-byte-chunk test, each named `…inside_the_budget`).
+  The CI workflow has no step for it: a wall budget does not gate, since a time is what a machine did on one run.
 - **Every wait has an event**: `request_sent { reread_estimate, first_token_limit }`, then `first_token`; `retry { why,
   attempt, after }`; `approval_needed { plan }`; `call_started`, `call_progress { elapsed, output_bytes }` each second
   [design value], `call_finished`; `break { why, reread_estimate }` before a compaction; `restoring { tokens }` (M3).

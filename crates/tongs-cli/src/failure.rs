@@ -14,6 +14,7 @@ use tongs_core::journal::JournalError;
 use tongs_core::run::{ConfigError, RunError, SessionError};
 use tongs_core::store::StoreError;
 use tongs_core::tools::ToolError;
+use tongs_core::units::Bytes;
 use tongs_core::workfolder::WorkFolderError;
 
 use crate::app::{input, project};
@@ -139,6 +140,9 @@ pub(crate) enum Failure {
     /// `--session` names a session whose journal records no folder (it is older than the record), and `--here` was not
     /// given.
     FolderNotRecorded { session: SessionId, here: String },
+    /// `--session` names a session whose journal's first line is longer than a store reads (`bound`), so its folder is
+    /// not known, and `--here` was not given.
+    FirstLineTooLong { session: SessionId, bound: Bytes },
     /// Standard input or output is not a terminal.
     NotATerminal,
     /// `TERM` is unset, empty or `dumb`: the terminal cannot move the cursor the live region is drawn with. `term` is
@@ -332,7 +336,8 @@ impl Failure {
             | Self::Work { .. }
             | Self::NoSessionToContinue { .. }
             | Self::OtherFolder { .. }
-            | Self::FolderNotRecorded { .. } => Exit::Usage,
+            | Self::FolderNotRecorded { .. }
+            | Self::FirstLineTooLong { .. } => Exit::Usage,
             Self::StateDir(_)
             | Self::Key(_)
             | Self::CurrentDir { .. }
@@ -433,6 +438,18 @@ fn dumb_terminal(f: &mut fmt::Formatter<'_>, term: Option<&str>) -> fmt::Result 
     )
 }
 
+/// The refusal of a session whose first line is longer than a store reads, so its folder cannot be told.
+fn first_line_too_long(
+    f: &mut fmt::Formatter<'_>,
+    session: SessionId,
+    bound: Bytes,
+) -> fmt::Result {
+    write!(
+        f,
+        "session_first_line_too_long: the first line of session {session}'s journal is longer than {bound}, so its folder cannot be read and it is not known to belong here — pass --here to open it in this folder on purpose (the whole journal is read, and refused by name if it is not one), or read the file itself, or remove the session"
+    )
+}
+
 fn output_failed(error: &io::Error) -> String {
     format!(
         "output_failed: cannot write the output: {error} — check that the pipe or file is still open"
@@ -492,6 +509,7 @@ impl fmt::Display for Failure {
                 "session_folder_not_recorded: session {session} is older than the record of a session's folder, so it is not known to belong to {here} — pass --here to open it in {here} on purpose, or start a new session with `tongs chat`",
                 here = inert(here)
             ),
+            Self::FirstLineTooLong { session, bound } => first_line_too_long(f, *session, *bound),
             Self::Play(error) => match &**error {
                 PlayError::Run {
                     at,

@@ -989,6 +989,19 @@ fn an_engine_of_the_config_file_gives_the_chat_its_model_without_a_flag() -> Res
         "the engine's model is the one asked for: {}",
         request.body
     );
+    // `/model` names the engine of the file the chat was started on, and the command it prints for it repeats the flag
+    // that named the file (the chat's own settings fill both; the controller's tests pin the whole line).
+    chat.keys(b"/model\r")?;
+    chat.until(
+        "the engine of the config named beside the engine in use",
+        |text| one_line(text).contains("(config: mine)"),
+    )?;
+    chat.keys(b"/model mine\r")?;
+    chat.until("the command that starts a chat on it", |text| {
+        let text = one_line(text);
+        text.contains("tongs chat --engine=mine") && text.contains("--config")
+    })?;
+    chat.keys(b"\x03")?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())
@@ -2211,16 +2224,16 @@ fn resume_words(text: &str) -> Res<Vec<String>> {
     Ok(command.split_whitespace().map(str::to_owned).collect())
 }
 
-/// `words` (the printed command, `tongs` first) run from `cwd` against `url` and the state directory of `state`, with
-/// no terminal: a command that gets past the folder check ends in `not_a_terminal`, one that does not, in the refusal.
+/// `words` (the printed command, `tongs` first) run from `cwd` against `url`, with no terminal: a command that gets past
+/// the folder check ends in `not_a_terminal`, one that does not, in the refusal. The state directory of `state` is
+/// given unless the command has its own `--state-dir` (the line a chat ends with repeats the one the chat was given).
 fn typed(words: &[String], url: &str, state: &Path, cwd: &Path) -> Res<(Option<i32>, String)> {
-    let ran = Command::new(env!("CARGO_BIN_EXE_tongs"))
-        .args(words.iter().skip(1))
-        .args(["--endpoint", url, "--state-dir"])
-        .arg(state)
-        .current_dir(cwd)
-        .env_clear()
-        .output()?;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
+    command.args(words.iter().skip(1)).args(["--endpoint", url]);
+    if !words.iter().any(|word| word == "--state-dir") {
+        command.arg("--state-dir").arg(state);
+    }
+    let ran = command.current_dir(cwd).env_clear().output()?;
     Ok((ran.status.code(), String::from_utf8(ran.stderr)?))
 }
 
@@ -2253,10 +2266,20 @@ fn the_line_a_chat_ends_with_is_a_command_that_opens_its_session_from_where_it_i
     assert_eq!(chat.exit()?, Some(0), "quit");
     let id = last_id(&chat.text())?;
     let words = resume_words(&chat.text())?;
+    let state_dir = state.to_str().ok_or("a temporary path that is not UTF-8")?;
     assert_eq!(
         words,
-        ["tongs", "chat", "--session", id.as_str(), "--work", work],
-        "the chat ran with `--work`: the line says where the session belongs"
+        [
+            "tongs",
+            "chat",
+            "--session",
+            id.as_str(),
+            "--work",
+            work,
+            "--state-dir",
+            state_dir
+        ],
+        "the chat ran with `--work` and `--state-dir`: the line says where the session belongs and where its sessions are"
     );
     let (code, stderr) = typed(&words, &url, &state, &other)?;
     assert_eq!(
@@ -2320,6 +2343,8 @@ fn the_line_a_chat_ends_with_is_a_command_that_opens_its_session_from_where_it_i
             theirs.as_str(),
             "--work",
             work,
+            "--state-dir",
+            state_dir,
             "--here"
         ],
         "the session was opened with `--here`: the line says so"
@@ -2330,7 +2355,7 @@ fn the_line_a_chat_ends_with_is_a_command_that_opens_its_session_from_where_it_i
         (Some(78), true),
         "the line's command opens it again where it is typed: {stderr}"
     );
-    let (code, stderr) = typed(&words[..6], &url, &state, &dir.0)?;
+    let (code, stderr) = typed(&words[..words.len() - 1], &url, &state, &dir.0)?;
     assert_eq!(
         (
             code,
@@ -2428,10 +2453,16 @@ fn model_names_what_serves_the_chat_and_refuses_a_name_without_asking_the_server
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
     chat.expect("send")?;
     chat.keys(b"/model\r")?;
-    chat.until("the model and the engine named", |text| {
-        text.lines()
-            .any(|line| line.trim_start().starts_with("model ") && line.contains(" · engine "))
-    })?;
+    chat.until(
+        "the model and the engine named, and no engine of a config",
+        |text| {
+            text.lines().any(|line| {
+                line.trim_start().starts_with("model ")
+                    && line.contains(" · engine ")
+                    && !line.contains("(config:")
+            })
+        },
+    )?;
     chat.keys(b"/model other\r")?;
     chat.until(
         "the name refused: no config names engines, so it is no engine and no command is printed for it",

@@ -23,15 +23,19 @@ fails by name when one of them disagrees with it.
   is read again, the opening is drawn with empty tongs, and the session that was open stays saved as it was, as when
   Ctrl-O opens another. A turn that is running refuses it by name (`refused: /new needs no turn running`); it waits
   for a tree read that is out, as opening a session from the list does.
-- `/model` names the model and engine the header names and, when the config file names more than one engine, their
-  names. `/model NAME` is refused: a session keeps the model and engine it began with (the core's session holds one
-  engine and one set of request fields for its life). What the refusal says depends on NAME:
-  - an engine of the config file: `tongs chat --engine NAME` starts a new, empty chat on that engine, printed as the
-    chat prints every command it asks you to type (quoted for the shell where a name needs it). That chat does not
-    continue this conversation;
+- `/model` names the model and engine the header names, then `(config: NAME)` when the chat was started on an engine of
+  the config file (`--engine NAME`, or the file's `default`; a chat started with an address alone names none), and,
+  when the config file names more than one engine, their names. `/model NAME` is refused: a session keeps the model and
+  engine it began with (the core's session holds one engine and one set of request fields for its life). What the
+  refusal says depends on NAME:
+  - an engine of the config file: `tongs chat --engine=NAME` starts a new, empty chat on that engine. It is the command
+    that starts a chat like this one, as the line the chat ends with is: it repeats the `--work`, `--config` and
+    `--state-dir` this chat was started with, each quoted for the shell where it needs it, and the name is attached to
+    its flag so that a name starting with `--` is still one word. That chat does not continue this conversation;
   - a word that is no engine of the config (a model's name, say): it says so and lists the engines there are, or, when
-    the config names none, how an engine is named (`--endpoint`, or `engines` in the config file). No command is
-    printed for it.
+    the config names none, how an engine is named: it prints `tongs chat --endpoint URL` (`URL` is yours to fill in; it is
+    not a command to paste) and says an engine is named under `engines` in the config file. No command that starts a
+    chat on that word is printed.
 - `/quit` ends the chat as Ctrl-D does on an empty composer, including the line that names the command which opens the
   session again.
 
@@ -70,10 +74,12 @@ is a message already and is sent unchanged: the escape never alters a message th
 or taken back with ↑, goes into the composer as the line that sends it: a queued `/new` was typed `//new`, and returns
 as `//new`, so the next Enter sends it again as a message and never runs it. The same holds for the text of an edit that
 ends without being sent (a turn began under it), which becomes a plain draft. The one rule is `slash::escaped`: for
-every message the composer can send, `classify(escaped(m))` is that message. The sole text it cannot write is a single
-line that is `//` and a command-shaped word (`//new`): the line rule takes a slash from it however many are put before,
-so no composer text sends it, and the composer never makes one. Lines recalled with ↑ from the history are the lines as
-typed, and an edit of an earlier message holds the message itself, which its Enter always sends as it is.
+every message the composer can send, `classify(escaped(m))` is that message. The texts it cannot write are the single
+lines that are `//` and a word of ASCII letters, with or without more text after white space (`//new`, `//help me`), and
+a bare `//`: the line rule takes one slash from each of them as typed, and a third slash makes a different message
+(`///new` is sent as it is, which is not `//new`), so no composer text sends one of them literally, and the composer
+never makes one. Lines recalled with ↑ from the history are the lines as typed, and an edit of an earlier message holds
+the message itself, which its Enter always sends as it is.
 
 An edit of an earlier message (the branch's composer) is always a message: its text is what the branch will say.
 

@@ -55,11 +55,9 @@ pub(super) fn transport_with(url: &str, timeouts: Timeouts) -> Res<Transport> {
 pub(super) fn transport(url: &str) -> Res<Transport> {
     transport_with(
         url,
-        Timeouts {
-            connect: GENEROUS,
-            first_byte: GENEROUS,
-            ..Timeouts::default()
-        },
+        Timeouts::default()
+            .with_connect(GENEROUS)
+            .with_first_byte(GENEROUS),
     )
 }
 
@@ -69,10 +67,9 @@ pub(super) fn transport(url: &str) -> Res<Transport> {
 pub(super) fn transport_draining(url: &str, drain: Duration) -> Res<Transport> {
     transport_with(
         url,
-        Timeouts {
-            connect: GENEROUS,
-            first_byte: GENEROUS,
-            drain,
-        },
+        Timeouts::default()
+            .with_connect(GENEROUS)
+            .with_first_byte(GENEROUS)
+            .with_drain(drain),
     )
 }

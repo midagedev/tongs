@@ -351,27 +351,112 @@ fn facts_error(op: StoreOp, path: &Path) -> impl FnOnce(io::Error) -> StoreError
     move |source| StoreError::Io { op, path, source }
 }
 
-/// Replaces the file at `path` with `bytes`: written under a temporary name in the same directory, synced, renamed
-/// over it, the directory synced. The name carries `holder`'s pid and token, so two processes that replace one file at
-/// once, a pid they share included, write two temporary files and not one.
-fn replace_file(path: &Path, bytes: &[u8], holder: Holder) -> Result<(), StoreError> {
+/// The file that orders the writes of fact files against the sweep of the temporary files a dead write leaves:
+/// `<root>/facts.lock`, locked and never read. It is a file and not a session directory, so `list` passes it by.
+const FACTS_LOCK: &str = "facts.lock";
+
+/// A fact write in flight: the shared lock on [`FACTS_LOCK`], held from before the write's temporary file is made
+/// until the write has ended, whichever way it ended.
+///
+/// This is what decides which temporary file is stale, with no clock and no guess about a pid. Facts belong to an
+/// engine, not to a session, so no session's lock says whether another process is writing them. Every write holds the
+/// shared lock for the whole of its temporary file's life ([`create_temporary`] takes the proof of it), and the sweep
+/// ([`Writing::end_and_sweep`]) deletes only after taking the exclusive lock, which it gets only when no write holds a
+/// shared one: every temporary file it then finds belongs to a write that has ended, a dead process's included, since
+/// the operating system releases a dead process's lock. A build older than this lock does not take it, so a sweep may
+/// delete the file of its write in flight, and that write then fails by name at its rename and leaves no half file.
+struct Writing(File);
+
+impl Writing {
+    /// Takes the shared lock on `root`'s facts lock file, waiting only while a sweep holds the exclusive one.
+    fn begin(root: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join(FACTS_LOCK))?;
+        file.lock_shared()?;
+        Ok(Self(file))
+    }
+
+    /// Ends this write and, when no other write is in flight, deletes every temporary file of `facts`.
+    fn end_and_sweep(self, facts: &Path) {
+        let Self(file) = self;
+        // A lock that cannot be changed or taken leaves the sweep for a later write: it is housekeeping, and the
+        // write it follows is already whole and synced.
+        if file.unlock().is_ok() && file.try_lock().is_ok() {
+            sweep(facts);
+        }
+    }
+}
+
+/// Deletes the temporary files of the fact directory `facts`; the caller holds the exclusive lock, so none is a live
+/// write's.
+fn sweep(facts: &Path) {
+    let Ok(entries) = fs::read_dir(facts) else {
+        return;
+    };
+    // An entry or a file that cannot be read or removed is left, and the next sweep tries it again: it fails no write.
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(TEMPORARY))
+        {
+            fs::remove_file(entry.path()).ok();
+        }
+    }
+}
+
+/// Makes a new file in `dir` named `<prefix>-<n>-<name>` for the first `n`, from 0, that is not taken: the file
+/// system decides (`create_new`), so two writes in one process, or two stores that share a holder, never share one.
+/// The `Writing` is the proof that the sweep cannot run while this file lives.
+fn create_temporary(
+    _writing: &Writing,
+    dir: &Path,
+    prefix: &str,
+    name: &str,
+) -> io::Result<(PathBuf, File)> {
+    for n in 0..=u32::MAX {
+        let path = dir.join(format!("{prefix}-{n}-{name}"));
+        match File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// Replaces the file at `path`, one of `root`'s fact files, with `bytes`: written under a temporary name in the same
+/// directory, synced, renamed over it, the directory synced. The name carries `holder`'s pid and token, so a person can
+/// tell whose file a leftover is, and a counter, so two writes that overlap, a process and a pid they share included,
+/// write two temporary files and not one. A write that fails removes its own temporary file; one that dies leaves it
+/// for the sweep a later write ends with ([`Writing`]).
+fn replace_file(root: &Path, path: &Path, bytes: &[u8], holder: Holder) -> Result<(), StoreError> {
     let at = |path: &Path| facts_error(StoreOp::WriteFacts, path);
     let dir = path.parent().unwrap_or(path);
     fs::create_dir_all(dir).map_err(at(dir))?;
+    let writing = Writing::begin(root).map_err(at(&root.join(FACTS_LOCK)))?;
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    let temporary = dir.join(format!(
-        "{TEMPORARY}{}-{}-{name}",
-        holder.pid(),
-        holder.token()
-    ));
-    let mut file = File::create(&temporary).map_err(at(&temporary))?;
-    file.write_all(bytes).map_err(at(&temporary))?;
-    file.sync_all().map_err(at(&temporary))?;
-    fs::rename(&temporary, path).map_err(at(path))?;
-    sync_dir(dir).map_err(at(dir))
+    let prefix = format!("{TEMPORARY}{}-{}", holder.pid(), holder.token());
+    let (temporary, mut file) = create_temporary(&writing, dir, &prefix, name).map_err(at(dir))?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(at(&temporary))
+        .and_then(|()| fs::rename(&temporary, path).map_err(at(path)));
+    if let Err(error) = written {
+        // The error that matters is the write's own; a file that stays is a leftover the next sweep removes.
+        fs::remove_file(&temporary).ok();
+        return Err(error);
+    }
+    sync_dir(dir).map_err(at(dir))?;
+    writing.end_and_sweep(dir);
+    Ok(())
 }
 
 impl FactStore for DirStore {
@@ -401,8 +486,9 @@ impl FactStore for DirStore {
         facts: &'a EngineFacts,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         let (path, bytes, holder) = (self.facts_path(engine), facts.to_file(engine), self.holder);
+        let root = self.root.clone();
         Box::pin(self.blocking(None, StoreOp::WriteFacts, move || {
-            replace_file(&path, &bytes, holder)
+            replace_file(&root, &path, &bytes, holder)
         }))
     }
 }

@@ -1,7 +1,10 @@
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
 use tongs_core::ids::SessionId;
 
-use super::Resume;
-use crate::args::Placing;
+use super::{Placement, Resume};
+use crate::args::{ArgError, Command, Opening, Placing, parse};
 use crate::printed::Shell;
 
 const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -14,7 +17,7 @@ fn session() -> SessionId {
 fn line(work: Option<&str>, placing: Placing, shell: Shell) -> String {
     Resume {
         session: session(),
-        work,
+        placement: &Placement::new(work.map(str::to_owned), None, None),
         placing,
         shell,
     }
@@ -128,11 +131,205 @@ fn the_here_is_repeated_only_while_the_session_open_at_the_end_is_the_one_here_o
             Placing::OnlyHere,
         ),
     ] {
-        let resume = Resume::after(last, first, placed, Some("/work/p"), Shell::Posix);
+        let placement = Placement::new(Some("/work/p".to_owned()), None, None);
+        let resume = Resume::after(last, first, placed, &placement, Shell::Posix);
         assert_eq!(
-            (resume.session, resume.placing, resume.work),
+            (
+                resume.session,
+                resume.placing,
+                resume.placement.work.as_deref()
+            ),
             (last, expected, Some("/work/p")),
             "{what}: the line names the session open at the end and repeats `--work` as the chat had it"
         );
     }
+}
+
+/// The chat's `--work`, `--config` and `--state-dir` as a chat given all three has them.
+fn placed_by_all() -> Placement {
+    Placement::new(
+        Some("/work/proj".to_owned()),
+        Some(Path::new("/etc/tongs/c.json")),
+        Some(Path::new("/var/tongs")),
+    )
+}
+
+/// The line a chat ends with, for `placement` and `placing`, in a POSIX shell.
+fn exit_line(placement: &Placement, placing: Placing) -> String {
+    Resume {
+        session: session(),
+        placement,
+        placing,
+        shell: Shell::Posix,
+    }
+    .to_string()
+}
+
+#[test]
+fn the_line_repeats_every_flag_that_placed_the_chat_in_one_order_with_here_last() {
+    assert_eq!(
+        exit_line(&placed_by_all(), Placing::HereAnyway),
+        format!(
+            "session {ID}: resume it with `tongs chat --session {ID} --work /work/proj --config /etc/tongs/c.json --state-dir /var/tongs --here`"
+        ),
+        "`--work`, `--config`, `--state-dir`, then `--here`"
+    );
+}
+
+#[test]
+fn the_line_repeats_the_config_the_chat_was_given() {
+    let placement = Placement::new(None, Some(Path::new("c.json")), None);
+    assert_eq!(
+        exit_line(&placement, Placing::OnlyHere),
+        format!("session {ID}: resume it with `tongs chat --session {ID} --config c.json`"),
+        "`--config` as it was typed: the file's engines are the ones this chat used"
+    );
+}
+
+#[test]
+fn the_line_repeats_the_state_directory_the_chat_was_given_quoted_when_it_needs_it() {
+    let placement = Placement::new(None, None, Some(Path::new("my state")));
+    assert_eq!(
+        exit_line(&placement, Placing::OnlyHere),
+        format!("session {ID}: resume it with `tongs chat --session {ID} --state-dir 'my state'`"),
+        "the session lives in that directory, and the bare id would look in the default one"
+    );
+}
+
+#[test]
+fn an_engine_command_with_no_placing_flag_is_the_engine_alone_in_the_one_word_form() {
+    assert_eq!(
+        Placement::default().on_engine("fast", Shell::Posix),
+        "tongs chat --engine=fast"
+    );
+}
+
+#[test]
+fn an_engine_command_carries_the_work_folder_the_chat_was_given() {
+    let placement = Placement::new(Some("/work/proj".to_owned()), None, None);
+    assert_eq!(
+        placement.on_engine("fast", Shell::Posix),
+        "tongs chat --engine=fast --work /work/proj",
+        "`--work`: a new chat in the same folder"
+    );
+}
+
+#[test]
+fn an_engine_command_carries_the_config_the_chat_was_given() {
+    let placement = Placement::new(None, Some(Path::new("/etc/tongs/c.json")), None);
+    assert_eq!(
+        placement.on_engine("fast", Shell::Posix),
+        "tongs chat --engine=fast --config /etc/tongs/c.json",
+        "`--config`: the file whose engine this is"
+    );
+}
+
+#[test]
+fn an_engine_command_carries_the_state_directory_the_chat_was_given() {
+    let placement = Placement::new(None, None, Some(Path::new("/var/tongs")));
+    assert_eq!(
+        placement.on_engine("fast", Shell::Posix),
+        "tongs chat --engine=fast --state-dir /var/tongs",
+        "`--state-dir`: the new chat's sessions stay where this chat's are"
+    );
+}
+
+#[test]
+fn an_engine_command_with_all_three_quotes_the_name_a_shell_would_split() {
+    assert_eq!(
+        placed_by_all().on_engine("odd;name", Shell::Posix),
+        "tongs chat --engine='odd;name' --work /work/proj --config /etc/tongs/c.json --state-dir /var/tongs",
+        "all three, after the engine, whose name is quoted when a shell would read it as two commands"
+    );
+}
+
+#[test]
+fn what_the_chat_prints_is_a_command_the_parser_reads_back_as_the_chat_it_describes() {
+    let words = |command: &str| -> Vec<OsString> {
+        command
+            .split_whitespace()
+            .skip(1)
+            .map(OsString::from)
+            .collect()
+    };
+    let placement = placed_by_all();
+    for name in ["fast", "a-b_9", "-x", "--x", "--engine"] {
+        let command = placement.on_engine(name, Shell::Posix);
+        let Ok(Command::Chat(args)) = parse(&words(&command)) else {
+            panic!("`{command}` is not a chat the parser reads");
+        };
+        assert_eq!(
+            (
+                args.engine.as_deref(),
+                args.work,
+                args.config,
+                args.state_dir,
+                args.opening
+            ),
+            (
+                Some(name),
+                Some(PathBuf::from("/work/proj")),
+                Some(PathBuf::from("/etc/tongs/c.json")),
+                Some(PathBuf::from("/var/tongs")),
+                Opening::New
+            ),
+            "`{command}` starts a new chat on the engine `{name}` placed as the chat that printed it"
+        );
+    }
+    let resume = Resume {
+        session: session(),
+        placement: &placement,
+        placing: Placing::HereAnyway,
+        shell: Shell::Posix,
+    }
+    .to_string();
+    let command = resume
+        .split('`')
+        .nth(1)
+        .expect("the command is in backticks");
+    let Ok(Command::Chat(args)) = parse(&words(command)) else {
+        panic!("`{command}` is not a chat the parser reads");
+    };
+    assert_eq!(
+        (args.opening, args.config, args.state_dir),
+        (
+            Opening::Resume {
+                id: ID.to_owned(),
+                placing: Placing::HereAnyway
+            },
+            Some(PathBuf::from("/etc/tongs/c.json")),
+            Some(PathBuf::from("/var/tongs"))
+        ),
+        "the line opens the session again with the flags that placed it"
+    );
+}
+
+#[test]
+fn a_name_starting_with_two_dashes_is_one_word_only_attached_to_its_flag() {
+    // Why the engine is written `--engine=NAME`: the parser takes the word after `--engine` for the next flag when it
+    // starts with `--`, and a name may (the config's rule: letters, digits, `-` and `_`).
+    let apart: Vec<OsString> = ["chat", "--engine", "--x"].map(OsString::from).to_vec();
+    assert!(
+        matches!(
+            parse(&apart),
+            Err(ArgError::MissingValue {
+                flag: "--engine",
+                ..
+            })
+        ),
+        "two words fail: {:?}",
+        parse(&apart)
+    );
+    let attached: Vec<OsString> = ["chat", "--engine=--x"].map(OsString::from).to_vec();
+    assert!(
+        matches!(parse(&attached), Ok(Command::Chat(args)) if args.engine.as_deref() == Some("--x")),
+        "one word reads: {:?}",
+        parse(&attached)
+    );
+    // A `--config` or `--state-dir` value that starts the same way is attached too, by the one function.
+    let odd = Placement::new(None, Some(Path::new("--odd.json")), None);
+    assert_eq!(
+        odd.on_engine("fast", Shell::Posix),
+        "tongs chat --engine=fast --config=--odd.json"
+    );
 }

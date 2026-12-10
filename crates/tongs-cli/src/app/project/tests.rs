@@ -45,11 +45,11 @@ fn the_file_of_the_name_is_read_as_it_is() {
     );
     match Presence::look(dir.path()) {
         Ok(presence) => assert_eq!(presence.path(), path, "the path names the file"),
-        Err(error) => panic!("{error}"),
+        Err(error) => panic!("{error:?}"),
     }
     assert_eq!(
         read(&dir)
-            .unwrap_or_else(|error| panic!("{error}"))
+            .unwrap_or_else(|error| panic!("{error:?}"))
             .system_text(),
         Some(text.to_owned()),
         "the system text is the file with nothing of ours around it"
@@ -63,7 +63,7 @@ fn no_file_is_not_an_error_and_names_where_it_would_be() {
         Ok(Presence::Absent { path }) => assert_eq!(path, dir.path().join(NAME)),
         other => panic!("expected nothing there: {other:?}"),
     }
-    let project = read(&dir).unwrap_or_else(|error| panic!("{error}"));
+    let project = read(&dir).unwrap_or_else(|error| panic!("{error:?}"));
     assert_eq!(project.system_text(), None, "no system message");
 }
 
@@ -173,7 +173,7 @@ fn without_the_file_policy_nothing_is_looked_at_so_nothing_is_refused() {
     dir.write(NAME, "a".repeat(limit() + 1));
     assert!(read(&dir).is_err(), "the file would be refused");
     let project = Project::read(ProjectFile::Skip, dir.path())
-        .unwrap_or_else(|error| panic!("the file was looked at: {error}"));
+        .unwrap_or_else(|error| panic!("the file was looked at: {error:?}"));
     assert_eq!(project, Project::Skipped);
     assert_eq!(project.system_text(), None, "no system message either");
 }
@@ -185,7 +185,7 @@ fn the_system_text_is_the_file_untouched_its_line_ends_and_trailing_blank_lines_
     let dir = TempDir::new("project-order");
     for text in ["Project rules.\n", "Project rules.\n\n\n", "Project rules."] {
         dir.write(NAME, text);
-        let project = read(&dir).unwrap_or_else(|error| panic!("{error}"));
+        let project = read(&dir).unwrap_or_else(|error| panic!("{error:?}"));
         assert_eq!(
             project.system_text(),
             Some(text.to_owned()),
@@ -198,7 +198,7 @@ fn the_system_text_is_the_file_untouched_its_line_ends_and_trailing_blank_lines_
 fn a_blank_file_is_found_but_is_no_system_message() {
     let dir = TempDir::new("project-blank");
     dir.write(NAME, " \n\t\n");
-    let project = read(&dir).unwrap_or_else(|error| panic!("{error}"));
+    let project = read(&dir).unwrap_or_else(|error| panic!("{error:?}"));
     assert!(
         matches!(project, Project::Looked(Presence::Found(_))),
         "it is found: `tongs config` says so"
@@ -233,7 +233,7 @@ fn a_link_whose_target_is_missing_is_refused_by_name_and_names_the_target_not_re
     };
     assert_eq!(*path, dir.path().join(NAME));
     assert_eq!(*target, std::path::Path::new("CLAUDE.md"));
-    let text = error.to_string();
+    let text = error.says(Asker::CommandLine);
     assert!(
         text.starts_with("project_file_dangling_link: ")
             && text.contains("CLAUDE.md")
@@ -259,7 +259,7 @@ fn a_link_to_a_regular_file_is_read_through_and_the_path_stays_the_links() {
             dir.path().join(NAME),
             "the path is the name the project gave, not the target's"
         ),
-        Err(error) => panic!("{error}"),
+        Err(error) => panic!("{error:?}"),
     }
 }
 
@@ -310,7 +310,7 @@ fn every_refusal_reads_name_what_dash_next_step_on_one_line_and_exits_as_a_setti
     ];
     let mut names = Vec::new();
     for error in &errors {
-        let text = error.to_string();
+        let text = error.says(Asker::CommandLine);
         let (name, rest) = text.split_once(": ").unwrap_or_default();
         assert_eq!(name, error.name(), "{text}");
         assert!(rest.contains(" — "), "{text}: a next step follows the dash");
@@ -330,12 +330,13 @@ fn every_refusal_reads_name_what_dash_next_step_on_one_line_and_exits_as_a_setti
     names.sort();
     names.dedup();
     assert_eq!(names.len(), errors.len(), "each variant has its own name");
-    let too_large = errors[3].to_string();
+    let too_large = errors[3].says(Asker::CommandLine);
     assert!(
         too_large.contains(&LIMIT.to_string()) && too_large.contains("does not cut"),
         "it states the limit and that nothing was cut: {too_large}"
     );
-    assert!(errors[4].to_string().contains("offset 7"), "{}", errors[4]);
+    let not_utf8 = errors[4].says(Asker::CommandLine);
+    assert!(not_utf8.contains("offset 7"), "{not_utf8}");
 }
 
 #[test]
@@ -383,10 +384,5 @@ fn a_refusal_names_only_the_ways_out_its_asker_has() {
             );
             assert!(text.starts_with(error.name()), "{text}");
         }
-        assert_eq!(
-            error.to_string(),
-            in_chat,
-            "the chat shows an error by its text, which is the chat's form"
-        );
     }
 }

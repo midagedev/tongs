@@ -438,11 +438,9 @@ async fn a_server_that_goes_quiet_before_the_body_times_out_on_the_first_byte() 
     let fake = FakeServer::start([Reply::stall("never")]).await?;
     let client = transport_with(
         &fake.url(),
-        Timeouts {
-            connect: GENEROUS,
-            first_byte: Duration::from_millis(200),
-            ..Timeouts::default()
-        },
+        Timeouts::default()
+            .with_connect(GENEROUS)
+            .with_first_byte(Duration::from_millis(200)),
     )?;
     let started = std::time::Instant::now();
     let error = client

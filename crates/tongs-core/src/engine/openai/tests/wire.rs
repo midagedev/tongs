@@ -1,13 +1,12 @@
-//! The client against a raw socket server: what the fake cannot show. (A client leaving a stalled stream is now seen by
-//! the fake's record, `client_left_at`, and its test uses the fake.)
+//! The client against a raw socket server: what the fake cannot show, and the departures a test must wait for as events
+//! (a server that sees the client leave says so down a channel).
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
-use tongs_fake::{FakeServer, Reply};
 
 use super::super::stream::Cancelled;
 use super::super::{
@@ -121,8 +120,30 @@ async fn read_released_when_said(
 
 #[tokio::test]
 async fn dropping_the_stream_closes_the_connection() -> Res<()> {
-    // A stalled reply sends its piece and keeps the body open, so the fake sees the client leave and records when.
-    let server = FakeServer::start([Reply::stall("one two ")]).await?;
+    // A server that sends its piece and keeps the body open sees the client leave, and says so down a channel the test
+    // awaits: the departure is an event the test waits for, not a record it polls.
+    let (left_tx, left_rx) = tokio::sync::oneshot::channel();
+    let left_tx = Arc::new(Mutex::new(Some(left_tx)));
+    let server = RawServer::start(move |_, mut conn| {
+        let left_tx = Arc::clone(&left_tx);
+        async move {
+            if conn.request().await.ok().flatten().is_none() {
+                return;
+            }
+            let sent = async {
+                conn.start_stream().await?;
+                conn.chunk(&event("one two ")).await
+            };
+            if sent.await.is_err() {
+                return;
+            }
+            let left = conn.client_left_within(GENEROUS).await;
+            if let Some(tx) = left_tx.lock().ok().and_then(|mut slot| slot.take()) {
+                tx.send(left).ok();
+            }
+        }
+    })
+    .await?;
     let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
     let mut sink = Recorder::default();
     // The server went quiet after its piece, so the read is still waiting when the sink has the piece.
@@ -133,22 +154,12 @@ async fn dropping_the_stream_closes_the_connection() -> Res<()> {
         "the piece is in"
     );
     drop(stream);
-    let left = timeout(Duration::from_secs(5), async {
-        loop {
-            if let Some(left) = server
-                .requests()
-                .first()
-                .and_then(|entry| entry.client_left_at)
-            {
-                return left;
-            }
-            sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await;
+    let left = timeout(GENEROUS, left_rx)
+        .await
+        .map_err(|_| "the server never reported")??;
     assert!(
-        left.is_ok(),
-        "the fake saw the client leave once the stream was dropped"
+        left,
+        "the server saw the client leave once the stream was dropped"
     );
     Ok(())
 }
@@ -392,11 +403,9 @@ async fn the_headers_are_the_ones_the_contract_names() -> Res<()> {
     })
     .await?;
     let endpoint = Endpoint::parse(&format!("{}/proxy/", server.url()))?;
-    let timeouts = Timeouts {
-        connect: GENEROUS,
-        first_byte: GENEROUS,
-        ..Timeouts::default()
-    };
+    let timeouts = Timeouts::default()
+        .with_connect(GENEROUS)
+        .with_first_byte(GENEROUS);
     let with_token = Transport::new(&endpoint, Some(Bearer::new("sk-test-token")?), timeouts)?;
     let body = Bytes::from_static(br#"{"stream":true,"messages":[{"role":"user","content":"x"}]}"#);
     with_token
@@ -593,11 +602,9 @@ async fn a_server_that_accepts_and_says_nothing_times_out_on_the_first_byte() ->
     .await?;
     let client = transport_with(
         &server.url(),
-        Timeouts {
-            connect: GENEROUS,
-            first_byte: Duration::from_millis(150),
-            ..Timeouts::default()
-        },
+        Timeouts::default()
+            .with_connect(GENEROUS)
+            .with_first_byte(Duration::from_millis(150)),
     )?;
     let error = client.chat(ask("hi")).await.expect_err("no answer");
     assert!(
@@ -1001,6 +1008,35 @@ async fn the_cache_refusal_of_the_last_chunk_reaches_the_caller_with_the_answer(
         done.cache_refused.as_deref(),
         Some("no room"),
         "what the server said about its cache is not lost on the way out of the stream"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_drain_of_the_timeouts_is_the_wait_a_finished_stream_makes() -> Res<()> {
+    // The wiring, which the paused-clock tests of `stream.rs` cannot see: that `Timeouts::drain` reaches the stream.
+    // A body left open after [DONE] ends the wait only by its limit, so the read lasts the drain. The bound is a floor
+    // and nothing more: a timer never fires early, and a loaded machine only lengthens the read, so the assertion
+    // cannot go red under load. A transport that sent a shorter drain (the old 100 ms, or none) reads in less.
+    const DRAIN: Duration = Duration::from_millis(300);
+    let server = RawServer::start(|_, mut conn| async move {
+        while let Ok(Some(_)) = conn.request().await {
+            if answer_open(&mut conn, &["ok"]).await.is_err() {
+                return;
+            }
+        }
+    })
+    .await?;
+    let mut stream = transport_draining(&server.url(), DRAIN)?
+        .chat(ask("hi"))
+        .await?;
+    let started = Instant::now();
+    let done = timeout(GENEROUS, stream.read(&mut Recorder::default())).await??;
+    let waited = started.elapsed();
+    assert_eq!(done.answer.text, "ok", "the answer is whole");
+    assert!(
+        waited >= DRAIN,
+        "the read made the wait Timeouts::drain names ({DRAIN:?}), not a shorter one: it lasted {waited:?}"
     );
     Ok(())
 }

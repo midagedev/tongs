@@ -1,6 +1,7 @@
 //! The decoder against a table of streams, each split at every byte offset, at every pair of offsets, and one byte at a
 //! time: the events must not depend on where the chunk boundaries fall.
 
+use std::cell::Cell;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
@@ -413,28 +414,67 @@ fn data_lines_without_a_blank_line_cannot_grow_without_bound() {
     );
 }
 
-#[test]
-fn a_long_line_fed_one_byte_at_a_time_is_scanned_once() {
-    // Scanning the whole tail again at every byte would cost a million times half a million byte reads: minutes. The
-    // loop gives up as soon as the budget is spent, so a decoder that rescans fails in seconds rather than minutes.
-    const BUDGET: Duration = Duration::from_secs(5);
+/// A line of 1 MiB fed one byte at a time, each byte its own chunk, as a slow server could send it: the event's `data`
+/// after `data: `, the closing blank line sent whole. Calls `check(fed, scanned)` before each 4096th byte, with how many
+/// bytes the decoder has been fed and how many it has been asked to scan, and returns the bytes of the event's `data`.
+fn fed_one_byte_at_a_time(mut check: impl FnMut(usize, usize)) -> usize {
+    let scanned = Cell::new(0_usize);
+    let mut scan = |haystack: &[u8]| {
+        scanned.set(scanned.get() + haystack.len());
+        memchr2(b'\r', b'\n', haystack)
+    };
     let mut decoder = SseDecoder::default();
-    let started = Instant::now();
     let mut count = 0_usize;
     let mut take = |event: Event<'_>| {
         count += event.data.len();
         ControlFlow::Continue(())
     };
-    decoder.feed(b"data: ", &mut take).expect("short");
+    decoder
+        .feed_scanning(b"data: ", &mut take, &mut scan)
+        .expect("short");
     for fed in 0..(1024 * 1024) {
-        decoder.feed(b"x", &mut take).expect("under the limit");
+        if fed % 4096 == 0 {
+            check("data: ".len() + fed, scanned.get());
+        }
+        decoder
+            .feed_scanning(b"x", &mut take, &mut scan)
+            .expect("under the limit");
+    }
+    decoder
+        .feed_scanning(b"\n\n", &mut take, &mut scan)
+        .expect("under the limit");
+    count
+}
+
+#[test]
+fn a_long_line_fed_one_byte_at_a_time_is_scanned_once() {
+    // Scanning the tail again at every byte would look at a million times half a million bytes: minutes. Counted, not
+    // timed: the decoder is asked to scan each byte it is fed once, so the count at any point is the bytes fed so far.
+    // A decoder that rescans is over it at the first check, 4096 bytes in, and the loop stops there.
+    let count = fed_one_byte_at_a_time(|fed, scanned| {
+        assert_eq!(
+            scanned, fed,
+            "after {fed} bytes in one-byte chunks the decoder was asked to scan {scanned}: the tail is being scanned again at each chunk"
+        );
+    });
+    assert_eq!(count, 1024 * 1024, "the event holds every byte of the line");
+}
+
+#[test]
+#[ignore = "wall-clock budget: run on a quiet machine, `just budgets`"]
+fn a_long_line_fed_one_byte_at_a_time_stays_inside_the_budget() {
+    // The count above is what "scanned once" stands for; this is the time of the same feed, for a decoder whose scan
+    // is cheap per byte and wrong in another way. The bound is far above a linear scan (tens of milliseconds) and far
+    // below a rescan (minutes), for a slow shared runner.
+    const BUDGET: Duration = Duration::from_secs(5);
+    let started = Instant::now();
+    let count = fed_one_byte_at_a_time(|fed, _| {
         assert!(
-            fed % 4096 != 0 || started.elapsed() < BUDGET,
-            "{fed} one-byte chunks took {:?}: the tail is being scanned again at each chunk",
+            started.elapsed() < BUDGET,
+            "{fed} bytes in one-byte chunks took {:?}: the decoder is slow per chunk",
             started.elapsed()
         );
-    }
-    decoder.feed(b"\n\n", &mut take).expect("under the limit");
+    });
     assert_eq!(count, 1024 * 1024, "the event holds every byte of the line");
 }
 

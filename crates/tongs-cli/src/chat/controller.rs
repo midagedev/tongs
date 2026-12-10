@@ -102,9 +102,10 @@ use super::keys::{self, Facts, Picked, Route, TreeKey};
 use super::listing::Listing;
 use super::map::{Mapper, Now, move_read_event, refusal_of};
 use super::restore::Replay;
+use super::resume::Placement;
 use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
 use crate::exit::Exit;
-use crate::printed::{Shell, argument};
+use crate::printed::Shell;
 use crate::sessions::Admitted;
 
 /// The shortest time between two frames: about 60 a second (design §11.4).
@@ -413,17 +414,23 @@ impl Controller {
         }
     }
 
-    /// Tells the UI which engines the config file names, once: `/model` lists them when there are several. It draws
-    /// nothing.
-    pub(crate) fn engines(&mut self, names: Vec<String>) {
+    /// Tells the UI which engines the config file names, once: `/model` lists them when there are several, says which
+    /// the chat was started on (`chosen`), and prints for each the command that starts a new chat on it, which repeats
+    /// the flags that placed this one (`placement`). It draws nothing.
+    pub(crate) fn engines(
+        &mut self,
+        names: Vec<String>,
+        chosen: Option<String>,
+        placement: &Placement,
+    ) {
         let engines = names
             .into_iter()
             .map(|name| Engine {
-                start: format!("tongs chat --engine {}", argument(&name, Shell::HOST)),
+                start: placement.on_engine(&name, Shell::HOST),
                 name,
             })
             .collect();
-        self.show(UiEvent::Engines { engines });
+        self.show(UiEvent::Engines { engines, chosen });
     }
 
     /// Opens the chat: the header, a reopened session's transcript, and the tree asked for (with the resume card for

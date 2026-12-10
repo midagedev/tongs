@@ -318,6 +318,11 @@ pub enum UiEvent {
     Engines {
         /// The engines of the config file, by name.
         engines: Vec<Engine>,
+        /// The engine of the file this chat was started on (`--engine NAME`, or the file's `default`), which `/model`
+        /// names beside the engine in use; none for a chat started with an address alone, which names no engine of the
+        /// file. Absent from a log made before `/model` said it, and not written when none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chosen: Option<String>,
     },
     /// The saved sessions of this folder, newest first: the session list opens with them.
     SessionsListed {

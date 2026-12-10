@@ -71,10 +71,12 @@ pub(crate) fn help_rows(width: u16, palette: Palette) -> Vec<Line> {
     rows
 }
 
-/// `/model`'s answer: the model and engine in use, and the engines the config file names when it names more than one.
+/// `/model`'s answer: the model and engine in use, the engine of the config file the chat was started on (`chosen`) when
+/// it was started on one, and the engines the file names when it names more than one.
 pub(crate) fn model_rows(
     model: &str,
     engine: &str,
+    chosen: Option<&str>,
     engines: &[Engine],
     width: u16,
     palette: Palette,
@@ -89,6 +91,9 @@ pub(crate) fn model_rows(
         ("engine".to_owned(), ash),
         (engine.to_owned(), text),
     ];
+    if let Some(chosen) = chosen {
+        pieces.push((format!("(config: {chosen})"), ash));
+    }
     if engines.len() > 1 {
         pieces.push(("·".to_owned(), faint));
         pieces.push(("engines in the config:".to_owned(), ash));

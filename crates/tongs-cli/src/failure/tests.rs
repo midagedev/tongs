@@ -294,6 +294,7 @@ fn session_failures() -> Vec<(Failure, Exit)> {
 fn run_failures() -> Vec<(Failure, Exit)> {
     vec![
         (Failure::Ids(IdsError::NoRandomness), Exit::Internal),
+        (Failure::Ids(IdsError::NoHolderToken), Exit::Internal),
         (Failure::Config(ConfigError::NoEngine), Exit::Internal),
         (
             play(PlayError::Run {

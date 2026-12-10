@@ -593,6 +593,7 @@ fn every_projection_and_wire_error_names_itself_and_a_next_step() {
             .to_string(),
         "x".parse::<EntryId>().unwrap_err().to_string(),
         tongs_core::ids::IdsError::NoRandomness.to_string(),
+        tongs_core::ids::IdsError::NoHolderToken.to_string(),
     ];
     for text in texts {
         assert!(

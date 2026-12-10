@@ -62,7 +62,9 @@ proptest = { workspace = true, features = ["std"] }
 # The fake server the client tests run against (AGENTS.md: the default suite never reaches an engine or the network).
 tongs-fake = { path = "../tongs-fake" }
 # The raw sockets of the tests that a fake cannot serve: a client that leaves, a header, a split inside an event.
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+# `test-util`: the paused clock (`start_paused`) of the tests that read what a wait is worth with no wait (a feature of
+# this crate, not a new one).
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
 # rcgen: MIT OR Apache-2.0. A certificate of the test's own, for the one test that runs the TLS path end to end.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 # tokio-rustls: MIT OR Apache-2.0. The server side of that test's handshake, with ring and no aws-lc (R35).

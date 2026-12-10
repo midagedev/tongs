@@ -972,14 +972,25 @@ async fn a_session_open_elsewhere_is_locked_and_still_viewable() {
         // another
         // client, and its refusal is `locked`, with the holder's pid, whatever its own pid is; a `MemStore` cannot tell
         // holders apart and says `locked` with no pid.
-        let want_pid = dir.as_ref().map(|_| 1);
         assert!(
-            matches!(
-                &second,
-                Err(JournalError::Store(StoreError::Locked { holder, .. })) if *holder == want_pid
-            ),
-            "{name}: another client's open is refused as locked, naming the holder's pid when the store knows it, got {second:?}"
+            matches!(&second, Err(JournalError::Store(StoreError::Locked { .. }))),
+            "{name}: another client's open is refused as locked, got {second:?}"
         );
+        // The holder's pid is read from the lock file through the second handle, which only a platform whose lock is
+        // advisory allows. Windows locks the file against every other handle's reads, so the holder line cannot be read
+        // there and the store answers `locked` with no pid, as it does for any line it cannot read (2026-12-11: from
+        // the code; CI runs no Windows, so this has not been run there).
+        #[cfg(unix)]
+        {
+            let want_pid = dir.as_ref().map(|_| 1);
+            assert!(
+                matches!(
+                    &second,
+                    Err(JournalError::Store(StoreError::Locked { holder, .. })) if *holder == want_pid
+                ),
+                "{name}: the refusal names the holder's pid when the store knows it, got {second:?}"
+            );
+        }
         let view = Journal::view(store.as_ref(), session(1)).await.unwrap();
         assert_eq!(
             view.entries().len(),
@@ -1011,6 +1022,15 @@ async fn a_session_open_through_another_handle_of_the_same_process_is_held_here(
             Err(JournalError::Store(StoreError::HeldHere { .. }))
         );
         let locked = matches!(second, Err(JournalError::Store(StoreError::Locked { .. })));
+        assert!(
+            held_here || locked,
+            "{name}: the second handle's open is refused by one of the two lock refusals, got {second:?}"
+        );
+        // That the holder is this process's is read from the lock file through the second handle, which only a
+        // platform whose lock is advisory allows. Windows locks the file against every other handle's reads, so the
+        // holder line cannot be read there and a `DirStore` answers `locked` with no pid, as for any line it cannot read
+        // (2026-12-11: from the code; CI runs no Windows, so this has not been run there).
+        #[cfg(unix)]
         assert!(
             // A `MemStore` cannot tell holders apart, so every handle of it is another client's.
             if dir.is_some() { held_here } else { locked },
@@ -1461,6 +1481,106 @@ async fn a_first_line_past_the_bound_is_refused_by_name_on_every_store() {
         assert!(
             matches!(&read, Err(JournalError::Format(_))),
             "{name}: a first line of exactly the bound is read, and fails as an entry, not as too long: {read:?}"
+        );
+    }
+}
+
+/// A header whose line, its newline included, is exactly `len` bytes: the system text is padded with a letter, which
+/// JSON writes as itself, so one letter is one byte. Every `PathBuilder` starts at the same ids and times, so the line
+/// without padding has one length, found with a first, empty header.
+fn header_line_of(len: usize) -> Entry {
+    let bare = lines(&[PathBuilder::new().path(header(""))]).len();
+    let padding = len
+        .checked_sub(bare)
+        .expect("a line at least as long as a bare header");
+    let root = PathBuilder::new().path(header(&"x".repeat(padding)));
+    assert_eq!(
+        lines(std::slice::from_ref(&root)).len(),
+        len,
+        "the padded header is the length asked for"
+    );
+    root
+}
+
+#[tokio::test]
+async fn a_header_over_the_first_line_bound_is_refused_before_it_is_written_and_one_at_the_bound_is_read_back()
+ {
+    let bound = usize::try_from(FIRST_LINE_MAX.get()).unwrap();
+    for (name, store, _dir) in stores() {
+        // One byte over: refused by name, with what the line holds, and no session is left behind.
+        let over = header_line_of(bound + 1);
+        let refused = Journal::create(Arc::clone(&store), session(1), over).await;
+        match refused {
+            Err(JournalError::HeaderTooLarge {
+                session: named,
+                size,
+                bound: said,
+                system,
+                tools,
+            }) => {
+                assert_eq!(named, session(1), "{name}: the session that was refused");
+                assert_eq!(
+                    (size, said),
+                    (Bytes::of_len(bound + 1), FIRST_LINE_MAX),
+                    "{name}: the line's length and the bound it is over"
+                );
+                assert!(
+                    system > Bytes::of_len(bound - 1024) && tools == Bytes::new(0),
+                    "{name}: the system text is what made it long, and no tools were asked: {system} / {tools}"
+                );
+            }
+            other => panic!(
+                "{name}: one byte over the bound is refused as too large: {:?}",
+                other.map(|_| ())
+            ),
+        }
+        assert!(
+            store.list().await.unwrap().is_empty(),
+            "{name}: a refused header leaves no session in the store"
+        );
+        let text = JournalError::HeaderTooLarge {
+            session: session(1),
+            size: Bytes::of_len(bound + 1),
+            bound: FIRST_LINE_MAX,
+            system: Bytes::new(7),
+            tools: Bytes::new(9),
+        }
+        .to_string();
+        assert!(
+            named(&text)
+                && text.starts_with("header_too_large: ")
+                && text.contains("system text is 7 B")
+                && text.contains("tool specs 9 B")
+                && text.contains("fewer tools"),
+            "{name}: the refusal names the parts and the way out: {text}"
+        );
+
+        // Exactly the bound, its newline included: made, and read back as the header it is by the first-line read, the
+        // open and the viewer.
+        let at = header_line_of(bound);
+        let root_id = at.id;
+        let journal = Journal::create(Arc::clone(&store), session(2), at)
+            .await
+            .unwrap_or_else(|error| {
+                panic!("{name}: a header of exactly the bound is made: {error}")
+            });
+        drop(journal);
+        let first = store.read_first_line(&session(2)).await.unwrap();
+        assert_eq!(
+            first.len(),
+            bound,
+            "{name}: the first-line read gives the whole line, as a store reads exactly the bound"
+        );
+        assert_eq!(
+            Journal::folder(store.as_ref(), session(2)).await.unwrap(),
+            Folder::Unrecorded,
+            "{name}: and the folder read is not refused as too long"
+        );
+        let tree = Journal::view(store.as_ref(), session(2)).await.unwrap();
+        assert_eq!(
+            tree.active_entry(),
+            root_id,
+            "{name}: the viewer reads the one entry"
         );
     }
 }

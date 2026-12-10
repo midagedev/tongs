@@ -194,6 +194,8 @@ pub struct State {
     engine: Option<String>,
     /// The engines the config file names, for `/model`: set once by [`UiEvent::Engines`], whatever session is open.
     engines: Vec<Engine>,
+    /// The engine of the config file the chat was started on, for `/model`: set with them.
+    chosen: Option<String>,
     /// How much of the context window is in use, and the window when known.
     pub(crate) context: Option<(Tokens, Option<Tokens>)>,
     /// The session's title, when the core names it, for the status line.
@@ -233,6 +235,7 @@ impl State {
             model: None,
             engine: None,
             engines: Vec::new(),
+            chosen: None,
             context: None,
             title: None,
             last_usage: None,
@@ -1021,7 +1024,10 @@ impl State {
                 reread,
                 quoted,
             }),
-            UiEvent::Engines { engines } => self.engines = engines,
+            UiEvent::Engines { engines, chosen } => {
+                self.engines = engines;
+                self.chosen = chosen;
+            }
             UiEvent::Context { used, window } => self.context = Some((used, window)),
             UiEvent::SessionTitled { title } => self.title = Some(title),
             UiEvent::Forked {

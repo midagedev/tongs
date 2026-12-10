@@ -229,6 +229,7 @@ fn model_names_what_serves_the_chat_and_the_engines_only_when_there_are_several(
         &mut s,
         UiEvent::Engines {
             engines: engines(&["local"]),
+            chosen: None,
         },
     );
     run_line(&mut s, "/model");
@@ -242,6 +243,7 @@ fn model_names_what_serves_the_chat_and_the_engines_only_when_there_are_several(
         &mut s,
         UiEvent::Engines {
             engines: engines(&["fast", "local"]),
+            chosen: None,
         },
     );
     run_line(&mut s, "/model");
@@ -272,6 +274,7 @@ fn model_with_the_name_of_an_engine_of_the_config_says_how_to_start_a_new_chat_o
         &mut s,
         UiEvent::Engines {
             engines: engines(&["fast", "local"]),
+            chosen: None,
         },
     );
     assert_eq!(
@@ -299,6 +302,7 @@ fn model_with_a_word_that_is_no_engine_of_the_config_never_prints_a_command_for_
         &mut s,
         UiEvent::Engines {
             engines: engines(&["fast", "local"]),
+            chosen: None,
         },
     );
     run_line(&mut s, "/model qwen3-14b");
@@ -331,6 +335,7 @@ fn model_with_a_name_the_host_quoted_prints_it_as_the_host_wrote_it() {
                 name: "odd".to_owned(),
                 start: "tongs chat --engine 'odd one'".to_owned(),
             }],
+            chosen: None,
         },
     );
     run_line(&mut s, "/model odd");
@@ -733,6 +738,7 @@ fn refusing_state(running: bool) -> State {
         &mut s,
         UiEvent::Engines {
             engines: engines(&["fast", "local"]),
+            chosen: None,
         },
     );
     if running {
@@ -1056,5 +1062,81 @@ fn an_edit_a_turn_ends_leaves_a_text_that_needed_no_escape_as_it_is() {
         s.composer.text(),
         "add a tesXt",
         "and the caret stays where the person left it"
+    );
+}
+
+/// The rows `/model` just committed, as text.
+fn model_answer(s: &mut State) -> Vec<String> {
+    run_line(s, "/model");
+    committed(s)
+}
+
+#[test]
+fn model_names_the_engine_of_the_config_the_chat_was_started_on_and_nothing_more_without_one() {
+    let mut s = opened_state(120, 24);
+    event(
+        &mut s,
+        UiEvent::Engines {
+            engines: engines(&["fast", "local"]),
+            chosen: Some("local".to_owned()),
+        },
+    );
+    assert!(
+        model_answer(&mut s).iter().any(|row| row
+            == "  model qwen-27b · engine bloomery (config: local) · engines in the config: fast, local"),
+        "the engine of the file the chat is on is named beside the engine in use, before the list"
+    );
+    event(
+        &mut s,
+        UiEvent::Engines {
+            engines: engines(&["local"]),
+            chosen: Some("local".to_owned()),
+        },
+    );
+    assert!(
+        model_answer(&mut s)
+            .iter()
+            .any(|row| row == "  model qwen-27b · engine bloomery (config: local)"),
+        "one engine in the file is named as the chat's own and listed no further"
+    );
+    event(
+        &mut s,
+        UiEvent::Engines {
+            engines: engines(&["fast", "local"]),
+            chosen: None,
+        },
+    );
+    assert!(
+        model_answer(&mut s)
+            .iter()
+            .any(|row| row
+                == "  model qwen-27b · engine bloomery · engines in the config: fast, local"),
+        "a chat started with an address alone names no engine of the file: nothing is said of one"
+    );
+}
+
+#[test]
+fn an_engines_event_from_a_log_made_before_the_name_was_said_reads_with_none() {
+    let old =
+        r#"{"event":"engines","engines":[{"name":"fast","start":"tongs chat --engine fast"}]}"#;
+    let read: UiEvent = serde_json::from_str(old).expect("an old log line still reads");
+    assert!(
+        matches!(&read, UiEvent::Engines { chosen: None, engines } if engines.len() == 1),
+        "an absent `chosen` is none: {read:?}"
+    );
+    let written = serde_json::to_string(&read).expect("an event writes");
+    assert!(
+        !written.contains("chosen"),
+        "and none is not written, so a log of a chat with no engine of the file is as it was: {written}"
+    );
+    let named = UiEvent::Engines {
+        engines: Vec::new(),
+        chosen: Some("local".to_owned()),
+    };
+    let round = serde_json::to_string(&named).expect("an event writes");
+    assert_eq!(
+        serde_json::from_str::<UiEvent>(&round).expect("and reads back"),
+        named,
+        "a named engine survives the log: {round}"
     );
 }

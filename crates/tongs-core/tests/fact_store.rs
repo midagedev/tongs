@@ -219,3 +219,42 @@ async fn both_stores_keep_facts_per_engine_and_refuse_a_bad_file() {
         "{error}"
     );
 }
+
+#[tokio::test]
+async fn overlapping_fact_writes_of_one_engine_leave_nothing_and_sweep_what_a_dead_process_left() {
+    let dir = TempDir::new();
+    let root = dir.path().join("sessions");
+    let store = Arc::new(DirStore::new(root.clone(), Holder::fixed(1)));
+    store.write_facts(&engine(), &probed()).await.unwrap();
+    // What a process that died mid-write left in the facts directory: its own pid and token in the name.
+    let facts_dir = root.join("facts");
+    let leftover = facts_dir.join(format!(".tmp-4242-{}-0-x.json", Holder::fixed(9).token()));
+    std::fs::write(&leftover, b"half").unwrap();
+    // Two writes of one engine in one process, one holder: each has a temporary file of its own.
+    let replaced = EngineFacts::from_flags(Some("whole"), None).unwrap();
+    let (id, original) = (engine(), probed());
+    let (first, second) = tokio::join!(
+        store.write_facts(&id, &original),
+        store.write_facts(&id, &replaced)
+    );
+    first.unwrap();
+    second.unwrap();
+    let kept = store.read_facts(&engine()).await.unwrap();
+    assert!(
+        kept == Some(original) || kept == Some(replaced),
+        "the file is one write's, whole: {kept:?}"
+    );
+    assert!(
+        !leftover.exists(),
+        "the write that ended last found no write in flight and swept the dead one's file"
+    );
+    let files: Vec<_> = std::fs::read_dir(&facts_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        files.len(),
+        1,
+        "one file an engine and no temporary: {files:?}"
+    );
+}

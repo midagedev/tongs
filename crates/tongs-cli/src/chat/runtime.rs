@@ -46,12 +46,13 @@ use super::controller::{Action, Controller, Opening, Wake};
 use super::listing::{Listing, listing};
 use super::map::Now;
 use super::restore::{self, Replay};
+use super::resume::Placement;
 #[cfg(debug_assertions)]
 use super::term::Seam;
 use super::term::{Input, Read, Stamped, Terminal};
 use super::tree::{Moved, Refreshed, elsewhere, refreshed, reopened_held};
 use super::{ChatError, Start};
-use crate::app::project::Project;
+use crate::app::project::{self, Project};
 use crate::args::ProjectFile;
 use crate::exit::Exit;
 use crate::sessions::Admitted;
@@ -126,6 +127,11 @@ pub(crate) struct Fixed {
     pub(crate) tools: Vec<String>,
     /// The engines the config file names, for `/model`.
     pub(crate) engines: Vec<String>,
+    /// The engine of the config file the chat was started on (`--engine NAME`, or the file's `default`), for `/model`;
+    /// none for a chat started with an address alone.
+    pub(crate) chosen: Option<String>,
+    /// The flags that placed the chat, which the command `/model NAME` prints repeats.
+    pub(crate) placement: Placement,
 }
 
 impl Saved {
@@ -195,7 +201,10 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         root,
         tools,
         engines: _,
-    } = saved.fixed.clone();
+        chosen: _,
+        placement: _,
+    } = &saved.fixed;
+    let (project, root, tools) = (*project, root.clone(), tools.clone());
     // The file is read on the blocking pool: the loop's one thread does not wait on the disk.
     let read = tokio::task::spawn_blocking(move || Project::read(project, Path::new(&root)))
         .await
@@ -204,7 +213,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
                 "new_session_failed: reading the project file did not finish: {error} — the open session stays as it is; report this as a tongs defect"
             ))
         })?;
-    let project = read.map_err(|error| Refusal::of(&error))?;
+    let project = read.map_err(|error| Refusal::of(&error.says(project::Asker::OpenChat)))?;
     let (session, replay, _) = Start::New(project, saved.work.clone())
         .begin(&saved.harness, &saved.engine, tools)
         .await
@@ -425,7 +434,11 @@ async fn chat(
     #[cfg(debug_assertions)]
     terminal.arm(seam);
     let mut controller = Controller::new(look.config(terminal.keys()));
-    controller.engines(saved.fixed.engines.clone());
+    controller.engines(
+        saved.fixed.engines.clone(),
+        saved.fixed.chosen.clone(),
+        &saved.fixed.placement,
+    );
     controller.open(opening);
     let clock = Clock {
         start: Instant::now(),

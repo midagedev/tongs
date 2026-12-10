@@ -21,7 +21,6 @@
 //! The file is the system text as it is, with no wrapper of ours around it: what reaches the wire is what the project
 //! wrote.
 
-use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -181,6 +180,9 @@ fn read(file: File, path: PathBuf) -> Result<Instructions, Error> {
 }
 
 /// Why a project file that is there cannot be used.
+///
+/// It has no `Display`: the way out its refusal names depends on who is asking ([`Asker`]), so every caller that shows
+/// it says which through [`Error::says`], and a new caller that does not will not compile.
 #[derive(Debug)]
 pub(crate) enum Error {
     /// The file cannot be opened or read.
@@ -287,16 +289,6 @@ impl Error {
         format!("{}: {what} — {next}", self.name())
     }
 }
-
-impl fmt::Display for Error {
-    /// The refusal as an open chat shows it ([`Asker::OpenChat`]): the chat shows an error by its text. A command line
-    /// reads it through [`Error::says`] with [`Asker::CommandLine`] (`Failure::ProjectFile`).
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.says(Asker::OpenChat))
-    }
-}
-
-impl std::error::Error for Error {}
 
 #[cfg(test)]
 mod tests;

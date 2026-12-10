@@ -2,6 +2,8 @@
 
 use std::io::{self, Read};
 
+use crate::ids::IdsError;
+
 use super::{Holder, HolderToken, RECORD_MAX, Unnamed};
 
 /// A holder with pid 4242 and a token of `n`s.
@@ -172,5 +174,33 @@ fn fixed_holders_differ_by_token_and_the_same_pid_does_not_make_them_one() {
         Holder::fixed(7),
         Holder::fixed(7),
         "a test seat is the same on every call"
+    );
+}
+
+#[test]
+fn a_random_source_that_fails_is_refused_as_the_holder_s_own_case_and_one_that_fills_is_the_token()
+{
+    let refused = Holder::drawn(7, |_bytes| Err(ring::error::Unspecified));
+    assert_eq!(
+        refused,
+        Err(IdsError::NoHolderToken),
+        "the holder's token is its own refusal, not the id seat's"
+    );
+    let text = IdsError::NoHolderToken.to_string();
+    assert!(
+        text.starts_with("no_holder_token: ")
+            && text.contains("holder")
+            && !text.contains("id seat")
+            && text.contains(" — "),
+        "it names the holder and a way out that exists for a process that has no seat to pass: {text}"
+    );
+    let filled = Holder::drawn(7, |bytes| {
+        bytes.fill(0x5a);
+        Ok(())
+    });
+    assert_eq!(
+        filled,
+        Ok(Holder::new(7, HolderToken::from_bytes([0x5a; 16]))),
+        "a source that fills gives the token it filled"
     );
 }

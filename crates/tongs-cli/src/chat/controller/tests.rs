@@ -26,6 +26,7 @@ use crate::chat::keys::Turn;
 use crate::chat::listing::Listing;
 use crate::chat::map::Now;
 use crate::chat::restore::Replay;
+use crate::chat::resume::Placement;
 use crate::chat::tests::fixtures::{asked, planned, reported, run_end, turn_ended};
 use crate::chat::tests::screen::Screen;
 use crate::chat::tree::{Choice, Moved, Refreshed, Shown, Target};
@@ -4270,8 +4271,11 @@ fn a_new_session_that_cannot_be_made_is_refused_and_what_was_typed_comes_back_as
 #[test]
 fn model_lists_the_config_s_engines_the_chat_was_told_of() {
     let mut rig = Rig::with_tree(Shown::default());
-    rig.chat
-        .engines(vec!["fast".to_owned(), "local".to_owned()]);
+    rig.chat.engines(
+        vec!["fast".to_owned(), "local".to_owned()],
+        None,
+        &Placement::default(),
+    );
     command(&mut rig, "/model");
     assert!(
         rig.chat.actions().is_empty(),
@@ -4344,19 +4348,22 @@ fn slash_tree_opens_the_overlay_when_the_tree_is_read_as_ctrl_t_does() {
 #[test]
 fn model_prints_the_command_for_an_engine_as_the_printing_owner_quotes_it() {
     let mut rig = Rig::with_tree(Shown::default());
-    rig.chat
-        .engines(vec!["plain".to_owned(), "odd;name".to_owned()]);
+    rig.chat.engines(
+        vec!["plain".to_owned(), "odd;name".to_owned()],
+        None,
+        &Placement::default(),
+    );
     command(&mut rig, "/model odd;name");
     let text = rig.draw();
     assert!(
-        text.contains("`tongs chat --engine 'odd;name'`"),
+        text.contains("`tongs chat --engine='odd;name'`"),
         "a name a shell would read as two commands is quoted:\n{text}"
     );
     rig.key(Key::ctrl('c'));
     command(&mut rig, "/model plain");
     let text = rig.draw();
     assert!(
-        text.contains("`tongs chat --engine plain`"),
+        text.contains("`tongs chat --engine=plain`"),
         "a plain name is written as it is:\n{text}"
     );
 }
@@ -4445,4 +4452,61 @@ fn a_typed_escaped_line_held_while_a_session_opens_stays_as_typed_in_the_draft()
         text.contains("//new"),
         "a draft is text the person typed: the escape is still there to be read:\n{text}"
     );
+}
+
+#[test]
+fn model_prints_a_command_that_places_the_new_chat_as_this_one_was_placed() {
+    let mut rig = Rig::with_tree(Shown::default());
+    let placement = Placement::new(
+        Some("/work/proj".to_owned()),
+        Some(std::path::Path::new("/etc/tongs/c.json")),
+        Some(std::path::Path::new("/var/tongs")),
+    );
+    rig.chat.engines(
+        vec!["fast".to_owned(), "local".to_owned()],
+        Some("local".to_owned()),
+        &placement,
+    );
+    command(&mut rig, "/model fast");
+    let text = one_row(&rig.draw());
+    assert!(
+        text.contains(
+            "`tongs chat --engine=fast --work /work/proj --config /etc/tongs/c.json --state-dir /var/tongs`"
+        ),
+        "the command repeats --work, --config and --state-dir, as the line a chat ends with does:\n{text}"
+    );
+}
+
+#[test]
+fn model_names_the_engine_of_the_config_the_chat_is_on_and_says_nothing_for_a_chat_without_one() {
+    let mut named = Rig::with_tree(Shown::default());
+    named.chat.engines(
+        vec!["fast".to_owned(), "local".to_owned()],
+        Some("local".to_owned()),
+        &Placement::default(),
+    );
+    command(&mut named, "/model");
+    let text = named.draw();
+    assert!(
+        text.contains("model m · engine fake (config: local) · engines in the config: fast, local"),
+        "the engine of the file the chat started on, beside the engine in use:\n{text}"
+    );
+    let mut bare = Rig::with_tree(Shown::default());
+    bare.chat.engines(
+        vec!["fast".to_owned(), "local".to_owned()],
+        None,
+        &Placement::default(),
+    );
+    command(&mut bare, "/model");
+    let text = bare.draw();
+    assert!(
+        text.contains("model m · engine fake · engines in the config: fast, local")
+            && !text.contains("(config:"),
+        "a chat started with an address alone names no engine of the file:\n{text}"
+    );
+}
+
+/// `text` with every run of white space one space, so a command the screen wrapped reads as it was written.
+fn one_row(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

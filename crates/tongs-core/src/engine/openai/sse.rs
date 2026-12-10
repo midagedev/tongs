@@ -47,6 +47,11 @@ fn within(bytes: &[u8], range: impl std::slice::SliceIndex<[u8], Output = [u8]>)
     bytes.get(range).unwrap_or_default()
 }
 
+/// Where the first line end, a CR or an LF, is in `haystack`: the scan every chunk gets, once.
+fn line_end(haystack: &[u8]) -> Option<usize> {
+    memchr2(b'\r', b'\n', haystack)
+}
+
 /// One dispatched event; the slices borrow from the chunk or from the decoder and live until the next call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Event<'a> {
@@ -209,7 +214,20 @@ impl SseDecoder {
     ///
     /// [`TooLong`] when a line or an event outgrows [`MAX_EVENT_BYTES`]; the decoder must not be fed again.
     pub(crate) fn feed(&mut self, chunk: &[u8], on_event: &mut OnEvent<'_>) -> Result<(), TooLong> {
-        self.read(chunk, on_event)?;
+        self.feed_scanning(chunk, on_event, &mut line_end)
+    }
+
+    /// [`SseDecoder::feed`] with the scan for a line end given. The decoder asks `find` for the first CR or LF of each
+    /// slice it scans, and for nothing else, so a test that hands it a counting `find` sees every byte the decoder looks
+    /// at (the module's "A chunk is scanned once", counted, not timed). The product's `find` is [`line_end`], called by
+    /// name, so there is no indirection to pay for.
+    fn feed_scanning<F: FnMut(&[u8]) -> Option<usize>>(
+        &mut self,
+        chunk: &[u8],
+        on_event: &mut OnEvent<'_>,
+        find: &mut F,
+    ) -> Result<(), TooLong> {
+        self.read(chunk, on_event, find)?;
         self.settle(chunk)
     }
 
@@ -235,10 +253,15 @@ impl SseDecoder {
     }
 
     /// The scan: the lines `chunk` ends, each handed to [`SseDecoder::line`].
-    fn read(&mut self, chunk: &[u8], on_event: &mut OnEvent<'_>) -> Result<(), TooLong> {
+    fn read<F: FnMut(&[u8]) -> Option<usize>>(
+        &mut self,
+        chunk: &[u8],
+        on_event: &mut OnEvent<'_>,
+        find: &mut F,
+    ) -> Result<(), TooLong> {
         let (edge, mut at) = self.edge.open_chunk(chunk.first());
         self.edge = edge;
-        while let Some(found) = memchr2(b'\r', b'\n', within(chunk, at..)) {
+        while let Some(found) = find(within(chunk, at..)) {
             let end = at + found;
             let ended = Ended::of(chunk, end);
             let flow = if self.tail.is_empty() {

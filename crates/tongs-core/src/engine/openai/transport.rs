@@ -74,7 +74,34 @@ const ACCEPT_STREAM: &str = "text/event-stream";
 const EVENT_STREAM: &str = "text/event-stream";
 
 /// How long the client waits for a server, in three parts. See the module docs for what each covers.
+///
+/// Another crate makes one from [`Timeouts::default`] and the `with_*` methods, never as a literal: the type is
+/// `#[non_exhaustive]`, so a part added later (a fourth wait) does not break a host that sets the three it knows.
+///
+/// ```
+/// use std::time::Duration;
+/// use tongs_core::engine::openai::Timeouts;
+///
+/// let timeouts = Timeouts::default()
+///     .with_connect(Duration::from_secs(3))
+///     .with_drain(Duration::from_millis(50));
+/// assert_eq!(timeouts.connect, Duration::from_secs(3));
+/// assert_eq!(timeouts.first_byte, Timeouts::default().first_byte);
+/// ```
+///
+/// A literal does not compile outside this crate (E0639), which is what keeps a new part from breaking the host:
+///
+/// ```compile_fail,E0639
+/// use std::time::Duration;
+/// use tongs_core::engine::openai::Timeouts;
+///
+/// let literal = Timeouts {
+///     connect: Duration::from_secs(3),
+///     ..Timeouts::default()
+/// };
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Timeouts {
     /// The longest the connect may take: name lookup, TCP, TLS handshake.
     pub connect: Duration,
@@ -102,6 +129,26 @@ impl Default for Timeouts {
             // is slower costs the next request a new connection, never an error.
             drain: Duration::from_millis(100),
         }
+    }
+}
+
+impl Timeouts {
+    /// These limits with another connect limit ([`Timeouts::connect`]).
+    #[must_use]
+    pub const fn with_connect(self, connect: Duration) -> Self {
+        Self { connect, ..self }
+    }
+
+    /// These limits with another first-byte limit ([`Timeouts::first_byte`]).
+    #[must_use]
+    pub const fn with_first_byte(self, first_byte: Duration) -> Self {
+        Self { first_byte, ..self }
+    }
+
+    /// These limits with another wait for a finished body's end ([`Timeouts::drain`]).
+    #[must_use]
+    pub const fn with_drain(self, drain: Duration) -> Self {
+        Self { drain, ..self }
     }
 }
 
@@ -321,10 +368,7 @@ impl Transport {
     #[must_use]
     pub fn with_first_byte(&self, first_byte: Duration) -> Self {
         Self {
-            timeouts: Timeouts {
-                first_byte,
-                ..self.timeouts
-            },
+            timeouts: self.timeouts.with_first_byte(first_byte),
             ..self.clone()
         }
     }

@@ -53,15 +53,22 @@ pub trait Ids: Send + Sync {
     fn session(&self) -> SessionId;
 }
 
-/// The operating system could not supply the seed [`RandomIds`] needs.
+/// The operating system could not supply the randomness a process names itself or its ids with.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum IdsError {
-    /// The system's random source refused to fill the 32-byte seed.
+    /// The system's random source refused to fill the 32-byte seed of [`RandomIds`].
     #[error(
         "no_randomness: the operating system's random source failed — check the machine's entropy source, or pass \
          another id seat"
     )]
     NoRandomness,
+    /// The system's random source refused to fill the token a [`Holder`](crate::store::Holder) names its process by.
+    /// It is its own case: there is no id seat to pass instead, and a session cannot be opened without a holder.
+    #[error(
+        "no_holder_token: the operating system's random source failed, so this process cannot name itself as the holder \
+         of a session's lock — check the machine's entropy source, then start again"
+    )]
+    NoHolderToken,
 }
 
 /// The production id seat: the wall clock's millisecond, then 80 bits from a generator seeded once from the

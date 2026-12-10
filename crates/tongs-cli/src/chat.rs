@@ -51,7 +51,7 @@ use tongs_tui::{Held, Motion, Theme};
 pub(crate) use keys::KEYS;
 pub(crate) use map::under_home;
 
-use self::resume::Resume;
+use self::resume::{Placement, Resume};
 use crate::app::current::Current;
 use crate::app::project::Project;
 use crate::app::{Env, Here, Process, SESSIONS, engine_config};
@@ -358,6 +358,12 @@ pub(crate) fn chat(
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
     let chosen = work_folder(args.work.as_deref(), here)?;
+    // The flags that placed this chat, repeated by every command it prints that starts a chat like it.
+    let placement = Placement::new(
+        chosen.named(),
+        args.config.as_deref(),
+        args.state_dir.as_deref(),
+    );
     let work = chosen.folder().clone();
     let root = work.roots().into_iter().next().unwrap_or_default();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -444,6 +450,11 @@ pub(crate) fn chat(
                     root: root.clone(),
                     tools: names,
                     engines: settings.engines.clone(),
+                    chosen: settings
+                        .engine
+                        .as_ref()
+                        .map(|engine| engine.name.to_string()),
+                    placement: placement.clone(),
                 },
             },
         };
@@ -452,8 +463,7 @@ pub(crate) fn chat(
     // The id is printed whatever the chat's end, so a chat that failed can be reopened where it stopped; it is the
     // session open at the end, which one chosen in the list may have taken the first's place as. A session chosen in
     // the list is the work folder's own, so `--here` is repeated only for the one this chat opened with it.
-    let named = chosen.named();
-    let resume = Resume::after(id, first, placed, named.as_deref(), Shell::HOST);
+    let resume = Resume::after(id, first, placed, &placement, Shell::HOST);
     writeln!(out, "{resume}").map_err(Failure::Output)?;
     exit.map_err(Failure::Chat)
 }

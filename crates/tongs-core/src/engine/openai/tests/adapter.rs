@@ -520,11 +520,11 @@ async fn a_dropped_call_closes_the_connection_while_it_waits_and_while_it_stream
 #[tokio::test]
 async fn a_silent_server_is_a_first_token_timeout_at_the_adapters_limit() -> Res<()> {
     let harness = Harness::start(Routes::plain("m"), Chat::Silent).await?;
-    let config = OpenAiConfig::new(Endpoint::parse(&harness.url())?).timeouts(Timeouts {
-        connect: GENEROUS,
-        first_byte: Duration::from_millis(150),
-        ..Timeouts::default()
-    });
+    let config = OpenAiConfig::new(Endpoint::parse(&harness.url())?).timeouts(
+        Timeouts::default()
+            .with_connect(GENEROUS)
+            .with_first_byte(Duration::from_millis(150)),
+    );
     let engine = OpenAi::connect(config).await?;
     let result = engine
         .complete(
@@ -641,11 +641,11 @@ async fn a_server_that_never_answers_the_model_list_times_out_naming_itself() ->
         }
     })
     .await?;
-    let config = OpenAiConfig::new(Endpoint::parse(&server.url())?).timeouts(Timeouts {
-        connect: GENEROUS,
-        first_byte: Duration::from_millis(150),
-        ..Timeouts::default()
-    });
+    let config = OpenAiConfig::new(Endpoint::parse(&server.url())?).timeouts(
+        Timeouts::default()
+            .with_connect(GENEROUS)
+            .with_first_byte(Duration::from_millis(150)),
+    );
     let error = OpenAi::connect(config)
         .await
         .err()
