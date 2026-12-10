@@ -1593,3 +1593,123 @@ fn ctrl_o_while_the_tree_is_read_rings_the_bell() {
         "a refresh is out: no list is read beside it"
     );
 }
+
+#[test]
+fn an_edit_outlives_a_switch_whose_path_is_drawn_again_and_enter_still_sends_its_branch() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+    rig.choose(0, Key::char('e'));
+    rig.typed(" again");
+    rig.choose(1, Key::plain(KeyCode::Enter));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Switch { .. }]),
+        "Enter on turn one switches to its path: {actions:?}"
+    );
+    rig.core(&Event::HeadSwitched {
+        from: head("main"),
+        head: head("b1"),
+        to: entry(13),
+        entry: entry(14),
+        price: no_floor(),
+    });
+    rig.chat.move_done(Ok(()));
+    assert_eq!(rig.chat.actions().len(), 1, "the refresh that draws it");
+    rig.chat.refreshed(Ok(Refreshed {
+        shown: at_one(&Target::Switch(head("b1"))),
+        replay: Some(Replay {
+            messages: vec![
+                Msg::Event(UiEvent::UserMessage {
+                    text: "other two".into(),
+                }),
+                Msg::Event(UiEvent::TurnRestored),
+                Msg::Event(UiEvent::TextDelta {
+                    text: "Other second.".into(),
+                }),
+                Msg::Event(UiEvent::TurnEnded { stop: UiStop::Done }),
+            ],
+            end: Mono(5),
+        }),
+        ..Refreshed::default()
+    }));
+    let text = rig.draw();
+    assert!(
+        text.contains("editing turn 2 · branch from turn 1"),
+        "the turns drawn for the path started nothing, so the status rule still names the edit:\n{text}"
+    );
+    rig.key(Key::plain(KeyCode::Enter));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::Branch { at, .. }] if *at == entry(10)),
+        "Enter sends the edited message as a branch from before its turn, not a message on the new path: {actions:?}"
+    );
+}
+
+#[test]
+fn a_card_asked_after_esc_takes_no_key_and_the_run_s_token_has_fired() {
+    let mut rig = Rig::new();
+    let cancel = rig.send("list the files");
+    rig.key(Key::plain(KeyCode::Esc));
+    assert!(cancel.is_cancelled(), "Esc fires the run's token");
+    let mut answer = ask(&mut rig);
+    rig.tick(ARMING_MS);
+    rig.key(Key::char('y'));
+    assert!(
+        answer.try_recv().is_err(),
+        "no card was shown, so y answers nothing: the gate cancels the call on the token"
+    );
+}
+
+#[test]
+fn ctrl_c_on_an_armed_card_fires_the_run_s_token_and_the_card_takes_no_more_keys() {
+    let mut rig = Rig::new();
+    let cancel = rig.send("list the files");
+    let mut answer = ask(&mut rig);
+    rig.tick(ARMING_MS);
+    rig.key(Key::ctrl('c'));
+    assert!(
+        cancel.is_cancelled(),
+        "Ctrl-C on the card fires the run's token"
+    );
+    rig.key(Key::char('y'));
+    assert!(
+        answer.try_recv().is_err(),
+        "the card went with the stop, so y answers nothing: the gate cancels the call on the token"
+    );
+}
+
+#[test]
+fn an_edit_ends_when_another_session_opens_and_a_message_sent_meanwhile_goes_there_as_a_message() {
+    let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+    rig.choose(0, Key::char('e'));
+    let text = rig.draw();
+    assert!(
+        text.contains("editing turn 2"),
+        "editing this session's turn:\n{text}"
+    );
+    rig.list();
+    let chosen = rig.pick(&[2], 0);
+    rig.typed(" more");
+    rig.key(Key::plain(KeyCode::Enter));
+    let transcript = Replay {
+        messages: vec![
+            Msg::Event(UiEvent::UserMessage {
+                text: "an earlier question".into(),
+            }),
+            Msg::Event(UiEvent::TurnRestored),
+            Msg::Event(UiEvent::TextDelta {
+                text: "An earlier answer.".into(),
+            }),
+            Msg::Event(UiEvent::TurnEnded { stop: UiStop::Done }),
+        ],
+        end: Mono(5),
+    };
+    rig.chat.opened(Ok((chosen, transcript)));
+    let actions = rig.chat.actions();
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [Action::Refresh { card: true, .. }, Action::Prompt { text, .. }] if text == "two more"
+        ),
+        "the edit was of the session left: the text goes to the one opened, as a message: {actions:?}"
+    );
+}

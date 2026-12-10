@@ -26,7 +26,9 @@ impl Mono {
 #[serde(transparent)]
 pub struct Tokens(pub u64);
 
-/// What a wait is for. The status line words it (`waiting: <what> (<elapsed>)`).
+/// What the core waits for. The status line words it (`waiting: <what> (<elapsed>)`). A wait for the person's decision
+/// on a tool call is not one of these: the UI holds that card itself, from [`UiEvent::ApprovalRequested`] to the
+/// decision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "for", rename_all = "snake_case")]
 pub enum WaitKind {
@@ -36,11 +38,6 @@ pub enum WaitKind {
     Engine {
         /// The tokens the engine will re-read.
         reread: Tokens,
-    },
-    /// A person's decision on a tool call.
-    Approval {
-        /// What is to be approved, in a few words (`shell cargo test`).
-        what: String,
     },
     /// A tool is running.
     Tool {
@@ -240,7 +237,8 @@ pub struct TreeSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum UiEvent {
-    /// The session is open: the header names what serves it and where it works.
+    /// The session is open: the header names what serves it and where it works. When it opens in place of another,
+    /// an edit of that one's turn in progress ends; its text stays in the composer as a plain draft.
     Opened {
         /// The served model (`qwen3.8-27b`).
         model: String,
@@ -254,8 +252,13 @@ pub enum UiEvent {
         /// The sessions.
         sessions: Vec<SessionCard>,
     },
-    /// A turn begins: the request is on its way.
+    /// A turn begins: the request is on its way. An edit of an earlier turn's message in progress ends; its text stays
+    /// in the composer as a plain draft.
     TurnStarted,
+    /// A past turn is drawn again from the journal (a reopened transcript, the path a switch went to): its answer
+    /// follows as deltas closed by `TurnEnded`, as a turn that runs sends them. Nothing starts, so an edit of an earlier
+    /// turn's message in progress is still the person's when the turn is drawn.
+    TurnRestored,
     /// More of the answer's text.
     TextDelta {
         /// The text, in any chunking.
@@ -383,7 +386,7 @@ pub enum UiEvent {
         title: String,
     },
     /// A message of the person's, restored into the transcript (a resumed session) without starting a turn. A
-    /// restore sends each answer after it as deltas closed by `TurnEnded { stop: Done }`.
+    /// restore sends each answer after it as a `TurnRestored` and deltas closed by `TurnEnded { stop: Done }`.
     UserMessage {
         /// The message.
         text: String,

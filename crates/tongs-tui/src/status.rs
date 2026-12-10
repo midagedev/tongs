@@ -64,35 +64,53 @@ pub(crate) fn elapsed(ms: u64) -> String {
     }
 }
 
+/// What the status line says the turn waits for: something the core named, or the person's decision on the card up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Awaited<'a> {
+    /// What the core waits for.
+    Core(&'a WaitKind),
+    /// The person's decision on a tool call.
+    Decision(Shown<'a>),
+}
+
+/// Whether the status line names the call a decision is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shown<'a> {
+    /// The card above says what, so the status line does not.
+    OnCard,
+    /// The card is cut to one row: the status line names the call in a few words (`shell cargo test`).
+    Here(&'a str),
+}
+
 /// What a wait is for, in words: the part between `waiting: ` and the elapsed counter.
-pub(crate) fn wait_what(kind: &WaitKind) -> String {
-    match kind {
-        WaitKind::FirstToken => "first token".to_owned(),
-        WaitKind::Engine { reread } => {
+pub(crate) fn wait_what(awaited: Awaited<'_>) -> String {
+    match awaited {
+        Awaited::Core(WaitKind::FirstToken) => "first token".to_owned(),
+        Awaited::Core(WaitKind::Engine { reread }) => {
             format!("engine re-reading {} tokens", format_tokens(*reread))
         }
-        WaitKind::Approval { what } if what.is_empty() => "approval".to_owned(),
-        WaitKind::Approval { what } => format!("approval ({what})"),
-        WaitKind::Tool { name } => format!("tool {name}"),
-        WaitKind::Retry { attempt } => format!("retry, attempt {attempt}"),
+        Awaited::Core(WaitKind::Tool { name }) => format!("tool {name}"),
+        Awaited::Core(WaitKind::Retry { attempt }) => format!("retry, attempt {attempt}"),
+        Awaited::Decision(Shown::OnCard) => "approval".to_owned(),
+        Awaited::Decision(Shown::Here(what)) => format!("approval ({what})"),
     }
 }
 
 /// The wait in one word, for a row too narrow for the whole.
-fn wait_short(kind: &WaitKind) -> &'static str {
-    match kind {
-        WaitKind::FirstToken => "first token",
-        WaitKind::Engine { .. } => "engine",
-        WaitKind::Approval { .. } => "approval",
-        WaitKind::Tool { .. } => "tool",
-        WaitKind::Retry { .. } => "retry",
+const fn wait_short(awaited: Awaited<'_>) -> &'static str {
+    match awaited {
+        Awaited::Core(WaitKind::FirstToken) => "first token",
+        Awaited::Core(WaitKind::Engine { .. }) => "engine",
+        Awaited::Core(WaitKind::Tool { .. }) => "tool",
+        Awaited::Core(WaitKind::Retry { .. }) => "retry",
+        Awaited::Decision(Shown::OnCard | Shown::Here(_)) => "approval",
     }
 }
 
 /// The whole status line of a wait: `<ember> waiting: <what> (<elapsed>)`. The elapsed counter is never the part that
 /// is cut: a row too narrow for the whole says `waiting: <word> (<elapsed>)`, then `<word> (<elapsed>)`.
 pub(crate) fn wait_line(
-    kind: &WaitKind,
+    awaited: Awaited<'_>,
     waited_ms: u64,
     now: Mono,
     motion: Motion,
@@ -102,9 +120,9 @@ pub(crate) fn wait_line(
     let (glyph, style) = ember(now, motion, palette);
     let time = format!("({})", elapsed(waited_ms));
     let forms = [
-        format!("waiting: {} ", wait_what(kind)),
-        format!("waiting: {} ", wait_short(kind)),
-        format!("{} ", wait_short(kind)),
+        format!("waiting: {} ", wait_what(awaited)),
+        format!("waiting: {} ", wait_short(awaited)),
+        format!("{} ", wait_short(awaited)),
     ];
     let words = forms
         .iter()
@@ -336,16 +354,21 @@ mod tests {
         let engine = WaitKind::Engine {
             reread: Tokens(14_000),
         };
-        let wait = wait_line(&engine, 6_400, Mono(0), Motion::Full, 80, palette());
+        let wait = wait_line(
+            Awaited::Core(&engine),
+            6_400,
+            Mono(0),
+            Motion::Full,
+            80,
+            palette(),
+        );
         assert_eq!(
             wait.plain(),
             "∙ waiting: engine re-reading 14k tokens (6s)",
             "waiting: <what> (<elapsed>)"
         );
         let wait = wait_line(
-            &WaitKind::Approval {
-                what: "shell cargo test".to_owned(),
-            },
+            Awaited::Decision(Shown::Here("shell cargo test")),
             0,
             Mono(0),
             Motion::Reduced,
@@ -428,7 +451,17 @@ mod tests {
         let engine = WaitKind::Engine {
             reread: Tokens(14_000),
         };
-        let at = |width| wait_line(&engine, 6_400, Mono(0), Motion::Full, width, palette()).plain();
+        let at = |width| {
+            wait_line(
+                Awaited::Core(&engine),
+                6_400,
+                Mono(0),
+                Motion::Full,
+                width,
+                palette(),
+            )
+            .plain()
+        };
         assert_eq!(
             at(44),
             "∙ waiting: engine re-reading 14k tokens (6s)",

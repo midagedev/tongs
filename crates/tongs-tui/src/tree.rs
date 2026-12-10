@@ -35,21 +35,65 @@ struct TreeRow {
     on_path: bool,
 }
 
+/// Where the overlay's selection is, by row. It follows the active node until the person moves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    /// On the active node's row, and it moves with it when a new snapshot arrives.
+    Active(usize),
+    /// On a row the person chose; a new snapshot keeps it on that node.
+    Chosen(usize),
+}
+
+impl Default for Selection {
+    fn default() -> Self {
+        Self::Active(0)
+    }
+}
+
+impl Selection {
+    fn row(self) -> usize {
+        match self {
+            Self::Active(row) | Self::Chosen(row) => row,
+        }
+    }
+}
+
 /// The tree and the overlay's selection. What the screen needs from the snapshot (the rows in display order, the
 /// active path's labels, the column widths) is derived once when a snapshot arrives, never per frame: a frame draws
 /// only the rows in view, and the breadcrumb only the labels that fit.
 #[derive(Debug, Default)]
 pub(crate) struct TreeModel {
     snapshot: TreeSnapshot,
-    selected: usize,
+    selection: Selection,
     rows: Vec<TreeRow>,
-    /// The active path's labels, root first, cleaned, with their widths.
-    crumbs: Vec<(String, u16)>,
-    /// The crumbs went ahead of the snapshot to a branch an edit sent (see [`TreeModel::follow_edit`]); the next
-    /// snapshot replaces them.
-    ahead: bool,
+    /// The breadcrumb: the active path's labels, root first, cleaned, with their widths.
+    crumbs: Crumbs,
     /// The widths of the size and price columns.
     columns: (u16, u16),
+}
+
+/// The breadcrumb's labels, and where they come from.
+#[derive(Debug)]
+enum Crumbs {
+    /// The snapshot's active path.
+    Snapshot(Vec<(String, u16)>),
+    /// Ahead of the snapshot: the branch an edit sent (see [`TreeModel::follow_edit`]). The next snapshot replaces
+    /// them, and is no move of its own.
+    Ahead(Vec<(String, u16)>),
+}
+
+impl Default for Crumbs {
+    fn default() -> Crumbs {
+        Crumbs::Snapshot(Vec::new())
+    }
+}
+
+impl Crumbs {
+    fn labels(&self) -> &[(String, u16)] {
+        match self {
+            Crumbs::Snapshot(labels) | Crumbs::Ahead(labels) => labels,
+        }
+    }
 }
 
 /// A label as the breadcrumb holds it: cleaned, with its width.
@@ -64,17 +108,18 @@ impl TreeModel {
         self.snapshot.nodes.is_empty()
     }
 
-    /// Takes a new snapshot; the selection stays on the same node when it is still there.
+    /// Takes a new snapshot. A selection the person moved stays on its node when that is still there; one they have
+    /// not moved follows the active node, so a tree opened before a run's refresh arrives is not left on the old turn.
     pub(crate) fn set(&mut self, snapshot: TreeSnapshot) {
         let keep = self.selected_id();
         self.snapshot = snapshot;
         self.rows = self.derive_rows();
-        self.crumbs = self
-            .path_to(self.snapshot.active)
-            .iter()
-            .map(|node| crumb(&node.label))
-            .collect();
-        self.ahead = false;
+        self.crumbs = Crumbs::Snapshot(
+            self.path_to(self.snapshot.active)
+                .iter()
+                .map(|node| crumb(&node.label))
+                .collect(),
+        );
         self.columns = self.rows.iter().fold((0u16, 0u16), |(tw, pw), row| {
             self.snapshot.nodes.get(row.node).map_or((tw, pw), |node| {
                 let active = node.id == self.snapshot.active;
@@ -84,9 +129,10 @@ impl TreeModel {
                 )
             })
         });
-        self.selected = keep
-            .and_then(|id| self.rows.iter().position(|row| self.id_of(row) == Some(id)))
-            .unwrap_or(0);
+        self.selection = match (self.selection, keep.and_then(|id| self.row_of(id))) {
+            (Selection::Chosen(_), Some(row)) => Selection::Chosen(row),
+            (Selection::Active(_), _) | (Selection::Chosen(_), None) => self.on_active(),
+        };
     }
 
     fn id_of(&self, row: &TreeRow) -> Option<NodeId> {
@@ -114,13 +160,15 @@ impl TreeModel {
             .find(|line| !line.is_empty())
             .unwrap_or_default();
         crumbs.push(crumb(first));
-        self.crumbs = crumbs;
-        self.ahead = true;
+        self.crumbs = Crumbs::Ahead(crumbs);
     }
 
     /// Whether the breadcrumb went ahead of the snapshot ([`TreeModel::follow_edit`]).
     pub(crate) const fn is_ahead(&self) -> bool {
-        self.ahead
+        match self.crumbs {
+            Crumbs::Ahead(_) => true,
+            Crumbs::Snapshot(_) => false,
+        }
     }
 
     /// The nodes from the root to `id`.
@@ -202,32 +250,40 @@ impl TreeModel {
     }
 
     pub(crate) fn selected_id(&self) -> Option<NodeId> {
-        self.rows.get(self.selected).and_then(|row| self.id_of(row))
+        self.rows
+            .get(self.selection.row())
+            .and_then(|row| self.id_of(row))
     }
 
     /// Opens the overlay with the selection on the active node.
     pub(crate) fn select_active(&mut self) {
-        let active = self.snapshot.active;
-        self.selected = self
-            .rows
-            .iter()
-            .position(|row| self.id_of(row) == Some(active))
-            .unwrap_or(0);
+        self.selection = self.on_active();
+    }
+
+    /// The selection on the active node's row, to follow it.
+    fn on_active(&self) -> Selection {
+        Selection::Active(self.row_of(self.snapshot.active).unwrap_or(0))
+    }
+
+    /// The row that shows the node `id`.
+    fn row_of(&self, id: NodeId) -> Option<usize> {
+        self.rows.iter().position(|row| self.id_of(row) == Some(id))
     }
 
     pub(crate) fn move_selection(&mut self, down: bool) {
         let last = self.rows.len().saturating_sub(1);
-        self.selected = if down {
-            (self.selected + 1).min(last)
+        let row = self.selection.row();
+        self.selection = Selection::Chosen(if down {
+            (row + 1).min(last)
         } else {
-            self.selected.saturating_sub(1)
-        };
+            row.saturating_sub(1)
+        });
     }
 
     /// The node the overlay's selection is on.
     pub(crate) fn selected_node(&self) -> Option<&TreeNode> {
         self.rows
-            .get(self.selected)
+            .get(self.selection.row())
             .and_then(|row| self.snapshot.nodes.get(row.node))
     }
 
@@ -251,7 +307,7 @@ impl TreeModel {
     /// active end is the ember, or `heat` while it glows after a move.
     pub(crate) fn breadcrumb(&self, width: u16, palette: Palette, heat: Option<u8>) -> Line {
         let end = heat.map_or_else(|| palette.style(Role::Accent), |level| palette.heat(level));
-        let crumbs = &self.crumbs;
+        let crumbs = self.crumbs.labels();
         let Some((active, _)) = crumbs.last() else {
             return Line::new();
         };
@@ -302,7 +358,7 @@ impl TreeModel {
         let Some(node) = self.snapshot.nodes.get(row.node) else {
             return Line::new();
         };
-        let selected = index == self.selected;
+        let selected = index == self.selection.row();
         let active = node.id == self.snapshot.active;
         let mut line = if selected {
             Line::styled("▸ ", palette.style(Role::Hot))
@@ -392,7 +448,8 @@ impl TreeModel {
         let footer = if h >= 6 { 2 } else { u16::from(h >= 3) };
         let list_h = h.saturating_sub(list_top + footer).max(1);
         let start = self
-            .selected
+            .selection
+            .row()
             .saturating_sub(usize::from(list_h) / 2)
             .min(rows.len().saturating_sub(usize::from(list_h)));
         let columns = self.columns;
@@ -575,6 +632,46 @@ mod tests {
         assert!(
             model.breadcrumb(3, palette(), None).width() <= 3,
             "and it is cut rather than overflow"
+        );
+    }
+
+    fn moved_on(active: u64) -> TreeSnapshot {
+        TreeSnapshot {
+            nodes: vec![
+                node(1, None, "start", 1, 0),
+                node(2, Some(1), "plan", 2, 0),
+                node(3, Some(2), "try a", 3, 6_200),
+                node(4, Some(2), "try b", 3, 0),
+                node(5, Some(1), "side idea", 2, 900),
+                node(6, Some(1), "plan again", 2, 0),
+            ],
+            active: NodeId(active),
+        }
+    }
+
+    #[test]
+    fn a_selection_nobody_moved_follows_the_active_node_into_a_new_snapshot() {
+        let mut model = sample();
+        model.select_active();
+        model.set(moved_on(6));
+        assert_eq!(
+            model.selected_id(),
+            Some(NodeId(6)),
+            "the overlay was opened before the run's snapshot came: it is on the new turn, not the old one"
+        );
+    }
+
+    #[test]
+    fn a_selection_the_person_moved_stays_on_its_node_in_a_new_snapshot() {
+        let mut model = sample();
+        model.select_active();
+        model.move_selection(false);
+        let chosen = model.selected_id();
+        model.set(moved_on(6));
+        assert_eq!(
+            (chosen, model.selected_id()),
+            (Some(NodeId(3)), Some(NodeId(3))),
+            "a row the person chose is kept, whatever became active"
         );
     }
 

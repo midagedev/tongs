@@ -1,0 +1,1388 @@
+//! The UI's phase, as one value.
+//!
+//! Whether a turn runs, what it is doing, who has the keys and which overlay is up is [`Mode`] and nothing else: the
+//! status rule, the hint row, the composer's prompt and cursor, the clock's pace and every key read it with one
+//! `match`, and every change of phase is one of the transitions here, a function from the mode and what happened to
+//! the next mode. So the combinations the screen has no way to show cannot be written down:
+//!
+//! - a stop asked for, a wait, a tool call's card, a running tool, a thought or a queued message with no turn running:
+//!   each lives in [`Run`];
+//! - an edit of an earlier turn's message under a turn that runs: [`Compose::Branch`] lives in [`Mode::Idle`], and a
+//!   turn that begins ends it; a past turn drawn again from the journal starts nothing, so [`Source::Restored`] holds
+//!   the edit until that turn is drawn;
+//! - a fork rule owed its echo by a turn that was only drawn again: [`Echo`] lives in [`Source::Live`];
+//! - a wait, a stop and a card at once: a free turn is at one [`Stage`], and a card is the other [`Activity`];
+//! - the tree or the session list over a card, or a card's whole view without the card: [`Activity::Deciding`] holds
+//!   the card with its [`CardView`] and has no [`Overlay`].
+//!
+//! ```text
+//!             submit, begin                     ask                       key (decided)
+//!   Idle ──────────────────▶ Running · Free ─────────▶ Running · Deciding ──────────▶ Running · Free
+//!   │ ▲                       ▲   wait, output, tool_done, interrupt: its Stage      │ interrupt, key (stop):
+//!   │ │ without_edit,         │ submit (the branch), begin (the edit ends),         │   Free · Stopping
+//!   │ │ resumed, end          │ restore (the edit is held until the turn is drawn)  │
+//!   ▼ │ key (tree `e`)        │      end (the turn's end, a refusal), from any Running: Idle
+//!   Idle · Branch ────────────┘
+//! ```
+
+use std::mem;
+
+use super::Reuse;
+use crate::approval::{Approval, CardView, Response};
+use crate::cards::MoveRead;
+use crate::event::{Mono, NodeId, Price, Tokens, WaitKind};
+use crate::msg::{Effect, Key, KeyCode};
+use crate::sessions::SessionsModel;
+use crate::stream::Stream;
+use crate::style::Palette;
+use crate::tree::TreeModel;
+
+/// What the UI is doing.
+#[derive(Debug)]
+pub(crate) enum Mode {
+    /// No turn runs: the composer holds the person's next message.
+    Idle {
+        /// What sending it does.
+        compose: Compose,
+        /// The overlay up over the screen.
+        overlay: Overlay,
+    },
+    /// A turn runs.
+    Running(Box<Run>),
+}
+
+impl Default for Mode {
+    /// The first frame's mode: nothing runs, nothing is open.
+    fn default() -> Mode {
+        Mode::Idle {
+            compose: Compose::Message,
+            overlay: Overlay::Closed,
+        }
+    }
+}
+
+/// What sending the composer's text does while no turn runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Compose {
+    /// It sends a new message.
+    Message,
+    /// It sends an earlier turn's message, edited, as a branch from before that turn.
+    Branch(Editing),
+}
+
+/// The person is editing the message that opened an earlier turn; sending it makes a branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Editing {
+    /// The node whose prompt is being edited.
+    pub(crate) node: NodeId,
+    /// The turn the new branch starts after (the node's parent's turn; 0 at the root).
+    pub(crate) from_turn: u32,
+    /// Tokens the new branch shares with the old path; `None` when no count covers the parent.
+    pub(crate) shares: Option<Tokens>,
+    /// What moving to the branch point costs.
+    pub(crate) price: Price,
+}
+
+impl Editing {
+    /// The edit of the tree's selected turn's message, with that message; `None` when no node is selected or the
+    /// selected one was not opened by a message.
+    fn selected(tree: &TreeModel) -> Option<(Editing, String)> {
+        let node = tree.selected_node()?;
+        let prompt = node.prompt.clone()?;
+        let parent = tree.parent_of(node);
+        let editing = Editing {
+            node: node.id,
+            from_turn: parent.map_or(0, |parent| parent.turn),
+            shares: parent.map_or(Some(Tokens(0)), |parent| parent.tokens),
+            // Branching from the very start shares nothing, so there is nothing to re-read.
+            price: parent.map_or(
+                Price {
+                    reread: Some(Tokens(0)),
+                    seconds: None,
+                },
+                |parent| parent.price,
+            ),
+        };
+        Some((editing, prompt))
+    }
+}
+
+/// A full-screen overlay on the alternate screen: one the person opened, or the session list the core sent.
+#[derive(Debug)]
+pub(crate) enum Overlay {
+    /// None is up: the inline screen.
+    Closed,
+    /// The conversation tree with prices.
+    Tree,
+    /// The saved sessions.
+    Sessions(SessionsModel),
+}
+
+/// What a key did on the overlay up.
+enum Browsed {
+    /// No overlay is up: the key is the composer's.
+    Composer,
+    /// What the overlay did with it.
+    Effects(Vec<Effect>),
+    /// `e` on the tree: edit the selected turn's message.
+    Edit,
+}
+
+impl Overlay {
+    /// A key on the overlay up, and the overlay after it: arrows (and `j`, `k`) move, Enter goes to the selected node
+    /// or session and closes, `e` on the tree asks to edit the selected turn's message, Esc, `q`, Ctrl-C, Ctrl-T and
+    /// Ctrl-O close. With none up the key is the composer's.
+    fn key(self, tree: &mut TreeModel, key: Key) -> (Overlay, Browsed) {
+        let close = matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+            || (key.mods.ctrl && matches!(key.code, KeyCode::Char('c' | 't' | 'o')));
+        let (up, down) = (
+            matches!(key.code, KeyCode::Up | KeyCode::Char('k')),
+            matches!(key.code, KeyCode::Down | KeyCode::Char('j')),
+        );
+        let gone = match self {
+            Overlay::Closed => return (Overlay::Closed, Browsed::Composer),
+            Overlay::Tree | Overlay::Sessions(_) if close => Vec::new(),
+            Overlay::Tree if up || down => {
+                tree.move_selection(down);
+                return (Overlay::Tree, Browsed::Effects(Vec::new()));
+            }
+            Overlay::Tree if key.code == KeyCode::Enter => tree
+                .selected_id()
+                .map(|node| Effect::SwitchTo { node })
+                .into_iter()
+                .collect(),
+            Overlay::Tree if key.code == KeyCode::Char('e') => {
+                return (Overlay::Tree, Browsed::Edit);
+            }
+            Overlay::Sessions(mut list) if up || down => {
+                list.move_selection(down);
+                return (Overlay::Sessions(list), Browsed::Effects(Vec::new()));
+            }
+            Overlay::Sessions(list) if key.code == KeyCode::Enter => list
+                .selected_id()
+                .map(|session| Effect::Resume { session })
+                .into_iter()
+                .collect(),
+            open @ (Overlay::Tree | Overlay::Sessions(_)) => {
+                return (open, Browsed::Effects(Vec::new()));
+            }
+        };
+        (Overlay::Closed, Browsed::Effects(gone))
+    }
+}
+
+/// Where a key went.
+#[derive(Debug)]
+pub(crate) enum Keyed {
+    /// To the composer: no overlay is up and no card waits.
+    Composer,
+    /// An overlay or the card took it; what the runtime must do about it.
+    Effects(Vec<Effect>),
+    /// `e` on the tree with no turn running: the edit began, and the composer takes the turn's message.
+    Edit {
+        /// The message.
+        prompt: String,
+    },
+}
+
+/// A running turn: what it is doing, what is alive in the live region, and what it keeps for its end.
+#[derive(Debug)]
+pub(crate) struct Run {
+    /// When it began.
+    pub(crate) since: Mono,
+    /// What it is doing, and who has the keys.
+    pub(crate) activity: Activity,
+    /// Reasoning in progress: the thinking row.
+    pub(crate) reasoning: Option<Reasoning>,
+    /// Tool calls running: their rows.
+    pub(crate) tools: Vec<RunningTool>,
+    /// Messages sent while it runs, in order: each goes when the turn before it ends.
+    pub(crate) queued: Vec<String>,
+    /// The last request's counts, for the one meter at its end; `None` when that request came without counts.
+    pub(crate) usage: Option<Reuse>,
+    /// Requests it has reported usage for.
+    pub(crate) requests: u32,
+    /// What its first request re-read after a move, for the row under its meter; its end (its meter, or a refusal
+    /// row) always takes it.
+    pub(crate) read: Option<MoveRead>,
+    /// Its answer so far, for a copy.
+    pub(crate) answer: String,
+    /// Whether it runs now or is a past turn drawn again, and what that leaves for its end.
+    pub(crate) source: Source,
+}
+
+impl Run {
+    /// A turn that begins at `now` from `source`, under `overlay` (one the person had open stays open).
+    pub(crate) fn new(now: Mono, overlay: Overlay, source: Source) -> Run {
+        Run {
+            since: now,
+            activity: Activity::Free {
+                stage: Stage::Working,
+                overlay,
+            },
+            reasoning: None,
+            tools: Vec::new(),
+            queued: Vec::new(),
+            usage: None,
+            requests: 0,
+            read: None,
+            answer: String::new(),
+            source,
+        }
+    }
+
+    /// The card waiting for the person, and how it is shown.
+    pub(crate) const fn card(&self) -> Option<(&Approval, CardView)> {
+        match &self.activity {
+            Activity::Deciding { card, view } => Some((card, *view)),
+            Activity::Free { .. } => None,
+        }
+    }
+
+    /// The person asks the turn to stop: see [`Activity::interrupt`].
+    pub(crate) fn interrupt(&mut self) {
+        self.activity = mem::take(&mut self.activity).interrupt();
+    }
+
+    /// Which live row carries the ember, `tail` being the streaming message: a running tool's, else the thinking
+    /// row, else the tail's cursor, else the status rule's own indicator.
+    pub(crate) fn ember(&self, tail: &Stream) -> Ember {
+        if !self.tools.is_empty() {
+            Ember::Tool
+        } else if self.reasoning.is_some() {
+            Ember::Thought
+        } else if !tail.shown().is_empty() {
+            Ember::Tail
+        } else {
+            Ember::Status
+        }
+    }
+
+    /// The clock reads `now`: a card arming arms once it has been up long enough.
+    pub(crate) fn tick(&mut self, now: Mono) {
+        match &mut self.activity {
+            Activity::Deciding { card, .. } => card.tick(now),
+            Activity::Free { .. } => {}
+        }
+    }
+}
+
+/// The live row that carries a running turn's ember: one ember is on screen at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ember {
+    /// A running tool's row.
+    Tool,
+    /// The thinking row.
+    Thought,
+    /// The streaming tail's cursor.
+    Tail,
+    /// The run's own indicator on the status rule: none of the others is up (before the first token, between
+    /// requests).
+    Status,
+}
+
+/// Reasoning in progress: only its last line is ever shown.
+#[derive(Debug)]
+pub(crate) struct Reasoning {
+    /// When the first of it arrived.
+    pub(crate) since: Mono,
+    /// The line being written.
+    pub(crate) current: String,
+    /// Lines that ended with content.
+    pub(crate) done: usize,
+    /// The last of those.
+    pub(crate) last_done: String,
+}
+
+const REASONING_LINE_CAP: usize = 4096;
+
+impl Reasoning {
+    fn new(since: Mono) -> Reasoning {
+        Reasoning {
+            since,
+            current: String::new(),
+            done: 0,
+            last_done: String::new(),
+        }
+    }
+
+    fn push(&mut self, text: &str) {
+        for (index, part) in text.split('\n').enumerate() {
+            if index > 0 {
+                if self.current.trim().is_empty() {
+                    self.current.clear();
+                } else {
+                    self.done += 1;
+                    self.last_done = mem::take(&mut self.current);
+                }
+            }
+            self.current.push_str(part);
+        }
+        if self.current.len() > REASONING_LINE_CAP {
+            let mut cut = self.current.len() - REASONING_LINE_CAP;
+            while !self.current.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.current.drain(..cut);
+        }
+    }
+
+    /// The line to show: the one being written, or the last that ended.
+    pub(crate) fn shown(&self) -> &str {
+        if self.current.trim().is_empty() {
+            self.last_done.trim()
+        } else {
+            self.current.trim()
+        }
+    }
+
+    pub(crate) fn lines(&self) -> usize {
+        self.done + usize::from(!self.current.trim().is_empty())
+    }
+}
+
+/// A tool call running.
+#[derive(Debug)]
+pub(crate) struct RunningTool {
+    pub(crate) id: u64,
+    pub(crate) name: String,
+    pub(crate) command: Option<String>,
+    pub(crate) since: Mono,
+}
+
+/// What a running turn is doing, and who has the keys.
+#[derive(Debug)]
+pub(crate) enum Activity {
+    /// The person is free: the composer, or an overlay they opened, has the keys.
+    Free {
+        /// What the turn is at.
+        stage: Stage,
+        /// The overlay up over the screen.
+        overlay: Overlay,
+    },
+    /// A tool call waits for the person's decision: its card has the keys, and nothing goes over it but its own
+    /// whole view.
+    Deciding {
+        /// The call.
+        card: Approval,
+        /// How it is shown.
+        view: CardView,
+    },
+}
+
+impl Default for Activity {
+    /// A turn that has just begun: working, nothing open.
+    fn default() -> Activity {
+        Activity::Free {
+            stage: Stage::Working,
+            overlay: Overlay::Closed,
+        }
+    }
+}
+
+/// Whether a tool call's card is up after the call asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// The card is up and has the keys.
+    Shown,
+    /// A stop was on its way: the core cancels the call it asked about, so no card shows.
+    Dropped,
+}
+
+/// Whether an overlay opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Opened {
+    /// It is up.
+    Open,
+    /// A card waits for the person and keeps the keys: it did not open.
+    Refused,
+}
+
+impl Activity {
+    /// A change of a free turn's stage; a card waiting for the person stays as it is, whatever the core waits on
+    /// or the model sends.
+    fn stage(self, step: impl FnOnce(Stage) -> Stage) -> Activity {
+        match self {
+            Activity::Free { stage, overlay } => Activity::Free {
+                stage: step(stage),
+                overlay,
+            },
+            deciding @ Activity::Deciding { .. } => deciding,
+        }
+    }
+
+    /// A tool call asks for the person's decision. Its card takes the keys, and an overlay that was up closes so the
+    /// decision is in view; a card already up gives way to the newer. A stop on its way drops it: the core cancels
+    /// the call it asked about.
+    fn ask(self, card: Approval) -> (Activity, Asked) {
+        match self {
+            Activity::Free {
+                stage: Stage::Working | Stage::Waiting { .. },
+                overlay: Overlay::Closed | Overlay::Tree | Overlay::Sessions(_),
+            }
+            | Activity::Deciding { .. } => (
+                Activity::Deciding {
+                    card,
+                    view: CardView::Inline,
+                },
+                Asked::Shown,
+            ),
+            stopping @ Activity::Free {
+                stage: Stage::Stopping,
+                ..
+            } => (stopping, Asked::Dropped),
+        }
+    }
+
+    /// A key while the turn runs. A card waiting for the person takes it: a decision takes the card and the turn
+    /// works on with nothing open, a stop is [`Activity::interrupt`]. Otherwise it is the overlay's, or the
+    /// composer's; `e` on the tree starts no edit, as a branch starts from a finished turn.
+    fn key(
+        self,
+        key: Key,
+        tree: &mut TreeModel,
+        screen: (u16, u16),
+        palette: Palette,
+    ) -> (Activity, Keyed) {
+        match self {
+            Activity::Free { stage, overlay } => {
+                let (overlay, browsed) = overlay.key(tree, key);
+                let keyed = match browsed {
+                    Browsed::Composer => Keyed::Composer,
+                    Browsed::Effects(effects) => Keyed::Effects(effects),
+                    Browsed::Edit => Keyed::Effects(Vec::new()),
+                };
+                (Activity::Free { stage, overlay }, keyed)
+            }
+            Activity::Deciding { mut card, mut view } => {
+                match card.respond(&mut view, key, screen, palette) {
+                    Response::Kept => (
+                        Activity::Deciding { card, view },
+                        Keyed::Effects(Vec::new()),
+                    ),
+                    Response::Decided(decision) => (
+                        Activity::default(),
+                        Keyed::Effects(vec![Effect::Decide {
+                            id: card.id,
+                            decision,
+                        }]),
+                    ),
+                    Response::Stop => (
+                        Activity::Deciding { card, view }.interrupt(),
+                        Keyed::Effects(vec![Effect::Interrupt]),
+                    ),
+                }
+            }
+        }
+    }
+
+    /// The overlay `overlay` opens over the screen or over another overlay; a card waiting for the person keeps the
+    /// keys, and it does not open.
+    fn open(self, overlay: Overlay) -> (Activity, Opened) {
+        match self {
+            Activity::Free { stage, overlay: _ } => {
+                (Activity::Free { stage, overlay }, Opened::Open)
+            }
+            deciding @ Activity::Deciding { .. } => (deciding, Opened::Refused),
+        }
+    }
+
+    /// The person asks the turn to stop. A card waiting for them goes (the core cancels the call it asked about) and
+    /// with it its whole view.
+    fn interrupt(self) -> Activity {
+        match self {
+            Activity::Free { overlay, .. } => Activity::Free {
+                stage: Stage::Stopping,
+                overlay,
+            },
+            Activity::Deciding { .. } => Activity::Free {
+                stage: Stage::Stopping,
+                overlay: Overlay::Closed,
+            },
+        }
+    }
+
+    /// The overlay the turn leaves open when it ends: the person's own stays; a card's whole view goes with the
+    /// card.
+    fn into_overlay(self) -> Overlay {
+        match self {
+            Activity::Free { overlay, .. } => overlay,
+            Activity::Deciding { .. } => Overlay::Closed,
+        }
+    }
+
+    /// Whether the person asked the turn to stop.
+    pub(crate) const fn stopping(&self) -> bool {
+        match self {
+            Activity::Free {
+                stage: Stage::Stopping,
+                ..
+            } => true,
+            Activity::Free {
+                stage: Stage::Working | Stage::Waiting { .. },
+                ..
+            }
+            | Activity::Deciding { .. } => false,
+        }
+    }
+}
+
+/// Where a free turn is.
+#[derive(Debug)]
+pub(crate) enum Stage {
+    /// Nothing in particular is awaited.
+    Working,
+    /// The core said what the turn waits for.
+    Waiting {
+        /// What for.
+        kind: WaitKind,
+        /// When the wait began, on the UI's clock.
+        since: Mono,
+    },
+    /// The person asked the turn to stop; the core has not ended it yet.
+    Stopping,
+}
+
+impl Stage {
+    /// The core says the turn waits for `kind` since `since`; a stop on its way stays.
+    fn wait(self, kind: WaitKind, since: Mono) -> Stage {
+        match self {
+            Stage::Working | Stage::Waiting { .. } => Stage::Waiting { kind, since },
+            Stage::Stopping => Stage::Stopping,
+        }
+    }
+
+    /// The core says the wait is over.
+    fn wait_ended(self) -> Stage {
+        match self {
+            Stage::Working | Stage::Waiting { .. } => Stage::Working,
+            Stage::Stopping => Stage::Stopping,
+        }
+    }
+
+    /// The model produced something: a wait for the first token, the engine or a retry is over; a running tool's is
+    /// not.
+    fn output(self) -> Stage {
+        match self {
+            Stage::Waiting {
+                kind: WaitKind::FirstToken | WaitKind::Engine { .. } | WaitKind::Retry { .. },
+                ..
+            }
+            | Stage::Working => Stage::Working,
+            waiting @ Stage::Waiting {
+                kind: WaitKind::Tool { .. },
+                ..
+            } => waiting,
+            Stage::Stopping => Stage::Stopping,
+        }
+    }
+
+    /// A tool call finished: whatever the turn waited on, it waits no more.
+    fn tool_done(self) -> Stage {
+        match self {
+            Stage::Working | Stage::Waiting { .. } => Stage::Working,
+            Stage::Stopping => Stage::Stopping,
+        }
+    }
+}
+
+/// A fork rule this UI drew for its own run (an edit sent as a branch): the core's fork event for it draws nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Echo {
+    /// The core's fork event from `from_turn` is the drawn rule's echo.
+    Owed {
+        /// The turn the drawn rule branches from.
+        from_turn: u32,
+    },
+    /// No echo is owed: every fork event is drawn.
+    Settled,
+}
+
+/// Whether a fork event's rule is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rule {
+    /// It is the echo of a rule already drawn: nothing more.
+    Drawn,
+    /// A fork the person did not start here: its rule is drawn now.
+    Draw,
+}
+
+impl Echo {
+    /// The core forked from `from_turn`. Any fork event settles the echo: one from another turn means the drawn one
+    /// will not come, and the next is drawn.
+    fn fork(self, from_turn: u32) -> (Echo, Rule) {
+        match self {
+            Echo::Owed { from_turn: drawn } if drawn == from_turn => (Echo::Settled, Rule::Drawn),
+            Echo::Owed { .. } | Echo::Settled => (Echo::Settled, Rule::Draw),
+        }
+    }
+}
+
+/// How a running turn came to be on screen, and what that leaves for its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// It runs now: a send, a retry, a run the core began. An edit in progress ended when it began.
+    Live {
+        /// A fork rule this UI drew for it, whose echo from the core draws nothing.
+        echo: Echo,
+    },
+    /// A past turn of the journal drawn again (a reopened transcript, the path a switch went to). Nothing runs and
+    /// this UI drew no fork rule for it, so it owes no echo; an edit in progress is still the person's, and comes back
+    /// when the turn is drawn.
+    Restored {
+        /// What sending the composer's text does once the turn is drawn.
+        compose: Compose,
+    },
+}
+
+impl Source {
+    /// The core forked from `from_turn`: whether its rule is still to draw. A restored turn owes no echo, so every
+    /// fork is drawn.
+    fn fork(self, from_turn: u32) -> (Source, Rule) {
+        match self {
+            Source::Live { echo } => {
+                let (echo, rule) = echo.fork(from_turn);
+                (Source::Live { echo }, rule)
+            }
+            restored @ Source::Restored { .. } => (restored, Rule::Draw),
+        }
+    }
+
+    /// Another session opened: a fork rule drawn for this one is owed no echo, and an edit of this one's turn ends.
+    const fn resumed(self) -> Source {
+        match self {
+            Source::Live { echo: _ } => Source::Live {
+                echo: Echo::Settled,
+            },
+            Source::Restored { compose: _ } => Source::Restored {
+                compose: Compose::Message,
+            },
+        }
+    }
+
+    /// What sending does once the turn ends: a new message after a turn that ran (its start ended any edit); the edit
+    /// a restored turn was drawn over.
+    const fn compose(self) -> Compose {
+        match self {
+            Source::Live { echo: _ } => Compose::Message,
+            Source::Restored { compose } => compose,
+        }
+    }
+}
+
+/// What a turn's end leaves to draw.
+#[derive(Debug)]
+pub(crate) enum Ending {
+    /// No turn ran: nothing ended.
+    Nothing,
+    /// A turn ended.
+    Ran(Box<Finished>),
+}
+
+/// A turn that ended: what it leaves to draw and to hand on.
+#[derive(Debug)]
+pub(crate) struct Finished {
+    pub(crate) since: Mono,
+    pub(crate) reasoning: Option<Reasoning>,
+    pub(crate) tools: Vec<RunningTool>,
+    pub(crate) queued: Vec<String>,
+    pub(crate) usage: Option<Reuse>,
+    pub(crate) requests: u32,
+    pub(crate) read: Option<MoveRead>,
+    pub(crate) answer: String,
+}
+
+/// What the person's send did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sent {
+    /// A turn runs: the text waits behind it, in view under the composer, and goes when the turn ends.
+    Queued,
+    /// No turn ran: the text starts one, as `compose` said (a new message, or the edit's branch).
+    Started(Compose),
+}
+
+impl Mode {
+    /// Idle under `overlay`, sending a new message.
+    pub(crate) const fn idle(overlay: Overlay) -> Mode {
+        Mode::Idle {
+            compose: Compose::Message,
+            overlay,
+        }
+    }
+
+    /// The person starts editing an earlier turn's message from the tree: the tree closes.
+    pub(crate) const fn branch(editing: Editing) -> Mode {
+        Mode::Idle {
+            compose: Compose::Branch(editing),
+            overlay: Overlay::Closed,
+        }
+    }
+
+    /// The running turn, one begun at `now` when none runs (the core said a turn started, or sent what only a turn
+    /// has). An edit in progress ends, its text left in the composer as a plain draft; an open overlay stays open.
+    fn into_run(self, now: Mono) -> Box<Run> {
+        match self {
+            Mode::Running(run) => run,
+            Mode::Idle {
+                compose: Compose::Message | Compose::Branch(_),
+                overlay,
+            } => Box::new(Run::new(
+                now,
+                overlay,
+                Source::Live {
+                    echo: Echo::Settled,
+                },
+            )),
+        }
+    }
+
+    /// A turn begins, or goes on: see [`Mode::into_run`].
+    pub(crate) fn begin(self, now: Mono) -> Mode {
+        Mode::Running(self.into_run(now))
+    }
+
+    /// A past turn is drawn again from the journal at `now`. Nothing starts: an edit in progress is held by the
+    /// restored turn and comes back at its end; an open overlay stays open. Over a running turn it is that turn going
+    /// on, as any turn-scoped event is.
+    pub(crate) fn restore(self, now: Mono) -> Mode {
+        match self {
+            Mode::Idle { compose, overlay } => Mode::Running(Box::new(Run::new(
+                now,
+                overlay,
+                Source::Restored { compose },
+            ))),
+            running @ Mode::Running(_) => running,
+        }
+    }
+
+    /// The person sends `text`. With no turn running it starts one at `now`, as the composer says: a new message, or
+    /// the edit's branch, whose fork rule this UI draws now and whose echo from the core it then owes. While a turn
+    /// runs the text is queued behind it.
+    pub(crate) fn submit(self, text: &str, now: Mono) -> (Mode, Sent) {
+        match self {
+            Mode::Idle { compose, overlay } => {
+                let echo = match compose {
+                    Compose::Message => Echo::Settled,
+                    Compose::Branch(editing) => Echo::Owed {
+                        from_turn: editing.from_turn,
+                    },
+                };
+                let run = Run::new(now, overlay, Source::Live { echo });
+                (Mode::Running(Box::new(run)), Sent::Started(compose))
+            }
+            Mode::Running(mut run) => {
+                run.queued.push(text.to_owned());
+                (Mode::Running(run), Sent::Queued)
+            }
+        }
+    }
+
+    /// A key the mode routes: to the card waiting for the person, to the overlay up, or to the composer. `e` on the
+    /// tree with no turn running starts the edit of the selected turn's message and closes the tree (the bell when
+    /// that turn was not opened by a message); while a turn runs it does nothing.
+    pub(crate) fn key(
+        self,
+        key: Key,
+        tree: &mut TreeModel,
+        screen: (u16, u16),
+        palette: Palette,
+    ) -> (Mode, Keyed) {
+        match self {
+            Mode::Idle { compose, overlay } => match overlay.key(tree, key) {
+                (overlay, Browsed::Composer) => (Mode::Idle { compose, overlay }, Keyed::Composer),
+                (overlay, Browsed::Effects(effects)) => {
+                    (Mode::Idle { compose, overlay }, Keyed::Effects(effects))
+                }
+                (overlay, Browsed::Edit) => match Editing::selected(tree) {
+                    Some((editing, prompt)) => (Mode::branch(editing), Keyed::Edit { prompt }),
+                    None => (
+                        Mode::Idle { compose, overlay },
+                        Keyed::Effects(vec![Effect::Bell]),
+                    ),
+                },
+            },
+            Mode::Running(mut run) => {
+                let (activity, keyed) =
+                    mem::take(&mut run.activity).key(key, tree, screen, palette);
+                run.activity = activity;
+                (Mode::Running(run), keyed)
+            }
+        }
+    }
+
+    /// More of the answer's text: output, so a wait for it ends.
+    pub(crate) fn text(self, text: &str, now: Mono) -> Mode {
+        let mut run = self.into_run(now);
+        run.activity = mem::take(&mut run.activity).stage(Stage::output);
+        run.answer.push_str(text);
+        Mode::Running(run)
+    }
+
+    /// More reasoning: output too; the thinking row opens if it was not.
+    pub(crate) fn thought(self, text: &str, now: Mono) -> Mode {
+        let mut run = self.into_run(now);
+        run.activity = mem::take(&mut run.activity).stage(Stage::output);
+        run.reasoning
+            .get_or_insert_with(|| Reasoning::new(now))
+            .push(text);
+        Mode::Running(run)
+    }
+
+    /// A tool call starts: output too; its row runs.
+    pub(crate) fn tool_started(self, tool: RunningTool, now: Mono) -> Mode {
+        let mut run = self.into_run(now);
+        run.activity = mem::take(&mut run.activity).stage(Stage::output);
+        run.tools.push(tool);
+        Mode::Running(run)
+    }
+
+    /// A tool call ended: its row, when it had one running, and the turn waits no more.
+    pub(crate) fn tool_finished(self, id: u64) -> (Mode, Option<RunningTool>) {
+        match self {
+            idle @ Mode::Idle { .. } => (idle, None),
+            Mode::Running(mut run) => {
+                let tool = run
+                    .tools
+                    .iter()
+                    .position(|tool| tool.id == id)
+                    .map(|at| run.tools.remove(at));
+                run.activity = mem::take(&mut run.activity).stage(Stage::tool_done);
+                (Mode::Running(run), tool)
+            }
+        }
+    }
+
+    /// The core says the turn waits for `kind` since `since`: a turn begins if none runs, as for anything else only a
+    /// turn has.
+    pub(crate) fn wait(self, kind: WaitKind, since: Mono, now: Mono) -> Mode {
+        let mut run = self.into_run(now);
+        run.activity = mem::take(&mut run.activity).stage(|stage| stage.wait(kind, since));
+        Mode::Running(run)
+    }
+
+    /// The core says the wait is over; outside a turn there is none.
+    pub(crate) fn wait_ended(self) -> Mode {
+        match self {
+            idle @ Mode::Idle { .. } => idle,
+            Mode::Running(mut run) => {
+                run.activity = mem::take(&mut run.activity).stage(Stage::wait_ended);
+                Mode::Running(run)
+            }
+        }
+    }
+
+    /// A tool call asks for the person's decision: see [`Activity::ask`].
+    pub(crate) fn ask(self, card: Approval, now: Mono) -> (Mode, Asked) {
+        let mut run = self.into_run(now);
+        let (activity, asked) = mem::take(&mut run.activity).ask(card);
+        run.activity = activity;
+        (Mode::Running(run), asked)
+    }
+
+    /// The core forked from `from_turn`: whether its rule is still to draw. Outside a turn every fork is drawn.
+    pub(crate) fn fork(self, from_turn: u32) -> (Mode, Rule) {
+        match self {
+            idle @ Mode::Idle { .. } => (idle, Rule::Draw),
+            Mode::Running(mut run) => {
+                let (source, rule) = run.source.fork(from_turn);
+                run.source = source;
+                (Mode::Running(run), rule)
+            }
+        }
+    }
+
+    /// The overlay `overlay` opens: over the inline screen or over another overlay, whether a turn runs or not. A card
+    /// waiting for the person keeps the keys, and the overlay does not open.
+    pub(crate) fn open(self, overlay: Overlay) -> (Mode, Opened) {
+        match self {
+            Mode::Idle {
+                compose,
+                overlay: _,
+            } => (Mode::Idle { compose, overlay }, Opened::Open),
+            Mode::Running(mut run) => {
+                let (activity, opened) = mem::take(&mut run.activity).open(overlay);
+                run.activity = activity;
+                (Mode::Running(run), opened)
+            }
+        }
+    }
+
+    /// The edit ends without being sent: the person left it. The composer's text is the caller's to clear.
+    pub(crate) fn without_edit(self) -> Mode {
+        match self {
+            Mode::Idle {
+                compose: Compose::Message | Compose::Branch(_),
+                overlay,
+            } => Mode::idle(overlay),
+            running @ Mode::Running(_) => running,
+        }
+    }
+
+    /// Another session opened: an edit of this one's turn ends, and a fork rule drawn for this one is owed no echo.
+    pub(crate) fn resumed(self) -> Mode {
+        match self {
+            idle @ Mode::Idle { .. } => idle.without_edit(),
+            Mode::Running(mut run) => {
+                run.source = run.source.resumed();
+                Mode::Running(run)
+            }
+        }
+    }
+
+    /// The turn ends (its end, or a refusal): the mode after it and what it leaves to draw. The mode is idle under the
+    /// overlay the turn leaves open, sending a new message, or the edit a restored turn held.
+    pub(crate) fn end(self) -> (Mode, Ending) {
+        match self {
+            idle @ Mode::Idle { .. } => (idle, Ending::Nothing),
+            Mode::Running(run) => {
+                let Run {
+                    since,
+                    activity,
+                    reasoning,
+                    tools,
+                    queued,
+                    usage,
+                    requests,
+                    read,
+                    answer,
+                    source,
+                } = *run;
+                let idle = Mode::Idle {
+                    compose: source.compose(),
+                    overlay: activity.into_overlay(),
+                };
+                let finished = Finished {
+                    since,
+                    reasoning,
+                    tools,
+                    queued,
+                    usage,
+                    requests,
+                    read,
+                    answer,
+                };
+                (idle, Ending::Ran(Box::new(finished)))
+            }
+        }
+    }
+
+    /// The running turn, when one runs.
+    pub(crate) fn run(&self) -> Option<&Run> {
+        match self {
+            Mode::Running(run) => Some(run),
+            Mode::Idle { .. } => None,
+        }
+    }
+
+    /// The overlay slot: the overlay up, or `Closed`; `None` while a card waits for the person (nothing goes over it).
+    pub(crate) fn overlay(&self) -> Option<&Overlay> {
+        match self {
+            Mode::Idle { overlay, .. } => Some(overlay),
+            Mode::Running(run) => match &run.activity {
+                Activity::Free { overlay, .. } => Some(overlay),
+                Activity::Deciding { .. } => None,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::approval::ARM_MS;
+    use crate::event::Ask;
+    use crate::style::{Depth, Theme};
+
+    fn card(id: u64) -> Approval {
+        Approval::new(
+            id,
+            "shell".to_owned(),
+            Ask::Other {
+                summary: "x".to_owned(),
+            },
+            None,
+            Mono(0),
+        )
+    }
+
+    fn editing() -> Editing {
+        Editing {
+            node: NodeId(2),
+            from_turn: 1,
+            shares: None,
+            price: Price::default(),
+        }
+    }
+
+    fn activity(mode: &Mode) -> &Activity {
+        match mode {
+            Mode::Running(run) => &run.activity,
+            Mode::Idle { .. } => panic!("a turn runs in {mode:?}"),
+        }
+    }
+
+    fn running() -> Mode {
+        Mode::default().begin(Mono(0))
+    }
+
+    /// A key routed by the mode, on an 80 by 24 screen with an empty tree.
+    fn key(mode: Mode, key: Key) -> (Mode, Keyed) {
+        let palette = Palette::new(Theme::Dark, Depth::Ansi16);
+        mode.key(key, &mut TreeModel::default(), (80, 24), palette)
+    }
+
+    /// What Enter sends while no turn runs; `None` while one does.
+    fn compose(mode: &Mode) -> Option<Compose> {
+        match mode {
+            Mode::Idle { compose, .. } => Some(*compose),
+            Mode::Running(_) => None,
+        }
+    }
+
+    /// The running turn's card, armed: the clock read `ARM_MS` after it showed.
+    fn armed(mode: Mode) -> Mode {
+        let Mode::Running(mut run) = mode else {
+            panic!("a turn runs in {mode:?}");
+        };
+        run.tick(Mono(ARM_MS));
+        Mode::Running(run)
+    }
+
+    /// A turn that runs with a fork rule drawn from turn 1, owed its echo.
+    fn owed() -> Mode {
+        let source = Source::Live {
+            echo: Echo::Owed { from_turn: 1 },
+        };
+        Mode::Running(Box::new(Run::new(Mono(0), Overlay::Closed, source)))
+    }
+
+    #[test]
+    fn a_turn_that_begins_ends_an_edit_and_keeps_an_open_overlay() {
+        let mode = Mode::Idle {
+            compose: Compose::Branch(editing()),
+            overlay: Overlay::Tree,
+        }
+        .begin(Mono(5));
+        assert!(
+            matches!(
+                activity(&mode),
+                Activity::Free {
+                    stage: Stage::Working,
+                    overlay: Overlay::Tree
+                }
+            ),
+            "the tree the person had open stays open: {mode:?}"
+        );
+        let (idle, ending) = mode.end();
+        assert!(
+            matches!(ending, Ending::Ran(_)),
+            "the turn ended: {ending:?}"
+        );
+        assert_eq!(
+            compose(&idle),
+            Some(Compose::Message),
+            "after the turn Enter sends a plain message: nothing kept the edit"
+        );
+        assert!(
+            matches!(idle.overlay(), Some(Overlay::Tree)),
+            "and the tree is still up: {idle:?}"
+        );
+    }
+
+    #[test]
+    fn a_restored_turn_holds_an_edit_until_it_is_drawn_and_a_turn_that_begins_over_it_ends_it() {
+        let restored = Mode::Idle {
+            compose: Compose::Branch(editing()),
+            overlay: Overlay::Closed,
+        }
+        .restore(Mono(5))
+        .text("an old answer", Mono(6));
+        assert!(
+            matches!(
+                &restored,
+                Mode::Running(run) if run.source == Source::Restored { compose: Compose::Branch(editing()) }
+            ),
+            "the past turn is drawn as a turn, holding the edit: {restored:?}"
+        );
+        let (idle, _) = restored.end();
+        assert_eq!(
+            compose(&idle),
+            Some(Compose::Branch(editing())),
+            "once it is drawn Enter sends the edit's branch again"
+        );
+        let (idle, _) = idle.restore(Mono(7)).begin(Mono(8)).end();
+        assert_eq!(
+            compose(&idle),
+            Some(Compose::Branch(editing())),
+            "a turn the core starts over a restored one goes on as that one (it never runs over a person's edit)"
+        );
+        let (idle, _) = idle.begin(Mono(9)).end();
+        assert_eq!(
+            compose(&idle),
+            Some(Compose::Message),
+            "a turn that really starts ends the edit"
+        );
+    }
+
+    #[test]
+    fn a_restored_turn_owes_no_echo_and_another_session_ends_the_edit_it_holds() {
+        let restored = || Mode::branch(editing()).restore(Mono(0));
+        assert_eq!(
+            restored().fork(1).1,
+            Rule::Draw,
+            "no fork rule was drawn for a restored turn, so every fork is drawn"
+        );
+        let (idle, _) = restored().resumed().end();
+        assert_eq!(
+            compose(&idle),
+            Some(Compose::Message),
+            "the edit was the other session's turn"
+        );
+    }
+
+    #[test]
+    fn a_send_starts_a_turn_owing_an_edit_s_echo_and_a_send_while_one_runs_is_queued() {
+        let (mode, sent) = Mode::branch(editing()).submit("again", Mono(3));
+        assert_eq!(
+            sent,
+            Sent::Started(Compose::Branch(editing())),
+            "an edit's text is its branch"
+        );
+        assert!(
+            matches!(&mode, Mode::Running(run) if run.source == Source::Live { echo: Echo::Owed { from_turn: 1 } } && run.since == Mono(3)),
+            "the turn owes the fork rule's echo: {mode:?}"
+        );
+        let (mode, sent) = mode.submit("then this", Mono(4));
+        assert_eq!(sent, Sent::Queued, "a turn runs");
+        assert!(
+            matches!(&mode, Mode::Running(run) if run.queued == ["then this"]),
+            "the text waits behind it: {mode:?}"
+        );
+    }
+
+    #[test]
+    fn a_card_closes_an_open_overlay_and_a_stop_drops_a_card() {
+        let (mode, asked) = Mode::Idle {
+            compose: Compose::Message,
+            overlay: Overlay::Tree,
+        }
+        .begin(Mono(0))
+        .ask(card(1), Mono(0));
+        assert_eq!(asked, Asked::Shown, "a card shows");
+        assert!(
+            matches!(
+                activity(&mode),
+                Activity::Deciding {
+                    view: CardView::Inline,
+                    ..
+                }
+            ),
+            "inline, with the tree closed so the decision is in view: {mode:?}"
+        );
+        let Mode::Running(mut run) = mode else {
+            panic!("a turn runs");
+        };
+        run.interrupt();
+        assert!(
+            matches!(
+                run.activity,
+                Activity::Free {
+                    stage: Stage::Stopping,
+                    overlay: Overlay::Closed
+                }
+            ),
+            "Ctrl-C on a card asks the stop and takes the card: {run:?}"
+        );
+        let (mode, asked) = Mode::Running(run).ask(card(2), Mono(10));
+        assert_eq!(
+            asked,
+            Asked::Dropped,
+            "a card asked for while a stop is on its way does not show"
+        );
+        assert!(
+            matches!(
+                activity(&mode),
+                Activity::Free {
+                    stage: Stage::Stopping,
+                    ..
+                }
+            ),
+            "and the stop stays: {mode:?}"
+        );
+    }
+
+    #[test]
+    fn a_card_stays_through_the_core_s_waits_and_the_model_s_output() {
+        let (mode, _) = running().ask(card(1), Mono(0));
+        let mode = mode
+            .wait(WaitKind::FirstToken, Mono(1), Mono(1))
+            .text("x", Mono(2));
+        let (mode, tool) = mode.wait_ended().tool_finished(4);
+        assert!(tool.is_none(), "no tool 4 was running");
+        assert!(
+            matches!(activity(&mode), Activity::Deciding { card, .. } if card.id == 1),
+            "the card is what holds the turn: {mode:?}"
+        );
+        let mode = armed(mode);
+        let (mode, keyed) = key(mode, Key::char('y'));
+        assert!(
+            matches!(&keyed, Keyed::Effects(effects) if matches!(effects.as_slice(), [Effect::Decide { id: 1, .. }])),
+            "y decides the armed card: {keyed:?}"
+        );
+        assert!(
+            matches!(
+                activity(&mode),
+                Activity::Free {
+                    stage: Stage::Working,
+                    overlay: Overlay::Closed
+                }
+            ),
+            "a decision takes the card, and the turn works on: {mode:?}"
+        );
+    }
+
+    #[test]
+    fn a_second_card_takes_the_first_one_s_place_shown_inline() {
+        let (mode, _) = running().ask(card(1), Mono(0));
+        let Mode::Running(mut run) = mode else {
+            panic!("a turn runs");
+        };
+        if let Activity::Deciding { view, .. } = &mut run.activity {
+            *view = CardView::Whole { top: 3 };
+        }
+        let (mode, asked) = Mode::Running(run).ask(card(2), Mono(5));
+        assert_eq!(asked, Asked::Shown, "the newer card shows");
+        assert!(
+            matches!(
+                activity(&mode),
+                Activity::Deciding { card, view: CardView::Inline } if card.id == 2
+            ),
+            "in the first one's place, inline, not at the old card's whole view: {mode:?}"
+        );
+    }
+
+    #[test]
+    fn output_ends_the_waits_it_answers_and_a_finished_tool_ends_any() {
+        let waiting = |kind: WaitKind| running().wait(kind, Mono(1), Mono(1));
+        for kind in [
+            WaitKind::FirstToken,
+            WaitKind::Engine { reread: Tokens(9) },
+            WaitKind::Retry { attempt: 2 },
+        ] {
+            let mode = waiting(kind.clone()).thought("hm", Mono(2));
+            assert!(
+                matches!(
+                    activity(&mode),
+                    Activity::Free {
+                        stage: Stage::Working,
+                        ..
+                    }
+                ),
+                "{kind:?}: output ends it"
+            );
+        }
+        let tool = || WaitKind::Tool {
+            name: "shell".to_owned(),
+        };
+        let mode = waiting(tool()).text("x", Mono(2));
+        assert!(
+            matches!(
+                activity(&mode),
+                Activity::Free {
+                    stage: Stage::Waiting { .. },
+                    ..
+                }
+            ),
+            "the model's output does not end a running tool's wait: {mode:?}"
+        );
+        let (mode, _) = mode.tool_finished(1);
+        assert!(
+            matches!(
+                activity(&mode),
+                Activity::Free {
+                    stage: Stage::Working,
+                    ..
+                }
+            ),
+            "the tool's end does: {mode:?}"
+        );
+    }
+
+    #[test]
+    fn a_wait_outside_a_turn_begins_one() {
+        let mode = Mode::default().wait(WaitKind::FirstToken, Mono(3), Mono(4));
+        assert!(
+            matches!(
+                &mode,
+                Mode::Running(run) if run.since == Mono(4)
+                    && matches!(run.activity, Activity::Free { stage: Stage::Waiting { since: Mono(3), .. }, .. })
+            ),
+            "the wait is the turn's, as any other event only a turn has: {mode:?}"
+        );
+        assert!(
+            matches!(Mode::default().wait_ended(), Mode::Idle { .. }),
+            "and a wait's end outside a turn ends nothing"
+        );
+    }
+
+    #[test]
+    fn a_card_s_whole_view_ends_with_the_turn_and_no_overlay_opens_over_a_card() {
+        let (mode, _) = running().ask(card(1), Mono(0));
+        let (mode, opened) = mode.open(Overlay::Tree);
+        assert_eq!(opened, Opened::Refused, "no overlay opens over a card");
+        let Mode::Running(mut run) = mode else {
+            panic!("a turn runs");
+        };
+        if let Activity::Deciding { view, .. } = &mut run.activity {
+            *view = CardView::Whole { top: 3 };
+        }
+        let (idle, _) = Mode::Running(run).end();
+        assert!(
+            matches!(idle.overlay(), Some(Overlay::Closed)),
+            "the card's whole view goes with the card: {idle:?}"
+        );
+    }
+
+    #[test]
+    fn the_core_s_fork_after_an_edit_is_its_echo_once() {
+        let (mode, first) = owed().fork(1);
+        let (_, second) = mode.fork(1);
+        assert_eq!(
+            (first, second),
+            (Rule::Drawn, Rule::Draw),
+            "the echo draws nothing; a second fork from the same turn is new"
+        );
+        let (mode, other) = owed().fork(3);
+        let (_, after) = mode.fork(1);
+        assert_eq!(
+            (other, after),
+            (Rule::Draw, Rule::Draw),
+            "a fork from another turn is drawn and settles the echo"
+        );
+        assert_eq!(
+            Mode::default().fork(1).1,
+            Rule::Draw,
+            "outside a turn every fork is drawn"
+        );
+    }
+
+    #[test]
+    fn another_session_ends_an_edit_and_owes_no_echo() {
+        let mode = Mode::branch(editing()).resumed();
+        assert!(
+            matches!(
+                mode,
+                Mode::Idle {
+                    compose: Compose::Message,
+                    overlay: Overlay::Closed
+                }
+            ),
+            "the edit was this session's: {mode:?}"
+        );
+        assert_eq!(
+            owed().resumed().fork(1).1,
+            Rule::Draw,
+            "a fork in the other session is its own, drawn"
+        );
+    }
+}

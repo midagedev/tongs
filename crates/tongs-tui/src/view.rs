@@ -16,17 +16,18 @@
 //!   esc stop  ^T tree                                          41k ctx · 99% warm
 //! ```
 
-use crate::approval::{approval_height, approval_rows, draw_whole};
+use crate::approval::{Approval, CardView, approval_height, approval_rows, draw_whole};
 use crate::buffer::Buffer;
 use crate::composer::PROMPT_WIDTH;
-use crate::event::WaitKind;
 use crate::meter::{at_most, format_tokens, percent_warm};
 use crate::present::Frame;
-use crate::sessions::hints;
-use crate::state::{Overlay, Phase, State};
+use crate::sessions::{SessionsModel, hints};
+use crate::state::{
+    Activity, Compose, Editing, Ember, Mode, Overlay, Run, RunningTool, Stage, State,
+};
 use crate::status::{
-    Motion, elapsed, ember, right_room, rule_glow, status_rule, thinking_line, wait_line,
-    working_line,
+    Awaited, Motion, Shown, elapsed, ember, right_room, rule_glow, status_rule, thinking_line,
+    wait_line, working_line,
 };
 use crate::style::{Role, Style};
 use crate::text::{Line, first_fitting};
@@ -88,20 +89,21 @@ pub(crate) fn plan(state: &State) -> Plan {
     // The card takes about half the terminal at most: the live region is drawn below the conversation, so a card as
     // tall as the screen scrolls the conversation into the scrollback, and once it is answered the screen is empty
     // above the composer. What does not fit is cut with a count, and `v` shows all of it.
-    let approval = state.approval.as_ref().map_or(0, |approval| {
-        approval_height(approval, state.cols, state.palette)
+    let run = state.mode.run();
+    let approval = run.and_then(Run::card).map_or(0, |(card, _)| {
+        approval_height(card, state.cols, state.palette)
             .min((rows / 2).max(CARD_MIN_ROWS))
             .min(free)
     });
     free -= approval;
-    let tools = u16::try_from(state.tools.len())
+    let tools = u16::try_from(running_tools(state).len())
         .unwrap_or(TOOL_ROWS)
         .min(TOOL_ROWS)
         .min(free);
     free -= tools;
-    let reasoning = u16::from(state.reasoning.is_some()).min(free);
+    let reasoning = u16::from(run.is_some_and(|run| run.reasoning.is_some())).min(free);
     free -= reasoning;
-    let queued = u16::try_from(state.queued.len())
+    let queued = u16::try_from(queued(state).len())
         .unwrap_or(QUEUED_ROWS)
         .min(QUEUED_ROWS)
         .min(free);
@@ -128,52 +130,88 @@ pub(crate) fn plan(state: &State) -> Plan {
     }
 }
 
+/// The tools the running turn has running: none while idle.
+fn running_tools(state: &State) -> &[RunningTool] {
+    state.mode.run().map_or(&[], |run| run.tools.as_slice())
+}
+
+/// The messages queued behind the running turn: none while idle.
+fn queued(state: &State) -> &[String] {
+    state.mode.run().map_or(&[], |run| run.queued.as_slice())
+}
+
 /// The left piece of the status rule: what is happening, or nothing when idle and not editing.
 fn status_left(state: &State, width: u16) -> Option<Line> {
     let palette = state.palette;
-    if state.stopping.is_some() && state.is_running() {
-        let mut line = Line::styled("◌ ", palette.style(Role::Cold));
-        line.push_text("stopping…", palette.style(Role::Dim));
-        return Some(line);
-    }
-    if let Some((kind, since)) = &state.wait {
-        return Some(wait_line(
-            kind,
-            state.now.since(*since),
-            state.now,
-            state.motion,
-            width,
-            palette,
-        ));
-    }
-    if let Some(approval) = &state.approval {
-        // The card above says what; the one-row form leaves the status rule to say it.
-        let card = plan(state).approval >= 3;
-        let kind = WaitKind::Approval {
-            what: if card { String::new() } else { approval.what() },
-        };
-        return Some(wait_line(
-            &kind,
-            state.now.since(approval.since),
-            state.now,
-            state.motion,
-            width,
-            palette,
-        ));
-    }
-    if let Phase::Running { since } = state.phase {
-        // One ember on screen: a running tool or the thinking row carries it when there is one, and the output's
-        // cursor once the first token is in.
-        let lit = state.working_lit();
-        return Some(working_line(
+    let run = match &state.mode {
+        Mode::Running(run) => run,
+        Mode::Idle {
+            compose: Compose::Branch(editing),
+            ..
+        } => return Some(editing_line(state, *editing, width)),
+        Mode::Idle {
+            compose: Compose::Message,
+            ..
+        } => return None,
+    };
+    let waited = |awaited: Awaited<'_>, since| {
+        wait_line(
+            awaited,
             state.now.since(since),
             state.now,
             state.motion,
-            lit,
+            width,
             palette,
-        ));
-    }
-    let editing = state.editing?;
+        )
+    };
+    Some(match &run.activity {
+        Activity::Free {
+            stage: Stage::Stopping,
+            ..
+        } => {
+            let mut line = Line::styled("◌ ", palette.style(Role::Cold));
+            line.push_text("stopping…", palette.style(Role::Dim));
+            line
+        }
+        Activity::Free {
+            stage: Stage::Waiting { kind, since },
+            ..
+        } => waited(Awaited::Core(kind), *since),
+        Activity::Deciding { card, .. } => {
+            // The card above says what; the one-row form leaves the status rule to say it.
+            let what = card.what();
+            let shown = if plan(state).approval >= 3 {
+                Shown::OnCard
+            } else {
+                Shown::Here(&what)
+            };
+            waited(Awaited::Decision(shown), card.since)
+        }
+        Activity::Free {
+            stage: Stage::Working,
+            ..
+        } => {
+            // One ember on screen: a running tool or the thinking row carries it when there is one, and the output's
+            // cursor once the first token is in.
+            let lit = match run.ember(&state.stream) {
+                Ember::Status => true,
+                Ember::Tool | Ember::Thought | Ember::Tail => false,
+            };
+            working_line(
+                state.now.since(run.since),
+                state.now,
+                state.motion,
+                lit,
+                palette,
+            )
+        }
+    })
+}
+
+/// The status rule's left piece while the person edits an earlier turn's message: which turn, where the branch
+/// starts, and what moving there costs.
+fn editing_line(state: &State, editing: Editing, width: u16) -> Line {
+    let palette = state.palette;
     let mut line = Line::styled("editing ", palette.style(Role::Accent).bold());
     line.push_text(
         &format!("turn {}", editing.from_turn + 1),
@@ -196,7 +234,7 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
         None => line.push_text("price unknown", palette.style(Role::Dim)),
     }
     // Whole pieces go from the end as the row narrows: the price, then where the branch starts.
-    Some(first_fitting([line, branch, turn], width))
+    first_fitting([line, branch, turn], width)
 }
 
 /// The status rule: what is happening at the left, whole when the row holds it, and the breadcrumb in what the row
@@ -216,8 +254,8 @@ fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
                 .breadcrumb(crumb_room, state.palette, state.crumb_heat())
         })
         .filter(|crumb| !crumb.is_empty());
-    let glow = (state.is_running() && state.stopping.is_none() && state.motion == Motion::Full)
-        .then(|| rule_glow(state.now, state.motion));
+    let lit = state.mode.run().is_some_and(|run| !run.activity.stopping());
+    let glow = (lit && state.motion == Motion::Full).then(|| rule_glow(state.now, state.motion));
     let line = status_rule(left.as_ref(), crumb.as_ref(), glow, width, state.palette);
     // The rule is built to the width: nothing to cut.
     buf.put_line(0, y, &line, width);
@@ -225,27 +263,39 @@ fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
 
 /// The key hints under the composer for what the person can do now, cut from the end to fit.
 fn hint_pairs(state: &State) -> &'static [(&'static str, &'static str)] {
-    if state.approval.is_some() {
-        &[("←→", "choose"), ("⏎", "confirm")]
-    } else if state.is_running() {
-        if state.stopping.is_some() {
-            &[]
-        } else if !state.composer.is_empty() {
-            &[("⏎", "queue"), ("esc", "stop")]
-        } else if !state.queued.is_empty() {
-            &[("↑", "edit queued"), ("esc", "stop")]
-        } else {
-            &[("esc", "stop"), ("^T", "tree")]
-        }
-    } else if state.editing.is_some() {
-        &[("⏎", "send as a branch"), ("esc", "cancel")]
-    } else {
-        &[
+    match &state.mode {
+        Mode::Running(run) => match &run.activity {
+            Activity::Deciding { .. } => &[("←→", "choose"), ("⏎", "confirm")],
+            Activity::Free {
+                stage: Stage::Stopping,
+                ..
+            } => &[],
+            Activity::Free {
+                stage: Stage::Working | Stage::Waiting { .. },
+                ..
+            } => {
+                if !state.composer.is_empty() {
+                    &[("⏎", "queue"), ("esc", "stop")]
+                } else if !run.queued.is_empty() {
+                    &[("↑", "edit queued"), ("esc", "stop")]
+                } else {
+                    &[("esc", "stop"), ("^T", "tree")]
+                }
+            }
+        },
+        Mode::Idle {
+            compose: Compose::Branch(_),
+            ..
+        } => &[("⏎", "send as a branch"), ("esc", "cancel")],
+        Mode::Idle {
+            compose: Compose::Message,
+            ..
+        } => &[
             ("⏎", "send"),
             ("⇧⏎", "newline"),
             ("^T", "tree"),
             ("^O", "sessions"),
-        ]
+        ],
     }
 }
 
@@ -365,9 +415,10 @@ fn draw_queued(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
     let width = buf.width();
     let palette = state.palette;
     let shown = usize::from(rows);
-    for (slot, text) in state.queued.iter().take(shown).enumerate() {
+    let queued = queued(state);
+    for (slot, text) in queued.iter().take(shown).enumerate() {
         let more = if slot + 1 == shown {
-            state.queued.len() - shown
+            queued.len() - shown
         } else {
             0
         };
@@ -403,9 +454,10 @@ fn draw_queued(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
 fn draw_tools(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
     let width = buf.width();
     let palette = state.palette;
-    for (slot, tool) in state.tools.iter().take(usize::from(rows)).enumerate() {
+    let tools = running_tools(state);
+    for (slot, tool) in tools.iter().take(usize::from(rows)).enumerate() {
         let row = y + u16::try_from(slot).unwrap_or(0);
-        let more = state.tools.len() - usize::from(rows);
+        let more = tools.len() - usize::from(rows);
         if slot + 1 == usize::from(rows) && more > 0 {
             let text = format!("+{} more running", more + 1);
             buf.put_line(
@@ -434,15 +486,27 @@ fn draw_tools(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
     }
 }
 
-/// Whether the answer is streaming right now: text has come, and nothing else (a tool, a decision, a wait, a thought,
-/// a stop) is in front of it.
+/// Whether the answer is streaming right now: a turn works with nothing in front of its text (a decision, a wait or
+/// a stop is its activity; a running tool or a thought are rows of their own).
 fn streaming(state: &State) -> bool {
-    state.is_running()
-        && state.stopping.is_none()
-        && state.tools.is_empty()
-        && state.approval.is_none()
-        && state.wait.is_none()
-        && state.reasoning.is_none()
+    match &state.mode {
+        Mode::Running(run) => match &run.activity {
+            Activity::Free {
+                stage: Stage::Working,
+                ..
+            } => match run.ember(&state.stream) {
+                // With no text shown the status rule has the ember, and there is no tail row for a cursor.
+                Ember::Tail | Ember::Status => true,
+                Ember::Tool | Ember::Thought => false,
+            },
+            Activity::Free {
+                stage: Stage::Waiting { .. } | Stage::Stopping,
+                ..
+            }
+            | Activity::Deciding { .. } => false,
+        },
+        Mode::Idle { .. } => false,
+    }
 }
 
 /// The settling piece's rows that are shown: all of them, or without the blank ones when the plan has fewer.
@@ -517,7 +581,10 @@ fn draw_composer(state: &State, buf: &mut Buffer, y: u16, plan: Plan) -> Option<
     let width = state.cols;
     let palette = state.palette;
     let rows = state.composer.rows(width);
-    let active = !state.is_running() && state.approval.is_none();
+    let active = match state.mode {
+        Mode::Idle { .. } => true,
+        Mode::Running(_) => false,
+    };
     let prompt_style = if active {
         palette.style(Role::Accent).bold()
     } else {
@@ -547,7 +614,8 @@ fn draw_composer(state: &State, buf: &mut Buffer, y: u16, plan: Plan) -> Option<
     }
     let (col, caret_row) = state.composer.caret(width);
     let caret_y = y + u16::try_from(caret_row.saturating_sub(plan.composer_first)).unwrap_or(0);
-    state.approval.is_none().then(|| {
+    let deciding = state.mode.run().and_then(Run::card).is_some();
+    (!deciding).then(|| {
         (
             PROMPT_WIDTH
                 .saturating_add(col)
@@ -557,46 +625,63 @@ fn draw_composer(state: &State, buf: &mut Buffer, y: u16, plan: Plan) -> Option<
     })
 }
 
+/// What covers the whole screen, on the alternate screen.
+enum Cover<'a> {
+    /// The conversation tree.
+    Tree,
+    /// The saved sessions.
+    Sessions(&'a SessionsModel),
+    /// A waiting tool call shown whole, scrolled to body row `top`.
+    Whole { card: &'a Approval, top: usize },
+}
+
+/// What covers the screen in `mode`: an overlay the person opened, or a card's whole view; `None` inline.
+fn cover(mode: &Mode) -> Option<Cover<'_>> {
+    let overlay = match mode {
+        Mode::Idle { overlay, .. } => overlay,
+        Mode::Running(run) => match &run.activity {
+            Activity::Free { overlay, .. } => overlay,
+            Activity::Deciding {
+                card,
+                view: CardView::Whole { top },
+            } => return Some(Cover::Whole { card, top: *top }),
+            Activity::Deciding {
+                view: CardView::Inline,
+                ..
+            } => return None,
+        },
+    };
+    match overlay {
+        Overlay::Closed => None,
+        Overlay::Tree => Some(Cover::Tree),
+        Overlay::Sessions(list) => Some(Cover::Sessions(list)),
+    }
+}
+
 /// Draws the screen into `buf` (resized to the terminal) and says which rows are the live region and where the cursor
 /// goes. Nothing here depends on how much text the conversation holds: only the live region is drawn.
 pub fn view(state: &State, buf: &mut Buffer) -> Frame {
     buf.resize(state.cols, state.rows);
     buf.clear();
-    match &state.overlay {
-        Some(Overlay::Tree) => {
-            state.tree.draw(buf, state.palette);
-            return Frame {
-                rows: state.rows,
-                cursor: None,
-                overlay: true,
-            };
+    if let Some(cover) = cover(&state.mode) {
+        match cover {
+            Cover::Tree => state.tree.draw(buf, state.palette),
+            Cover::Sessions(list) => list.draw(buf, state.palette),
+            Cover::Whole { card, top } => draw_whole(card, top, buf, state.palette),
         }
-        Some(Overlay::Sessions(list)) => {
-            list.draw(buf, state.palette);
-            return Frame {
-                rows: state.rows,
-                cursor: None,
-                overlay: true,
-            };
-        }
-        Some(Overlay::Whole { top }) => {
-            if let Some(approval) = &state.approval {
-                draw_whole(approval, *top, buf, state.palette);
-            }
-            return Frame {
-                rows: state.rows,
-                cursor: None,
-                overlay: true,
-            };
-        }
-        None => {}
+        return Frame {
+            rows: state.rows,
+            cursor: None,
+            overlay: true,
+        };
     }
     let width = state.cols;
     let plan = plan(state);
     let palette = state.palette;
     let mut y = draw_top(state, buf, plan);
+    let run = state.mode.run();
     if plan.reasoning > 0
-        && let Some(reasoning) = &state.reasoning
+        && let Some(reasoning) = run.and_then(|run| run.reasoning.as_ref())
     {
         let line = thinking_line(
             reasoning.shown(),
@@ -611,8 +696,8 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
     }
     draw_tools(state, buf, y, plan.tools);
     y += plan.tools;
-    if let Some(approval) = &state.approval {
-        for (slot, line) in approval_rows(approval, plan.approval, width, palette)
+    if let Some((card, _)) = run.and_then(Run::card) {
+        for (slot, line) in approval_rows(card, plan.approval, width, palette)
             .iter()
             .enumerate()
         {

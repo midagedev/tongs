@@ -370,6 +370,13 @@ fn journals(state: &Path) -> Res<String> {
     Ok(all)
 }
 
+/// Whether the tree's selected row is the turn that says `said`. A tree opened before the run's refresh arrives
+/// selects from the older snapshot, so a test waits for this before it moves the selection.
+fn selected(text: &str, said: &str) -> bool {
+    text.lines()
+        .any(|line| line.starts_with('▸') && line.contains(said))
+}
+
 /// Whether the rule above the composer ends with the breadcrumb `crumb` (the tree's path to where the conversation
 /// is): the tree was read and reached the screen.
 fn crumb(text: &str, crumb: &str) -> bool {
@@ -890,7 +897,9 @@ fn a_message_edited_from_the_tree_forks_and_a_switch_brings_the_other_path_back(
 
     // One row up from the new turn: main's second turn. Enter switches back to main.
     chat.keys(b"\x14")?;
-    chat.until("the tree open", |text| text.contains("esc close"))?;
+    chat.until("the tree open on the new turn", |text| {
+        text.contains("esc close") && selected(text, "two again")
+    })?;
     chat.keys(b"\x1b[A")?;
     let chosen = chat.keys(b"\r")?;
     let lined = chat.expect("switched to turn 2")?;
@@ -1000,7 +1009,9 @@ fn the_first_request_after_a_move_shows_what_it_re_read_beside_the_bound_the_scr
 
     // A switch back to main: its line quotes a bound, and the run after it makes three requests.
     chat.keys(b"\x14")?;
-    chat.until("the tree open", |text| text.contains("esc close"))?;
+    chat.until("the tree open on the new turn", |text| {
+        text.contains("esc close") && selected(text, "two again")
+    })?;
     chat.keys(b"\x1b[A")?;
     chat.keys(b"\r")?;
     chat.expect("switched to turn 2")?;

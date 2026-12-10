@@ -120,11 +120,14 @@ async fn a_reopened_session_shows_its_prompts_its_calls_and_its_answers() {
     assert_eq!(
         (
             count(|event| matches!(event, UiEvent::UserMessage { .. })),
+            count(|event| matches!(event, UiEvent::TurnRestored)),
+            count(|event| matches!(event, UiEvent::TurnStarted)),
             count(|event| matches!(event, UiEvent::Usage { .. })),
             count(|event| matches!(event, UiEvent::TurnEnded { .. })),
         ),
-        (1, 2, 1),
-        "one message, its run's two requests counted, and the run closed once, as live: {events:?}"
+        (1, 1, 0, 2, 1),
+        "one message, its run opened once as a restored turn (none started), its two requests counted, and the run \
+         closed once, as live: {events:?}"
     );
     assert!(
         matches!(events.last(), Some(UiEvent::TurnEnded { stop: Stop::Done })),

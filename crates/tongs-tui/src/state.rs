@@ -4,19 +4,24 @@
 //! [`Msg::Tick`] said, so a recorded log of messages gives the same state and the same frames every time. Lines that
 //! became final while reducing wait in the state until [`commit`] hands them to the presenter, which writes each once
 //! into the terminal's scrollback.
+//!
+//! What the UI is doing (a turn running, waiting, stopping or holding a tool call for the person, an edit, an open
+//! overlay) is one value, [`Mode`], whose transitions are in [`mode`]; everything else here is what the screen shows
+//! whatever the mode (the transcript's tail, the composer, the tree, the gauge).
 
-use crate::approval::Approval;
-use crate::approval::{whole_max_top, whole_page};
+mod mode;
+
+use std::mem;
+
+use crate::approval::{Approval, Arm, CardView};
 use crate::cards::{
     ForkNote, MoveRead, SPLASH_COLS, Took, ToolEnd, fork_rows, header, move_read_row, prompt_echo,
     reasoning_done, refusal_rows, resume_card, splash, stopped_line, switched_line, tool_done,
 };
 use crate::composer::{Composer, Outcome};
-use crate::event::{
-    Mono, NodeId, Price, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
-};
+use crate::event::{Mono, NodeId, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiVerdict};
 use crate::meter::meter_rows;
-use crate::msg::{Decision, Effect, Key, KeyCode, Msg};
+use crate::msg::{Effect, Key, KeyCode, Msg};
 use crate::sessions::SessionsModel;
 use crate::settle::{Settle, Settling};
 use crate::status::{Motion, TICK_MS};
@@ -25,6 +30,10 @@ use crate::style::{Depth, Palette, Theme};
 use crate::text::Line;
 use crate::tree::TreeModel;
 use crate::view::{needed, plan};
+pub(crate) use mode::{
+    Activity, Compose, Editing, Ember, Mode, Overlay, Reasoning, Run, RunningTool, Stage,
+};
+use mode::{Asked, Ending, Finished, Keyed, Opened, Rule, Sent};
 
 /// What the UI needs to know before the first message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,104 +48,6 @@ pub struct Config {
     pub depth: Depth,
     /// Whether things move.
     pub motion: Motion,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Phase {
-    Idle,
-    Running { since: Mono },
-}
-
-#[derive(Debug)]
-pub(crate) struct RunningTool {
-    pub(crate) id: u64,
-    pub(crate) name: String,
-    pub(crate) command: Option<String>,
-    pub(crate) since: Mono,
-}
-
-/// Reasoning in progress: only its last line is ever shown.
-#[derive(Debug)]
-pub(crate) struct Reasoning {
-    /// When the first of it arrived.
-    pub(crate) since: Mono,
-    /// The line being written.
-    pub(crate) current: String,
-    /// Lines that ended with content.
-    pub(crate) done: usize,
-    /// The last of those.
-    pub(crate) last_done: String,
-}
-
-const REASONING_LINE_CAP: usize = 4096;
-
-impl Reasoning {
-    fn new(since: Mono) -> Reasoning {
-        Reasoning {
-            since,
-            current: String::new(),
-            done: 0,
-            last_done: String::new(),
-        }
-    }
-
-    fn push(&mut self, text: &str) {
-        for (index, part) in text.split('\n').enumerate() {
-            if index > 0 {
-                if self.current.trim().is_empty() {
-                    self.current.clear();
-                } else {
-                    self.done += 1;
-                    self.last_done = std::mem::take(&mut self.current);
-                }
-            }
-            self.current.push_str(part);
-        }
-        if self.current.len() > REASONING_LINE_CAP {
-            let mut cut = self.current.len() - REASONING_LINE_CAP;
-            while !self.current.is_char_boundary(cut) {
-                cut += 1;
-            }
-            self.current.drain(..cut);
-        }
-    }
-
-    /// The line to show: the one being written, or the last that ended.
-    pub(crate) fn shown(&self) -> &str {
-        if self.current.trim().is_empty() {
-            self.last_done.trim()
-        } else {
-            self.current.trim()
-        }
-    }
-
-    fn lines(&self) -> usize {
-        self.done + usize::from(!self.current.trim().is_empty())
-    }
-}
-
-/// A full-screen overlay on the alternate screen.
-#[derive(Debug)]
-pub(crate) enum Overlay {
-    /// The conversation tree with prices.
-    Tree,
-    /// The saved sessions.
-    Sessions(SessionsModel),
-    /// The waiting tool call shown whole, scrolled to body row `top`.
-    Whole { top: usize },
-}
-
-/// The person is editing the message that opened an earlier turn; sending it makes a branch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Editing {
-    /// The node whose prompt is being edited.
-    pub(crate) node: NodeId,
-    /// The turn the new branch starts after (the node's parent's turn; 0 at the root).
-    pub(crate) from_turn: u32,
-    /// Tokens the new branch shares with the old path; `None` when no count covers the parent.
-    pub(crate) shares: Option<Tokens>,
-    /// What moving to the branch point costs.
-    pub(crate) price: Price,
 }
 
 /// What the transcript's last committed piece was, for the blank row between prose and cards.
@@ -174,20 +85,9 @@ pub struct State {
     pub(crate) motion: Motion,
     pub(crate) now: Mono,
     pub(crate) focused: bool,
-    pub(crate) phase: Phase,
+    /// What the UI is doing: the one phase every key, frame and event reads.
+    pub(crate) mode: Mode,
     pub(crate) stream: Stream,
-    pub(crate) reasoning: Option<Reasoning>,
-    pub(crate) tools: Vec<RunningTool>,
-    pub(crate) approval: Option<Approval>,
-    pub(crate) wait: Option<(WaitKind, Mono)>,
-    usage: Option<Reuse>,
-    /// Requests the running turn has reported usage for.
-    requests: u32,
-    /// What the running turn's first request re-read after a move, for the row under its meter; the turn's end (its
-    /// meter, or a refusal row) always takes it.
-    read: Option<MoveRead>,
-    /// Messages sent while a turn ran, in order: each goes when the turn before it ends.
-    pub(crate) queued: Vec<String>,
     /// The served model, from the header, for the status line.
     pub(crate) model: Option<String>,
     /// How much of the context window is in use, and the window when known.
@@ -196,18 +96,13 @@ pub struct State {
     pub(crate) title: Option<String>,
     /// The last turn's reuse, for the gauge under the composer.
     pub(crate) last_usage: Option<Reuse>,
-    answer: String,
+    /// The last turn's answer, for a copy while no turn runs.
+    last_answer: String,
     pub(crate) composer: Composer,
     pub(crate) tree: TreeModel,
-    pub(crate) overlay: Option<Overlay>,
     pub(crate) settle: Option<Settle>,
-    pub(crate) editing: Option<Editing>,
-    /// When the person asked the running turn to stop.
-    pub(crate) stopping: Option<Mono>,
     /// When the conversation last moved to another node (the breadcrumb glows).
     pub(crate) moved_at: Option<Mono>,
-    /// The turn of a fork rule this UI drew for an edit; the core's fork event for it draws nothing more.
-    fork_drawn: Option<u32>,
     last: Last,
     pending: Vec<Line>,
 }
@@ -224,29 +119,17 @@ impl State {
             motion: config.motion,
             now: Mono(0),
             focused: true,
-            phase: Phase::Idle,
+            mode: Mode::default(),
             stream: Stream::default(),
-            reasoning: None,
-            tools: Vec::new(),
-            approval: None,
-            wait: None,
-            usage: None,
-            requests: 0,
-            read: None,
-            queued: Vec::new(),
             model: None,
             context: None,
             title: None,
             last_usage: None,
-            answer: String::new(),
+            last_answer: String::new(),
             composer: Composer::default(),
             tree: TreeModel::default(),
-            overlay: None,
             settle: None,
-            editing: None,
-            stopping: None,
             moved_at: None,
-            fork_drawn: None,
             last: Last::Spaced,
             pending: Vec::new(),
         }
@@ -264,7 +147,10 @@ impl State {
     /// Whether a turn is running.
     #[must_use]
     pub fn is_running(&self) -> bool {
-        matches!(self.phase, Phase::Running { .. })
+        match self.mode {
+            Mode::Running(_) => true,
+            Mode::Idle { .. } => false,
+        }
     }
 
     /// The breadcrumb's glow at this instant: a step of the heat scale, `None` once it has cooled to the ember.
@@ -288,22 +174,41 @@ impl State {
     /// only the elapsed counters change and once a second is enough. An overlay does not move.
     #[must_use]
     pub fn tick_interval(&self) -> Option<u64> {
-        // A waiting card arms on the clock (`ARM_MS`): until it has, the clock runs at the tick whatever the motion,
-        // the focus or an open whole view, or its keys would stay dead.
-        if self
-            .approval
-            .as_ref()
-            .is_some_and(|approval| !approval.armed(self.now))
-        {
-            return Some(TICK_MS);
-        }
-        if self.overlay.is_some() || !(self.is_running() || self.animating()) {
-            return None;
-        }
-        Some(if self.motion == Motion::Full && self.focused {
-            TICK_MS
-        } else {
-            1000
+        let moving = match &self.mode {
+            Mode::Idle {
+                overlay: Overlay::Closed,
+                ..
+            } => self.animating(),
+            Mode::Idle {
+                overlay: Overlay::Tree | Overlay::Sessions(_),
+                ..
+            } => false,
+            Mode::Running(run) => match &run.activity {
+                // A card arms on the clock (`ARM_MS`): until it has, the clock runs at the tick whatever the motion,
+                // the focus or an open whole view, or its keys would stay dead.
+                Activity::Deciding { card, view } => match (card.arm, view) {
+                    (Arm::Arming, CardView::Inline | CardView::Whole { .. }) => {
+                        return Some(TICK_MS);
+                    }
+                    (Arm::Armed, CardView::Inline) => true,
+                    (Arm::Armed, CardView::Whole { .. }) => false,
+                },
+                Activity::Free {
+                    overlay: Overlay::Closed,
+                    ..
+                } => true,
+                Activity::Free {
+                    overlay: Overlay::Tree | Overlay::Sessions(_),
+                    ..
+                } => false,
+            },
+        };
+        moving.then(|| {
+            if self.motion == Motion::Full && self.focused {
+                TICK_MS
+            } else {
+                1000
+            }
         })
     }
 
@@ -385,36 +290,28 @@ impl State {
         self.last = Last::Spaced;
     }
 
+    /// Moves the mode by one transition.
+    fn step(&mut self, transition: impl FnOnce(Mode, Mono) -> Mode) {
+        self.mode = transition(mem::take(&mut self.mode), self.now);
+    }
+
+    /// The running turn's thought, ended: it collapses into one row in the transcript.
     fn flush_reasoning(&mut self) {
-        if let Some(reasoning) = self.reasoning.take() {
-            let shown = reasoning.shown();
-            if !shown.is_empty() {
-                let took = self.now.since(reasoning.since);
-                let line = reasoning_done(shown, reasoning.lines(), took, self.cols, self.palette);
-                self.push_cards([line]);
-            }
+        let reasoning = match &mut self.mode {
+            Mode::Running(run) => run.reasoning.take(),
+            Mode::Idle { .. } => None,
+        };
+        if let Some(reasoning) = reasoning {
+            self.thought_row(&reasoning);
         }
     }
 
-    fn ensure_running(&mut self) {
-        if !self.is_running() {
-            self.phase = Phase::Running { since: self.now };
-            self.usage = None;
-            self.requests = 0;
-            self.answer.clear();
-        }
-    }
-
-    /// The model produced something: a wait for the first token, the engine or a retry is over.
-    fn output_arrived(&mut self) {
-        if matches!(
-            self.wait,
-            Some((
-                WaitKind::FirstToken | WaitKind::Engine { .. } | WaitKind::Retry { .. },
-                _
-            ))
-        ) {
-            self.wait = None;
+    fn thought_row(&mut self, reasoning: &Reasoning) {
+        let shown = reasoning.shown();
+        if !shown.is_empty() {
+            let took = self.now.since(reasoning.since);
+            let line = reasoning_done(shown, reasoning.lines(), took, self.cols, self.palette);
+            self.push_cards([line]);
         }
     }
 
@@ -422,32 +319,26 @@ impl State {
     /// while this is true.
     #[must_use]
     pub fn holds_keys(&self) -> bool {
-        self.overlay.is_some() || self.approval.is_some()
+        match self.mode.overlay() {
+            Some(Overlay::Closed) => false,
+            Some(Overlay::Tree | Overlay::Sessions(_)) | None => true,
+        }
     }
 
     /// The node the tree overlay has selected, while the tree overlay is open: a host that adds a key of its own to
     /// the tree (a retry) reads which node it names here, and never feeds the UI a key to find out.
     #[must_use]
     pub fn tree_selection(&self) -> Option<NodeId> {
-        match self.overlay {
+        match self.mode.overlay() {
             Some(Overlay::Tree) => self.tree.selected_id(),
-            Some(Overlay::Sessions(_) | Overlay::Whole { .. }) | None => None,
+            Some(Overlay::Closed | Overlay::Sessions(_)) | None => None,
         }
     }
 
-    /// Whether the run's indicator is the lit ember: one ember on screen, so not while a running tool, the thinking
-    /// row or the streaming tail's cursor carries it. Between requests, when none of them does, it is lit again.
-    pub(crate) fn working_lit(&self) -> bool {
-        self.tools.is_empty() && self.reasoning.is_none() && self.stream.shown().is_empty()
-    }
-
-    fn since_ms(&self, since: Mono) -> u64 {
-        self.now.since(since)
-    }
-
-    fn finish_tools(&mut self) {
-        for tool in std::mem::take(&mut self.tools) {
-            let took = self.since_ms(tool.since);
+    /// Commits the rows of tools still running when their turn ended: each was interrupted.
+    fn finish_tools(&mut self, tools: Vec<RunningTool>) {
+        for tool in tools {
+            let took = self.now.since(tool.since);
             let line = tool_done(
                 &tool.name,
                 tool.command.as_deref(),
@@ -460,15 +351,24 @@ impl State {
         }
     }
 
+    /// The live pieces of a turn that ended, final in order: its thought, its prose, its tools.
+    fn end_live(&mut self, reasoning: Option<Reasoning>, tools: Vec<RunningTool>) {
+        if let Some(reasoning) = reasoning {
+            self.thought_row(&reasoning);
+        }
+        self.flush_stream();
+        self.finish_tools(tools);
+    }
+
     fn tool_finished(&mut self, id: u64, outcome: ToolOutcome, took_ms: Option<u64>) {
-        let started = self.tools.iter().position(|tool| tool.id == id);
+        let (mode, started) = mem::take(&mut self.mode).tool_finished(id);
+        self.mode = mode;
         let ran = !matches!(outcome, ToolOutcome::Rejected | ToolOutcome::NotRun);
-        let line = if let Some(index) = started {
-            let tool = self.tools.remove(index);
+        let line = if let Some(tool) = started {
             let time = match took_ms {
                 _ if !ran => Took::None,
                 Some(ms) => Took::Measured(ms),
-                None => Took::Clock(self.since_ms(tool.since)),
+                None => Took::Clock(self.now.since(tool.since)),
             };
             let end = ToolEnd::Outcome(outcome);
             let command = tool.command.as_deref();
@@ -484,49 +384,57 @@ impl State {
                 self.palette,
             )
         };
-        self.wait = None;
         self.push_cards([line]);
     }
 
-    /// The tool call is no longer waiting: its card goes, and its whole view with it.
-    fn drop_approval(&mut self) {
-        self.approval = None;
-        if matches!(self.overlay, Some(Overlay::Whole { .. })) {
-            self.overlay = None;
+    /// A refusal ends the turn: the transcript gets it in its grammar, wrapped, where the person is already looking.
+    /// Messages queued behind the turn go back to the composer, never sent into a refusal. With no turn running it is
+    /// only the rows: an edit in progress and an open overlay stay.
+    fn refused(&mut self, reason: &str, next_step: &str) {
+        let (mode, ending) = mem::take(&mut self.mode).end();
+        self.mode = mode;
+        match ending {
+            Ending::Nothing => {
+                self.flush_stream();
+                self.refusal_rows(None, reason, next_step);
+            }
+            Ending::Ran(finished) => {
+                let Finished {
+                    reasoning,
+                    tools,
+                    queued,
+                    read,
+                    answer,
+                    since: _,
+                    usage: _,
+                    requests: _,
+                } = *finished;
+                self.end_live(reasoning, tools);
+                self.refusal_rows(read, reason, next_step);
+                self.last_answer = answer;
+                self.return_queue(&queued);
+            }
         }
     }
 
-    /// A refusal ends the turn: the transcript gets it in its grammar, wrapped, where the person is already looking.
-    /// Messages queued behind the turn go back to the composer, never sent into a refusal.
-    fn refused(&mut self, reason: &str, next_step: &str) {
-        self.flush_reasoning();
-        self.flush_stream();
-        self.finish_tools();
-        // A move's first request that reported before the refusal: its row stands above it, as it would under a meter.
-        let mut lines: Vec<Line> = self
-            .read
-            .take()
+    /// The refusal's rows; a move's first request that reported before the refusal has its row above them, as it
+    /// would under a meter.
+    fn refusal_rows(&mut self, read: Option<MoveRead>, reason: &str, next_step: &str) {
+        let mut lines: Vec<Line> = read
             .map(|read| move_read_row(read, self.cols, self.palette))
             .into_iter()
             .collect();
         lines.extend(refusal_rows(reason, next_step, self.cols, self.palette));
         lines.push(Line::new());
         self.push_spaced(lines);
-        self.phase = Phase::Idle;
-        self.drop_approval();
-        self.wait = None;
-        self.usage = None;
-        self.stopping = None;
-        self.fork_drawn = None;
-        self.return_queue();
     }
 
     /// Messages queued behind a run that did not end on its own go back to the composer, in order, before any draft.
-    fn return_queue(&mut self) {
-        if self.queued.is_empty() {
+    fn return_queue(&mut self, queued: &[String]) {
+        if queued.is_empty() {
             return;
         }
-        let mut text = std::mem::take(&mut self.queued).join("\n");
+        let mut text = queued.join("\n");
         if let Some(draft) = self.composer.take_submit() {
             text.push('\n');
             text.push_str(&draft);
@@ -534,49 +442,77 @@ impl State {
         self.composer.insert(&text);
     }
 
-    fn turn_ended(&mut self, stop: &Stop) {
-        if let Phase::Running { since } = self.phase {
-            self.flush_reasoning();
-            self.flush_stream();
-            self.finish_tools();
-            let cut = match stop {
-                Stop::Done => None,
-                Stop::Cancelled => Some(None),
-                Stop::Cut { why } => Some(Some(why.as_str())),
-            };
-            if let Some(cut) = cut {
-                let partial = !self.answer.is_empty();
-                let after = self.since_ms(since);
-                let line = stopped_line(after, cut, partial, self.cols, self.palette);
-                // A blank row between the partial answer's prose and the mark, as before any card.
-                self.push_cards([line]);
+    /// The turn ended: its marks and meter, then the queue. A run the person stopped returns the queue to the
+    /// composer; any other end sends its next message, as if the person pressed Enter. With no turn running nothing
+    /// ended.
+    fn turn_ended(&mut self, stop: &Stop) -> Vec<Effect> {
+        let (next, ending) = mem::take(&mut self.mode).end();
+        let finished = match ending {
+            Ending::Nothing => {
+                self.mode = next;
+                return Vec::new();
             }
-            self.last = Last::Spaced;
-            // One meter per run, after the answer: the last request's counts, and how many requests there were.
-            if let Some(reuse) = self.usage.take() {
+            Ending::Ran(finished) => finished,
+        };
+        let Finished {
+            since,
+            reasoning,
+            tools,
+            queued,
+            usage,
+            requests,
+            read,
+            answer,
+        } = *finished;
+        self.end_live(reasoning, tools);
+        let cut = match stop {
+            Stop::Done => None,
+            Stop::Cancelled => Some(None),
+            Stop::Cut { why } => Some(Some(why.as_str())),
+        };
+        if let Some(cut) = cut {
+            let partial = !answer.is_empty();
+            let after = self.now.since(since);
+            let line = stopped_line(after, cut, partial, self.cols, self.palette);
+            // A blank row between the partial answer's prose and the mark, as before any card.
+            self.push_cards([line]);
+        }
+        self.last = Last::Spaced;
+        // One meter per run, after the answer: the last request's counts, and how many requests there were.
+        match (usage, read) {
+            (Some(reuse), read) => {
                 self.last_usage = Some(reuse.clone());
-                let read = self.read.take();
                 self.settle(Settling::Meter {
                     reused: reuse.reused,
                     reread: reuse.reread,
                     verdict: reuse.verdict,
-                    requests: self.requests,
+                    requests,
                     read,
                 });
-            } else if let Some(read) = self.read.take() {
+            }
+            (None, Some(read)) => {
                 // No meter (the last request came without counts): the move's row stands alone, spaced as a meter.
                 let row = move_read_row(read, self.cols, self.palette);
                 self.push_lines([Line::new(), row, Line::new()]);
-            } else if self.pending.last().is_some_and(|line| !line.is_empty()) {
-                self.push_lines([Line::new()]);
+            }
+            (None, None) => {
+                if self.pending.last().is_some_and(|line| !line.is_empty()) {
+                    self.push_lines([Line::new()]);
+                }
             }
         }
-        self.phase = Phase::Idle;
-        self.drop_approval();
-        self.wait = None;
-        self.stopping = None;
-        // A fork the core never confirmed must not swallow the next one from the same turn.
-        self.fork_drawn = None;
+        self.last_answer = answer;
+        self.mode = next;
+        match stop {
+            Stop::Cancelled => {
+                self.return_queue(&queued);
+                Vec::new()
+            }
+            // The first queued message goes as if the person pressed Enter, and the rest wait behind its turn.
+            Stop::Done | Stop::Cut { .. } => {
+                queued.iter().filter_map(|text| self.send(text)).collect()
+            }
+        }
     }
 
     /// A new tree from the core. A turn that steps forward is no move; a branch or a switch is, and the breadcrumb says
@@ -615,60 +551,52 @@ impl State {
             reread,
             verdict,
         });
-        if self.is_running() {
-            self.requests += 1;
-            self.usage = reuse;
-        } else if let Some(reuse) = reuse {
-            let verdict = reuse.verdict.as_ref();
-            let mut lines = meter_rows(
-                reuse.reused,
-                reuse.reread,
-                verdict,
-                1,
-                self.cols,
-                self.palette,
-            );
-            lines.push(Line::new());
-            self.last_usage = Some(reuse);
-            self.push_spaced(lines);
+        match (&mut self.mode, reuse) {
+            (Mode::Running(run), reuse) => {
+                run.requests += 1;
+                run.usage = reuse;
+            }
+            (Mode::Idle { .. }, Some(reuse)) => {
+                let verdict = reuse.verdict.as_ref();
+                let mut lines = meter_rows(
+                    reuse.reused,
+                    reuse.reread,
+                    verdict,
+                    1,
+                    self.cols,
+                    self.palette,
+                );
+                lines.push(Line::new());
+                self.last_usage = Some(reuse);
+                self.push_spaced(lines);
+            }
+            (Mode::Idle { .. }, None) => {}
         }
     }
 
     /// What a move's first request re-read: a running turn holds it for the row under its meter; outside a turn the
     /// row is drawn at once.
     fn move_read(&mut self, read: MoveRead) {
-        if self.is_running() {
-            self.read = Some(read);
-        } else {
-            let row = move_read_row(read, self.cols, self.palette);
-            self.push_spaced([row, Line::new()]);
+        match &mut self.mode {
+            Mode::Running(run) => run.read = Some(read),
+            Mode::Idle { .. } => {
+                let row = move_read_row(read, self.cols, self.palette);
+                self.push_spaced([row, Line::new()]);
+            }
         }
     }
 
-    /// Another session: nothing of this one's tree, gauge or edit carries over, and its first tree is no move.
+    /// Another session: nothing of this one's tree, gauge, edit or owed fork echo carries over, and its first tree is no
+    /// move. An edit in progress ends; its text stays in the composer as a plain draft.
     fn resumed(&mut self, mut card: Vec<Line>) {
         self.tree = TreeModel::default();
         self.last_usage = None;
         self.context = None;
         self.title = None;
-        self.fork_drawn = None;
-        self.editing = None;
+        self.step(|mode, _| mode.resumed());
         self.moved_at = None;
         card.push(Line::new());
         self.push_spaced(card);
-    }
-
-    /// The run ended: its marks and meter, then the queue. A run the person stopped returns the queue to the
-    /// composer; any other end sends its next message, as if the person pressed Enter.
-    fn run_ended(&mut self, stop: &Stop) -> Vec<Effect> {
-        self.turn_ended(stop);
-        if *stop == Stop::Cancelled {
-            self.return_queue();
-        } else if !self.queued.is_empty() {
-            let text = self.queued.remove(0);
-            return vec![self.send(&text, None)];
-        }
-        Vec::new()
     }
 
     /// A message of the person's, restored into the transcript below whatever streamed before it.
@@ -695,6 +623,31 @@ impl State {
         self.pending.extend(rows);
     }
 
+    /// Opens an overlay; a card waiting for the person keeps the keys, and the bell says the overlay did not open.
+    fn open_overlay(&mut self, overlay: Overlay) -> Vec<Effect> {
+        let (mode, opened) = mem::take(&mut self.mode).open(overlay);
+        self.mode = mode;
+        match opened {
+            Opened::Open => Vec::new(),
+            Opened::Refused => vec![Effect::Bell],
+        }
+    }
+
+    /// More of the answer: the thought before it ends, and the text streams into the tail.
+    fn text(&mut self, text: &str) {
+        self.step(|mode, now| mode.text(text, now));
+        self.flush_reasoning();
+        if self.last == Last::Card {
+            self.push_lines([Line::new()]);
+        }
+        self.last = Last::Prose;
+        let layout = self.stream_layout();
+        let lines = self.stream.push(text, layout);
+        if !lines.is_empty() {
+            self.push_lines(lines);
+        }
+    }
+
     fn on_event(&mut self, event: UiEvent) -> Vec<Effect> {
         match event {
             UiEvent::Opened {
@@ -703,47 +656,27 @@ impl State {
                 folder,
             } => {
                 self.model = Some(model.clone());
+                // Another session opens in place of this one: an edit of this one's turn ends before its transcript
+                // is drawn, so nothing sent meanwhile goes as a branch of a turn the opened session does not have.
+                self.step(|mode, _| mode.resumed());
                 self.open(&model, &engine, &folder);
             }
             UiEvent::SessionsListed { sessions } => {
-                self.overlay = Some(Overlay::Sessions(SessionsModel::new(sessions)));
+                return self.open_overlay(Overlay::Sessions(SessionsModel::new(sessions)));
             }
-            UiEvent::TurnStarted => {
-                self.ensure_running();
-            }
-            UiEvent::TextDelta { text } => {
-                self.ensure_running();
-                self.flush_reasoning();
-                self.output_arrived();
-                if self.last == Last::Card {
-                    self.push_lines([Line::new()]);
-                }
-                self.last = Last::Prose;
-                self.answer.push_str(&text);
-                let layout = self.stream_layout();
-                let lines = self.stream.push(&text, layout);
-                if !lines.is_empty() {
-                    self.push_lines(lines);
-                }
-            }
-            UiEvent::ReasoningDelta { text } => {
-                self.ensure_running();
-                self.output_arrived();
-                let now = self.now;
-                self.reasoning
-                    .get_or_insert_with(|| Reasoning::new(now))
-                    .push(&text);
-            }
+            UiEvent::TurnStarted => self.step(Mode::begin),
+            UiEvent::TurnRestored => self.step(Mode::restore),
+            UiEvent::TextDelta { text } => self.text(&text),
+            UiEvent::ReasoningDelta { text } => self.step(|mode, now| mode.thought(&text, now)),
             UiEvent::ToolStarted { id, name, command } => {
-                self.ensure_running();
-                self.output_arrived();
                 self.card_follows();
-                self.tools.push(RunningTool {
+                let tool = RunningTool {
                     id,
                     name,
                     command,
                     since: self.now,
-                });
+                };
+                self.step(|mode, now| mode.tool_started(tool, now));
             }
             UiEvent::ToolFinished {
                 id,
@@ -756,19 +689,16 @@ impl State {
                 ask,
                 always,
             } => {
-                self.ensure_running();
-                self.card_follows();
-                self.approval = Some(Approval {
-                    id,
-                    tool,
-                    ask,
-                    always,
-                    since: self.now,
-                    selected: Decision::AllowOnce,
-                });
+                let card = Approval::new(id, tool, ask, always, self.now);
+                let (mode, asked) = mem::take(&mut self.mode).ask(card, self.now);
+                self.mode = mode;
+                match asked {
+                    Asked::Shown => self.card_follows(),
+                    Asked::Dropped => {}
+                }
             }
-            UiEvent::Wait { kind, since } => self.wait = Some((kind, since)),
-            UiEvent::WaitEnded => self.wait = None,
+            UiEvent::Wait { kind, since } => self.step(|mode, now| mode.wait(kind, since, now)),
+            UiEvent::WaitEnded => self.step(|mode, _| mode.wait_ended()),
             UiEvent::Refusal { reason, next_step } => self.refused(&reason, &next_step),
             UiEvent::Usage {
                 reused,
@@ -790,10 +720,15 @@ impl State {
                 from_turn,
                 kept_tokens,
             } => {
-                if self.fork_drawn.take() != Some(from_turn) {
-                    let note = ForkNote::Kept(kept_tokens);
-                    let lines = fork_rows(from_turn, note, self.cols, self.palette);
-                    self.push_spaced(lines);
+                let (mode, rule) = mem::take(&mut self.mode).fork(from_turn);
+                self.mode = mode;
+                match rule {
+                    Rule::Drawn => {}
+                    Rule::Draw => {
+                        let note = ForkNote::Kept(kept_tokens);
+                        let lines = fork_rows(from_turn, note, self.cols, self.palette);
+                        self.push_spaced(lines);
+                    }
                 }
             }
             UiEvent::TreeChanged { tree } => self.tree_changed(tree),
@@ -806,7 +741,7 @@ impl State {
                 let card = resume_card(turns, warm, will_reread, seconds, self.cols, self.palette);
                 self.resumed(card);
             }
-            UiEvent::TurnEnded { stop } => return self.run_ended(&stop),
+            UiEvent::TurnEnded { stop } => return self.turn_ended(&stop),
             UiEvent::UserMessage { text } => self.restore_message(&text),
         }
         Vec::new()
@@ -816,221 +751,102 @@ impl State {
         let Some(text) = self.composer.take_submit() else {
             return Vec::new();
         };
-        if self.is_running() {
-            // Queued, in view under the composer; it goes when the turn ends.
-            self.queued.push(text);
-            return Vec::new();
-        }
-        let edit = self.editing.take();
-        vec![self.send(&text, edit)]
+        self.send(&text).into_iter().collect()
     }
 
-    /// Echoes a message into the transcript, starts its turn and says what to send: a message, or an edit as a
-    /// branch of an earlier turn.
-    fn send(&mut self, text: &str, edit: Option<Editing>) -> Effect {
+    /// Sends `text` as the mode says: queued behind a running turn, in view under the composer; or, with no turn
+    /// running, echoed into the transcript with the turn it starts, as a message or as an edit's branch of an earlier
+    /// turn, and what to send said.
+    fn send(&mut self, text: &str) -> Option<Effect> {
+        let (mode, sent) = mem::take(&mut self.mode).submit(text, self.now);
+        let effect = match sent {
+            Sent::Queued => None,
+            Sent::Started(compose) => Some(self.started(text, compose)),
+        };
+        self.mode = mode;
+        effect
+    }
+
+    /// The transcript's rows for a message that starts a turn (an edit's fork rule before it), and what to send.
+    fn started(&mut self, text: &str, compose: Compose) -> Effect {
         let mut lines = Vec::new();
-        let effect = if let Some(editing) = edit {
-            let note = ForkNote::Shares(editing.shares);
-            lines.extend(fork_rows(editing.from_turn, note, self.cols, self.palette));
-            self.fork_drawn = Some(editing.from_turn);
-            // The conversation is on the new branch from here: the breadcrumb says so now, glowing for the move, and
-            // the tree read after the run takes over.
-            self.tree.follow_edit(editing.node, text);
-            self.moved_at = Some(self.now);
-            Effect::Edit {
-                node: editing.node,
-                text: text.to_owned(),
+        let effect = match compose {
+            Compose::Branch(editing) => {
+                let note = ForkNote::Shares(editing.shares);
+                lines.extend(fork_rows(editing.from_turn, note, self.cols, self.palette));
+                // The conversation is on the new branch from here: the breadcrumb says so now, glowing for the
+                // move, and the tree read after the run takes over.
+                self.tree.follow_edit(editing.node, text);
+                self.moved_at = Some(self.now);
+                Effect::Edit {
+                    node: editing.node,
+                    text: text.to_owned(),
+                }
             }
-        } else {
-            Effect::Submit {
+            Compose::Message => Effect::Submit {
                 text: text.to_owned(),
-            }
+            },
         };
         lines.extend(prompt_echo(text, self.cols, self.palette));
         lines.push(Line::new());
         self.push_spaced(lines);
-        self.phase = Phase::Running { since: self.now };
-        self.usage = None;
-        self.requests = 0;
-        self.answer.clear();
         effect
     }
 
     fn ctrl_c(&mut self) -> Vec<Effect> {
-        if self.is_running() {
-            self.interrupt()
-        } else if self.composer.is_empty() && self.editing.is_none() {
-            vec![Effect::Quit]
-        } else {
-            self.composer.clear();
-            self.editing = None;
-            Vec::new()
+        match &mut self.mode {
+            Mode::Running(run) => {
+                run.interrupt();
+                vec![Effect::Interrupt]
+            }
+            Mode::Idle {
+                compose: Compose::Message,
+                ..
+            } if self.composer.is_empty() => vec![Effect::Quit],
+            Mode::Idle {
+                compose: Compose::Message,
+                ..
+            } => {
+                self.composer.clear();
+                Vec::new()
+            }
+            Mode::Idle {
+                compose: Compose::Branch(_),
+                ..
+            } => {
+                self.cancel_edit();
+                Vec::new()
+            }
         }
     }
 
-    /// Asks the running turn to stop; the status line says so until the turn ends.
-    fn interrupt(&mut self) -> Vec<Effect> {
-        self.stopping.get_or_insert(self.now);
-        vec![Effect::Interrupt]
-    }
-
-    /// Starts editing the prompt of the overlay's selected node, when it has one.
-    fn edit_selected(&mut self) -> Vec<Effect> {
-        let Some(node) = self.tree.selected_node() else {
-            return vec![Effect::Bell];
-        };
-        let Some(prompt) = node.prompt.clone() else {
-            return vec![Effect::Bell];
-        };
-        let parent = self.tree.parent_of(node);
-        let editing = Editing {
-            node: node.id,
-            from_turn: parent.map_or(0, |parent| parent.turn),
-            shares: parent.map_or(Some(Tokens(0)), |parent| parent.tokens),
-            // Branching from the very start shares nothing, so there is nothing to re-read.
-            price: parent.map_or(
-                Price {
-                    reread: Some(Tokens(0)),
-                    seconds: None,
-                },
-                |parent| parent.price,
-            ),
-        };
-        self.overlay = None;
-        self.editing = Some(editing);
+    /// The person leaves the edit (Esc, Ctrl-C): its text goes with it.
+    fn cancel_edit(&mut self) {
+        self.step(|mode, _| mode.without_edit());
         self.composer.clear();
-        self.composer.insert(&prompt);
-        Vec::new()
     }
 
-    fn overlay_key(&mut self, key: Key) -> Vec<Effect> {
-        let close = matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
-            || (key.mods.ctrl && matches!(key.code, KeyCode::Char('c' | 't' | 'o')));
-        if close {
-            self.overlay = None;
-            return Vec::new();
-        }
-        let (up, down) = (
-            matches!(key.code, KeyCode::Up | KeyCode::Char('k')),
-            matches!(key.code, KeyCode::Down | KeyCode::Char('j')),
-        );
-        match &mut self.overlay {
-            Some(Overlay::Tree) => {
-                if up || down {
-                    self.tree.move_selection(down);
-                } else if key.code == KeyCode::Enter {
-                    self.overlay = None;
-                    if let Some(node) = self.tree.selected_id() {
-                        return vec![Effect::SwitchTo { node }];
-                    }
-                } else if key.code == KeyCode::Char('e') && !self.is_running() {
-                    return self.edit_selected();
-                }
-            }
-            Some(Overlay::Whole { top }) => {
-                let Some(approval) = self.approval.as_ref() else {
-                    self.overlay = None;
-                    return Vec::new();
-                };
-                let max = whole_max_top(approval, self.cols, self.rows, self.palette);
-                let page = whole_page(self.rows);
-                *top = match key.code {
-                    KeyCode::PageUp => top.saturating_sub(page),
-                    KeyCode::PageDown => *top + page,
-                    KeyCode::Home => 0,
-                    KeyCode::End => max,
-                    _ if up => top.saturating_sub(1),
-                    _ if down => *top + 1,
-                    KeyCode::Char('v' | 'V') => {
-                        self.overlay = None;
-                        return Vec::new();
-                    }
-                    KeyCode::Char(_)
-                    | KeyCode::Enter
-                    | KeyCode::Tab
-                    | KeyCode::Left
-                    | KeyCode::Right
-                    | KeyCode::Backspace
-                    | KeyCode::Delete
-                    | KeyCode::Up
-                    | KeyCode::Down
-                    | KeyCode::Esc => {
-                        // The card's keys decide from here too, and a decision closes the view.
-                        let effects = self.approval_key(key);
-                        if self.approval.is_none() {
-                            self.overlay = None;
-                        }
-                        return effects;
-                    }
-                }
-                .min(max);
-            }
-            Some(Overlay::Sessions(list)) => {
-                if up || down {
-                    list.move_selection(down);
-                } else if key.code == KeyCode::Enter {
-                    let chosen = list.selected_id();
-                    self.overlay = None;
-                    if let Some(session) = chosen {
-                        return vec![Effect::Resume { session }];
-                    }
-                }
-            }
-            None => {}
-        }
-        Vec::new()
-    }
-
-    fn approval_key(&mut self, key: Key) -> Vec<Effect> {
-        let Some(approval) = self.approval.as_mut() else {
-            return Vec::new();
-        };
-        let offers_always = approval.always.is_some();
-        let armed = approval.armed(self.now);
-        let decision = match key.code {
-            KeyCode::Char('c') if key.mods.ctrl => return self.interrupt(),
-            KeyCode::Char('y' | 'Y' | 'a' | 'A' | 'n' | 'N') | KeyCode::Enter if !armed => {
-                return Vec::new();
-            }
-            KeyCode::Char('y' | 'Y') => Decision::AllowOnce,
-            KeyCode::Char('a' | 'A') if offers_always => Decision::AllowAlways,
-            KeyCode::Char('n' | 'N') | KeyCode::Esc => Decision::Reject,
-            KeyCode::Enter => approval.selected,
-            KeyCode::Char('v' | 'V') => {
-                self.overlay = Some(Overlay::Whole { top: 0 });
-                return Vec::new();
-            }
-            KeyCode::Left => {
-                approval.step(false);
-                return Vec::new();
-            }
-            KeyCode::Right | KeyCode::Tab => {
-                approval.step(true);
-                return Vec::new();
-            }
-            KeyCode::Char(_)
-            | KeyCode::Backspace
-            | KeyCode::Delete
-            | KeyCode::Up
-            | KeyCode::Down
-            | KeyCode::Home
-            | KeyCode::End
-            | KeyCode::PageUp
-            | KeyCode::PageDown => return Vec::new(),
-        };
-        let id = approval.id;
-        self.drop_approval();
-        self.wait = None;
-        vec![Effect::Decide { id, decision }]
-    }
-
+    /// Who has a key: the card waiting for the person, an open overlay, or the composer. Each holder is a variant of
+    /// the mode, and the mode routes the key ([`Mode::key`]), so the key goes where the screen says it does.
     fn on_key(&mut self, key: Key) -> Vec<Effect> {
-        if self.overlay.is_some() {
-            return self.overlay_key(key);
+        let screen = (self.cols, self.rows);
+        let (mode, keyed) =
+            mem::take(&mut self.mode).key(key, &mut self.tree, screen, self.palette);
+        self.mode = mode;
+        match keyed {
+            Keyed::Composer => self.composer_key(key),
+            Keyed::Effects(effects) => effects,
+            Keyed::Edit { prompt } => {
+                self.composer.clear();
+                self.composer.insert(&prompt);
+                Vec::new()
+            }
         }
-        if self.approval.is_some() {
-            return self.approval_key(key);
-        }
+    }
+
+    /// A key the composer holds: the global keys first (stop, quit, the tree, the sessions, a copy, an edit's way
+    /// out, a queued message taken back), then the composer's own.
+    fn composer_key(&mut self, key: Key) -> Vec<Effect> {
         let ctrl = key.mods.ctrl;
         match key.code {
             KeyCode::Char('c') if ctrl => return self.ctrl_c(),
@@ -1040,37 +856,42 @@ impl State {
                     return vec![Effect::Bell];
                 }
                 self.tree.select_active();
-                self.overlay = Some(Overlay::Tree);
-                return Vec::new();
+                return self.open_overlay(Overlay::Tree);
             }
             KeyCode::Char('o') if ctrl => {
-                return if self.is_running() {
-                    vec![Effect::Bell]
-                } else {
-                    vec![Effect::ListSessions]
+                return match self.mode {
+                    Mode::Running(_) => vec![Effect::Bell],
+                    Mode::Idle { .. } => vec![Effect::ListSessions],
                 };
             }
-            KeyCode::Char('y') if ctrl => {
-                return if self.answer.is_empty() {
-                    vec![Effect::Bell]
-                } else {
-                    vec![Effect::Copy {
-                        text: self.answer.clone(),
-                    }]
-                };
-            }
-            KeyCode::Esc if self.is_running() => return self.interrupt(),
-            // Up on an empty composer takes the last queued message back to edit it.
-            KeyCode::Up if self.composer.is_empty() && !self.queued.is_empty() => {
-                if let Some(text) = self.queued.pop() {
-                    self.composer.insert(&text);
+            KeyCode::Char('y') if ctrl => return self.copy(),
+            KeyCode::Esc => match &mut self.mode {
+                Mode::Running(run) => {
+                    run.interrupt();
+                    return vec![Effect::Interrupt];
                 }
-                return Vec::new();
-            }
-            KeyCode::Esc if self.editing.is_some() => {
-                self.editing = None;
-                self.composer.clear();
-                return Vec::new();
+                Mode::Idle {
+                    compose: Compose::Branch(_),
+                    ..
+                } => {
+                    self.cancel_edit();
+                    return Vec::new();
+                }
+                Mode::Idle {
+                    compose: Compose::Message,
+                    ..
+                } => {}
+            },
+            // Up on an empty composer takes the last queued message back to edit it.
+            KeyCode::Up if self.composer.is_empty() => {
+                let taken = match &mut self.mode {
+                    Mode::Running(run) => run.queued.pop(),
+                    Mode::Idle { .. } => None,
+                };
+                if let Some(text) = taken {
+                    self.composer.insert(&text);
+                    return Vec::new();
+                }
             }
             KeyCode::Char(_)
             | KeyCode::Enter
@@ -1084,12 +905,26 @@ impl State {
             | KeyCode::Home
             | KeyCode::End
             | KeyCode::PageUp
-            | KeyCode::PageDown
-            | KeyCode::Esc => {}
+            | KeyCode::PageDown => {}
         }
         match self.composer.on_key(key, self.cols) {
             Outcome::SubmitRequested => self.submit(),
             Outcome::Edited | Outcome::Ignored => Vec::new(),
+        }
+    }
+
+    /// Ctrl-Y: the running turn's answer so far, or the last turn's; the bell when there is none.
+    fn copy(&self) -> Vec<Effect> {
+        let answer = match &self.mode {
+            Mode::Running(run) => &run.answer,
+            Mode::Idle { .. } => &self.last_answer,
+        };
+        if answer.is_empty() {
+            vec![Effect::Bell]
+        } else {
+            vec![Effect::Copy {
+                text: answer.clone(),
+            }]
         }
     }
 
@@ -1098,7 +933,7 @@ impl State {
             Msg::Event(event) => self.on_event(event),
             Msg::Key(key) => self.on_key(key),
             Msg::Paste { text } => {
-                if self.overlay.is_none() && self.approval.is_none() {
+                if !self.holds_keys() {
                     self.composer.insert(&text);
                 }
                 Vec::new()
@@ -1118,6 +953,10 @@ impl State {
             }
             Msg::Tick { at } => {
                 self.now = self.now.max(at);
+                match &mut self.mode {
+                    Mode::Running(run) => run.tick(self.now),
+                    Mode::Idle { .. } => {}
+                }
                 if self
                     .settle
                     .as_ref()
@@ -1162,11 +1001,65 @@ mod tests {
     use super::*;
     use crate::buffer::Buffer;
     use crate::event::{
-        Ask, MoveKind, NodeId, Price, SessionCard, SessionId, TreeNode, TreeSnapshot,
+        Ask, MoveKind, NodeId, Price, SessionCard, SessionId, TreeNode, TreeSnapshot, WaitKind,
     };
-    use crate::msg::Mods;
+    use crate::msg::{Decision, Mods};
     use crate::testutil::Lcg;
     use crate::view::view;
+
+    /// The messages queued behind the running turn.
+    fn queued(s: &State) -> &[String] {
+        s.mode.run().map_or(&[], |run| run.queued.as_slice())
+    }
+
+    /// The edit in progress.
+    fn editing(s: &State) -> Option<Editing> {
+        match &s.mode {
+            Mode::Idle {
+                compose: Compose::Branch(editing),
+                ..
+            } => Some(*editing),
+            Mode::Idle {
+                compose: Compose::Message,
+                ..
+            }
+            | Mode::Running(_) => None,
+        }
+    }
+
+    /// The card waiting for the person, and how it is shown.
+    fn card(s: &State) -> Option<(&Approval, CardView)> {
+        s.mode.run().and_then(Run::card)
+    }
+
+    /// What the running turn waits for, as the core said.
+    fn waiting(s: &State) -> Option<&WaitKind> {
+        match &s.mode.run()?.activity {
+            Activity::Free {
+                stage: Stage::Waiting { kind, .. },
+                ..
+            } => Some(kind),
+            Activity::Free {
+                stage: Stage::Working | Stage::Stopping,
+                ..
+            }
+            | Activity::Deciding { .. } => None,
+        }
+    }
+
+    /// Whether the screen is inline: no overlay up, no card shown whole.
+    /// The row that carries the running turn's ember; `None` while no turn runs.
+    fn ember(s: &State) -> Option<Ember> {
+        s.mode.run().map(|run| run.ember(&s.stream))
+    }
+
+    fn inline(s: &State) -> bool {
+        match s.mode.overlay() {
+            Some(Overlay::Closed) => true,
+            Some(Overlay::Tree | Overlay::Sessions(_)) => false,
+            None => card(s).is_some_and(|(_, view)| view == CardView::Inline),
+        }
+    }
 
     fn state(cols: u16, rows: u16) -> State {
         State::new(Config {
@@ -1340,7 +1233,7 @@ mod tests {
             "the turn's end sends it, as Enter would have"
         );
         assert!(s.is_running(), "and its turn runs");
-        assert!(s.queued.is_empty(), "the queue is drained");
+        assert!(queued(&s).is_empty(), "the queue is drained");
         assert!(
             committed(&mut s).iter().any(|l| l == "› more"),
             "it is echoed like a typed message"
@@ -1358,11 +1251,22 @@ mod tests {
         );
         type_text(&mut s, "go");
         enter(&mut s);
+        type_text(&mut s, "next");
         reduce(&mut s, Msg::Key(Key::ctrl('t')));
-        reduce(&mut s, Msg::Key(Key::char('e')));
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::char('e'))),
+            [],
+            "e does nothing"
+        );
         assert!(
-            s.editing.is_none(),
+            editing(&s).is_none(),
             "a branch starts from a finished turn, so what is queued during a run is always a plain message"
+        );
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc)));
+        let (rows, _) = screen(&s);
+        assert!(
+            rows.iter().any(|r| r == "› next"),
+            "and the draft typed during the run is as it was: {rows:?}"
         );
     }
 
@@ -1375,9 +1279,9 @@ mod tests {
         enter(&mut s);
         type_text(&mut s, "third");
         enter(&mut s);
-        assert_eq!(s.queued, ["second", "third"]);
+        assert_eq!(queued(&s), ["second", "third"], "both are queued, in order");
         reduce(&mut s, Msg::Key(Key::plain(KeyCode::Up)));
-        assert_eq!(s.queued, ["second"], "up takes the last one back");
+        assert_eq!(queued(&s), ["second"], "up takes the last one back");
         let (rows, _) = screen(&s);
         assert_eq!(
             rows.get(composer_row(&rows)).map(String::as_str),
@@ -1391,7 +1295,7 @@ mod tests {
                 next_step: "restart it".to_owned(),
             },
         );
-        assert!(s.queued.is_empty(), "nothing is sent into a refusal");
+        assert!(queued(&s).is_empty(), "nothing is sent into a refusal");
         let (rows, _) = screen(&s);
         let at = composer_row(&rows);
         assert_eq!(
@@ -1536,7 +1440,7 @@ mod tests {
             }],
             "right moves to always and enter takes the selected choice"
         );
-        assert!(s.approval.is_none(), "and the card goes away");
+        assert!(card(&s).is_none(), "and the card goes away");
         for (step, (key, decision)) in [
             ('y', Decision::AllowOnce),
             ('a', Decision::AllowAlways),
@@ -1769,7 +1673,7 @@ mod tests {
             [Effect::SwitchTo { node: NodeId(3) }],
             "enter asks the core to switch to the selected node"
         );
-        assert!(s.overlay.is_none(), "and closes the overlay");
+        assert!(inline(&s), "and closes the overlay");
     }
 
     #[test]
@@ -1972,16 +1876,21 @@ mod tests {
                 since: Mono(0),
             },
         );
-        assert!(
-            s.working_lit(),
+        assert_eq!(
+            ember(&s),
+            Some(Ember::Status),
             "before any output the run's indicator is lit"
         );
         event(&mut s, delta("Hel"));
         assert!(
-            s.wait.is_none(),
+            waiting(&s).is_none(),
             "the first token ends the wait, with no event of its own"
         );
-        assert!(!s.working_lit(), "and the output takes the ember");
+        assert_eq!(
+            ember(&s),
+            Some(Ember::Tail),
+            "and the output takes the ember"
+        );
         let (rows, _) = screen(&s);
         assert!(
             !rows
@@ -2001,7 +1910,7 @@ mod tests {
             },
         );
         event(&mut s, UiEvent::WaitEnded);
-        assert!(s.wait.is_none(), "a wait the core ends goes");
+        assert!(waiting(&s).is_none(), "a wait the core ends goes");
         event(
             &mut s,
             UiEvent::Wait {
@@ -2019,8 +1928,12 @@ mod tests {
                 command: None,
             },
         );
-        assert!(s.wait.is_none(), "a tool call is output too");
-        assert!(!s.working_lit(), "the running tool carries the ember");
+        assert!(waiting(&s).is_none(), "a tool call is output too");
+        assert_eq!(
+            ember(&s),
+            Some(Ember::Tool),
+            "the running tool carries the ember"
+        );
         event(
             &mut s,
             UiEvent::ToolFinished {
@@ -2029,8 +1942,9 @@ mod tests {
                 took_ms: Some(5),
             },
         );
-        assert!(
-            s.working_lit(),
+        assert_eq!(
+            ember(&s),
+            Some(Ember::Status),
             "between requests nothing else is alive, so the run's indicator is lit again"
         );
         let (rows, _) = screen(&s);
@@ -2059,8 +1973,8 @@ mod tests {
             [],
             "the person stopped the run: nothing starts behind their back"
         );
-        assert!(!s.is_running());
-        assert!(s.queued.is_empty());
+        assert!(!s.is_running(), "the stopped run's end ends the turn");
+        assert!(queued(&s).is_empty(), "and nothing stays queued behind it");
         let (rows, _) = screen(&s);
         assert_eq!(
             rows.get(composer_row(&rows)).map(String::as_str),
@@ -2669,10 +2583,7 @@ mod tests {
             ],
             "the partial answer stays, then a blank row and its mark, with a clean end"
         );
-        assert!(
-            s.stopping.is_none() && !s.is_running(),
-            "and the turn is over"
-        );
+        assert!(!s.is_running(), "and the turn is over, its stop with it");
     }
 
     fn tree_with_prompts() -> TreeSnapshot {
@@ -2786,7 +2697,7 @@ mod tests {
             reduce(&mut s, Msg::Key(Key::char('e'))).is_empty(),
             "e edits the selected turn's message"
         );
-        assert!(s.overlay.is_none(), "back inline to edit");
+        assert!(inline(&s), "back inline to edit");
         let (rows, _) = screen(&s);
         assert!(
             rows.iter().any(|r| r == "› fix parser please"),
@@ -2929,15 +2840,13 @@ mod tests {
         assert!(rows.last().is_some_and(|r| r.ends_with("32–40 of 40")));
         reduce(&mut s, Msg::Key(Key::plain(KeyCode::PageDown)));
         assert_eq!(
-            s.overlay
-                .as_ref()
-                .map(|o| matches!(o, Overlay::Whole { top: 31 })),
-            Some(true),
+            card(&s).map(|(_, view)| view),
+            Some(CardView::Whole { top: 31 }),
             "the view stops at its last row"
         );
         reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc)));
         assert!(
-            s.overlay.is_none() && s.approval.is_some(),
+            card(&s).is_some_and(|(_, view)| view == CardView::Inline),
             "esc goes back to the card, deciding nothing"
         );
         reduce(&mut s, Msg::Key(Key::char('v')));
@@ -2950,7 +2859,10 @@ mod tests {
             }],
             "y allows from the whole view"
         );
-        assert!(s.overlay.is_none() && s.approval.is_none());
+        assert!(
+            inline(&s) && card(&s).is_none(),
+            "a decision takes the card and its view"
+        );
         long_diff_approval(&mut s);
         reduce(&mut s, Msg::Key(Key::char('v')));
         event(
@@ -2960,7 +2872,7 @@ mod tests {
             },
         );
         assert!(
-            s.overlay.is_none(),
+            inline(&s),
             "a call that stops waiting takes its whole view with it"
         );
     }
@@ -2986,7 +2898,7 @@ mod tests {
             // Drive the clock only as the UI asks, as a runtime does.
             let mut now = s.now.0;
             while let Some(interval) = s.tick_interval() {
-                if s.approval.as_ref().is_some_and(|a| a.armed(s.now)) {
+                if card(&s).is_some_and(|(card, _)| card.arm == Arm::Armed) {
                     break;
                 }
                 assert_eq!(
@@ -3052,10 +2964,10 @@ mod tests {
         );
         reduce(&mut s, Msg::Key(Key::ctrl('t')));
         reduce(&mut s, Msg::Key(Key::char('e')));
-        assert!(s.editing.is_some(), "editing the active turn");
+        assert!(editing(&s).is_some(), "editing the active turn");
         reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc)));
         assert!(
-            s.editing.is_none() && s.composer.is_empty(),
+            editing(&s).is_none() && s.composer.is_empty(),
             "escape leaves the edit and its text"
         );
     }
@@ -3097,7 +3009,7 @@ mod tests {
             }],
             "enter resumes the selected session"
         );
-        assert!(s.overlay.is_none(), "and closes the list");
+        assert!(inline(&s), "and closes the list");
         type_text(&mut s, "q");
         enter(&mut s);
         assert_eq!(
@@ -3270,5 +3182,429 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A turn runs and a shell call waits for the person, armed.
+    fn armed_card(s: &mut State) {
+        event(
+            s,
+            UiEvent::ApprovalRequested {
+                id: 7,
+                tool: "shell".to_owned(),
+                ask: Ask::Command {
+                    command: "cargo test".to_owned(),
+                    folder: None,
+                },
+                always: None,
+            },
+        );
+        let armed = s.now.0 + crate::approval::ARM_MS;
+        at(s, armed);
+    }
+
+    #[test]
+    fn control_c_on_a_card_stops_the_turn_and_takes_the_card() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "run");
+        enter(&mut s);
+        armed_card(&mut s);
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::ctrl('c'))),
+            [Effect::Interrupt],
+            "ctrl-c on the card asks the core to stop"
+        );
+        let (rows, frame) = screen(&s);
+        assert!(
+            !rows.iter().any(|r| r == "│  $ cargo test"),
+            "the card goes: the core cancels the call it asked about: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| r.starts_with("◌ stopping…")),
+            "the status rule says the stop: {rows:?}"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.contains("choose") || r.contains("confirm")),
+            "and no hint offers a choice: {rows:?}"
+        );
+        assert!(
+            frame.cursor.is_some() && !s.holds_keys(),
+            "the composer has the keys again"
+        );
+        assert!(
+            reduce(&mut s, Msg::Key(Key::char('y'))).is_empty(),
+            "y decides nothing: it is typed"
+        );
+    }
+
+    #[test]
+    fn a_call_asked_about_after_a_stop_shows_no_card() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "run");
+        enter(&mut s);
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc))),
+            [Effect::Interrupt],
+            "esc asks the core to stop"
+        );
+        armed_card(&mut s);
+        let (rows, _) = screen(&s);
+        assert!(
+            !rows.iter().any(|r| r == "│  $ cargo test"),
+            "a call the stop cancels asks nothing of the person: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| r.starts_with("◌ stopping…")),
+            "the stop is what the status rule says: {rows:?}"
+        );
+        assert!(!s.holds_keys(), "no card holds the keys");
+    }
+
+    #[test]
+    fn a_card_closes_an_open_overlay_so_its_keys_decide() {
+        for listed in [false, true] {
+            let mut s = state(60, 12);
+            event(
+                &mut s,
+                UiEvent::TreeChanged {
+                    tree: tree_with_prompts(),
+                },
+            );
+            type_text(&mut s, "run");
+            enter(&mut s);
+            if listed {
+                event(
+                    &mut s,
+                    UiEvent::SessionsListed {
+                        sessions: Vec::new(),
+                    },
+                );
+            } else {
+                reduce(&mut s, Msg::Key(Key::ctrl('t')));
+                assert!(
+                    s.tree_selection().is_some(),
+                    "the tree opens over a running turn"
+                );
+            }
+            assert!(screen(&s).1.overlay, "listed {listed}: the overlay is up");
+            armed_card(&mut s);
+            let (rows, frame) = screen(&s);
+            assert!(
+                !frame.overlay && rows.iter().any(|r| r == "│  $ cargo test"),
+                "listed {listed}: the card closes the overlay and is in view: {rows:?}"
+            );
+            assert_eq!(s.tree_selection(), None, "listed {listed}: no tree is open");
+            assert_eq!(
+                reduce(&mut s, Msg::Key(Key::char('y'))),
+                [Effect::Decide {
+                    id: 7,
+                    decision: Decision::AllowOnce
+                }],
+                "listed {listed}: y decides the call"
+            );
+            assert!(
+                !s.holds_keys(),
+                "listed {listed}: after it the composer has the keys"
+            );
+        }
+    }
+
+    #[test]
+    fn a_turn_the_core_starts_ends_an_edit_in_progress() {
+        let mut s = state(60, 12);
+        event(
+            &mut s,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        reduce(&mut s, Msg::Key(Key::char('e')));
+        assert!(
+            screen(&s).0.iter().any(|r| r.starts_with("editing turn")),
+            "editing the active turn"
+        );
+        // A turn the person did not send: a retry from the tree (`r` in the CLI's tree).
+        event(&mut s, UiEvent::TurnStarted);
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        let (rows, _) = screen(&s);
+        assert!(
+            !rows.iter().any(|r| r.starts_with("editing turn")),
+            "the edit ended with the turn that began over it: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| r == "› add test please"),
+            "its text stays in the composer: {rows:?}"
+        );
+        let effects = enter(&mut s);
+        assert!(
+            matches!(effects.as_slice(), [Effect::Submit { text }] if text == "add test please"),
+            "and goes as a new message, not as an edit of a turn the conversation has moved past: {effects:?}"
+        );
+    }
+
+    #[test]
+    fn control_y_copies_the_answer_so_far_or_the_last_one() {
+        let mut s = state(60, 12);
+        let copy = |s: &mut State| reduce(s, Msg::Key(Key::ctrl('y')));
+        assert_eq!(copy(&mut s), [Effect::Bell], "no answer yet: the bell");
+        type_text(&mut s, "go");
+        enter(&mut s);
+        event(&mut s, delta("Hel"));
+        assert_eq!(
+            copy(&mut s),
+            [Effect::Copy {
+                text: "Hel".to_owned()
+            }],
+            "while a turn runs, its answer so far"
+        );
+        event(&mut s, delta("lo"));
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        assert_eq!(
+            copy(&mut s),
+            [Effect::Copy {
+                text: "Hello".to_owned()
+            }],
+            "after it, the last answer"
+        );
+        type_text(&mut s, "again");
+        enter(&mut s);
+        assert_eq!(
+            copy(&mut s),
+            [Effect::Bell],
+            "a new turn has no answer until its text comes"
+        );
+        event(
+            &mut s,
+            UiEvent::Refusal {
+                reason: "context_full".to_owned(),
+                next_step: "compact".to_owned(),
+            },
+        );
+        assert_eq!(
+            copy(&mut s),
+            [Effect::Bell],
+            "a refused turn leaves its own (empty) answer, not the one before it"
+        );
+    }
+
+    #[test]
+    fn a_stop_outlasts_whatever_the_core_sends_before_the_turn_ends() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "run");
+        enter(&mut s);
+        reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc)));
+        for (what, sent) in [
+            (
+                "a wait",
+                UiEvent::Wait {
+                    kind: WaitKind::FirstToken,
+                    since: Mono(0),
+                },
+            ),
+            ("output", delta("x")),
+            (
+                "a finished tool",
+                UiEvent::ToolFinished {
+                    id: 3,
+                    outcome: ToolOutcome::Interrupted,
+                    took_ms: None,
+                },
+            ),
+            ("a wait's end", UiEvent::WaitEnded),
+        ] {
+            event(&mut s, sent);
+            let (rows, _) = screen(&s);
+            assert!(
+                rows.iter().any(|r| r.starts_with("◌ stopping…")),
+                "after {what} the status rule still says the stop: {rows:?}"
+            );
+        }
+    }
+
+    /// The state after the person began editing the active turn's message from the tree.
+    fn editing_from_the_tree() -> State {
+        let mut s = state(60, 12);
+        event(
+            &mut s,
+            UiEvent::TreeChanged {
+                tree: tree_with_prompts(),
+            },
+        );
+        reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        reduce(&mut s, Msg::Key(Key::char('e')));
+        assert!(
+            screen(&s).0.iter().any(|r| r.starts_with("editing turn")),
+            "editing the active turn"
+        );
+        s
+    }
+
+    #[test]
+    fn a_turn_restored_from_the_journal_leaves_an_edit_in_progress_as_it_was() {
+        let mut s = editing_from_the_tree();
+        // The path a switch went to, drawn again: a past turn, which starts nothing.
+        event(
+            &mut s,
+            UiEvent::UserMessage {
+                text: "other".to_owned(),
+            },
+        );
+        event(&mut s, UiEvent::TurnRestored);
+        event(&mut s, delta("An old answer."));
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        let (rows, _) = screen(&s);
+        assert!(
+            rows.iter().any(|r| r.starts_with("editing turn")),
+            "the status rule still names the edit: {rows:?}"
+        );
+        let effects = enter(&mut s);
+        assert!(
+            matches!(effects.as_slice(), [Effect::Edit { text, .. }] if text == "add test please"),
+            "and Enter sends the edit as its branch: {effects:?}"
+        );
+    }
+
+    #[test]
+    fn control_c_leaves_an_edit_and_takes_its_text_and_quits_only_after() {
+        let mut s = editing_from_the_tree();
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::ctrl('c'))),
+            [],
+            "Ctrl-C on an edit leaves it; it does not quit"
+        );
+        let (rows, _) = screen(&s);
+        assert!(
+            !rows.iter().any(|r| r.starts_with("editing turn")),
+            "the edit ended: {rows:?}"
+        );
+        assert!(s.composer.is_empty(), "and its text went with it");
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::ctrl('c'))),
+            [Effect::Quit],
+            "on the empty composer that is left, Ctrl-C quits"
+        );
+    }
+
+    #[test]
+    fn a_wait_with_no_turn_running_starts_one() {
+        let mut s = state(60, 12);
+        event(
+            &mut s,
+            UiEvent::Wait {
+                kind: WaitKind::FirstToken,
+                since: Mono(0),
+            },
+        );
+        assert!(s.is_running(), "a wait is a turn's: one runs");
+        assert_eq!(waiting(&s), Some(&WaitKind::FirstToken), "waiting for it");
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        assert!(!s.is_running(), "and the turn's end ends the wait with it");
+    }
+
+    #[test]
+    fn a_card_outranks_the_core_s_wait_in_the_status_rule() {
+        let mut s = state(60, 20);
+        type_text(&mut s, "go");
+        enter(&mut s);
+        event(
+            &mut s,
+            UiEvent::Wait {
+                kind: WaitKind::Tool {
+                    name: "shell".to_owned(),
+                },
+                since: Mono(0),
+            },
+        );
+        armed_card(&mut s);
+        let (rows, _) = screen(&s);
+        assert!(
+            rows.iter().any(|r| r.contains("waiting: approval"))
+                && !rows.iter().any(|r| r.contains("tool shell")),
+            "the person is what the turn waits for now: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_second_card_takes_the_first_one_s_place_inline() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "go");
+        enter(&mut s);
+        long_diff_approval(&mut s);
+        reduce(&mut s, Msg::Key(Key::char('v')));
+        assert!(!inline(&s), "the first card is shown whole");
+        armed_card(&mut s);
+        assert!(
+            inline(&s) && card(&s).is_some_and(|(card, _)| card.id == 7),
+            "the second card is up in its place, inline"
+        );
+    }
+
+    #[test]
+    fn a_session_list_that_arrives_over_a_card_rings_the_bell_and_the_card_keeps_the_keys() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "go");
+        enter(&mut s);
+        armed_card(&mut s);
+        assert_eq!(
+            event(
+                &mut s,
+                UiEvent::SessionsListed {
+                    sessions: Vec::new()
+                }
+            ),
+            [Effect::Bell],
+            "the list does not open over the card"
+        );
+        assert!(
+            matches!(
+                reduce(&mut s, Msg::Key(Key::char('y'))).as_slice(),
+                [Effect::Decide { id: 7, .. }]
+            ),
+            "y still decides the card"
+        );
+    }
+
+    #[test]
+    fn messages_queued_behind_a_turn_go_one_turn_at_a_time() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "first");
+        enter(&mut s);
+        for text in ["second", "third"] {
+            type_text(&mut s, text);
+            assert_eq!(enter(&mut s), [], "{text} waits behind the turn");
+        }
+        assert_eq!(
+            event(&mut s, UiEvent::TurnEnded { stop: Stop::Done }),
+            [Effect::Submit {
+                text: "second".to_owned()
+            }],
+            "the turn's end sends the next one"
+        );
+        assert!(s.is_running(), "its turn runs");
+        assert_eq!(queued(&s), ["third"], "and the rest waits behind it");
+    }
+
+    #[test]
+    fn another_session_opening_ends_an_edit_before_its_transcript_is_drawn() {
+        let mut s = editing_from_the_tree();
+        event(
+            &mut s,
+            UiEvent::Opened {
+                model: "m".to_owned(),
+                engine: "e".to_owned(),
+                folder: "~/w".to_owned(),
+            },
+        );
+        let (rows, _) = screen(&s);
+        assert!(
+            !rows.iter().any(|r| r.starts_with("editing turn")),
+            "the edit was of the session left: {rows:?}"
+        );
+        assert!(
+            matches!(enter(&mut s).as_slice(), [Effect::Submit { text }] if text == "add test please"),
+            "its text goes as a message"
+        );
     }
 }

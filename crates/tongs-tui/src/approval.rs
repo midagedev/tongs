@@ -17,7 +17,7 @@
 
 use crate::buffer::Buffer;
 use crate::event::{Ask, Mono};
-use crate::msg::Decision;
+use crate::msg::{Decision, Key, KeyCode};
 use crate::sessions::{hints, put_pair};
 use crate::style::{Palette, Role, Style};
 use crate::text::Line;
@@ -27,6 +27,39 @@ use crate::width::{clean, display_width, prefix_within, wrap_words};
 /// answer it by accident. Esc (reject), `v` and the arrows work at once.
 pub(crate) const ARM_MS: u64 = 400;
 
+/// Whether the keys that decide count yet. A card shows arming and arms on the first tick `ARM_MS` after it showed
+/// ([`Approval::tick`]); the clock is read there only, and the keys and the clock's pace read the variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Arm {
+    /// Up for less than `ARM_MS`: `y`, `a`, `n` and Enter do nothing.
+    Arming,
+    /// The keys that decide count.
+    Armed,
+}
+
+/// How a card that is up is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CardView {
+    /// In the live region, under the conversation.
+    Inline,
+    /// The whole call on the alternate screen, scrolled to body row `top`.
+    Whole {
+        /// The first body row in view.
+        top: usize,
+    },
+}
+
+/// What a key on a card leaves to the turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Response {
+    /// The card stays up; its selection or its view may have moved.
+    Kept,
+    /// The person decided.
+    Decided(Decision),
+    /// Ctrl-C on the card: the person asked the turn to stop.
+    Stop,
+}
+
 /// A tool call waiting for the person.
 #[derive(Debug)]
 pub(crate) struct Approval {
@@ -34,12 +67,133 @@ pub(crate) struct Approval {
     pub(crate) tool: String,
     pub(crate) ask: Ask,
     pub(crate) always: Option<String>,
+    /// When it showed: the status line's elapsed counter starts here, and so does the arming.
     pub(crate) since: Mono,
     /// The choice Enter takes.
     pub(crate) selected: Decision,
+    /// Whether the keys that decide count yet.
+    pub(crate) arm: Arm,
 }
 
 impl Approval {
+    /// A card that shows at `now`, arming, with "allow once" selected.
+    pub(crate) fn new(
+        id: u64,
+        tool: String,
+        ask: Ask,
+        always: Option<String>,
+        now: Mono,
+    ) -> Approval {
+        Approval {
+            id,
+            tool,
+            ask,
+            always,
+            since: now,
+            selected: Decision::AllowOnce,
+            arm: Arm::Arming,
+        }
+    }
+
+    /// The clock reads `now`: a card up for `ARM_MS` arms.
+    pub(crate) fn tick(&mut self, now: Mono) {
+        self.arm = match self.arm {
+            Arm::Arming if now.since(self.since) >= ARM_MS => Arm::Armed,
+            Arm::Arming => Arm::Arming,
+            Arm::Armed => Arm::Armed,
+        };
+    }
+
+    /// A key while the card is up and shown as `view`: the card's keys on the card, and on the whole view the scroll
+    /// and the way back first, then the card's keys. `cols`, `rows` and `palette` size the whole view's scroll.
+    pub(crate) fn respond(
+        &mut self,
+        view: &mut CardView,
+        key: Key,
+        (cols, rows): (u16, u16),
+        palette: Palette,
+    ) -> Response {
+        let top = match view {
+            CardView::Inline => return self.card_key(view, key),
+            CardView::Whole { top } => top,
+        };
+        let close = matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+            || (key.mods.ctrl && matches!(key.code, KeyCode::Char('c' | 't' | 'o')));
+        if close {
+            *view = CardView::Inline;
+            return Response::Kept;
+        }
+        let max = whole_max_top(self, cols, rows, palette);
+        let page = whole_page(rows);
+        let scrolled = match key.code {
+            KeyCode::PageUp => top.saturating_sub(page),
+            KeyCode::PageDown => *top + page,
+            KeyCode::Home => 0,
+            KeyCode::End => max,
+            KeyCode::Up | KeyCode::Char('k') => top.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => *top + 1,
+            KeyCode::Char('v' | 'V') => {
+                *view = CardView::Inline;
+                return Response::Kept;
+            }
+            // The card's keys decide from here too, and a decision takes the view with the card.
+            KeyCode::Char(_)
+            | KeyCode::Enter
+            | KeyCode::Tab
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Backspace
+            | KeyCode::Delete
+            | KeyCode::Esc => return self.card_key(view, key),
+        };
+        *top = scrolled.min(max);
+        Response::Kept
+    }
+
+    /// A key on the card: `y`, `a` and `n` choose and Enter takes the selection once it has armed, Esc rejects at
+    /// once, the arrows and Tab move the selection, `v` shows the call whole, Ctrl-C asks the turn to stop.
+    fn card_key(&mut self, view: &mut CardView, key: Key) -> Response {
+        match key.code {
+            KeyCode::Char('c') if key.mods.ctrl => Response::Stop,
+            KeyCode::Char('y' | 'Y') => self.once_armed(Decision::AllowOnce),
+            KeyCode::Char('a' | 'A') if self.always.is_some() => {
+                self.once_armed(Decision::AllowAlways)
+            }
+            KeyCode::Char('n' | 'N') => self.once_armed(Decision::Reject),
+            KeyCode::Enter => self.once_armed(self.selected),
+            KeyCode::Esc => Response::Decided(Decision::Reject),
+            KeyCode::Char('v' | 'V') => {
+                *view = CardView::Whole { top: 0 };
+                Response::Kept
+            }
+            KeyCode::Left => {
+                self.step(false);
+                Response::Kept
+            }
+            KeyCode::Right | KeyCode::Tab => {
+                self.step(true);
+                Response::Kept
+            }
+            KeyCode::Char(_)
+            | KeyCode::Backspace
+            | KeyCode::Delete
+            | KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Home
+            | KeyCode::End
+            | KeyCode::PageUp
+            | KeyCode::PageDown => Response::Kept,
+        }
+    }
+
+    /// `decision`, once the card has armed; nothing before.
+    fn once_armed(&self, decision: Decision) -> Response {
+        match self.arm {
+            Arm::Arming => Response::Kept,
+            Arm::Armed => Response::Decided(decision),
+        }
+    }
+
     /// The choices in the order they are shown; "always" only when the call offers it.
     pub(crate) fn choices(&self) -> Vec<Decision> {
         let mut out = vec![Decision::AllowOnce];
@@ -65,11 +219,6 @@ impl Approval {
         if let Some(choice) = choices.get(next) {
             self.selected = *choice;
         }
-    }
-
-    /// Whether the deciding keys count yet at `now`.
-    pub(crate) fn armed(&self, now: Mono) -> bool {
-        now.0.saturating_sub(self.since.0) >= ARM_MS
     }
 
     /// The wait's words for the status line: `shell rm -rf target`.
@@ -428,31 +577,29 @@ mod tests {
     }
 
     fn command(always: bool) -> Approval {
-        Approval {
-            id: 2,
-            tool: "shell".to_owned(),
-            ask: Ask::Command {
+        Approval::new(
+            2,
+            "shell".to_owned(),
+            Ask::Command {
                 command: "rm -rf target && cargo build --release".to_owned(),
                 folder: Some("~/src/parser".to_owned()),
             },
-            always: always.then(|| "this exact command".to_owned()),
-            since: Mono(0),
-            selected: Decision::AllowOnce,
-        }
+            always.then(|| "this exact command".to_owned()),
+            Mono(0),
+        )
     }
 
     fn diff() -> Approval {
-        Approval {
-            id: 3,
-            tool: "edit".to_owned(),
-            ask: Ask::Diff {
+        Approval::new(
+            3,
+            "edit".to_owned(),
+            Ask::Diff {
                 path: "src/parse.rs".to_owned(),
                 diff: "--- a/src/parse.rs\n+++ b/src/parse.rs\n@@ -12,3 +12,6 @@\n fn parse(src: &str) {\n+    if src.is_empty() {\n+        return Ok(Vec::new());\n+    }\n-    todo()\n     scan(src)\n".to_owned(),
             },
-            always: None,
-            since: Mono(0),
-            selected: Decision::AllowOnce,
-        }
+            None,
+            Mono(0),
+        )
     }
 
     fn plain(lines: &[Line]) -> Vec<String> {

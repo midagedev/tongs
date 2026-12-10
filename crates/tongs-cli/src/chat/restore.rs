@@ -137,11 +137,11 @@ impl Player<'_> {
         self.out.messages.push(Msg::Event(event));
     }
 
-    /// Opens a run on screen when none is.
+    /// Opens a run on screen when none is: a restored one, which starts nothing (an edit in progress outlives it).
     fn run(&mut self) {
         if !self.open {
             self.open = true;
-            self.event(UiEvent::TurnStarted);
+            self.event(UiEvent::TurnRestored);
         }
     }
 
