@@ -48,9 +48,9 @@ async fn the_list_is_newest_first_priced_as_each_resume_card_and_says_nothing_it
     let now = asked_view.card().last_activity.get() + 120_000;
     let read = || async {
         vec![
-            (asked.id(), harness.view_session(&asked.id()).await),
-            (gone, harness.view_session(&gone).await),
-            (empty.id(), harness.view_session(&empty.id()).await),
+            harness.view_session(&asked.id()).await,
+            harness.view_session(&gone).await,
+            harness.view_session(&empty.id()).await,
         ]
     };
 
@@ -174,7 +174,7 @@ async fn the_list_offers_only_this_folder_s_sessions_and_counts_the_others_by_ki
     let read = || async {
         let mut read = Vec::new();
         for id in &everyone {
-            read.push((*id, harness.view_session(id).await));
+            read.push(harness.view_session(id).await);
         }
         read
     };

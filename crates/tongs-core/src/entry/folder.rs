@@ -71,26 +71,18 @@ impl Folder {
     }
 }
 
-/// The header field's wire form, for `#[serde(with = "folder::wire")]`: the folder is its text, and a header that
-/// records none has no field. The rule lives on the field, not on [`Folder`]: `Folder` has no `Serialize` of its own,
-/// so no value of it fails to write and no other struct that holds one can fail at run time.
+/// The header field's wire form, read by `#[serde(deserialize_with = "folder::wire::deserialize")]`: the folder is its
+/// text, and a header that records none has no field. There is no writing half: the header writes the field by hand and
+/// leaves it out for an unrecorded folder, and `Folder` has no `Serialize` of its own, so no value of it fails to write,
+/// no struct that holds one can write what the reader refuses, and no other struct can hold one without saying how.
 pub(super) mod wire {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde::{Deserialize, Deserializer};
 
     use super::{Folder, FolderPath};
 
-    /// The recorded folder as its text. The header skips the field for an unrecorded folder
-    /// (`skip_serializing_if = "Folder::is_unrecorded"`), so the `None` this writes for one is never written into a
-    /// journal, and a journal that held it would not read ([`deserialize`] takes a text only).
-    pub(in crate::entry) fn serialize<S: Serializer>(
-        folder: &Folder,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        folder.recorded().serialize(serializer)
-    }
-
     /// A folder is its text; a field that is there and is not an absolute path does not read (a journal that records
-    /// no folder has no field, which the header's `default` reads as [`Folder::Unrecorded`]).
+    /// no folder has no field, which the header's `default` reads as [`Folder::Unrecorded`]), and `null` is not an
+    /// absent field.
     pub(in crate::entry) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Folder, D::Error> {
@@ -100,48 +92,35 @@ pub(super) mod wire {
 
 #[cfg(test)]
 mod tests {
-    use serde::{Deserialize, Serialize};
+    use serde::Deserialize;
 
     use super::{Folder, FolderPath, wire};
 
-    /// A struct with a folder field the way the header holds it.
-    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    /// A struct with a folder field the way the header reads it.
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
     struct Holder {
-        #[serde(default, skip_serializing_if = "Folder::is_unrecorded", with = "wire")]
+        #[serde(default, deserialize_with = "wire::deserialize")]
         folder: Folder,
     }
 
     #[test]
-    fn a_folder_field_is_its_text_and_an_unrecorded_one_is_no_field_and_neither_fails_to_write() {
+    fn a_folder_field_reads_as_its_text_and_an_absent_one_as_none_recorded_and_a_null_not_at_all() {
         let at = Folder::At(FolderPath::new("/work/a").expect("an absolute path"));
-        let written = serde_json::to_string(&Holder { folder: at.clone() })
-            .expect("a recorded folder writes");
         assert_eq!(
-            written, r#"{"folder":"/work/a"}"#,
-            "the text, as the journal holds it"
-        );
-        let none = serde_json::to_string(&Holder {
-            folder: Folder::Unrecorded,
-        })
-        .expect("an unrecorded folder writes: it is the absent field, not a failure");
-        assert_eq!(none, "{}", "an unrecorded folder leaves the field out");
-        assert_eq!(
-            serde_json::from_str::<Holder>(&written)
-                .expect("reads back")
+            serde_json::from_str::<Holder>(r#"{"folder":"/work/a"}"#)
+                .expect("reads")
                 .folder,
             at,
-            "what is written reads back"
+            "the text is the folder"
         );
         assert_eq!(
-            serde_json::from_str::<Holder>(&none)
-                .expect("reads back")
-                .folder,
+            serde_json::from_str::<Holder>("{}").expect("reads").folder,
             Folder::Unrecorded,
             "an absent field reads as none recorded"
         );
         assert!(
             serde_json::from_str::<Holder>(r#"{"folder":null}"#).is_err(),
-            "a null is not an absent field: the journal that holds one does not read"
+            "a null is not an absent field: the journal that holds one does not read, and no header writes one"
         );
     }
 

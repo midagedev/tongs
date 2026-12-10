@@ -42,8 +42,8 @@ pub(crate) struct Listing {
     pub(crate) left_out: LeftOut,
 }
 
-/// One journal as read for the list: its session, and its tree or why it could not be read.
-pub(crate) type Read = (SessionId, Result<TreeView, SessionError>);
+/// One journal as read for the list: its tree, or why it could not be read.
+pub(crate) type Read = Result<TreeView, SessionError>;
 
 /// The list of the sessions `read` that were started in `work`'s folder, at `now` (milliseconds since the epoch). `sent`
 /// is the session whose request this chat sent the engine last, if any: every other session's floor is gone.
@@ -58,7 +58,7 @@ pub(crate) fn listing(
     let mut unreadable = 0;
     let mut left_out = LeftOut::default();
     let mut views = Vec::with_capacity(read.len());
-    for (_, view) in read {
+    for view in read {
         match view {
             // A session that never asked anything has nothing to go back to: it is not listed.
             Ok(view) if view.card().turns == 0 => {}

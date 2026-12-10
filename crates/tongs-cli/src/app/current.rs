@@ -69,7 +69,10 @@ impl Current {
                 error: io::Error::new(error.kind(), error.to_string()),
                 asker,
             }),
-            Self::None(Unavailable::Ungranted(error)) => Err(Failure::Work(error.clone())),
+            Self::None(Unavailable::Ungranted(error)) => Err(Failure::Work {
+                error: error.clone(),
+                asker,
+            }),
         }
     }
 }

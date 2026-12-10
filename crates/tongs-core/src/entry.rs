@@ -29,7 +29,8 @@ mod folder;
 mod line;
 mod names;
 
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::digest::PrefixDigest;
 use crate::engine::{Answer, CallId, EngineId, ServerError, ToolName};
@@ -207,7 +208,7 @@ pub enum Class {
 /// A `header`: the system text, tool specs and render settings as the bytes sent, the wire profile, and why a series
 /// starts here. The session's first entry is one (`why: start`), which also records the work folder; every later one is
 /// a break.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeaderEntry {
     /// The system text; an empty one sends no system message.
@@ -226,12 +227,50 @@ pub struct HeaderEntry {
     /// one: it is written once, with the session, and a later header leaves the field out. A journal written before
     /// the field existed has none and reads as [`Folder::Unrecorded`]; a journal that holds a folder on a header with a
     /// parent does not read ([`FormatError::Malformed`]).
-    #[serde(
-        default,
-        skip_serializing_if = "Folder::is_unrecorded",
-        with = "folder::wire"
-    )]
+    #[serde(default, deserialize_with = "folder::wire::deserialize")]
     pub folder: Folder,
+}
+
+/// A header is written by hand, not derived, so that the folder has one way to the wire and no attribute pair has to
+/// agree with the reader: an unrecorded folder is a field left out, and `null`, which the reader refuses, is never
+/// written. The fields are in the order of the line (R23), and an absent optional one is skipped. The pattern names
+/// every field, so a field added to the header is a compile error here and not a field that is never written.
+impl Serialize for HeaderEntry {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            system,
+            tools,
+            settings,
+            wire,
+            why,
+            folder,
+        } = self;
+        let folder = folder.recorded();
+        let written = 3
+            + usize::from(tools.is_some())
+            + usize::from(settings.is_some())
+            + usize::from(folder.is_some());
+        let mut out = serializer.serialize_struct("HeaderEntry", written)?;
+        out.serialize_field("system", system)?;
+        field_or_skip(&mut out, "tools", tools.as_ref())?;
+        field_or_skip(&mut out, "settings", settings.as_ref())?;
+        out.serialize_field("wire", wire)?;
+        out.serialize_field("why", why)?;
+        field_or_skip(&mut out, "folder", folder)?;
+        out.end()
+    }
+}
+
+/// `value` as the field `key`, or no field when there is none.
+fn field_or_skip<S: SerializeStruct, T: Serialize>(
+    out: &mut S,
+    key: &'static str,
+    value: Option<&T>,
+) -> Result<(), S::Error> {
+    match value {
+        Some(value) => out.serialize_field(key, value),
+        None => out.skip_field(key),
+    }
 }
 
 /// Why a `header` starts a series (design §2: a break is always a header naming its `why`).

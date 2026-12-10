@@ -135,3 +135,4 @@ pub use style::{Attrs, Color, Depth, Palette, Role, Style, Theme};
 pub use text::{Line, Span};
 pub use ui::Ui;
 pub use view::view;
+pub use width::is_terminal_hazard;

@@ -1301,8 +1301,9 @@ async fn the_same_script_run_from_two_folders_sends_the_same_bytes_whether_or_no
 }
 
 /// A folder whose name is not UTF-8: a current directory that exists and cannot be a work folder (a work folder is
-/// recorded in a journal, and a journal is UTF-8 text).
-#[cfg(unix)]
+/// recorded in a journal, and a journal is UTF-8 text). Linux only: macOS's file system refuses such a name
+/// (`Illegal byte sequence`), and the pure test in `app/current/tests.rs` holds the property on every OS.
+#[cfg(target_os = "linux")]
 fn not_utf8_folder(place: &Place) -> Res<std::path::PathBuf> {
     use std::os::unix::ffi::OsStringExt;
     let name = std::ffi::OsString::from_vec(b"not-utf8-\xff".to_vec());
@@ -1312,7 +1313,7 @@ fn not_utf8_folder(place: &Place) -> Res<std::path::PathBuf> {
 }
 
 /// The first line of every journal in the place's state directory.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn first_lines(place: &Place) -> Res<Vec<String>> {
     let mut lines = Vec::new();
     for entry in fs::read_dir(place.tmp.path().join("state").join("sessions"))? {
@@ -1322,7 +1323,7 @@ fn first_lines(place: &Place) -> Res<Vec<String>> {
     Ok(lines)
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_current_folder_that_cannot_be_granted_stops_nothing_that_only_records_it_and_a_prompt_still_names_it()
 -> Res<()> {
@@ -1386,7 +1387,7 @@ async fn a_current_folder_that_cannot_be_granted_stops_nothing_that_only_records
 }
 
 /// `tongs run -p` from `dir`, which reads the folder's project file.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 async fn place_prompt_from(place: &Place, url: &str, dir: &Path) -> Res<Ran> {
     let state = at(place.tmp.path(), "state")?;
     run_in(

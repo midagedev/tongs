@@ -115,7 +115,7 @@ impl Saved {
         let ids = self.store.list().await.map_err(JournalError::from)?;
         let mut read = Vec::with_capacity(ids.len());
         for id in ids.into_iter().filter(|id| *id != current) {
-            read.push((id, self.harness.view_session(&id).await));
+            read.push(self.harness.view_session(&id).await);
         }
         Ok(listing(
             read,

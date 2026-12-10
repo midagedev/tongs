@@ -75,20 +75,24 @@ fn a_folder_that_needs_quoting_is_quoted_for_the_shell_the_person_types_in() {
         "a newline is written as an escape: the line is one line and the shell reads the folder back"
     );
     assert_eq!(
-        line(Some("C:\\My Work\\p"), Placing::OnlyHere, Shell::Windows),
-        format!(
-            "session {ID}: resume it with `tongs chat --session {ID} --work \"C:\\My Work\\p\"`"
-        ),
-        "a Windows shell reads double quotes"
+        line(Some("C:\\My Work\\p"), Placing::OnlyHere, Shell::PowerShell),
+        format!("session {ID}: resume it with `tongs chat --session {ID} --work 'C:\\My Work\\p'`"),
+        "PowerShell reads a single-quoted word as it is, where double quotes would expand `$(…)` inside"
     );
 }
 
 #[test]
 fn the_line_is_always_one_line_with_no_control_character() {
-    for work in ["/w/a\nb", "/w/\x1b[2J", "/w/\u{9b}31m", "/w/tab\t"] {
+    for work in [
+        "/w/a\nb",
+        "/w/\x1b[2J",
+        "/w/\u{9b}31m",
+        "/w/tab\t",
+        "/w/a\u{202e}b",
+    ] {
         let text = line(Some(work), Placing::HereAnyway, Shell::Posix);
         assert!(
-            !text.chars().any(char::is_control),
+            !text.chars().any(tongs_tui::is_terminal_hazard),
             "{work:?}: no control character reaches the terminal: {text:?}"
         );
     }

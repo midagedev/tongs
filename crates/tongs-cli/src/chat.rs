@@ -179,7 +179,10 @@ fn work_folder(given: Option<&Path>) -> Result<WorkFolder, Failure> {
             asker: Asker::Chat,
         })?,
     };
-    WorkFolder::new([&path]).map_err(Failure::Work)
+    WorkFolder::new([&path]).map_err(|error| Failure::Work {
+        error,
+        asker: Asker::Chat,
+    })
 }
 
 /// How the chat's session begins, with what that needs, settled before the terminal is taken.

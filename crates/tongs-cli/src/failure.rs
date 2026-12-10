@@ -111,8 +111,11 @@ pub(crate) enum Failure {
     /// The current directory, the default work folder, cannot be read; `asker` is the command that needed it, which says
     /// what that command can do instead.
     CurrentDir { error: io::Error, asker: Asker },
-    /// The work folder cannot be granted.
-    Work(WorkFolderError),
+    /// The work folder cannot be granted; `asker` is the command that needed it, which says what it can do instead.
+    Work {
+        error: WorkFolderError,
+        asker: Asker,
+    },
     /// The built-in tools could not be made.
     Tools(ToolError),
     /// The session `--session` names could not be opened.
@@ -228,6 +231,23 @@ fn counted(count: usize, noun: &str) -> String {
     }
 }
 
+/// A work folder refusal as the command `asker` says it. Only the chat has `--work`: its refusal names the flag before
+/// the folder. A command that works in the current directory has none, so its refusal keeps what happened and ends with
+/// what that command can do instead of the core's advice to grant a folder by its path (the core's next step is what
+/// follows the last ` — `: a folder named with one in it is before it, and no next step holds one).
+fn work_refusal(error: &WorkFolderError, asker: Asker) -> String {
+    let text = error.to_string();
+    match asker {
+        Asker::Chat => with_flag(&text, "--work"),
+        Asker::Prompt | Asker::Config => {
+            let what = text
+                .rsplit_once(" — ")
+                .map_or(text.as_str(), |(what, _)| what);
+            format!("{what} — {}", asker.way_out())
+        }
+    }
+}
+
 /// `text`, a refusal `<name>: <rest>`, with `flag ` put before `rest`: the core's errors name the value, not the flag.
 fn with_flag(text: &str, flag: &str) -> String {
     match text.split_once(": ") {
@@ -309,7 +329,7 @@ impl Failure {
             | Self::NoEndpoint
             | Self::Theme { .. }
             | Self::SessionId(_)
-            | Self::Work(_)
+            | Self::Work { .. }
             | Self::NoSessionToContinue { .. }
             | Self::OtherFolder { .. }
             | Self::FolderNotRecorded { .. } => Exit::Usage,
@@ -532,7 +552,7 @@ impl fmt::Display for Failure {
                 "no_work_folder: the current directory cannot be read: {error} — {}",
                 asker.way_out()
             ),
-            Self::Work(error) => f.write_str(&inert(&with_flag(&error.to_string(), "--work"))),
+            Self::Work { error, asker } => f.write_str(&inert(&work_refusal(error, *asker))),
             Self::Tools(error) => write!(f, "internal: the built-in tools could not be made: {error} — this is a defect in tongs; report it"),
             Self::NotATerminal => f.write_str(
                 "not_a_terminal: tongs chat draws on a terminal, and standard input or output is not one — run it in a terminal, or use tongs run for a script",

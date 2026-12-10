@@ -78,8 +78,9 @@ are never on a path, so no branch reaches one.
 
 **The folder.** The first header (the root, `why: start`) records the work folder the session was started in, as
 `"folder":"<absolute path>"` after `why`: the first root of the work folder the host granted, which is absolute with its
-symlinks followed. A journal's first line therefore holds the absolute path; the `~` that `tongs sessions` writes for the
-home folder is display only, never read back and never written. It is written once, with the session; a reopen appends
+symlinks followed. A journal's first line therefore holds the absolute path; a journal attached to an issue carries the
+absolute folder path of its first line to whoever reads it. The `~` that `tongs sessions` writes for the home folder is
+display only, never read back and never written. It is written once, with the session; a reopen appends
 and never rewrites it, and a later header carries none (a journal that holds one on a header with a parent does not
 read: `malformed`). A session made with no
 folder granted writes no key. A journal written before the field existed has no key, which reads as *unrecorded*

@@ -1,19 +1,33 @@
 //! Text a command prints that a person reads or types: a path from a journal or the disk is any text, so what is
 //! printed of it is made one line and inert here, and what is printed in a command is quoted for the shell that reads
 //! it. These are the only two ways a refusal or a list writes such text.
+//!
+//! One policy decides what must not reach a terminal as itself: [`tongs_tui::is_terminal_hazard`], the predicate the
+//! UI's own text cleaning uses.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-/// `text` with every control character written out (`\n`, `\u{1b}`), so that it is one line and a terminal acts on none
-/// of it. Text with no control character is returned as it is.
+use tongs_tui::is_terminal_hazard;
+
+/// `text` with every character that must not reach a terminal raw written out (`\n`, `\u{1b}`, `\u{202e}`) and every
+/// backslash doubled, so that it is one line, a terminal acts on none of it, and a line break and the two characters
+/// `\n` print differently. Text with neither is returned as it is.
 pub(crate) fn inert(text: &str) -> Cow<'_, str> {
-    if !text.chars().any(char::is_control) {
+    written_out(text, true)
+}
+
+/// [`inert`], with the backslash doubled only when `double_backslash`: a Windows path keeps its separators.
+fn written_out(text: &str, double_backslash: bool) -> Cow<'_, str> {
+    let changes = |c: char| is_terminal_hazard(c) || (double_backslash && c == '\\');
+    if !text.chars().any(changes) {
         return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len() + 8);
     for c in text.chars() {
-        if c.is_control() {
+        if c == '\\' && double_backslash {
+            out.push_str("\\\\");
+        } else if is_terminal_hazard(c) {
             out.extend(c.escape_default());
         } else {
             out.push(c);
@@ -25,63 +39,100 @@ pub(crate) fn inert(text: &str) -> Cow<'_, str> {
 /// The shell a printed command is typed into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shell {
-    /// `sh`, `bash`, `zsh` and the like: single quotes, and `$'…'` for text with a control character.
+    /// `sh`, `bash`, `zsh` and the like: single quotes, and `$'…'` for text with a character that must not be printed
+    /// raw.
     Posix,
-    /// `cmd` and `PowerShell`: double quotes.
-    Windows,
+    /// `PowerShell` only: a single-quoted string literal. Nothing is claimed of `cmd`, which reads quotes by other
+    /// rules.
+    PowerShell,
 }
 
 impl Shell {
     /// The shell of the machine this build runs on.
     pub(crate) const HOST: Self = if cfg!(windows) {
-        Self::Windows
+        Self::PowerShell
     } else {
         Self::Posix
     };
 }
 
+/// The characters `PowerShell` reads as a single quote: the ASCII one and the four typographic ones, each of which
+/// closes a single-quoted string unless it is written twice.
+const POWERSHELL_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+
 /// `text` as one argument of a command printed for `shell`: as it is when no shell would split or expand it, else
-/// quoted. The result is always one line with no control character in it. For a POSIX shell it reads back as exactly
-/// `text`, a control character included (`$'…'`, which `bash`, `zsh` and `ksh` read). A Windows path holds no control
-/// character and no double quote, so for that shell they are written out and not read back.
+/// quoted. The result is always one line with no character that must not be printed raw (see the module's policy).
+///
+/// For a POSIX shell it reads back as exactly `text`, such a character included (`$'…'` with each of its UTF-8 bytes
+/// written `\xHH`, which `bash` (3.2 too), `zsh` and `ksh` read; a hex digit right after one is written as `\xHH` too,
+/// because `ksh` takes every hex digit after `\x`, not two).
+///
+/// For `PowerShell` the claim is the language's rule for a single-quoted string: its characters are literal, and each
+/// single-quote character is written twice. A character that must not be printed raw is written out (`\n`) and is not
+/// read back as itself, and a backslash is a path separator, not an escape. This is tested here by parsing that rule,
+/// not by running `PowerShell`.
 pub(crate) fn argument(text: &str, shell: Shell) -> Cow<'_, str> {
     let plain = |c: char| match shell {
         Shell::Posix => c.is_ascii_alphanumeric() || "_.,:/@%+=-".contains(c),
-        Shell::Windows => c.is_ascii_alphanumeric() || "_.,:\\/@+=-".contains(c),
+        // A comma makes an array and an `@` starts a splat in `PowerShell`: neither is a plain word there.
+        Shell::PowerShell => c.is_ascii_alphanumeric() || "_.:\\/-".contains(c),
     };
     if !text.is_empty() && text.chars().all(plain) {
         return Cow::Borrowed(text);
     }
     Cow::Owned(match shell {
         Shell::Posix => posix_quoted(text),
-        Shell::Windows => format!("\"{}\"", inert(text).replace('"', "\\\"")),
+        Shell::PowerShell => powershell_quoted(text),
     })
 }
 
-/// `text` as a POSIX shell word: in single quotes, a single quote closing, escaped and reopening them; with a control
-/// character in it, in `$'…'` with each written as an escape the shell reads.
+/// `text` as a POSIX shell word: in single quotes, a single quote closing, escaped and reopening them; with a character
+/// that must not be printed raw in it, in `$'…'` with each written as an escape the shell reads.
 fn posix_quoted(text: &str) -> String {
-    if !text.chars().any(char::is_control) {
+    if !text.chars().any(is_terminal_hazard) {
         return format!("'{}'", text.replace('\'', "'\\''"));
     }
     let mut out = String::from("$'");
+    // Whether the last thing written is a `\xHH`: `ksh` reads every hex digit after `\x`, not two, so a hex digit that
+    // follows one is written as `\xHH` too and is never taken for part of it.
+    let mut after_hex = false;
     for c in text.chars() {
-        match c {
-            '\'' => out.push_str("\\'"),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            // Two hex digits for a code under 0x80 (one byte); a longer code is the character, not a byte.
-            c if c.is_control() && u32::from(c) < 0x80 => {
+        let named = match c {
+            '\'' => Some("\\'"),
+            '\\' => Some("\\\\"),
+            '\n' => Some("\\n"),
+            '\t' => Some("\\t"),
+            '\r' => Some("\\r"),
+            _ => None,
+        };
+        if let Some(named) = named {
+            out.push_str(named);
+            after_hex = false;
+        } else if is_terminal_hazard(c) || (after_hex && c.is_ascii_hexdigit()) {
+            // Each UTF-8 byte as `\xHH`: `bash` 3.2 reads no `\u`.
+            let mut bytes = [0_u8; 4];
+            for byte in c.encode_utf8(&mut bytes).bytes() {
                 // Writing to a `String` cannot fail.
-                write!(out, "\\x{:02x}", u32::from(c)).ok();
+                write!(out, "\\x{byte:02x}").ok();
             }
-            c if c.is_control() => {
-                // Writing to a `String` cannot fail.
-                write!(out, "\\u{:04x}", u32::from(c)).ok();
-            }
-            c => out.push(c),
+            after_hex = true;
+        } else {
+            out.push(c);
+            after_hex = false;
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// `text` as a `PowerShell` single-quoted string: each single-quote character twice, and a character that must not be
+/// printed raw written out.
+fn powershell_quoted(text: &str) -> String {
+    let mut out = String::from("'");
+    for c in written_out(text, false).chars() {
+        out.push(c);
+        if POWERSHELL_QUOTES.contains(&c) {
+            out.push(c);
         }
     }
     out.push('\'');

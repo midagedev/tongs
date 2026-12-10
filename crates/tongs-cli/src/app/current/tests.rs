@@ -93,7 +93,7 @@ fn a_current_directory_that_cannot_be_granted_is_none_and_the_command_that_needs
         panic!("a prompt reads the project file from the folder, so it needs one");
     };
     assert!(
-        matches!(refusal, Failure::Work(_)) && refusal.to_string().starts_with("bad_root: "),
+        matches!(refusal, Failure::Work { .. }) && refusal.to_string().starts_with("bad_root: "),
         "the refusal is the grant's own, by name: {refusal}"
     );
     assert_eq!(refusal.exit(), Exit::Usage, "as it was before: 64");

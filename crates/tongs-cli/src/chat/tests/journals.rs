@@ -8,9 +8,9 @@ use std::sync::Arc;
 use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
 use tongs_core::engine::{Engine as _, EngineId};
 use tongs_core::facts::EngineFacts;
-use tongs_core::ids::RandomIds;
+use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::run::{Harness, HarnessConfig, Toolset};
-use tongs_core::store::DirStore;
+use tongs_core::store::{DirStore, Store as _};
 use tongs_core::tools::{AllowAll, LocalExecutor, SchemaSubset, Toolbox};
 use tongs_fake::FakeServer;
 
@@ -59,4 +59,22 @@ pub(crate) async fn harness(
     )
     .unwrap();
     (harness, store, id)
+}
+
+/// The journal `lines` of session `id`, stored in a directory of its own, and a harness over it: a session that no
+/// `Session` has ever locked, so that the first `open_session` of it is the first lock there is. A session made through
+/// a `Session` and dropped is locked until every copy of its lock's descriptor is closed, and a process another test of
+/// this binary forks holds a copy from its fork to its exec: a test that reopens such a session at once can be refused
+/// as locked, whatever the load. So a test that opens a stored session writes it here, never reopens one it made.
+pub(crate) async fn stored(
+    name: &str,
+    fake: &FakeServer,
+    reuse: Option<&str>,
+    id: SessionId,
+    lines: &[u8],
+) -> (Dir, Harness, Arc<DirStore>) {
+    let dir = Dir::new(name);
+    let (harness, store, _engine) = harness(&dir.0, fake, reuse).await;
+    store.create(&id, lines).await.unwrap();
+    (dir, harness, store)
 }

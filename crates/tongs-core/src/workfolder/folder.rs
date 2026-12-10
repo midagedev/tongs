@@ -373,6 +373,28 @@ mod tests {
     use super::*;
     use crate::workfolder::fake::{Entry, Fake};
 
+    /// A directory of its own under the system's temporary one, removed when dropped, so a test that fails halfway
+    /// leaves none behind.
+    #[cfg(unix)]
+    struct Scratch(PathBuf);
+
+    #[cfg(unix)]
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+            fs::create_dir_all(&dir).expect("create the scratch directory");
+            Self(dir)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // A leftover directory under the temporary root is harmless; the test's verdict does not depend on it.
+            if fs::remove_dir_all(&self.0).is_err() {}
+        }
+    }
+
     fn root_of(text: &str, style: PathStyle, case: CaseRule) -> Root {
         Root::new(Lexical::parse(style, text).expect("root text parses"), case)
             .expect("root text is a folder path")
@@ -583,9 +605,8 @@ mod tests {
     #[test]
     fn the_case_rule_of_a_real_root_is_what_the_volume_says() {
         // The directory name has letters of both cases once swapped; the system's temporary folder is a real volume.
-        let root = std::env::temp_dir().join(format!("tongs-case-probe-{}", std::process::id()));
-        fs::create_dir_all(&root).expect("create the probe directory");
-        let real = fs::canonicalize(&root).expect("resolve it");
+        let probe = Scratch::new("tongs-case-probe");
+        let real = fs::canonicalize(&probe.0).expect("resolve it");
         let swapped = real.with_file_name(
             real.file_name()
                 .expect("a name")
@@ -596,7 +617,6 @@ mod tests {
         let lexical =
             Lexical::parse(PathStyle::HOST, real.to_str().expect("utf-8")).expect("parses");
         let rule = detect_case(&lexical);
-        fs::remove_dir(&root).expect("remove the probe directory");
         let want = if volume_ignores_case {
             CaseRule::Insensitive
         } else {
@@ -704,8 +724,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_folder_a_real_work_folder_records_reads_back_whatever_its_name_holds() {
-        let base = std::env::temp_dir().join(format!("tongs-folder-names-{}", std::process::id()));
-        fs::create_dir_all(&base).expect("create the base directory");
+        let scratch = Scratch::new("tongs-folder-names");
+        let base = &scratch.0;
         let names = [
             "plain",
             "with space",
@@ -735,6 +755,5 @@ mod tests {
                 "{name:?}: the roots and the recorded folder are one text"
             );
         }
-        fs::remove_dir_all(&base).expect("remove the base directory");
     }
 }

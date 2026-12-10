@@ -1,7 +1,6 @@
 //! The replay of a real journal: a session run through the harness against the fake server (a `write` the approver
 //! allows, in a temporary work folder; no command is run), read back and drawn.
 
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -10,7 +9,7 @@ use tongs_core::entry::{Ended, Entry, EntryBody, HeadName};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
 use tongs_core::run::{SessionSpec, UserInput};
-use tongs_core::store::DirStore;
+use tongs_core::store::{DirStore, Store as _};
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
 use tongs_tui::{
@@ -20,7 +19,7 @@ use tongs_tui::{
 
 use super::{call_view, firsts, partial_end, replay, replay_entries};
 use crate::chat::controller::{Controller, FRAME_MS, Header, Opening};
-use crate::chat::tests::journals::{Dir, harness};
+use crate::chat::tests::journals::{Dir, harness, stored};
 use crate::chat::tests::screen::Screen;
 
 /// Runs "write a note" in a new session: the model writes `note.txt`, then answers.
@@ -264,19 +263,15 @@ fn an_unfinished_answer_in_a_journal_names_how_it_ended() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_a_dead_run_left_started_shows_as_interrupted() {
     let dir = Dir::new("dead");
-    let (id, _, fake) = written(&dir.0).await;
-    // The run dies after the `started` line: what follows it never reached the disk.
-    let journal = dir
-        .0
-        .join("sessions")
-        .join(id.to_string())
-        .join("journal.jsonl");
-    let text = fs::read_to_string(&journal).unwrap();
+    let (id, written_store, fake) = written(&dir.0).await;
+    // The run dies after the `started` line: what follows it never reached the disk. The shortened journal is stored in
+    // a directory no `Session` has locked (`journals::stored`), so the open below is the first lock there is.
+    let journal = written_store.read(&id).await.unwrap();
+    let text = std::str::from_utf8(&journal).unwrap();
     let cut = text.find(r#""kind":"started""#).unwrap();
     let end = cut + text[cut..].find('\n').unwrap() + 1;
-    fs::write(&journal, &text[..end]).unwrap();
-
-    let (harness, store, _) = harness(&dir.0, &fake, None).await;
+    let (_stored_dir, harness, store) =
+        stored("dead-stored", &fake, None, id, &journal[..end]).await;
     let session = harness
         .open_session_with(&id, WorkFolder::new([dir.0.join("work")]).unwrap())
         .await

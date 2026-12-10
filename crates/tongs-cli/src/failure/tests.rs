@@ -1041,10 +1041,13 @@ fn a_folder_with_a_space_is_quoted_in_the_command_and_plain_in_the_sentence() {
 
 #[test]
 fn a_work_folder_refusal_with_a_control_character_in_the_folder_is_one_inert_line() {
-    let text = Failure::Work(WorkFolderError::BadRoot {
-        root: WILD.to_owned(),
-        why: RootFault::Missing,
-    })
+    let text = Failure::Work {
+        error: WorkFolderError::BadRoot {
+            root: WILD.to_owned(),
+            why: RootFault::Missing,
+        },
+        asker: Asker::Chat,
+    }
     .to_string();
     assert!(
         !text.chars().any(char::is_control) && text.contains("/work/a\\nb\\u{1b}[2J c"),
@@ -1070,6 +1073,36 @@ fn a_current_directory_that_cannot_be_read_offers_what_the_command_that_asked_ca
                 && text.contains(offers)
                 && !text.contains(lacks),
             "{asker:?}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_work_folder_refusal_names_the_flag_only_for_the_command_that_has_it() {
+    for (asker, offers, flag) in [
+        (Asker::Chat, "--work /work/a — b cannot be", true),
+        (Asker::Prompt, "pass --no-project-file", false),
+        (Asker::Config, "cd into a folder", false),
+    ] {
+        let text = Failure::Work {
+            error: WorkFolderError::BadRoot {
+                root: "/work/a — b".to_owned(),
+                why: RootFault::Missing,
+            },
+            asker,
+        }
+        .to_string();
+        assert!(
+            text.starts_with("bad_root: ")
+                && text.contains(offers)
+                && text.contains("/work/a — b")
+                && text.contains("--work") == flag,
+            "{asker:?}: the flag is advised only where it exists: {text}"
+        );
+        assert_eq!(
+            text.contains("grant an existing directory"),
+            flag,
+            "{asker:?}: the core's advice to grant a folder by its path is the chat's, which has `--work`: {text}"
         );
     }
 }

@@ -25,7 +25,16 @@ pub(crate) fn display_width(text: &str) -> u16 {
     })
 }
 
-/// Replaces what must never reach a terminal as itself and puts the text in NFC.
+/// Whether `c` must never reach a terminal as itself: a control character (C0, DEL and C1, a tab and a newline among
+/// them), which a terminal acts on, and a bidirectional override or isolate (U+202A to U+202E, U+2066 to U+2069), which
+/// reorders the text around it on screen. This is the one policy: the UI's text cleaning replaces what it names in what the UI draws,
+/// and a command that prints text it did not write (a path from a journal or the disk) writes it out.
+#[must_use]
+pub fn is_terminal_hazard(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Replaces what must never reach a terminal as itself ([`is_terminal_hazard`]) and puts the text in NFC.
 ///
 /// Model output, tool output and labels can hold escape sequences (an OSC 52 would write the clipboard), so every
 /// control character is shown as its visible symbol (U+2400 block), C1 controls and bidirectional overrides as
@@ -39,9 +48,7 @@ pub(crate) fn clean(text: &str) -> String {
                 out.push(char::from_u32(0x2400 + u32::from(c)).unwrap_or('\u{fffd}'));
             }
             '\u{7f}' => out.push('\u{2421}'),
-            '\u{80}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
-                out.push('\u{fffd}');
-            }
+            hazard if is_terminal_hazard(hazard) => out.push('\u{fffd}'),
             other => out.push(other),
         }
     }
@@ -196,6 +203,39 @@ mod tests {
             cleaned.contains('\u{241b}'),
             "ESC is shown as its symbol: {cleaned:?}"
         );
+    }
+
+    #[test]
+    fn what_clean_leaves_is_never_a_hazard_and_the_hazards_are_named_by_the_predicate() {
+        let hazards = |text: &str| text.chars().filter(|c| is_terminal_hazard(*c)).count();
+        for c in (0..=0x10_ffff).filter_map(char::from_u32) {
+            let cleaned = clean(&c.to_string());
+            assert_eq!(
+                hazards(&cleaned),
+                0,
+                "U+{:04X} is cleaned into {cleaned:?}, which holds a hazard",
+                u32::from(c)
+            );
+        }
+        for hazard in [
+            '\x1b', '\x7f', '\u{85}', '\u{9f}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}',
+            '\n', '\t',
+        ] {
+            assert!(
+                is_terminal_hazard(hazard),
+                "U+{:04X} is a hazard",
+                u32::from(hazard)
+            );
+        }
+        for plain in [
+            ' ', 'a', '한', '\u{a0}', '\u{200e}', '\u{2065}', '\u{206a}', '\u{202f}',
+        ] {
+            assert!(
+                !is_terminal_hazard(plain),
+                "U+{:04X} is text",
+                u32::from(plain)
+            );
+        }
     }
 
     #[test]
