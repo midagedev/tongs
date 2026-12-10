@@ -29,6 +29,18 @@ pub enum ExitReport {
     Signal(i32),
 }
 
+/// What [`RunningCommand::end`] found when it was called, and so what the exit that [`RunningCommand::next`] reports
+/// afterwards is: the end's, or the command's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndOutcome {
+    /// The main process was still running. The group was ended (terminate, then kill after the grace period), and the
+    /// exit that follows is what that end made of the process.
+    Signalled,
+    /// The main process had already exited when `end` was called, so nothing was signalled to it. The group is ended
+    /// with it, and the exit that follows is the command's own, whatever the caller asked for.
+    AlreadyExited,
+}
+
 /// One thing a running command reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -40,6 +52,11 @@ pub enum Event {
 }
 
 /// A command that was started. Dropping it ends the whole process group it runs in.
+///
+/// Once [`end`](Self::end) has returned, or the main process has exited on its own, [`next`](Self::next) gives what
+/// is left of the output and then the exit within a bounded time: an implementation stops waiting for the output a
+/// fixed time after the main process ended and closes it, whatever still writes to it. A caller that has asked a
+/// command to end relies on that and sets no second deadline.
 pub trait RunningCommand: Send {
     /// The next output, or the exit once the process ended and its output is drained.
     ///
@@ -53,7 +70,8 @@ pub trait RunningCommand: Send {
     fn next(&mut self) -> BoxFuture<'_, Result<Event, ExecError>>;
 
     /// Ends the whole process group: terminate, then kill after the executor's grace period. Output written meanwhile
-    /// is still delivered by [`next`](Self::next), then the exit.
+    /// is still delivered by [`next`](Self::next), then the exit. The result says whether the main process was still
+    /// running (the exit is then the end's) or had exited before (the exit is its own and the end changed nothing).
     ///
     /// # Errors
     ///
@@ -63,7 +81,7 @@ pub trait RunningCommand: Send {
     ///
     /// Dropped part way, the group may have been sent terminate and the command is otherwise as it was: the next
     /// [`next`](Self::next) or `end` carries on from there, and dropping the command itself kills the group.
-    fn end(&mut self) -> BoxFuture<'_, Result<(), ExecError>>;
+    fn end(&mut self) -> BoxFuture<'_, Result<EndOutcome, ExecError>>;
 }
 
 /// The seat that starts commands.

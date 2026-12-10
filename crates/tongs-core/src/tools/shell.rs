@@ -10,14 +10,18 @@ mod capture;
 mod executor;
 mod local;
 
-use std::future::Future;
+use std::future::{Future, poll_fn};
+use std::pin::{Pin, pin};
+use std::task::Poll;
 use std::time::Duration;
 
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 pub use capture::Captured;
-pub use executor::{Event, ExecError, ExecRequest, Executor, ExitReport, RunningCommand};
+pub use executor::{
+    EndOutcome, Event, ExecError, ExecRequest, Executor, ExitReport, RunningCommand,
+};
 pub use local::LocalExecutor;
 
 pub(crate) use self::capture::Capture;
@@ -61,6 +65,16 @@ pub enum Ended {
     TimedOut,
     /// The call was cancelled and the process group was ended.
     Cancelled,
+}
+
+impl From<ExitReport> for Ended {
+    /// A command's own exit.
+    fn from(exit: ExitReport) -> Self {
+        match exit {
+            ExitReport::Code(code) => Self::Exited { code },
+            ExitReport::Signal(signal) => Self::Signaled { signal },
+        }
+    }
 }
 
 /// What a command did: everything the result text is made of.
@@ -145,9 +159,12 @@ fn span(duration: Millis) -> String {
 enum Phase {
     /// Events are read, and the cancel token and the deadline are listened to.
     Running,
-    /// The command was asked to end, once, for this cause. Only what is left of its output and its exit are read; a
-    /// second cause is not listened to, so the first one stands.
+    /// The command was asked to end, once, for this cause, and was still running. Only what is left of its output and
+    /// its exit are read; a second cause is not listened to, so the first one stands.
     Ending(Cause),
+    /// A cause came after the command had exited on its own, so nothing was ended and the cause is not the result: only
+    /// what is left of its output and its own exit are read.
+    Finishing,
 }
 
 /// Why the tool asked a command to end.
@@ -160,27 +177,66 @@ enum Cause {
 }
 
 impl Phase {
-    /// How the command ended, given the exit it reported in this phase: its own exit while it ran, the cause the tool
-    /// ended it for after that.
+    /// The transition out of `Running` when a cause came and the command was asked to end: what the command said it
+    /// found ([`EndOutcome`]) decides whose exit the result is. A command that was running is ended for the cause; one
+    /// that had exited before the cause was acted on finishes with its own exit.
+    fn caused(cause: Cause, outcome: EndOutcome) -> Self {
+        match outcome {
+            EndOutcome::Signalled => Self::Ending(cause),
+            EndOutcome::AlreadyExited => Self::Finishing,
+        }
+    }
+
+    /// How the command ended, given the exit it reported in this phase: its own exit unless the tool ended it for a
+    /// cause.
     fn ended(self, exit: ExitReport) -> Ended {
         match self {
-            Self::Running => match exit {
-                ExitReport::Code(code) => Ended::Exited { code },
-                ExitReport::Signal(signal) => Ended::Signaled { signal },
-            },
+            Self::Running | Self::Finishing => Ended::from(exit),
             Self::Ending(Cause::Cancelled) => Ended::Cancelled,
             Self::Ending(Cause::TimedOut) => Ended::TimedOut,
         }
     }
 }
 
+/// What the tool heard first while the command runs.
+enum Heard {
+    Cancelled,
+    DeadlinePassed,
+    Event(Result<Event, ExecError>),
+}
+
+/// Waits for the first of the cancel token, the deadline and the command's next event. The winner of inputs that are
+/// ready together is named by the order of the three polls below, at every poll: the cancel, then the deadline, then
+/// the event. A `select!` picks the branch it starts with at random unless it is told not to; here the order is the
+/// text and cannot be dropped.
+async fn hear(
+    running: &mut dyn RunningCommand,
+    cancel: &CancellationToken,
+    mut deadline: Pin<&mut impl Future<Output = ()>>,
+) -> Heard {
+    let mut cancelled = pin!(cancel.cancelled());
+    let mut event = running.next();
+    poll_fn(|cx| {
+        if cancelled.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Heard::Cancelled);
+        }
+        if deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Heard::DeadlinePassed);
+        }
+        event.as_mut().poll(cx).map(Heard::Event)
+    })
+    .await
+}
+
 /// Reads `running` into `capture` until it exits, and says how it ended.
 ///
 /// Three inputs can be ready at once while the command runs, and the winner is named by order, never by scheduling:
-/// `cancel` beats `deadline` beats an event (the `biased` select). The winner of the first two puts the command in
-/// [`Phase::Ending`] and asks it to end once; from then on only events are read, so a later cancel or deadline changes
-/// nothing, and an event that was ready at the same poll as the cancel or the deadline is read after the end was asked
-/// for, the exit included, which is then reported as the cause. The deadline is a future the caller passes in.
+/// `cancel` beats `deadline` beats an event ([`hear`]). The winner of the first two asks the command to end once, and
+/// what the command says it found decides the phase ([`Phase::caused`]): if it was running, the command is
+/// [`Phase::Ending`] and its exit, read after the end, is reported as the cause; if it had exited before the cause was
+/// acted on, the cause is dropped and its own exit stands ([`Phase::Finishing`]). From then on only events are read, so
+/// a later cancel or deadline changes nothing. An event that was ready at the same poll as the cause is read after the
+/// end was asked for. The deadline is a future the caller passes in.
 ///
 /// # Cancel safety
 ///
@@ -191,25 +247,22 @@ async fn drive(
     cancel: &CancellationToken,
     deadline: impl Future<Output = ()>,
 ) -> Result<Ended, ToolError> {
-    tokio::pin!(deadline);
+    let mut deadline = pin!(deadline);
     let mut phase = Phase::Running;
     loop {
         let event = match phase {
-            Phase::Running => tokio::select! {
-                biased;
-                () = cancel.cancelled() => {
-                    phase = Phase::Ending(Cause::Cancelled);
-                    running.end().await?;
+            Phase::Running => match hear(running, cancel, deadline.as_mut()).await {
+                Heard::Cancelled => {
+                    phase = Phase::caused(Cause::Cancelled, running.end().await?);
                     continue;
                 }
-                () = &mut deadline => {
-                    phase = Phase::Ending(Cause::TimedOut);
-                    running.end().await?;
+                Heard::DeadlinePassed => {
+                    phase = Phase::caused(Cause::TimedOut, running.end().await?);
                     continue;
                 }
-                event = running.next() => event?,
+                Heard::Event(event) => event?,
             },
-            Phase::Ending(_) => running.next().await?,
+            Phase::Ending(_) | Phase::Finishing => running.next().await?,
         };
         match event {
             Event::Output(bytes) => capture.push(&bytes),
@@ -397,6 +450,8 @@ mod tests {
         on_end: Vec<CancellationToken>,
         /// How many times `end` was called.
         ends: usize,
+        /// What `end` says it found: the command was running, or had exited before.
+        end_outcome: EndOutcome,
         /// What `end` returns instead of `Ok`.
         end_error: Option<ExecError>,
     }
@@ -409,6 +464,7 @@ mod tests {
                 after: VecDeque::new(),
                 on_end: Vec::new(),
                 ends: 0,
+                end_outcome: EndOutcome::Signalled,
                 end_error: None,
             }
         }
@@ -437,7 +493,7 @@ mod tests {
             })
         }
 
-        fn end(&mut self) -> BoxFuture<'_, Result<(), ExecError>> {
+        fn end(&mut self) -> BoxFuture<'_, Result<EndOutcome, ExecError>> {
             Box::pin(async move {
                 self.ends += 1;
                 self.running.extend(self.after.drain(..));
@@ -446,7 +502,7 @@ mod tests {
                 }
                 match self.end_error.take() {
                     Some(error) => Err(error),
-                    None => Ok(()),
+                    None => Ok(self.end_outcome),
                 }
             })
         }
@@ -495,6 +551,16 @@ mod tests {
                 Ended::Signaled { signal: 11 },
             ),
             (
+                Phase::Finishing,
+                ExitReport::Code(3),
+                Ended::Exited { code: 3 },
+            ),
+            (
+                Phase::Finishing,
+                ExitReport::Signal(11),
+                Ended::Signaled { signal: 11 },
+            ),
+            (
                 Phase::Ending(Cause::Cancelled),
                 ExitReport::Code(0),
                 Ended::Cancelled,
@@ -518,9 +584,69 @@ mod tests {
             assert_eq!(
                 phase.ended(exit),
                 want,
-                "{phase:?} with {exit:?}: the cause tongs ended it for beats the exit it reported"
+                "{phase:?} with {exit:?}: the cause tongs ended it for beats the exit it reported, and nothing else does"
             );
         }
+    }
+
+    #[test]
+    fn a_cause_ends_a_running_command_and_is_dropped_for_one_that_had_exited() {
+        for (cause, outcome, want) in [
+            (
+                Cause::Cancelled,
+                EndOutcome::Signalled,
+                Phase::Ending(Cause::Cancelled),
+            ),
+            (
+                Cause::TimedOut,
+                EndOutcome::Signalled,
+                Phase::Ending(Cause::TimedOut),
+            ),
+            (
+                Cause::Cancelled,
+                EndOutcome::AlreadyExited,
+                Phase::Finishing,
+            ),
+            (Cause::TimedOut, EndOutcome::AlreadyExited, Phase::Finishing),
+        ] {
+            assert_eq!(
+                Phase::caused(cause, outcome),
+                want,
+                "{cause:?} when the end found {outcome:?}: only a command that was running is ended for the cause"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_of_three_ready_inputs_is_the_cancel_then_the_deadline_then_the_event() {
+        let (cancel, deadline) = two();
+        let mut command = Scripted::new(vec![output("a\n")]);
+        let mut late = pin!(deadline.cancelled());
+        assert!(
+            matches!(
+                hear(&mut command, &cancel, late.as_mut()).await,
+                Heard::Event(Ok(Event::Output(_)))
+            ),
+            "only the event is ready"
+        );
+        let mut command = Scripted::new(vec![output("a\n")]);
+        deadline.cancel();
+        assert!(
+            matches!(
+                hear(&mut command, &cancel, late.as_mut()).await,
+                Heard::DeadlinePassed
+            ),
+            "the deadline and the event are ready: the deadline"
+        );
+        let mut command = Scripted::new(vec![output("a\n")]);
+        cancel.cancel();
+        assert!(
+            matches!(
+                hear(&mut command, &cancel, late.as_mut()).await,
+                Heard::Cancelled
+            ),
+            "all three are ready: the cancel"
+        );
     }
 
     #[tokio::test]
@@ -661,6 +787,67 @@ mod tests {
             "the deadline is ahead of an event in the order"
         );
         assert_eq!(command.ends, 1, "the command was asked to end all the same");
+    }
+
+    #[tokio::test]
+    async fn a_cancel_that_comes_after_the_command_exited_leaves_its_own_exit_and_its_output() {
+        let (cancel, deadline) = two();
+        cancel.cancel();
+        let mut command = Scripted::parked(vec![output("last\n"), exits(ExitReport::Code(7))]);
+        command.end_outcome = EndOutcome::AlreadyExited;
+        let (ended, text) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert_eq!(
+            ended,
+            Ended::Exited { code: 7 },
+            "the command had exited before the cancel was acted on: its own exit, with its code"
+        );
+        assert_eq!(text, "last\n", "what it wrote is kept");
+        assert_eq!(
+            command.ends, 1,
+            "the end was asked for once and found nothing to end"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deadline_that_comes_after_the_command_exited_leaves_its_own_exit_and_its_output() {
+        let (cancel, deadline) = two();
+        deadline.cancel();
+        let mut command = Scripted::parked(vec![output("last\n"), exits(ExitReport::Signal(11))]);
+        command.end_outcome = EndOutcome::AlreadyExited;
+        let (ended, text) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert_eq!(
+            ended,
+            Ended::Signaled { signal: 11 },
+            "the command had died of its own signal before the deadline was acted on"
+        );
+        assert_eq!(text, "last\n", "what it wrote is kept");
+        assert_eq!(
+            command.ends, 1,
+            "the end was asked for once and found nothing to end"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_cause_while_a_command_that_had_exited_finishes_changes_nothing() {
+        let (cancel, deadline) = two();
+        cancel.cancel();
+        let mut command = Scripted::parked(vec![exits(ExitReport::Code(0))]);
+        command.end_outcome = EndOutcome::AlreadyExited;
+        command.on_end.push(deadline.clone());
+        let (ended, _) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert!(deadline.is_cancelled(), "the deadline did pass meanwhile");
+        assert_eq!(
+            ended,
+            Ended::Exited { code: 0 },
+            "the command's own exit stands"
+        );
+        assert_eq!(command.ends, 1, "and it was not ended again");
     }
 
     #[tokio::test]

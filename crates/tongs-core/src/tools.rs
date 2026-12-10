@@ -38,8 +38,8 @@ pub use schema::{Schema, SchemaSubset};
 pub use seam::{BoxFuture, Bytes, Millis};
 pub(crate) use shell::Capture;
 pub use shell::{
-    Captured, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, LocalExecutor,
-    RunningCommand, ShellReport, ShellTool,
+    Captured, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport,
+    LocalExecutor, RunningCommand, ShellReport, ShellTool,
 };
 pub use spec::ToolSpec;
 pub use toolbox::{Executed, Prepared, Toolbox};

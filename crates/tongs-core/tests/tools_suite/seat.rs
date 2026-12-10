@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
-    BoxFuture, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, Millis, RunningCommand,
-    ShellConfig, ShellEnv, ShellTool, Tool, ToolCx,
+    BoxFuture, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, Millis,
+    RunningCommand, ShellConfig, ShellEnv, ShellTool, Tool, ToolCx,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -25,6 +25,8 @@ struct Script {
     hang_until_end: bool,
     /// Cancelled the first time `next` is asked: the cancel arrives while the command runs, at the same place every run.
     cancel_on_first_next: Option<CancellationToken>,
+    /// What `end` says it found: the command was running, or had exited before.
+    end_outcome: EndOutcome,
 }
 
 struct Fake {
@@ -40,6 +42,7 @@ struct FakeRunning {
     exit: ExitReport,
     hang: bool,
     cancel_on_first_next: Option<CancellationToken>,
+    end_outcome: EndOutcome,
     ended: bool,
     exited: bool,
     ends: Arc<AtomicUsize>,
@@ -59,6 +62,7 @@ impl Executor for Fake {
                 exit: self.script.exit,
                 hang: self.script.hang_until_end,
                 cancel_on_first_next: self.script.cancel_on_first_next.clone(),
+                end_outcome: self.script.end_outcome,
                 ended: false,
                 exited: false,
                 ends: Arc::clone(&self.ends),
@@ -89,12 +93,12 @@ impl RunningCommand for FakeRunning {
         })
     }
 
-    fn end(&mut self) -> BoxFuture<'_, Result<(), ExecError>> {
+    fn end(&mut self) -> BoxFuture<'_, Result<EndOutcome, ExecError>> {
         Box::pin(async move {
             self.ends.fetch_add(1, Ordering::SeqCst);
             self.ended = true;
             self.queue.extend(self.after_end.drain(..));
-            Ok(())
+            Ok(self.end_outcome)
         })
     }
 }
@@ -138,6 +142,7 @@ fn exits(code: i32, output: &[&[u8]]) -> Script {
         exit: ExitReport::Code(code),
         hang_until_end: false,
         cancel_on_first_next: None,
+        end_outcome: EndOutcome::Signalled,
     }
 }
 
@@ -234,6 +239,7 @@ async fn a_timeout_asks_the_seat_to_end_the_group_once_and_still_reads_what_came
         exit: ExitReport::Signal(15),
         hang_until_end: true,
         cancel_on_first_next: None,
+        end_outcome: EndOutcome::Signalled,
     };
     let rig = rig(
         "seat_timeout",
@@ -277,6 +283,7 @@ async fn a_cancel_asks_the_seat_to_end_the_group_once() {
         exit: ExitReport::Signal(15),
         hang_until_end: true,
         cancel_on_first_next: Some(cancel.clone()),
+        end_outcome: EndOutcome::Signalled,
     };
     let rig = rig("seat_cancel", script, None, config(&[]));
     let plan = rig.tool.plan(r#"{"command":"x"}"#, &rig.cx).expect("plans");
@@ -295,6 +302,39 @@ async fn a_cancel_asks_the_seat_to_end_the_group_once() {
 }
 
 #[tokio::test]
+async fn a_cancel_that_arrives_after_the_command_exited_is_not_the_result() {
+    let cancel = CancellationToken::new();
+    let script = Script {
+        first: vec![Event::Output(b"a\n".to_vec())],
+        after_end: Vec::new(),
+        exit: ExitReport::Code(0),
+        hang_until_end: false,
+        cancel_on_first_next: Some(cancel.clone()),
+        end_outcome: EndOutcome::AlreadyExited,
+    };
+    let rig = rig("seat_cancel_after_exit", script, None, config(&[]));
+    let plan = rig.tool.plan(r#"{"command":"x"}"#, &rig.cx).expect("plans");
+    let report = bounded("the command", rig.tool.execute(&plan, &rig.cx, &cancel))
+        .await
+        .expect("reports");
+    assert_eq!(
+        report.ended,
+        Ended::Exited { code: 0 },
+        "the seat said the command had exited before the end was asked for, so its own exit is the result"
+    );
+    assert_eq!(
+        report.render(),
+        "exit_code: 0\na\n",
+        "with the output it wrote"
+    );
+    assert_eq!(
+        rig.ends.load(Ordering::SeqCst),
+        1,
+        "the end was asked for once"
+    );
+}
+
+#[tokio::test]
 async fn a_process_that_ends_by_a_signal_the_tool_did_not_send_is_named_that_way() {
     let script = Script {
         first: Vec::new(),
@@ -302,6 +342,7 @@ async fn a_process_that_ends_by_a_signal_the_tool_did_not_send_is_named_that_way
         exit: ExitReport::Signal(11),
         hang_until_end: false,
         cancel_on_first_next: None,
+        end_outcome: EndOutcome::Signalled,
     };
     let rig = rig("seat_signal", script, None, config(&[]));
     let plan = rig.tool.plan(r#"{"command":"x"}"#, &rig.cx).expect("plans");

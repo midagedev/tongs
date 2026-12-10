@@ -4,14 +4,17 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
-    Bytes, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, LocalExecutor, Millis, Plan,
-    RunningCommand, ShellConfig, ShellEnv, ShellReport, ShellTool, Tool, ToolCx, ToolError,
+    Bytes, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, LocalExecutor,
+    Millis, Plan, RunningCommand, ShellConfig, ShellEnv, ShellReport, ShellTool, Tool, ToolCx,
+    ToolError,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -572,6 +575,135 @@ async fn nothing_a_command_leaves_behind_can_add_output_after_its_exit() {
     );
 }
 
+// ---- a process that left the group ---------------------------------------------------------------------------------
+//
+// `setsid` is how a daemon leaves its parent's process group, and what leaves cannot be ended with the group. The macOS
+// shell has no `setsid` program and perl is in `/usr/bin` on both platforms, so perl does it. Each stray writes its pid
+// in `stray.pid` after it left, and the main process waits for that file, so the exit never comes before the leaving.
+
+/// A background perl that leaves the group and writes for ever, as fast as it can, in blocks as large as a pipe holds.
+const STRAY_WRITER: &str = r#"perl -e 'use POSIX (); POSIX::setsid(); open(my $f, ">", "stray.pid") or exit 2; print $f "$$\n"; close($f); $| = 1; my $block = "x" x 65536; while (1) { print $block }' &"#;
+
+/// A background perl that leaves the group and only holds the output open.
+const STRAY_HOLDER: &str = r#"perl -e 'use POSIX (); POSIX::setsid(); open(my $f, ">", "stray.pid") or exit 2; print $f "$$\n"; close($f); sleep 300' &"#;
+
+/// The main process waits for the stray to have left.
+const UNTIL_THE_STRAY_LEFT: &str = "until [ -s stray.pid ]; do sleep 0.02; done";
+
+/// How long a call that must end by itself may take before the test calls it a hang. A call under test ends in a few
+/// hundred milliseconds; this bound only turns a hang into a failure.
+const NEVER_ENDS: Duration = Duration::from_secs(15);
+
+/// Ends the stray by the pid it wrote when the test ends, passing or not: it left the command's group, so nothing else
+/// would end it.
+struct Stray {
+    pid_file: PathBuf,
+}
+
+impl Stray {
+    /// The stray of the rig's folder; make it before the call starts, so it is dropped before the folder.
+    fn of(rig: &Rig) -> Self {
+        Self {
+            pid_file: rig.dir.join("stray.pid"),
+        }
+    }
+}
+
+impl Drop for Stray {
+    fn drop(&mut self) {
+        if let Ok(text) = fs::read_to_string(&self.pid_file)
+            && let Ok(pid) = text.trim().parse::<i32>()
+            && is_a_running_perl(pid)
+        {
+            // It may have gone since the check; then there is nothing to end.
+            kill(Pid::from_raw(pid), Signal::SIGKILL).ok();
+        }
+    }
+}
+
+/// Whether `pid` is a perl that still runs: a zombie, or a pid another program took since, is not. (macOS runs a
+/// versioned perl behind `/usr/bin/perl`, so the program's name contains "perl" and need not end with it.)
+fn is_a_running_perl(pid: i32) -> bool {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=,comm=", "-p", &pid.to_string()])
+        .env_clear()
+        .env("PATH", TEST_PATH)
+        .output()
+        .expect("ps runs");
+    let line = String::from_utf8_lossy(&out.stdout);
+    let mut words = line.split_whitespace();
+    matches!(
+        (words.next(), words.next()),
+        (Some(state), Some(program)) if !state.starts_with('Z') && program.contains("perl")
+    )
+}
+
+#[tokio::test]
+async fn a_writer_that_left_the_group_cannot_keep_the_call_from_ending() {
+    let rig = Rig::new("stray_writer");
+    let stray = Stray::of(&rig);
+    let plan = rig
+        .plan(&json!({"command": format!("{STRAY_WRITER} {UNTIL_THE_STRAY_LEFT}; exit 3"), "timeout_s": 60}))
+        .expect("plans");
+    let report = tokio::time::timeout(
+        NEVER_ENDS,
+        rig.tool.execute(&plan, &rig.cx, &CancellationToken::new()),
+    )
+    .await
+    .expect("the call ended by itself: a writer outside the group wrote for ever and the call read for ever")
+    .expect("the command ran");
+    assert_eq!(
+        report.ended,
+        Ended::Exited { code: 3 },
+        "the main process's exit is the result, whatever still writes"
+    );
+    let pid = pid_in(&stray.pid_file).await;
+    assert!(
+        gone_within_5s(pid).await,
+        "the call closed the pipe, so the writer (pid {pid}) that went on writing got the broken pipe and died"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_that_comes_after_the_command_exited_leaves_the_exit_the_command_chose() {
+    let rig = Rig::new("exit_then_cancel");
+    let stray = Stray::of(&rig);
+    let command =
+        format!("echo $$ > main.pid; {STRAY_HOLDER} {UNTIL_THE_STRAY_LEFT}; echo done; exit 3");
+    let plan = rig
+        .plan(&json!({"command": command, "timeout_s": 60}))
+        .expect("plans");
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    let main_pid_file = rig.dir.join("main.pid");
+    let (result, ()) = tokio::join!(
+        tokio::time::timeout(NEVER_ENDS, rig.tool.execute(&plan, &rig.cx, &cancel)),
+        async move {
+            let main = pid_in(&main_pid_file).await;
+            assert!(
+                gone_within_5s(main).await,
+                "the main process (pid {main}) exits once the stray left the group"
+            );
+            // The main process is gone and the stray still holds the output: the cancel arrives while it is read out.
+            trigger.cancel();
+        }
+    );
+    let report = result
+        .expect("the call ended by itself")
+        .expect("the command ran");
+    assert_eq!(
+        report.ended,
+        Ended::Exited { code: 3 },
+        "the command had exited before the cancel was acted on, so its own exit is the result"
+    );
+    assert_eq!(
+        report.render(),
+        "exit_code: 3\ndone\n",
+        "and what it wrote is kept"
+    );
+    drop(stray);
+}
+
 #[tokio::test]
 async fn stdout_and_stderr_arrive_in_the_order_they_were_written() {
     let rig = Rig::new("arrival_order");
@@ -928,9 +1060,11 @@ async fn when_end_returns_no_member_of_the_group_is_left_alive() {
     let rig = Rig::new("end_returns_group_ended");
     let mut command = start(&rig, TEST_GRACE, SURVIVOR).await;
     let pid = pid_in(&rig.dir.join("gc.pid")).await;
-    bounded("the end", command.end())
-        .await
-        .expect("the group ends");
+    assert_eq!(
+        bounded("the end", command.end()).await,
+        Ok(EndOutcome::Signalled),
+        "the main process was running, so the end signalled it"
+    );
     assert!(
         gone_within_5s(pid).await,
         "the survivor that ignored terminate (pid {pid}) was killed by the end of the grace, before `next` was asked"
@@ -1065,9 +1199,11 @@ async fn ending_a_command_that_is_over_changes_nothing() {
         "the command ran to its end"
     );
     for round in 0..2 {
-        command.end().await.unwrap_or_else(|error| {
-            panic!("round {round}: ending a spent command is not an error: {error}")
-        });
+        assert_eq!(
+            command.end().await,
+            Ok(EndOutcome::AlreadyExited),
+            "round {round}: ending a spent command is not an error, and it says the command was over"
+        );
     }
     assert_eq!(
         command.next().await.expect_err("nothing follows the exit"),
