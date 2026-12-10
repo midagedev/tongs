@@ -825,8 +825,14 @@ fn the_opening_says_what_the_tongs_hold_at_72_columns() {
     );
     assert_eq!(
         opening(COLS, Held::Unknown),
-        opening(COLS, Held::Warm),
-        "a reopened session of unknown heat: a billet, in the ash role (the plain text is the warm one's)"
+        [
+            "",
+            " ─────╲ ╱──     ▀█▀ █▀█ █▄ █ █▀▀ █▀",
+            "       ╳ ▒▒▒▒    █  █▄█ █ ▀█ █▄█ ▄█",
+            " ─────╱ ╲──     qwen3.8-27b q4 · bloomery · ~/src/parser",
+            "",
+        ],
+        "a reopened session of unknown heat: a billet between the two, told from the warm one without colour"
     );
 }
 

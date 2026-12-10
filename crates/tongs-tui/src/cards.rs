@@ -119,7 +119,7 @@ pub(crate) fn splash(
         Held::Empty => None,
         Held::Warm => Some(("████", ember)),
         Held::Cold => Some(("░░░░", steel)),
-        Held::Unknown => Some(("████", palette.style(Role::Dim))),
+        Held::Unknown => Some(("▒▒▒▒", palette.style(Role::Dim))),
     };
     if let Some((cells, style)) = billet {
         for (offset, cell) in cells.chars().enumerate() {
@@ -818,8 +818,8 @@ mod tests {
         );
         assert_eq!(
             middle(Held::Unknown).plain(),
-            "       ╳ ████    █  █▄█ █ ▀█ █▄█ ▄█",
-            "a reopened session of unknown heat holds a billet: it holds something"
+            "       ╳ ▒▒▒▒    █  █▄█ █ ▀█ █▄█ ▄█",
+            "a reopened session of unknown heat holds a billet between the two: it holds something, hot or cold is not claimed"
         );
         let style_of = |held, text: &str| {
             middle(held)
@@ -839,7 +839,7 @@ mod tests {
             "the cold billet is in the cold role"
         );
         assert_eq!(
-            style_of(Held::Unknown, "█"),
+            style_of(Held::Unknown, "▒"),
             Some(palette().style(Role::Dim)),
             "the billet of unknown heat is in the ash role: its heat is not claimed"
         );
@@ -849,8 +849,9 @@ mod tests {
                 && plain(Held::Warm) != plain(Held::Cold)
                 && plain(Held::Empty) != plain(Held::Cold)
                 && plain(Held::Empty) != plain(Held::Unknown)
+                && plain(Held::Warm) != plain(Held::Unknown)
                 && plain(Held::Cold) != plain(Held::Unknown),
-            "colour is not what tells these apart: their plain text differs (a warm billet and one of unknown heat are both a billet, and differ in the role alone)"
+            "colour is not what tells these apart: their plain text differs"
         );
         for held in [Held::Empty, Held::Warm, Held::Cold, Held::Unknown] {
             let rows = |w| splash("m", "e", "f", held, w, palette());
