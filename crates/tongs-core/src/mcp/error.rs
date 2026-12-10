@@ -10,10 +10,13 @@ use std::io;
 
 use thiserror::Error;
 
-use super::name::ServerName;
+use super::listing::ToolPart;
+use super::name::{McpToolName, ServerName};
 use super::protocol::{Revision, STATELESS};
 use super::rpc::Method;
-use crate::units::Millis;
+use super::text::{Capped, ListedText};
+use crate::tools::ToolName;
+use crate::units::{Bytes, Millis};
 
 /// How a server process stopped serving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,8 +162,8 @@ pub enum McpError {
         method: Method,
         /// The error code, as received.
         code: i64,
-        /// The error message, as received.
-        message: String,
+        /// The error message, as received and capped like a tool result (a server's message is its own to write).
+        message: Capped,
     },
     /// The server stopped; its tools fail with this on every later call.
     #[error(
@@ -181,7 +184,7 @@ pub enum McpError {
     )]
     CallTimeout {
         /// The tool, as the model calls it.
-        tool: String,
+        tool: ToolName,
         /// The limit.
         after: Millis,
     },
@@ -189,20 +192,47 @@ pub enum McpError {
     #[error("mcp_tool_error: {tool} reported an error: {text} — read it and change the call")]
     ToolFailed {
         /// The tool, as the model calls it.
-        tool: String,
+        tool: ToolName,
         /// The server's text, capped like any output.
-        text: String,
+        text: Capped,
     },
     /// A listed tool whose name cannot be registered: `mcp__<server>__<tool>` is not a tool name. The tool is skipped
-    /// ([`Skipped`](super::Skipped)), never renamed.
+    /// ([`Skipped`](super::Skipped)), never renamed. The name failed its check, so it is text, and only its head.
     #[error(
-        "mcp_bad_tool_name: {server} lists the tool {tool:?}, and mcp__{server}__{tool} is not a tool name — the tool is skipped; a tool name takes lowercase letters, digits and underscores, 64 bytes in all"
+        "mcp_bad_tool_name: {server} lists the tool {:?}, and mcp__{server}__{tool} is not a tool name — the tool is skipped; a tool name takes lowercase letters, digits and underscores, 64 bytes in all",
+        .tool.as_str()
     )]
     BadToolName {
         /// The server.
         server: ServerName,
-        /// The tool's name as listed.
-        tool: String,
+        /// The tool's name as listed (its head, when long).
+        tool: ListedText,
+    },
+    /// A listed tool has a description or an input schema over its limit. The tool is skipped
+    /// ([`Skipped`](super::Skipped)), the rest of the list is registered.
+    #[error(
+        "mcp_tool_too_large: {server} lists the tool {tool} with a {part} of {bytes}, over the {} tongs sends with every request — the tool is skipped; ask the server's authors to shorten it",
+        .part.limit()
+    )]
+    ToolTooLarge {
+        /// The server.
+        server: ServerName,
+        /// The tool.
+        tool: McpToolName,
+        /// The part over its limit.
+        part: ToolPart,
+        /// The part's size.
+        bytes: Bytes,
+    },
+    /// The server listed more tools than tongs registers from one server; the start failed and the server was ended.
+    #[error(
+        "mcp_too_many_tools: {server} lists more than {limit} tools — a model cannot choose among that many, and tongs does not register a shortened list; give the server a smaller tool set"
+    )]
+    TooManyTools {
+        /// The server.
+        server: ServerName,
+        /// The most tools tongs registers from one server.
+        limit: usize,
     },
     /// The server answered a call with a result tongs cannot read.
     #[error(
@@ -210,9 +240,9 @@ pub enum McpError {
     )]
     BadResult {
         /// The tool, as the model calls it.
-        tool: String,
-        /// What is wrong, as the parser found it.
-        detail: String,
+        tool: ToolName,
+        /// What is wrong, as the parser found it, capped like a tool result (the parser quotes what it met).
+        detail: Capped,
     },
     /// The host shut the server down.
     #[error(
@@ -263,6 +293,8 @@ impl McpError {
             Self::CallTimeout { .. } => "mcp_call_timeout",
             Self::ToolFailed { .. } => "mcp_tool_error",
             Self::BadToolName { .. } => "mcp_bad_tool_name",
+            Self::ToolTooLarge { .. } => "mcp_tool_too_large",
+            Self::TooManyTools { .. } => "mcp_too_many_tools",
             Self::BadResult { .. } => "mcp_bad_result",
             Self::Closed { .. } => "mcp_closed",
         }
@@ -279,7 +311,8 @@ impl McpError {
             | Self::StartTimeout { .. }
             | Self::StartCancelled { .. }
             | Self::VersionRefused { .. }
-            | Self::RevisionUnspoken { .. } => {
+            | Self::RevisionUnspoken { .. }
+            | Self::TooManyTools { .. } => {
                 format!("{name}: this tool's server could not be started; do without this tool.")
             }
             Self::Protocol { server, .. } => format!(
@@ -296,7 +329,13 @@ impl McpError {
             ),
             Self::ToolFailed { tool, text } => format!("{name}: {tool} reported an error: {text}"),
             Self::BadToolName { server, tool } => format!(
-                "{name}: the tool {tool:?} of MCP server {server} has a name tongs cannot register; do without it."
+                "{name}: the tool {:?} of MCP server {server} has a name tongs cannot register; do without it.",
+                tool.as_str()
+            ),
+            Self::ToolTooLarge {
+                server, tool, part, ..
+            } => format!(
+                "{name}: the tool {tool} of MCP server {server} has a {part} too large for tongs to offer; do without it."
             ),
             Self::BadResult { tool, .. } => format!(
                 "{name}: {tool} answered with a result that cannot be read; do without this tool."

@@ -6,9 +6,13 @@
 //!
 //! - **The tool list is frozen at connect.** It is part of every request's prefix, so it never changes inside a
 //!   session: `notifications/tools/list_changed` is counted ([`McpStats::list_changed`]) and never applied.
+//! - **The list is bounded.** A server that lists more tools than tongs registers fails the start
+//!   ([`McpError::TooManyTools`]); a tool whose description or schema is over its limit is skipped by name
+//!   ([`Skipped`]). Text a server chose that an error carries is held to the call's output cap ([`Capped`]) or to its
+//!   head ([`ListedText`]).
 //! - **Every call asks.** A call's plan holds one [`Effect::Mcp`](crate::tools::Effect::Mcp), which the policy asks
 //!   about every time; an "always" answer covers that one tool of that one server
-//!   ([`KeyPart::Mcp`](crate::tools::KeyPart::Mcp)).
+//!   ([`KeyPart::Mcp`](crate::tools::KeyPart::Mcp)). The card shows the call's arguments ([`ShownArguments`]).
 //! - **Failure is named.** A server that cannot start, breaks the protocol, exits or does not answer fails by name
 //!   ([`McpError`]); a dead server makes its own tools fail by name on every later call and takes nothing else down.
 //!   A cancelled or timed-out call is cancelled at the server (`notifications/cancelled`).
@@ -21,11 +25,14 @@
 
 mod child;
 mod error;
+mod listing;
 mod name;
 mod protocol;
 mod rpc;
 mod server;
+mod shown;
 mod spec;
+mod text;
 mod tool;
 
 use std::time::Duration;
@@ -34,11 +41,14 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 pub use error::{McpError, ServerExit, Unspoken};
+pub use listing::{Skipped, ToolPart};
 pub use name::{McpToolName, ServerName};
 pub use protocol::{McpStats, Revision, ServerInfo, ServerState};
 pub use rpc::Method;
-pub use server::{McpServer, Skipped};
+pub use server::McpServer;
+pub use shown::ShownArguments;
 pub use spec::ServerSpec;
+pub use text::{Capped, ListedText};
 
 use crate::tools::ShellEnv;
 
@@ -55,6 +65,7 @@ use crate::tools::ShellEnv;
 /// [`McpError::StartTimeout`] when the start takes longer than its limit; [`McpError::StartCancelled`];
 /// [`McpError::Exited`] when the server stops while starting; [`McpError::Protocol`] for anything that is not MCP
 /// on its stdout; [`McpError::ServerError`] when it refuses `initialize` or `tools/list`;
+/// [`McpError::TooManyTools`] when it lists more tools than tongs registers from one server;
 /// [`McpError::VersionRefused`] when it answers a revision tongs does not speak; [`McpError::RevisionUnspoken`] when
 /// it refuses `initialize` in a way that shows it speaks only revisions tongs does not (2026-07-28 and later).
 ///
@@ -72,6 +83,7 @@ pub async fn connect(
         deadline: Instant::now() + Duration::from_millis(spec.start_timeout().get()),
         cancel,
         after: spec.start_timeout(),
+        output_cap: spec.output_cap(),
     };
     let started = protocol::Started::new(spec.name().clone(), child::spawn(spec, inherited)?);
     let listed = started.initialize(&limits).await?.list(&limits).await?;

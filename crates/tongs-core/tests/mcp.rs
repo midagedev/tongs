@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nix::sys::signal::kill;
 use nix::unistd::Pid;
@@ -33,7 +33,7 @@ reply() { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$1}"; }
 say() { reply "{\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}"; }
 refuse() { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$1}}"; }
 PAGE1='{"name":"echo","description":"Says ok.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"}}}},{"name":"Bad.Name","inputSchema":{"type":"object"}}'
-PAGE2='{"name":"fail","inputSchema":{"type":"object"}},{"name":"pic","inputSchema":{"type":"object"}},{"name":"slow","inputSchema":{"type":"object"}},{"name":"hold","inputSchema":{"type":"object"}},{"name":"release","inputSchema":{"type":"object"}},{"name":"crash","inputSchema":{"type":"object"}},{"name":"garbage","inputSchema":{"type":"object"}},{"name":"ask","inputSchema":{"type":"object"}},{"name":"env","inputSchema":{"type":"object"}},{"name":"big","inputSchema":{"type":"object"}},{"name":"refuse","inputSchema":{"type":"object"}},{"name":"late","inputSchema":{"type":"object"}},{"name":"echo","inputSchema":{"type":"object"}},{"name":"tuple","inputSchema":{"type":"array"}}'
+PAGE2='{"name":"fail","inputSchema":{"type":"object"}},{"name":"pic","inputSchema":{"type":"object"}},{"name":"slow","inputSchema":{"type":"object"}},{"name":"hold","inputSchema":{"type":"object"}},{"name":"release","inputSchema":{"type":"object"}},{"name":"crash","inputSchema":{"type":"object"}},{"name":"garbage","inputSchema":{"type":"object"}},{"name":"ask","inputSchema":{"type":"object"}},{"name":"env","inputSchema":{"type":"object"}},{"name":"big","inputSchema":{"type":"object"}},{"name":"refuse","inputSchema":{"type":"object"}},{"name":"late","inputSchema":{"type":"object"}},{"name":"huge","inputSchema":{"type":"object"}},{"name":"flood","inputSchema":{"type":"object"}},{"name":"bigid","inputSchema":{"type":"object"}},{"name":"refuse_big","inputSchema":{"type":"object"}},{"name":"bad_big","inputSchema":{"type":"object"}},{"name":"echo","inputSchema":{"type":"object"}},{"name":"tuple","inputSchema":{"type":"array"}}'
 case "$FAKE_START" in
   slow) /bin/sleep 30 & echo $! > "$log.child"; /bin/sleep 5 ;;
   grandchild) /bin/sleep 30 & echo $! > "$log.child" ;;
@@ -50,6 +50,7 @@ while IFS= read -r line; do
         modern) refuse '-32601,"message":"Method not found"' ;;
         modern_named) refuse '-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28"],"requested":"2025-11-25"}' ;;
         refuse) refuse '-32603,"message":"no config"' ;;
+        refuse_big) refuse "-32603,\"message\":\"$(printf '%050000d' 0)\"" ;;
         notools) reply '{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"fake","version":"1.0"}}' ;;
         *)
           if [ "$FAKE_START" = foreign_id ]; then id=99; fi
@@ -61,8 +62,19 @@ while IFS= read -r line; do
         send '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
       fi ;;
     *'"method":"tools/list"'*'"cursor":"two"'*)
-      if [ "$FAKE_START" = endless ]; then reply '{"tools":[],"nextCursor":"two"}'; else reply "{\"tools\":[$PAGE2]}"; fi ;;
-    *'"method":"tools/list"'*) reply "{\"tools\":[$PAGE1],\"nextCursor\":\"two\"}" ;;
+      case "$FAKE_START" in
+        endless) reply '{"tools":[],"nextCursor":"two"}' ;;
+        listpages) reply "{\"tools\":[$(cat "$FAKE_LIST2")]}" ;;
+        *) reply "{\"tools\":[$PAGE2]}" ;;
+      esac ;;
+    *'"method":"tools/list"'*)
+      case "$FAKE_START" in
+        listfile) reply "{\"tools\":[$(cat "$FAKE_LIST")]}" ;;
+        listpages) reply "{\"tools\":[$(cat "$FAKE_LIST")],\"nextCursor\":\"two\"}" ;;
+        pages) reply "{\"tools\":[],\"nextCursor\":\"c$id\"}" ;;
+        deaf) reply "{\"tools\":[$PAGE2]}"; trap '' TERM; while :; do /bin/sleep 1; done ;;
+        *) reply "{\"tools\":[$PAGE1],\"nextCursor\":\"two\"}" ;;
+      esac ;;
     *'"name":"echo"'*) say "echo ok" ;;
     *'"name":"fail"'*) reply '{"content":[{"type":"text","text":"no such repo"}],"isError":true}' ;;
     *'"name":"pic"'*) reply '{"content":[{"type":"text","text":"a chart"},{"type":"image","data":"AAAA","mimeType":"image/png"}]}' ;;
@@ -80,6 +92,11 @@ while IFS= read -r line; do
     *'"name":"env"'*) say "FOO=${FOO-unset} KEEP=${KEEP-unset} CARGO=${CARGO_MANIFEST_DIR-unset}" ;;
     *'"name":"big"'*) say "$(printf '%0200d' 0)" ;;
     *'"name":"late"'*) /bin/sleep 1; say "late" ;;
+    *'"name":"huge"'*) head -c 16777217 /dev/zero | tr '\0' 'a' ;;
+    *'"name":"flood"'*) yes a | tr -d '\n' ;;
+    *'"name":"bigid"'*) send "{\"jsonrpc\":\"2.0\",\"id\":\"$(printf '%0300d' 0)\",\"method\":\"ping\"}" ;;
+    *'"name":"bad_big"'*) reply "{\"content\":\"$(printf '%050000d' 0)\"}" ;;
+    *'"name":"refuse_big"'*) refuse "-32602,\"message\":\"$(printf '%050000d' 0)\"" ;;
     *'"name":"refuse"'*) refuse '-32602,"message":"Unknown tool"' ;;
   esac
 done
@@ -189,6 +206,26 @@ async fn call(rig: &Rig, server: &McpServer, name: &str) -> Result<ToolOutput, T
     call_with(rig, &tool(server, name), "{}", &CancellationToken::new()).await
 }
 
+/// The id of the `tools/call` the fake read for tool `name`, read from its transcript: a test never assumes how many
+/// requests came before.
+fn call_id(rig: &Rig, name: &str) -> u64 {
+    rig.transcript()
+        .iter()
+        .find_map(|line| {
+            let message: serde_json::Value = serde_json::from_str(line).ok()?;
+            (message["method"] == "tools/call" && message["params"]["name"] == name)
+                .then(|| message["id"].as_u64())?
+        })
+        .unwrap_or_else(|| panic!("the fake read a call of {name}: {:?}", rig.transcript()))
+}
+
+/// The `notifications/cancelled` line for request `id` with `reason`.
+fn cancelled(id: u64, reason: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":{id},"reason":"{reason}"}}}}"#
+    )
+}
+
 /// Whether process `pid` is gone, waiting up to five seconds for it to be reaped.
 async fn gone(pid: Pid) -> bool {
     for _ in 0..500 {
@@ -266,8 +303,24 @@ async fn tools_keep_the_server_order_and_bytes_and_misfits_are_skipped_by_name()
     assert_eq!(
         names,
         [
-            "echo", "fail", "pic", "slow", "hold", "release", "crash", "garbage", "ask", "env",
-            "big", "refuse", "late"
+            "echo",
+            "fail",
+            "pic",
+            "slow",
+            "hold",
+            "release",
+            "crash",
+            "garbage",
+            "ask",
+            "env",
+            "big",
+            "refuse",
+            "late",
+            "huge",
+            "flood",
+            "bigid",
+            "refuse_big",
+            "bad_big"
         ]
         .map(|name| format!("mcp__fake__{name}")),
         "every fitting tool, across both pages, in the server's order"
@@ -286,7 +339,7 @@ async fn tools_keep_the_server_order_and_bytes_and_misfits_are_skipped_by_name()
     let skipped: Vec<(&str, &str)> = server
         .skipped()
         .iter()
-        .map(|skip| (skip.tool.as_str(), skip.error.name()))
+        .map(|skip| (skip.tool(), skip.error().name()))
         .collect();
     assert_eq!(
         skipped,
@@ -500,11 +553,9 @@ async fn a_cancelled_call_is_cancelled_at_the_server_and_the_server_lives_on() {
         .await
         .expect("the server still answers");
     assert!(
-        rig.transcript().contains(
-            &r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4,"reason":"cancelled"}}"#
-                .to_owned()
-        ),
-        "the server was told: {:?}",
+        rig.transcript()
+            .contains(&cancelled(call_id(&rig, "slow"), "cancelled")),
+        "the server was told, with the id of the call it was sent: {:?}",
         rig.transcript()
     );
 }
@@ -521,18 +572,16 @@ async fn a_call_past_its_timeout_is_named_and_cancelled_at_the_server() {
         .expect("the call ends at its own deadline, not seconds later");
     let error = mcp_error(ended);
     assert!(
-        matches!(&error, McpError::CallTimeout { tool, after } if tool == "mcp__fake__slow" && *after == Millis::new(300)),
+        matches!(&error, McpError::CallTimeout { tool, after } if tool.as_str() == "mcp__fake__slow" && *after == Millis::new(300)),
         "named with the tool and the limit: {error}"
     );
     call(&rig, &server, "echo")
         .await
         .expect("the server still answers");
     assert!(
-        rig.transcript().contains(
-            &r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4,"reason":"timed out"}}"#
-                .to_owned()
-        ),
-        "the server was told: {:?}",
+        rig.transcript()
+            .contains(&cancelled(call_id(&rig, "slow"), "timed out")),
+        "the server was told, with the id of the call it was sent: {:?}",
         rig.transcript()
     );
 }
@@ -575,11 +624,9 @@ async fn a_dropped_call_is_cancelled_at_the_server() {
         .await
         .expect("the server still answers");
     assert!(
-        rig.transcript().contains(
-            &r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4,"reason":"dropped"}}"#
-                .to_owned()
-        ),
-        "the server was told: {:?}",
+        rig.transcript()
+            .contains(&cancelled(call_id(&rig, "slow"), "dropped")),
+        "the server was told, with the id of the call it was sent: {:?}",
         rig.transcript()
     );
     assert_eq!(server.stats().unsent_cancels, 0, "the notice was queued");
@@ -835,7 +882,7 @@ async fn a_json_rpc_error_on_a_call_is_named_with_its_code() {
     let server = start(&rig, &[]).await;
     let error = mcp_error(call(&rig, &server, "refuse").await);
     assert!(
-        matches!(&error, McpError::ServerError { method: Method::ToolsCall, code: -32602, message, .. } if message == "Unknown tool"),
+        matches!(&error, McpError::ServerError { method: Method::ToolsCall, code: -32602, message, .. } if message.as_str() == "Unknown tool"),
         "named: {error}"
     );
 }
@@ -885,4 +932,383 @@ async fn dropping_the_server_and_its_tools_kills_the_whole_group() {
         .expect("a tool keeps the server alive after the handle is dropped");
     drop(echo);
     assert!(gone(grandchild).await, "the last drop killed the group");
+}
+
+/// A spec whose only tool page is `tools`, a comma-joined list of tool objects the test wrote to a file.
+fn listing(rig: &Rig, tools: &str) -> ServerSpec {
+    let path = rig.dir.join("list");
+    fs::write(&path, tools).expect("write the tool list");
+    rig.spec(&[
+        ("FAKE_START", "listfile"),
+        ("FAKE_LIST", path.to_str().unwrap()),
+    ])
+}
+
+/// A spec whose tool list is two pages, each a comma-joined list of tool objects the test wrote to a file.
+fn listing_pages(rig: &Rig, first: &str, second: &str) -> ServerSpec {
+    let (one, two) = (rig.dir.join("list"), rig.dir.join("list2"));
+    fs::write(&one, first).expect("write the first page");
+    fs::write(&two, second).expect("write the second page");
+    rig.spec(&[
+        ("FAKE_START", "listpages"),
+        ("FAKE_LIST", one.to_str().unwrap()),
+        ("FAKE_LIST2", two.to_str().unwrap()),
+    ])
+}
+
+/// A tool object with the smallest usable schema.
+fn plain_tool(name: &str) -> String {
+    format!(r#"{{"name":"{name}","inputSchema":{{"type":"object"}}}}"#)
+}
+
+#[tokio::test]
+async fn a_list_of_exactly_the_tool_bound_registers_and_one_more_fails_the_start_by_name() {
+    // MAX_TOOLS (listing.rs) is 256 [PIN].
+    let rig = Rig::new("tool_bound");
+    let distinct = |count: usize| {
+        (0..count)
+            .map(|n| plain_tool(&format!("t{n}")))
+            .collect::<Vec<_>>()
+    };
+    let at_bound = connect(
+        &listing(&rig, &distinct(256).join(",")),
+        &inherited(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("256 tools register");
+    assert_eq!(
+        at_bound.tools().len(),
+        256,
+        "a list of exactly the bound is whole"
+    );
+    let error = start_failure(&listing(&rig, &distinct(257).join(","))).await;
+    assert_eq!(
+        error,
+        McpError::TooManyTools {
+            server: ServerName::new("fake").unwrap(),
+            limit: 256
+        },
+        "one tool more fails the start by name; there is no shortened list"
+    );
+    let pid = rig.pid("pid");
+    assert!(
+        gone(pid).await,
+        "the server of a refused list is ended, not left running"
+    );
+    let mut counted = distinct(255);
+    counted.push(plain_tool("Bad.Name"));
+    counted.push(plain_tool("t0"));
+    assert!(
+        matches!(
+            start_failure(&listing(&rig, &counted.join(","))).await,
+            McpError::TooManyTools { .. }
+        ),
+        "the bound counts every tool the server listed, those that would be skipped too"
+    );
+}
+
+#[tokio::test]
+async fn the_tool_bound_counts_across_pages_and_counts_the_tools_that_are_skipped() {
+    let rig = Rig::new("tool_bound_pages");
+    // The first page: 200 tools, half of them with a name that is not a tool name, so tongs skips them.
+    let first: Vec<String> = (0..200)
+        .map(|n| {
+            plain_tool(&if n % 2 == 0 {
+                format!("t{n}")
+            } else {
+                format!("Bad.{n}")
+            })
+        })
+        .collect();
+    let second = |count: usize| {
+        (0..count)
+            .map(|n| plain_tool(&format!("u{n}")))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let first = first.join(",");
+    let server = connect(
+        &listing_pages(&rig, &first, &second(56)),
+        &inherited(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("200 + 56 tools are exactly the bound");
+    assert_eq!(
+        (server.tools().len(), server.skipped().len()),
+        (100 + 56, 100),
+        "the skipped tools are listed, and the ones the second page adds register"
+    );
+    let error = start_failure(&listing_pages(&rig, &first, &second(57))).await;
+    assert_eq!(
+        error,
+        McpError::TooManyTools {
+            server: ServerName::new("fake").unwrap(),
+            limit: 256
+        },
+        "the 257th tool of two pages fails the start, though 100 of the 257 would have been skipped"
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_among_the_most_tools_a_server_may_list_is_found() {
+    let rig = Rig::new("duplicate_among_many");
+    let mut list: Vec<String> = (0..255).map(|n| plain_tool(&format!("t{n}"))).collect();
+    list.push(plain_tool("t0"));
+    let server = connect(
+        &listing(&rig, &list.join(",")),
+        &inherited(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("a list of 256 starts");
+    let skipped: Vec<(&str, &str)> = server
+        .skipped()
+        .iter()
+        .map(|skip| (skip.tool(), skip.error().name()))
+        .collect();
+    assert_eq!(
+        (server.tools().len(), skipped),
+        (255, vec![("t0", "duplicate_tool")]),
+        "the last tool repeats the first one's name: it alone is skipped"
+    );
+}
+
+#[tokio::test]
+async fn a_description_or_schema_over_its_bound_skips_that_tool_by_name_and_the_rest_register() {
+    // MAX_DESCRIPTION is 8 KiB and MAX_SCHEMA 32 KiB (listing.rs) [PIN].
+    let rig = Rig::new("tool_sizes");
+    let described = |name: &str, bytes: usize| {
+        format!(
+            r#"{{"name":"{name}","description":"{}","inputSchema":{{"type":"object"}}}}"#,
+            "d".repeat(bytes)
+        )
+    };
+    let frame = r#"{"type":"object","description":""}"#.len();
+    let with_schema = |name: &str, bytes: usize| {
+        format!(
+            r#"{{"name":"{name}","inputSchema":{{"type":"object","description":"{}"}}}}"#,
+            "s".repeat(bytes - frame)
+        )
+    };
+    let list = [
+        described("d_at", 8 * 1024),
+        described("d_over", 8 * 1024 + 1),
+        with_schema("s_at", 32 * 1024),
+        with_schema("s_over", 32 * 1024 + 1),
+        plain_tool("plain"),
+    ]
+    .join(",");
+    let server = connect(
+        &listing(&rig, &list),
+        &inherited(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("the list starts");
+    let registered: Vec<String> = server
+        .tools()
+        .iter()
+        .map(|tool| tool.spec().name().to_string())
+        .collect();
+    assert_eq!(
+        registered,
+        ["mcp__fake__d_at", "mcp__fake__s_at", "mcp__fake__plain"],
+        "a part exactly at its bound registers, and the tools after a skipped one are not lost"
+    );
+    let skipped: Vec<(&str, String)> = server
+        .skipped()
+        .iter()
+        .map(|skip| (skip.tool(), skip.error().to_string()))
+        .collect();
+    assert_eq!(
+        skipped.iter().map(|(tool, _)| *tool).collect::<Vec<_>>(),
+        ["d_over", "s_over"],
+        "the two tools over a bound are named"
+    );
+    assert!(
+        skipped[0].1.starts_with("mcp_tool_too_large:")
+            && skipped[0]
+                .1
+                .contains("description of 8193 B, over the 8192 B"),
+        "the reason names the part, its size and the bound: {}",
+        skipped[0].1
+    );
+    assert!(
+        skipped[1]
+            .1
+            .contains("input schema of 32769 B, over the 32768 B"),
+        "the reason names the part, its size and the bound: {}",
+        skipped[1].1
+    );
+}
+
+#[tokio::test]
+async fn a_tool_list_with_a_new_cursor_every_page_stops_at_the_page_bound_by_name() {
+    // MAX_PAGES (protocol.rs) is 100 [PIN].
+    let rig = Rig::new("pages");
+    let error = start_failure(&rig.spec(&[("FAKE_START", "pages")])).await;
+    assert!(
+        matches!(&error, McpError::Protocol { detail, .. } if detail == "listed tools on more than 100 pages"),
+        "named: {error}"
+    );
+    let asked = rig
+        .transcript()
+        .iter()
+        .filter(|line| line.contains(r#""method":"tools/list""#))
+        .count();
+    assert_eq!(asked, 100, "tongs asked for 100 pages and not for a 101st");
+}
+
+/// Starts the fake, makes `tool` send a message over the line bound, and checks how it ended.
+async fn an_over_long_message_ends_the_server(test: &str, tool_name: &str) {
+    // MAX_MESSAGE (connection.rs) is 16 MiB [PIN].
+    let rig = Rig::new(test);
+    let server = start(&rig, &[]).await;
+    let started = Instant::now();
+    let error = mcp_error(call(&rig, &server, tool_name).await);
+    assert!(
+        matches!(&error, McpError::Protocol { detail, .. } if detail == "sent a message over 16777216 bytes"),
+        "named with the bound: {error}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "the bound ends the read at once, it does not wait for the server to finish"
+    );
+    assert!(
+        gone(rig.pid("pid")).await,
+        "a server that broke the protocol is ended"
+    );
+    assert_eq!(
+        mcp_error(call(&rig, &server, "echo").await),
+        error,
+        "its tools keep failing by name"
+    );
+}
+
+#[tokio::test]
+async fn a_line_over_the_message_bound_is_a_protocol_error_that_ends_the_server() {
+    an_over_long_message_ends_the_server("huge_line", "huge").await;
+}
+
+#[tokio::test]
+async fn output_with_no_newline_ends_at_the_message_bound_not_in_memory() {
+    an_over_long_message_ends_the_server("flood", "flood").await;
+}
+
+#[tokio::test]
+async fn a_server_request_with_an_id_over_the_bound_is_a_protocol_error() {
+    // MAX_PEER_ID (rpc.rs) is 256 [PIN]; the fake's id is 300 characters and its quotes.
+    let rig = Rig::new("big_id");
+    let server = start(&rig, &[]).await;
+    let error = mcp_error(call(&rig, &server, "bigid").await);
+    assert!(
+        matches!(&error, McpError::Protocol { detail, .. } if detail == "sent a request whose id is 302 bytes, over the 256 tongs echoes back"),
+        "named with its size and the bound, and nothing of the id echoed: {error}"
+    );
+    assert!(
+        gone(rig.pid("pid")).await,
+        "a server that broke the protocol is ended"
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_reads_nothing_leaves_a_call_to_its_deadline_and_a_shutdown_to_the_kill() {
+    let rig = Rig::new("deaf");
+    let spec = rig
+        .spec(&[("FAKE_START", "deaf")])
+        .with_call_timeout(Millis::new(500));
+    let server = connect(&spec, &inherited(), &CancellationToken::new())
+        .await
+        .expect("the fake reads until it has answered the tool list");
+    let pid = rig.pid("pid");
+    // A pipe holds tens of kilobytes; a megabyte of arguments cannot be written to a server that reads nothing.
+    let arguments = format!(r#"{{"pad":"{}"}}"#, "p".repeat(1024 * 1024));
+    let started = Instant::now();
+    let error = mcp_error(
+        call_with(
+            &rig,
+            &tool(&server, "echo"),
+            &arguments,
+            &CancellationToken::new(),
+        )
+        .await,
+    );
+    assert!(
+        matches!(&error, McpError::CallTimeout { after, .. } if *after == Millis::new(500)),
+        "the call ends by its deadline: {error}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "and not later: {:?}",
+        started.elapsed()
+    );
+    // The fake ignores SIGTERM too, so shutdown waits out the grace for the closed input and the grace for the
+    // terminate (two seconds each, server.rs) and then kills.
+    let started = Instant::now();
+    server.shutdown().await;
+    assert!(
+        started.elapsed() >= Duration::from_millis(3500),
+        "both graces passed before the end, so the server was not asked out: {:?}",
+        started.elapsed()
+    );
+    assert!(gone(pid).await, "the kill ended it");
+}
+
+#[tokio::test]
+async fn a_refusal_message_is_capped_like_a_result_on_a_call_and_at_the_start() {
+    let rig = Rig::new("refusal_cap");
+    let spec = rig.spec(&[]).with_output_cap(Bytes::new(100));
+    let server = connect(&spec, &inherited(), &CancellationToken::new())
+        .await
+        .expect("the fake starts");
+    let error = mcp_error(call(&rig, &server, "refuse_big").await);
+    let McpError::ServerError { message, .. } = &error else {
+        panic!("a refused call: {error}");
+    };
+    assert!(
+        message.as_str().len() < 300 && message.as_str().contains("output bytes not shown"),
+        "50,000 bytes of message are 100 and a count: {} bytes",
+        message.as_str().len()
+    );
+    assert!(
+        error.for_model().len() < 500,
+        "the model reads the capped message: {} bytes",
+        error.for_model().len()
+    );
+    let start = start_failure(
+        &rig.spec(&[("FAKE_START", "refuse_big")])
+            .with_output_cap(Bytes::new(100)),
+    )
+    .await;
+    assert!(
+        matches!(&start, McpError::ServerError { method: Method::Initialize, message, .. } if message.as_str().len() < 300),
+        "a refused start is capped the same: {start}"
+    );
+}
+
+#[tokio::test]
+async fn a_tool_error_text_and_an_unreadable_result_are_capped_like_a_result() {
+    let rig = Rig::new("error_cap");
+    let spec = rig.spec(&[]).with_output_cap(Bytes::new(8));
+    let server = connect(&spec, &inherited(), &CancellationToken::new())
+        .await
+        .expect("the fake starts");
+    let failed = mcp_error(call(&rig, &server, "fail").await);
+    assert_eq!(
+        failed.for_model(),
+        "mcp_tool_error: mcp__fake__fail reported an error: no s\n[... 4 of 12 output bytes not shown ...]\nrepo",
+        "the text of `no such repo` is 4 bytes of head and 4 of tail with the 4 between counted"
+    );
+    let unreadable = mcp_error(call(&rig, &server, "bad_big").await);
+    assert!(
+        matches!(&unreadable, McpError::BadResult { detail, .. } if detail.as_str().len() < 200),
+        "what the parser quoted of 50,000 bytes is capped: {unreadable}"
+    );
+    assert!(
+        unreadable.to_string().len() < 600,
+        "a person reads it capped: {} bytes",
+        unreadable.to_string().len()
+    );
 }

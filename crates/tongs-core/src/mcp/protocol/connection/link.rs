@@ -47,7 +47,10 @@ pub(super) enum CallState {
     Unsent { method: Method, waiter: Waiter },
     /// Its line is queued or written: the server may be working on it.
     Sent { method: Method, waiter: Waiter },
-    /// Given up after it was sent: a reply that still comes is late.
+    /// Given up after it was sent: a reply that still comes is late. MCP asks a server not to answer a cancelled
+    /// request, so the entry usually stays until the connection ends. It is one request id and a tag, and the table
+    /// gains one only when this session gives up a call it made: it cannot grow faster than the session calls, so
+    /// it has no bound of its own (`docs/mcp.md`, "Abandoned calls").
     Abandoned,
 }
 
@@ -280,6 +283,59 @@ mod tests {
             link.reply(id, answer()).is_err(),
             "a second reply to it is a protocol error"
         );
+    }
+
+    /// How many calls the table holds.
+    fn held(link: &Link) -> usize {
+        match link {
+            Link::Open { calls } => calls.len(),
+            Link::Closing { .. } | Link::Gone { .. } => 0,
+        }
+    }
+
+    #[test]
+    fn the_table_gains_an_entry_only_for_a_call_given_up_after_it_was_sent() {
+        let (mut link, ids) = (open(), IdSource::new());
+        let mut abandoned = Vec::new();
+        for _ in 0..3 {
+            let id = ids.next();
+            let (waiter, _outcome) = oneshot::channel();
+            link.register(id, Method::ToolsCall, waiter).unwrap();
+            link.sent(id);
+            link.give_up(id, GiveUp::TimedOut);
+            abandoned.push(id);
+        }
+        assert_eq!(
+            held(&link),
+            3,
+            "one entry for each of the three calls this session gave up after sending them"
+        );
+        let unsent = ids.next();
+        let (waiter, _outcome) = oneshot::channel();
+        link.register(unsent, Method::ToolsCall, waiter).unwrap();
+        link.give_up(unsent, GiveUp::Cancelled);
+        assert_eq!(
+            held(&link),
+            3,
+            "a call given up before its line left leaves no entry"
+        );
+        let answered = ids.next();
+        let (waiter, mut outcome) = oneshot::channel();
+        link.register(answered, Method::ToolsCall, waiter).unwrap();
+        link.sent(answered);
+        link.reply(answered, answer()).unwrap();
+        assert!(
+            outcome.try_recv().is_ok() && held(&link) == 3,
+            "a call that is answered leaves the table with its answer"
+        );
+        assert_eq!(
+            link.reply(abandoned[0], answer()),
+            Ok(Delivery::Late),
+            "a late reply is counted"
+        );
+        assert_eq!(held(&link), 2, "and takes its entry with it");
+        link.close(closed());
+        assert_eq!(held(&link), 0, "a connection that ends frees every entry");
     }
 
     #[test]

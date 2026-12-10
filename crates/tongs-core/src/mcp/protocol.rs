@@ -26,13 +26,16 @@ use self::connection::{Connection, NotifyError};
 pub use self::connection::{McpStats, ServerState};
 use super::child::Spawned;
 use super::error::{McpError, Unspoken};
+use super::listing::{self, MAX_TOOLS, Offered};
 use super::name::{McpToolName, ServerName};
 use super::rpc::{self, METHOD_NOT_FOUND, Method, Notice, RpcError};
+use super::text::Capped;
 use crate::tools::{ToolError, ToolName};
-use crate::units::Millis;
+use crate::units::{Bytes, Millis};
 
 /// The most pages a tool list may have: a cursor that never ends is a protocol error, not a hang.
-// PIN(2026-12-10): design value; 100 pages hold thousands of tools, past any header a model can read.
+// PIN(2026-12-10): design value; the tool bound (`MAX_TOOLS`) bounds what the pages hold, and this one bounds the pages
+// that hold none, so 100 is far more than 256 tools need.
 const MAX_PAGES: usize = 100;
 
 /// The first revision of MCP without the `initialize` handshake, which tongs does not speak yet
@@ -163,10 +166,6 @@ impl RemoteName {
     pub(super) fn as_str(&self) -> &str {
         &self.0
     }
-
-    pub(super) fn into_string(self) -> String {
-        self.0
-    }
 }
 
 /// One tool as the server lists it: its name, its description and its parameter schema as the bytes it sent.
@@ -252,11 +251,13 @@ impl Request<'_> {
     }
 }
 
-/// The limits of a start: one deadline for every step, the token, and the start timeout for messages.
+/// The limits of a start: one deadline for every step, the token, the start timeout for messages, and the cap a
+/// server's refusal text is held to.
 pub(super) struct StartLimits<'a> {
     pub(super) deadline: Instant,
     pub(super) cancel: &'a CancellationToken,
     pub(super) after: Millis,
+    pub(super) output_cap: Bytes,
 }
 
 /// A spawned server nothing has been sent to.
@@ -282,7 +283,7 @@ impl Started {
         let answer = connection
             .request(&Request::Initialize, limits.deadline, limits.cancel)
             .await
-            .map_err(|error| start_error(&connection, error, Method::Initialize, limits.after))?;
+            .map_err(|error| start_error(&connection, error, Method::Initialize, limits))?;
         let result: InitializeResult = read(&connection, &answer, Method::Initialize)?;
         let Some(revision) = Revision::parse(&result.protocol_version) else {
             return Err(McpError::VersionRefused {
@@ -350,8 +351,8 @@ pub(super) struct Listed {
     pub(super) revision: Revision,
     /// What it said about itself, if it did.
     pub(super) info: Option<ServerInfo>,
-    /// Its tools, in its order.
-    pub(super) tools: Vec<RemoteTool>,
+    /// Its tools, in its order, each checked against the limits of a listed tool.
+    pub(super) tools: Vec<Offered>,
 }
 
 /// A server whose tools are listed, shared by its handle and every tool of it. The server process lives while one
@@ -404,11 +405,12 @@ impl Ready {
     }
 }
 
-/// Every page of `tools/list`, in the server's order.
+/// Every page of `tools/list`, in the server's order, each tool checked as its page arrives ([`listing::offer`]). The
+/// list is never shortened: one that would pass [`MAX_TOOLS`] fails the start.
 async fn list_tools(
     connection: &Connection,
     limits: &StartLimits<'_>,
-) -> Result<Vec<RemoteTool>, McpError> {
+) -> Result<Vec<Offered>, McpError> {
     let mut tools = Vec::new();
     let mut page = Page::First;
     for _ in 0..MAX_PAGES {
@@ -419,9 +421,20 @@ async fn list_tools(
                 limits.cancel,
             )
             .await
-            .map_err(|error| start_error(connection, error, Method::ToolsList, limits.after))?;
+            .map_err(|error| start_error(connection, error, Method::ToolsList, limits))?;
         let read_page: ToolsPage = read(connection, &answer, Method::ToolsList)?;
-        tools.extend(read_page.tools);
+        if tools.len().saturating_add(read_page.tools.len()) > MAX_TOOLS {
+            return Err(McpError::TooManyTools {
+                server: connection.server().clone(),
+                limit: MAX_TOOLS,
+            });
+        }
+        tools.extend(
+            read_page
+                .tools
+                .into_iter()
+                .map(|tool| listing::offer(connection.server(), tool)),
+        );
         page = match (page, read_page.next_cursor) {
             (Page::First | Page::After(_), None) => return Ok(tools),
             (Page::After(previous), Some(next)) if previous == next => {
@@ -466,14 +479,14 @@ fn start_error(
     connection: &Connection,
     error: CallError,
     method: Method,
-    after: Millis,
+    limits: &StartLimits<'_>,
 ) -> McpError {
     let server = connection.server().clone();
     match error {
         CallError::Cancelled => McpError::StartCancelled { server },
         CallError::TimedOut => McpError::StartTimeout {
             server,
-            after,
+            after: limits.after,
             stderr: connection.stderr_tail(),
         },
         CallError::Orphaned(reason) => reason,
@@ -484,7 +497,7 @@ fn start_error(
                     server,
                     method,
                     code: refused.code,
-                    message: refused.message,
+                    message: Capped::new(&refused.message, limits.output_cap),
                 }
             }
         },

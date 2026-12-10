@@ -5,6 +5,7 @@
 use std::fmt;
 
 use super::error::McpError;
+use super::text::ListedText;
 use crate::tools::ToolName;
 
 /// The longest server name: `mcp__<server>__<tool>` must still leave room for a tool's name inside the 64 bytes a tool
@@ -71,7 +72,7 @@ impl McpToolName {
         } else {
             Err(McpError::BadToolName {
                 server: server.clone(),
-                tool: name.to_owned(),
+                tool: ListedText::new(name),
             })
         }
     }

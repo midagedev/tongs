@@ -29,6 +29,7 @@ use std::path::Path;
 
 use tongs_core::engine::{CallId, ServerError};
 use tongs_core::events::{CallOutcome, Event, Refusal, TurnEnd, Wait};
+use tongs_core::mcp::ShownArguments;
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop as CoreStop;
 use tongs_core::tools::{AlwaysKey, ApprovalRequest, Effect, KeyPart};
@@ -346,12 +347,16 @@ fn approval(
 ) -> UiEvent {
     let process = request.effects().iter().find_map(|effect| match effect {
         Effect::Process { command, cwd } => Some((command.clone(), folder(cwd, home))),
+        // What the server will be sent, where a shell card shows its command; the folder line names the server.
+        Effect::Mcp { server, .. } => Some((
+            ShownArguments::new(request.arguments()).to_string(),
+            format!("MCP server {server}"),
+        )),
         Effect::Read(_)
         | Effect::Write(_)
         | Effect::Move { .. }
         | Effect::Network { .. }
-        | Effect::Host { .. }
-        | Effect::Mcp { .. } => None,
+        | Effect::Host { .. } => None,
     });
     let ask = match (process, preview) {
         (Some((command, folder)), _) => Ask::Command {

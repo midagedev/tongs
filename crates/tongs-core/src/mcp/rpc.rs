@@ -23,6 +23,12 @@ pub(super) const METHOD_NOT_FOUND: i64 = -32601;
 // PIN(2026-12-10): design value; enough to recognise a banner or a log line, short enough for one terminal line.
 const QUOTED_BYTES: usize = 80;
 
+/// The longest id of a server's request that tongs echoes back: an answer carries the id byte for byte, and a longer one
+/// ends the connection by name rather than fill the writer's queue with megabytes.
+// PIN(2026-12-10): design value; an id is a number or a UUID-sized string (a UUID is 38 bytes with its quotes), and 256
+// leaves room for an opaque token.
+const MAX_PEER_ID: usize = 256;
+
 /// The id of a request tongs sent: a whole number from 1, made only by [`IdSource`] (or read back from a reply), so an
 /// id tongs never issued cannot be built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -49,9 +55,24 @@ impl IdSource {
     }
 }
 
-/// The id of a request the server sent, as the JSON it wrote, so the answer echoes it byte for byte.
+/// The id of a request the server sent, as the JSON it wrote, so the answer echoes it byte for byte. Built only by
+/// [`new`](Self::new), which refuses an id too long to echo.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PeerId<'a>(&'a RawValue);
+
+impl<'a> PeerId<'a> {
+    /// `id` as the server wrote it, or what is wrong with it (the text follows the server's name in
+    /// [`McpError::Protocol`](super::McpError)).
+    fn new(id: &'a RawValue) -> Result<Self, String> {
+        let len = id.get().len();
+        if len > MAX_PEER_ID {
+            return Err(format!(
+                "sent a request whose id is {len} bytes, over the {MAX_PEER_ID} tongs echoes back"
+            ));
+        }
+        Ok(Self(id))
+    }
+}
 
 /// A request tongs sends. A new one is a compile error at every place that decides by method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,7 +260,7 @@ fn message(text: &str) -> Result<Incoming<'_>, String> {
     match (envelope.method, envelope.id) {
         (Some(method), Some(id)) => match (envelope.result, envelope.error) {
             (None, None) => Ok(Incoming::Request {
-                id: PeerId(id),
+                id: PeerId::new(id)?,
                 request: peer_request(&method),
             }),
             (Some(_), _) | (None, Some(_)) => Err(shapeless()),
@@ -480,6 +501,31 @@ mod tests {
         assert!(
             long.ends_with("…"),
             "a long line is cut on a character boundary: {long}"
+        );
+    }
+
+    #[test]
+    fn a_request_id_is_echoed_up_to_its_bound_and_one_byte_more_is_a_protocol_error() {
+        // The id's bytes count with their quotes: 254 characters make 256.
+        let request = |id: &str| format!(r#"{{"jsonrpc":"2.0","id":"{id}","method":"ping"}}"#);
+        let at_bound = request(&"i".repeat(MAX_PEER_ID - 2));
+        assert!(
+            matches!(
+                &parse(&at_bound).unwrap()[..],
+                [Incoming::Request { id: PeerId(got), .. }] if got.get().len() == MAX_PEER_ID
+            ),
+            "an id of exactly the bound is read and will be echoed"
+        );
+        let over = parse(&request(&"i".repeat(MAX_PEER_ID - 1))).unwrap_err();
+        assert_eq!(
+            over, "sent a request whose id is 257 bytes, over the 256 tongs echoes back",
+            "one byte over names its size and the bound"
+        );
+        let megabytes = parse(&request(&"i".repeat(16 * 1024 * 1024))).unwrap_err();
+        assert!(
+            megabytes.len() < 128,
+            "the error that names a megabyte id does not carry it: {} bytes",
+            megabytes.len()
         );
     }
 

@@ -10,9 +10,8 @@ use super::error::McpError;
 use super::name::McpToolName;
 use super::protocol::{Arguments, CallError, Ready};
 use super::rpc::Method;
-use crate::tools::{
-    BoxFuture, Capture, Effect, Plan, Tool, ToolCx, ToolError, ToolOutput, ToolSpec,
-};
+use super::text::Capped;
+use crate::tools::{BoxFuture, Effect, Plan, Tool, ToolCx, ToolError, ToolOutput, ToolSpec};
 use crate::units::{Bytes, Millis};
 
 /// A server's tool.
@@ -60,7 +59,7 @@ impl McpTool {
     ) -> Result<ToolOutput, ToolError> {
         let arguments = Arguments::parse(self.spec.name(), arguments)?;
         let deadline = Instant::now() + std::time::Duration::from_millis(self.call_timeout.get());
-        let tool = self.spec.name().to_string();
+        let tool = self.spec.name().clone();
         let answer = self
             .server
             .call(&self.own, &arguments, deadline, cancel)
@@ -76,20 +75,20 @@ impl McpTool {
                     server: self.server.server().clone(),
                     method: Method::ToolsCall,
                     code: refused.code,
-                    message: refused.message,
+                    message: Capped::new(&refused.message, self.output_cap),
                 }),
             })?;
         let result: CallResult = serde_json::from_str(answer.get()).map_err(|error| {
             ToolError::Mcp(McpError::BadResult {
                 tool: tool.clone(),
-                detail: error.to_string(),
+                detail: Capped::new(&error.to_string(), self.output_cap),
             })
         })?;
-        let text = capped(&render(&result.content), self.output_cap);
+        let text = Capped::new(&render(&result.content), self.output_cap);
         if result.is_error {
             Err(ToolError::Mcp(McpError::ToolFailed { tool, text }))
         } else {
-            Ok(ToolOutput::new(text))
+            Ok(ToolOutput::new(text.into()))
         }
     }
 }
@@ -173,21 +172,6 @@ fn render(content: &[Content]) -> String {
         .join("\n")
 }
 
-/// `text` under `cap` bytes: past it, the head and the tail stay and the bytes between are named, as `shell` does.
-fn capped(text: &str, cap: Bytes) -> String {
-    let mut capture = Capture::new(usize::try_from(cap.get()).unwrap_or(usize::MAX));
-    capture.push(text.as_bytes());
-    let kept = capture.finish();
-    if kept.dropped_bytes == 0 {
-        return kept.head;
-    }
-    let break_after_head = if kept.head.ends_with('\n') { "" } else { "\n" };
-    format!(
-        "{}{break_after_head}[... {} of {} output bytes not shown ...]\n{}",
-        kept.head, kept.dropped_bytes, kept.total_bytes, kept.tail
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,25 +201,5 @@ mod tests {
                 "{broken} is not a content item: the result is a named bad result, not a guess"
             );
         }
-    }
-
-    #[test]
-    fn a_long_result_keeps_its_head_and_tail_and_names_the_rest() {
-        let text = format!("{}{}", "a".repeat(50), "b".repeat(50));
-        let out = capped(&text, Bytes::new(20));
-        assert_eq!(
-            out,
-            format!(
-                "{}\n[... 80 of 100 output bytes not shown ...]\n{}",
-                "a".repeat(10),
-                "b".repeat(10)
-            ),
-            "10 bytes of head, 10 of tail, 80 named"
-        );
-        assert_eq!(
-            capped("short", Bytes::new(20)),
-            "short",
-            "a result under the cap is whole"
-        );
     }
 }

@@ -3,9 +3,12 @@ use std::sync::Arc;
 use tongs_core::engine::{CallId, ServerError};
 use tongs_core::entry::{Ended, ErrorName};
 use tongs_core::events::{CallOutcome, Event, Refusal, TurnEnd, Wait};
+use tongs_core::mcp::{McpToolName, ServerName};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop;
-use tongs_core::tools::Allowance;
+use tongs_core::tools::{
+    AllowAll, Allowance, ApprovalGate, ApprovalPolicy, Effect, Judgment, Plan,
+};
 use tongs_core::units::{Millis, Tokens as CoreTokens, UnixMillis};
 use tongs_tui::{
     Ask, Config, Depth, Mono, Motion, Msg, Stop as UiStop, Theme, Tokens, ToolOutcome, Ui, UiEvent,
@@ -712,5 +715,81 @@ fn a_new_file_is_all_added_and_a_call_the_core_would_refuse_says_why_there_is_no
                 if summary == "change src/lib.rs · no diff: old_text is not in the file"
         ),
         "no diff of a guess, and why: {card:?}"
+    );
+}
+
+/// An MCP call of `tool` on `server` with `arguments`, asked under the default policy.
+fn asked_mcp(server: &str, tool: &str, arguments: &str) -> Event {
+    let server = ServerName::new(server).unwrap();
+    let own = McpToolName::new(&server, tool).unwrap();
+    let registered = format!("mcp__{server}__{own}");
+    let gate = ApprovalGate::new(Arc::new(AllowAll), ApprovalPolicy::default());
+    let plan = Plan::new(
+        tongs_core::tools::ToolName::new(&registered).unwrap(),
+        arguments,
+        vec![Effect::Mcp { server, tool: own }],
+    );
+    let Judgment::Ask(request) = gate.judge(&plan) else {
+        panic!("the default policy asks for an MCP call");
+    };
+    Event::ApprovalRequested {
+        call: CallId::new("c1"),
+        request: Arc::new(request),
+    }
+}
+
+#[test]
+fn an_mcp_calls_card_shows_the_arguments_the_server_will_receive_and_the_server() {
+    let mut mapper = Mapper::new(None);
+    let card = map(
+        &mut mapper,
+        &asked_mcp(
+            "docs",
+            "search",
+            "{\n  \"query\": \"a  b\",\n  \"note\": \"\u{202e}x\"\n}",
+        ),
+    );
+    assert!(
+        matches!(
+            card.as_slice(),
+            [UiEvent::ApprovalRequested {
+                tool,
+                ask: Ask::Command { command, folder: Some(folder) },
+                always: Some(always),
+                ..
+            }] if tool == "mcp__docs__search"
+                && command == "{\"query\":\"a  b\",\"note\":\"\\u{202e}x\"}"
+                && folder == "MCP server docs"
+                && always == "search of the MCP server docs"
+        ),
+        "the card shows the arguments as one compact line with the hidden character as a code point, the server they go \
+         to, and what always covers: {card:?}"
+    );
+}
+
+#[test]
+fn an_mcp_calls_card_cuts_long_arguments_with_the_count_of_what_it_left_out() {
+    let mut mapper = Mapper::new(None);
+    let card = map(
+        &mut mapper,
+        &asked_mcp(
+            "docs",
+            "search",
+            &format!("{{\"text\":\"{}\"}}", "x".repeat(10_000)),
+        ),
+    );
+    let [
+        UiEvent::ApprovalRequested {
+            ask: Ask::Command { command, .. },
+            ..
+        },
+    ] = card.as_slice()
+    else {
+        panic!("one card with a command line: {card:?}");
+    };
+    assert!(
+        command.starts_with("{\"text\":\"xxx") && command.ends_with("… 7963 more bytes"),
+        "ten thousand bytes of arguments are 2048 shown and the rest counted, never a silent cut: {}",
+        &command[command.len() - 40..]
     );
 }

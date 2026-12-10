@@ -1,11 +1,13 @@
 //! `McpServer`: the host's handle on one connected server: its tools, what was skipped and why, its counters, and its
 //! shutdown.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::listing::{Fitting, Offered, Skipped};
 use super::name::{self, McpToolName, ServerName};
-use super::protocol::{Listed, McpStats, Ready, RemoteTool, Revision, ServerInfo, ServerState};
+use super::protocol::{Listed, McpStats, Ready, Revision, ServerInfo, ServerState};
 use super::spec::ServerSpec;
 use super::tool::McpTool;
 use crate::tools::{Tool, ToolError, ToolName, ToolSpec};
@@ -14,17 +16,6 @@ use crate::tools::{Tool, ToolError, ToolName, ToolSpec};
 // PIN(2026-12-10): design value, MCP's stdio shutdown ("a reasonable time"); the shell tool gives a terminated group the
 // same two seconds (design §7.5).
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
-
-/// A tool the server listed that tongs did not register, and why.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Skipped {
-    /// The tool's name as the server sent it.
-    pub tool: String,
-    /// Why: [`McpError::BadToolName`](super::McpError::BadToolName) when `mcp__<server>__<tool>` is not a tool name (a capital, a `-`, a `.`, or
-    /// over 64 bytes; never renamed into one), [`ToolError::BadSchema`] when its `inputSchema` is unusable,
-    /// [`ToolError::DuplicateTool`] when the server listed the name twice.
-    pub error: ToolError,
-}
 
 /// A connected MCP server.
 ///
@@ -41,7 +32,8 @@ pub struct McpServer {
 
 impl McpServer {
     /// The handle over a listed server: each listed tool becomes a [`Tool`] or a [`Skipped`], in the server's
-    /// order.
+    /// order. The work is bounded: the list has at most `MAX_TOOLS` tools, each within its size limits, and the
+    /// duplicate check is a set.
     pub(super) fn new(spec: &ServerSpec, listed: Listed) -> Self {
         let Listed {
             ready,
@@ -51,23 +43,24 @@ impl McpServer {
         } = listed;
         let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
         let mut skipped = Vec::new();
-        let mut names: Vec<ToolName> = Vec::new();
-        for listed in remote {
-            match tool_spec(spec.name(), &listed, &names) {
-                Ok((tool_spec, own)) => {
-                    names.push(tool_spec.name().clone());
-                    tools.push(Arc::new(McpTool::new(
-                        tool_spec,
-                        own,
-                        ready.clone(),
-                        spec.call_timeout(),
-                        spec.output_cap(),
-                    )));
+        let mut taken: BTreeSet<ToolName> = BTreeSet::new();
+        for offered in remote {
+            let fitting = match offered {
+                Offered::Fits(fitting) => fitting,
+                Offered::Skip(skip) => {
+                    skipped.push(skip);
+                    continue;
                 }
-                Err(error) => skipped.push(Skipped {
-                    tool: listed.name.into_string(),
-                    error,
-                }),
+            };
+            match tool_spec(spec.name(), fitting, &mut taken) {
+                Ok((tool_spec, own)) => tools.push(Arc::new(McpTool::new(
+                    tool_spec,
+                    own,
+                    ready.clone(),
+                    spec.call_timeout(),
+                    spec.output_cap(),
+                ))),
+                Err(skip) => skipped.push(skip),
             }
         }
         Self {
@@ -143,21 +136,31 @@ impl McpServer {
     }
 }
 
-/// The spec of `listed` under `server` and the tool's own name, or why it is skipped.
+/// The spec of `fitting` under `server` and the tool's own name, with the registered name added to `taken`; or why it
+/// is skipped. A name already in `taken` is a second tool of one name.
 fn tool_spec(
     server: &ServerName,
-    listed: &RemoteTool,
-    taken: &[ToolName],
-) -> Result<(ToolSpec, McpToolName), ToolError> {
-    let own = McpToolName::new(server, listed.name.as_str()).map_err(ToolError::Mcp)?;
+    fitting: Fitting,
+    taken: &mut BTreeSet<ToolName>,
+) -> Result<(ToolSpec, McpToolName), Skipped> {
+    let Fitting {
+        name: own,
+        description,
+        schema,
+    } = fitting;
     let name = name::registered(server, own.as_str());
+    let unusable = |tool: &McpToolName, error: ToolError| Skipped::Unusable {
+        tool: tool.clone(),
+        error,
+    };
     let spec = ToolSpec::new(
         &name,
-        listed.description.as_deref().unwrap_or_default(),
-        listed.input_schema.get(),
-    )?;
-    if taken.contains(spec.name()) {
-        return Err(ToolError::DuplicateTool { name });
+        description.as_deref().unwrap_or_default(),
+        schema.get(),
+    )
+    .map_err(|error| unusable(&own, error))?;
+    if !taken.insert(spec.name().clone()) {
+        return Err(unusable(&own, ToolError::DuplicateTool { name }));
     }
     Ok((spec, own))
 }
