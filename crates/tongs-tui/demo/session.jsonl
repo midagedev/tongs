@@ -66,6 +66,7 @@
 {"msg":"event","event":"user_message","text":"wire the new errors through main"}
 {"msg":"event","event":"turn_restored"}
 {"msg":"event","event":"text_delta","text":"Done: `main` now returns `Result<(), ParseError>`."}
+{"msg":"event","event":"usage","reused":35400,"reread":600,"verdict":{"verdict":"met"}}
 {"msg":"event","event":"turn_ended","stop":{"stop":"done"}}
 {"msg":"event","event":"resumed","turns":3,"warm":36000,"will_reread":0,"seconds":null}
 {"msg":"event","event":"tree_changed","tree":{"nodes":[{"id":1,"parent":null,"label":"map the lexer","turn":1,"tokens":12400,"price":{"reread":0,"seconds":null},"prompt":"map how the lexer feeds the parser"},{"id":2,"parent":1,"label":"nom spike","turn":2,"tokens":19000,"price":{"reread":6600,"seconds":3},"prompt":"sketch a nom version of scan()"},{"id":3,"parent":1,"label":"error type","turn":2,"tokens":30000,"price":{"reread":0,"seconds":null},"prompt":"give the parser a real error type"},{"id":4,"parent":3,"label":"wire errors","turn":3,"tokens":36000,"price":{"reread":0,"seconds":null},"prompt":"wire the new errors through main"}],"active":4}}

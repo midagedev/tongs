@@ -6,7 +6,9 @@
 //! - **Input never waits for output.** A thread reads the terminal and sends messages down a channel; the main loop
 //!   applies every message that has arrived before it draws, so a slow terminal delays the picture and not the keys.
 //! - **One frame at most every 16 ms**, and one write per frame (the presenter wraps it in a synchronized update).
-//! - **One clock.** The main loop reads it once per turn of the loop; the UI only ever sees the ticks it is sent.
+//! - **One clock.** The main loop reads it once per turn of the loop, and the input thread stamps each message with the
+//!   instant it read it; the order the loop does things in (the log's messages, the clock, the input at its instants, a
+//!   frame, the sleep) is [`Pacer`]'s, and the loop is its I/O.
 //!
 //! ```text
 //! cargo run --release --example demo                      # play the bundled session, then type to it
@@ -27,8 +29,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tongs_tui::{
     Buffer, Config, Depth, Effect, Key, KeyCode, Keys, LeftOut, LogError, Mods, Mono, Motion, Msg,
-    NodeId, Pacer, Price, SessionCard, SessionId, Stop, Theme, Tokens, TreeNode, TreeSnapshot, Ui,
-    UiEvent, UiVerdict, copy_to_clipboard, decode, setup, teardown, view,
+    NodeId, Pacer, Price, Script, SessionCard, SessionId, Stop, Theme, Tokens, TreeNode,
+    TreeSnapshot, Ui, UiEvent, UiVerdict, copy_to_clipboard, decode, setup, teardown, view,
 };
 
 const BUNDLED_LOG: &str = include_str!("../demo/session.jsonl");
@@ -208,8 +210,9 @@ fn convert_key(code: CtKey, modifiers: KeyModifiers) -> Option<Key> {
     Some(Key { code, mods })
 }
 
-/// Reads the terminal until the main loop is gone. It does nothing but translate and send.
-fn read_input(tx: &mpsc::Sender<Msg>) {
+/// Reads the terminal until the main loop is gone. It does nothing but translate, stamp with the instant it read the
+/// event, and send.
+fn read_input(tx: &mpsc::Sender<(Msg, Instant)>) {
     while let Ok(event) = event::read() {
         let msg = match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
@@ -222,16 +225,17 @@ fn read_input(tx: &mpsc::Sender<Msg>) {
             Event::Key(_) | Event::Mouse(_) => None,
         };
         if let Some(msg) = msg
-            && tx.send(msg).is_err()
+            && tx.send((msg, Instant::now())).is_err()
         {
             return;
         }
     }
 }
 
-fn clock(start: Instant, speed: u64) -> Mono {
+/// The demo's clock at `at`: milliseconds since `start`, at `speed` percent.
+fn mono_at(start: Instant, speed: u64, at: Instant) -> Mono {
     Mono(
-        u64::try_from(start.elapsed().as_millis())
+        u64::try_from(at.saturating_duration_since(start).as_millis())
             .unwrap_or(u64::MAX)
             .saturating_mul(speed)
             / 100,
@@ -266,38 +270,15 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
             Effect::Interrupt => ui.apply(Msg::Event(UiEvent::TurnEnded {
                 stop: Stop::Cancelled,
             })),
-            Effect::Decide { .. } | Effect::SwitchTo { .. } | Effect::Resume { .. } => Vec::new(),
+            // The pacer wants a frame after every message it applies, a replayed tick included.
+            Effect::Decide { .. }
+            | Effect::SwitchTo { .. }
+            | Effect::Resume { .. }
+            | Effect::Redraw => Vec::new(),
         };
         pending.extend(answer.into_iter().map(|effect| (effect, false)));
     }
     Ok(false)
-}
-
-/// How long the loop may sleep: until a frame, a tick or the next scripted message is due.
-fn sleep_for(
-    pacer: &Pacer,
-    ui: &Ui,
-    now: Mono,
-    next_script: Option<&Msg>,
-    speed: u64,
-) -> Option<u64> {
-    let script = match next_script {
-        Some(Msg::Tick { at }) => Some(at.since(now).saturating_mul(100) / speed.max(1)),
-        Some(_) => Some(0),
-        None => None,
-    };
-    let own = pacer.wait(
-        now,
-        if next_script.is_none() {
-            ui.tick_interval()
-        } else {
-            None
-        },
-    );
-    match (script, own) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    }
 }
 
 fn play(args: &Args) -> Result<(), DemoError> {
@@ -305,7 +286,7 @@ fn play(args: &Args) -> Result<(), DemoError> {
         Some(path) => std::fs::read_to_string(path)?,
         None => BUNDLED_LOG.to_owned(),
     };
-    let mut script = decode(&log)?.into_iter().peekable();
+    let mut script = Script::new(decode(&log)?, args.speed);
     let (cols, rows) = crossterm::terminal::size()?;
     let mut ui = Ui::new(Config {
         cols,
@@ -319,39 +300,21 @@ fn play(args: &Args) -> Result<(), DemoError> {
     let _raw = RawMode::enter()?;
     out.write_all(&setup(KEYS))?;
     out.flush()?;
-    let (tx, rx) = mpsc::channel::<Msg>();
+    let (tx, rx) = mpsc::channel::<(Msg, Instant)>();
     std::thread::spawn(move || read_input(&tx));
     let start = Instant::now();
     let mut pacer = Pacer::new(FRAME_MS);
-    let mut carry: Option<Msg> = None;
+    let mut carry: Option<(Msg, Instant)> = None;
     loop {
-        let now = clock(start, args.speed);
-        // Effects of the recorded messages are already answered in the log; live input is answered by the demo
-        // once the log is over.
-        let mut effects: Vec<(Effect, bool)> = Vec::new();
-        while let Some(next) = script.peek() {
-            if matches!(next, Msg::Tick { at } if *at > now) {
-                break;
-            }
-            if let Some(msg) = script.next() {
-                effects.extend(ui.apply(msg).into_iter().map(|effect| (effect, true)));
-                pacer.mark_dirty();
-            }
-        }
-        let playing = script.peek().is_some();
-        // The clock moves to the instant the live input was read before it is applied, so a turn it starts begins
-        // then; while the log plays, its own ticks are the clock.
-        if !playing {
-            pacer.clock(&mut ui, now);
-        }
-        for msg in carry
+        let now = mono_at(start, args.speed, Instant::now());
+        let read = carry
             .take()
             .into_iter()
             .chain(std::iter::from_fn(|| rx.try_recv().ok()))
-        {
-            effects.extend(ui.apply(msg).into_iter().map(|effect| (effect, playing)));
-            pacer.mark_dirty();
-        }
+            .map(|(msg, at)| (msg, mono_at(start, args.speed, at)));
+        // Effects of the recorded messages are already answered in the log; live input is answered by the demo
+        // once the log is over.
+        let effects = pacer.pass(&mut ui, &mut script, now, read);
         let mut quit = false;
         for (effect, scripted) in effects {
             quit |= handle(effect, scripted, &mut ui, &mut out)?;
@@ -360,20 +323,18 @@ fn play(args: &Args) -> Result<(), DemoError> {
             // Leave now: the wait below blocks on input, and a quit that waits for one more key is no quit.
             break;
         }
-        if pacer.frame_due(now) {
-            out.write_all(&ui.render())?;
+        if let Some(bytes) = pacer.frame(&mut ui, now) {
+            out.write_all(&bytes)?;
             out.flush()?;
-            pacer.presented(now);
         }
-        let wait = sleep_for(&pacer, &ui, now, script.peek(), args.speed);
-        carry = match wait {
+        carry = match pacer.sleep(&ui, &script, now) {
             Some(ms) => match rx.recv_timeout(Duration::from_millis(ms.max(1))) {
-                Ok(msg) => Some(msg),
+                Ok(read) => Some(read),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             },
             None => match rx.recv() {
-                Ok(msg) => Some(msg),
+                Ok(read) => Some(read),
                 Err(_) => break,
             },
         };

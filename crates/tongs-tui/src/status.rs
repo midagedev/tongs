@@ -615,24 +615,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_line_holds_the_ember_the_run_says_is_the_persons() {
-        let held = wait_line(
-            Awaited::Decision(Shown::OnCard),
-            0,
-            Pulse::Held,
-            Mono(3 * TICK_MS),
-            Motion::Full,
-            80,
-            palette(),
-        );
-        assert_eq!(
-            held.plain(),
-            "◉ waiting: approval (0s)",
-            "a decision's wait line holds the ember at heat 5 whatever the tick"
-        );
-    }
-
-    #[test]
     fn the_ember_cools_in_four_steps_and_then_is_gone() {
         assert_eq!(
             u64::try_from(COOLING.len()).ok(),

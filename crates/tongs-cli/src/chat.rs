@@ -280,8 +280,10 @@ impl Start {
     }
 }
 
-/// How the session the chat starts with came to be open.
-enum Began {
+/// How a session on screen came to be open: what the header's tongs hold and whether the resume card is shown follow from
+/// it, so neither is stored beside it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Began {
     /// It was just made: it holds no conversation.
     New,
     /// It was saved before, and the engine holds this much of it.
@@ -369,13 +371,7 @@ pub(crate) fn chat(
         }
         let harness = Harness::new(harness).map_err(Failure::Config)?;
         let (session, replay, began) = start.begin(&harness, &engine_id, names, &work).await?;
-        // The tongs hold what the reopened session's own price says, the one its resume card says; a new session's hold
-        // nothing.
         let first = session.id();
-        let (resumed, held) = match began {
-            Began::New => (false, Held::Empty),
-            Began::Reopened(held) => (true, held),
-        };
         let header = controller::Header {
             model: engine_id.served_model.as_str().to_owned(),
             engine: served_by(&engine_id.backend, &endpoint),
@@ -385,10 +381,9 @@ pub(crate) fn chat(
             opening: controller::Opening {
                 session: session.id(),
                 header,
-                held,
+                began,
                 home,
                 replay,
-                resumed,
             },
             session,
             asks,

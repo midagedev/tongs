@@ -119,6 +119,7 @@ mod view;
 mod width;
 
 pub use buffer::{Buffer, Cell};
+pub use composer::{KeyUse, key_use};
 pub use esc::{Keys, Newline, Surface, copy_to_clipboard, fresh_line, setup, teardown};
 pub use event::{
     Ask, Held, LeftOut, Mono, MoveKind, NodeId, Price, SessionCard, SessionId, Stop, Tokens,
@@ -126,10 +127,10 @@ pub use event::{
 };
 pub use log::{LogError, decode, encode};
 pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg};
-pub use pacer::Pacer;
+pub use pacer::{Pacer, Script};
 pub use present::{Frame, Presenter};
 pub use settle::SETTLE_MS;
-pub use state::{Config, State, Ticked, commit, reduce};
+pub use state::{Config, State, Ticked, commit, reduce, reduce_at};
 pub use status::Motion;
 pub use style::{Attrs, Color, Depth, Palette, Role, Style, Theme};
 pub use text::{Line, Span};

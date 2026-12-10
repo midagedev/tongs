@@ -19,7 +19,8 @@ use tongs_tui::{
     TreeSnapshot, UiEvent,
 };
 
-use super::{Action, Controller, FRAME_MS, Finish, Header, Opening};
+use super::{Action, Controller, FRAME_MS, Finish, Header, Opening, Wake};
+use crate::chat::Began;
 use crate::chat::approver::Ask;
 use crate::chat::keys::Turn;
 use crate::chat::listing::Listing;
@@ -81,7 +82,24 @@ impl Rig {
     }
 
     fn key(&mut self, key: Key) {
-        self.chat.input(Msg::Key(key), Mono(self.now));
+        self.read(Msg::Key(key), self.now);
+    }
+
+    fn signal(&mut self, exit: Exit) {
+        let now = self.at();
+        self.chat.wake(Wake::Signal(exit), now);
+    }
+
+    /// A message the terminal sent, read at `at` and applied now.
+    fn read(&mut self, message: Msg, at: u64) {
+        let now = self.at();
+        self.chat.wake(
+            Wake::Input {
+                message,
+                at: Mono(at),
+            },
+            now,
+        );
     }
 
     /// What the runtime's loop does while it waits on input: each pass reads the clock, draws a frame when one is due,
@@ -113,8 +131,7 @@ impl Rig {
     }
 
     fn typed(&mut self, text: &str) {
-        self.chat
-            .input(Msg::Paste { text: text.into() }, Mono(self.now));
+        self.read(Msg::Paste { text: text.into() }, self.now);
     }
 
     /// Types `text` a key at a time, as a person does (where [`Rig::typed`] pastes it).
@@ -126,7 +143,7 @@ impl Rig {
 
     fn core(&mut self, event: &Event) {
         let now = self.at();
-        self.chat.core(event, now);
+        self.chat.wake(Wake::Core(event.clone()), now);
     }
 
     /// The prompts the controller asked to run since the last call, with their tokens.
@@ -421,7 +438,7 @@ fn ctrl_d_on_an_empty_composer_quits_and_a_signal_quits_with_its_own_exit() {
 
     let mut rig = Rig::new();
     let cancel = rig.send("go");
-    rig.chat.signal(Exit::Terminated);
+    rig.signal(Exit::Terminated);
     assert!(cancel.is_cancelled(), "a signal cancels the run first");
     assert_eq!(rig.chat.ending(), None, "and waits for it");
     rig.end(Stop::Cancelled);
@@ -692,7 +709,7 @@ fn session(n: u8) -> SessionId {
     SessionId::from_bytes(bytes)
 }
 
-fn opening(resumed: bool) -> Opening {
+fn opening(began: Began) -> Opening {
     Opening {
         session: session(1),
         header: Header {
@@ -700,10 +717,9 @@ fn opening(resumed: bool) -> Opening {
             engine: "fake".into(),
             folder: "~/w".into(),
         },
-        held: Held::Empty,
+        began,
         home: None,
         replay: Replay::default(),
-        resumed,
     }
 }
 
@@ -716,7 +732,7 @@ impl Rig {
     /// [`Rig::with_tree`] on a terminal that moves as `motion` says.
     fn with_tree_in(motion: Motion, shown: Shown) -> Self {
         let mut rig = Self::with_motion(motion);
-        rig.chat.open(opening(false));
+        rig.chat.open(opening(Began::New));
         let actions = rig.chat.actions();
         assert!(
             matches!(
@@ -1026,7 +1042,7 @@ fn a_switch_draws_the_uis_switch_line_then_the_path_it_went_to_and_keeps_the_com
 fn a_reopened_session_shows_its_card_title_and_context_known_or_not() {
     for known in [true, false] {
         let mut rig = Rig::new();
-        rig.chat.open(opening(true));
+        rig.chat.open(opening(Began::Reopened(Held::Empty)));
         let actions = rig.chat.actions();
         assert!(
             matches!(actions.as_slice(), [Action::Refresh { card: true, .. }]),
@@ -1326,7 +1342,7 @@ fn an_edit_and_a_retry_draw_their_first_request_alone_and_a_reopen_beside_its_ca
         (None, "↪ the resume re-read 12"),
     ] {
         let mut rig = Rig::new();
-        rig.chat.open(opening(true));
+        rig.chat.open(opening(Began::Reopened(Held::Empty)));
         rig.chat.actions();
         rig.chat.refreshed(Ok(Refreshed {
             card: Some(UiEvent::Resumed {
@@ -1351,7 +1367,7 @@ fn an_edit_and_a_retry_draw_their_first_request_alone_and_a_reopen_beside_its_ca
 #[test]
 fn a_refresh_asked_while_one_is_out_is_asked_once_when_it_comes_back() {
     let mut rig = Rig::new();
-    rig.chat.open(opening(false));
+    rig.chat.open(opening(Began::New));
     assert_eq!(rig.chat.actions().len(), 1, "the first read of the tree");
     rig.typed("hi");
     rig.key(Key::plain(KeyCode::Enter));
@@ -1670,7 +1686,7 @@ fn ctrl_o_while_the_tree_is_read_lists_beside_the_read_whichever_lands_first() {
     // The pty test's order: a new chat draws `^O sessions` while its first tree read is out.
     for list_first in [false, true] {
         let mut rig = Rig::new();
-        rig.chat.open(opening(false));
+        rig.chat.open(opening(Began::New));
         drop(rig.chat.actions());
         assert_eq!(
             rig.list(),
@@ -2070,7 +2086,7 @@ fn a_run_whose_end_events_were_lost_still_ends_its_turn_on_screen_stopped_once_i
 #[test]
 fn a_read_refused_busy_keeps_its_resume_card_for_the_read_after_the_run() {
     let mut rig = Rig::new();
-    rig.chat.open(opening(true));
+    rig.chat.open(opening(Began::Reopened(Held::Empty)));
     let actions = rig.chat.actions();
     assert!(
         matches!(actions.as_slice(), [Action::Refresh { card: true, .. }]),
@@ -2190,7 +2206,7 @@ fn esc_after_the_run_s_end_event_and_before_its_future_returns_stops_nothing() {
 #[test]
 fn a_read_that_lands_while_a_run_is_on_is_taken_and_the_run_s_end_reads_again() {
     let mut rig = Rig::new();
-    rig.chat.open(opening(false));
+    rig.chat.open(opening(Began::New));
     assert!(matches!(
         rig.chat.actions().as_slice(),
         [Action::Refresh { .. }]
@@ -2223,7 +2239,7 @@ fn a_signal_while_a_session_opens_ends_the_chat_at_once_and_the_late_opening_ask
     let mut rig = Rig::with_tree(Shown::default());
     rig.list();
     rig.pick(&[2], 0);
-    rig.chat.signal(Exit::HungUp);
+    rig.signal(Exit::HungUp);
     assert_eq!(rig.chat.ending(), Some(Exit::HungUp), "no run is on");
     rig.chat
         .opened(Ok((session(2), Replay::default(), Held::Empty)));
@@ -2539,7 +2555,7 @@ fn ctrl_o_typed_while_a_session_opens_lists_beside_the_opened_one_s_first_read()
 fn enter_on_a_card_while_the_tree_is_read_opens_once_it_lands() {
     for landed_first in [false, true] {
         let mut rig = Rig::new();
-        rig.chat.open(opening(false));
+        rig.chat.open(opening(Began::New));
         drop(rig.chat.actions());
         rig.list();
         rig.chat.listed(Ok(listing_of(&[2])));
@@ -2702,7 +2718,7 @@ fn a_quit_while_a_move_is_out_waits_for_its_end_within_its_grace_and_the_end_sta
             None,
             "the chat waits for the move, so the exit knows whether it happened ({key:?})"
         );
-        rig.chat.signal(Exit::Terminated);
+        rig.signal(Exit::Terminated);
         if refused {
             rig.chat.move_done(Err(SessionError::HeadExists {
                 head: head("b1"),
@@ -2741,7 +2757,7 @@ fn a_move_the_chat_was_quit_behind_dropped_at_the_end_of_its_grace_ends_the_chat
     let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
     rig.choose(1, Key::plain(KeyCode::Enter));
     drop(rig.chat.actions());
-    rig.chat.signal(Exit::HungUp);
+    rig.signal(Exit::HungUp);
     assert_eq!(rig.chat.ending(), None, "the move is waited for");
     rig.chat.move_dropped();
     assert_eq!(
@@ -2838,7 +2854,7 @@ fn a_signal_after_a_run_s_end_is_drawn_waits_for_its_future_and_one_after_it_end
         stop: Stop::EndTurn,
         turns: 1,
     });
-    rig.chat.signal(Exit::Terminated);
+    rig.signal(Exit::Terminated);
     assert!(cancel.is_cancelled(), "the run's token fires");
     assert_eq!(rig.chat.ending(), None, "and the chat waits for its future");
     rig.chat
@@ -2852,7 +2868,7 @@ fn a_signal_after_a_run_s_end_is_drawn_waits_for_its_future_and_one_after_it_end
     let mut rig = Rig::new();
     drop(rig.send("go"));
     rig.end(Stop::EndTurn);
-    rig.chat.signal(Exit::HungUp);
+    rig.signal(Exit::HungUp);
     assert_eq!(
         rig.chat.ending(),
         Some(Exit::HungUp),
@@ -2870,7 +2886,7 @@ fn a_quit_after_the_runtime_took_the_run_waits_for_it_even_before_the_core_says_
         [Action::Prompt { cancel, .. }] => cancel.clone(),
         other => panic!("the run is asked: {other:?}"),
     };
-    rig.chat.signal(Exit::Terminated);
+    rig.signal(Exit::Terminated);
     assert!(
         cancel.is_cancelled(),
         "the runtime took the run: its token fires"
@@ -3393,15 +3409,27 @@ fn each_kind_of_held_input_is_given_back_or_dropped_as_its_place_reads_it() {
             "{message:?}"
         );
     }
-    let left = plain(KeyCode::Left);
-    assert_eq!(drafted(&left, composer), (Drafted::Cursor, composer));
+    // Re-pinned 2026-12-10 (tongs71): ↑ and ↓ were `Dropped`, which made a held ↑ in a multi-line draft a no-op where
+    // typing it moves a row. The composer's table says they move the caret, so a draft replays them (the sequences
+    // test below, over every key the composer binds, holds the equivalence).
+    for message in [
+        plain(KeyCode::Left),
+        plain(KeyCode::Up),
+        plain(KeyCode::Down),
+        key(Key::ctrl('a')),
+    ] {
+        assert_eq!(
+            drafted(&message, composer),
+            (Drafted::Cursor, composer),
+            "{message:?}"
+        );
+    }
     let enter = plain(KeyCode::Enter);
     assert_eq!(drafted(&enter, composer), (Drafted::Send, composer));
     let dropped = [
         key(Key::ctrl('c')),
         key(Key::ctrl('d')),
         key(Key::ctrl('o')),
-        plain(KeyCode::Up),
         plain(KeyCode::Esc),
     ];
     for message in dropped {
@@ -3482,7 +3510,7 @@ fn a_quit_leaves_a_row_on_every_message_on_screen_it_will_never_send() {
 fn a_tree_whose_first_read_failed_shows_why_and_an_empty_one_says_it_is_read() {
     for key_first in [true, false] {
         let mut rig = Rig::new();
-        rig.chat.open(opening(false));
+        rig.chat.open(opening(Began::New));
         drop(rig.chat.actions());
         if key_first {
             rig.key(Key::ctrl('t'));
@@ -3508,7 +3536,7 @@ fn a_tree_whose_first_read_failed_shows_why_and_an_empty_one_says_it_is_read() {
     }
     // With a turn on screen the row would end it: Ctrl-T opens the tree, which is read again after the run.
     let mut rig = Rig::new();
-    rig.chat.open(opening(false));
+    rig.chat.open(opening(Began::New));
     drop(rig.chat.actions());
     rig.chat.refreshed(Err(SessionError::Locked {
         session: session(1),
@@ -3522,7 +3550,7 @@ fn a_tree_whose_first_read_failed_shows_why_and_an_empty_one_says_it_is_read() {
     );
     // Enter in the empty tree closes it, with nowhere to go and no bell.
     let mut rig = Rig::new();
-    rig.chat.open(opening(false));
+    rig.chat.open(opening(Began::New));
     drop(rig.chat.actions());
     rig.choose(0, Key::plain(KeyCode::Enter));
     let actions = rig.chat.actions();
@@ -3594,9 +3622,7 @@ fn the_header_and_the_resume_card_of_one_opening_say_what_that_opening_read() {
 fn a_chat_that_starts_on_a_reopened_session_draws_the_tongs_as_its_opening_says() {
     for (held, billet_of) in [(Held::Warm, "████"), (Held::Cold, "░░░░")] {
         let mut rig = Rig::new();
-        let mut opening = opening(true);
-        opening.held = held;
-        rig.chat.open(opening);
+        rig.chat.open(opening(Began::Reopened(held)));
         rig.chat.actions();
         assert_eq!(
             billet(&rig.draw()),
@@ -3611,7 +3637,7 @@ fn a_chat_that_starts_on_a_reopened_session_draws_the_tongs_as_its_opening_says(
 fn turn_of_3s(motion: Motion, focused: bool, usage: Usage, verdict: Verdict) -> String {
     let mut rig = Rig::with_motion(motion);
     if !focused {
-        rig.chat.input(Msg::Focus { focused: false }, Mono(rig.now));
+        rig.read(Msg::Focus { focused: false }, rig.now);
     }
     rig.send("hello");
     rig.now += 3_000;
@@ -3670,6 +3696,9 @@ fn the_last_screen_of_a_moving_terminal_is_the_screen_of_one_that_does_not_move(
 
 #[test]
 fn the_breadcrumb_glows_for_a_move_and_its_last_frame_is_drawn() {
+    // Changed 2026-12-10 (tongs71, item 9): the `contains("switched to turn 1 · one")` this test ended on was true of any
+    // screen after the move (the row is in the scrollback at once), so it said nothing of the glow. The glow is the
+    // clock the UI asks for after the move, and its last step is a frame written.
     let mut rig = Rig::with_tree_in(Motion::Full, two_turns(&Target::Branch(entry(12))));
     rig.choose(1, Key::plain(KeyCode::Enter));
     drop(rig.chat.actions());
@@ -3681,19 +3710,36 @@ fn the_breadcrumb_glows_for_a_move_and_its_last_frame_is_drawn() {
     });
     rig.chat.move_done(Ok(()));
     drop(rig.chat.actions());
-    rig.chat.refreshed(Ok(Refreshed {
-        shown: at_one(&Target::Branch(entry(12))),
-        ..Refreshed::default()
-    }));
-    rig.chat.clock(Mono(rig.now));
+    let now = rig.at();
+    rig.chat.wake(
+        Wake::Refreshed(Ok(Refreshed {
+            shown: at_one(&Target::Branch(entry(12))),
+            ..Refreshed::default()
+        })),
+        now,
+    );
     assert!(
         rig.chat.ui.tick_interval().is_some(),
         "the move lit the breadcrumb: a clock is owed for its glow"
     );
-    let text = rig.run_until_quiet();
+    let mut written = Vec::new();
+    while let Some(wait) = rig.chat.ui.tick_interval() {
+        rig.now += wait;
+        let now = rig.at();
+        rig.chat.wake(Wake::Timer, now);
+        written.push(rig.chat.frame(now.mono).is_some());
+        assert!(written.len() < 1_000, "the glow never ends");
+    }
+    // A tick that changes nothing the view shows wants no frame (the glow's steps are not all visible ones), but the
+    // one that ends the glow does: after it the UI asks for no clock, so its frame is drawn then or never.
+    assert_eq!(
+        written.last(),
+        Some(&true),
+        "the tick that ends the glow draws its last frame: {written:?}"
+    );
     assert!(
-        text.contains("switched to turn 1 · one"),
-        "the move is on screen:\n{text}"
+        written.iter().filter(|drawn| **drawn).count() >= 2,
+        "the glow is drawn lit and drawn out, not only out: {written:?}"
     );
 }
 
@@ -3782,6 +3828,245 @@ fn the_opening_and_the_resume_card_of_a_session_read_one_engine_state_whichever_
             (header, *card),
             (engine_holds_two, engine_holds_two),
             "sent first: {sent_first}: the header's warmth and the resume card's are one answer"
+        );
+    }
+}
+
+/// Every key the terminal can send, as far as the composer tells keys apart: each code with the eight combinations of
+/// Shift, Ctrl and Alt, and the letters a to z and a space for a character. A binding added to the composer is in
+/// this set without a line here.
+fn every_key() -> Vec<Key> {
+    let codes = ('a'..='z').chain([' ']).map(KeyCode::Char).chain([
+        KeyCode::Enter,
+        KeyCode::Esc,
+        KeyCode::Backspace,
+        KeyCode::Delete,
+        KeyCode::Tab,
+        KeyCode::Up,
+        KeyCode::Down,
+        KeyCode::Left,
+        KeyCode::Right,
+        KeyCode::Home,
+        KeyCode::End,
+        KeyCode::PageUp,
+        KeyCode::PageDown,
+    ]);
+    codes
+        .flat_map(|code| {
+            (0..8u8).map(move |bits| Key {
+                code,
+                mods: Mods {
+                    shift: bits & 1 != 0,
+                    ctrl: bits & 2 != 0,
+                    alt: bits & 4 != 0,
+                },
+            })
+        })
+        .collect()
+}
+
+/// The screen after `sequence` is typed behind a move that the engine then refuses, or (`held` false) typed after the
+/// refusal: the same keys, with and without the input being held back when they come.
+fn typed_behind_a_refusal(sequence: &[Key], held: bool) -> String {
+    let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
+    rig.choose(1, Key::plain(KeyCode::Enter));
+    drop(rig.chat.actions());
+    let refuse = |rig: &mut Rig| {
+        rig.chat.move_done(Err(SessionError::Locked {
+            session: session(1),
+        }));
+        drop(rig.chat.actions());
+    };
+    if !held {
+        refuse(&mut rig);
+    }
+    for key in sequence {
+        rig.key(*key);
+    }
+    if held {
+        refuse(&mut rig);
+    }
+    rig.draw()
+}
+
+#[test]
+fn a_draft_replays_every_key_the_composer_binds_as_typing_it_would_and_none_it_does_not() {
+    // "abc def", a new line, "ghi jkl", the key, "X": the X lands where the key left the caret, so one screen says the
+    // text and the caret. Typed with nothing held, and typed behind a refused move whose draft is given back.
+    let around = |key: Key| -> Vec<Key> {
+        let mut keys: Vec<Key> = "abc def".chars().map(Key::char).collect();
+        keys.push(Key::ctrl('j'));
+        keys.extend("ghi jkl".chars().map(Key::char));
+        keys.push(key);
+        keys.push(Key::char('X'));
+        keys
+    };
+    let (mut bound, mut unbound) = (0, 0);
+    for key in every_key() {
+        if tongs_tui::key_use(key) == Some(tongs_tui::KeyUse::Sends) {
+            // A key that would send is not sent from a draft: where text follows it, it is the new line.
+            bound += 1;
+            let sent = around(key);
+            let mut newline = sent.clone();
+            newline.retain(|kept| *kept != key);
+            let at = sent.len() - 2;
+            newline.insert(at, Key::ctrl('j'));
+            assert_eq!(
+                typed_behind_a_refusal(&sent, true),
+                typed_behind_a_refusal(&newline, false),
+                "{key:?}: it would send, so a draft with text after it makes a new line there"
+            );
+        } else if tongs_tui::key_use(key).is_some() {
+            bound += 1;
+            let sequence = around(key);
+            assert_eq!(
+                typed_behind_a_refusal(&sequence, true),
+                typed_behind_a_refusal(&sequence, false),
+                "{key:?}: the composer binds it, so the draft holds what typing it gives"
+            );
+        } else if !(key.code == KeyCode::Char('t') && key.mods.ctrl) {
+            // Ctrl-T opens the tree, which takes the keys after it (a test of its own); every other key the composer
+            // does not use is not replayed: the draft is what the keys around it type.
+            unbound += 1;
+            let mut without = around(key);
+            without.retain(|kept| *kept != key);
+            let with = around(key);
+            assert_eq!(
+                typed_behind_a_refusal(&with, true),
+                typed_behind_a_refusal(&without, true),
+                "{key:?}: the composer does not use it, so the draft leaves it out"
+            );
+        }
+    }
+    assert!(
+        bound >= 25 && unbound >= 100,
+        "the set holds the bindings and the keys outside them: {bound} bound, {unbound} not"
+    );
+}
+
+/// How long the breadcrumb glows after a move whose tree read took `refresh_ms`: the clock runs as the UI asks for it
+/// from the instant the read's end is taken, until it asks for none.
+fn glow_after_a_refresh_taking(refresh_ms: u64) -> u64 {
+    let mut rig = Rig::with_tree_in(Motion::Full, two_turns(&Target::Branch(entry(12))));
+    rig.choose(1, Key::plain(KeyCode::Enter));
+    drop(rig.chat.actions());
+    rig.core(&Event::Branched {
+        head: head("b1"),
+        at: entry(12),
+        entry: entry(13),
+        price: no_floor(),
+    });
+    rig.chat.move_done(Ok(()));
+    drop(rig.chat.actions());
+    rig.now += refresh_ms;
+    let now = rig.at();
+    rig.chat.wake(
+        Wake::Refreshed(Ok(Refreshed {
+            shown: at_one(&Target::Branch(entry(12))),
+            ..Refreshed::default()
+        })),
+        now,
+    );
+    let lit = rig.now;
+    let mut wakes = 0;
+    while let Some(wait) = rig.chat.ui.tick_interval() {
+        rig.now += wait;
+        let now = rig.at();
+        rig.chat.wake(Wake::Timer, now);
+        wakes += 1;
+        assert!(wakes < 1_000, "the glow never ends");
+    }
+    rig.now - lit
+}
+
+#[test]
+fn the_glow_after_a_slow_refresh_lasts_its_whole_length() {
+    // Enter on a turn, the move lands, its tree is read for 2 s, and the end of the read is a wake taken 2 s after
+    // the last one: the glow lights at that instant, not at the last clock the UI had, so it is as long as one that
+    // follows a read that took no time.
+    let quick = glow_after_a_refresh_taking(0);
+    assert!(quick > 0, "a move lights the breadcrumb: {quick} ms");
+    assert_eq!(
+        glow_after_a_refresh_taking(2_000),
+        quick,
+        "a refresh of 2 s takes nothing off the glow that follows it"
+    );
+}
+
+#[test]
+fn a_key_typed_before_the_card_armed_is_not_a_decision_however_late_it_is_applied() {
+    // The loop was blocked on a frame write for 500 ms: a `y` typed while the card was arming waited behind it. Both
+    // orders in which the loop can take the two wakes that follow, and both sides of the arming instant. Clock first:
+    // the card has armed on the clock by the time the key is applied, so only the key's own instant can refuse it.
+    // Key first: the key's wake moves the clock no further than the key, and the card is still arming.
+    for clock_first in [true, false] {
+        for (typed_after, decides) in [(ARMING_MS - 1, false), (ARMING_MS, true)] {
+            let mut rig = Rig::new();
+            rig.send("list the files");
+            let mut answer = ask(&mut rig);
+            let shown = rig.now;
+            if clock_first {
+                rig.tick(ARMING_MS + 100);
+            } else {
+                rig.now += ARMING_MS + 100;
+            }
+            rig.read(Msg::Key(Key::char('y')), shown + typed_after);
+            assert_eq!(
+                answer.try_recv().ok(),
+                decides.then_some(Decision::AllowOnce),
+                "typed {typed_after} ms after the card showed, applied {} ms after it, the clock's wake first is \
+                 {clock_first}: a decision is {decides}",
+                ARMING_MS + 100
+            );
+        }
+    }
+}
+
+/// A wake of one kind, named, made fresh for each use.
+type MadeWake = (&'static str, fn() -> Wake);
+
+#[test]
+fn every_wake_moves_the_clock_to_its_instant_before_it_is_handled() {
+    // One wake of each kind the loop takes at its own instant, on a chat with a session open and nothing else out:
+    // the controller's clock is the instant the loop took it at after it, whatever the wake did. (A message of the
+    // terminal's is read where the input thread read it: the arming test above.)
+    let wakes: [MadeWake; 10] = [
+        ("a timer", || Wake::Timer),
+        ("a signal", || Wake::Signal(Exit::Terminated)),
+        ("an event of the session", || {
+            Wake::Core(Event::TurnStarted { turn: 1 })
+        }),
+        ("the approver's question", || {
+            let (reply, _answer) = oneshot::channel();
+            Wake::Ask(Ask { reply })
+        }),
+        ("a run's end", || Wake::Run(Finish::Dropped)),
+        ("a move's return", || Wake::Move(Finish::Returned(Ok(())))),
+        ("a move's drop", || Wake::Move(Finish::Dropped)),
+        ("a refresh", || {
+            Wake::Refreshed(Err(SessionError::Locked {
+                session: session(1),
+            }))
+        }),
+        ("the list", || {
+            Wake::Listed(Err(SessionError::Locked {
+                session: session(1),
+            }))
+        }),
+        ("an opening", || {
+            Wake::Opened(Err(SessionError::Locked {
+                session: session(1),
+            }))
+        }),
+    ];
+    for (what, wake) in wakes {
+        let mut rig = Rig::with_tree(Shown::default());
+        rig.now += 5_000;
+        let now = rig.at();
+        rig.chat.wake(wake(), now);
+        assert_eq!(
+            rig.chat.last, now.mono,
+            "{what}: the clock reads the instant the loop took it at"
         );
     }
 }

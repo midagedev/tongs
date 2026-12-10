@@ -104,17 +104,19 @@ impl Approval {
         };
     }
 
-    /// A key while the card is up and shown as `view`: the card's keys on the card, and on the whole view the scroll
-    /// and the way back first, then the card's keys. `cols`, `rows` and `palette` size the whole view's scroll.
+    /// A key typed at `at`, while the card is up and shown as `view`: the card's keys on the card, and on the whole
+    /// view the scroll and the way back first, then the card's keys. `cols`, `rows` and `palette` size the whole
+    /// view's scroll. The key's own instant is what the arming reads, not the clock's: a key typed before the card
+    /// armed is not a decision however late it is read.
     pub(crate) fn respond(
         &mut self,
         view: &mut CardView,
-        key: Key,
+        (key, at): (Key, Mono),
         (cols, rows): (u16, u16),
         palette: Palette,
     ) -> Response {
         let top = match view {
-            CardView::Inline => return self.card_key(view, key),
+            CardView::Inline => return self.card_key(view, key, at),
             CardView::Whole { top } => top,
         };
         let close = matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
@@ -144,7 +146,7 @@ impl Approval {
             | KeyCode::Right
             | KeyCode::Backspace
             | KeyCode::Delete
-            | KeyCode::Esc => return self.card_key(view, key),
+            | KeyCode::Esc => return self.card_key(view, key, at),
         };
         *top = scrolled.min(max);
         Response::Kept
@@ -152,18 +154,18 @@ impl Approval {
 
     /// A key on the card: `y`, `a` and `n` alone (no Ctrl, no Alt) choose and Enter takes the selection once it has
     /// armed, Esc rejects at once, the arrows and Tab move the selection, `v` shows the call whole, Ctrl-C asks the turn to stop.
-    fn card_key(&mut self, view: &mut CardView, key: Key) -> Response {
+    fn card_key(&mut self, view: &mut CardView, key: Key, at: Mono) -> Response {
         match key.code {
             KeyCode::Char('c') if key.mods.ctrl => Response::Stop,
             // A chord is not a decision: Ctrl-Y copies the last answer and Ctrl-A goes to the line's start in the
             // composer, and neither may allow a call because a card came up under the hand.
             KeyCode::Char(_) if key.mods.ctrl || key.mods.alt => Response::Kept,
-            KeyCode::Char('y' | 'Y') => self.once_armed(Decision::AllowOnce),
+            KeyCode::Char('y' | 'Y') => self.once_armed(Decision::AllowOnce, at),
             KeyCode::Char('a' | 'A') if self.always.is_some() => {
-                self.once_armed(Decision::AllowAlways)
+                self.once_armed(Decision::AllowAlways, at)
             }
-            KeyCode::Char('n' | 'N') => self.once_armed(Decision::Reject),
-            KeyCode::Enter => self.once_armed(self.selected),
+            KeyCode::Char('n' | 'N') => self.once_armed(Decision::Reject, at),
+            KeyCode::Enter => self.once_armed(self.selected, at),
             KeyCode::Esc => Response::Decided(Decision::Reject),
             KeyCode::Char('v' | 'V') => {
                 *view = CardView::Whole { top: 0 };
@@ -189,10 +191,12 @@ impl Approval {
         }
     }
 
-    /// `decision`, once the card has armed; nothing before.
-    fn once_armed(&self, decision: Decision) -> Response {
+    /// `decision`, once the card had armed when the key was typed; nothing before. Both facts are read: the card has
+    /// armed on the clock, and the key's instant is not before the arming's.
+    fn once_armed(&self, decision: Decision, at: Mono) -> Response {
         match self.arm {
             Arm::Arming => Response::Kept,
+            Arm::Armed if at.since(self.since) < ARM_MS => Response::Kept,
             Arm::Armed => Response::Decided(decision),
         }
     }

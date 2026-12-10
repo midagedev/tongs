@@ -13,12 +13,13 @@ use tongs_core::store::{DirStore, Store as _};
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
 use tongs_tui::{
-    Config, Depth, Held, Keys, Mono, Motion, MoveKind, Msg, Stop, Theme, Tokens, ToolOutcome,
-    UiEvent,
+    Config, Depth, Keys, Mono, Motion, MoveKind, Msg, Stop, Theme, Tokens, ToolOutcome, UiEvent,
 };
 
 use super::{call_view, firsts, partial_end, replay, replay_entries};
-use crate::chat::controller::{Controller, FRAME_MS, Header, Opening};
+use crate::chat::Began;
+use crate::chat::controller::{Controller, FRAME_MS, Header, Opening, Wake};
+use crate::chat::map::Now;
 use crate::chat::tests::journals::{Dir, harness, stored};
 use crate::chat::tests::screen::Screen;
 
@@ -75,13 +76,18 @@ fn drawn_in(tree: &tongs_core::tree::Tree, motion: Motion) -> String {
             engine: "e".to_owned(),
             folder: "~/w".to_owned(),
         },
-        held: Held::Empty,
+        began: Began::New,
         home: None,
         replay,
-        resumed: false,
     });
     let now = Mono(FRAME_MS + 1);
-    chat.clock(now);
+    chat.wake(
+        Wake::Timer,
+        Now {
+            mono: now,
+            unix: 1_000_000,
+        },
+    );
     let mut screen = Screen::new(80, 24);
     if let Some(bytes) = chat.frame(now) {
         screen.feed(&bytes);

@@ -25,7 +25,7 @@ use std::io::{self, IsTerminal};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event as TermEvent, KeyCode as TermKey, KeyEventKind, KeyModifiers};
 use tokio::sync::mpsc;
@@ -219,8 +219,18 @@ impl Seam {
     }
 }
 
+/// A message for the UI and the instant the input thread read it: the instant a key was typed, as far as the loop can
+/// tell, however long the message waits for the loop.
+#[derive(Debug)]
+pub(crate) struct Stamped {
+    /// The message.
+    pub(crate) message: Msg,
+    /// When the thread read it.
+    pub(crate) at: Instant,
+}
+
 /// What the input thread sends: a message for the UI, or the error that ended the reading.
-pub(crate) type Read = Result<Msg, io::Error>;
+pub(crate) type Read = Result<Stamped, io::Error>;
 
 /// The input thread: reads the terminal and sends what it read, until it is stopped or the reader is gone.
 pub(crate) struct Input {
@@ -266,7 +276,12 @@ fn read(stop: &AtomicBool, sent: &mpsc::Sender<Read>) {
         let message = match event::poll(POLL) {
             Ok(false) => continue,
             Ok(true) => match event::read() {
-                Ok(event) => convert(event).map(Ok),
+                Ok(event) => convert(event).map(|message| {
+                    Ok(Stamped {
+                        message,
+                        at: Instant::now(),
+                    })
+                }),
                 Err(error) => Some(Err(error)),
             },
             Err(error) => Some(Err(error)),

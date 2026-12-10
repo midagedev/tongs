@@ -44,7 +44,7 @@ use tokio::sync::oneshot;
 use tongs_core::engine::CancellationToken;
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::tools::Decision;
-use tongs_tui::{Key, KeyCode, MoveKind, Msg, NodeId, State, Stop, Tokens};
+use tongs_tui::{Key, KeyCode, KeyUse, Mono, MoveKind, Msg, NodeId, State, Stop, Tokens, key_use};
 
 use crate::chat::keys::Turn;
 use crate::chat::tree::{Moved, Target};
@@ -350,25 +350,36 @@ pub(super) struct Owed {
     pub(super) quoted: Option<Tokens>,
 }
 
-/// What the terminal sent while its input was held: handed to the UI, in order, once what it waited for is done.
+/// A message from the terminal and the instant the input thread read it, on the runtime's clock: the instant a key was
+/// typed, which an approval card's arming judges it by however long the message waited.
+#[derive(Debug)]
+pub(super) struct Typed {
+    /// The message.
+    pub(super) message: Msg,
+    /// When it was read.
+    pub(super) at: Mono,
+}
+
+/// What the terminal sent while its input was held: handed to the UI, in order, once what it waited for is done, each
+/// with the instant it was read.
 #[derive(Debug, Default)]
-pub(super) struct Waiting(Vec<Msg>);
+pub(super) struct Waiting(Vec<Typed>);
 
 impl Waiting {
-    /// Keeps `message` for later.
-    pub(super) fn push(&mut self, message: Msg) {
-        self.0.push(message);
+    /// Keeps `typed` for later.
+    pub(super) fn push(&mut self, typed: Typed) {
+        self.0.push(typed);
     }
 
     /// The messages kept, in order.
-    pub(super) fn into_messages(self) -> Vec<Msg> {
+    pub(super) fn into_typed(self) -> Vec<Typed> {
         self.0
     }
 
     /// Whether any message kept changes or sends the composer's text: a quit key that comes now is held behind it,
     /// to be judged once that text is on screen.
     pub(super) fn edits(&self) -> bool {
-        self.0.iter().any(edits)
+        self.0.iter().any(|typed| edits(&typed.message))
     }
 }
 
@@ -378,16 +389,16 @@ impl Waiting {
 pub(super) enum Drafted {
     /// It changes the composer's text: a character, a paste, a deletion, a new line, the chords that insert or delete.
     Text,
-    /// It moves the composer's cursor (← → Home End): what follows it lands where it was typed.
+    /// It moves the composer's cursor (← → ↑ ↓ Home End, the line and word chords), ↑ and ↓ stepping the history where
+    /// the text has no row to move to, as they would on the screen: what follows it lands where it was typed.
     Cursor,
     /// A plain Enter on the composer: it would send. It becomes a new line where text follows it, else it goes.
     Send,
     /// Not input to the composer but the terminal's own state (a resize, a focus change, a tick): handed on as it is.
     Terminal,
-    /// Not replayed: a quit key (Ctrl-C would clear the text given back, Ctrl-D end the chat), a key that asks for
-    /// something or replaces the text (↑ ↓ recall, Ctrl-O, Esc, Tab, Page Up, Page Down, the other chords), and every
-    /// key meant for the tree: the Ctrl-T that would open it, what would be typed into it, and the key that would
-    /// close it.
+    /// Not replayed: a key the composer does not use (a quit key: Ctrl-C would clear the text given back, Ctrl-D end the
+    /// chat; Ctrl-O, Esc, Tab, Page Up, Page Down, the chords it has no meaning for), and every key meant for the tree:
+    /// the Ctrl-T that would open it, what would be typed into it, and the key that would close it.
     Dropped,
 }
 
@@ -416,28 +427,19 @@ pub(super) fn drafted(message: &Msg, at: Place) -> (Drafted, Place) {
     }
 }
 
-/// A held key the composer would have had: what it is to a draft, and where the keys after it go.
+/// A held key the composer would have had: what it is to a draft, and where the keys after it go. The composer's own
+/// table says what the key does to it ([`key_use`]); only Ctrl-T, which opens the tree overlay, is read here.
 fn in_composer(key: Key) -> (Drafted, Place) {
-    match key.code {
-        KeyCode::Char('t') if key.mods.ctrl => (Drafted::Dropped, Place::Tree),
-        KeyCode::Enter if key.mods.shift || key.mods.alt => (Drafted::Text, Place::Composer),
-        KeyCode::Enter => (Drafted::Send, Place::Composer),
-        KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete if State::edits(key) => {
-            (Drafted::Text, Place::Composer)
-        }
-        KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End => {
-            (Drafted::Cursor, Place::Composer)
-        }
-        KeyCode::Char(_)
-        | KeyCode::Backspace
-        | KeyCode::Delete
-        | KeyCode::Esc
-        | KeyCode::Tab
-        | KeyCode::Up
-        | KeyCode::Down
-        | KeyCode::PageUp
-        | KeyCode::PageDown => (Drafted::Dropped, Place::Composer),
+    if key.code == KeyCode::Char('t') && key.mods.ctrl {
+        return (Drafted::Dropped, Place::Tree);
     }
+    let drafted = match key_use(key) {
+        Some(KeyUse::Edits) => Drafted::Text,
+        Some(KeyUse::Moves) => Drafted::Cursor,
+        Some(KeyUse::Sends) => Drafted::Send,
+        None => Drafted::Dropped,
+    };
+    (drafted, Place::Composer)
 }
 
 /// Where the keys after a held key the tree overlay would have had go: back to the composer after a key that closes it

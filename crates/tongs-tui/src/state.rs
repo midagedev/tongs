@@ -18,7 +18,7 @@ use crate::cards::{
     ForkNote, MoveRead, SPLASH_COLS, Took, ToolEnd, fork_rows, header, move_read_row, prompt_echo,
     reasoning_done, refusal_rows, resume_card, splash, stopped_line, switched_line, tool_done,
 };
-use crate::composer::{Composer, Outcome};
+use crate::composer::{Composer, KeyUse, Outcome, key_use};
 use crate::esc::Keys;
 use crate::event::{
     Held, Mono, NodeId, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiVerdict,
@@ -138,6 +138,7 @@ pub(crate) struct Reuse {
 /// What a [`Msg::Tick`] did to what the view shows: the fact a runtime draws a frame on, so the last frame of a
 /// movement is drawn though the clock is no longer asked for after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use = "a tick that changed the screen asks for a frame, the last of a movement included: dropping it loses that frame"]
 pub enum Ticked {
     /// Something that moves with the time was moving before the tick or moves after it: the screen at the tick's
     /// instant may differ from the one drawn before. The tick that ends a movement is one of these, and its frame is
@@ -145,6 +146,26 @@ pub enum Ticked {
     Changed,
     /// Nothing on screen moves with the time, before the tick or after it: the screen is as it was.
     Same,
+}
+
+/// What the rows put in the transcript end with, as far as the next piece's spacing is concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tail {
+    /// A blank row, or nothing put yet: there is nothing to space from.
+    Blank,
+    /// A row with something on it.
+    Text,
+}
+
+impl Tail {
+    /// What a transcript that ends with `row` ends with.
+    fn of(row: &Line) -> Tail {
+        if row.is_empty() {
+            Tail::Blank
+        } else {
+            Tail::Text
+        }
+    }
 }
 
 /// Everything the UI knows.
@@ -182,6 +203,10 @@ pub struct State {
     pub(crate) crumb: Crumb,
     last: Last,
     pending: Vec<Line>,
+    /// What the last row put in the transcript is, whether it has left for the scrollback or waits in `pending`
+    /// ([`State::put`] is the one writer); [`State::ends_with_text`] is the one reader, which counts the settle slot
+    /// too.
+    tail: Tail,
 }
 
 impl State {
@@ -210,6 +235,7 @@ impl State {
             crumb: Crumb::Cool,
             last: Last::Spaced,
             pending: Vec::new(),
+            tail: Tail::Blank,
         }
     }
 
@@ -242,6 +268,7 @@ impl State {
 
     /// The clock reads `at`: every movement is at the step of that instant, and the last frame of each is final. Says
     /// whether the screen may differ from the one drawn before.
+    #[must_use = "the fact says whether a frame is owed: `Msg::Tick` returns it as `Effect::Redraw`"]
     pub(crate) fn tick(&mut self, at: Mono) -> Ticked {
         let moving = self.tick_interval().is_some();
         self.now = self.now.max(at);
@@ -270,21 +297,23 @@ impl State {
         self.mode.cooled();
     }
 
-    /// Milliseconds until the runtime should send the next [`Msg::Tick`], or `None` when nothing on screen changes with
-    /// time. The ember moves every tick and so do the animations; with reduced motion, in a window that lost focus, or
-    /// while the person decides (the ember stands still on their turn), only the elapsed counters change and once a
-    /// second is enough. An overlay does not move.
+    /// Milliseconds from the UI's clock until the runtime should send the next [`Msg::Tick`], or `None` when nothing on
+    /// screen changes with time. The ember moves every tick and so do the animations. With reduced motion, in a
+    /// window that lost focus, or while the person decides (the ember stands still on their turn), only the elapsed
+    /// counters change: a turn's counters turn on the second, so the answer there is the time to the next whole second
+    /// of whichever counter on screen turns first, and the counter's text changes at the tick it asked for. An overlay
+    /// does not move.
     #[must_use]
     pub fn tick_interval(&self) -> Option<u64> {
-        let moving = match &self.mode {
+        let (moving, run) = match &self.mode {
             Mode::Idle {
                 overlay: Overlay::Closed,
                 ..
-            } => self.animating(),
+            } => (self.animating(), None),
             Mode::Idle {
                 overlay: Overlay::Tree | Overlay::Sessions(_),
                 ..
-            } => false,
+            } => (false, None),
             Mode::Running(run) => match &run.activity {
                 // A card arms on the clock (`ARM_MS`): until it has, the clock runs at the tick whatever the motion,
                 // the focus or an open whole view, or its keys would stay dead.
@@ -292,26 +321,53 @@ impl State {
                     (Arm::Arming, CardView::Inline | CardView::Whole { .. }) => {
                         return Some(TICK_MS);
                     }
-                    (Arm::Armed, CardView::Inline) => return Some(COUNTER_MS),
-                    (Arm::Armed, CardView::Whole { .. }) => false,
+                    (Arm::Armed, CardView::Inline) => return Some(self.to_next_second(run)),
+                    (Arm::Armed, CardView::Whole { .. }) => (false, None),
                 },
                 Activity::Free {
                     overlay: Overlay::Closed,
                     ..
-                } => true,
+                } => (true, Some(run)),
                 Activity::Free {
                     overlay: Overlay::Tree | Overlay::Sessions(_),
                     ..
-                } => false,
+                } => (false, None),
             },
         };
-        moving.then(|| {
-            if self.motion == Motion::Full && self.focused {
-                TICK_MS
-            } else {
-                COUNTER_MS
-            }
-        })
+        if !moving {
+            return None;
+        }
+        if self.motion == Motion::Full && self.focused {
+            return Some(TICK_MS);
+        }
+        Some(run.map_or(COUNTER_MS, |run| self.to_next_second(run)))
+    }
+
+    /// Milliseconds from the clock to the next whole second of any elapsed counter the running turn shows: the status
+    /// line's, a running tool's, the thinking row's. With none, a second.
+    fn to_next_second(&self, run: &Run) -> u64 {
+        let status = match &run.activity {
+            Activity::Free {
+                stage: Stage::Waiting { since, .. },
+                ..
+            } => Some(*since),
+            Activity::Free {
+                stage: Stage::Working,
+                ..
+            } => Some(run.since),
+            Activity::Free {
+                stage: Stage::Stopping,
+                ..
+            } => None,
+            Activity::Deciding { card, .. } => Some(card.since),
+        };
+        status
+            .into_iter()
+            .chain(run.tools.iter().map(|tool| tool.since))
+            .chain(run.reasoning.iter().map(|thought| thought.since))
+            .map(|since| COUNTER_MS - self.now.since(since) % COUNTER_MS)
+            .min()
+            .unwrap_or(COUNTER_MS)
     }
 
     pub(crate) fn stream_layout(&self) -> Layout {
@@ -326,13 +382,36 @@ impl State {
     /// depends on how long an animation ran.
     fn push_lines(&mut self, lines: impl IntoIterator<Item = Line>) {
         self.commit_settle();
-        self.pending.extend(lines);
+        self.put(lines);
+    }
+
+    /// Puts rows in the transcript: they wait in `pending` for the next commit, and the last of them is what the
+    /// transcript ends with from now on, however many frames it takes to draw them. The one writer of `pending` and of
+    /// [`State::tail`].
+    fn put(&mut self, rows: impl IntoIterator<Item = Line>) {
+        for row in rows {
+            self.tail = Tail::of(&row);
+            self.pending.push(row);
+        }
+    }
+
+    /// Whether the transcript ends with a row that has something on it: its last row as it will stand once the slot
+    /// commits, so what settles in the slot is the last row while it settles, as it is after. The one answer to "what
+    /// was put last", whatever mix of drawn, waiting and settling rows holds it.
+    fn ends_with_text(&self) -> bool {
+        let slot = self.settle.as_ref().and_then(|settle| {
+            settle
+                .rows(None, self.cols, self.palette)
+                .last()
+                .map(Tail::of)
+        });
+        slot.unwrap_or(self.tail) == Tail::Text
     }
 
     fn commit_settle(&mut self) {
         if let Some(settle) = self.settle.take() {
             let rows = settle.rows(None, self.cols, self.palette);
-            self.pending.extend(rows);
+            self.put(rows);
         }
     }
 
@@ -346,8 +425,7 @@ impl State {
         if self.motion == Motion::Full {
             self.settle = Some(settle);
         } else {
-            self.pending
-                .extend(settle.rows(None, self.cols, self.palette));
+            self.put(settle.rows(None, self.cols, self.palette));
         }
     }
 
@@ -469,26 +547,10 @@ impl State {
     /// Whether `key`, given to the composer, changes or sends its text: a character, Enter (a send, or a new line with
     /// Shift or Alt), Backspace, Delete, and the chords that insert or delete (Ctrl-J, Ctrl-U, Ctrl-K, Ctrl-W). A host
     /// that holds keys back asks it of what it holds (a paste changes the text too), without the screen: it says what
-    /// the key is, not what it does where it lands.
+    /// the key is, not what it does where it lands. The composer's own table answers ([`key_use`]).
     #[must_use]
     pub fn edits(key: Key) -> bool {
-        let mods = key.mods;
-        match key.code {
-            KeyCode::Char(_) if !mods.ctrl && !mods.alt => true,
-            KeyCode::Char('j' | 'u' | 'k' | 'w') if mods.ctrl => true,
-            KeyCode::Enter | KeyCode::Backspace | KeyCode::Delete => true,
-            KeyCode::Char(_)
-            | KeyCode::Esc
-            | KeyCode::Tab
-            | KeyCode::Up
-            | KeyCode::Down
-            | KeyCode::Left
-            | KeyCode::Right
-            | KeyCode::Home
-            | KeyCode::End
-            | KeyCode::PageUp
-            | KeyCode::PageDown => false,
-        }
+        matches!(key_use(key), Some(KeyUse::Edits | KeyUse::Sends))
     }
 
     /// Whether `key` sends the composer's text if it comes now: Enter without Shift or Alt while the composer has the
@@ -698,7 +760,7 @@ impl State {
                 self.push_lines([Line::new(), row, Line::new()]);
             }
             (None, None) => {
-                if self.pending.last().is_some_and(|line| !line.is_empty()) {
+                if self.ends_with_text() {
                     self.push_lines([Line::new()]);
                 }
             }
@@ -829,7 +891,7 @@ impl State {
                 Line::new(),
             ]
         };
-        self.pending.extend(rows);
+        self.put(rows);
     }
 
     /// Opens an overlay; a card waiting for the person keeps the keys, and the bell says the overlay did not open.
@@ -1041,10 +1103,10 @@ impl State {
 
     /// Who has a key: the card waiting for the person, an open overlay, or the composer. Each holder is a variant of
     /// the mode, and the mode routes the key ([`Mode::key`]), so the key goes where the screen says it does.
-    fn on_key(&mut self, key: Key) -> Vec<Effect> {
+    fn on_key(&mut self, key: Key, at: Mono) -> Vec<Effect> {
         let screen = (self.cols, self.rows);
         let (mode, keyed) =
-            mem::take(&mut self.mode).key(key, &mut self.tree, screen, self.palette);
+            mem::take(&mut self.mode).key((key, at), &mut self.tree, screen, self.palette);
         self.mode = mode;
         match keyed {
             Keyed::Composer => self.composer_key(key),
@@ -1142,10 +1204,12 @@ impl State {
         }
     }
 
-    fn update(&mut self, msg: Msg) -> Vec<Effect> {
+    /// Applies `msg`, read at `at`: only a key reads it (the approval card's arming compares with the instant the key
+    /// was typed); everything else is as of the clock.
+    fn update(&mut self, msg: Msg, at: Mono) -> Vec<Effect> {
         let effects = match msg {
             Msg::Event(event) => self.on_event(event),
-            Msg::Key(key) => self.on_key(key),
+            Msg::Key(key) => self.on_key(key, at),
             Msg::Paste { text } => {
                 if !self.holds_keys() {
                     self.composer.insert(&text);
@@ -1165,10 +1229,12 @@ impl State {
                 self.rows = rows;
                 Vec::new()
             }
-            Msg::Tick { at } => {
-                self.tick(at);
-                Vec::new()
-            }
+            // A recorded tick says what it did the way a live one does ([`Ticked`]): a movement's last frame is asked
+            // for, so a loop that replays a log cannot lose it by dropping the return.
+            Msg::Tick { at } => match self.tick(at) {
+                Ticked::Changed => vec![Effect::Redraw],
+                Ticked::Same => Vec::new(),
+            },
             Msg::Focus { focused } => {
                 self.focused = focused;
                 Vec::new()
@@ -1179,9 +1245,17 @@ impl State {
     }
 }
 
-/// Applies one message and returns what the runtime must do about it.
+/// Applies one message and returns what the runtime must do about it. The message is read at the UI's clock.
 pub fn reduce(state: &mut State, msg: Msg) -> Vec<Effect> {
-    state.update(msg)
+    let at = state.now;
+    state.update(msg, at)
+}
+
+/// [`reduce`] for a message read at `at`, which is no later than the clock when the clock was moved to it first and
+/// may be earlier when the UI's clock had moved on before the message was applied: a key typed before an approval card
+/// armed is judged by the instant it was typed, not by the clock it was applied at.
+pub fn reduce_at(state: &mut State, msg: Msg, at: Mono) -> Vec<Effect> {
+    state.update(msg, at)
 }
 
 /// Takes the lines that became final since the last call, in order, for the presenter to write into the scrollback.
@@ -1314,6 +1388,155 @@ mod tests {
     fn delta(text: &str) -> UiEvent {
         UiEvent::TextDelta {
             text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_recorded_tick_that_changed_what_the_view_shows_asks_for_a_frame_and_one_that_did_not_asks_for_nothing()
+     {
+        // A tick in a log is the clock as the runtime's own is, so what `State::tick` says of it ([`Ticked`]) comes back
+        // as an effect and cannot be dropped: the tick that ends a movement is a frame the runtime draws, or its last
+        // frame is never drawn.
+        let mut s = state(60, 12);
+        assert_eq!(
+            reduce(&mut s, Msg::Tick { at: Mono(80) }),
+            Vec::<Effect>::new(),
+            "nothing moves in a UI that has only been opened: nothing to draw"
+        );
+        type_text(&mut s, "q");
+        enter(&mut s);
+        event(&mut s, delta("Hi."));
+        event(
+            &mut s,
+            UiEvent::Usage {
+                reused: Some(Tokens(8_800)),
+                reread: Some(Tokens(1_200)),
+                verdict: None,
+            },
+        );
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        assert!(
+            s.tick_interval().is_some(),
+            "the meter settles and the ember cools: the clock is asked for"
+        );
+        assert_eq!(
+            reduce(&mut s, Msg::Tick { at: Mono(10_000) }),
+            [Effect::Redraw],
+            "the tick that ends the movements asks for the frame that shows their end"
+        );
+        assert_eq!(
+            s.tick_interval(),
+            None,
+            "and after it the clock is not asked for"
+        );
+        assert_eq!(
+            reduce(&mut s, Msg::Tick { at: Mono(10_080) }),
+            Vec::<Effect>::new(),
+            "a tick after it changes nothing the view shows"
+        );
+    }
+
+    #[test]
+    fn what_settles_in_the_slot_is_the_last_row_put_while_it_settles() {
+        // A turn ended with a meter, which is settling in its slot (its rows end in a blank), after prose that ended in
+        // a row of words: the transcript ends with the meter's blank, as it will when the slot commits.
+        let mut s = state(60, 12);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        event(&mut s, delta("Hi."));
+        assert!(
+            !s.ends_with_text(),
+            "the answer's words are still in the open block: nothing is put after the echo's blank"
+        );
+        event(
+            &mut s,
+            UiEvent::Usage {
+                reused: Some(Tokens(8_800)),
+                reread: Some(Tokens(1_200)),
+                verdict: None,
+            },
+        );
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        assert!(s.settle.is_some(), "the meter settles in its slot");
+        assert!(
+            !s.ends_with_text(),
+            "the slot's last row, a blank, is the last row put: the words before it are not"
+        );
+        drop(commit(&mut s));
+        assert!(!s.ends_with_text(), "and the same once it has left");
+    }
+
+    #[test]
+    fn the_blank_row_that_ends_a_turn_is_there_whichever_frame_each_of_its_events_arrived_in() {
+        // The turn ends with no counts and no answer text, after a tool (A), after a tool while the last turn's meter
+        // still settles (B), and with no tool at all while it does (C). Each is drawn with every event in its own frame
+        // and with all of them in one: the rows are the same, and the transcript ends with one blank row.
+        let tool_started = UiEvent::ToolStarted {
+            id: 1,
+            name: "shell".to_owned(),
+            command: Some("ls".to_owned()),
+        };
+        let tool_finished = UiEvent::ToolFinished {
+            id: 1,
+            outcome: ToolOutcome::Done { exit: Some(0) },
+            took_ms: None,
+        };
+        let ended = UiEvent::TurnEnded { stop: Stop::Done };
+        for (what, settling, tool) in [
+            ("a tool", false, true),
+            ("a tool, a meter settling", true, true),
+            ("no tool, a meter settling", true, false),
+        ] {
+            let rows = |frames: bool| {
+                let mut s = state(60, 12);
+                type_text(&mut s, "q");
+                enter(&mut s);
+                let mut all = committed(&mut s);
+                let frame = |s: &mut State, all: &mut Vec<String>, e: UiEvent| {
+                    event(s, e);
+                    if frames {
+                        all.extend(committed(s));
+                    }
+                };
+                if settling {
+                    // The run's meter is settling in its slot when the next run starts, resumed with no echo.
+                    frame(&mut s, &mut all, delta("Hi."));
+                    frame(
+                        &mut s,
+                        &mut all,
+                        UiEvent::Usage {
+                            reused: Some(Tokens(8_800)),
+                            reread: Some(Tokens(1_200)),
+                            verdict: None,
+                        },
+                    );
+                    frame(&mut s, &mut all, ended.clone());
+                    frame(&mut s, &mut all, UiEvent::TurnStarted);
+                }
+                if tool {
+                    frame(&mut s, &mut all, tool_started.clone());
+                    frame(&mut s, &mut all, tool_finished.clone());
+                }
+                frame(&mut s, &mut all, ended.clone());
+                all.extend(committed(&mut s));
+                all
+            };
+            let (one_frame, many_frames) = (rows(false), rows(true));
+            assert_eq!(
+                many_frames, one_frame,
+                "{what}: the transcript is the same whichever frame each event arrived in"
+            );
+            let tail: Vec<&str> = one_frame.iter().rev().take(2).map(String::as_str).collect();
+            assert_eq!(
+                tail.first().copied(),
+                Some(""),
+                "{what}: the turn ends with a blank row: {one_frame:?}"
+            );
+            assert_ne!(
+                tail.get(1).copied(),
+                Some(""),
+                "{what}: and with only one: {one_frame:?}"
+            );
         }
     }
 
@@ -3272,10 +3495,13 @@ mod tests {
                 now += TICK_MS;
                 at(&mut s, now);
             }
+            // Changed 2026-12-10 (tongs71, item 2): a second after the arming tick, which put the counter's turn up to
+            // 0.48 s after the second. The card showed at `now0` and armed on the 5th tick (400 ms, `ARM_MS`), so its
+            // counter next turns at 1 000 ms: 600 ms away, and the tick is asked for then.
             assert_eq!(
                 s.tick_interval(),
-                Some(1_000),
-                "{motion:?} focused {focused}: an armed card moves nothing but its counter"
+                Some(600),
+                "{motion:?} focused {focused}: an armed card moves nothing but its counter, which turns on its second"
             );
         }
     }

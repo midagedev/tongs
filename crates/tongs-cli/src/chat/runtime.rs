@@ -39,13 +39,13 @@ use self::grace::{Graced, with_grace};
 use self::tasks::Tasks;
 use super::ChatError;
 use super::approver::Ask;
-use super::controller::{Action, Controller, Finish, Opening};
+use super::controller::{Action, Controller, Opening, Wake};
 use super::listing::{Listing, listing};
 use super::map::Now;
 use super::restore::{self, Replay};
 #[cfg(debug_assertions)]
 use super::term::Seam;
-use super::term::{Input, Read, Terminal};
+use super::term::{Input, Read, Stamped, Terminal};
 use super::tree::{Moved, Refreshed, elsewhere, one_state, refreshed, reopened_held};
 use crate::exit::Exit;
 use crate::sessions::Admitted;
@@ -68,11 +68,17 @@ struct Clock {
 
 impl Clock {
     fn now(&self) -> Now {
-        let elapsed = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
         Now {
-            mono: Mono(self.base.0.saturating_add(elapsed)),
+            mono: self.mono_at(Instant::now()),
             unix: unix_now(),
         }
+    }
+
+    /// The UI's instant of `at`, which the input thread read on the same monotonic clock.
+    fn mono_at(&self, at: Instant) -> Mono {
+        let elapsed =
+            u64::try_from(at.saturating_duration_since(self.start).as_millis()).unwrap_or(u64::MAX);
+        Mono(self.base.0.saturating_add(elapsed))
     }
 }
 
@@ -296,10 +302,10 @@ enum Asks {
     Closed,
 }
 
-/// Reads every event already in the ring into the controller.
-fn drain(events: &mut EventStream, controller: &mut Controller, clock: &Clock) {
+/// Reads every event already in the ring into the controller, as one wake taken at `now`.
+fn drain(events: &mut EventStream, controller: &mut Controller, now: Now) {
     while let Some(event) = events.try_next() {
-        controller.core(&event, clock.now());
+        controller.wake(Wake::Core(event), now);
     }
 }
 
@@ -367,7 +373,6 @@ async fn chat(
             break Err(error);
         }
         let now = clock.now();
-        controller.clock(now.mono);
         if let Some(bytes) = controller.frame(now.mono)
             && let Err(error) = terminal.write(&bytes)
         {
@@ -377,47 +382,49 @@ async fn chat(
             break Ok(exit);
         }
         let wait = controller.wait(now.mono).map(Duration::from_millis);
+        // Each arm reads the clock once, at the point the wake is taken, and hands it to the controller with the wake.
         select! {
             biased;
-            exit = signals.next() => controller.signal(exit),
+            exit = signals.next() => controller.wake(Wake::Signal(exit), clock.now()),
             read = keys.recv() => match read {
-                Some(Ok(message)) => controller.input(message, clock.now().mono),
+                Some(Ok(Stamped { message, at })) => {
+                    controller.wake(Wake::Input { message, at: clock.mono_at(at) }, clock.now());
+                }
                 Some(Err(error)) => break Err(ChatError::Input(error)),
                 None => break Err(ChatError::Input(std::io::Error::other("the input thread ended"))),
             },
             event = events.next() => {
                 if let Some(event) = event {
-                    controller.core(&event, clock.now());
-                    drain(&mut events, &mut controller, &clock);
+                    let now = clock.now();
+                    controller.wake(Wake::Core(event), now);
+                    drain(&mut events, &mut controller, now);
                 }
             },
             ask = asks.recv(), if asking == Asks::Open => match ask {
-                Some(ask) => controller.ask(ask),
+                Some(ask) => controller.wake(Wake::Ask(ask), clock.now()),
                 None => asking = Asks::Closed,
             },
             joined = tasks.join_next(), if !tasks.is_empty() => {
+                let now = clock.now();
                 // The core sends a move's `Branched` or `HeadSwitched` before the move returns, so this drain hands it
                 // to the controller before `move_done` reads it.
-                drain(&mut events, &mut controller, &clock);
+                drain(&mut events, &mut controller, now);
                 match joined {
-                    Some(Ok(Done::Run(graced))) => controller.run_done(graced.into_finish()),
-                    Some(Ok(Done::Move(graced))) => match graced.into_finish() {
-                        Finish::Returned(result) => controller.move_done(result),
-                        Finish::Dropped => controller.move_dropped(),
-                    },
-                    Some(Ok(Done::Refresh(result))) => controller.refreshed(result),
-                    Some(Ok(Done::Listed(result))) => controller.listed(result),
-                    Some(Ok(Done::Opened(result))) => controller.opened(result.map(|(opened, replay, held)| {
+                    Some(Ok(Done::Run(graced))) => controller.wake(Wake::Run(graced.into_finish()), now),
+                    Some(Ok(Done::Move(graced))) => controller.wake(Wake::Move(graced.into_finish()), now),
+                    Some(Ok(Done::Refresh(result))) => controller.wake(Wake::Refreshed(result), now),
+                    Some(Ok(Done::Listed(result))) => controller.wake(Wake::Listed(result), now),
+                    Some(Ok(Done::Opened(result))) => controller.wake(Wake::Opened(result.map(|(opened, replay, held)| {
                         *session = opened;
                         events = session.events();
                         (session.id(), replay, held)
-                    })),
+                    })), now),
                     // Nothing aborts a task while the loop runs: a join error is a task that failed inside.
                     Some(Err(error)) => break Err(ChatError::Task(error)),
                     None => {}
                 }
             },
-            () = sleep(wait.unwrap_or_default()), if wait.is_some() => {},
+            () = sleep(wait.unwrap_or_default()), if wait.is_some() => controller.wake(Wake::Timer, clock.now()),
         }
     };
     let ended = first_cause(ended, &mut tasks);

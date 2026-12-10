@@ -162,12 +162,32 @@ impl Compose {
         }
     }
 
-    /// The same, with what the rule said of the turn before forgotten: a turn drawn again from the journal or another
-    /// session ends it.
-    const fn forgetting(self) -> Compose {
+    /// What this leaves under a turn drawn again from the journal: the edit, or a new message with what the rule said
+    /// of the turn before gone (a turn drawn again ends it).
+    const fn beneath(self) -> Beneath {
         match self {
-            Compose::Message { after: _ } => Compose::message(),
-            branch @ Compose::Branch(_) => branch,
+            Compose::Message { after: _ } => Beneath::Message,
+            Compose::Branch(editing) => Beneath::Branch(editing),
+        }
+    }
+}
+
+/// What the composer was set to send when a past turn was drawn over it, to be set again when the turn ends. Unlike
+/// [`Compose`] it has no rule to say of a turn before: a restored turn ended none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Beneath {
+    /// A new message.
+    Message,
+    /// The edit of an earlier turn's message.
+    Branch(Editing),
+}
+
+impl Beneath {
+    /// What sending does once the restored turn is over.
+    const fn compose(self) -> Compose {
+        match self {
+            Beneath::Message => Compose::message(),
+            Beneath::Branch(editing) => Compose::Branch(editing),
         }
     }
 }
@@ -549,11 +569,12 @@ impl Activity {
     /// composer's; `e` on the tree starts no edit, as a branch starts from a finished turn.
     fn key(
         self,
-        key: Key,
+        typed: (Key, Mono),
         tree: &mut TreeModel,
         screen: (u16, u16),
         palette: Palette,
     ) -> (Activity, Keyed) {
+        let (key, _) = typed;
         match self {
             Activity::Free { stage, overlay } => {
                 let (overlay, browsed) = overlay.key(tree, key);
@@ -565,7 +586,7 @@ impl Activity {
                 (Activity::Free { stage, overlay }, keyed)
             }
             Activity::Deciding { mut card, mut view } => {
-                match card.respond(&mut view, key, screen, palette) {
+                match card.respond(&mut view, typed, screen, palette) {
                     Response::Kept => (
                         Activity::Deciding { card, view },
                         Keyed::Effects(Vec::new()),
@@ -740,8 +761,8 @@ pub(crate) enum Source {
     /// this UI drew no fork rule for it, so it owes no echo; an edit in progress is still the person's, and comes back
     /// when the turn is drawn.
     Restored {
-        /// What sending the composer's text does once the turn is drawn.
-        compose: Compose,
+        /// What the composer was set to send, which comes back when the turn is drawn.
+        beneath: Beneath,
     },
 }
 
@@ -764,8 +785,8 @@ impl Source {
             Source::Live { echo: _ } => Source::Live {
                 echo: Echo::Settled,
             },
-            Source::Restored { compose: _ } => Source::Restored {
-                compose: Compose::message(),
+            Source::Restored { beneath: _ } => Source::Restored {
+                beneath: Beneath::Message,
             },
         }
     }
@@ -775,7 +796,7 @@ impl Source {
     const fn compose(self) -> Compose {
         match self {
             Source::Live { echo: _ } => Compose::message(),
-            Source::Restored { compose } => compose,
+            Source::Restored { beneath } => beneath.compose(),
         }
     }
 }
@@ -888,7 +909,7 @@ impl Mode {
                 now,
                 overlay,
                 Source::Restored {
-                    compose: compose.forgetting(),
+                    beneath: compose.beneath(),
                 },
             ))),
             running @ Mode::Running(_) => running,
@@ -922,11 +943,12 @@ impl Mode {
     /// that turn was not opened by a message); while a turn runs it does nothing.
     pub(crate) fn key(
         self,
-        key: Key,
+        typed: (Key, Mono),
         tree: &mut TreeModel,
         screen: (u16, u16),
         palette: Palette,
     ) -> (Mode, Keyed) {
+        let (key, _) = typed;
         match self {
             Mode::Idle { compose, overlay } => match overlay.key(tree, key) {
                 (overlay, Browsed::Composer) => (Mode::Idle { compose, overlay }, Keyed::Composer),
@@ -943,7 +965,7 @@ impl Mode {
             },
             Mode::Running(mut run) => {
                 let (activity, keyed) =
-                    mem::take(&mut run.activity).key(key, tree, screen, palette);
+                    mem::take(&mut run.activity).key(typed, tree, screen, palette);
                 run.activity = activity;
                 (Mode::Running(run), keyed)
             }
@@ -1244,7 +1266,12 @@ mod tests {
     /// A key routed by the mode, on an 80 by 24 screen with an empty tree.
     fn key(mode: Mode, key: Key) -> (Mode, Keyed) {
         let palette = Palette::new(Theme::Dark, Depth::Ansi16);
-        mode.key(key, &mut TreeModel::default(), (80, 24), palette)
+        mode.key(
+            (key, Mono(ARM_MS)),
+            &mut TreeModel::default(),
+            (80, 24),
+            palette,
+        )
     }
 
     /// What Enter sends while no turn runs; `None` while one does.
@@ -1316,7 +1343,7 @@ mod tests {
         assert!(
             matches!(
                 &restored,
-                Mode::Running(run) if run.source == Source::Restored { compose: Compose::Branch(editing()) }
+                Mode::Running(run) if run.source == Source::Restored { beneath: Beneath::Branch(editing()) }
             ),
             "the past turn is drawn as a turn, holding the edit: {restored:?}"
         );
@@ -1792,7 +1819,7 @@ mod tests {
             echo: Echo::Settled,
         };
         let restored = Source::Restored {
-            compose: Compose::message(),
+            beneath: Beneath::Message,
         };
         let cut = Stop::Cut {
             why: "length".to_owned(),
@@ -1814,5 +1841,64 @@ mod tests {
                 "{what} says nothing of how long it took"
             );
         }
+    }
+    #[test]
+    fn the_run_says_whose_turn_it_is_and_the_wait_line_holds_its_ember_still_on_the_persons() {
+        // Replaces `status::a_wait_line_holds_the_ember_the_run_says_is_the_persons` (2026-12-10, tongs71 item 9),
+        // which passed the pulse in as an argument, so no change to who says it could fail it. Here the run is asked:
+        // its pulse is the person's exactly while a card waits, and the line built from what it says stands at one
+        // heat at every tick where the machine's breathes.
+        use crate::status::{Awaited, Shown, wait_line};
+        let pulse_of = |mode: &Mode| match mode {
+            Mode::Running(run) => run.pulse(),
+            Mode::Idle { .. } => panic!("a turn runs in {mode:?}"),
+        };
+        let palette = Palette::new(Theme::Dark, Depth::Ansi16);
+        let line = |pulse: Pulse, tick: u64| {
+            wait_line(
+                Awaited::Decision(Shown::OnCard),
+                0,
+                pulse,
+                Mono(tick * TICK_MS),
+                Motion::Full,
+                80,
+                palette,
+            )
+        };
+        let (deciding, _) = running().ask(card(1), Mono(0));
+        assert_eq!(
+            pulse_of(&deciding),
+            Pulse::Held,
+            "a card waits for the person: it is their turn"
+        );
+        assert_eq!(
+            pulse_of(&running()),
+            Pulse::Breathing,
+            "a turn with no card is the machine's"
+        );
+        let Mode::Running(mut stopped) = deciding else {
+            panic!("a turn runs");
+        };
+        stopped.interrupt();
+        assert_eq!(
+            stopped.pulse(),
+            Pulse::Breathing,
+            "a stop drops the card, and the turn is the machine's again"
+        );
+        let held: Vec<_> = (0..8).map(|tick| line(Pulse::Held, tick)).collect();
+        assert!(
+            held.iter().all(|line| line == &held[0]),
+            "on the person's turn the line is the same at every tick: {held:?}"
+        );
+        assert_eq!(
+            held[0].plain(),
+            "◉ waiting: approval (0s)",
+            "held at heat 5"
+        );
+        let breathing: Vec<_> = (0..8).map(|tick| line(Pulse::Breathing, tick)).collect();
+        assert!(
+            breathing.iter().any(|line| line != &breathing[0]),
+            "on the machine's it breathes: {breathing:?}"
+        );
     }
 }

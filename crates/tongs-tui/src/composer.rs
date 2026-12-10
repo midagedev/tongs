@@ -27,6 +27,110 @@ pub(crate) enum Outcome {
     Ignored,
 }
 
+/// What a key is to the composer, as far as a host that holds keys back needs to know: whether it changes the text,
+/// moves the caret or asks to send. The composer's own key handling reads the same table (its private `Binding`), so the two
+/// cannot disagree about a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyUse {
+    /// It changes the text: a character, a new line, a deletion.
+    Edits,
+    /// It moves the caret, and changes no text of its own: the arrows, Home, End, the line and word chords. Up and Down
+    /// move a row where the text has one and walk the history where it has not, as the composer does with them.
+    Moves,
+    /// It asks to send the text (Enter without Shift or Alt); the host decides whether it may.
+    Sends,
+}
+
+/// The one table of the keys the composer binds: [`Binding::of`] is the only place a key is matched to what it does,
+/// [`Composer::on_key`] applies a binding by an exhaustive match, and [`Binding::uses`] says what kind of key it is.
+/// A binding added here must be handled and classified, or the crate does not compile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Binding {
+    /// A character, typed.
+    Insert(char),
+    /// A new line (Ctrl-J, Enter with Shift or Alt).
+    NewLine,
+    /// Enter: send.
+    Submit,
+    LineStart,
+    LineEnd,
+    WordLeft,
+    WordRight,
+    DeleteToLineStart,
+    DeleteToLineEnd,
+    DeleteWord,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Binding {
+    /// What `key` is bound to in the composer; `None` for a key it does not use (Esc, Tab, the pages, a chord it has
+    /// no meaning for). The arms are read in order: a chord is matched before the plain key it shares a letter with.
+    fn of(key: Key) -> Option<Binding> {
+        let mods = key.mods;
+        match key.code {
+            KeyCode::Char(c) if !mods.ctrl && !mods.alt => Some(Binding::Insert(c)),
+            KeyCode::Char('j') if mods.ctrl => Some(Binding::NewLine),
+            KeyCode::Char('a') if mods.ctrl => Some(Binding::LineStart),
+            KeyCode::Char('e') if mods.ctrl => Some(Binding::LineEnd),
+            KeyCode::Char('b') if mods.alt => Some(Binding::WordLeft),
+            KeyCode::Char('f') if mods.alt => Some(Binding::WordRight),
+            KeyCode::Char('u') if mods.ctrl => Some(Binding::DeleteToLineStart),
+            KeyCode::Char('k') if mods.ctrl => Some(Binding::DeleteToLineEnd),
+            KeyCode::Char('w') if mods.ctrl => Some(Binding::DeleteWord),
+            KeyCode::Char(_)
+            | KeyCode::Tab
+            | KeyCode::Esc
+            | KeyCode::PageUp
+            | KeyCode::PageDown => None,
+            KeyCode::Enter if mods.shift || mods.alt => Some(Binding::NewLine),
+            KeyCode::Enter => Some(Binding::Submit),
+            KeyCode::Backspace => Some(Binding::Backspace),
+            KeyCode::Delete => Some(Binding::Delete),
+            KeyCode::Left => Some(Binding::Left),
+            KeyCode::Right => Some(Binding::Right),
+            KeyCode::Home => Some(Binding::LineStart),
+            KeyCode::End => Some(Binding::LineEnd),
+            KeyCode::Up => Some(Binding::Up),
+            KeyCode::Down => Some(Binding::Down),
+        }
+    }
+
+    /// What kind of key this binding is.
+    const fn uses(self) -> KeyUse {
+        match self {
+            Binding::Insert(_)
+            | Binding::NewLine
+            | Binding::DeleteToLineStart
+            | Binding::DeleteToLineEnd
+            | Binding::DeleteWord
+            | Binding::Backspace
+            | Binding::Delete => KeyUse::Edits,
+            Binding::LineStart
+            | Binding::LineEnd
+            | Binding::WordLeft
+            | Binding::WordRight
+            | Binding::Left
+            | Binding::Right
+            | Binding::Up
+            | Binding::Down => KeyUse::Moves,
+            Binding::Submit => KeyUse::Sends,
+        }
+    }
+}
+
+/// What `key` does to a composer: `None` when the composer does not use it (a quit, Esc, the tree's Ctrl-T, a key the
+/// chat itself takes). A host that holds keys back and gives them to the person as a draft asks this of each, so what
+/// it replays is what the composer would have done with it.
+#[must_use]
+pub fn key_use(key: Key) -> Option<KeyUse> {
+    Binding::of(key).map(Binding::uses)
+}
+
 /// One row of the composer as drawn: a byte range of the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct VisualRow {
@@ -326,21 +430,29 @@ impl Composer {
 
     /// Applies a key. `width` is the composer's width in columns, for the vertical moves.
     pub(crate) fn on_key(&mut self, key: Key, width: u16) -> Outcome {
-        let mods = key.mods;
-        match key.code {
-            KeyCode::Char(c) if !mods.ctrl && !mods.alt => {
+        match Binding::of(key) {
+            Some(binding) => self.bound(binding, width),
+            None => Outcome::Ignored,
+        }
+    }
+
+    /// Does what `binding` says to the text and the caret.
+    fn bound(&mut self, binding: Binding, width: u16) -> Outcome {
+        match binding {
+            Binding::Insert(c) => {
                 let mut buf = [0u8; 4];
                 self.insert(c.encode_utf8(&mut buf));
                 Outcome::Edited
             }
-            KeyCode::Char('j') if mods.ctrl => {
+            Binding::NewLine => {
                 self.insert("\n");
                 Outcome::Edited
             }
-            KeyCode::Char('a') if mods.ctrl => self.set_cursor(self.line_start(self.cursor)),
-            KeyCode::Char('e') if mods.ctrl => self.set_cursor(self.line_end(self.cursor)),
-            KeyCode::Char('b') if mods.alt => self.set_cursor(self.word_left(self.cursor)),
-            KeyCode::Char('f') if mods.alt => {
+            Binding::Submit => Outcome::SubmitRequested,
+            Binding::LineStart => self.set_cursor(self.line_start(self.cursor)),
+            Binding::LineEnd => self.set_cursor(self.line_end(self.cursor)),
+            Binding::WordLeft => self.set_cursor(self.word_left(self.cursor)),
+            Binding::WordRight => {
                 let tail = self.text.get(self.cursor..).unwrap_or("");
                 let skipped = tail.len() - tail.trim_start_matches(char::is_whitespace).len();
                 let word = tail
@@ -350,48 +462,36 @@ impl Composer {
                     .unwrap_or(tail.len() - skipped);
                 self.set_cursor(self.cursor + skipped + word)
             }
-            KeyCode::Char('u') if mods.ctrl => {
+            Binding::DeleteToLineStart => {
                 self.remove(self.line_start(self.cursor), self.cursor);
                 Outcome::Edited
             }
-            KeyCode::Char('k') if mods.ctrl => {
+            Binding::DeleteToLineEnd => {
                 self.remove(self.cursor, self.line_end(self.cursor));
                 Outcome::Edited
             }
-            KeyCode::Char('w') if mods.ctrl => {
+            Binding::DeleteWord => {
                 self.remove(self.word_left(self.cursor), self.cursor);
                 Outcome::Edited
             }
-            KeyCode::Char(_)
-            | KeyCode::Tab
-            | KeyCode::Esc
-            | KeyCode::PageUp
-            | KeyCode::PageDown => Outcome::Ignored,
-            KeyCode::Enter if mods.shift || mods.alt => {
-                self.insert("\n");
-                Outcome::Edited
-            }
-            KeyCode::Enter => Outcome::SubmitRequested,
-            KeyCode::Backspace => {
+            Binding::Backspace => {
                 self.remove(self.prev_boundary(self.cursor), self.cursor);
                 Outcome::Edited
             }
-            KeyCode::Delete => {
+            Binding::Delete => {
                 self.remove(self.cursor, self.next_boundary(self.cursor));
                 Outcome::Edited
             }
-            KeyCode::Left => self.set_cursor(self.prev_boundary(self.cursor)),
-            KeyCode::Right => self.set_cursor(self.next_boundary(self.cursor)),
-            KeyCode::Home => self.set_cursor(self.line_start(self.cursor)),
-            KeyCode::End => self.set_cursor(self.line_end(self.cursor)),
-            KeyCode::Up => {
+            Binding::Left => self.set_cursor(self.prev_boundary(self.cursor)),
+            Binding::Right => self.set_cursor(self.next_boundary(self.cursor)),
+            Binding::Up => {
                 if self.move_vertical(width, false) || self.history_step(Way::Older) {
                     Outcome::Edited
                 } else {
                     Outcome::Ignored
                 }
             }
-            KeyCode::Down => {
+            Binding::Down => {
                 if self.move_vertical(width, true) || self.history_step(Way::Newer) {
                     Outcome::Edited
                 } else {

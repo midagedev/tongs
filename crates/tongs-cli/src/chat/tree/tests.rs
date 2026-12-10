@@ -43,6 +43,18 @@ impl Drop for Dir {
 /// A session of two turns ("one" → "First.", "two" → "Second.") against a slot-model fake that answers `more` after
 /// them; `reuse` is the reuse fact the harness is given.
 async fn two_turns(dir: &Dir, reuse: Option<&str>, more: &[&str]) -> (Session, FakeServer) {
+    let (session, fake) = no_turns(dir, reuse, more).await;
+    for text in ["one", "two"] {
+        session
+            .prompt(UserInput::typed(text), CancellationToken::new())
+            .await
+            .unwrap();
+    }
+    (session, fake)
+}
+
+/// A session just made, against the same fake: the header and nothing else.
+async fn no_turns(dir: &Dir, reuse: Option<&str>, more: &[&str]) -> (Session, FakeServer) {
     let replies = ["First.", "Second."]
         .iter()
         .chain(more)
@@ -67,12 +79,6 @@ async fn two_turns(dir: &Dir, reuse: Option<&str>, more: &[&str]) -> (Session, F
     )
     .unwrap();
     let session = harness.new_session(SessionSpec::new()).await.unwrap();
-    for text in ["one", "two"] {
-        session
-            .prompt(UserInput::typed(text), CancellationToken::new())
-            .await
-            .unwrap();
-    }
     (session, fake)
 }
 
@@ -487,4 +493,50 @@ async fn the_opening_picture_holds_what_the_resume_card_says_of_the_engine() {
         Held::Unknown,
         "a session that holds turns, with no fact of the engine's state, claims no heat"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reopened_session_of_no_turns_has_a_picture_and_a_card_that_read_one_price() {
+    // Review F8 of the clock round (2026-12-10, tongs71): `reopened_held` answers `Held::Empty` for a session whose
+    // active head names no entry, and the card would then say "unknown" beside it. That session cannot be reopened:
+    // the core's tree starts with `main` at its header and a head entry only moves a head, so the active head always
+    // names an entry. What can be reopened is the nearest session, one of no turns (a chat quit before its first
+    // message), and for it the picture and the card read the one price of its header.
+    for (name, reuse, engine_holds) in [
+        ("none-held", Some("live-append:1"), true),
+        ("none-elsewhere", Some("live-append:1"), false),
+        ("none-no-fact", None, true),
+    ] {
+        let dir = Dir::new(name);
+        let (session, _fake) = no_turns(&dir, reuse, &[]).await;
+        let view = session.tree().unwrap();
+        assert!(
+            view.tree().head(view.active()).is_some(),
+            "{name}: a session's active head names an entry from its first line"
+        );
+        let mut prices = session.prices().unwrap();
+        if !engine_holds {
+            for (_, price) in &mut prices {
+                *price = elsewhere(*price);
+            }
+        }
+        let UiEvent::Resumed {
+            turns,
+            will_reread,
+            seconds,
+            ..
+        } = resume_card(&view, &prices)
+        else {
+            panic!("the resume card is a Resumed event");
+        };
+        assert_eq!(turns, 0, "{name}: it holds no turns");
+        assert_eq!(
+            reopened_held(&session, engine_holds).unwrap(),
+            Held::of(Price {
+                reread: will_reread,
+                seconds
+            }),
+            "{name}: the picture holds what the card's price says, with no turns as with two"
+        );
+    }
 }

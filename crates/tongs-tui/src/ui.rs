@@ -9,7 +9,7 @@ use crate::buffer::Buffer;
 use crate::event::{Mono, NodeId};
 use crate::msg::{Effect, Msg};
 use crate::present::Presenter;
-use crate::state::{Config, State, Ticked, commit, reduce};
+use crate::state::{Config, State, Ticked, commit, reduce_at};
 use crate::view::view;
 
 /// The UI: state, presenter and the buffer the view draws into.
@@ -34,8 +34,15 @@ impl Ui {
         }
     }
 
-    /// Applies one message. A resize also tells the presenter, so the next frame redraws the live region.
+    /// Applies one message, read at the UI's clock.
     pub fn apply(&mut self, msg: Msg) -> Vec<Effect> {
+        let at = self.state.now;
+        self.apply_at(msg, at)
+    }
+
+    /// Applies one message read at `at` ([`reduce_at`]). A resize also tells the presenter, so the next frame redraws
+    /// the live region.
+    pub fn apply_at(&mut self, msg: Msg, at: Mono) -> Vec<Effect> {
         if let Msg::Resize { cols, rows } = &msg {
             let size = ((*cols).max(1), (*rows).max(1));
             if size != self.size {
@@ -43,11 +50,12 @@ impl Ui {
                 self.presenter.resize(size.0, size.1);
             }
         }
-        reduce(&mut self.state, msg)
+        reduce_at(&mut self.state, msg, at)
     }
 
     /// The clock reads `at` (a [`Msg::Tick`]): says whether the screen may differ from the one drawn before, so a runtime
     /// draws a frame on [`Ticked::Changed`], the last frame of a movement too.
+    #[must_use = "the fact says whether a frame is owed: `Pacer::clock` is the caller that draws it"]
     pub fn tick(&mut self, at: Mono) -> Ticked {
         self.state.tick(at)
     }
@@ -67,6 +75,12 @@ impl Ui {
         let mut bytes = self.render();
         bytes.extend(self.presenter.finish());
         bytes
+    }
+
+    /// The UI's clock: the latest instant it was told, never earlier than one it was told before.
+    #[must_use]
+    pub fn now(&self) -> Mono {
+        self.state.now
     }
 
     /// Milliseconds until the next tick is wanted (see [`State::tick_interval`]).

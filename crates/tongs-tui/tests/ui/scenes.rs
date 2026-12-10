@@ -1025,6 +1025,10 @@ fn demo_open(s: &mut Script) {
     });
     s.ev(UiEvent::TurnRestored);
     s.text("Done: `main` now returns `Result<(), ParseError>`.");
+    // The answer's request counts, which the chat sends after its text for every answer it draws from the journal
+    // (`restore.rs`, `Player::answer`), so the meter row is drawn as it was when the turn ran. The two add up to the 36k
+    // the list said the engine holds; their split is the scene's.
+    s.usage(35_400, 600, UiVerdict::Met);
     s.ended(Stop::Done);
     s.ev(UiEvent::Resumed {
         turns: 3,

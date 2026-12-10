@@ -65,10 +65,12 @@
 //!   opened session. The chat remembers whose request it sent the engine last: once that is another session's, the
 //!   open session's floors are gone ([`super::tree::elsewhere`]).
 //! - **The clock**: the UI's instants are the runtime's plus a shift that grows by each replayed transcript's span, so
-//!   a transcript played into the live UI keeps its own durations and the clock never goes back. A key, a paste, a
-//!   resize and an event of the session are applied at the instant they were read ([`Controller::input`],
-//!   [`Controller::core`]): the clock moves there first, so a turn begins when the person sent it and not at the last
-//!   tick before a pause. A tick that changed what the screen shows wants a frame, the last frame of a movement too.
+//!   a transcript played into the live UI keeps its own durations and the clock never goes back. Everything that wakes
+//!   the loop comes in through [`Controller::wake`] with its instant (a task's end, a question, a signal and a
+//!   session's event as the loop took it; a key, a paste, a resize as the input thread read it), and the clock moves
+//!   there first: a turn begins when the person sent it, a glow after a slow refresh lasts its whole length, and a key
+//!   typed before an approval card armed is not a decision however late the loop applies it. A tick that changed what
+//!   the screen shows wants a frame, the last frame of a movement too.
 //! - **What a move cost**: a move that is done (a switch, a branch, an edit, a retry) or a session opened again with
 //!   its resume card owes one row: the next request's re-read from its own counts, beside the bound the screen quoted
 //!   for the move (the switch line's, the resume card's; none for a fork rule). The next request's end pays it, with
@@ -93,7 +95,8 @@ use self::job::{
     Cancel, Draw, Edit, ForList, Hold, Job, Keyed, List, Move, Out, Owed, Question, Reads, Request,
     Run, Shows, Start, Then, Waiting, Want,
 };
-use self::job::{Drafted, Place, drafted};
+use self::job::{Drafted, Place, Typed, drafted};
+use super::Began;
 use super::approver::Ask;
 use super::keys::{self, Facts, Picked, Route, TreeKey};
 use super::listing::Listing;
@@ -254,14 +257,13 @@ pub(crate) struct Opening {
     pub(crate) session: SessionId,
     /// The header: the model, the engine, the work folder.
     pub(crate) header: Header,
-    /// What the tongs of the opening picture hold: what the engine holds of the session.
-    pub(crate) held: Held,
+    /// How the session came to be open: a new one holds nothing, and a reopened one holds what its own price says, the
+    /// one its resume card says.
+    pub(crate) began: Began,
     /// The person's home folder, which folders on approval cards are written under as `~`.
     pub(crate) home: Option<String>,
     /// A reopened session's transcript; empty for a new one.
     pub(crate) replay: Replay,
-    /// The session was reopened: its resume card is shown.
-    pub(crate) resumed: bool,
 }
 
 /// What belongs to the session open now: made whole when one opens, so nothing of the one it replaces stays.
@@ -303,6 +305,56 @@ impl Here {
             paying: None,
             listed: Vec::new(),
             read: TreeRead::Not,
+        }
+    }
+}
+
+/// What woke the loop, with what it brought. [`Controller::wake`] is the one way in: every variant is read at an
+/// instant, so none can be handled at the clock the last wake left.
+#[derive(Debug)]
+pub(crate) enum Wake {
+    /// A signal asked the chat to end with this exit.
+    Signal(Exit),
+    /// The terminal sent a key, a paste, a resize or a focus change, which the input thread read at `at`.
+    Input {
+        /// What it sent.
+        message: Msg,
+        /// When it was read, on the runtime's clock.
+        at: Mono,
+    },
+    /// An event of the session.
+    Core(Event),
+    /// The approver's question.
+    Ask(Ask),
+    /// The run's task ended: it returned, or was dropped at the end of its grace.
+    Run(Finish<Result<RunEnd, RunError>>),
+    /// A move's task ended: it returned, or was dropped at the end of its grace after a quit.
+    Move(Finish<Result<(), SessionError>>),
+    /// A tree read ended.
+    Refreshed(Result<Refreshed, SessionError>),
+    /// The list's read ended.
+    Listed(Result<Listing, SessionError>),
+    /// An opening ended: the session's id, its transcript and what the engine holds of it.
+    Opened(Result<(SessionId, Replay, Held), SessionError>),
+    /// Nothing came: a frame or a tick fell due and the loop slept as long as it was told.
+    Timer,
+}
+
+impl Wake {
+    /// The instant this wake is handled at: a message of the terminal's own (the one it was read at), any other the
+    /// moment the loop took it.
+    const fn at(&self, now: Now) -> Mono {
+        match self {
+            Wake::Input { at, .. } => *at,
+            Wake::Signal(_)
+            | Wake::Core(_)
+            | Wake::Ask(_)
+            | Wake::Run(_)
+            | Wake::Move(_)
+            | Wake::Refreshed(_)
+            | Wake::Listed(_)
+            | Wake::Opened(_)
+            | Wake::Timer => now.mono,
         }
     }
 }
@@ -358,13 +410,7 @@ impl Controller {
     pub(crate) fn open(&mut self, opening: Opening) {
         self.home = opening.home;
         self.header = Some(opening.header);
-        self.enter(
-            opening.session,
-            opening.replay,
-            opening.resumed,
-            opening.held,
-            Mono(0),
-        );
+        self.enter(opening.session, opening.replay, opening.began, Mono(0));
     }
 
     /// Draws `session` as open: the header, its transcript played at `at`, and its tree asked for (with the resume
@@ -372,9 +418,14 @@ impl Controller {
     /// The tree is one fact on both sides: what belonged to the session left goes here, and the header's `Opened`
     /// clears the UI's tree, so until the new one is read neither shows a tree, and no key reaches the old one.
     ///
-    /// The header's tongs hold `held`: what the engine holds of the session, read when it was opened (never the list
+    /// The header's tongs hold what `began` says: what the engine holds of the session, read when it was opened (never the list
     /// card's, which was read at Ctrl-O), as the resume card of this opening says it.
-    fn enter(&mut self, session: SessionId, replay: Replay, resumed: bool, held: Held, at: Mono) {
+    fn enter(&mut self, session: SessionId, replay: Replay, began: Began, at: Mono) {
+        // A new session holds nothing and shows no card; a reopened one shows its card and holds what it was read to.
+        let (held, resumed) = match began {
+            Began::New => (Held::Empty, false),
+            Began::Reopened(held) => (held, true),
+        };
         self.current = Some(session);
         self.here = Here::new(self.home.clone());
         if let Some(Header {
@@ -449,10 +500,32 @@ impl Controller {
         }
     }
 
-    /// Moves the UI's clock to `now`, so whatever the next messages start is stamped with the time it starts. A frame
-    /// is wanted when the tick changed what the screen shows, the last frame of a movement included.
-    pub(crate) fn clock(&mut self, now: Mono) {
-        self.last = now;
+    /// What woke the loop, taken at `now` (the instant its clock was read): the one way into the controller, so no wake
+    /// can leave the UI's clock where the last one left it. The clock moves to the wake's instant first, whatever
+    /// the wake is, and then the wake is handled: whatever it starts (a turn, a glow, a card) is stamped with the time
+    /// it starts, and a refresh that took two seconds does not take them off the glow that follows it. A message the
+    /// terminal sent is read at the instant the input thread stamped it ([`Typed`]).
+    pub(crate) fn wake(&mut self, wake: Wake, now: Now) {
+        self.clock(wake.at(now));
+        match wake {
+            Wake::Input { message, at } => self.apply(Typed { message, at }),
+            Wake::Signal(exit) => self.quit(exit),
+            Wake::Timer => {}
+            Wake::Core(event) => self.core(&event, now),
+            Wake::Ask(ask) => self.ask(ask),
+            Wake::Run(finish) => self.run_done(finish),
+            Wake::Move(Finish::Returned(result)) => self.move_done(result),
+            Wake::Move(Finish::Dropped) => self.move_dropped(),
+            Wake::Refreshed(result) => self.refreshed(result),
+            Wake::Listed(result) => self.listed(result),
+            Wake::Opened(result) => self.opened(result),
+        }
+    }
+
+    /// Moves the UI's clock to `now` (never back), so whatever the next messages start is stamped with the time it
+    /// starts. A frame is wanted when the tick changed what the screen shows, the last frame of a movement included.
+    fn clock(&mut self, now: Mono) {
+        self.last = self.last.max(now);
         let now = self.local(now);
         self.pacer.clock(&mut self.ui, now);
     }
@@ -473,25 +546,20 @@ impl Controller {
     /// A message from the terminal: a key, a paste, a resize or a focus change. A quit is judged against the screen
     /// as it stands (which shows none of what waits) and ends the chat as a signal does, unless what waits changes the
     /// composer's text: then it waits behind it, to be judged once that is on screen. Until a list asked for is on
-    /// screen, a key that types withdraws it and a key that moves in it waits for it. The message is applied at `now`,
-    /// the instant it was read: a turn it starts begins then, not at the last tick before a pause.
-    pub(crate) fn input(&mut self, message: Msg, now: Mono) {
-        self.clock(now);
-        self.apply(message);
-    }
-
-    /// [`Controller::input`] at the clock as it stands: what the terminal sent while it waited is handed on at the
-    /// instant of the pass that hands it on.
-    fn apply(&mut self, message: Msg) {
-        let quits = self.quits(&message);
+    /// screen, a key that types withdraws it and a key that moves in it waits for it. The message is applied at the
+    /// instant it was read ([`Pacer::input`]): a turn it starts begins then, not at the last tick before a pause, and a
+    /// key typed before an approval card armed is not a decision however late it is applied. What waited is handed on
+    /// with the instants it was read at.
+    fn apply(&mut self, typed: Typed) {
+        let quits = self.quits(&typed.message);
         match (self.inbox(), quits) {
             (Inbox::Now, false | true) => {}
             (Inbox::Waits(waiting), false) => {
-                waiting.push(message);
+                waiting.push(typed);
                 return;
             }
             (Inbox::Waits(waiting), true) if waiting.edits() => {
-                waiting.push(message);
+                waiting.push(typed);
                 return;
             }
             (Inbox::Waits(_), true) => {
@@ -501,11 +569,11 @@ impl Controller {
             }
             (Inbox::Shut, false | true) => return,
         }
-        match self.for_list(&message) {
+        match self.for_list(&typed.message) {
             Keyed::Passes => {}
             Keyed::Held => return,
         }
-        let route = match &message {
+        let route = match &typed.message {
             Msg::Key(key) => keys::route(*key, self.facts()),
             Msg::Paste { .. }
             | Msg::Event(_)
@@ -515,7 +583,8 @@ impl Controller {
         };
         match route {
             Route::Ui => {
-                let effects = self.ui.apply(message);
+                let at = self.local(typed.at);
+                let effects = self.pacer.input(&mut self.ui, typed.message, at);
                 self.effects(effects);
             }
             Route::Retry(picked) => {
@@ -599,8 +668,8 @@ impl Controller {
 
     /// Hands what the terminal sent while it waited to the UI, in order, as if it came now.
     fn release(&mut self, waiting: Waiting) {
-        for message in waiting.into_messages() {
-            self.apply(message);
+        for typed in waiting.into_typed() {
+            self.apply(typed);
         }
         self.pacer.mark_dirty();
     }
@@ -612,14 +681,14 @@ impl Controller {
     /// makes a new line where more text follows it and goes where none does, so what was typed stays in the composer,
     /// as a stopped turn's queue does. Quit keys and every key meant for the tree are not replayed.
     fn draft(&mut self, waiting: Waiting) {
-        let mut at = Place::Composer;
-        let held: Vec<(Msg, Drafted)> = waiting
-            .into_messages()
+        let mut place = Place::Composer;
+        let held: Vec<(Typed, Drafted)> = waiting
+            .into_typed()
             .into_iter()
-            .map(|message| {
-                let (drafted, next) = drafted(&message, at);
-                at = next;
-                (message, drafted)
+            .map(|typed| {
+                let (drafted, next) = drafted(&typed.message, place);
+                place = next;
+                (typed, drafted)
             })
             .collect();
         // Whether text follows each message, read from the last one back.
@@ -634,12 +703,15 @@ impl Controller {
             })
             .collect();
         text_after.reverse();
-        for ((message, drafted), text_after) in held.into_iter().zip(text_after) {
+        for ((typed, drafted), text_after) in held.into_iter().zip(text_after) {
             match drafted {
-                Drafted::Text | Drafted::Cursor | Drafted::Terminal => self.apply(message),
-                Drafted::Send => match message {
+                Drafted::Text | Drafted::Cursor | Drafted::Terminal => self.apply(typed),
+                Drafted::Send => match typed.message {
                     Msg::Key(key) if text_after && self.ui.state().sends(key) => {
-                        self.apply(Msg::Key(Key::ctrl('j')));
+                        self.apply(Typed {
+                            message: Msg::Key(Key::ctrl('j')),
+                            at: typed.at,
+                        });
                     }
                     Msg::Key(_)
                     | Msg::Paste { .. }
@@ -682,9 +754,8 @@ impl Controller {
         self.effects(effects);
     }
 
-    /// An event of the session, read at `now`.
-    pub(crate) fn core(&mut self, event: &Event, now: Now) {
-        self.clock(now.mono);
+    /// An event of the session, read at `now` (the clock is already there: [`Controller::wake`]).
+    fn core(&mut self, event: &Event, now: Now) {
         let now = Now {
             mono: self.local(now.mono),
             ..now
@@ -749,7 +820,7 @@ impl Controller {
 
     /// The approver's question has arrived: answered now if the person already has. With no run on, the gate that
     /// asked is gone with it, and the reply is dropped unanswered.
-    pub(crate) fn ask(&mut self, ask: Ask) {
+    fn ask(&mut self, ask: Ask) {
         match &mut self.out {
             Out::Live(lanes) => match &mut lanes.job {
                 Job::Run(run) => {
@@ -778,7 +849,7 @@ impl Controller {
     /// The run is over and every event it sent has been read: its future returned, or it was dropped at the end of
     /// its grace. The UI's turn ends, or what the person sent after it starts; the tree is read again once nothing
     /// holds the session (after the edit's branch, or the next message's run), and then what waited for it goes.
-    pub(crate) fn run_done(&mut self, finish: Finish<Result<RunEnd, RunError>>) {
+    fn run_done(&mut self, finish: Finish<Result<RunEnd, RunError>>) {
         let Run {
             start,
             cancel,
@@ -836,7 +907,7 @@ impl Controller {
 
     /// The move is over: its `head` entry is synced (`Ok`), or it was refused and nothing was written. A move the chat
     /// was quit behind ends the chat now, its refusal on screen if it was refused.
-    pub(crate) fn move_done(&mut self, result: Result<(), SessionError>) {
+    fn move_done(&mut self, result: Result<(), SessionError>) {
         let Out::Live(lanes) = &mut self.out else {
             return;
         };
@@ -915,7 +986,7 @@ impl Controller {
     /// happened is not known here (the core's move is cancel safe; the next open repairs the journal and shows the
     /// active head). A row says so, and the chat ends with the quit's exit. The runtime gives a move up only once its
     /// token fired, and only the quit fires it, making the job [`Job::Leaving`].
-    pub(crate) fn move_dropped(&mut self) {
+    fn move_dropped(&mut self) {
         let Out::Live(lanes) = &mut self.out else {
             return;
         };
@@ -939,7 +1010,7 @@ impl Controller {
     /// terminal sent while it waited for that. A read refused busy is asked again (once whatever holds the session
     /// ends); an edit that waited for the read goes on, unless the read failed otherwise: the refusal row ended the
     /// edit's turn on screen, and the edit goes with it, unsent. Then what waited for the session to be free goes.
-    pub(crate) fn refreshed(&mut self, result: Result<Refreshed, SessionError>) {
+    fn refreshed(&mut self, result: Result<Refreshed, SessionError>) {
         let (request, then) = match &mut self.out {
             Out::Live(lanes) => match mem::take(&mut lanes.reads) {
                 Reads::Out { request, then } => (request, then),
@@ -1011,7 +1082,7 @@ impl Controller {
     /// it (a journal that could not be read is counted on a row), and the keys that move in it pressed since move in
     /// it; after a key that types, the composer had the keys, and the list, or why it could not be read, is not shown.
     /// A list that could not be read shows why, and the keys that waited for it go with it.
-    pub(crate) fn listed(&mut self, result: Result<Listing, SessionError>) {
+    fn listed(&mut self, result: Result<Listing, SessionError>) {
         let list = match &mut self.out {
             Out::Live(lanes) => mem::take(&mut lanes.list),
             // An opening starts with the list's lane idle, and the end reads nothing.
@@ -1060,7 +1131,7 @@ impl Controller {
     /// The session chosen in the list is open (`Ok`: its id and transcript; the runtime holds it now), or it was
     /// refused and the one open stays as it was. What belonged to the session left goes: its tree, the row its last
     /// move owed. Then what the terminal sent while it opened.
-    pub(crate) fn opened(&mut self, result: Result<(SessionId, Replay, Held), SessionError>) {
+    fn opened(&mut self, result: Result<(SessionId, Replay, Held), SessionError>) {
         // Taken, an opening leaves the lanes idle: the session (this one, or the opened one) has nothing out.
         let waiting = match mem::take(&mut self.out) {
             Out::Open(waiting) => waiting,
@@ -1072,7 +1143,7 @@ impl Controller {
         };
         match result {
             Ok((session, replay, held)) => {
-                self.enter(session, replay, true, held, self.last);
+                self.enter(session, replay, Began::Reopened(held), self.last);
                 self.release(waiting);
             }
             // What was typed for the session that did not open goes back to the composer, unsent.
@@ -1492,11 +1563,6 @@ impl Controller {
         }
     }
 
-    /// A signal asked the chat to end with `exit`.
-    pub(crate) fn signal(&mut self, exit: Exit) {
-        self.quit(exit);
-    }
-
     /// The bytes of a frame, when one is due at `now` and the screen changed.
     pub(crate) fn frame(&mut self, now: Mono) -> Option<Vec<u8>> {
         let now = self.local(now);
@@ -1556,6 +1622,8 @@ impl Controller {
                 Effect::Copy { text } => self.actions.push(Action::Bytes(copy_to_clipboard(&text))),
                 Effect::Bell => self.bell(),
                 Effect::Quit => self.quit(Exit::Ok),
+                // The loop draws on the changes it already marks; a recorded tick's asks for the same.
+                Effect::Redraw => self.pacer.mark_dirty(),
             }
         }
     }

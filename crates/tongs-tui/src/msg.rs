@@ -181,4 +181,7 @@ pub enum Effect {
     Bell,
     /// Leave the program.
     Quit,
+    /// A recorded [`Msg::Tick`] changed what the view shows, the last frame of a movement included: draw a frame. The
+    /// live clock says the same through [`crate::Ticked`].
+    Redraw,
 }
