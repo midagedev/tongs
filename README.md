@@ -36,6 +36,15 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   `TERM`; a `TERM` that is unset, empty or `dumb` is refused by name, with `tongs run -p` as the way there.
   Shift-Enter adds a line where the terminal speaks the kitty keyboard protocol (the chat asks it once at the start);
   Alt-Enter and Ctrl-J work everywhere.
+- **One sign for whose turn it is.** The mark at the left of the status line is an ember: it breathes while the
+  model works, holds still at its brightest when the chat waits for you (an approval, a question), and cools through
+  four frames when a turn ends well, then says how long the turn took (`done in 9s`; nothing under a second). The
+  opening shows what the server still holds of a reopened session: a lit billet when it holds it, a cold one when it
+  will read it again, a hatched one when it cannot be known. `TONGS_REDUCED_MOTION=1` keeps every sign and drops the
+  movement; a counter on screen turns on the second.
+- **Keys typed too early do nothing.** An approval card takes `y`, `a`, `n` and Enter only 400 ms after it showed,
+  judged by when each key was typed, so type-ahead never answers a card you had not seen. Keys typed while the chat
+  cannot take them come back as a draft, never as a sent message.
 - **Approval before effect.** A write shows the diff it would make and a command shows itself; `y` allows once, `a`
   allows that kind for the branch, `n` rejects. Nothing is written or run before the answer.
 - **The reuse meter.** After every run: how many prompt tokens the server reused and how many it read again, as the
