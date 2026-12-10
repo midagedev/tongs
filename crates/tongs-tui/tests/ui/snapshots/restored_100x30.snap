@@ -28,7 +28,7 @@ Updated the docs to say so.
 
 
 
-────────────────────────────────────────────────────────────────────────────────────────────────────
+● ──────────────────────────────────────────────────────────────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions
 --
@@ -43,7 +43,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  3: [0..2) accent+bold
  5: [24..35) bold
  7: [0..2) accent+bold
-27: [0..100) faint
+27: [0..1) accent [2..100) faint
 28: [0..2) accent+bold
 29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash
 
@@ -56,6 +56,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  3: [0..2) accent+bold
  5: [24..35) bold
  7: [0..2) accent+bold
-27: [0..100) faint
+27: [0..1) accent [2..100) faint
 28: [0..2) accent+bold
 29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash

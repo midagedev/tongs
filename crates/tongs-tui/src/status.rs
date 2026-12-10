@@ -35,6 +35,19 @@ const EMBER: [(&str, u8); 8] = [
     ("∙", 3),
 ];
 
+/// Whose turn it is, as the ember and the rule's glow show it: the machine's, so they breathe, or the person's, so they
+/// hold still. Nothing moves on the person's turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pulse {
+    /// The machine works or waits: the ember breathes and the rule's glow with it.
+    Breathing,
+    /// The person decides: the ember and the glow stand at one heat.
+    Held,
+}
+
+/// The ember's step on the heat scale while it is held still, and the rule's glow with it.
+const HELD_HEAT: u8 = 5;
+
 /// The tick count of an instant on the one clock.
 pub(crate) fn tick_of(now: Mono) -> u64 {
     now.0 / TICK_MS
@@ -50,6 +63,50 @@ pub(crate) fn ember(now: Mono, motion: Motion, palette: Palette) -> (&'static st
             (glyph, palette.heat(heat))
         }
     }
+}
+
+/// The ember as `pulse` has it: breathing as at [`ember`], or held at one glyph and heat. Reduced motion has one
+/// steady ember either way.
+pub(crate) fn pulsed(
+    pulse: Pulse,
+    now: Mono,
+    motion: Motion,
+    palette: Palette,
+) -> (&'static str, Style) {
+    match (pulse, motion) {
+        (Pulse::Held, Motion::Full) => ("◉", palette.heat(HELD_HEAT)),
+        (Pulse::Held, Motion::Reduced) | (Pulse::Breathing, Motion::Full | Motion::Reduced) => {
+            ember(now, motion, palette)
+        }
+    }
+}
+
+/// Ticks the ember takes to cool at the rule's left end after a turn that ended well.
+pub(crate) const COOL_TICKS: u64 = 4;
+
+/// The cooling ember's frames: its glyph and step on the heat scale, hottest first, one a tick.
+const COOLING: [(&str, u8); 4] = [("◉", 5), ("●", 4), ("•", 3), ("∙", 2)];
+
+/// The cooling ember at the `tick`th tick after a turn ended well; `None` once it has cooled (the rule's words take
+/// its cell).
+pub(crate) fn cooling(tick: u64, palette: Palette) -> Option<(&'static str, Style)> {
+    let frame = usize::try_from(tick).ok()?;
+    COOLING
+        .get(frame)
+        .map(|(glyph, heat)| (*glyph, palette.heat(*heat)))
+}
+
+/// The cells of rule that stay beside the words of a finished turn, for the row to still read as a rule.
+const DONE_RULE: u16 = 4;
+
+/// The left end of the status rule after a turn that ended well, in the longest form the row holds: `done in 14s`, then
+/// `14s`, then nothing.
+pub(crate) fn done_line(took_ms: u64, width: u16, palette: Palette) -> Option<Line> {
+    let time = elapsed(took_ms);
+    [format!("done in {time}"), time]
+        .into_iter()
+        .find(|words| display_width(words) + 1 + DONE_RULE <= width)
+        .map(|words| Line::styled(&words, palette.style(Role::Dim)))
 }
 
 /// `4s`, `1m05s`, `2h03m`.
@@ -80,6 +137,16 @@ pub(crate) enum Shown<'a> {
     OnCard,
     /// The card is cut to one row: the status line names the call in a few words (`shell cargo test`).
     Here(&'a str),
+}
+
+impl Awaited<'_> {
+    /// Whose turn the wait is: the person's when it is their decision, the machine's otherwise.
+    pub(crate) const fn pulse(self) -> Pulse {
+        match self {
+            Awaited::Core(_) => Pulse::Breathing,
+            Awaited::Decision(_) => Pulse::Held,
+        }
+    }
 }
 
 /// What a wait is for, in words: the part between `waiting: ` and the elapsed counter.
@@ -117,7 +184,7 @@ pub(crate) fn wait_line(
     width: u16,
     palette: Palette,
 ) -> Line {
-    let (glyph, style) = ember(now, motion, palette);
+    let (glyph, style) = pulsed(awaited.pulse(), now, motion, palette);
     let time = format!("({})", elapsed(waited_ms));
     let forms = [
         format!("waiting: {} ", wait_what(awaited)),
@@ -288,11 +355,13 @@ pub(crate) fn right_room(left: Option<&Line>, width: u16) -> u16 {
     width.saturating_sub(left + gap).saturating_sub(4)
 }
 
-/// The rule's glow at an instant: the ember's own heat, breathing, while a turn runs.
-pub(crate) fn rule_glow(now: Mono, motion: Motion) -> u8 {
-    match motion {
-        Motion::Reduced => 3,
-        Motion::Full => breath(tick_of(now), 8, 3, 5),
+/// The rule's glow at an instant: the ember's own heat, breathing while the machine works, steady while the person
+/// decides.
+pub(crate) fn rule_glow(pulse: Pulse, now: Mono, motion: Motion) -> u8 {
+    match (pulse, motion) {
+        (Pulse::Held, Motion::Full) => HELD_HEAT,
+        (Pulse::Breathing, Motion::Full) => breath(tick_of(now), 8, 3, 5),
+        (Pulse::Held | Pulse::Breathing, Motion::Reduced) => 3,
     }
 }
 
@@ -480,5 +549,142 @@ mod tests {
                 at(width)
             );
         }
+    }
+
+    /// The ember's cell and the rule's glow at each of `count` consecutive ticks.
+    fn ticks(pulse: Pulse, motion: Motion, count: u64) -> Vec<((&'static str, Style), u8)> {
+        (0..count)
+            .map(|tick| {
+                let now = Mono(tick * TICK_MS);
+                (
+                    pulsed(pulse, now, motion, palette()),
+                    rule_glow(pulse, now, motion),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_held_ember_is_one_glyph_at_one_heat_and_the_machine_s_breathes() {
+        let held = ticks(Pulse::Held, Motion::Full, 16);
+        assert!(
+            held.iter().all(|frame| frame == &held[0]),
+            "the person's turn: the same cell and the same glow on 16 ticks, two breaths: {held:?}"
+        );
+        assert_eq!(
+            held[0],
+            (("◉", palette().heat(HELD_HEAT)), HELD_HEAT),
+            "the ember glyph at heat 5, the glow at that heat"
+        );
+        let machine = ticks(Pulse::Breathing, Motion::Full, 16);
+        assert_eq!(
+            machine
+                .iter()
+                .map(|((glyph, _), _)| *glyph)
+                .collect::<Vec<_>>()[..8],
+            ["∙", "•", "●", "◉", "◉", "●", "•", "∙"],
+            "the machine's turn: the existing breath, unchanged"
+        );
+        assert!(
+            machine.iter().any(|(_, glow)| *glow != machine[0].1),
+            "and its glow moves with it: {machine:?}"
+        );
+        assert_eq!(
+            ticks(Pulse::Held, Motion::Reduced, 16),
+            ticks(Pulse::Breathing, Motion::Reduced, 16),
+            "reduced motion has one steady ember whoever's turn it is"
+        );
+    }
+
+    #[test]
+    fn who_a_wait_belongs_to_is_a_fact_of_what_it_waits_for() {
+        let engine = WaitKind::FirstToken;
+        assert_eq!(Awaited::Core(&engine).pulse(), Pulse::Breathing, "the core");
+        assert_eq!(
+            Awaited::Decision(Shown::OnCard).pulse(),
+            Pulse::Held,
+            "the person"
+        );
+        let held = wait_line(
+            Awaited::Decision(Shown::OnCard),
+            0,
+            Mono(3 * TICK_MS),
+            Motion::Full,
+            80,
+            palette(),
+        );
+        assert_eq!(
+            held.plain(),
+            "◉ waiting: approval (0s)",
+            "a decision's wait line holds the ember at heat 5 whatever the tick"
+        );
+    }
+
+    #[test]
+    fn the_ember_cools_in_four_steps_and_then_is_gone() {
+        assert_eq!(
+            u64::try_from(COOLING.len()).ok(),
+            Some(COOL_TICKS),
+            "the table is the tick count"
+        );
+        let frames: Vec<_> = (0..COOL_TICKS).map(|t| cooling(t, palette())).collect();
+        assert_eq!(
+            frames,
+            [
+                Some(("◉", palette().heat(5))),
+                Some(("●", palette().heat(4))),
+                Some(("•", palette().heat(3))),
+                Some(("∙", palette().heat(2))),
+            ],
+            "hot to cool, one step a tick, on the glyphs the ember already has"
+        );
+        assert_eq!(
+            cooling(COOL_TICKS, palette()),
+            None,
+            "then the words take its cell"
+        );
+        assert_eq!(cooling(u64::MAX, palette()), None, "and stay");
+    }
+
+    #[test]
+    fn the_done_line_gives_way_in_whole_forms_and_always_fits() {
+        let said = |ms, width| done_line(ms, width, palette()).map(|line| line.plain());
+        assert_eq!(said(14_000, 72).as_deref(), Some("done in 14s"), "wide");
+        assert_eq!(
+            said(65_000, 72).as_deref(),
+            Some("done in 1m05s"),
+            "minutes"
+        );
+        assert_eq!(
+            said(14_000, 16).as_deref(),
+            Some("done in 14s"),
+            "the long form needs its rule beside it"
+        );
+        assert_eq!(
+            said(14_000, 15).as_deref(),
+            Some("14s"),
+            "narrower: the time alone"
+        );
+        assert_eq!(said(14_000, 8).as_deref(), Some("14s"), "still");
+        assert_eq!(said(14_000, 7), None, "narrower still: nothing");
+        assert_eq!(said(14_000, 0), None, "none at all");
+        for width in 0..=100u16 {
+            if let Some(line) = done_line(14_000, width, palette()) {
+                assert!(
+                    line.width() < width,
+                    "width {width}: a rule cell stays beside the words: {:?}",
+                    line.plain()
+                );
+            }
+        }
+        assert_eq!(
+            done_line(14_000, 72, palette()).map(|line| line
+                .spans()
+                .iter()
+                .map(crate::text::Span::style)
+                .collect::<Vec<_>>()),
+            Some(vec![palette().style(Role::Dim)]),
+            "in the ash role"
+        );
     }
 }

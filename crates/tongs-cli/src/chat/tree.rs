@@ -21,10 +21,10 @@ use std::sync::Arc;
 use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Origin};
 use tongs_core::events::Event;
 use tongs_core::ids::EntryId;
-use tongs_core::run::{Price, SessionError};
+use tongs_core::run::{Price, Session, SessionError};
 use tongs_core::tree::{Node, Tree, TreeView};
 use tongs_core::units::Millis;
-use tongs_tui::{NodeId, Price as TreePrice, Tokens, TreeNode, TreeSnapshot, UiEvent};
+use tongs_tui::{Held, NodeId, Price as TreePrice, Tokens, TreeNode, TreeSnapshot, UiEvent};
 
 use super::restore::{Replay, replay_entries};
 
@@ -180,6 +180,27 @@ pub(crate) const fn elsewhere(price: Price) -> Price {
         Price::Floor { prompt, .. } => Price::NoFloor { prompt, time: None },
         Price::NoFloor { .. } | Price::NotReported | Price::Unknown { .. } => price,
     }
+}
+
+/// What the opening picture's tongs hold: nothing for a new session; for a session just reopened, the price of the
+/// next request on its active head, as the session list reads a card's and the resume card says it ([`Held::of`] over
+/// [`ui_price`]). A session with no head, or a price the core does not know, holds nothing: no guess.
+///
+/// # Errors
+///
+/// [`SessionError::Busy`] while a run is on, which a session just opened has none of.
+pub(crate) fn held_by(session: &Session, reopened: bool) -> Result<Held, SessionError> {
+    if !reopened {
+        return Ok(Held::Empty);
+    }
+    let view = session.tree()?;
+    let Some(tip) = view.tree().head(view.active()) else {
+        return Ok(Held::Empty);
+    };
+    Ok(session
+        .price(tip)?
+        .and_then(|price| Held::of(ui_price(&price)))
+        .unwrap_or(Held::Empty))
 }
 
 /// What the engine keeps warm for a move: the floor, or none with no floor; `None` when the core does not know.

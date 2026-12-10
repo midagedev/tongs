@@ -3,7 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 
  ─────╲ ╱──     ▀█▀ █▀█ █▄ █ █▀▀ █▀
-       ╳ ████    █  █▄█ █ ▀█ █▄█ ▄█
+       ╳         █  █▄█ █ ▀█ █▄█ ▄█
  ─────╱ ╲──     qwen3.8-27b q4
 
 › why does the parser test fail?
@@ -19,7 +19,7 @@ loop starts.
 ████████░░░░  68% warm
 30k reused · 14k re-read
 
-────────────────────────────────────────
+done in 2s ─────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline  44k ctx · 68% warm
 --
@@ -34,7 +34,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  3: [6..15) code [24..27) code
  6: [0..8) accent [8..12) cold [14..17) bold [17..22) ash
  7: [3..10) ash [10..13) faint [16..24) ash
- 9: [0..40) faint
+ 9: [0..10) ash [11..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [25..29) ash [29..32) faint [35..40) ash
 
@@ -47,6 +47,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  3: [6..15) code [24..27) code
  6: [0..8) accent [8..12) cold [14..17) bold [17..22) ash
  7: [3..10) ash [10..13) faint [16..24) ash
- 9: [0..40) faint
+ 9: [0..10) ash [11..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [25..29) ash [29..32) faint [35..40) ash

@@ -380,10 +380,16 @@ fn selected(text: &str, said: &str) -> bool {
 }
 
 /// Whether the rule above the composer ends with the breadcrumb `crumb` (the tree's path to where the conversation
-/// is): the tree was read and reached the screen.
+/// is): the tree was read and reached the screen. After a turn that ended well the rule opens with `done in <time>`
+/// instead of its first rule cell; what follows is still the rule.
 fn crumb(text: &str, crumb: &str) -> bool {
-    text.lines()
-        .any(|line| line.starts_with('─') && line.trim_end_matches(['─', ' ']).ends_with(crumb))
+    text.lines().any(|line| {
+        let rule = line
+            .strip_prefix("done in ")
+            .and_then(|rest| rest.split_once(' '))
+            .map_or(line, |(_, rule)| rule);
+        rule.starts_with('─') && rule.trim_end_matches(['─', ' ']).ends_with(crumb)
+    })
 }
 
 /// Whether an approval card's keys count: the status line says the approval has waited a whole second, past the

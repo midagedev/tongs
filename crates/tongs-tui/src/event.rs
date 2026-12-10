@@ -80,6 +80,33 @@ pub struct Price {
     pub seconds: Option<u32>,
 }
 
+/// What the tongs of the opening picture hold: the fact about the engine's state that the picture states once, before
+/// the first message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Held {
+    /// Nothing: a new session, or a reopened one whose engine state the core does not know (the session list says
+    /// `price unknown` for it); the picture makes no claim about heat.
+    Empty,
+    /// A reopened session the engine can continue at once (the session list says `warm`).
+    Warm,
+    /// A reopened session the engine must read again (the session list says `cold`).
+    Cold,
+}
+
+impl Held {
+    /// What a reopened session's price says, as the session list reads it: zero to re-read is warm, any other count is
+    /// cold, and no count (`reread` is `None`) is no fact, so `None` here and never a guess.
+    #[must_use]
+    pub fn of(price: Price) -> Option<Held> {
+        match price.reread {
+            Some(Tokens(0)) => Some(Held::Warm),
+            Some(Tokens(_)) => Some(Held::Cold),
+            None => None,
+        }
+    }
+}
+
 /// A node of the conversation tree.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -246,6 +273,8 @@ pub enum UiEvent {
         engine: String,
         /// The work folder, as the person would type it.
         folder: String,
+        /// What the opening picture's tongs hold: the engine's state for a reopened session, nothing for a new one.
+        held: Held,
     },
     /// The saved sessions, newest first: the session list opens with them.
     SessionsListed {

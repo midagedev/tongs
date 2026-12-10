@@ -82,7 +82,7 @@ use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::run::{RunEnd, RunError, SessionError};
 use tongs_core::tools::Decision;
 use tongs_tui::{
-    Config, Decision as UiDecision, Effect, Key, KeyCode, Mono, MoveKind, Msg, NodeId, Pacer,
+    Config, Decision as UiDecision, Effect, Held, Key, KeyCode, Mono, MoveKind, Msg, NodeId, Pacer,
     SessionId as CardId, State, Stop, Tokens, Ui, UiEvent, copy_to_clipboard,
 };
 
@@ -255,6 +255,8 @@ struct Here {
     paying: Option<Owed>,
     /// The session of each card of the last list, by card id.
     listed: Vec<SessionId>,
+    /// What each card of the last list says its engine state is, for the opening picture of the session it opens.
+    held: Vec<Held>,
     /// Whether a tree was read in this session.
     read: TreeRead,
 }
@@ -280,6 +282,7 @@ impl Here {
             tip: None,
             paying: None,
             listed: Vec::new(),
+            held: Vec::new(),
             read: TreeRead::Not,
         }
     }
@@ -336,18 +339,50 @@ impl Controller {
     pub(crate) fn open(&mut self, opening: Opening) {
         self.home = opening.home;
         self.header = Some(opening.opened);
-        self.enter(opening.session, opening.replay, opening.resumed, Mono(0));
+        self.enter(
+            opening.session,
+            opening.replay,
+            opening.resumed,
+            None,
+            Mono(0),
+        );
     }
 
     /// Draws `session` as open: the header, its transcript played at `at`, and its tree asked for (with the resume
     /// card for a reopened one). The one way in for the session the chat starts with and one chosen in the list.
     /// The tree is one fact on both sides: what belonged to the session left goes here, and the header's `Opened`
     /// clears the UI's tree, so until the new one is read neither shows a tree, and no key reaches the old one.
-    fn enter(&mut self, session: SessionId, replay: Replay, resumed: bool, at: Mono) {
+    ///
+    /// The header's tongs hold what the chat's own header says, or `held` where another session opens: the engine state
+    /// its card in the list showed.
+    fn enter(
+        &mut self,
+        session: SessionId,
+        replay: Replay,
+        resumed: bool,
+        held: Option<Held>,
+        at: Mono,
+    ) {
         self.current = Some(session);
         self.here = Here::new(self.home.clone());
         if let Some(header) = self.header.clone() {
-            self.show(header);
+            self.show(match (header, held) {
+                (
+                    UiEvent::Opened {
+                        model,
+                        engine,
+                        folder,
+                        held: _,
+                    },
+                    Some(held),
+                ) => UiEvent::Opened {
+                    model,
+                    engine,
+                    folder,
+                    held,
+                },
+                (header, _) => header,
+            });
         }
         self.play(replay, at);
         self.refresh(Request::plain(resumed));
@@ -991,6 +1026,11 @@ impl Controller {
                     });
                 }
                 self.here.listed = listing.ids;
+                self.here.held = listing
+                    .cards
+                    .iter()
+                    .map(|card| Held::of(card.price).unwrap_or(Held::Empty))
+                    .collect();
                 let effects = self.ui.apply(Msg::Event(UiEvent::SessionsListed {
                     sessions: listing.cards,
                 }));
@@ -1025,7 +1065,15 @@ impl Controller {
         };
         match result {
             Ok((session, replay)) => {
-                self.enter(session, replay, true, self.last);
+                // The card the person chose said what the engine's state is; the picture says it again.
+                let held = self
+                    .here
+                    .listed
+                    .iter()
+                    .position(|listed| *listed == session)
+                    .and_then(|place| self.here.held.get(place).copied())
+                    .unwrap_or(Held::Empty);
+                self.enter(session, replay, true, Some(held), self.last);
                 self.release(waiting);
             }
             // What was typed for the session that did not open goes back to the composer, unsent.

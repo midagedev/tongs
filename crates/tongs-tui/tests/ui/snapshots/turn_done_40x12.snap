@@ -29,7 +29,7 @@ Here is the fix:
 ███████████░  88% warm
 8.8k reused · 1.2k re-read
 
-────────────────────────────────────────
+done in 4s ─────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline  10k ctx · 88% warm
 --
@@ -43,7 +43,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  1: [0..2) ash [2..3) code
  6: [0..11) accent [11..12) cold [14..17) bold [17..22) ash
  7: [4..11) ash [11..14) faint [14..18) cold [18..26) ash
- 9: [0..40) faint
+ 9: [0..10) ash [11..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [25..29) ash [29..32) faint [32..35) cold [35..40) ash
 
@@ -55,6 +55,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  1: [0..2) ash [2..3) code
  6: [0..11) accent [11..12) cold [14..17) bold [17..22) ash
  7: [4..11) ash [11..14) faint [14..18) cold [18..26) ash
- 9: [0..40) faint
+ 9: [0..10) ash [11..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [25..29) ash [29..32) faint [32..35) cold [35..40) ash

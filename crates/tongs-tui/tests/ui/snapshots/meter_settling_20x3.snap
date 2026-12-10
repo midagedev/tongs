@@ -6,7 +6,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 Updated the docs to
 say so.
 ████░░  61% warm
-────────────────────
+done in 0s ─────────
 ›
 --
 cursor (2, 2)
@@ -16,7 +16,7 @@ TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) accent [2..3) Rgb(255, 196, 107) [3..4) Rgb(255, 235, 200) [4..6) cold [8..11) hot+bold [11..16) accent
- 1: [0..20) faint
+ 1: [0..10) ash [11..20) faint
  2: [0..2) accent+bold
 
 == styles, light ==
@@ -24,5 +24,5 @@ TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) fain
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) accent [2..3) Rgb(156, 58, 0) [3..4) hot [4..6) cold [8..11) hot+bold [11..16) accent
- 1: [0..20) faint
+ 1: [0..10) ash [11..20) faint
  2: [0..2) accent+bold

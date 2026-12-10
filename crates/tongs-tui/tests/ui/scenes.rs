@@ -1,8 +1,8 @@
 //! Scripted sessions: the messages a runtime would send, with the clock the runtime would stamp.
 
 use tongs_tui::{
-    Ask, Key, KeyCode, Mono, MoveKind, Msg, NodeId, Price, SessionCard, SessionId, Stop, Tokens,
-    ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
+    Ask, Held, Key, KeyCode, Mono, MoveKind, Msg, NodeId, Price, SessionCard, SessionId, Stop,
+    Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
 };
 
 pub(crate) struct Script {
@@ -150,11 +150,18 @@ fn tree() -> TreeSnapshot {
     }
 }
 
+/// The opening of a new session: its tongs hold nothing.
 fn opened(s: &mut Script) -> &mut Script {
+    opened_holding(s, Held::Empty)
+}
+
+/// The opening of a reopened session, its tongs holding what the engine's state is.
+fn opened_holding(s: &mut Script, held: Held) -> &mut Script {
     s.ev(UiEvent::Opened {
         model: "qwen3.8-27b q4".to_owned(),
         engine: "bloomery".to_owned(),
         folder: "~/src/parser".to_owned(),
+        held,
     })
 }
 
@@ -199,6 +206,20 @@ pub(crate) fn idle() -> Vec<Msg> {
 pub(crate) fn header() -> Vec<Msg> {
     let mut s = Script::new();
     opened(&mut s).wait(400);
+    s.msgs
+}
+
+/// A reopened session the engine can continue at once.
+pub(crate) fn header_warm() -> Vec<Msg> {
+    let mut s = Script::new();
+    opened_holding(&mut s, Held::Warm).wait(400);
+    s.msgs
+}
+
+/// A reopened session the engine must read again.
+pub(crate) fn header_cold() -> Vec<Msg> {
+    let mut s = Script::new();
+    opened_holding(&mut s, Held::Cold).wait(400);
     s.msgs
 }
 
@@ -543,6 +564,8 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
     vec![
         ("idle", idle()),
         ("header", header()),
+        ("header_warm", header_warm()),
+        ("header_cold", header_cold()),
         ("typing_korean", typing_korean()),
         ("streaming_markdown", streaming_markdown()),
         ("thinking", thinking()),

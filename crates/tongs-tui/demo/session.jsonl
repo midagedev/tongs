@@ -1,4 +1,4 @@
-{"msg":"event","event":"opened","model":"qwen3.8-27b q4","engine":"bloomery","folder":"~/src/parser"}
+{"msg":"event","event":"opened","model":"qwen3.8-27b q4","engine":"bloomery","folder":"~/src/parser","held":"empty"}
 {"msg":"tick","at":80}
 {"msg":"tick","at":160}
 {"msg":"tick","at":240}

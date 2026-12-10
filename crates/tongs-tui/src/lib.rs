@@ -121,7 +121,7 @@ mod width;
 pub use buffer::{Buffer, Cell};
 pub use esc::{copy_to_clipboard, setup, teardown};
 pub use event::{
-    Ask, Mono, MoveKind, NodeId, Price, SessionCard, SessionId, Stop, Tokens, ToolOutcome,
+    Ask, Held, Mono, MoveKind, NodeId, Price, SessionCard, SessionId, Stop, Tokens, ToolOutcome,
     TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
 };
 pub use log::{LogError, decode, encode};

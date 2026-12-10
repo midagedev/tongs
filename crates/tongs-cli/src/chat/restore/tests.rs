@@ -14,7 +14,7 @@ use tongs_core::store::DirStore;
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
 use tongs_tui::{
-    Config, Depth, Mono, Motion, MoveKind, Msg, Stop, Theme, Tokens, ToolOutcome, UiEvent,
+    Config, Depth, Held, Mono, Motion, MoveKind, Msg, Stop, Theme, Tokens, ToolOutcome, UiEvent,
 };
 
 use super::{call_view, firsts, partial_end, replay, replay_entries};
@@ -73,6 +73,7 @@ fn drawn_in(tree: &tongs_core::tree::Tree, motion: Motion) -> String {
             model: "m".to_owned(),
             engine: "e".to_owned(),
             folder: "~/w".to_owned(),
+            held: Held::Empty,
         },
         home: None,
         replay,

@@ -317,11 +317,6 @@ pub(crate) fn chat(
     let (id, exit) = runtime.block_on(async {
         let engine = OpenAi::connect(config).await.map_err(Failure::Connect)?;
         let engine_id = engine.id().clone();
-        let opened = UiEvent::Opened {
-            model: engine_id.served_model.as_str().to_owned(),
-            engine: served_by(&engine_id.backend, &endpoint),
-            folder,
-        };
         let store = Arc::new(DirStore::new(&journal));
         let ids = RandomIds::new().map_err(Failure::Ids)?;
         let (asks_sent, asks) = mpsc::channel(ASKS);
@@ -348,6 +343,14 @@ pub(crate) fn chat(
         }
         let harness = Harness::new(harness).map_err(Failure::Config)?;
         let (session, replay, resumed) = start.begin(&harness, &engine_id, names, &work).await?;
+        // The tongs hold the reopened session's own price, the one its resume card says: a journal read, no request.
+        let held = tree::held_by(&session, resumed).map_err(Failure::Session)?;
+        let opened = UiEvent::Opened {
+            model: engine_id.served_model.as_str().to_owned(),
+            engine: served_by(&engine_id.backend, &endpoint),
+            folder,
+            held,
+        };
         let live = runtime::Live {
             opening: controller::Opening {
                 session: session.id(),

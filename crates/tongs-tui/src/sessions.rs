@@ -399,4 +399,51 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_opening_picture_reads_a_price_as_the_list_does() {
+        use crate::event::Held;
+        for (price, held, said) in [
+            (
+                Price {
+                    reread: Some(Tokens(0)),
+                    seconds: None,
+                },
+                Some(Held::Warm),
+                "the engine still holds it",
+            ),
+            (
+                Price {
+                    reread: Some(Tokens(18_000)),
+                    seconds: Some(8),
+                },
+                Some(Held::Cold),
+                "the engine re-reads",
+            ),
+            (
+                Price {
+                    reread: None,
+                    seconds: None,
+                },
+                None,
+                "price unknown",
+            ),
+        ] {
+            assert_eq!(
+                Held::of(price),
+                held,
+                "{price:?}: the opening reads the price as the list's footer does"
+            );
+            let card = SessionCard {
+                price,
+                ..card(1, "a session", 120, 0)
+            };
+            let rows = screen(&SessionsModel::new(vec![card]), 90, 12);
+            let footer = rows.last().cloned().unwrap_or_default();
+            assert!(
+                footer.contains(said),
+                "{price:?}: the list's footer says `{said}`: {footer:?}"
+            );
+        }
+    }
 }

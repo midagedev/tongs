@@ -13,9 +13,9 @@ use tongs_core::ids::RandomIds;
 use tongs_core::run::{Harness, HarnessConfig, Session, SessionError, SessionSpec, UserInput};
 use tongs_core::store::DirStore;
 use tongs_fake::{FakeServer, Profile, Reply};
-use tongs_tui::{Msg, Price, UiEvent};
+use tongs_tui::{Held, Msg, Price, UiEvent};
 
-use super::{Moved, Target, elsewhere, one_state, refreshed, resume_card, shown};
+use super::{Moved, Target, elsewhere, held_by, one_state, refreshed, resume_card, shown};
 
 /// A directory of its own under the system's temporary one, removed at the end.
 struct Dir(PathBuf);
@@ -386,5 +386,47 @@ async fn two_reads_with_a_run_between_them_are_refused_busy_and_two_without_one_
     assert!(
         matches!(one_state(&before, &after), Err(SessionError::Busy { .. })),
         "a run between the reads: refused busy, as a read that meets the run is"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_opening_picture_holds_what_the_resume_card_says_of_the_engine() {
+    for (name, reuse) in [
+        ("held-unpriced", None),
+        ("held-priced", Some("live-append:1")),
+    ] {
+        let dir = Dir::new(name);
+        let (session, _fake) = two_turns(&dir, reuse, &[]).await;
+        let view = session.tree().unwrap();
+        let prices = session.prices().unwrap();
+        let UiEvent::Resumed {
+            will_reread,
+            seconds,
+            ..
+        } = resume_card(&view, &prices)
+        else {
+            panic!("the resume card is a Resumed event");
+        };
+        assert_eq!(
+            held_by(&session, true).unwrap(),
+            Held::of(Price {
+                reread: will_reread,
+                seconds
+            })
+            .unwrap_or(Held::Empty),
+            "{name}: the picture and the card read one price, so they cannot disagree"
+        );
+    }
+    let dir = Dir::new("held-none");
+    let (session, _fake) = two_turns(&dir, None, &[]).await;
+    assert_eq!(
+        held_by(&session, true).unwrap(),
+        Held::Empty,
+        "no reuse fact: the engine's state is unknown, and the picture makes no claim about heat"
+    );
+    assert_eq!(
+        held_by(&session, false).unwrap(),
+        Held::Empty,
+        "a new session holds nothing, whatever its journal says"
     );
 }

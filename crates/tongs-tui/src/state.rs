@@ -19,7 +19,9 @@ use crate::cards::{
     reasoning_done, refusal_rows, resume_card, splash, stopped_line, switched_line, tool_done,
 };
 use crate::composer::{Composer, Outcome};
-use crate::event::{Mono, NodeId, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiVerdict};
+use crate::event::{
+    Held, Mono, NodeId, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiVerdict,
+};
 use crate::meter::meter_rows;
 use crate::msg::{Effect, Key, KeyCode, Msg};
 use crate::sessions::SessionsModel;
@@ -31,7 +33,7 @@ use crate::text::Line;
 use crate::tree::TreeModel;
 use crate::view::{needed, plan};
 pub(crate) use mode::{
-    Activity, Compose, Editing, Ember, Mode, Overlay, Reasoning, Run, RunningTool, Stage,
+    Activity, After, Compose, Editing, Ember, Mode, Overlay, Reasoning, Run, RunningTool, Stage,
 };
 use mode::{Asked, Ending, Finished, Keyed, Opened, Rule, Sent, Wanted};
 
@@ -214,7 +216,7 @@ impl State {
     }
 
     fn animating(&self) -> bool {
-        self.settle.is_some() || self.crumb_heat().is_some()
+        self.settle.is_some() || self.crumb_heat().is_some() || self.mode.cooling()
     }
 
     /// Milliseconds until the runtime should send the next [`Msg::Tick`], or `None` when nothing on screen changes with
@@ -322,14 +324,19 @@ impl State {
         self.last = Last::Card;
     }
 
-    /// Commits one-row cards; prose after them starts below a blank row.
-    fn push_cards(&mut self, lines: impl IntoIterator<Item = Line>) {
+    /// What comes before a one-row card: prose still open ends, with a blank row between it and the card.
+    fn row_follows(&mut self) {
         if self.last == Last::Prose {
             self.flush_stream();
             self.push_lines([Line::new()]);
         }
-        self.push_lines(lines);
         self.last = Last::Card;
+    }
+
+    /// Commits one-row cards; prose after them starts below a blank row.
+    fn push_cards(&mut self, lines: impl IntoIterator<Item = Line>) {
+        self.row_follows();
+        self.push_lines(lines);
     }
 
     /// Commits lines that bring their own spacing.
@@ -507,27 +514,38 @@ impl State {
         let (mode, started) = mem::take(&mut self.mode).tool_finished(id);
         self.mode = mode;
         let ran = !matches!(outcome, ToolOutcome::Rejected | ToolOutcome::NotRun);
-        let line = if let Some(tool) = started {
-            let time = match took_ms {
-                _ if !ran => Took::None,
-                Some(ms) => Took::Measured(ms),
-                None => Took::Clock(self.now.since(tool.since)),
-            };
-            let end = ToolEnd::Outcome(outcome);
-            let command = tool.command.as_deref();
-            tool_done(&tool.name, command, &end, time, self.cols, self.palette)
-        } else {
+        let Some(tool) = started else {
             let name = format!("tool #{id}");
-            tool_done(
+            let line = tool_done(
                 &name,
                 None,
                 &ToolEnd::Unknown,
                 Took::None,
                 self.cols,
                 self.palette,
-            )
+            );
+            self.push_cards([line]);
+            return;
         };
-        self.push_cards([line]);
+        let lasted = match took_ms {
+            _ if !ran => Took::None,
+            Some(ms) => Took::Measured(ms),
+            None => Took::Clock(self.now.since(tool.since)),
+        };
+        let end = ToolEnd::Outcome(outcome);
+        if end.succeeded() {
+            // The check lands hot and cools to its own colour; a mark that is not the check is not decorated.
+            self.row_follows();
+            self.settle(Settling::Landed {
+                name: tool.name,
+                command: tool.command,
+                took: lasted,
+            });
+        } else {
+            let command = tool.command.as_deref();
+            let line = tool_done(&tool.name, command, &end, lasted, self.cols, self.palette);
+            self.push_cards([line]);
+        }
     }
 
     /// A refusal ends the turn: the transcript gets it in its grammar, wrapped, where the person is already looking.
@@ -552,6 +570,7 @@ impl State {
                     since: _,
                     usage: _,
                     requests: _,
+                    source: _,
                 } = *finished;
                 self.end_live(reasoning, tools);
                 self.refusal_rows(read, reason, next_step);
@@ -598,6 +617,7 @@ impl State {
             }
             Ending::Ran(finished) => finished,
         };
+        let took = finished.done_in(stop, self.now);
         let Finished {
             wanted,
             since,
@@ -608,6 +628,7 @@ impl State {
             requests,
             read,
             answer,
+            source: _,
         } = *finished;
         self.end_live(reasoning, tools);
         let cut = match stop {
@@ -648,6 +669,12 @@ impl State {
         }
         self.last_answer = answer;
         self.mode = next;
+        // The turn ended well: the status rule says how long it took, its ember cooling into the words. Before the queue
+        // goes, so a message sent behind the turn starts the next one over it.
+        if let Some(took) = took {
+            let motion = self.motion;
+            self.step(|mode, now| mode.done(took, now, motion));
+        }
         match (stop, wanted) {
             (Stop::Cancelled, Wanted::Answer | Wanted::Stop)
             | (Stop::Done | Stop::Cut { .. }, Wanted::Stop) => {
@@ -756,10 +783,10 @@ impl State {
 
     /// Writes the session's opening: the drawing, or on a narrow terminal the one-row header. It does not move, so
     /// it is final at once.
-    fn open(&mut self, model: &str, engine: &str, folder: &str) {
+    fn open(&mut self, model: &str, engine: &str, folder: &str, held: Held) {
         self.commit_settle();
         let rows = if self.cols >= SPLASH_COLS {
-            splash(model, engine, folder, self.cols, self.palette)
+            splash(model, engine, folder, held, self.cols, self.palette)
         } else {
             vec![
                 header(model, engine, folder, self.cols, self.palette),
@@ -800,6 +827,7 @@ impl State {
                 model,
                 engine,
                 folder,
+                held,
             } => {
                 self.model = Some(model.clone());
                 // Another session opens in place of this one: an edit of this one's turn ends before its transcript
@@ -809,7 +837,7 @@ impl State {
                 self.step(|mode, _| mode.resumed());
                 self.tree = TreeModel::default();
                 self.crumb = Crumb::Cool;
-                self.open(&model, &engine, &folder);
+                self.open(&model, &engine, &folder, held);
             }
             UiEvent::SessionsListed { sessions } => {
                 return self.open_overlay(Overlay::Sessions(SessionsModel::new(sessions)));
@@ -1102,10 +1130,7 @@ impl State {
             Msg::Tick { at } => {
                 self.now = self.now.max(at);
                 self.crumb = self.crumb.tick(self.now);
-                match &mut self.mode {
-                    Mode::Running(run) => run.tick(self.now),
-                    Mode::Idle { .. } => {}
-                }
+                self.mode.tick(self.now);
                 if self
                     .settle
                     .as_ref()
@@ -1604,7 +1629,7 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .any(|r| r.starts_with("∙ waiting: approval (0s) ───")),
+                .any(|r| r.starts_with("◉ waiting: approval (0s) ───")),
             "and the status line says a decision is awaited (the card above says what): {rows:?}"
         );
         assert_eq!(
@@ -2559,6 +2584,7 @@ mod tests {
                 model: "qwen3.8-27b".to_owned(),
                 engine: "bloomery".to_owned(),
                 folder: "~/src/parser".to_owned(),
+                held: Held::Empty,
             },
         );
         let hint = |s: &State| screen(s).0.last().cloned().unwrap_or_default();
@@ -2791,6 +2817,7 @@ mod tests {
                 model: "m".to_owned(),
                 engine: "e".to_owned(),
                 folder: "f".to_owned(),
+                held: Held::Warm,
             },
         );
         assert_eq!(
@@ -4040,6 +4067,7 @@ mod tests {
                 model: "m".to_owned(),
                 engine: "e".to_owned(),
                 folder: "~/w".to_owned(),
+                held: Held::Empty,
             },
         );
         let (rows, _) = screen(&s);
@@ -4058,6 +4086,7 @@ mod tests {
             model: "m".to_owned(),
             engine: "e".to_owned(),
             folder: "~/w".to_owned(),
+            held: Held::Empty,
         }
     }
 

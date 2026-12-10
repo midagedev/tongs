@@ -11,6 +11,8 @@
 //!   turn that begins ends it; a past turn drawn again from the journal starts nothing, so [`Source::Restored`] holds
 //!   the edit until that turn is drawn;
 //! - a fork rule owed its echo by a turn that was only drawn again: [`Echo`] lives in [`Source::Live`];
+//! - what the status rule says of the turn that ended well, and the ember cooling into it: [`After`] lives in
+//!   [`Mode::Idle`], so nothing of it exists while a turn runs, and a turn, an edit or another session ends it;
 //! - a wait, a stop and a card at once: a free turn is at one [`Stage`], and a card is the other [`Activity`];
 //! - the tree or the session list over a card, or a card's whole view without the card: [`Activity::Deciding`] holds
 //!   the card with its [`CardView`] and has no [`Overlay`].
@@ -30,9 +32,10 @@ use std::mem;
 use super::Reuse;
 use crate::approval::{Approval, CardView, Response};
 use crate::cards::MoveRead;
-use crate::event::{Mono, NodeId, Price, Tokens, WaitKind};
+use crate::event::{Mono, NodeId, Price, Stop, Tokens, WaitKind};
 use crate::msg::{Effect, Key, KeyCode};
 use crate::sessions::SessionsModel;
+use crate::status::{COOL_TICKS, Motion, Pulse, TICK_MS};
 use crate::stream::Stream;
 use crate::style::Palette;
 use crate::tree::TreeModel;
@@ -46,17 +49,90 @@ pub(crate) enum Mode {
         compose: Compose,
         /// The overlay up over the screen.
         overlay: Overlay,
+        /// What the status rule says of the turn that ended last. It is only ever set under [`Compose::Message`]: an
+        /// edit begins by ending it ([`Mode::branch`]).
+        after: After,
     },
     /// A turn runs.
     Running(Box<Run>),
 }
 
 impl Default for Mode {
-    /// The first frame's mode: nothing runs, nothing is open.
+    /// The first frame's mode: nothing runs, nothing is open, nothing has ended.
     fn default() -> Mode {
         Mode::Idle {
             compose: Compose::Message,
             overlay: Overlay::Closed,
+            after: After::Nothing,
+        }
+    }
+}
+
+/// What the status rule says of the turn that ended last, while no turn runs.
+///
+/// A turn that ended well leaves `done in <took>` at the rule's left end, and under full motion its ember first cools
+/// in that cell: a named state holding the instant it began, read against the clock like [`super::Crumb`], so the view
+/// is a function of the state and the time and the clock stops once the cooling is over ([`Mode::cooling`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum After {
+    /// Nothing: no turn has ended well in this session since a turn, an edit or another session ended what it left.
+    Nothing,
+    /// A turn took `took` ms and ended well at `since`; its ember cools in the rule's first cell for [`COOL_TICKS`]
+    /// ticks, then the rule says `done in <took>`.
+    Cooling {
+        /// How long the turn took, from its start to its end on the clock.
+        took: u64,
+        /// When it ended.
+        since: Mono,
+    },
+    /// The same turn once the ember has cooled, or at once with reduced motion.
+    Done {
+        /// How long the turn took.
+        took: u64,
+    },
+}
+
+impl After {
+    /// A turn that took `took` ms ended well at `now`: it cools first under full motion; reduced motion shows the end
+    /// state at once.
+    fn ended(took: u64, now: Mono, motion: Motion) -> After {
+        match motion {
+            Motion::Full => After::Cooling { took, since: now },
+            Motion::Reduced => After::Done { took },
+        }
+    }
+
+    /// The clock reads `now`: the cooling is over once it has lasted its ticks.
+    fn tick(self, now: Mono) -> After {
+        match self {
+            After::Cooling { took, since } if now.since(since) / TICK_MS >= COOL_TICKS => {
+                After::Done { took }
+            }
+            kept @ (After::Nothing | After::Cooling { .. } | After::Done { .. }) => kept,
+        }
+    }
+
+    /// The ticks the ember has cooled as of `now`, while it cools.
+    pub(crate) fn cooled(self, now: Mono) -> Option<u64> {
+        match self {
+            After::Cooling { since, .. } => Some(now.since(since) / TICK_MS),
+            After::Nothing | After::Done { .. } => None,
+        }
+    }
+
+    /// Whether the ember is cooling.
+    pub(crate) const fn is_cooling(self) -> bool {
+        match self {
+            After::Cooling { .. } => true,
+            After::Nothing | After::Done { .. } => false,
+        }
+    }
+
+    /// How long the turn that ended well took, once its ember is cooled or while it cools.
+    pub(crate) fn took(self) -> Option<u64> {
+        match self {
+            After::Cooling { took, .. } | After::Done { took } => Some(took),
+            After::Nothing => None,
         }
     }
 }
@@ -236,6 +312,14 @@ impl Run {
         match &self.activity {
             Activity::Deciding { card, view } => Some((card, *view)),
             Activity::Free { .. } => None,
+        }
+    }
+
+    /// Whose turn it is: the person's while a tool call's card waits for their decision, the machine's otherwise.
+    pub(crate) const fn pulse(&self) -> Pulse {
+        match &self.activity {
+            Activity::Deciding { .. } => Pulse::Held,
+            Activity::Free { .. } => Pulse::Breathing,
         }
     }
 
@@ -701,6 +785,22 @@ pub(crate) struct Finished {
     pub(crate) requests: u32,
     pub(crate) read: Option<MoveRead>,
     pub(crate) answer: String,
+    pub(crate) source: Source,
+}
+
+impl Finished {
+    /// How long the turn took, to say on the status rule: only for a turn the core ended done, and that ran now. A turn
+    /// cut short or stopped has its own line, a refusal is no end at all, and one drawn again from the journal has no
+    /// clock the person waited on.
+    pub(crate) fn done_in(&self, stop: &Stop, now: Mono) -> Option<u64> {
+        match (stop, self.source) {
+            (Stop::Done, Source::Live { .. }) => Some(now.since(self.since)),
+            (Stop::Done, Source::Restored { .. })
+            | (Stop::Cancelled | Stop::Cut { .. }, Source::Live { .. } | Source::Restored { .. }) => {
+                None
+            }
+        }
+    }
 }
 
 /// What the person's send did.
@@ -718,14 +818,17 @@ impl Mode {
         Mode::Idle {
             compose: Compose::Message,
             overlay,
+            after: After::Nothing,
         }
     }
 
-    /// The person starts editing an earlier turn's message from the tree: the tree closes.
+    /// The person starts editing an earlier turn's message from the tree: the tree closes, and what the status rule
+    /// said of the turn before goes, for the rule says what the edit is.
     pub(crate) const fn branch(editing: Editing) -> Mode {
         Mode::Idle {
             compose: Compose::Branch(editing),
             overlay: Overlay::Closed,
+            after: After::Nothing,
         }
     }
 
@@ -737,6 +840,7 @@ impl Mode {
             Mode::Idle {
                 compose: Compose::Message | Compose::Branch(_),
                 overlay,
+                after: _,
             } => Box::new(Run::new(
                 now,
                 overlay,
@@ -757,7 +861,11 @@ impl Mode {
     /// on, as any turn-scoped event is.
     pub(crate) fn restore(self, now: Mono) -> Mode {
         match self {
-            Mode::Idle { compose, overlay } => Mode::Running(Box::new(Run::new(
+            Mode::Idle {
+                compose,
+                overlay,
+                after: _,
+            } => Mode::Running(Box::new(Run::new(
                 now,
                 overlay,
                 Source::Restored { compose },
@@ -771,7 +879,11 @@ impl Mode {
     /// runs the text is queued behind it.
     pub(crate) fn submit(self, text: &str, now: Mono) -> (Mode, Sent) {
         match self {
-            Mode::Idle { compose, overlay } => {
+            Mode::Idle {
+                compose,
+                overlay,
+                after: _,
+            } => {
                 let echo = match compose {
                     Compose::Message => Echo::Settled,
                     Compose::Branch(editing) => Echo::Owed {
@@ -799,15 +911,35 @@ impl Mode {
         palette: Palette,
     ) -> (Mode, Keyed) {
         match self {
-            Mode::Idle { compose, overlay } => match overlay.key(tree, key) {
-                (overlay, Browsed::Composer) => (Mode::Idle { compose, overlay }, Keyed::Composer),
-                (overlay, Browsed::Effects(effects)) => {
-                    (Mode::Idle { compose, overlay }, Keyed::Effects(effects))
-                }
+            Mode::Idle {
+                compose,
+                overlay,
+                after,
+            } => match overlay.key(tree, key) {
+                (overlay, Browsed::Composer) => (
+                    Mode::Idle {
+                        compose,
+                        overlay,
+                        after,
+                    },
+                    Keyed::Composer,
+                ),
+                (overlay, Browsed::Effects(effects)) => (
+                    Mode::Idle {
+                        compose,
+                        overlay,
+                        after,
+                    },
+                    Keyed::Effects(effects),
+                ),
                 (overlay, Browsed::Edit) => match Editing::selected(tree) {
                     Some((editing, prompt)) => (Mode::branch(editing), Keyed::Edit { prompt }),
                     None => (
-                        Mode::Idle { compose, overlay },
+                        Mode::Idle {
+                            compose,
+                            overlay,
+                            after,
+                        },
                         Keyed::Effects(vec![Effect::Bell]),
                     ),
                 },
@@ -909,7 +1041,15 @@ impl Mode {
             Mode::Idle {
                 compose,
                 overlay: _,
-            } => (Mode::Idle { compose, overlay }, Opened::Open),
+                after,
+            } => (
+                Mode::Idle {
+                    compose,
+                    overlay,
+                    after,
+                },
+                Opened::Open,
+            ),
             Mode::Running(mut run) => {
                 let (activity, opened) = mem::take(&mut run.activity).open(overlay);
                 run.activity = activity;
@@ -924,6 +1064,7 @@ impl Mode {
             Mode::Idle {
                 compose: Compose::Message | Compose::Branch(_),
                 overlay,
+                after: _,
             } => Mode::idle(overlay),
             running @ Mode::Running(_) => running,
         }
@@ -972,6 +1113,7 @@ impl Mode {
                 let idle = Mode::Idle {
                     compose: source.compose(),
                     overlay: activity.into_overlay(),
+                    after: After::Nothing,
                 };
                 let finished = Finished {
                     wanted,
@@ -983,9 +1125,48 @@ impl Mode {
                     requests,
                     read,
                     answer,
+                    source,
                 };
                 (idle, Ending::Ran(Box::new(finished)))
             }
+        }
+    }
+
+    /// A turn that took `took` ms ended well at `now`: the status rule says so, and under full motion the ember cools
+    /// into it first. Only an idle composer that is not editing says it: a turn that began since, or an edit, has the
+    /// rule's words.
+    pub(crate) fn done(self, took: u64, now: Mono, motion: Motion) -> Mode {
+        match self {
+            Mode::Idle {
+                compose: Compose::Message,
+                overlay,
+                after: _,
+            } => Mode::Idle {
+                compose: Compose::Message,
+                overlay,
+                after: After::ended(took, now, motion),
+            },
+            kept @ (Mode::Idle {
+                compose: Compose::Branch(_),
+                ..
+            }
+            | Mode::Running(_)) => kept,
+        }
+    }
+
+    /// The clock reads `now`: a turn's cooling ember has cooled a step, or all the way.
+    pub(crate) fn tick(&mut self, now: Mono) {
+        match self {
+            Mode::Running(run) => run.tick(now),
+            Mode::Idle { after, .. } => *after = after.tick(now),
+        }
+    }
+
+    /// Whether an ember cools on the status rule: the clock runs until it has.
+    pub(crate) const fn cooling(&self) -> bool {
+        match self {
+            Mode::Idle { after, .. } => after.is_cooling(),
+            Mode::Running(_) => false,
         }
     }
 
@@ -1084,6 +1265,7 @@ mod tests {
         let mode = Mode::Idle {
             compose: Compose::Branch(editing()),
             overlay: Overlay::Tree,
+            after: After::Nothing,
         }
         .begin(Mono(5));
         assert!(
@@ -1117,6 +1299,7 @@ mod tests {
         let restored = Mode::Idle {
             compose: Compose::Branch(editing()),
             overlay: Overlay::Closed,
+            after: After::Nothing,
         }
         .restore(Mono(5))
         .text("an old answer", Mono(6));
@@ -1225,6 +1408,7 @@ mod tests {
         let (mode, asked) = Mode::Idle {
             compose: Compose::Message,
             overlay: Overlay::Tree,
+            after: After::Nothing,
         }
         .begin(Mono(0))
         .ask(card(1), Mono(0));
@@ -1434,7 +1618,8 @@ mod tests {
                 mode,
                 Mode::Idle {
                     compose: Compose::Message,
-                    overlay: Overlay::Closed
+                    overlay: Overlay::Closed,
+                    after: After::Nothing,
                 }
             ),
             "the edit was this session's: {mode:?}"
@@ -1444,5 +1629,141 @@ mod tests {
             Rule::Draw,
             "a fork in the other session is its own, drawn"
         );
+    }
+
+    /// The `After` of a mode that is idle.
+    fn after_of(mode: &Mode) -> Option<After> {
+        match mode {
+            Mode::Idle { after, .. } => Some(*after),
+            Mode::Running(_) => None,
+        }
+    }
+
+    #[test]
+    fn a_turn_that_ended_well_cools_for_its_ticks_and_is_then_done_for_good() {
+        let ended = || Mode::default().done(14_000, Mono(14_000), Motion::Full);
+        let mut mode = ended();
+        let cooled = |mode: &Mode, ms| after_of(mode).and_then(|a| a.cooled(Mono(ms)));
+        assert_eq!(
+            after_of(&mode),
+            Some(After::Cooling {
+                took: 14_000,
+                since: Mono(14_000)
+            }),
+            "under full motion the ember cools first"
+        );
+        assert!(mode.cooling(), "and a clock is owed while it does");
+        for (ms, ticks) in [(14_000, 0), (14_079, 0), (14_080, 1), (14_319, 3)] {
+            mode.tick(Mono(ms));
+            assert_eq!(
+                (cooled(&mode, ms), mode.cooling()),
+                (Some(ticks), true),
+                "{ms} ms: {ticks} ticks in, still cooling"
+            );
+        }
+        mode.tick(Mono(14_320));
+        assert_eq!(
+            (after_of(&mode), mode.cooling()),
+            (Some(After::Done { took: 14_000 }), false),
+            "the {COOL_TICKS}th tick ends it, and the clock is no longer owed"
+        );
+        mode.tick(Mono(99_000));
+        assert_eq!(
+            after_of(&mode),
+            Some(After::Done { took: 14_000 }),
+            "a later reading changes nothing"
+        );
+        let mut late = ended();
+        late.tick(Mono(60_000));
+        assert_eq!(
+            after_of(&late),
+            Some(After::Done { took: 14_000 }),
+            "a first reading long after the end (a closed overlay held the clock) is the settled state, not a cooling frame"
+        );
+    }
+
+    #[test]
+    fn reduced_motion_is_done_at_once_and_owes_no_clock() {
+        let mode = Mode::default().done(3_000, Mono(3_000), Motion::Reduced);
+        assert_eq!(after_of(&mode), Some(After::Done { took: 3_000 }));
+        assert!(!mode.cooling(), "nothing moves");
+    }
+
+    #[test]
+    fn only_an_idle_composer_that_is_not_editing_says_how_long_a_turn_took() {
+        let edit = Mode::branch(editing()).done(1_000, Mono(1_000), Motion::Full);
+        assert_eq!(
+            after_of(&edit),
+            Some(After::Nothing),
+            "an edit has the rule's words"
+        );
+        let run = running().done(1_000, Mono(1_000), Motion::Full);
+        assert!(
+            matches!(run, Mode::Running(_)),
+            "a turn that began has them too: {run:?}"
+        );
+    }
+
+    #[test]
+    fn what_ends_what_the_rule_said_of_the_last_turn() {
+        let said = || Mode::default().done(5_000, Mono(5_000), Motion::Reduced);
+        for (what, mode) in [
+            ("a new turn", said().begin(Mono(6_000))),
+            ("an edit's end", said().without_edit()),
+            ("another session", said().resumed()),
+        ] {
+            assert_ne!(
+                after_of(&mode),
+                Some(After::Done { took: 5_000 }),
+                "{what} leaves no `done in` behind it: {mode:?}"
+            );
+        }
+        assert_eq!(
+            after_of(&key(said(), Key::char('a')).0),
+            Some(After::Done { took: 5_000 }),
+            "typing is not an end: the words stay while the person writes the next message"
+        );
+    }
+
+    fn finished_of(source: Source) -> Finished {
+        let Mode::Running(mut run) = Mode::default().begin(Mono(1_000)) else {
+            panic!("a turn begins running");
+        };
+        run.source = source;
+        let (_, ending) = Mode::Running(run).end();
+        match ending {
+            Ending::Ran(finished) => *finished,
+            Ending::Nothing => panic!("a running turn ends in a Finished"),
+        }
+    }
+
+    #[test]
+    fn only_a_live_turn_the_core_ended_done_has_a_time_to_say() {
+        let live = Source::Live {
+            echo: Echo::Settled,
+        };
+        let restored = Source::Restored {
+            compose: Compose::Message,
+        };
+        let cut = Stop::Cut {
+            why: "length".to_owned(),
+        };
+        assert_eq!(
+            finished_of(live).done_in(&Stop::Done, Mono(15_000)),
+            Some(14_000),
+            "a live turn's own wall time"
+        );
+        for (what, stop, source) in [
+            ("a stopped turn", Stop::Cancelled, live),
+            ("a cut turn", cut.clone(), live),
+            ("a restored turn", Stop::Done, restored),
+            ("a restored cut turn", cut, restored),
+        ] {
+            assert_eq!(
+                finished_of(source).done_in(&stop, Mono(15_000)),
+                None,
+                "{what} says nothing of how long it took"
+            );
+        }
     }
 }

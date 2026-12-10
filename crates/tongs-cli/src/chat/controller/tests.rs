@@ -14,8 +14,9 @@ use tongs_core::run::{Price, RunError, SessionError, Stop};
 use tongs_core::tools::Decision;
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::{
-    Config, Depth, Key, KeyCode, Mods, Mono, Motion, Msg, NodeId, Price as TreePrice, SessionCard,
-    SessionId as CardId, Stop as UiStop, Theme, Tokens, TreeNode, TreeSnapshot, UiEvent,
+    Config, Depth, Held, Key, KeyCode, Mods, Mono, Motion, Msg, NodeId, Price as TreePrice,
+    SessionCard, SessionId as CardId, Stop as UiStop, Theme, Tokens, TreeNode, TreeSnapshot,
+    UiEvent,
 };
 
 use super::{Action, Controller, FRAME_MS, Finish, Opening};
@@ -669,6 +670,7 @@ fn opening(resumed: bool) -> Opening {
             model: "m".into(),
             engine: "fake".into(),
             folder: "~/w".into(),
+            held: Held::Empty,
         },
         home: None,
         replay: Replay::default(),
@@ -1379,6 +1381,24 @@ impl Rig {
         match actions.as_slice() {
             [Action::List { current, sent }] => (*current, *sent),
             other => panic!("Ctrl-O reads the list: {other:?}"),
+        }
+    }
+
+    /// The list of one session priced `reread` lands, and Enter on its card asks to open that session.
+    fn pick_priced(&mut self, reread: Option<u64>) -> SessionId {
+        let mut listing = listing_of(&[2]);
+        for card in &mut listing.cards {
+            card.price = TreePrice {
+                reread: reread.map(Tokens),
+                seconds: None,
+            };
+        }
+        self.chat.listed(Ok(listing));
+        self.key(Key::plain(KeyCode::Enter));
+        let actions = self.chat.actions();
+        match actions.as_slice() {
+            [Action::Open { session }] => *session,
+            other => panic!("Enter opens the card's session: {other:?}"),
         }
     }
 
@@ -3461,4 +3481,56 @@ fn a_tree_whose_first_read_failed_shows_why_and_an_empty_one_says_it_is_read() {
     let actions = rig.chat.actions();
     assert!(!acts(&actions) && !rang(&actions), "{actions:?}");
     assert!(!rig.draw().contains("reading the tree…"), "closed");
+}
+
+/// What the tongs hold in the last header on `text`: the four cells right of the jaws' pivot on its middle row.
+fn billet(text: &str) -> String {
+    text.lines()
+        .rev()
+        .find(|line| line.contains('╳'))
+        .map(|line| line.chars().skip(9).take(4).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_tongs_hold_what_the_session_s_card_said_of_the_engine_where_the_chat_opens_another() {
+    for (reread, held) in [(Some(0), "████"), (Some(18_000), "░░░░"), (None, "    ")]
+    {
+        let mut rig = Rig::with_tree(Shown::default());
+        assert_eq!(
+            billet(&rig.draw()),
+            "    ",
+            "the chat's own header holds what its opening said: a new session holds nothing"
+        );
+        rig.list();
+        let chosen = rig.pick_priced(reread);
+        rig.chat.opened(Ok((chosen, Replay::default())));
+        rig.chat.actions();
+        assert_eq!(
+            billet(&rig.draw()),
+            held,
+            "the session opened from a list card priced {reread:?}: its header says what the card said"
+        );
+    }
+}
+
+#[test]
+fn a_chat_that_starts_on_a_reopened_session_draws_the_tongs_as_its_opening_says() {
+    for (held, billet_of) in [(Held::Warm, "████"), (Held::Cold, "░░░░")] {
+        let mut rig = Rig::new();
+        let mut opening = opening(true);
+        opening.opened = UiEvent::Opened {
+            model: "m".into(),
+            engine: "fake".into(),
+            folder: "~/w".into(),
+            held,
+        };
+        rig.chat.open(opening);
+        rig.chat.actions();
+        assert_eq!(
+            billet(&rig.draw()),
+            billet_of,
+            "{held:?}: the first header holds what the start worked out for the session it reopened"
+        );
+    }
 }

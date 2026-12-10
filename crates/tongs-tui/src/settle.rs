@@ -6,8 +6,8 @@
 //! in its end state, so the order of the transcript never depends on timing. With reduced motion nothing waits: the
 //! end state is committed at once.
 
-use crate::cards::{MoveRead, move_read_row};
-use crate::event::{Mono, Tokens, UiVerdict};
+use crate::cards::{MoveRead, Took, ToolEnd, move_read_row, tool_row};
+use crate::event::{Mono, Tokens, ToolOutcome, UiVerdict};
 use crate::meter::{SETTLE_TICKS, meter_frame, meter_rows};
 use crate::status::TICK_MS;
 use crate::style::Palette;
@@ -18,9 +18,20 @@ use crate::text::Line;
 /// final value and never counts up again.
 pub const SETTLE_MS: u64 = SETTLE_TICKS * TICK_MS;
 
+/// The steps of the heat scale a landed check passes through, one a tick: white-hot on the tick it lands, one step
+/// down on the next, then its own role for good.
+const LANDED_HEAT: [u8; 2] = [6, 5];
+
 /// What is settling.
 #[derive(Debug)]
 pub(crate) enum Settling {
+    /// The row of a tool call that ran and succeeded: its check lands hot and cools to its own role. A call that failed
+    /// or did not run is not decorated, so it is never one of these.
+    Landed {
+        name: String,
+        command: Option<String>,
+        took: Took,
+    },
     /// A turn's reuse meter: the bar fills, the percentage counts up.
     Meter {
         reused: Tokens,
@@ -50,6 +61,7 @@ impl Settle {
     fn length(&self) -> u64 {
         match self.what {
             Settling::Meter { .. } => SETTLE_TICKS,
+            Settling::Landed { .. } => u64::try_from(LANDED_HEAT.len()).unwrap_or(u64::MAX),
         }
     }
 
@@ -64,6 +76,26 @@ impl Settle {
             .map(|now| self.ticks(now))
             .filter(|tick| *tick < self.length());
         match &self.what {
+            Settling::Landed {
+                name,
+                command,
+                took,
+            } => {
+                let mark = tick
+                    .and_then(|tick| usize::try_from(tick).ok())
+                    .and_then(|tick| LANDED_HEAT.get(tick))
+                    .map(|heat| palette.heat(*heat));
+                let end = ToolEnd::Outcome(ToolOutcome::Done { exit: None });
+                vec![tool_row(
+                    name,
+                    command.as_deref(),
+                    &end,
+                    *took,
+                    mark,
+                    width,
+                    palette,
+                )]
+            }
             Settling::Meter {
                 reused,
                 reread,

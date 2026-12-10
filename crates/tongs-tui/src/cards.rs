@@ -4,7 +4,7 @@
 //! function of its facts and a width; at every width it shrinks in whole pieces and keeps what a person needs (the
 //! exit code, the turn number).
 
-use crate::event::{MoveKind, Price, Tokens, ToolOutcome};
+use crate::event::{Held, MoveKind, Price, Tokens, ToolOutcome};
 use crate::meter::{at_most, format_tokens};
 use crate::status::elapsed;
 use crate::style::{EMBER_HEAT, Palette, Role, Style};
@@ -67,8 +67,9 @@ pub(crate) const SPLASH_COLS: u16 = 40;
 const SPLASH_ROWS: usize = 5;
 /// The tongs: two handles that cross at the rivet, and the jaws.
 const TONGS: [&str; 3] = [" ─────╲ ╱──", "       ╳", " ─────╱ ╲──"];
-/// The billet the jaws hold: its row of the drawing, its first column, its cells.
-const BILLET: (usize, usize, &str) = (2, 9, "████");
+/// Where the billet sits in the drawing: its row and its first column. Its cells, and the role they are drawn in, are
+/// what the tongs [`Held`].
+const BILLET: (usize, usize) = (2, 9);
 /// The wordmark's first column, and under it the row that says what serves the session.
 const WORD_COL: usize = 16;
 /// The wordmark's letters, each two rows of half blocks.
@@ -79,13 +80,15 @@ const LETTERS: [[&str; 2]; 5] = [
     ["█▀▀", "█▄█"],
     ["█▀", "▄█"],
 ];
-/// The session's opening on a terminal of [`SPLASH_COLS`] or more: tongs that hold a billet at the ember's heat, the
-/// wordmark beside them and under it what serves the session (`<model> · <engine> · <folder>`, pieces dropping from
-/// the right). It does not move: it is drawn once, final.
+/// The session's opening on a terminal of [`SPLASH_COLS`] or more: tongs and what they `held` (nothing for a new
+/// session, a billet at the ember's heat for a reopened one the engine can continue at once, a shaded billet in the
+/// cold role for one it must read again), the wordmark beside them and under it what serves the session (`<model> ·
+/// <engine> · <folder>`, pieces dropping from the right). It does not move: it is drawn once, final.
 pub(crate) fn splash(
     model: &str,
     engine: &str,
     folder: &str,
+    held: Held,
     width: u16,
     palette: Palette,
 ) -> Vec<Line> {
@@ -109,9 +112,17 @@ pub(crate) fn splash(
         }
     }
     let ember = palette.heat(EMBER_HEAT);
-    let (billet_row, billet_col, billet) = BILLET;
-    for (offset, cell) in billet.chars().enumerate() {
-        put(billet_row, billet_col + offset, cell, ember);
+    let (billet_row, billet_col) = BILLET;
+    // An empty pair of tongs draws no billet at all: the jaws are what is there.
+    let billet = match held {
+        Held::Empty => None,
+        Held::Warm => Some(("████", ember)),
+        Held::Cold => Some(("░░░░", steel)),
+    };
+    if let Some((cells, style)) = billet {
+        for (offset, cell) in cells.chars().enumerate() {
+            put(billet_row, billet_col + offset, cell, style);
+        }
     }
     let mut col = WORD_COL;
     for rows in LETTERS {
@@ -560,6 +571,13 @@ impl Took {
     }
 }
 
+impl ToolEnd {
+    /// Whether the row's mark is the check: only a call that ran and succeeded gets it.
+    pub(crate) fn succeeded(&self) -> bool {
+        tool_end_marks(self).1 == Role::Ok
+    }
+}
+
 /// A finished tool call: `✓ shell cargo test  3s`, `✗ shell cargo test  exit 101  3s`, `⊘ shell rm -rf /  rejected`.
 /// Only a call that ran and succeeded gets the check; each other ending has its own glyph and colour. The command is
 /// cut to fit; the outcome and the time are not.
@@ -568,6 +586,19 @@ pub(crate) fn tool_done(
     command: Option<&str>,
     end: &ToolEnd,
     took: Took,
+    width: u16,
+    palette: Palette,
+) -> Line {
+    tool_row(name, command, end, took, None, width, palette)
+}
+
+/// [`tool_done`] with the mark drawn in `mark` instead of in its role's style, for the ticks a check lands hot.
+pub(crate) fn tool_row(
+    name: &str,
+    command: Option<&str>,
+    end: &ToolEnd,
+    took: Took,
+    mark: Option<Style>,
     width: u16,
     palette: Palette,
 ) -> Line {
@@ -594,7 +625,7 @@ pub(crate) fn tool_done(
     };
     let name = Line::styled(name, palette.style(Role::Text).bold())
         .truncated(width.saturating_sub(glyph_w + display_width(&tail)));
-    let mut line = Line::styled(glyph, palette.style(role));
+    let mut line = Line::styled(glyph, mark.unwrap_or_else(|| palette.style(role)));
     line.append(&name);
     if let Some(command) = command {
         let room = width.saturating_sub(line.width() + display_width(&tail) + 1);
@@ -636,6 +667,7 @@ pub(crate) fn reasoning_done(
 mod tests {
     use super::*;
     use crate::style::{Depth, Theme};
+    use crate::text::Span;
 
     fn palette() -> Palette {
         Palette::new(Theme::Dark, Depth::TrueColor)
@@ -740,7 +772,16 @@ mod tests {
 
     #[test]
     fn the_opening_draws_tongs_a_billet_and_the_wordmark() {
-        let at = |w| splash("qwen3.8-27b", "bloomery", "~/src/parser", w, palette());
+        let at = |w| {
+            splash(
+                "qwen3.8-27b",
+                "bloomery",
+                "~/src/parser",
+                Held::Warm,
+                w,
+                palette(),
+            )
+        };
         let plain = |rows: &[Line]| rows.iter().map(Line::plain).collect::<Vec<_>>();
         assert_eq!(
             plain(&at(80)),
@@ -762,6 +803,69 @@ mod tests {
             for row in at(width) {
                 assert!(row.width() <= width, "width {width}: every row fits");
             }
+        }
+    }
+
+    #[test]
+    fn the_tongs_show_what_they_hold_in_text_and_in_the_role() {
+        let at = |held| {
+            splash(
+                "qwen3.8-27b",
+                "bloomery",
+                "~/src/parser",
+                held,
+                80,
+                palette(),
+            )
+        };
+        let middle = |held| at(held).get(2).cloned().unwrap_or_default();
+        assert_eq!(
+            middle(Held::Empty).plain(),
+            "       ╳         █  █▄█ █ ▀█ █▄█ ▄█",
+            "a new session's tongs hold nothing: the billet's cells are blank"
+        );
+        assert_eq!(
+            middle(Held::Warm).plain(),
+            "       ╳ ████    █  █▄█ █ ▀█ █▄█ ▄█",
+            "a warm session's tongs hold the billet"
+        );
+        assert_eq!(
+            middle(Held::Cold).plain(),
+            "       ╳ ░░░░    █  █▄█ █ ▀█ █▄█ ▄█",
+            "a cold session's tongs hold a shaded billet"
+        );
+        let style_of = |held, text: &str| {
+            middle(held)
+                .spans()
+                .iter()
+                .find(|span| span.text().contains(text))
+                .map(Span::style)
+        };
+        assert_eq!(
+            style_of(Held::Warm, "█"),
+            Some(palette().heat(EMBER_HEAT)),
+            "the warm billet is at the ember's heat"
+        );
+        assert_eq!(
+            style_of(Held::Cold, "░"),
+            Some(palette().style(Role::Cold)),
+            "the cold billet is in the cold role"
+        );
+        let plain = |held| at(held).iter().map(Line::plain).collect::<Vec<_>>();
+        assert!(
+            plain(Held::Empty) != plain(Held::Warm)
+                && plain(Held::Warm) != plain(Held::Cold)
+                && plain(Held::Empty) != plain(Held::Cold),
+            "colour is not what tells the three apart: their plain text differs"
+        );
+        for held in [Held::Empty, Held::Warm, Held::Cold] {
+            let rows = |w| splash("m", "e", "f", held, w, palette());
+            assert!(
+                rows(SPLASH_COLS)
+                    .iter()
+                    .all(|row| row.width() <= SPLASH_COLS),
+                "{held:?}: the drawing fits the narrowest terminal that gets it"
+            );
         }
     }
 

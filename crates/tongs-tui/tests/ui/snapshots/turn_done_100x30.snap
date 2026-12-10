@@ -28,7 +28,7 @@ Here is the fix:
 
 
 
-────────────────────────────────────────────────────────────────────────────────────────────────────
+done in 4s ─────────────────────────────────────────────────────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions                                        10k ctx · 88% warm
 --
@@ -51,7 +51,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 16: [0..2) ash [2..15) code
 17: [0..2) ash [2..3) code
 21: [0..18) accent [18..20) cold [22..25) bold [25..30) ash [30..33) faint [37..44) ash [44..47) faint [47..51) cold [51..59) ash [59..62) faint [62..75) cold
-27: [0..100) faint
+27: [0..10) ash [11..100) faint
 28: [0..2) accent+bold
 29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [85..89) ash [89..92) faint [92..95) cold [95..100) ash
 
@@ -72,6 +72,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 16: [0..2) ash [2..15) code
 17: [0..2) ash [2..3) code
 21: [0..18) accent [18..20) cold [22..25) bold [25..30) ash [30..33) faint [37..44) ash [44..47) faint [47..51) cold [51..59) ash [59..62) faint [62..75) cold
-27: [0..100) faint
+27: [0..10) ash [11..100) faint
 28: [0..2) accent+bold
 29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [85..89) ash [89..92) faint [92..95) cold [95..100) ash

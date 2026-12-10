@@ -23,11 +23,11 @@ use crate::meter::{at_most, format_tokens, percent_warm};
 use crate::present::Frame;
 use crate::sessions::{SessionsModel, hints};
 use crate::state::{
-    Activity, Compose, Editing, Ember, Mode, Overlay, Run, RunningTool, Stage, State,
+    Activity, After, Compose, Editing, Ember, Mode, Overlay, Run, RunningTool, Stage, State,
 };
 use crate::status::{
-    Awaited, Motion, Shown, elapsed, ember, right_room, rule_glow, status_rule, thinking_line,
-    wait_line, working_line,
+    Awaited, Motion, Pulse, Shown, cooling, done_line, elapsed, ember, right_room, rule_glow,
+    status_rule, thinking_line, wait_line, working_line,
 };
 use crate::style::{Role, Style};
 use crate::text::{Line, first_fitting};
@@ -151,8 +151,9 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
         } => return Some(editing_line(state, *editing, width)),
         Mode::Idle {
             compose: Compose::Message,
+            after,
             ..
-        } => return None,
+        } => return after_line(state, *after, width),
     };
     let waited = |awaited: Awaited<'_>, since| {
         wait_line(
@@ -208,6 +209,19 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
     })
 }
 
+/// The status rule's left piece after a turn that ended well: its ember cooling in the first cell, then `done in 14s`.
+/// A row too narrow for any words has neither: the cell the ember cools in is the words' own.
+fn after_line(state: &State, after: After, width: u16) -> Option<Line> {
+    let took = after.took()?;
+    let done = done_line(took, width, state.palette)?;
+    Some(
+        after
+            .cooled(state.now)
+            .and_then(|tick| cooling(tick, state.palette))
+            .map_or(done, |(glyph, style)| Line::styled(glyph, style)),
+    )
+}
+
 /// The status rule's left piece while the person edits an earlier turn's message: which turn, where the branch
 /// starts, and what moving there costs.
 fn editing_line(state: &State, editing: Editing, width: u16) -> Line {
@@ -255,7 +269,9 @@ fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
         })
         .filter(|crumb| !crumb.is_empty());
     let lit = state.mode.run().is_some_and(|run| !run.activity.stopping());
-    let glow = (lit && state.motion == Motion::Full).then(|| rule_glow(state.now, state.motion));
+    let pulse = state.mode.run().map_or(Pulse::Breathing, Run::pulse);
+    let glow =
+        (lit && state.motion == Motion::Full).then(|| rule_glow(pulse, state.now, state.motion));
     let line = status_rule(left.as_ref(), crumb.as_ref(), glow, width, state.palette);
     // The rule is built to the width: nothing to cut.
     buf.put_line(0, y, &line, width);
@@ -728,3 +744,6 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
         overlay: false,
     }
 }
+
+#[cfg(test)]
+mod tests;
