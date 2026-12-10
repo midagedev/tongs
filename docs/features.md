@@ -63,6 +63,7 @@ Size: S is a day or less, M a few days, L a project.
 | OS sandbox | the OS limits what a command can touch | 3 | no | L |
 | Vim mode | vi keys in the composer | 3 | no | M |
 | Todo or task list | visible list of steps | 3 | no | M |
+| Stdin pipe | piped input becomes the prompt or its context | 3 | no | S |
 | Structured final output | final answer must match a JSON schema | 2 | no | S |
 | ACP | Agent Client Protocol server mode | 2 | no | L |
 | Shell completions | bash, zsh, fish script | 2 | no | S |
@@ -71,6 +72,5 @@ Size: S is a day or less, M a few days, L a project.
 | Share link | upload a session, get a URL | 1 | no | M |
 | Repo map | compact map of the repo in the prompt | 1 | no | L |
 | Auto-commit | commit after each edit | 1 | no | M |
-| Stdin pipe | `git diff \ | 0 | no | no |
 
 63 rows: 8 yes, 10 partial, 2 in progress, 43 no.
