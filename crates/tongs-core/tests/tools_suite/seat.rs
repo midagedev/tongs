@@ -4,7 +4,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -24,6 +23,8 @@ struct Script {
     exit: ExitReport,
     /// When set, `next` has nothing to say until `end` is called.
     hang_until_end: bool,
+    /// Cancelled the first time `next` is asked: the cancel arrives while the command runs, at the same place every run.
+    cancel_on_first_next: Option<CancellationToken>,
 }
 
 struct Fake {
@@ -38,6 +39,7 @@ struct FakeRunning {
     after_end: VecDeque<Event>,
     exit: ExitReport,
     hang: bool,
+    cancel_on_first_next: Option<CancellationToken>,
     ended: bool,
     exited: bool,
     ends: Arc<AtomicUsize>,
@@ -56,6 +58,7 @@ impl Executor for Fake {
                 after_end: self.script.after_end.clone().into(),
                 exit: self.script.exit,
                 hang: self.script.hang_until_end,
+                cancel_on_first_next: self.script.cancel_on_first_next.clone(),
                 ended: false,
                 exited: false,
                 ends: Arc::clone(&self.ends),
@@ -71,17 +74,18 @@ impl RunningCommand for FakeRunning {
             if self.exited {
                 return Err(ExecError::Finished);
             }
-            loop {
-                if let Some(event) = self.queue.pop_front() {
-                    return Ok(event);
-                }
-                if self.hang && !self.ended {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                    continue;
-                }
-                self.exited = true;
-                return Ok(Event::Exited(self.exit));
+            if let Some(token) = self.cancel_on_first_next.take() {
+                token.cancel();
             }
+            if let Some(event) = self.queue.pop_front() {
+                return Ok(event);
+            }
+            if self.hang && !self.ended {
+                // Nothing to say until `end`: the caller drops this call when it ends the command, and asks again.
+                std::future::pending::<()>().await;
+            }
+            self.exited = true;
+            Ok(Event::Exited(self.exit))
         })
     }
 
@@ -133,6 +137,7 @@ fn exits(code: i32, output: &[&[u8]]) -> Script {
         after_end: Vec::new(),
         exit: ExitReport::Code(code),
         hang_until_end: false,
+        cancel_on_first_next: None,
     }
 }
 
@@ -228,13 +233,14 @@ async fn a_timeout_asks_the_seat_to_end_the_group_once_and_still_reads_what_came
         after_end: vec![Event::Output(b"during-end\n".to_vec())],
         exit: ExitReport::Signal(15),
         hang_until_end: true,
+        cancel_on_first_next: None,
     };
     let rig = rig(
         "seat_timeout",
         script,
         None,
         ShellConfig {
-            default_timeout: Millis::new(200),
+            default_timeout: Millis::new(1),
             ..config(&[])
         },
     );
@@ -264,31 +270,23 @@ async fn a_timeout_asks_the_seat_to_end_the_group_once_and_still_reads_what_came
 
 #[tokio::test]
 async fn a_cancel_asks_the_seat_to_end_the_group_once() {
+    let cancel = CancellationToken::new();
     let script = Script {
         first: Vec::new(),
         after_end: Vec::new(),
         exit: ExitReport::Signal(15),
         hang_until_end: true,
+        cancel_on_first_next: Some(cancel.clone()),
     };
     let rig = rig("seat_cancel", script, None, config(&[]));
     let plan = rig.tool.plan(r#"{"command":"x"}"#, &rig.cx).expect("plans");
-    let cancel = CancellationToken::new();
-    let trigger = cancel.clone();
-    let (result, ()) = tokio::join!(
-        bounded(
-            "the cancelled command",
-            rig.tool.execute(&plan, &rig.cx, &cancel)
-        ),
-        async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            trigger.cancel();
-        }
-    );
-    assert_eq!(
-        result.expect("reports").ended,
-        Ended::Cancelled,
-        "cancelled"
-    );
+    let report = bounded(
+        "the cancelled command",
+        rig.tool.execute(&plan, &rig.cx, &cancel),
+    )
+    .await
+    .expect("reports");
+    assert_eq!(report.ended, Ended::Cancelled, "cancelled");
     assert_eq!(
         rig.ends.load(Ordering::SeqCst),
         1,
@@ -303,6 +301,7 @@ async fn a_process_that_ends_by_a_signal_the_tool_did_not_send_is_named_that_way
         after_end: Vec::new(),
         exit: ExitReport::Signal(11),
         hang_until_end: false,
+        cancel_on_first_next: None,
     };
     let rig = rig("seat_signal", script, None, config(&[]));
     let plan = rig.tool.plan(r#"{"command":"x"}"#, &rig.cx).expect("plans");

@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
-    Bytes, Ended, ExecError, ExecRequest, Executor, LocalExecutor, Millis, Plan, ShellConfig,
-    ShellEnv, ShellReport, ShellTool, Tool, ToolCx, ToolError,
+    Bytes, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, LocalExecutor, Millis, Plan,
+    RunningCommand, ShellConfig, ShellEnv, ShellReport, ShellTool, Tool, ToolCx, ToolError,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -74,6 +74,19 @@ async fn pid_in(path: &Path) -> i32 {
         assert!(
             Instant::now() < deadline,
             "{} was not written in 10 s",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Waits until the file `path` exists.
+async fn file_exists(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "{} was not made in 10 s",
             path.display()
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -237,20 +250,14 @@ async fn a_working_directory_swapped_for_a_link_after_the_plan_is_refused_at_the
 #[tokio::test]
 async fn standard_input_is_closed() {
     let rig = Rig::new("stdin_closed");
-    // `cat` reads standard input to its end; an open input would hold it until the timeout.
-    let started = Instant::now();
+    // `cat` reads standard input to its end; an open input would hold it until the timeout, and the result would say so.
     let report = rig
         .run(json!({"command": "cat; echo after-cat", "timeout_s": 10}))
         .await;
     assert_eq!(
         report.render(),
         "exit_code: 0\nafter-cat\n",
-        "cat saw the end of its input at once"
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(8),
-        "and did not wait for the timeout: {:?}",
-        started.elapsed()
+        "cat saw the end of its input and the command was not ended by the timeout"
     );
     assert_eq!(
         rig.text("read line; echo \"status=$?\"").await,
@@ -301,7 +308,6 @@ async fn the_timeout_is_never_above_the_hosts_limit() {
         ..shell_config(&[])
     };
     let rig = Rig::with("timeout_clamp", config);
-    let started = Instant::now();
     let report = rig
         .run(json!({"command": "echo before; sleep 300", "timeout_s": 3600}))
         .await;
@@ -315,11 +321,6 @@ async fn the_timeout_is_never_above_the_hosts_limit() {
         report.clamped_from,
         Some(Millis::new(3_600_000)),
         "and the report remembers what was asked"
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "it did not run for an hour: {:?}",
-        started.elapsed()
     );
     assert_eq!(
         report.render(),
@@ -503,36 +504,24 @@ async fn terminate_comes_before_kill_so_a_command_can_clean_up() {
 #[tokio::test]
 async fn a_command_that_ignores_terminate_is_killed_after_the_grace_period() {
     let rig = Rig::new("term_ignored");
+    // The trap is the first statement, so it is set when the pid is written; the sleeper inherits it.
     let command = "trap '' TERM; sleep 300 & echo $! > gc.pid; while :; do sleep 1; done";
     let plan = rig.plan(&json!({"command": command})).expect("plans");
     let cancel = CancellationToken::new();
     let trigger = cancel.clone();
     let pid_file = rig.dir.join("gc.pid");
-    let cancelled_at = std::sync::Mutex::new(None);
     let (result, ()) = tokio::join!(
-        async {
-            let result = tokio::time::timeout(
-                Duration::from_secs(20),
-                rig.tool.execute(&plan, &rig.cx, &cancel),
-            )
-            .await;
-            (result, Instant::now())
-        },
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            rig.tool.execute(&plan, &rig.cx, &cancel),
+        ),
         async {
             pid_in(&pid_file).await;
-            *cancelled_at.lock().expect("lock") = Some(Instant::now());
             trigger.cancel();
         }
     );
-    let (result, finished_at) = result;
     let report = result.expect("killed, not hung").expect("reports");
     assert_eq!(report.ended, Ended::Cancelled, "cancelled");
-    let started = cancelled_at.lock().expect("lock").expect("cancel was sent");
-    assert!(
-        finished_at.duration_since(started) >= Duration::from_millis(250),
-        "the group had its grace period (300 ms) before the kill: {:?}",
-        finished_at.duration_since(started)
-    );
     let pid = pid_in(&rig.dir.join("gc.pid")).await;
     assert!(
         gone_within_5s(pid).await,
@@ -543,7 +532,6 @@ async fn a_command_that_ignores_terminate_is_killed_after_the_grace_period() {
 #[tokio::test]
 async fn a_command_that_leaves_a_background_process_does_not_keep_the_call_waiting() {
     let rig = Rig::new("background_left");
-    let started = Instant::now();
     let report = rig
         .run(json!({"command": "sleep 300 & echo $! > gc.pid; echo started", "timeout_s": 60}))
         .await;
@@ -551,11 +539,6 @@ async fn a_command_that_leaves_a_background_process_does_not_keep_the_call_waiti
         report.render(),
         "exit_code: 0\nstarted\n",
         "the main process's exit is the command's result"
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "the call ended with its command, not with the sleeper: {:?}",
-        started.elapsed()
     );
     let pid = pid_in(&rig.dir.join("gc.pid")).await;
     assert!(
@@ -567,12 +550,25 @@ async fn a_command_that_leaves_a_background_process_does_not_keep_the_call_waiti
 #[tokio::test]
 async fn nothing_a_command_leaves_behind_can_add_output_after_its_exit() {
     let rig = Rig::new("no_late_output");
-    // The subshell would print after the main process is gone; ending the group at the exit stops it first. (Without
-    // that, the executor would wait out its drain window and the line would be in the result.)
+    // The subshell would print once the test makes `go`, which it does after the exit was delivered. Ending the group at
+    // the exit ends the subshell first, so the result is what was written up to the exit and the subshell is gone.
+    let mut command = start(
+        &rig,
+        TEST_GRACE,
+        "(until [ -e go ]; do sleep 0.02; done; echo late) & echo $! > gc.pid; echo now",
+    )
+    .await;
+    let (bytes, exit) = bounded("the exit", to_the_exit(command.as_mut())).await;
+    rig.dir.file("go", "");
     assert_eq!(
-        rig.text("(sleep 0.2; echo late) & echo now").await,
-        "exit_code: 0\nnow\n",
+        (bytes.as_slice(), exit),
+        (b"now\n".as_slice(), ExitReport::Code(0)),
         "the result is what was written up to the exit: the same bytes on every run"
+    );
+    let pid = pid_in(&rig.dir.join("gc.pid")).await;
+    assert!(
+        gone_within_5s(pid).await,
+        "the subshell that was waiting to print was ended with the exit (pid {pid})"
     );
 }
 
@@ -813,5 +809,285 @@ async fn a_finished_command_says_so_if_asked_again() {
         running.next().await.expect_err("nothing follows the exit"),
         ExecError::Finished,
         "named, not a hang"
+    );
+}
+
+/// Starts `script` under `sh -c` in the rig's folder through a local executor with `grace`.
+async fn start(rig: &Rig, grace: Millis, script: &str) -> Box<dyn RunningCommand> {
+    let request = ExecRequest {
+        argv: vec!["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()],
+        cwd: rig.cx.work().resolve(".").expect("the root"),
+        env: ShellEnv::new([("PATH", TEST_PATH)]),
+    };
+    LocalExecutor::new(grace)
+        .spawn(&request)
+        .await
+        .expect("starts")
+}
+
+/// Reads events up to the exit: the bytes that came first, and how the main process ended.
+async fn to_the_exit(command: &mut dyn RunningCommand) -> (Vec<u8>, ExitReport) {
+    let mut seen = Vec::new();
+    loop {
+        match command.next().await.expect("next") {
+            Event::Output(bytes) => seen.extend(bytes),
+            Event::Exited(exit) => return (seen, exit),
+        }
+    }
+}
+
+/// The signal a command that ended on `terminate` reports (the same number on every Unix).
+const SIGTERM: i32 = 15;
+
+/// The main process dies of the first terminate; a grandchild in its group ignores it and keeps the group alive.
+///
+/// The grandchild says it ignores terminate (the file `ready`) before the pids are written, so a test that ends the
+/// group when the pids appear never races the grandchild's `trap`. The main process's pid is in `main.pid` and written
+/// before the grandchild's.
+const SURVIVOR: &str = "(trap '' TERM; : > ready; exec sleep 300) & until [ -e ready ]; do sleep 0.02; done; echo $$ > main.pid; echo $! > gc.pid; wait";
+
+/// The same, but the output is closed first, in the main process and in the grandchild.
+const SURVIVOR_AFTER_THE_OUTPUT_CLOSED: &str = "(trap '' TERM; : > ready; exec sleep 300 >&- 2>&-) & until [ -e ready ]; do sleep 0.02; done; echo $$ > main.pid; echo $! > gc.pid; exec >&- 2>&-; wait";
+
+/// A command whose output is closed while its main process waits, with a sleeper in its group.
+const SLEEPER_AFTER_THE_OUTPUT_CLOSED: &str =
+    "sleep 300 >&- 2>&- & P=$!; exec >&- 2>&-; echo $P > gc.pid; wait";
+
+/// Cuts `end` off while it winds the group down, in the same place every run. Its first poll sends terminate and waits
+/// for the main process; once that process is gone (`main`, which the test waits for), its second poll reaps it and
+/// goes on to wait for the rest of the group, and it is dropped there. No clock decides where.
+async fn cut_off_end_after_the_main_process_exits(command: &mut dyn RunningCommand, main: i32) {
+    let mut end = std::pin::pin!(command.end());
+    assert!(
+        !polled_to_the_end(end.as_mut()).await,
+        "`end` waits for the main process after it sent terminate"
+    );
+    assert!(
+        gone_within_5s(main).await,
+        "the main process (pid {main}) died of the terminate"
+    );
+    assert!(
+        !polled_to_the_end(end.as_mut()).await,
+        "`end` reaped the main process and waits on, because a grandchild ignores terminate"
+    );
+}
+
+/// Polls `future` once; whether it finished in that poll.
+async fn polled_to_the_end<F: std::future::Future + ?Sized>(future: std::pin::Pin<&mut F>) -> bool {
+    tokio::select! {
+        biased;
+        _ = future => true,
+        () = std::future::ready(()) => false,
+    }
+}
+
+#[tokio::test]
+async fn a_cut_off_end_leaves_no_group_member_alive_after_the_exit_while_output_flows() {
+    let rig = Rig::new("end_cut_off_streaming");
+    let mut command = start(&rig, Millis::new(5_000), SURVIVOR).await;
+    let pid = pid_in(&rig.dir.join("gc.pid")).await;
+    let main = pid_in(&rig.dir.join("main.pid")).await;
+    cut_off_end_after_the_main_process_exits(command.as_mut(), main).await;
+    assert!(
+        running(pid),
+        "terminate was sent and the grandchild ignores it: the kill waits for the grace, which was cut off"
+    );
+    let (_, exit) = bounded("the exit", to_the_exit(command.as_mut())).await;
+    assert_eq!(
+        exit,
+        ExitReport::Signal(SIGTERM),
+        "the main process died of the terminate the cut-off `end` sent"
+    );
+    assert!(
+        gone_within_5s(pid).await,
+        "a delivered exit means the group is ended, however the earlier `end` stopped; the survivor (pid {pid}) still runs"
+    );
+}
+
+#[tokio::test]
+async fn a_cut_off_end_leaves_no_group_member_alive_after_the_exit_once_output_closed() {
+    let rig = Rig::new("end_cut_off_waiting");
+    let mut command = start(&rig, Millis::new(5_000), SURVIVOR_AFTER_THE_OUTPUT_CLOSED).await;
+    let pid = pid_in(&rig.dir.join("gc.pid")).await;
+    let main = pid_in(&rig.dir.join("main.pid")).await;
+    cut_off_end_after_the_main_process_exits(command.as_mut(), main).await;
+    let (bytes, exit) = bounded("the exit", to_the_exit(command.as_mut())).await;
+    assert_eq!(
+        (bytes.as_slice(), exit),
+        (b"".as_slice(), ExitReport::Signal(SIGTERM)),
+        "no output, and the main process died of the terminate"
+    );
+    assert!(
+        gone_within_5s(pid).await,
+        "a delivered exit means the group is ended, however the earlier `end` stopped; the survivor (pid {pid}) still runs"
+    );
+}
+
+#[tokio::test]
+async fn when_end_returns_no_member_of_the_group_is_left_alive() {
+    let rig = Rig::new("end_returns_group_ended");
+    let mut command = start(&rig, TEST_GRACE, SURVIVOR).await;
+    let pid = pid_in(&rig.dir.join("gc.pid")).await;
+    bounded("the end", command.end())
+        .await
+        .expect("the group ends");
+    assert!(
+        gone_within_5s(pid).await,
+        "the survivor that ignored terminate (pid {pid}) was killed by the end of the grace, before `next` was asked"
+    );
+}
+
+/// The main process dies of terminate at once; a grandchild takes terminate, works for a moment (its handler), says it
+/// is done (the file `cleaned`) and exits. Its loop runs a short foreground command, so the handler starts only when that
+/// one ends: killing the group right after the main process died would come first.
+const WINDS_DOWN_AFTER_THE_MAIN_PROCESS: &str = "(trap 'sleep 0.05; : > cleaned; exit 0' TERM; : > ready; while :; do sleep 0.02; done) & until [ -e ready ]; do sleep 0.02; done; wait";
+
+#[tokio::test]
+async fn members_of_the_group_get_the_grace_to_wind_down_after_the_main_process_exits() {
+    let rig = Rig::new("group_winds_down");
+    let mut command = start(&rig, Millis::new(5_000), WINDS_DOWN_AFTER_THE_MAIN_PROCESS).await;
+    file_exists(&rig.dir.join("ready")).await;
+    bounded("the end", command.end())
+        .await
+        .expect("the group ends");
+    assert!(
+        rig.dir.join("cleaned").exists(),
+        "`end` returned only once the group was empty, so the grandchild finished its handler before any kill"
+    );
+    let (_, exit) = bounded("the exit", to_the_exit(command.as_mut())).await;
+    assert_eq!(
+        exit,
+        ExitReport::Signal(SIGTERM),
+        "the main process died of the terminate"
+    );
+}
+
+/// A command that closes its output, says so (the file `closed`), and exits when the test makes the file `go`.
+const CLOSES_ITS_OUTPUT_THEN_WAITS: &str =
+    "exec >&- 2>&-; : > closed; until [ -e go ]; do sleep 0.02; done; exit 3";
+
+#[tokio::test]
+async fn a_command_that_closes_its_output_early_is_waited_for_and_its_exit_is_reported() {
+    let rig = Rig::new("output_closed_early");
+    let mut command = start(&rig, TEST_GRACE, CLOSES_ITS_OUTPUT_THEN_WAITS).await;
+    let ((bytes, exit), ()) =
+        tokio::join!(bounded("the exit", to_the_exit(command.as_mut())), async {
+            file_exists(&rig.dir.join("closed")).await;
+            rig.dir.file("go", "");
+        });
+    assert!(bytes.is_empty(), "nothing was written: {bytes:?}");
+    assert_eq!(
+        exit,
+        ExitReport::Code(3),
+        "the exit code of the exit that came after the output was closed"
+    );
+}
+
+#[tokio::test]
+async fn the_main_processs_exit_ends_the_group_also_when_the_output_closed_first() {
+    let rig = Rig::new("reaped_after_output_closed");
+    let mut command = start(
+        &rig,
+        TEST_GRACE,
+        "sleep 300 >&- 2>&- & echo $! > gc.pid; exec >&- 2>&-; : > closed; until [ -e go ]; do sleep 0.02; done",
+    )
+    .await;
+    let ((_, exit), ()) = tokio::join!(bounded("the exit", to_the_exit(command.as_mut())), async {
+        file_exists(&rig.dir.join("closed")).await;
+        rig.dir.file("go", "");
+    });
+    assert_eq!(exit, ExitReport::Code(0), "the main process ran to its end");
+    let pid = pid_in(&rig.dir.join("gc.pid")).await;
+    assert!(
+        gone_within_5s(pid).await,
+        "what the command left running was ended with it (pid {pid}), while the command is still held"
+    );
+}
+
+#[tokio::test]
+async fn ending_a_command_whose_output_closed_ends_its_group_and_reports_the_exit() {
+    let rig = Rig::new("end_after_output_closed");
+    let mut command = start(&rig, TEST_GRACE, SLEEPER_AFTER_THE_OUTPUT_CLOSED).await;
+    let pid = pid_in(&rig.dir.join("gc.pid")).await;
+    bounded("the end", command.end())
+        .await
+        .expect("the group ends");
+    let (_, exit) = bounded("the exit", to_the_exit(command.as_mut())).await;
+    assert_eq!(
+        exit,
+        ExitReport::Signal(SIGTERM),
+        "the main process died of the terminate"
+    );
+    assert!(
+        gone_within_5s(pid).await,
+        "the sleeper (pid {pid}) was ended with its group"
+    );
+}
+
+#[tokio::test]
+async fn output_written_while_a_command_is_ended_is_still_delivered_before_its_exit() {
+    let rig = Rig::new("end_delivers_output");
+    let mut command = start(
+        &rig,
+        TEST_GRACE,
+        "trap 'echo cleaned; exit 0' TERM; echo ready; sleep 300 & wait",
+    )
+    .await;
+    let mut seen = Vec::new();
+    while !seen.ends_with(b"ready\n") {
+        match bounded("the first line", command.next())
+            .await
+            .expect("next")
+        {
+            Event::Output(bytes) => seen.extend(bytes),
+            Event::Exited(exit) => panic!("the command exited by itself: {exit:?}"),
+        }
+    }
+    bounded("the end", command.end())
+        .await
+        .expect("the group ends");
+    let (bytes, exit) = bounded("the exit", to_the_exit(command.as_mut())).await;
+    assert_eq!(
+        (bytes.as_slice(), exit),
+        (b"cleaned\n".as_slice(), ExitReport::Code(0)),
+        "the handler's line came before the exit it chose"
+    );
+}
+
+#[tokio::test]
+async fn ending_a_command_that_is_over_changes_nothing() {
+    let rig = Rig::new("end_when_over");
+    let mut command = start(&rig, TEST_GRACE, "echo hi").await;
+    let (bytes, exit) = bounded("the exit", to_the_exit(command.as_mut())).await;
+    assert_eq!(
+        (bytes.as_slice(), exit),
+        (b"hi\n".as_slice(), ExitReport::Code(0)),
+        "the command ran to its end"
+    );
+    for round in 0..2 {
+        command.end().await.unwrap_or_else(|error| {
+            panic!("round {round}: ending a spent command is not an error: {error}")
+        });
+    }
+    assert_eq!(
+        command.next().await.expect_err("nothing follows the exit"),
+        ExecError::Finished,
+        "the exit stays delivered"
+    );
+}
+
+#[tokio::test]
+async fn dropping_a_command_whose_output_closed_kills_the_group() {
+    let rig = Rig::new("drop_after_output_closed");
+    let command = start(&rig, TEST_GRACE, SLEEPER_AFTER_THE_OUTPUT_CLOSED).await;
+    let pid = pid_in(&rig.dir.join("gc.pid")).await;
+    assert!(
+        running(pid),
+        "the sleeper (pid {pid}) runs while the command is held"
+    );
+    drop(command);
+    assert!(
+        gone_within_5s(pid).await,
+        "the command was dropped and the group with it (pid {pid})"
     );
 }

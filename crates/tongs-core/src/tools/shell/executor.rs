@@ -34,7 +34,8 @@ pub enum ExitReport {
 pub enum Event {
     /// Bytes the command wrote, stdout and stderr in the order they arrived.
     Output(Vec<u8>),
-    /// The main process ended and its output is read to the end. Nothing follows.
+    /// The main process ended and its output is read to the end. Nothing follows. By then the whole process group is
+    /// ended too, so a command that was reported as over leaves nothing of its own running.
     Exited(ExitReport),
 }
 
@@ -60,7 +61,8 @@ pub trait RunningCommand: Send {
     ///
     /// # Cancel safety
     ///
-    /// Dropped part way, the group has been sent terminate and not yet kill; dropping the command itself kills it.
+    /// Dropped part way, the group may have been sent terminate and the command is otherwise as it was: the next
+    /// [`next`](Self::next) or `end` carries on from there, and dropping the command itself kills the group.
     fn end(&mut self) -> BoxFuture<'_, Result<(), ExecError>>;
 }
 

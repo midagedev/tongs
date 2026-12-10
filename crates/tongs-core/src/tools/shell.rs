@@ -10,6 +10,7 @@ mod capture;
 mod executor;
 mod local;
 
+use std::future::Future;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -139,6 +140,84 @@ fn span(duration: Millis) -> String {
     }
 }
 
+/// What the tool is doing with one running command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// Events are read, and the cancel token and the deadline are listened to.
+    Running,
+    /// The command was asked to end, once, for this cause. Only what is left of its output and its exit are read; a
+    /// second cause is not listened to, so the first one stands.
+    Ending(Cause),
+}
+
+/// Why the tool asked a command to end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cause {
+    /// The call's cancel token fired.
+    Cancelled,
+    /// The deadline passed.
+    TimedOut,
+}
+
+impl Phase {
+    /// How the command ended, given the exit it reported in this phase: its own exit while it ran, the cause the tool
+    /// ended it for after that.
+    fn ended(self, exit: ExitReport) -> Ended {
+        match self {
+            Self::Running => match exit {
+                ExitReport::Code(code) => Ended::Exited { code },
+                ExitReport::Signal(signal) => Ended::Signaled { signal },
+            },
+            Self::Ending(Cause::Cancelled) => Ended::Cancelled,
+            Self::Ending(Cause::TimedOut) => Ended::TimedOut,
+        }
+    }
+}
+
+/// Reads `running` into `capture` until it exits, and says how it ended.
+///
+/// Three inputs can be ready at once while the command runs, and the winner is named by order, never by scheduling:
+/// `cancel` beats `deadline` beats an event (the `biased` select). The winner of the first two puts the command in
+/// [`Phase::Ending`] and asks it to end once; from then on only events are read, so a later cancel or deadline changes
+/// nothing, and an event that was ready at the same poll as the cancel or the deadline is read after the end was asked
+/// for, the exit included, which is then reported as the cause. The deadline is a future the caller passes in.
+///
+/// # Cancel safety
+///
+/// Not meant to be cancelled part way: dropped, it leaves `running` to its owner, and dropping that kills the group.
+async fn drive(
+    running: &mut dyn RunningCommand,
+    capture: &mut Capture,
+    cancel: &CancellationToken,
+    deadline: impl Future<Output = ()>,
+) -> Result<Ended, ToolError> {
+    tokio::pin!(deadline);
+    let mut phase = Phase::Running;
+    loop {
+        let event = match phase {
+            Phase::Running => tokio::select! {
+                biased;
+                () = cancel.cancelled() => {
+                    phase = Phase::Ending(Cause::Cancelled);
+                    running.end().await?;
+                    continue;
+                }
+                () = &mut deadline => {
+                    phase = Phase::Ending(Cause::TimedOut);
+                    running.end().await?;
+                    continue;
+                }
+                event = running.next() => event?,
+            },
+            Phase::Ending(_) => running.next().await?,
+        };
+        match event {
+            Event::Output(bytes) => capture.push(&bytes),
+            Event::Exited(exit) => return Ok(phase.ended(exit)),
+        }
+    }
+}
+
 /// The `shell` tool.
 pub struct ShellTool {
     spec: ToolSpec,
@@ -200,29 +279,7 @@ impl ShellTool {
         let mut capture =
             Capture::new(usize::try_from(config.output_cap.get()).unwrap_or(usize::MAX));
         let deadline = tokio::time::sleep(Duration::from_millis(timeout.get()));
-        tokio::pin!(deadline);
-        let mut stopped: Option<Ended> = None;
-        let exit = loop {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled(), if stopped.is_none() => {
-                    stopped = Some(Ended::Cancelled);
-                    running.end().await?;
-                }
-                () = &mut deadline, if stopped.is_none() => {
-                    stopped = Some(Ended::TimedOut);
-                    running.end().await?;
-                }
-                event = running.next() => match event? {
-                    Event::Output(bytes) => capture.push(&bytes),
-                    Event::Exited(exit) => break exit,
-                },
-            }
-        };
-        let ended = stopped.unwrap_or(match exit {
-            ExitReport::Code(code) => Ended::Exited { code },
-            ExitReport::Signal(signal) => Ended::Signaled { signal },
-        });
+        let ended = drive(&mut *running, &mut capture, cancel, deadline).await?;
         Ok(ShellReport {
             ended,
             output: capture.finish(),
@@ -308,5 +365,394 @@ impl Tool for ShellTool {
                 Ended::TimedOut => Ok(text),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::future::pending;
+
+    use super::*;
+
+    /// One thing a scripted command does when it is asked for its next event.
+    enum Step {
+        /// Gives this event.
+        Give(Event),
+        /// Fires this token, then goes on to the next step in the same call: an input that arrives while the event is
+        /// being handed over.
+        Fire(CancellationToken),
+    }
+
+    /// A command that runs its script and never touches a clock or a process: what it gives, and when the cancel
+    /// token or the deadline fires, are the test's steps.
+    struct Scripted {
+        /// Read while the command runs.
+        running: VecDeque<Step>,
+        /// When `running` is empty and the command was not ended, `next` waits instead of giving anything.
+        parks: bool,
+        /// Held back until `end` is called, then read after what is left of `running`.
+        after: VecDeque<Step>,
+        /// Fired, in order, when `end` is called.
+        on_end: Vec<CancellationToken>,
+        /// How many times `end` was called.
+        ends: usize,
+        /// What `end` returns instead of `Ok`.
+        end_error: Option<ExecError>,
+    }
+
+    impl Scripted {
+        fn new(running: Vec<Step>) -> Self {
+            Self {
+                running: running.into(),
+                parks: false,
+                after: VecDeque::new(),
+                on_end: Vec::new(),
+                ends: 0,
+                end_error: None,
+            }
+        }
+
+        /// A command with nothing to give until it is ended, then `after`.
+        fn parked(after: Vec<Step>) -> Self {
+            Self {
+                parks: true,
+                after: after.into(),
+                ..Self::new(Vec::new())
+            }
+        }
+    }
+
+    impl RunningCommand for Scripted {
+        fn next(&mut self) -> BoxFuture<'_, Result<Event, ExecError>> {
+            Box::pin(async move {
+                loop {
+                    match self.running.pop_front() {
+                        Some(Step::Give(event)) => return Ok(event),
+                        Some(Step::Fire(token)) => token.cancel(),
+                        None if self.parks && self.ends == 0 => pending::<()>().await,
+                        None => return Err(ExecError::Finished),
+                    }
+                }
+            })
+        }
+
+        fn end(&mut self) -> BoxFuture<'_, Result<(), ExecError>> {
+            Box::pin(async move {
+                self.ends += 1;
+                self.running.extend(self.after.drain(..));
+                for token in self.on_end.drain(..) {
+                    token.cancel();
+                }
+                match self.end_error.take() {
+                    Some(error) => Err(error),
+                    None => Ok(()),
+                }
+            })
+        }
+    }
+
+    fn output(text: &str) -> Step {
+        Step::Give(Event::Output(text.as_bytes().to_vec()))
+    }
+
+    fn exits(exit: ExitReport) -> Step {
+        Step::Give(Event::Exited(exit))
+    }
+
+    /// What `drive` made of the command: how it ended and the output it read. A deadline that never comes is a token
+    /// nobody fires.
+    async fn driven(
+        command: &mut Scripted,
+        cancel: &CancellationToken,
+        deadline: &CancellationToken,
+    ) -> Result<(Ended, String), ToolError> {
+        let mut capture = Capture::new(1024);
+        let ended = tokio::time::timeout(
+            Duration::from_secs(30),
+            drive(command, &mut capture, cancel, deadline.cancelled()),
+        )
+        .await
+        .expect("the command was read to its exit within 30 s")?;
+        Ok((ended, capture.finish().head))
+    }
+
+    fn two() -> (CancellationToken, CancellationToken) {
+        (CancellationToken::new(), CancellationToken::new())
+    }
+
+    #[test]
+    fn the_phase_names_how_the_command_ended_by_the_phase_it_was_in() {
+        for (phase, exit, want) in [
+            (
+                Phase::Running,
+                ExitReport::Code(3),
+                Ended::Exited { code: 3 },
+            ),
+            (
+                Phase::Running,
+                ExitReport::Signal(11),
+                Ended::Signaled { signal: 11 },
+            ),
+            (
+                Phase::Ending(Cause::Cancelled),
+                ExitReport::Code(0),
+                Ended::Cancelled,
+            ),
+            (
+                Phase::Ending(Cause::Cancelled),
+                ExitReport::Signal(15),
+                Ended::Cancelled,
+            ),
+            (
+                Phase::Ending(Cause::TimedOut),
+                ExitReport::Code(0),
+                Ended::TimedOut,
+            ),
+            (
+                Phase::Ending(Cause::TimedOut),
+                ExitReport::Signal(9),
+                Ended::TimedOut,
+            ),
+        ] {
+            assert_eq!(
+                phase.ended(exit),
+                want,
+                "{phase:?} with {exit:?}: the cause tongs ended it for beats the exit it reported"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_that_exits_on_its_own_is_reported_by_its_exit_and_never_ended() {
+        let (cancel, deadline) = two();
+        let mut command = Scripted::new(vec![output("a\n"), exits(ExitReport::Code(7))]);
+        let (ended, text) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert_eq!(ended, Ended::Exited { code: 7 }, "its own code");
+        assert_eq!(text, "a\n", "its output");
+        assert_eq!(command.ends, 0, "nothing asked it to end");
+
+        let mut command = Scripted::new(vec![exits(ExitReport::Signal(11))]);
+        let (ended, _) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert_eq!(
+            ended,
+            Ended::Signaled { signal: 11 },
+            "a signal that was not ours"
+        );
+        assert_eq!(command.ends, 0, "and still nothing was ended");
+    }
+
+    #[tokio::test]
+    async fn a_cancel_while_the_command_runs_ends_it_once_and_reads_what_follows() {
+        let (cancel, deadline) = two();
+        cancel.cancel();
+        let mut command =
+            Scripted::parked(vec![output("during-end\n"), exits(ExitReport::Signal(15))]);
+        let (ended, text) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert_eq!(
+            ended,
+            Ended::Cancelled,
+            "the cancel, not the signal, says why"
+        );
+        assert_eq!(text, "during-end\n", "what came after the end is read");
+        assert_eq!(command.ends, 1, "ended once");
+    }
+
+    #[tokio::test]
+    async fn a_deadline_while_the_command_runs_ends_it_once_and_reads_what_follows() {
+        let (cancel, deadline) = two();
+        deadline.cancel();
+        let mut command =
+            Scripted::parked(vec![output("during-end\n"), exits(ExitReport::Signal(15))]);
+        let (ended, text) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert_eq!(
+            ended,
+            Ended::TimedOut,
+            "the deadline, not the signal, says why"
+        );
+        assert_eq!(text, "during-end\n", "what came after the end is read");
+        assert_eq!(command.ends, 1, "ended once");
+    }
+
+    #[tokio::test]
+    async fn a_cancel_and_a_deadline_ready_at_the_same_poll_end_it_for_the_cancel() {
+        let (cancel, deadline) = two();
+        cancel.cancel();
+        deadline.cancel();
+        let mut command = Scripted::parked(vec![exits(ExitReport::Signal(15))]);
+        let (ended, _) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert_eq!(ended, Ended::Cancelled, "the cancel is first in the order");
+        assert_eq!(command.ends, 1, "and the deadline did not end it again");
+    }
+
+    #[tokio::test]
+    async fn a_deadline_that_passes_while_the_end_is_asked_for_changes_nothing() {
+        let (cancel, deadline) = two();
+        cancel.cancel();
+        let mut command = Scripted::parked(vec![exits(ExitReport::Signal(15))]);
+        command.on_end.push(deadline.clone());
+        let (ended, _) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert!(
+            deadline.is_cancelled(),
+            "the deadline did pass during the end"
+        );
+        assert_eq!(ended, Ended::Cancelled, "the first cause stands");
+        assert_eq!(command.ends, 1, "and the command was ended once");
+    }
+
+    #[tokio::test]
+    async fn a_cancel_that_arrives_while_the_end_is_asked_for_changes_nothing() {
+        let (cancel, deadline) = two();
+        deadline.cancel();
+        let mut command = Scripted::parked(vec![exits(ExitReport::Signal(15))]);
+        command.on_end.push(cancel.clone());
+        let (ended, _) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert!(
+            cancel.is_cancelled(),
+            "the cancel did arrive during the end"
+        );
+        assert_eq!(ended, Ended::TimedOut, "the first cause stands");
+        assert_eq!(command.ends, 1, "and the command was ended once");
+    }
+
+    #[tokio::test]
+    async fn an_exit_that_is_ready_with_a_cancel_is_read_after_the_end_and_reported_as_the_cancel()
+    {
+        let (cancel, deadline) = two();
+        cancel.cancel();
+        let mut command = Scripted::new(vec![exits(ExitReport::Code(0))]);
+        let (ended, _) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert_eq!(
+            ended,
+            Ended::Cancelled,
+            "the cancel is ahead of an event in the order"
+        );
+        assert_eq!(command.ends, 1, "the command was asked to end all the same");
+    }
+
+    #[tokio::test]
+    async fn an_exit_that_is_ready_with_a_deadline_is_read_after_the_end_and_reported_as_the_timeout()
+     {
+        let (cancel, deadline) = two();
+        deadline.cancel();
+        let mut command = Scripted::new(vec![exits(ExitReport::Code(0))]);
+        let (ended, _) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert_eq!(
+            ended,
+            Ended::TimedOut,
+            "the deadline is ahead of an event in the order"
+        );
+        assert_eq!(command.ends, 1, "the command was asked to end all the same");
+    }
+
+    #[tokio::test]
+    async fn an_exit_handed_over_as_the_cancel_arrives_is_the_commands_own_exit() {
+        let (cancel, deadline) = two();
+        let mut command = Scripted::new(vec![
+            output("a\n"),
+            Step::Fire(cancel.clone()),
+            exits(ExitReport::Code(0)),
+        ]);
+        let (ended, text) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert!(cancel.is_cancelled(), "the cancel did arrive");
+        assert_eq!(
+            ended,
+            Ended::Exited { code: 0 },
+            "the exit in hand was read before the cancel was looked at again"
+        );
+        assert_eq!(text, "a\n", "its output");
+        assert_eq!(command.ends, 0, "and nothing was ended");
+    }
+
+    #[tokio::test]
+    async fn an_exit_handed_over_as_the_deadline_arrives_is_the_commands_own_exit() {
+        let (cancel, deadline) = two();
+        let mut command = Scripted::new(vec![
+            Step::Fire(deadline.clone()),
+            exits(ExitReport::Code(0)),
+        ]);
+        let (ended, _) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert!(deadline.is_cancelled(), "the deadline did pass");
+        assert_eq!(
+            ended,
+            Ended::Exited { code: 0 },
+            "the exit in hand was read before the deadline was looked at again"
+        );
+        assert_eq!(command.ends, 0, "and nothing was ended");
+    }
+
+    #[tokio::test]
+    async fn output_handed_over_as_the_cancel_arrives_is_kept_and_the_command_is_then_ended() {
+        let (cancel, deadline) = two();
+        let mut command = Scripted::new(vec![
+            Step::Fire(cancel.clone()),
+            output("last\n"),
+            output("more\n"),
+            exits(ExitReport::Signal(15)),
+        ]);
+        let (ended, text) = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert_eq!(
+            ended,
+            Ended::Cancelled,
+            "the cancel was looked at before the next event"
+        );
+        assert_eq!(command.ends, 1, "ended once");
+        assert_eq!(
+            text, "last\nmore\n",
+            "every byte that was handed over is in the result"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_end_is_the_calls_error() {
+        let (cancel, deadline) = two();
+        cancel.cancel();
+        let mut command = Scripted::parked(vec![exits(ExitReport::Signal(15))]);
+        command.end_error = Some(ExecError::Io {
+            op: "end the group",
+            kind: std::io::ErrorKind::PermissionDenied,
+        });
+        let error = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect_err("the end failed");
+        assert_eq!(error.name(), "exec_io", "named, and not a report");
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_is_the_calls_error() {
+        let (cancel, deadline) = two();
+        let mut command = Scripted::new(Vec::new());
+        let error = driven(&mut command, &cancel, &deadline)
+            .await
+            .expect_err("nothing to read and no exit");
+        assert_eq!(
+            error.name(),
+            "exec_finished",
+            "the executor's own error, by name"
+        );
     }
 }
