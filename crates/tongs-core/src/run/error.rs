@@ -51,6 +51,15 @@ pub enum SessionError {
         /// The session.
         session: SessionId,
     },
+    /// This process holds the session's lock: a handle of it is still open in this process, or a command the process
+    /// was starting still has a copy of the lock's descriptor for an instant.
+    #[error(
+        "held_here: session {session} is still held by this process — a command it is starting may keep the lock for an instant; try again, or close the other handle of it"
+    )]
+    HeldHere {
+        /// The session.
+        session: SessionId,
+    },
     /// The spec names an engine the harness does not have.
     #[error(
         "unknown_engine: the harness has no engine {engine} — add it to the harness, or leave the spec's engine unset \
@@ -121,12 +130,16 @@ pub enum SessionError {
 }
 
 impl From<JournalError> for SessionError {
-    /// A store's `locked` becomes [`SessionError::Locked`], the one a host shows differently; every other journal
+    /// A store's `locked` becomes [`SessionError::Locked`] and its `held_here` [`SessionError::HeldHere`], the two a host
+    /// shows differently; every other journal
     /// error stays as it is.
     fn from(error: JournalError) -> Self {
         match error {
             JournalError::Store(crate::store::StoreError::Locked { session }) => {
                 Self::Locked { session }
+            }
+            JournalError::Store(crate::store::StoreError::HeldHere { session }) => {
+                Self::HeldHere { session }
             }
             other @ (JournalError::Store(_)
             | JournalError::Format(_)

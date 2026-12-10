@@ -120,6 +120,16 @@ pub enum StoreError {
         /// The session asked for.
         session: SessionId,
     },
+    /// This process holds the session's lock: the handle that held it is gone or is another in this process, and a
+    /// command this process was starting (a child between its `fork` and its `exec`) may still have a copy of the
+    /// lock's descriptor, which keeps the lock for that instant.
+    #[error(
+        "held_here: session {session} is still held by this process — a command it is starting may keep the lock for an instant; try again, or close the other handle of it"
+    )]
+    HeldHere {
+        /// The session asked for.
+        session: SessionId,
+    },
     /// A truncation asked to grow a journal or cut below its length.
     #[error(
         "bad_length: cannot cut session {session} to {to}; its journal is {len} — re-read the journal and retry"
@@ -195,6 +205,25 @@ pub trait Store: Send + Sync {
     /// [`StoreError::NotFound`]; [`StoreError::Io`].
     fn read<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<Vec<u8>, StoreError>>;
 
+    /// The first line of session `id`'s journal, with its newline: the header, which is the only line that records the
+    /// folder the session was started in. A journal with no newline yet holds a torn first line, and what there is of
+    /// it is returned. A store that can read a part of a journal reads no further than the line; this default reads the
+    /// whole journal and cuts it, so a host's own store need not provide it.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`]; [`StoreError::Io`].
+    fn read_first_line<'a>(
+        &'a self,
+        id: &'a SessionId,
+    ) -> BoxFuture<'a, Result<Vec<u8>, StoreError>> {
+        Box::pin(async move {
+            let mut bytes = self.read(id).await?;
+            bytes.truncate(first_line_len(&bytes));
+            Ok(bytes)
+        })
+    }
+
     /// Adds `lines` at the end of session `id`'s journal, returning once they are as durable as `durability` says.
     ///
     /// # Errors
@@ -224,7 +253,8 @@ pub trait Store: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Locked`] when another holder has it; [`StoreError::NotFound`]; [`StoreError::Io`].
+    /// [`StoreError::Locked`] when another holder has it; [`StoreError::HeldHere`] when the holder is this process
+    /// (a store that cannot tell holders apart answers `Locked`); [`StoreError::NotFound`]; [`StoreError::Io`].
     fn lock<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<StoreLock, StoreError>>;
 
     /// Every session in the store, in id order (which is the order they were made in, to the millisecond).
@@ -233,6 +263,14 @@ pub trait Store: Send + Sync {
     ///
     /// [`StoreError::Io`].
     fn list(&self) -> BoxFuture<'_, Result<Vec<SessionId>, StoreError>>;
+}
+
+/// The length of the first line of `bytes`, its newline included; all of `bytes` when it has no newline.
+fn first_line_len(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .map_or(bytes.len(), |at| at + 1)
 }
 
 /// Where engines' facts live (design §4.2, M1): one fact file per [`EngineId`] ([`EngineFacts::to_file`]). A sibling of

@@ -131,9 +131,13 @@ impl Rig {
 
     /// The pid the fake wrote to `$1.<suffix>`.
     fn pid(&self, suffix: &str) -> Pid {
-        let text = fs::read_to_string(self.dir.join(format!("transcript.{suffix}")))
-            .expect("the fake wrote its pid");
-        Pid::from_raw(text.trim().parse().expect("a pid"))
+        self.written_pid(suffix).expect("the fake wrote its pid")
+    }
+
+    /// The pid the fake has written to `$1.<suffix>`, if it has.
+    fn written_pid(&self, suffix: &str) -> Option<Pid> {
+        let text = fs::read_to_string(self.dir.join(format!("transcript.{suffix}"))).ok()?;
+        Some(Pid::from_raw(text.trim().parse().ok()?))
     }
 
     /// The fake with `env` set, the default limits shortened for a test.
@@ -209,14 +213,44 @@ async fn call(rig: &Rig, server: &McpServer, name: &str) -> Result<ToolOutput, T
 /// The id of the `tools/call` the fake read for tool `name`, read from its transcript: a test never assumes how many
 /// requests came before.
 fn call_id(rig: &Rig, name: &str) -> u64 {
-    rig.transcript()
-        .iter()
-        .find_map(|line| {
-            let message: serde_json::Value = serde_json::from_str(line).ok()?;
-            (message["method"] == "tools/call" && message["params"]["name"] == name)
-                .then(|| message["id"].as_u64())?
-        })
+    read_call_id(rig, name)
         .unwrap_or_else(|| panic!("the fake read a call of {name}: {:?}", rig.transcript()))
+}
+
+/// The id of the call of `name` the fake has read, if it has read one.
+fn read_call_id(rig: &Rig, name: &str) -> Option<u64> {
+    rig.transcript().iter().find_map(|line| {
+        let message: serde_json::Value = serde_json::from_str(line).ok()?;
+        (message["method"] == "tools/call" && message["params"]["name"] == name)
+            .then(|| message["id"].as_u64())?
+    })
+}
+
+/// The longest a test waits for a thing another process does, named when it passes: a hang, never a speed.
+const FAKE_GUARD: Duration = Duration::from_secs(60);
+
+/// Resolves once the fake has written its pid to `$1.<suffix>`: it is running, whatever the load of the machine. A test
+/// that cancels a start waits for it, so the cancel meets a start that is under way and not one that has not begun.
+async fn fake_started(rig: &Rig, suffix: &str) {
+    let seen = tokio::time::timeout(FAKE_GUARD, async {
+        while rig.written_pid(suffix).is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(seen.is_ok(), "the fake never wrote its {suffix} pid");
+}
+
+/// Resolves once the fake has read a call of `name`, which is the point a cancel or a drop is about: the server has the
+/// call, whatever the load of the machine. The fake is another process, so its reading is seen in its transcript.
+async fn fake_read(rig: &Rig, name: &str) {
+    let seen = tokio::time::timeout(FAKE_GUARD, async {
+        while read_call_id(rig, name).is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(seen.is_ok(), "the fake never read a call of {name}");
 }
 
 /// The `notifications/cancelled` line for request `id` with `reason`.
@@ -518,12 +552,13 @@ async fn a_start_can_be_cancelled_and_leaves_nothing_running() {
     let rig = Rig::new("cancel_start");
     let spec = rig.spec(&[("FAKE_START", "slow")]);
     let cancel = CancellationToken::new();
-    let firing = cancel.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        firing.cancel();
+    // The cancel comes once the fake is running its slow start, not after a time.
+    let env = inherited();
+    let (error, ()) = tokio::join!(connect(&spec, &env, &cancel), async {
+        fake_started(&rig, "child").await;
+        cancel.cancel();
     });
-    let error = connect(&spec, &inherited(), &cancel).await.err();
+    let error = error.err();
     assert!(
         matches!(error, Some(McpError::StartCancelled { .. })),
         "named: {error:?}"
@@ -539,12 +574,12 @@ async fn a_cancelled_call_is_cancelled_at_the_server_and_the_server_lives_on() {
     let rig = Rig::new("cancel_call");
     let server = start(&rig, &[]).await;
     let cancel = CancellationToken::new();
-    let firing = cancel.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        firing.cancel();
+    // The cancel comes once the server has read the call, not after a time.
+    let slow = tool(&server, "slow");
+    let (result, ()) = tokio::join!(call_with(&rig, &slow, "{}", &cancel), async {
+        fake_read(&rig, "slow").await;
+        cancel.cancel();
     });
-    let result = call_with(&rig, &tool(&server, "slow"), "{}", &cancel).await;
     assert!(
         matches!(result, Err(ToolError::Cancelled { partial: None })),
         "a cancelled call is ToolError::Cancelled: {result:?}"
@@ -614,12 +649,12 @@ async fn a_dropped_call_is_cancelled_at_the_server() {
     let server = start(&rig, &[]).await;
     let slow = tool(&server, "slow");
     let cancel = CancellationToken::new();
-    let dropped = tokio::time::timeout(
-        Duration::from_millis(200),
-        call_with(&rig, &slow, "{}", &cancel),
-    )
-    .await;
-    assert!(dropped.is_err(), "the call was still running when dropped");
+    // The call is dropped once the server has read it, still running, and not after a time.
+    let ended = tokio::select! {
+        ended = call_with(&rig, &slow, "{}", &cancel) => Some(ended),
+        () = fake_read(&rig, "slow") => None,
+    };
+    assert!(ended.is_none(), "the call was still running when dropped");
     call(&rig, &server, "echo")
         .await
         .expect("the server still answers");

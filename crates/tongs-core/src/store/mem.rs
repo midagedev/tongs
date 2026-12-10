@@ -98,6 +98,18 @@ impl Store for MemStore {
         Box::pin(async move { self.with(id, |journal| Ok(journal.bytes.clone())) })
     }
 
+    fn read_first_line<'a>(
+        &'a self,
+        id: &'a SessionId,
+    ) -> BoxFuture<'a, Result<Vec<u8>, StoreError>> {
+        Box::pin(async move {
+            self.with(id, |journal| {
+                let end = super::first_line_len(&journal.bytes);
+                Ok(journal.bytes.get(..end).unwrap_or_default().to_vec())
+            })
+        })
+    }
+
     fn append<'a>(
         &'a self,
         id: &'a SessionId,

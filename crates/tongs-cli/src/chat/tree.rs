@@ -117,26 +117,8 @@ pub(crate) struct Refreshed {
     pub(crate) used: Option<Tokens>,
 }
 
-/// Whether two reads of a session's tree, `before` and `after`, read one state of its journal: `Ok` when nothing came
-/// between them, else the busy refusal a read that meets a run gets. The journal only grows, and every run and every
-/// move appends to it, so the same length and the same tip mean the same tree; a read taken between the two (the
-/// prices) read that tree too.
-///
-/// # Errors
-///
-/// [`SessionError::Busy`] when the journal moved between the two reads: a run (or a move) came between them.
-pub(crate) fn one_state(before: &TreeView, after: &TreeView) -> Result<(), SessionError> {
-    let stamp = |view: &TreeView| (view.tree().entries().len(), view.tree().active_entry());
-    if stamp(before) == stamp(after) {
-        Ok(())
-    } else {
-        Err(SessionError::Busy {
-            session: before.session(),
-        })
-    }
-}
-
-/// A refresh's result from the tree read and its prices (pure; the runtime reads both off the loop's thread).
+/// A refresh's result from the tree read and its prices, both of one snapshot (pure; the runtime works it out off the
+/// loop's thread).
 pub(crate) fn refreshed(
     view: &TreeView,
     prices: &[(EntryId, Price)],
@@ -200,11 +182,12 @@ pub(crate) fn held_by_engine(sent: Option<SessionId>, session: Option<SessionId>
 ///
 /// [`SessionError::Busy`] while a run is on, which a session just opened has none of.
 pub(crate) fn reopened_held(session: &Session, engine_holds: bool) -> Result<Held, SessionError> {
-    let view = session.tree()?;
+    let snapshot = session.snapshot()?;
+    let view = snapshot.tree();
     let Some(tip) = view.tree().head(view.active()) else {
         return Ok(Held::Empty);
     };
-    Ok(held_by_price(session.price(tip)?, engine_holds))
+    Ok(held_by_price(snapshot.price(tip), engine_holds))
 }
 
 /// What the tongs hold for a reopened session whose next request is priced `price`: the price as the resume card reads

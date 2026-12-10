@@ -17,8 +17,8 @@ use disk::{TempDir, lines};
 use tongs_core::BoxFuture;
 use tongs_core::engine::CallId;
 use tongs_core::entry::{
-    ApproverKind, Entry, EntryBody, HeadEntry, HeadName, Kind, PolicyEntry, PolicyEvent,
-    StartedEntry, ToolResult,
+    ApproverKind, Entry, EntryBody, Folder, FolderPath, HeadEntry, HeadName, HeaderEntry, Kind,
+    PolicyEntry, PolicyEvent, StartedEntry, ToolResult, Why,
 };
 use tongs_core::ids::{EntryId, RandomIds, SessionId};
 use tongs_core::journal::{Journal, JournalError, Repair, RepairedCall};
@@ -26,6 +26,7 @@ use tongs_core::projection::{Projection, ProjectionError};
 use tongs_core::store::{DirStore, Durability, MemStore, Store, StoreError, StoreLock, StoreOp};
 use tongs_core::tree::TreeError;
 use tongs_core::units::Bytes;
+use tongs_core::wire::WireProfile;
 
 fn session(n: u64) -> SessionId {
     SessionId::from_bytes(u128::from(n).to_be_bytes())
@@ -944,9 +945,19 @@ async fn a_session_open_elsewhere_is_locked_and_still_viewable() {
             .await
             .unwrap();
         let second = Journal::open(Arc::clone(&store), session(1), &p.clock, &p.ids).await;
+        // Re-pinned 2026-12-11 (tongs76, design §3.5): the lock file of a `DirStore` names the process that took the
+        // lock, and this second open is this process's, so its refusal says `held_here`; a `MemStore` has no file to
+        // name a holder in and keeps `locked`. Each store's answer is pinned exactly, where one answer stood for both.
+        let refused = match name {
+            "DirStore" => matches!(
+                second,
+                Err(JournalError::Store(StoreError::HeldHere { .. }))
+            ),
+            _ => matches!(second, Err(JournalError::Store(StoreError::Locked { .. }))),
+        };
         assert!(
-            matches!(second, Err(JournalError::Store(StoreError::Locked { .. }))),
-            "{name}: a second open is refused as locked, got {second:?}"
+            refused,
+            "{name}: a second open is refused, by the store's own word for who holds it, got {second:?}"
         );
         let view = Journal::view(store.as_ref(), session(1)).await.unwrap();
         assert_eq!(
@@ -1276,6 +1287,88 @@ fn every_store_tree_and_journal_error_names_itself_and_a_next_step() {
         assert!(
             named(&text),
             "`{text}` has the shape <name>: <what> — <next step>"
+        );
+    }
+}
+
+/// A header whose folder is `folder`, hanging off nothing.
+fn header_in(p: &mut PathBuilder, folder: Folder) -> Entry {
+    p.path(EntryBody::Header(HeaderEntry {
+        system: "s".into(),
+        tools: None,
+        settings: None,
+        wire: WireProfile::default(),
+        why: Why::Start,
+        folder,
+    }))
+}
+
+#[tokio::test]
+async fn the_folder_of_a_session_is_read_from_its_first_line_alone_on_every_store() {
+    let recorded = Folder::At(FolderPath::new("/work/here").unwrap());
+    let recording = Arc::new(Recording::default());
+    let mut stores = stores();
+    // A store that does not override the first-line read gets the trait's default, which reads the journal and cuts it.
+    stores.push(("default", Arc::clone(&recording) as Arc<dyn Store>, None));
+    for (name, store, _dir) in stores {
+        let mut p = PathBuilder::new();
+        let root = header_in(&mut p, recorded.clone());
+        let mut bytes = lines(&[root]);
+        // What follows the header is no entry at all: only the first line is read, so it is not met.
+        bytes.extend_from_slice(b"not an entry\nnor is this one\n");
+        store.create(&session(1), &bytes).await.unwrap();
+        assert_eq!(
+            Journal::folder(store.as_ref(), session(1)).await.unwrap(),
+            recorded,
+            "{name}: the folder the first header records, whatever follows it"
+        );
+
+        let mut q = PathBuilder::new();
+        let root = header_in(&mut q, Folder::Unrecorded);
+        store.create(&session(2), &lines(&[root])).await.unwrap();
+        assert_eq!(
+            Journal::folder(store.as_ref(), session(2)).await.unwrap(),
+            Folder::Unrecorded,
+            "{name}: a header that records none reads as none"
+        );
+
+        // The first line torn, no newline yet: nothing whole is in the journal.
+        store.create(&session(3), b"{\"v\":1,\"id\"").await.unwrap();
+        assert!(
+            matches!(
+                Journal::folder(store.as_ref(), session(3)).await,
+                Err(JournalError::Empty { .. })
+            ),
+            "{name}: a torn first line is an empty journal, as the open says"
+        );
+
+        // A first line that is a whole entry and not a header.
+        let mut r = PathBuilder::new();
+        let first = r.path(user("not a header"));
+        store.create(&session(4), &lines(&[first])).await.unwrap();
+        assert!(
+            matches!(
+                Journal::folder(store.as_ref(), session(4)).await,
+                Err(JournalError::Tree(TreeError::BadRoot { line: 1, .. }))
+            ),
+            "{name}: a journal starts with a header that has no parent, as the open says"
+        );
+
+        // A first line that is no entry.
+        store.create(&session(5), b"{}\n").await.unwrap();
+        assert!(
+            matches!(
+                Journal::folder(store.as_ref(), session(5)).await,
+                Err(JournalError::Format(_))
+            ),
+            "{name}: a first line that is not an entry fails by name"
+        );
+        assert!(
+            matches!(
+                Journal::folder(store.as_ref(), session(6)).await,
+                Err(JournalError::Store(StoreError::NotFound { .. }))
+            ),
+            "{name}: no journal at all"
         );
     }
 }

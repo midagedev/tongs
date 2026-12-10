@@ -1050,7 +1050,8 @@ pub(crate) async fn wait_for(events: &mut EventStream, wanted: impl Fn(&Event) -
 pub(crate) struct Stalling {
     inner: MemStore,
     stall: Mutex<Option<usize>>,
-    stalled: std::sync::atomic::AtomicBool,
+    /// One permit each time an append is held: [`Stalling::held`] waits for it, so a hold that came first is not missed.
+    stalled: tokio::sync::Notify,
 }
 
 impl Stalling {
@@ -1058,7 +1059,7 @@ impl Stalling {
         Arc::new(Self {
             inner: MemStore::new(),
             stall: Mutex::new(None),
-            stalled: std::sync::atomic::AtomicBool::new(false),
+            stalled: tokio::sync::Notify::new(),
         })
     }
 
@@ -1069,12 +1070,7 @@ impl Stalling {
 
     /// Waits until a run is held at the armed append, failing by name after [`GUARD`].
     pub(crate) async fn held(&self) {
-        within(async {
-            while !self.stalled.load(Ordering::SeqCst) {
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-            }
-        })
-        .await;
+        within(self.stalled.notified()).await;
     }
 }
 
@@ -1102,7 +1098,7 @@ impl Store for Stalling {
             *n -= 1;
             if *n == 0 {
                 *stall = None;
-                self.stalled.store(true, Ordering::SeqCst);
+                self.stalled.notify_one();
                 return Box::pin(std::future::pending());
             }
         }

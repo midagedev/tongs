@@ -1,8 +1,18 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tongs_core::entry::{Folder, FolderPath, HeadName, Standing};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::JournalError;
+
+use tongs_core::BoxFuture;
+use tongs_core::clock::FixedClock;
+use tongs_core::entry::{Entry, EntryBody, HeaderEntry, Origin, UserEntry, Why};
+use tongs_core::ids::{Ids as _, SeqIds};
+use tongs_core::journal::Journal;
+use tongs_core::store::{DirStore, Durability, MemStore, Store, StoreError, StoreLock};
 use tongs_core::tree::{Listed, SessionCard};
 use tongs_core::units::{Bytes, UnixMillis};
+use tongs_core::wire::WireProfile;
 use tongs_core::workfolder::WorkFolder;
 
 use super::{Admitted, Refused, Viewpoint, belongs_here, latest, line, utc};
@@ -97,7 +107,7 @@ const fn counts(elsewhere: usize, unrecorded: usize, unreadable: usize) -> Count
 /// The session `latest` picks, or the counts its refusal carries.
 fn picked(listed: &[Listed]) -> Result<SessionId, Counts> {
     latest(listed, &here())
-        .map(Admitted::session)
+        .map(|admitted| admitted.session())
         .map_err(|failure| {
             let Failure::NoSessionToContinue {
                 elsewhere,
@@ -375,7 +385,7 @@ fn a_session_is_admitted_by_its_own_folder_and_by_nothing_else_but_here() {
         Err(Refused::Unrecorded),
         "a journal that records no folder is not known to belong here"
     );
-    let anyway = Admitted::anyway(id(2));
+    let anyway = Admitted::anyway(id(2), &work);
     assert_eq!(
         (anyway.session(), anyway.how()),
         (id(2), Placing::HereAnyway),
@@ -415,7 +425,7 @@ async fn a_journal_that_cannot_be_read_is_the_opens_named_failure_and_not_a_pass
         ("a journal with no whole line", empty, Exit::CantCreate),
         ("no journal at all", id(8), Exit::Usage),
     ] {
-        let refused = belongs_here(&sessions, session, &here()).await;
+        let refused = belongs_here(&DirStore::new(&sessions), session, &here()).await;
         assert!(
             matches!(refused, Err(Failure::Open(_))),
             "{what}: the check cannot say the session belongs here, so the open's own refusal is the answer: {refused:?}"
@@ -451,4 +461,202 @@ fn the_list_line_is_one_inert_line_whatever_the_folder_and_the_title_hold() {
         text.contains("  /work/a\\nb\\u{1b}[2Jc  red \\u{1b}[31mtitle\\u{7}"),
         "the folder and the title are written out, through the one owner of that: {text}"
     );
+}
+
+/// A store that counts what is read through it, over a `MemStore`: the reads of a whole journal, the reads of a first
+/// line, and the bytes that came back from either.
+#[derive(Default)]
+struct Counting {
+    inner: MemStore,
+    whole: AtomicUsize,
+    first: AtomicUsize,
+    bytes: AtomicUsize,
+}
+
+impl Store for Counting {
+    fn create<'a>(
+        &'a self,
+        id: &'a SessionId,
+        lines: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.create(id, lines)
+    }
+
+    fn read<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<Vec<u8>, StoreError>> {
+        Box::pin(async move {
+            let bytes = self.inner.read(id).await?;
+            self.whole.fetch_add(1, Ordering::Relaxed);
+            self.bytes.fetch_add(bytes.len(), Ordering::Relaxed);
+            Ok(bytes)
+        })
+    }
+
+    fn read_first_line<'a>(
+        &'a self,
+        id: &'a SessionId,
+    ) -> BoxFuture<'a, Result<Vec<u8>, StoreError>> {
+        Box::pin(async move {
+            let line = self.inner.read_first_line(id).await?;
+            self.first.fetch_add(1, Ordering::Relaxed);
+            self.bytes.fetch_add(line.len(), Ordering::Relaxed);
+            Ok(line)
+        })
+    }
+
+    fn append<'a>(
+        &'a self,
+        id: &'a SessionId,
+        lines: &'a [u8],
+        durability: Durability,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.append(id, lines, durability)
+    }
+
+    fn truncate<'a>(
+        &'a self,
+        id: &'a SessionId,
+        len: Bytes,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.inner.truncate(id, len)
+    }
+
+    fn lock<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<StoreLock, StoreError>> {
+        self.inner.lock(id)
+    }
+
+    fn list(&self) -> BoxFuture<'_, Result<Vec<SessionId>, StoreError>> {
+        self.inner.list()
+    }
+}
+
+/// The journal of session `n` started in `work`'s folder with `entries` user messages after its header, as lines.
+fn journal_of(n: u8, work: &WorkFolder, entries: usize) -> (Vec<u8>, usize) {
+    let ids = SeqIds::new();
+    let mut lines = Vec::new();
+    let header = Entry {
+        id: ids.entry(),
+        parent: None,
+        at: UnixMillis::new(1),
+        body: EntryBody::Header(HeaderEntry {
+            system: format!("session {n}"),
+            tools: None,
+            settings: None,
+            wire: WireProfile::default(),
+            why: Why::Start,
+            folder: Folder::started_in(work),
+        }),
+    };
+    header.write_line(&mut lines).unwrap();
+    let header_len = lines.len();
+    let mut parent = header.id;
+    for at in 0..entries {
+        let entry = Entry {
+            id: ids.entry(),
+            parent: Some(parent),
+            at: UnixMillis::new(2 + u64::try_from(at).unwrap()),
+            body: EntryBody::User(UserEntry {
+                text: format!("message number {at}"),
+                origin: Origin::Typed,
+            }),
+        };
+        entry.write_line(&mut lines).unwrap();
+        parent = entry.id;
+    }
+    (lines, header_len)
+}
+
+#[tokio::test]
+async fn a_journal_of_ten_thousand_entries_is_admitted_by_reading_its_first_line() {
+    let work = here();
+    let (lines, header_len) = journal_of(1, &work, 10_000);
+    let store = Counting::default();
+    store.create(&id(1), &lines).await.unwrap();
+
+    let admitted = belongs_here(&store, id(1), &work)
+        .await
+        .expect("a session of this folder is admitted");
+    assert_eq!(
+        (admitted.session(), admitted.how()),
+        (id(1), Placing::OnlyHere),
+        "the session the check was asked about, as checked"
+    );
+    assert_eq!(
+        (
+            store.whole.load(Ordering::Relaxed),
+            store.first.load(Ordering::Relaxed),
+            store.bytes.load(Ordering::Relaxed)
+        ),
+        (0, 1, header_len),
+        "the store was asked for one line and gave back the header's bytes and no more, of a journal of {} bytes",
+        lines.len()
+    );
+
+    // The instrument counts a whole read: the viewer's read of the same journal is one read of every byte.
+    Journal::view(&store, id(1)).await.unwrap();
+    assert_eq!(
+        (
+            store.whole.load(Ordering::Relaxed),
+            store.bytes.load(Ordering::Relaxed)
+        ),
+        (1, header_len + lines.len()),
+        "a journal read in full is counted as one"
+    );
+}
+
+#[tokio::test]
+async fn a_journal_with_a_damaged_later_line_is_admitted_here_and_refused_by_the_open_in_its_own_words()
+ {
+    let work = here();
+    let (mut lines, _) = journal_of(2, &work, 2);
+    lines.extend_from_slice(b"this line is not an entry\n");
+    let store = Arc::new(MemStore::new());
+    store.create(&id(2), &lines).await.unwrap();
+
+    let admitted = belongs_here(&*store, id(2), &work).await;
+    assert!(
+        admitted.is_ok(),
+        "the folder check reads the header and says nothing of the lines after it: {admitted:?}"
+    );
+    let opened = Journal::open(
+        Arc::clone(&store) as Arc<dyn Store>,
+        id(2),
+        &FixedClock::new(UnixMillis::new(9)),
+        &SeqIds::new(),
+    )
+    .await;
+    assert!(
+        matches!(
+            opened,
+            Err(JournalError::Format(
+                tongs_core::entry::FormatError::Malformed { line: 4, .. }
+            ))
+        ),
+        "the open refuses it at the damaged line, as it always did: {:?}",
+        opened.map(|_| ())
+    );
+}
+
+#[tokio::test]
+async fn a_journal_whose_header_is_torn_or_not_a_header_is_the_opens_failure_and_not_a_pass() {
+    let work = here();
+    let (lines, header_len) = journal_of(3, &work, 1);
+    let store = MemStore::new();
+    // The first line without its newline: nothing whole is in the journal.
+    store
+        .create(&id(3), &lines[..header_len - 1])
+        .await
+        .unwrap();
+    // A first line that is an entry but no header.
+    let user_first = &lines[header_len..];
+    store.create(&id(4), user_first).await.unwrap();
+    for (what, session) in [
+        ("a torn header", id(3)),
+        ("a first entry that is no header", id(4)),
+    ] {
+        let refused = belongs_here(&store, session, &work).await;
+        assert!(
+            matches!(refused, Err(Failure::Open(_))),
+            "{what}: the open's own refusal is the answer: {refused:?}"
+        );
+    }
 }

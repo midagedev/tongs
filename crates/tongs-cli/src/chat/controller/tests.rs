@@ -1414,7 +1414,7 @@ fn listing_of(numbers: &[u8]) -> Listing {
             .collect(),
         ids: numbers
             .iter()
-            .map(|&n| Admitted::anyway(session(n)))
+            .map(|&n| Admitted::anyway(session(n), &tongs_core::workfolder::WorkFolder::none()))
             .collect(),
         unreadable: 0,
         left_out: LeftOut::default(),
@@ -4069,4 +4069,26 @@ fn every_wake_moves_the_clock_to_its_instant_before_it_is_handled() {
             "{what}: the clock reads the instant the loop took it at"
         );
     }
+}
+
+#[test]
+fn an_opening_refused_because_this_process_still_holds_the_session_says_so_and_gives_the_draft_back()
+ {
+    let mut rig = Rig::with_tree(Shown::default());
+    rig.opening_two();
+    rig.typed("for two");
+    rig.key(Key::plain(KeyCode::Enter));
+    rig.chat.opened(Err(SessionError::HeldHere {
+        session: session(2),
+    }));
+    let actions = rig.chat.actions();
+    assert!(
+        !acts(&actions),
+        "the message was typed for the session that did not open: {actions:?}"
+    );
+    let text = rig.draw();
+    assert!(
+        text.contains("held_here: session") && text.contains("› for two"),
+        "the refusal names this process as the holder, the chat stays where it was and the text is back in the composer:\n{text}"
+    );
 }

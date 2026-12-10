@@ -363,6 +363,7 @@ impl Failure {
             | Self::Tools(_)
             | Self::Session(
                 SessionError::Locked { .. }
+                | SessionError::HeldHere { .. }
                 | SessionError::UnknownEngine { .. }
                 | SessionError::Tools(_)
                 | SessionError::Busy { .. }
@@ -388,7 +389,7 @@ impl Failure {
 /// The exit code of a session `--session` names that could not be opened.
 const fn of_open(error: &SessionError) -> Exit {
     match error {
-        SessionError::Locked { .. } => Exit::TryAgain,
+        SessionError::Locked { .. } | SessionError::HeldHere { .. } => Exit::TryAgain,
         SessionError::Journal(JournalError::Store(StoreError::NotFound { .. })) => Exit::Usage,
         SessionError::Journal(_) => Exit::CantCreate,
         // Opening runs nothing, branches nothing and records no facts, so these are defects in tongs.

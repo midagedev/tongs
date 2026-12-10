@@ -10,7 +10,7 @@ use tongs_core::engine::{Engine as _, EngineId};
 use tongs_core::facts::EngineFacts;
 use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::run::{Harness, HarnessConfig, Toolset};
-use tongs_core::store::{DirStore, Store as _};
+use tongs_core::store::{DirStore, Store};
 use tongs_core::tools::{AllowAll, LocalExecutor, SchemaSubset, Toolbox};
 use tongs_fake::FakeServer;
 
@@ -41,24 +41,36 @@ pub(crate) async fn harness(
     fake: &FakeServer,
     reuse: Option<&str>,
 ) -> (Harness, Arc<DirStore>, EngineId) {
+    let store = Arc::new(DirStore::new(dir.join("sessions")));
+    let (harness, id) = harness_over(Arc::clone(&store), fake, reuse).await;
+    (harness, store, id)
+}
+
+/// A harness over `store`, as [`harness`] makes one over a directory: with a [`MemStore`](tongs_core::store::MemStore)
+/// a session's lock is the handles alive and no descriptor, so a test that drops a session and opens it again at once
+/// has no process another test starts in the way.
+pub(crate) async fn harness_over(
+    store: Arc<impl Store + 'static>,
+    fake: &FakeServer,
+    reuse: Option<&str>,
+) -> (Harness, EngineId) {
     let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&fake.url()).unwrap()))
         .await
         .unwrap();
     let id = engine.id().clone();
-    let store = Arc::new(DirStore::new(dir.join("sessions")));
     let tools = Toolset::new(
         Toolbox::builtin_registry(SchemaSubset::BLOOMERY).unwrap(),
         Arc::new(AllowAll),
         Arc::new(LocalExecutor::default()),
     );
     let harness = Harness::new(
-        HarnessConfig::new(Arc::clone(&store) as _, Arc::new(RandomIds::new().unwrap()))
+        HarnessConfig::new(store as _, Arc::new(RandomIds::new().unwrap()))
             .engine(Arc::new(engine))
             .facts(id.clone(), EngineFacts::from_flags(reuse, None).unwrap())
             .tools(tools),
     )
     .unwrap();
-    (harness, store, id)
+    (harness, id)
 }
 
 /// The journal `lines` of session `id`, stored in a directory of its own, and a harness over it: a session that no

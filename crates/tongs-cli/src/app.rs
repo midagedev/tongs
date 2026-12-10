@@ -102,7 +102,7 @@ fn command(
         Command::Help(Topic::Sessions) => help::sessions(VERSION),
         Command::Help(Topic::Config) => help::config(VERSION),
         Command::Run(args) => return run(&args, env, here, os, input, out, err).map(|()| Exit::Ok),
-        Command::Chat(args) => return chat::chat(&args, env, os, out),
+        Command::Chat(args) => return chat::chat(&args, env, here, os, out),
         Command::Sessions(args) => return sessions::list(&args, env, here, os, out),
         Command::Config(args) => return config::show(&args, env, here, os, out),
     };

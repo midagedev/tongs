@@ -1,7 +1,8 @@
 //! The folder a command is run in, read once: the one owner of "the current folder, or none, and why". A command that
 //! only records it or marks it by it (`tongs sessions`, a script run, `tongs run --no-project-file`) asks for
 //! [`Current::work`] and goes on without it; a command that cannot (`tongs run -p`, which reads the project file from
-//! it) asks for [`Current::required`] and is refused by name.
+//! it, and `tongs chat` without `--work`, which works in it) asks for [`Current::required`] and is refused by name.
+//! Nothing else in the binary reads the process's current directory: a seam that is not asked cannot be wrong.
 
 use std::io;
 use std::path::{Path, PathBuf};

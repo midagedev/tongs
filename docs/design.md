@@ -149,7 +149,8 @@ journal keeps it.
 ### 3.5 On disk
 
 A session is a directory under a root the host gives (the CLI's is §11.2): `journal.jsonl` and `lock`, an advisory lock
-held while the session is open. A new session is written under a temporary name and renamed into place. A session
+held while the session is open; the lock file holds the id of the process that took it last, so that a refused open says
+whether the holder is this process. A new session is written under a temporary name and renamed into place. A session
 holds no engine bytes: spilled states live in the engine's folder, named by `cache` entries. JSONL rather than SQLite:
 one file a session, readable with `grep`, append-only by construction, no migration (D10).
 
@@ -671,7 +672,10 @@ crush (FSL-1.1-MIT) is a reference for feel only: no code is taken from it.
   [design value], `call_finished`; `break { why, reread_estimate }` before a compaction; `restoring { tokens }` (M3).
 - **Every refusal has a name and a next step**: an error's `Display` is `<name>: <what> — <next step>`, printed by the
   CLI as is and sent by ACP as the error's message. `locked`: close the session in the other client (`tongs sessions
-  show` reads it meanwhile). `busy`: wait for `run_ended`, or cancel. `nothing_to_resume`: send a prompt.
+  show` reads it meanwhile). `held_here`: the lock's holder is this process (a command it is starting keeps a copy of
+  the descriptor from its `fork` to its `exec`, which cannot be avoided with `flock`; or another handle of the
+  session is still open in it): try again, or close the other handle. `busy`: wait for `run_ended`, or cancel.
+  `nothing_to_resume`: send a prompt.
   `context_full`: compact, or branch earlier. `not_a_branch_point`: §6.1's kinds. `outside_work_folder`,
   `not_granted`: grant the folder. `unreadable`: try another model. `live_gate_closed`, `vm_guest_only`: §15.4.
   `no_state_dir`: pass `--state-dir`.

@@ -242,6 +242,10 @@ fn session_failures() -> Vec<(Failure, Exit)> {
             Exit::Internal,
         ),
         (
+            Failure::Session(SessionError::HeldHere { session: session() }),
+            Exit::Internal,
+        ),
+        (
             Failure::Session(SessionError::Busy { session: session() }),
             Exit::Internal,
         ),
@@ -1103,6 +1107,33 @@ fn a_work_folder_refusal_names_the_flag_only_for_the_command_that_has_it() {
             text.contains("grant an existing directory"),
             flag,
             "{asker:?}: the core's advice to grant a folder by its path is the chat's, which has `--work`: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_session_that_is_held_is_try_again_whoever_holds_it_and_the_words_say_who() {
+    for (error, who) in [
+        (
+            SessionError::Locked { session: session() },
+            "another client",
+        ),
+        (
+            SessionError::HeldHere { session: session() },
+            "this process",
+        ),
+    ] {
+        let failure = Failure::Open(error);
+        assert_eq!(
+            failure.exit(),
+            Exit::TryAgain,
+            "a held session is opened again later: {failure}"
+        );
+        let text = failure.to_string();
+        assert!(
+            text.contains(who) && text.contains(&session().to_string()),
+            "the person is told who holds {}: {text}",
+            session()
         );
     }
 }

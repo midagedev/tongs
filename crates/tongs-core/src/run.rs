@@ -86,5 +86,5 @@ pub use harness::{EventCapacity, Harness, HarnessConfig, Limits, SessionSpec, To
 pub use input::{RunEnd, Stop, UserInput};
 pub use price::{Cached, Price, price, prices};
 pub use retry::{Retries, UnreadableMark};
-pub use session::Session;
+pub use session::{Session, Snapshot};
 pub use timer::{FixedTimer, Timer, TokioTimer};

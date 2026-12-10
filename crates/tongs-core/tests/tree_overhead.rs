@@ -15,20 +15,21 @@
 //! `cargo test -p tongs-core --test tree_overhead -- --nocapture` prints the numbers.
 
 mod common;
+#[path = "common/silent.rs"]
+mod silent;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{PathBuilder, assistant, header, tool, user};
-use tongs_core::BoxFuture;
-use tongs_core::engine::{CallId, CancellationToken, Completion, Engine, EngineError, Sink};
+use silent::Silent;
+use tongs_core::engine::{CallId, Engine};
 use tongs_core::entry::{Entry, EntryBody, HeadEntry, HeadName, StartedEntry};
 use tongs_core::facts::EngineFacts;
 use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::journal::Journal;
 use tongs_core::run::{Harness, HarnessConfig};
 use tongs_core::store::{Durability, MemStore, Store};
-use tongs_core::wire::ChatRequest;
 
 /// Turns before the branches.
 const TURNS: usize = 2_000;
@@ -40,26 +41,6 @@ const ROUNDS: usize = 5;
 const PRICE_ROUNDS: usize = 2;
 /// The bound on any operation's p99: far above what it measures, for a shared CI runner in the test profile.
 const BOUND: Duration = Duration::from_secs(5);
-
-/// An engine the test never calls: opening, viewing and switching send nothing.
-struct Silent {
-    id: tongs_core::engine::EngineId,
-}
-
-impl Engine for Silent {
-    fn id(&self) -> &tongs_core::engine::EngineId {
-        &self.id
-    }
-
-    fn complete<'a>(
-        &'a self,
-        _request: &'a ChatRequest,
-        _sink: &'a mut (dyn Sink + Send),
-        _cancel: &'a CancellationToken,
-    ) -> BoxFuture<'a, Result<Completion, EngineError>> {
-        Box::pin(async { panic!("the tree's operations send no request") })
-    }
-}
 
 fn head_entry(p: &mut PathBuilder, name: &str, to: tongs_core::ids::EntryId) -> Entry {
     p.entry(

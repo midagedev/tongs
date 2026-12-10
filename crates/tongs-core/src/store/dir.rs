@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -143,6 +143,33 @@ fn create_session(root: &Path, id: SessionId, lines: &[u8]) -> Result<(), StoreE
     sync_dir(root).map_err(at(root))
 }
 
+/// Writes this process's id into the lock file whose lock `file` just took, so that a refusal can say who holds it. The
+/// file keeps the id after the lock is let go: the id of the last process that held it.
+fn record_holder(file: &mut File) -> io::Result<()> {
+    file.set_len(0)?;
+    file.write_all(std::process::id().to_string().as_bytes())
+}
+
+/// The refusal of a lock another description holds: [`StoreError::HeldHere`] when the file names this process as the
+/// last that took it, else [`StoreError::Locked`]. A process holds the lock through a handle it dropped only while a
+/// child it was starting has a copy of the descriptor (a `fork` keeps every descriptor until the child's `exec`), and
+/// then the file still names it. A file that cannot be read (another process is writing it, or the platform locks the
+/// bytes against other readers) or does not hold an id names nobody, and the refusal keeps the words that say another
+/// client: it is never `HeldHere` on a guess.
+fn refusal(file: &mut File, id: SessionId) -> StoreError {
+    let mut text = String::new();
+    // R4 reason: a holder that cannot be read is an unknown holder, which `Locked` says.
+    let named = file
+        .read_to_string(&mut text)
+        .ok()
+        .and_then(|_| text.trim().parse::<u32>().ok());
+    if named == Some(std::process::id()) {
+        StoreError::HeldHere { session: id }
+    } else {
+        StoreError::Locked { session: id }
+    }
+}
+
 impl Store for DirStore {
     fn create<'a>(
         &'a self,
@@ -159,6 +186,22 @@ impl Store for DirStore {
         let (path, id) = (self.session_dir(id).join(JOURNAL), *id);
         Box::pin(self.blocking(Some(id), StoreOp::Read, move || {
             fs::read(&path).map_err(io_error(StoreOp::Read, &path, id))
+        }))
+    }
+
+    fn read_first_line<'a>(
+        &'a self,
+        id: &'a SessionId,
+    ) -> BoxFuture<'a, Result<Vec<u8>, StoreError>> {
+        let (path, id) = (self.session_dir(id).join(JOURNAL), *id);
+        Box::pin(self.blocking(Some(id), StoreOp::Read, move || {
+            let error = io_error(StoreOp::Read, &path, id);
+            let file = File::open(&path).map_err(error)?;
+            let mut line = Vec::new();
+            BufReader::new(file)
+                .read_until(b'\n', &mut line)
+                .map_err(io_error(StoreOp::Read, &path, id))?;
+            Ok(line)
         }))
     }
 
@@ -212,14 +255,17 @@ impl Store for DirStore {
         let (path, id) = (self.session_dir(id).join(LOCK), *id);
         Box::pin(self.blocking(Some(id), StoreOp::Lock, move || {
             let error = || io_error(StoreOp::Lock, &path, id);
-            let file = OpenOptions::new()
+            let mut file = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .open(&path)
                 .map_err(error())?;
             match file.try_lock() {
-                Ok(()) => Ok(StoreLock::new(file)),
-                Err(TryLockError::WouldBlock) => Err(StoreError::Locked { session: id }),
+                Ok(()) => {
+                    record_holder(&mut file).map_err(error())?;
+                    Ok(StoreLock::new(file))
+                }
+                Err(TryLockError::WouldBlock) => Err(refusal(&mut file, id)),
                 Err(TryLockError::Error(source)) => Err(error()(source)),
             }
         }))

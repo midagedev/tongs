@@ -494,8 +494,7 @@ impl Session {
     /// [`SessionError::Busy`] while a run is on: the run holds the tree. [`crate::run::Harness::view_session`] reads
     /// the journal meanwhile.
     pub fn tree(&self) -> Result<TreeView, SessionError> {
-        let (tree, _, _) = self.snapshot()?;
-        Ok(TreeView::new(self.inner.id, tree, Bytes::new(0)))
+        Ok(self.snapshot()?.tree())
     }
 
     /// The price of a request on `target` against what the session's engine holds, under its facts
@@ -506,8 +505,7 @@ impl Session {
     ///
     /// [`SessionError::Busy`] while a run is on.
     pub fn price(&self, target: EntryId) -> Result<Option<Price>, SessionError> {
-        let (tree, cached, facts) = self.snapshot()?;
-        Ok(price::price(&tree, target, &cached, &facts))
+        Ok(self.snapshot()?.price(target))
     }
 
     /// The price of every branch point of the session's tree ([`crate::run::prices`]), in journal order, after the
@@ -517,20 +515,26 @@ impl Session {
     ///
     /// [`SessionError::Busy`] while a run is on.
     pub fn prices(&self) -> Result<Vec<(EntryId, Price)>, SessionError> {
-        let (tree, cached, facts) = self.snapshot()?;
-        Ok(price::prices(&tree, &cached, &facts))
+        Ok(self.snapshot()?.prices())
     }
 
-    /// Copies of what a read of the state needs: the tree, what the session's engine holds and its facts.
-    fn snapshot(&self) -> Result<(Tree, Cached, EngineFacts), SessionError> {
+    /// Copies of what a read of the state needs, as one state of the journal: the tree, what the session's engine
+    /// holds and its facts. The copies are the whole of it: the [`Snapshot`] holds no handle on the session, so it
+    /// holds no lock on the journal, and its tree, prices and card are worked out from it wherever the host likes
+    /// (a blocking task, a thread) while the session is dropped, reopened or run. O(entries) pointers, the state held
+    /// only for the copy.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on.
+    pub fn snapshot(&self) -> Result<Snapshot, SessionError> {
         self.inner
             .door
-            .read(|state| {
-                (
-                    state.journal.tree().clone(),
-                    state.requests.cached(state.engine.id()),
-                    state.facts.clone(),
-                )
+            .read(|state| Snapshot {
+                session: self.inner.id,
+                tree: state.journal.tree().clone(),
+                cached: state.requests.cached(state.engine.id()),
+                facts: state.facts.clone(),
             })
             .map_err(|Busy| SessionError::Busy {
                 session: self.inner.id,
@@ -597,6 +601,48 @@ impl Session {
             },
         });
         result
+    }
+}
+
+/// One state of a session's journal, copied out of it ([`Session::snapshot`]): the tree, what the session's engine
+/// holds of it, and the engine's facts. It owns its copies and no handle on the session, so it cannot hold the
+/// journal's lock: a read built from it, however long it takes and wherever it runs, never keeps a dropped session
+/// locked, and the tree, the prices and the card it gives are of one state by construction.
+#[derive(Debug)]
+pub struct Snapshot {
+    /// The session the copies are of.
+    session: SessionId,
+    /// The journal's tree as it was copied.
+    tree: Tree,
+    /// What the session's engine held then.
+    cached: Cached,
+    /// The engine's facts.
+    facts: EngineFacts,
+}
+
+impl Snapshot {
+    /// The session the snapshot is of.
+    #[must_use]
+    pub const fn session(&self) -> SessionId {
+        self.session
+    }
+
+    /// The tree with each node's values and the resume card's facts, as [`Session::tree`] reads it. O(entries).
+    #[must_use]
+    pub fn tree(&self) -> TreeView {
+        TreeView::new(self.session, self.tree.clone(), Bytes::new(0))
+    }
+
+    /// The price of a request on `target`, as [`Session::price`] reads it; `None` when `target` is not a branch point.
+    #[must_use]
+    pub fn price(&self, target: EntryId) -> Option<Price> {
+        price::price(&self.tree, target, &self.cached, &self.facts)
+    }
+
+    /// The price of every branch point, in journal order, as [`Session::prices`] reads them.
+    #[must_use]
+    pub fn prices(&self) -> Vec<(EntryId, Price)> {
+        price::prices(&self.tree, &self.cached, &self.facts)
     }
 }
 

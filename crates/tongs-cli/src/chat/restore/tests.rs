@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{Ended, Entry, EntryBody, HeadName};
+use tongs_core::events::{Event, EventStream};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
 use tongs_core::run::{SessionSpec, UserInput};
@@ -163,6 +164,32 @@ async fn a_replayed_meter_is_drawn_at_its_final_value_never_filling_from_zero() 
     );
 }
 
+/// Fires `cancel` once the run that is on has streamed `text`, all of it: the gate is the answer arriving, as the
+/// session's events say it, and no length of time. A stalled reply (`Reply::stall`) sends its text and holds the stream
+/// open, so the run is then waiting for more and the partial entry it leaves holds exactly `text`: the text is added to
+/// the answer before its event is sent, and the token is read at the run's next await.
+fn cancel_once_streamed(
+    mut events: EventStream,
+    text: &'static str,
+    cancel: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut streamed = String::new();
+        while let Some(event) = events.next().await {
+            if let Event::RunStarted { .. } = event {
+                // Each run starts the count again: the events of the runs before it are read first.
+                streamed.clear();
+            } else if let Event::TextDelta { text: piece } = event {
+                streamed.push_str(&piece);
+                if streamed == text {
+                    cancel.cancel();
+                    return;
+                }
+            }
+        }
+    })
+}
+
 /// The UI events of `tree`'s replay.
 fn events_of(tree: &tongs_core::tree::Tree) -> Vec<UiEvent> {
     replay(tree)
@@ -211,11 +238,7 @@ async fn a_journal_of_three_runs_replays_each_closed_once_as_it_ended() {
             .unwrap();
     }
     let cancel = CancellationToken::new();
-    let stop = cancel.clone();
-    let stopper = tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        stop.cancel();
-    });
+    let stopper = cancel_once_streamed(session.events(), "Once upon", cancel.clone());
     let ended = session.prompt(UserInput::typed("a story"), cancel).await;
     stopper.await.unwrap();
     assert!(ended.is_ok(), "a cancelled run ends: {ended:?}");
@@ -385,11 +408,7 @@ async fn the_first_request_after_each_move_replays_its_own_count_by_the_move_s_w
     // A switch whose first request is cancelled before its counts, then a turn that is no move's first.
     session.switch(&HeadName::main()).await.unwrap();
     let cancel = CancellationToken::new();
-    let stop = cancel.clone();
-    let stopper = tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        stop.cancel();
-    });
+    let stopper = cancel_once_streamed(session.events(), "Once upon", cancel.clone());
     session
         .prompt(UserInput::typed("a story"), cancel)
         .await

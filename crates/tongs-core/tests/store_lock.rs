@@ -24,10 +24,12 @@ async fn a_process_left_running_does_not_keep_a_session_locked() {
     store.create(&id, &lines(&[])).await.unwrap();
 
     let lock = store.lock(&id).await.unwrap();
+    // Re-pinned 2026-12-11 (design §3.5): the lock file names the process that took the lock, so a second take by
+    // this process is refused as `HeldHere`; it was `Locked` while the file was empty.
     let held = store.lock(&id).await;
     assert!(
-        matches!(held, Err(StoreError::Locked { session }) if session == id),
-        "the lock holds while its handle is held, or this test proves nothing: {held:?}"
+        matches!(held, Err(StoreError::HeldHere { session }) if session == id),
+        "the lock holds while its handle is held, or this test proves nothing; the holder is this process: {held:?}"
     );
 
     // A process started as a tool's is: its own group, nothing of the host's but what it inherits.

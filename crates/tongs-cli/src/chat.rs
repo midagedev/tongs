@@ -52,8 +52,9 @@ pub(crate) use keys::KEYS;
 pub(crate) use map::under_home;
 
 use self::resume::Resume;
+use crate::app::current::Current;
 use crate::app::project::Project;
-use crate::app::{Env, SESSIONS, engine_config};
+use crate::app::{Env, Here, SESSIONS, engine_config};
 use crate::args::{ChatArgs, Opening, Placing, ProjectFile};
 use crate::config::{self, Setting};
 use crate::exit::Exit;
@@ -170,19 +171,52 @@ pub(crate) fn home(env: Env<'_>) -> Option<String> {
         .filter(|home| !home.is_empty())
 }
 
-/// The work folder: `--work`, else the current directory.
-fn work_folder(given: Option<&Path>) -> Result<WorkFolder, Failure> {
-    let path = match given {
-        Some(path) => path.to_path_buf(),
-        None => std::env::current_dir().map_err(|error| Failure::CurrentDir {
-            error,
-            asker: Asker::Chat,
-        })?,
-    };
-    WorkFolder::new([&path]).map_err(|error| Failure::Work {
-        error,
-        asker: Asker::Chat,
-    })
+/// The folder the chat works in, and whether the person named it. What the line the chat ends with repeats is read off
+/// the variant ([`Chosen::named`]), so a folder the person did not name cannot be written as a `--work` they typed.
+#[derive(Debug)]
+enum Chosen {
+    /// `--work` named it.
+    Named(WorkFolder),
+    /// It is the current directory, which a command typed there finds again by itself.
+    Current(WorkFolder),
+}
+
+impl Chosen {
+    /// The folder, granted.
+    const fn folder(&self) -> &WorkFolder {
+        match self {
+            Self::Named(work) | Self::Current(work) => work,
+        }
+    }
+
+    /// The folder as `--work` repeats it: its first root when the person named it, none when it is the current
+    /// directory.
+    fn named(&self) -> Option<String> {
+        match self {
+            Self::Named(work) => work.roots().into_iter().next(),
+            Self::Current(_) => None,
+        }
+    }
+}
+
+/// The work folder: `--work`, else the current directory as `here` reads it ([`Current`], the one owner of that).
+///
+/// # Errors
+///
+/// [`Failure::Work`] when `--work` names a folder that cannot be granted; for the current directory, what
+/// [`Current::required`] refuses.
+fn work_folder(given: Option<&Path>, here: Here<'_>) -> Result<Chosen, Failure> {
+    if let Some(path) = given {
+        return WorkFolder::new([path])
+            .map(Chosen::Named)
+            .map_err(|error| Failure::Work {
+                error,
+                asker: Asker::Chat,
+            });
+    }
+    let current = Current::read(here);
+    let (_, work) = current.required(Asker::Chat)?;
+    Ok(Chosen::Current(work.clone()))
 }
 
 /// How the chat's session begins, with what that needs, settled before the terminal is taken.
@@ -218,9 +252,9 @@ fn start(
         Opening::Resume { id, placing } => {
             let id = id.parse::<SessionId>().map_err(Failure::SessionId)?;
             match placing {
-                Placing::HereAnyway => Ok(Start::Reopen(Admitted::anyway(id))),
+                Placing::HereAnyway => Ok(Start::Reopen(Admitted::anyway(id, work))),
                 Placing::OnlyHere => runtime
-                    .block_on(sessions::belongs_here(journal, id, work))
+                    .block_on(sessions::belongs_here(&DirStore::new(journal), id, work))
                     .map(Start::Reopen),
             }
         }
@@ -270,10 +304,9 @@ impl Start {
             Self::Reopen(admitted) => {
                 // The chat has sent the engine no request yet: it holds what the journal says.
                 let engine_holds = tree::held_by_engine(None, Some(admitted.session()));
-                let (session, replay, held) =
-                    runtime::open(harness, admitted, work.clone(), engine_holds)
-                        .await
-                        .map_err(Failure::Open)?;
+                let (session, replay, held) = runtime::open(harness, admitted, engine_holds)
+                    .await
+                    .map_err(Failure::Open)?;
                 Ok((session, replay, Began::Reopened(held)))
             }
         }
@@ -300,6 +333,7 @@ pub(crate) enum Began {
 pub(crate) fn chat(
     args: &ChatArgs,
     env: Env<'_>,
+    here: Here<'_>,
     os: Os,
     out: &mut dyn Write,
 ) -> Result<Exit, Failure> {
@@ -315,7 +349,8 @@ pub(crate) fn chat(
     let (facts, config) = engine_config(&settings, env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
-    let work = work_folder(args.work.as_deref())?;
+    let chosen = work_folder(args.work.as_deref(), here)?;
+    let work = chosen.folder().clone();
     let root = work.roots().into_iter().next().unwrap_or_default();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -402,13 +437,8 @@ pub(crate) fn chat(
     // The id is printed whatever the chat's end, so a chat that failed can be reopened where it stopped; it is the
     // session open at the end, which one chosen in the list may have taken the first's place as. A session chosen in
     // the list is the work folder's own, so `--here` is repeated only for the one this chat opened with it.
-    let resume = Resume::after(
-        id,
-        first,
-        placed,
-        args.work.as_ref().map(|_| root.as_str()),
-        Shell::HOST,
-    );
+    let named = chosen.named();
+    let resume = Resume::after(id, first, placed, named.as_deref(), Shell::HOST);
     writeln!(out, "{resume}").map_err(Failure::Output)?;
     exit.map_err(Failure::Chat)
 }

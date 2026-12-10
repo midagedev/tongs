@@ -130,24 +130,25 @@ pub(crate) fn latest(listed: &[Listed], work: &WorkFolder) -> Result<Admitted, F
         })
 }
 
-/// Session `id`, which `--session` names, admitted to `work`'s folder: its journal records that folder.
+/// Session `id`, which `--session` names, admitted to `work`'s folder: its journal records that folder. The folder is
+/// read from the journal's first line alone ([`Journal::folder`]): the store is asked for one line, not the journal, so
+/// the check costs the same for a journal of ten entries and of ten thousand, and the open that follows reads the
+/// whole once. A journal whose later lines are damaged is admitted here and refused by that open with the open's words.
 ///
 /// # Errors
 ///
 /// [`Failure::OtherFolder`] for a session started in another folder; [`Failure::FolderNotRecorded`] for one whose
-/// journal records none; [`Failure::Open`] for one whose journal cannot be read, which is not known to belong anywhere
-/// and so is refused with the reason the open would give.
+/// journal records none; [`Failure::Open`] for one whose first line cannot be read, which is not known to belong
+/// anywhere and so is refused with the reason the open would give.
 pub(crate) async fn belongs_here(
-    journal: &Path,
+    store: &dyn Store,
     id: SessionId,
     work: &WorkFolder,
 ) -> Result<Admitted, Failure> {
-    let store = DirStore::new(journal);
-    let (tree, pending) = Journal::peek(&store, id)
+    let folder = Journal::folder(store, id)
         .await
         .map_err(|error| Failure::Open(SessionError::from(error)))?;
-    let card = SessionCard::read(id, &tree, pending);
-    Admitted::of(&card, work).map_err(|refused| {
+    Admitted::of_folder(id, &folder, work).map_err(|refused| {
         // Every folder the chat is handed was granted a root; the words stay true for a work folder with none.
         let here = work
             .start()

@@ -512,8 +512,8 @@ impl Harness {
     ///
     /// # Errors
     ///
-    /// [`SessionError::Locked`] while another client has it open; [`SessionError::Journal`] when it cannot be read
-    /// or repaired.
+    /// [`SessionError::Locked`] while another client has it open, [`SessionError::HeldHere`] while this process does;
+    /// [`SessionError::Journal`] when it cannot be read or repaired.
     ///
     /// # Cancel safety
     ///

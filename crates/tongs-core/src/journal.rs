@@ -45,7 +45,7 @@ use std::sync::Arc;
 
 use crate::clock::Clock;
 use crate::engine::CallId;
-use crate::entry::{Class, Entry, EntryBody, FormatError, Kind, ToolEntry, ToolResult};
+use crate::entry::{Class, Entry, EntryBody, Folder, FormatError, Kind, ToolEntry, ToolResult};
 use crate::ids::{EntryId, Ids, SessionId};
 use crate::projection::{OpenCalls, ProjectionError};
 use crate::store::{Durability, Store, StoreError, StoreLock};
@@ -250,7 +250,8 @@ impl Journal {
     ///
     /// # Errors
     ///
-    /// [`JournalError::Store`] ([`StoreError::Locked`] while another client has it open, [`StoreError::NotFound`]);
+    /// [`JournalError::Store`] ([`StoreError::Locked`] while another client has it open, [`StoreError::HeldHere`] while this
+    /// process does, [`StoreError::NotFound`]);
     /// [`JournalError::Format`] and [`JournalError::Tree`] for a line that is not an entry or breaks the tree;
     /// [`JournalError::Path`] when the active path breaks guarantee 1 before its end; [`JournalError::Empty`].
     ///
@@ -313,6 +314,34 @@ impl Journal {
         let whole = whole_lines(&bytes);
         let pending = Bytes::of_len(bytes.len() - whole.len());
         Ok((replay(whole, session)?, pending))
+    }
+
+    /// The work folder session `session` was started in, read from the first line of its journal alone: the header,
+    /// the only line that records it. Nothing after that line is read, so a journal whose later lines are damaged
+    /// answers here, and [`Journal::open`] refuses it with its own words. Without the lock, and writing nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::Store`]; [`JournalError::Empty`] when the first line is not whole; [`JournalError::Format`]
+    /// when it is not an entry this build reads; [`JournalError::Tree`] when it is not a header without a parent.
+    ///
+    /// # Cancel safety
+    ///
+    /// It writes nothing; dropped, nothing happened.
+    pub async fn folder(store: &dyn Store, session: SessionId) -> Result<Folder, JournalError> {
+        let bytes = store.read_first_line(&session).await?;
+        let Some(line) = bytes.strip_suffix(b"\n") else {
+            return Err(JournalError::Empty { session });
+        };
+        let root = Entry::from_line(line, 1)?;
+        match (&root.body, root.parent) {
+            (EntryBody::Header(header), None) => Ok(header.folder.clone()),
+            (_, parent) => Err(JournalError::Tree(TreeError::BadRoot {
+                line: 1,
+                kind: root.kind(),
+                parent,
+            })),
+        }
     }
 
     /// Appends `entry` as one line, as durable as `durability` asks or the kind's floor requires, whichever is more.

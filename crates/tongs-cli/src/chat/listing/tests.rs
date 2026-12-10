@@ -17,7 +17,10 @@ use crate::chat::tree::{elsewhere, resume_card, ui_price};
 
 /// The sessions the cards of `list` open, by place.
 fn sessions_of(list: &Listing) -> Vec<SessionId> {
-    list.ids.iter().map(|admitted| admitted.session()).collect()
+    list.ids
+        .iter()
+        .map(crate::sessions::Admitted::session)
+        .collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]

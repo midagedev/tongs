@@ -129,7 +129,7 @@ async fn a_saved_session_opens_only_as_an_admitted_one_with_its_replay_and_the_h
 
         let (_stored, reader, _store) =
             stored(&format!("{name}-stored"), &fake, reuse, id, &journal).await;
-        let (opened, replay, held) = open(&reader, Admitted::anyway(id), work, true)
+        let (opened, replay, held) = open(&reader, Admitted::anyway(id, &work), true)
             .await
             .unwrap_or_else(|error| panic!("{name}: the open is refused: {error}"));
         assert_eq!(opened.id(), id, "{name}: the session the admission names");
@@ -138,5 +138,117 @@ async fn a_saved_session_opens_only_as_an_admitted_one_with_its_replay_and_the_h
             "{name}: the transcript it replays holds the turn"
         );
         assert_eq!(held, expected, "{name}: the opening's picture");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tree_read_that_has_not_run_holds_no_lock_on_the_session_it_was_read_from() {
+    use tongs_core::engine::CancellationToken;
+    use tongs_core::run::SessionSpec;
+    use tongs_core::store::MemStore;
+    use tongs_fake::{FakeServer, Profile, Reply};
+
+    use crate::chat::tests::journals::harness_over;
+
+    // The chat leaves a session for another and comes back to it (Ctrl-O, A to B to A). The read the chat's refresh
+    // started on A is a closure the blocking pool has not run: here the test holds it, which is the gate, and runs it
+    // after the second open. The store is a `MemStore`, whose lock is the handles alive and no descriptor: a read that
+    // kept a handle would be refused as locked at once, and no process another test starts can do that to this one.
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([Reply::text("First.")])
+        .start()
+        .await
+        .unwrap();
+    let (harness, _engine) =
+        harness_over(Arc::new(MemStore::new()), &fake, Some("live-append:1")).await;
+    let work = WorkFolder::none();
+    let made = harness
+        .new_session(SessionSpec::new().work(work.clone()))
+        .await
+        .unwrap();
+    made.prompt(UserInput::typed("one"), CancellationToken::new())
+        .await
+        .unwrap();
+    let id = made.id();
+    let unfinished = tree_read(&made, None, true, true).expect("a session with no run on is read");
+    drop(made);
+    let (again, _replay, _held) = open(&harness, Admitted::anyway(id, &work), true)
+        .await
+        .unwrap_or_else(|error| {
+            panic!("the open of the session the chat left is refused while its read is unfinished: {error}")
+        });
+    assert_eq!(again.id(), id, "the session the admission names");
+    let refreshed = unfinished();
+    assert_eq!(
+        refreshed.title, "one",
+        "and the read that was waiting is of the state it was taken at"
+    );
+    assert!(
+        refreshed.card.is_some(),
+        "with the resume card it was asked for"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reopened_session_is_warm_where_the_engine_holds_it_and_cold_once_the_chat_sent_it_another_request()
+ {
+    use tongs_core::engine::CancellationToken;
+    use tongs_core::entry::{EntryBody, HeadName};
+    use tongs_core::run::{SessionSpec, UserInput};
+    use tongs_core::store::Store as _;
+    use tongs_fake::{FakeServer, Profile, Reply};
+
+    use crate::chat::tests::journals::{Dir, harness, stored};
+
+    // The only tip a reopened session can have that no reuse model re-reads a token of is a request the session sent
+    // twice: a head moved back to the user's message, where the next request is the one that was answered (the floor
+    // is then the whole prompt, which the hosted cache's `granular:0:1` keeps whole). The reuse fact is a configured
+    // fact, not what the fake reports: a request sent once re-reads at least its last token under every other model,
+    // so the first test's rows are cold. What `engine_holds` decides is the floor: held, the picture is warm; once the
+    // chat sent the engine another session's request, the floor is gone and the whole prompt is read again.
+    for (name, engine_holds, expected) in [
+        ("held-warm", true, Held::Warm),
+        ("elsewhere-cold", false, Held::Cold),
+    ] {
+        let fake = FakeServer::builder(Profile::Slot)
+            .replies([Reply::text("First.")])
+            .start()
+            .await
+            .unwrap();
+        let reuse = Some("granular:0:1");
+        let written = Dir::new(&format!("{name}-written"));
+        let (author, author_store, _engine) = harness(&written.0, &fake, reuse).await;
+        let work = WorkFolder::new([written.0.join("work")]).unwrap();
+        let made = author
+            .new_session(SessionSpec::new().work(work.clone()))
+            .await
+            .unwrap();
+        made.prompt(UserInput::typed("one"), CancellationToken::new())
+            .await
+            .unwrap();
+        let id = made.id();
+        let message = made
+            .tree()
+            .unwrap()
+            .tree()
+            .entries()
+            .iter()
+            .find(|entry| matches!(entry.body, EntryBody::User(_)))
+            .map(|entry| entry.id)
+            .expect("the user's message is in the journal");
+        made.branch(message, HeadName::new("again").unwrap())
+            .await
+            .unwrap();
+        let journal = author_store.read(&id).await.unwrap();
+
+        let (_stored, reader, _store) =
+            stored(&format!("{name}-stored"), &fake, reuse, id, &journal).await;
+        let (_opened, _replay, held) = open(&reader, Admitted::anyway(id, &work), engine_holds)
+            .await
+            .unwrap_or_else(|error| panic!("{name}: the open is refused: {error}"));
+        assert_eq!(
+            held, expected,
+            "{name}: the picture of a session whose next request was answered, engine_holds {engine_holds}"
+        );
     }
 }

@@ -1356,13 +1356,14 @@ impl Controller {
                     .here
                     .listed
                     .iter()
-                    .copied()
-                    .find(|admitted| admitted.session() == session);
+                    .find(|admitted| admitted.session() == session)
+                    .cloned();
                 match (&self.out, admitted) {
                     (Out::Live(_), Some(admitted)) => {
+                        let engine_holds = held_by_engine(self.sent, Some(admitted.session()));
                         self.actions.push(Action::Open {
                             session: admitted,
-                            engine_holds: held_by_engine(self.sent, Some(admitted.session())),
+                            engine_holds,
                         });
                         self.out = Out::Open(waiting);
                     }
@@ -1653,9 +1654,9 @@ impl Controller {
     fn resume(&mut self, card: CardId) {
         let chosen = usize::try_from(card.0)
             .ok()
-            .and_then(|place| self.here.listed.get(place).copied());
+            .and_then(|place| self.here.listed.get(place).map(Admitted::session));
         match chosen {
-            Some(admitted) => self.ask_for(Want::Open(admitted.session())),
+            Some(session) => self.ask_for(Want::Open(session)),
             None => self.bell(),
         }
     }
