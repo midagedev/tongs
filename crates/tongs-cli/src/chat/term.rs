@@ -292,8 +292,9 @@ enum Checkpoint {
 }
 
 /// The proof that the input thread is parked: made only when it answers a request to park, and asked for by
-/// [`Terminal::hand_over`], so the terminal is never handed over while the thread may be reading it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// [`Terminal::hand_over`], so the terminal is never handed over while the thread may be reading it. It is spent by
+/// the hand-over (it is neither `Copy` nor `Clone`): a proof kept from an earlier park says nothing of this one.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Stopped(());
 
 /// The proof that the terminal is the chat's again: made only by [`Terminal::take_back`], and asked for by
@@ -302,7 +303,7 @@ pub(crate) struct Stopped(());
 pub(crate) struct Back(());
 
 /// Whether the thread answered a request to park.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Parked {
     /// It is waiting at its checkpoint: it is not in a read and will not start one until it is resumed. The proof is
     /// what the terminal's hand-over asks for.

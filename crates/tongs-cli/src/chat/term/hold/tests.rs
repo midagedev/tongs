@@ -611,22 +611,26 @@ fn a_hand_over_from_the_alternate_screen_is_refused_and_writes_nothing() {
     shared.write(b"frame").expect("still held");
 }
 
-/// A panic, a signal's end or a drop while the editor has the terminal: the terminal is as the shell expects already,
-/// so the give back writes no second undoing and does not leave raw mode again; what it writes is what the caller asked
-/// to be written (the UI's last bytes, the panic hook's fresh line), once.
+/// A panic, an error's end or a drop while the editor has the terminal: the chat's own modes are undone already, so
+/// the give back writes no second undoing of them and does not leave raw mode again. The editor is ended with the
+/// chat, so what it may have left is repaired as after an editor that was killed (the attributes of the hand-over
+/// set, the terminal scrubbed), and then what the caller asked for is written (the UI's last bytes, the panic hook's
+/// fresh line), once.
 #[test]
-fn a_give_back_while_the_terminal_is_handed_over_undoes_nothing_twice_and_still_writes_what_the_caller_asked()
+fn a_give_back_while_the_terminal_is_handed_over_repairs_it_undoes_nothing_twice_and_writes_what_the_caller_asked()
  {
     let shared = held(Keys::Disambiguated);
     shared.hand_over(&[]).expect("handed over");
     let handed = shared.tty.log();
     shared.give_back(&[], FRESH).expect("the hook's give back");
     let mut want = handed;
+    want.push(Asked::Restore(Attr::Cooked));
+    want.push(Asked::Wrote(tongs_tui::scrub().to_vec()));
     want.push(Asked::Wrote(FRESH.to_vec()));
     assert_eq!(
         shared.tty.log(),
         want,
-        "the hook's fresh line is written, and no modes' undoing and no raw off beside it"
+        "the terminal is repaired, then the hook's fresh line is written; no modes' undoing and no raw off beside it"
     );
     shared.give_back(b"last", &[]).expect("the loop's end");
     assert_eq!(

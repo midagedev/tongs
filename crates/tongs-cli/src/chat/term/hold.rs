@@ -226,23 +226,24 @@ enum Phase<C> {
     GivenBack,
 }
 
-/// What the one transition to given back found to undo.
-enum Undo {
+/// What the one transition to given back found to undo. `C` is the terminal's attributes ([`Tty::Cooked`]).
+enum Undo<C> {
     /// The terminal was held: this is what to undo.
     Modes(Held),
-    /// The terminal was handed over: its modes were undone when it was, and raw mode is off.
-    Nothing,
+    /// The terminal was handed over: the chat's modes were undone when it was and raw mode is off, but the program
+    /// that has it may have left its own. These are the attributes to set again.
+    Lent(C),
     /// The terminal was given back already.
     Done,
 }
 
 impl<C> Phase<C> {
     /// The transition to given back, handing the caller what is left to undo. The first caller gets [`Undo::Modes`] or
-    /// [`Undo::Nothing`]; every caller after it gets [`Undo::Done`].
-    fn give_back(&mut self) -> Undo {
+    /// [`Undo::Lent`]; every caller after it gets [`Undo::Done`].
+    fn give_back(&mut self) -> Undo<C> {
         match mem::replace(self, Phase::GivenBack) {
             Phase::Held(held) => Undo::Modes(held),
-            Phase::HandedOver { .. } => Undo::Nothing,
+            Phase::HandedOver { cooked, .. } => Undo::Lent(cooked),
             Phase::GivenBack => Undo::Done,
         }
     }
@@ -358,9 +359,12 @@ impl<T: Tty> Shared<T> {
         }
     }
 
-    /// Gives the terminal back if it is held or handed over: `last` is written first, then the undoing of the modes
-    /// (none when the terminal was handed over: they are undone), then raw mode is left (not when it was handed over:
-    /// it is off), then `after` is written (into a cooked terminal). Every step is tried whatever an earlier one did.
+    /// Gives the terminal back if it is held or handed over: `last` is written first, then the undoing of the modes,
+    /// then raw mode is left, then `after` is written (into a cooked terminal). When the terminal was handed over the
+    /// chat's modes are undone and raw mode is off already, so neither is done again; the chat is ending under a
+    /// program that still has the terminal and is ended with it, so what that program may have left is repaired first,
+    /// as after a program that was killed: the attributes kept at the hand-over set, and the terminal scrubbed. Every
+    /// step is tried whatever an earlier one did.
     /// Writes nothing, and is `Ok`, when the terminal was given back already.
     ///
     /// # Errors
@@ -370,10 +374,12 @@ impl<T: Tty> Shared<T> {
         let mut phase = self.lock();
         match phase.give_back() {
             Undo::Done => Ok(()),
-            Undo::Nothing => {
+            Undo::Lent(cooked) => {
+                let restored = self.tty.restore(&cooked);
+                let scrubbed = self.tty.write_all(scrub());
                 let wrote = self.tty.write_all(last);
                 let tail = self.tty.write_all(after);
-                wrote.and(tail)
+                restored.and(scrubbed).and(wrote).and(tail)
             }
             Undo::Modes(mut held) => {
                 let wrote = self.tty.write_all(last);

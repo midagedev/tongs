@@ -71,9 +71,10 @@ composer with the caret at its end, and **nothing is sent**: Enter sends, and a 
   resumed, so every key it reads is the chat's. Raw mode's own memory of the attributes to restore is the one taken when
   the chat started, so an editor that was killed in raw mode cannot become what the chat ends on.
 
-  A panic, an error or a quit that comes while the editor is out gives the terminal back once, as it does without an
-  editor (the modes undone once, never twice), and ends the editor with it (the chat's own end kills an editor still
-  running). A hand-over the terminal refuses (it is not held, or the UI is on the alternate screen) or that a signal
+  A panic or an error that ends the chat while the editor is out ends the editor with it (the chat's own end kills an
+  editor still running) and gives the terminal back once: the chat's modes are undone already and are not undone
+  twice, and what the editor may have left is repaired as after an editor that was killed. A signal that asks the chat
+  to end is not such an end: it waits for the editor (below). A hand-over the terminal refuses (it is not held, or the UI is on the alternate screen) or that a signal
   withdraws before the thread has parked starts no editor and says `edit_unavailable`; a chat that is asked to end
   then ends as it would have. A thread that is blocked in the middle of an escape sequence the terminal cut in two
   (crossterm reads on until the sequence is whole) does not park: the chat waits for it as for any other event, so the
@@ -85,7 +86,10 @@ composer with the caret at its end, and **nothing is sent**: Enter sends, and a 
   with the exit of the first signal (143, 129, 131), the terminal given back once, and the file removed. If the editor
   is still out, **the next such signal kills it** (SIGKILL): no timer decides, a second signal is the person saying the
   first was not enough. An editor that ended by the signal is reported as `editor_killed`, and the terminal is
-  scrubbed as above.
+  scrubbed as above. The signal reaches the one process the chat started: an editor behind a wrapper (`sh -c`, a
+  script) may live on when the wrapper dies, and the chat then takes the terminal back under it. A SIGINT sent to the
+  chat alone (`kill -INT`) while the editor is out does nothing. A chat that was killed outright (SIGKILL) leaves its
+  editor running, and the next chat over the same state directory removes the file under it.
 - **Type-ahead.** Keys typed in the same burst as the `Ctrl-G` or just behind it are dropped if the input thread had
   read them when it parked (it reads and drops them at its checkpoint), and are the editor's if they reach the
   terminal after it parked. Which of the two a key is depends on whether it arrived before the thread reached its
@@ -96,7 +100,8 @@ composer with the caret at its end, and **nothing is sent**: Enter sends, and a 
   whether the window was left meanwhile. At the return the window is read as seen, until the next report says
   otherwise: a turn that ended while you were in the editor rings nothing, and a window you leave later rings as before.
   A terminal that reports no focus never rings (the README says so); in tmux, focus reports need `set -g focus-events
-  on`, and an OSC 9 notification needs passthrough (`set -g allow-passthrough on`), or tmux drops it silently.
+  on`, and an OSC 9 notification does not arrive: tmux drops it silently, with `allow-passthrough` on too (it passes
+  only a sequence wrapped for it, and the chat writes the plain one), so `notify = "bell"` is the setting there.
 - **The file.** A private file of the chat's own: a `tmp` folder under its state directory (mode 0700), a file in it
   named `tongs-TOKEN-N.md` (mode 0600, never a name that exists; `TOKEN` is 32 hex digits that name this chat), and
   beside it `tongs-TOKEN-N.lock`, a file of its own that the chat locks while the session lives (the text file cannot
