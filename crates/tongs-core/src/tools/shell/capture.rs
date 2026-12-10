@@ -22,7 +22,7 @@ pub struct Captured {
 
 /// Collects output as it arrives.
 #[derive(Debug)]
-pub(super) struct Capture {
+pub(crate) struct Capture {
     head: Vec<u8>,
     head_cap: usize,
     tail: VecDeque<u8>,
@@ -32,7 +32,7 @@ pub(super) struct Capture {
 
 impl Capture {
     /// A capture that keeps at most `cap` bytes: half at the start, the rest at the end.
-    pub(super) fn new(cap: usize) -> Self {
+    pub(crate) fn new(cap: usize) -> Self {
         let head_cap = cap.div_ceil(2);
         Self {
             head: Vec::new(),
@@ -44,7 +44,7 @@ impl Capture {
     }
 
     /// Takes the next bytes in arrival order.
-    pub(super) fn push(&mut self, bytes: &[u8]) {
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
         self.total = self
             .total
             .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
@@ -58,7 +58,7 @@ impl Capture {
 
     /// The kept text. When bytes were dropped, a cut that fell inside a multi-byte character gives the character's
     /// bytes to the dropped count, so a cut never makes valid text look invalid.
-    pub(super) fn finish(self) -> Captured {
+    pub(crate) fn finish(self) -> Captured {
         let kept = self.head.len() + self.tail.len();
         let truncated = u64::try_from(kept).is_ok_and(|kept| kept < self.total);
         let tail: Vec<u8> = self.tail.into_iter().collect();

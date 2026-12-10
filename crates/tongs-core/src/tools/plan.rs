@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use super::name::ToolName;
+use crate::mcp::{McpToolName, ServerName};
 use crate::workfolder::WorkPath;
 
 /// One thing a call will do. Paths are [`WorkPath`]s, so each was resolved under a granted root before the plan existed.
@@ -38,6 +39,14 @@ pub enum Effect {
         /// The class of action.
         class: String,
     },
+    /// Calls a tool of an MCP server: whatever the server does with it is out of tongs's sight, so it asks every
+    /// time unless an "always" covers this tool of this server.
+    Mcp {
+        /// The server.
+        server: ServerName,
+        /// The tool's own name on it.
+        tool: McpToolName,
+    },
 }
 
 impl Effect {
@@ -51,6 +60,7 @@ impl Effect {
             Self::Network { host } => format!("network access to {host}"),
             Self::Process { command, cwd } => format!("run {command:?} in {}", cwd.shown()),
             Self::Host { class } => format!("host action {class}"),
+            Self::Mcp { server, tool } => format!("call {tool} on MCP server {server}"),
         }
     }
 
@@ -86,12 +96,17 @@ impl Effect {
                 tool: tool.clone(),
                 class: class.clone(),
             }],
+            Self::Mcp { server, tool } => vec![KeyPart::Mcp {
+                server: server.clone(),
+                tool: tool.clone(),
+            }],
         }
     }
 }
 
 /// One thing an "always" covers (design §7.3): the exact command string for a process, never a prefix or a pattern;
-/// the tool and the granted root for a write or a move; the tool and the host for the network.
+/// the tool and the granted root for a write or a move; the tool and the host for the network; one tool of one server
+/// for MCP.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum KeyPart {
     /// Reads of one tool inside one root.
@@ -127,12 +142,20 @@ pub enum KeyPart {
         /// The class.
         class: String,
     },
+    /// Calls of one tool of one MCP server.
+    Mcp {
+        /// The server.
+        server: ServerName,
+        /// The tool's own name on it.
+        tool: McpToolName,
+    },
 }
 
 impl KeyPart {
-    /// Reads back the text [`KeyPart`]'s `Display` writes (`process:<command>`, `write:<tool>:<root>`, ...), as a
-    /// `policy` entry keeps it; `None` for any other text. A tool name holds no `:`, so the text after the tool is the
-    /// root, host or class whole, and a command is everything after `process:`.
+    /// Reads back the text [`KeyPart`]'s `Display` writes (`process:<command>`, `write:<tool>:<root>`,
+    /// `mcp:<server>:<tool>`, ...), as a `policy` entry keeps it; `None` for any other text. A tool name and a server
+    /// name hold no `:`, so the text after the tool is the root, host or class whole, and a command is everything after
+    /// `process:`.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let (kind, rest) = text.split_once(':')?;
@@ -141,8 +164,13 @@ impl KeyPart {
                 command: rest.to_owned(),
             });
         }
-        let (tool, what) = rest.split_once(':')?;
-        let tool = ToolName::new(tool).ok()?;
+        let (owner, what) = rest.split_once(':')?;
+        if kind == "mcp" {
+            let server = ServerName::new(owner).ok()?;
+            let tool = McpToolName::new(&server, what).ok()?;
+            return Some(Self::Mcp { server, tool });
+        }
+        let tool = ToolName::new(owner).ok()?;
         let what = what.to_owned();
         match kind {
             "read" => Some(Self::Read { tool, root: what }),
@@ -162,6 +190,7 @@ impl fmt::Display for KeyPart {
             Self::Network { tool, host } => write!(f, "network:{tool}:{host}"),
             Self::Process { command } => write!(f, "process:{command}"),
             Self::Host { tool, class } => write!(f, "host:{tool}:{class}"),
+            Self::Mcp { server, tool } => write!(f, "mcp:{server}:{tool}"),
         }
     }
 }

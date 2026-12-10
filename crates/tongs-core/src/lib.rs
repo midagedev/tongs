@@ -31,6 +31,7 @@
 //! - [`run`]: [`run::Harness`] makes and opens sessions; a [`run::Session`] runs a prompt to its end, journaling each
 //!   answer with its verdict, cancelled by token or by dropping its future.
 //! - [`events`]: the one event stream every surface renders.
+//! - [`mcp`]: an MCP server's tools as [`tools::Tool`]s, over stdio, frozen at connect.
 //!
 //! The other modules name the subjects later milestones fill (design §16).
 
@@ -52,6 +53,7 @@ mod hex;
 pub mod ids;
 pub mod jobs;
 pub mod journal;
+pub mod mcp;
 pub mod outcome;
 pub mod projection;
 pub mod run;

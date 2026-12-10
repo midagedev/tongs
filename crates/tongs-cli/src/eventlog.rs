@@ -146,6 +146,9 @@ fn effect_json(effect: &Effect) -> Value {
             json!({"kind": "process", "command": command, "cwd": cwd.shown()})
         }
         Effect::Host { class } => json!({"kind": "host", "class": class}),
+        Effect::Mcp { server, tool } => {
+            json!({"kind": "mcp", "server": server.as_str(), "tool": tool.as_str()})
+        }
     }
 }
 

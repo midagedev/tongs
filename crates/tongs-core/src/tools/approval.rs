@@ -176,7 +176,8 @@ impl ApprovalPolicy {
             | Effect::Move { .. }
             | Effect::Network { .. }
             | Effect::Process { .. }
-            | Effect::Host { .. } => true,
+            | Effect::Host { .. }
+            | Effect::Mcp { .. } => true,
         }
     }
 }

@@ -1,0 +1,888 @@
+//! The MCP client against a fake server: a POSIX `sh` script (below) that answers tongs's lines by pattern, keeps a
+//! transcript of every line it reads, and has one scripted behaviour per tool name or per `FAKE_START` mode. No network
+//! and no package runner; the commands it runs are literals in this file.
+#![cfg(test)]
+#![cfg(unix)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use nix::sys::signal::kill;
+use nix::unistd::Pid;
+use tokio_util::sync::CancellationToken;
+use tongs_core::mcp::{
+    McpError, McpServer, McpToolName, Method, Revision, ServerExit, ServerName, ServerSpec,
+    ServerState, Unspoken, connect,
+};
+use tongs_core::tools::{
+    Admission, Allowance, ApprovalGate, ApprovalPolicy, Decision, Effect, Judgment, KeyPart,
+    LocalExecutor, Scripted, ShellEnv, Tool, ToolCx, ToolError, ToolOutput,
+};
+use tongs_core::units::{Bytes, Millis};
+use tongs_core::workfolder::WorkFolder;
+
+/// The fake server. `$1` is the transcript's path; `$1.pid` gets its pid, `$1.child` a grandchild's.
+const FAKE: &str = r#"
+log=$1
+echo $$ > "$log.pid"
+send() { printf '%s\n' "$1"; }
+reply() { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$1}"; }
+say() { reply "{\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}"; }
+refuse() { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$1}}"; }
+PAGE1='{"name":"echo","description":"Says ok.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"}}}},{"name":"Bad.Name","inputSchema":{"type":"object"}}'
+PAGE2='{"name":"fail","inputSchema":{"type":"object"}},{"name":"pic","inputSchema":{"type":"object"}},{"name":"slow","inputSchema":{"type":"object"}},{"name":"hold","inputSchema":{"type":"object"}},{"name":"release","inputSchema":{"type":"object"}},{"name":"crash","inputSchema":{"type":"object"}},{"name":"garbage","inputSchema":{"type":"object"}},{"name":"ask","inputSchema":{"type":"object"}},{"name":"env","inputSchema":{"type":"object"}},{"name":"big","inputSchema":{"type":"object"}},{"name":"refuse","inputSchema":{"type":"object"}},{"name":"late","inputSchema":{"type":"object"}},{"name":"echo","inputSchema":{"type":"object"}},{"name":"tuple","inputSchema":{"type":"array"}}'
+case "$FAKE_START" in
+  slow) /bin/sleep 30 & echo $! > "$log.child"; /bin/sleep 5 ;;
+  grandchild) /bin/sleep 30 & echo $! > "$log.child" ;;
+  noise) i=0; while [ $i -lt 70 ]; do printf '%01000d\n' 0 >&2; i=$((i+1)); done ;;
+  garbage) send 'Server running on stdio' ;;
+  exit) printf 'fatal: no config\n' >&2; exit 7 ;;
+esac
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$log"
+  rest=${line#*\"id\":}; id=${rest%%,*}
+  case "$line" in
+    *'"method":"initialize"'*)
+      case "$FAKE_START" in
+        modern) refuse '-32601,"message":"Method not found"' ;;
+        modern_named) refuse '-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28"],"requested":"2025-11-25"}' ;;
+        refuse) refuse '-32603,"message":"no config"' ;;
+        notools) reply '{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"fake","version":"1.0"}}' ;;
+        *)
+          if [ "$FAKE_START" = foreign_id ]; then id=99; fi
+          reply "{\"protocolVersion\":\"${FAKE_VERSION:-2025-11-25}\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"fake\",\"version\":\"1.0\"}}" ;;
+      esac ;;
+    *'"method":"notifications/initialized"'*)
+      if [ "$FAKE_START" = list_changed ]; then
+        send '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
+        send '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
+      fi ;;
+    *'"method":"tools/list"'*'"cursor":"two"'*)
+      if [ "$FAKE_START" = endless ]; then reply '{"tools":[],"nextCursor":"two"}'; else reply "{\"tools\":[$PAGE2]}"; fi ;;
+    *'"method":"tools/list"'*) reply "{\"tools\":[$PAGE1],\"nextCursor\":\"two\"}" ;;
+    *'"name":"echo"'*) say "echo ok" ;;
+    *'"name":"fail"'*) reply '{"content":[{"type":"text","text":"no such repo"}],"isError":true}' ;;
+    *'"name":"pic"'*) reply '{"content":[{"type":"text","text":"a chart"},{"type":"image","data":"AAAA","mimeType":"image/png"}]}' ;;
+    *'"name":"slow"'*) ;;
+    *'"name":"hold"'*) held=$id ;;
+    *'"name":"release"'*) say "released"; id=$held; say "held" ;;
+    *'"name":"crash"'*) printf 'fatal: the fake fell over\n' >&2; exit 3 ;;
+    *'"name":"garbage"'*) send 'this is not json' ;;
+    *'"name":"ask"'*)
+      send '{"jsonrpc":"2.0","id":"s1","method":"sampling/createMessage","params":{}}'
+      send '{"jsonrpc":"2.0","id":9,"method":"ping"}'
+      IFS= read -r first; IFS= read -r second
+      printf '%s\n%s\n' "$first" "$second" >> "$log"
+      say "asked" ;;
+    *'"name":"env"'*) say "FOO=${FOO-unset} KEEP=${KEEP-unset} CARGO=${CARGO_MANIFEST_DIR-unset}" ;;
+    *'"name":"big"'*) say "$(printf '%0200d' 0)" ;;
+    *'"name":"late"'*) /bin/sleep 1; say "late" ;;
+    *'"name":"refuse"'*) refuse '-32602,"message":"Unknown tool"' ;;
+  esac
+done
+"#;
+
+/// A test's directory: the transcript and the pid files live here.
+struct Rig {
+    dir: PathBuf,
+}
+
+impl Rig {
+    fn new(test: &str) -> Self {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("mcp-{test}-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(&dir).expect("create the test directory");
+        Self { dir }
+    }
+
+    fn log(&self) -> PathBuf {
+        self.dir.join("transcript")
+    }
+
+    /// The lines the fake read, in order.
+    fn transcript(&self) -> Vec<String> {
+        fs::read_to_string(self.log())
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The pid the fake wrote to `$1.<suffix>`.
+    fn pid(&self, suffix: &str) -> Pid {
+        let text = fs::read_to_string(self.dir.join(format!("transcript.{suffix}")))
+            .expect("the fake wrote its pid");
+        Pid::from_raw(text.trim().parse().expect("a pid"))
+    }
+
+    /// The fake with `env` set, the default limits shortened for a test.
+    fn spec(&self, env: &[(&str, &str)]) -> ServerSpec {
+        let env: BTreeMap<String, String> = env
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        ServerSpec::new(ServerName::new("fake").unwrap(), "/bin/sh")
+            .with_args(["-c", FAKE, "fake", self.log().to_str().unwrap()])
+            .with_env(env)
+            .with_start_timeout(Millis::new(10_000))
+            .with_call_timeout(Millis::new(10_000))
+    }
+
+    fn cx(&self) -> ToolCx {
+        ToolCx::new(
+            WorkFolder::new([&self.dir]).expect("grant the test directory"),
+            Arc::new(LocalExecutor::default()),
+        )
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+/// The variables a test passes as the host's allow-list.
+fn inherited() -> ShellEnv {
+    ShellEnv::new([("KEEP", "yes")])
+}
+
+async fn start(rig: &Rig, env: &[(&str, &str)]) -> McpServer {
+    connect(&rig.spec(env), &inherited(), &CancellationToken::new())
+        .await
+        .expect("the fake starts")
+}
+
+async fn start_failure(spec: &ServerSpec) -> McpError {
+    match connect(spec, &inherited(), &CancellationToken::new()).await {
+        Ok(_) => panic!("the start was expected to fail"),
+        Err(error) => error,
+    }
+}
+
+fn tool(server: &McpServer, name: &str) -> Arc<dyn Tool> {
+    let full = format!("mcp__fake__{name}");
+    server
+        .tools()
+        .into_iter()
+        .find(|tool| tool.spec().name().as_str() == full)
+        .unwrap_or_else(|| panic!("{full} is registered"))
+}
+
+/// Plans and runs one call the way the loop does.
+async fn call_with(
+    rig: &Rig,
+    tool: &Arc<dyn Tool>,
+    arguments: &str,
+    cancel: &CancellationToken,
+) -> Result<ToolOutput, ToolError> {
+    let cx = rig.cx();
+    let plan = tool.plan(arguments, &cx)?;
+    tool.run(plan, &cx, cancel).await
+}
+
+async fn call(rig: &Rig, server: &McpServer, name: &str) -> Result<ToolOutput, ToolError> {
+    call_with(rig, &tool(server, name), "{}", &CancellationToken::new()).await
+}
+
+/// Whether process `pid` is gone, waiting up to five seconds for it to be reaped.
+async fn gone(pid: Pid) -> bool {
+    for _ in 0..500 {
+        if kill(pid, None).is_err() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+fn mcp_error(result: Result<ToolOutput, ToolError>) -> McpError {
+    match result {
+        Err(ToolError::Mcp(error)) => error,
+        other => panic!("expected an MCP error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_handshake_and_both_list_pages_go_out_as_mcp_says() {
+    let rig = Rig::new("handshake");
+    let server = start(&rig, &[]).await;
+    assert_eq!(
+        server.revision(),
+        Revision::V2025_11_25,
+        "the server answered tongs's revision"
+    );
+    assert_eq!(server.state(), ServerState::Live, "a listed server serves");
+    assert_eq!(
+        server
+            .info()
+            .map(|info| (info.name.as_str(), info.version.as_str())),
+        Some(("fake", "1.0")),
+        "what the server said about itself is kept"
+    );
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(
+        rig.transcript(),
+        [
+            format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-11-25","capabilities":{{}},"clientInfo":{{"name":"tongs","version":"{version}"}}}}}}"#
+            ),
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_owned(),
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#.to_owned(),
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"cursor":"two"}}"#
+                .to_owned(),
+        ],
+        "initialize, initialized, then the list followed by its cursor"
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_offers_no_tools_is_not_asked_for_them() {
+    let rig = Rig::new("notools");
+    let server = start(&rig, &[("FAKE_START", "notools")]).await;
+    assert!(server.tools().is_empty(), "no tools capability, no tools");
+    assert!(
+        !rig.transcript()
+            .iter()
+            .any(|line| line.contains("tools/list")),
+        "tools/list is never sent to a server that did not declare tools: {:?}",
+        rig.transcript()
+    );
+}
+
+#[tokio::test]
+async fn tools_keep_the_server_order_and_bytes_and_misfits_are_skipped_by_name() {
+    let rig = Rig::new("tools");
+    let server = start(&rig, &[]).await;
+    let names: Vec<String> = server
+        .tools()
+        .iter()
+        .map(|tool| tool.spec().name().to_string())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "echo", "fail", "pic", "slow", "hold", "release", "crash", "garbage", "ask", "env",
+            "big", "refuse", "late"
+        ]
+        .map(|name| format!("mcp__fake__{name}")),
+        "every fitting tool, across both pages, in the server's order"
+    );
+    let echo = tool(&server, "echo");
+    assert_eq!(
+        echo.spec().description(),
+        "Says ok.",
+        "the description is the server's"
+    );
+    assert_eq!(
+        echo.spec().schema().text(),
+        r#"{"type":"object","properties":{"x":{"type":"integer"}}}"#,
+        "the schema is the bytes the server sent"
+    );
+    let skipped: Vec<(&str, &str)> = server
+        .skipped()
+        .iter()
+        .map(|skip| (skip.tool.as_str(), skip.error.name()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            ("Bad.Name", "mcp_bad_tool_name"),
+            ("echo", "duplicate_tool"),
+            ("tuple", "bad_schema"),
+        ],
+        "a name that is not a tool name, a second tool of one name and an unusable schema are reported, not renamed"
+    );
+}
+
+#[tokio::test]
+async fn a_call_sends_the_arguments_on_one_line_and_returns_the_text() {
+    let rig = Rig::new("call");
+    let server = start(&rig, &[]).await;
+    let output = call_with(
+        &rig,
+        &tool(&server, "echo"),
+        "{\n  \"x\": 1\n}",
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("echo answers");
+    assert_eq!(output.text(), "echo ok", "the text item is the output");
+    assert_eq!(
+        rig.transcript().last().map(String::as_str),
+        Some(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo","arguments":{   "x": 1 }}}"#
+        ),
+        "the server's own tool name, and the model's arguments with its line breaks as spaces"
+    );
+}
+
+#[tokio::test]
+async fn every_call_asks_and_always_covers_that_one_tool() {
+    let rig = Rig::new("approval");
+    let server = start(&rig, &[]).await;
+    let cx = rig.cx();
+    let echo = tool(&server, "echo").plan("{}", &cx).expect("plan echo");
+    let fail = tool(&server, "fail").plan("{}", &cx).expect("plan fail");
+    let [effect] = echo.effects() else {
+        panic!("one effect: {:?}", echo.effects())
+    };
+    let server_name = ServerName::new("fake").unwrap();
+    let own = McpToolName::new(&server_name, "echo").unwrap();
+    assert_eq!(
+        effect,
+        &Effect::Mcp {
+            server: server_name.clone(),
+            tool: own.clone()
+        },
+        "an MCP call is its own effect, naming the server and the tool"
+    );
+    assert_eq!(
+        effect.describe(),
+        "call echo on MCP server fake",
+        "the person reads which tool of which server"
+    );
+    assert!(
+        ApprovalPolicy::default().asks(effect),
+        "the default policy asks about it"
+    );
+    let parts: Vec<String> = echo.always_key().parts().map(ToString::to_string).collect();
+    assert_eq!(
+        parts,
+        ["mcp:fake:echo"],
+        "an always covers this tool of this server and nothing wider"
+    );
+    assert_eq!(
+        KeyPart::parse(&parts[0]),
+        Some(KeyPart::Mcp {
+            server: server_name,
+            tool: own
+        }),
+        "the grant reads back from a policy entry"
+    );
+    for foreign in [
+        "mcp:fake:Bad.Name",
+        "mcp:fake:",
+        "mcp:Fake:echo",
+        "mcp:fake",
+    ] {
+        assert_eq!(
+            KeyPart::parse(foreign),
+            None,
+            "{foreign:?} names no tool tongs could have registered"
+        );
+    }
+    let approver = Arc::new(Scripted::new(vec![Ok(Decision::AllowAlways)]));
+    let gate = ApprovalGate::new(approver, ApprovalPolicy::default());
+    let cancel = CancellationToken::new();
+    assert!(
+        matches!(
+            gate.admit(&echo, &cancel).await,
+            Ok(Admission::Allowed(Allowance::Always(_)))
+        ),
+        "the first call asks and is allowed always"
+    );
+    assert!(
+        matches!(
+            gate.judge(&echo),
+            Judgment::Settled(Admission::Allowed(Allowance::Granted))
+        ),
+        "the same tool is then let through"
+    );
+    assert!(
+        matches!(gate.judge(&fail), Judgment::Ask(_)),
+        "another tool of the same server still asks"
+    );
+}
+
+#[tokio::test]
+async fn is_error_is_a_named_error_carrying_the_server_text() {
+    let rig = Rig::new("is_error");
+    let server = start(&rig, &[]).await;
+    let error = call(&rig, &server, "fail").await.unwrap_err();
+    assert_eq!(error.name(), "mcp_tool_error", "named: {error}");
+    assert_eq!(
+        error.for_model(),
+        "mcp_tool_error: mcp__fake__fail reported an error: no such repo",
+        "the model reads the server's text"
+    );
+}
+
+#[tokio::test]
+async fn content_that_is_not_text_is_a_named_placeholder() {
+    let rig = Rig::new("content");
+    let server = start(&rig, &[]).await;
+    let output = call(&rig, &server, "pic").await.expect("pic answers");
+    assert_eq!(
+        output.text(),
+        "a chart\n[image content not shown]",
+        "the text, then the image named"
+    );
+}
+
+#[tokio::test]
+async fn a_long_result_is_capped_with_the_dropped_bytes_named() {
+    let rig = Rig::new("cap");
+    let spec = rig.spec(&[]).with_output_cap(Bytes::new(20));
+    let server = connect(&spec, &inherited(), &CancellationToken::new())
+        .await
+        .expect("the fake starts");
+    let output = call(&rig, &server, "big").await.expect("big answers");
+    assert_eq!(
+        output.text(),
+        format!(
+            "{}\n[... 180 of 200 output bytes not shown ...]\n{}",
+            "0".repeat(10),
+            "0".repeat(10)
+        ),
+        "head and tail under the cap, the middle counted"
+    );
+}
+
+#[tokio::test]
+async fn a_slow_start_times_out_by_name_and_leaves_nothing_running() {
+    let rig = Rig::new("slow_start");
+    let spec = rig
+        .spec(&[("FAKE_START", "slow")])
+        .with_start_timeout(Millis::new(500));
+    let error = start_failure(&spec).await;
+    assert!(
+        matches!(&error, McpError::StartTimeout { after, .. } if *after == Millis::new(500)),
+        "named with its limit: {error}"
+    );
+    assert!(
+        gone(rig.pid("child")).await,
+        "the server's whole process group was ended, its grandchild too"
+    );
+}
+
+#[tokio::test]
+async fn a_start_can_be_cancelled_and_leaves_nothing_running() {
+    let rig = Rig::new("cancel_start");
+    let spec = rig.spec(&[("FAKE_START", "slow")]);
+    let cancel = CancellationToken::new();
+    let firing = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        firing.cancel();
+    });
+    let error = connect(&spec, &inherited(), &cancel).await.err();
+    assert!(
+        matches!(error, Some(McpError::StartCancelled { .. })),
+        "named: {error:?}"
+    );
+    assert!(
+        gone(rig.pid("child")).await,
+        "nothing of it is left running"
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_call_is_cancelled_at_the_server_and_the_server_lives_on() {
+    let rig = Rig::new("cancel_call");
+    let server = start(&rig, &[]).await;
+    let cancel = CancellationToken::new();
+    let firing = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        firing.cancel();
+    });
+    let result = call_with(&rig, &tool(&server, "slow"), "{}", &cancel).await;
+    assert!(
+        matches!(result, Err(ToolError::Cancelled { partial: None })),
+        "a cancelled call is ToolError::Cancelled: {result:?}"
+    );
+    call(&rig, &server, "echo")
+        .await
+        .expect("the server still answers");
+    assert!(
+        rig.transcript().contains(
+            &r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4,"reason":"cancelled"}}"#
+                .to_owned()
+        ),
+        "the server was told: {:?}",
+        rig.transcript()
+    );
+}
+
+#[tokio::test]
+async fn a_call_past_its_timeout_is_named_and_cancelled_at_the_server() {
+    let rig = Rig::new("call_timeout");
+    let spec = rig.spec(&[]).with_call_timeout(Millis::new(300));
+    let server = connect(&spec, &inherited(), &CancellationToken::new())
+        .await
+        .expect("the fake starts");
+    let ended = tokio::time::timeout(Duration::from_secs(5), call(&rig, &server, "slow"))
+        .await
+        .expect("the call ends at its own deadline, not seconds later");
+    let error = mcp_error(ended);
+    assert!(
+        matches!(&error, McpError::CallTimeout { tool, after } if tool == "mcp__fake__slow" && *after == Millis::new(300)),
+        "named with the tool and the limit: {error}"
+    );
+    call(&rig, &server, "echo")
+        .await
+        .expect("the server still answers");
+    assert!(
+        rig.transcript().contains(
+            &r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4,"reason":"timed out"}}"#
+                .to_owned()
+        ),
+        "the server was told: {:?}",
+        rig.transcript()
+    );
+}
+
+#[tokio::test]
+async fn a_reply_after_the_timeout_is_ignored_and_the_server_lives_on() {
+    let rig = Rig::new("late");
+    let spec = rig.spec(&[]).with_call_timeout(Millis::new(700));
+    let server = connect(&spec, &inherited(), &CancellationToken::new())
+        .await
+        .expect("the fake starts");
+    let error = mcp_error(call(&rig, &server, "late").await);
+    assert!(
+        matches!(error, McpError::CallTimeout { .. }),
+        "the call timed out first: {error}"
+    );
+    call(&rig, &server, "echo")
+        .await
+        .expect("the late reply, which comes first, did not end the connection");
+    assert_eq!(
+        server.stats().late_replies,
+        1,
+        "the late reply was counted and dropped"
+    );
+}
+
+#[tokio::test]
+async fn a_dropped_call_is_cancelled_at_the_server() {
+    let rig = Rig::new("drop_call");
+    let server = start(&rig, &[]).await;
+    let slow = tool(&server, "slow");
+    let cancel = CancellationToken::new();
+    let dropped = tokio::time::timeout(
+        Duration::from_millis(200),
+        call_with(&rig, &slow, "{}", &cancel),
+    )
+    .await;
+    assert!(dropped.is_err(), "the call was still running when dropped");
+    call(&rig, &server, "echo")
+        .await
+        .expect("the server still answers");
+    assert!(
+        rig.transcript().contains(
+            &r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4,"reason":"dropped"}}"#
+                .to_owned()
+        ),
+        "the server was told: {:?}",
+        rig.transcript()
+    );
+    assert_eq!(server.stats().unsent_cancels, 0, "the notice was queued");
+}
+
+#[tokio::test]
+async fn overlapping_calls_are_matched_to_their_replies_by_id() {
+    let rig = Rig::new("overlap");
+    let server = start(&rig, &[]).await;
+    let (first, second) = (tool(&server, "hold"), tool(&server, "release"));
+    let cancel = CancellationToken::new();
+    let (held, released) = tokio::join!(
+        call_with(&rig, &first, "{}", &cancel),
+        call_with(&rig, &second, "{}", &cancel)
+    );
+    assert_eq!(
+        (
+            held.expect("hold answers").text(),
+            released.expect("release answers").text()
+        ),
+        ("held", "released"),
+        "the server answered the second call first; each reply reached its own call"
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_exits_mid_call_fails_by_name_with_its_stderr_on_every_later_call() {
+    let rig = Rig::new("crash");
+    let server = start(&rig, &[]).await;
+    let error = mcp_error(call(&rig, &server, "crash").await);
+    assert!(
+        matches!(&error, McpError::Exited { how: ServerExit::Code(3), stderr, .. } if stderr == "fatal: the fake fell over"),
+        "the exit code and the stderr tail: {error}"
+    );
+    assert!(
+        error.to_string().contains("fatal: the fake fell over"),
+        "a person reads the stderr: {error}"
+    );
+    assert_eq!(
+        error.for_model(),
+        "mcp_server_exited: the MCP server fake has stopped; its tools cannot be used in this session.",
+        "the model reads no stderr"
+    );
+    let later = mcp_error(call(&rig, &server, "echo").await);
+    assert_eq!(
+        later, error,
+        "a later call fails with the same named reason"
+    );
+    assert_eq!(
+        server.state(),
+        ServerState::Dead(error),
+        "the handle names it too"
+    );
+}
+
+#[tokio::test]
+async fn garbage_on_stdout_is_a_protocol_error_that_ends_the_server() {
+    let rig = Rig::new("garbage");
+    let server = start(&rig, &[]).await;
+    let error = mcp_error(call(&rig, &server, "garbage").await);
+    assert!(
+        matches!(&error, McpError::Protocol { detail, .. } if detail.contains("\"this is not json\"")),
+        "named, quoting the line: {error}"
+    );
+    assert!(
+        gone(rig.pid("pid")).await,
+        "a server that broke the protocol is ended"
+    );
+    assert_eq!(
+        mcp_error(call(&rig, &server, "echo").await),
+        error,
+        "its tools keep failing by name"
+    );
+}
+
+#[tokio::test]
+async fn a_banner_on_stdout_fails_the_start_by_name() {
+    let rig = Rig::new("banner");
+    let error = start_failure(&rig.spec(&[("FAKE_START", "garbage")])).await;
+    assert!(
+        matches!(&error, McpError::Protocol { detail, .. } if detail.contains("Server running on stdio")),
+        "named, quoting the banner: {error}"
+    );
+}
+
+#[tokio::test]
+async fn an_exit_while_starting_is_named_with_its_code_and_stderr() {
+    let rig = Rig::new("start_exit");
+    let error = start_failure(&rig.spec(&[("FAKE_START", "exit")])).await;
+    assert!(
+        matches!(&error, McpError::Exited { how: ServerExit::Code(7), stderr, .. } if stderr == "fatal: no config"),
+        "named: {error}"
+    );
+}
+
+#[tokio::test]
+async fn list_changed_is_counted_and_never_applied() {
+    let rig = Rig::new("list_changed");
+    let server = start(&rig, &[("FAKE_START", "list_changed")]).await;
+    let before = server.tools().len();
+    call(&rig, &server, "echo")
+        .await
+        .expect("echo answers after the notices");
+    assert_eq!(server.stats().list_changed, 2, "both notices are counted");
+    assert_eq!(server.tools().len(), before, "the tool list did not move");
+}
+
+#[tokio::test]
+async fn server_requests_get_method_not_found_and_ping_an_empty_result() {
+    let rig = Rig::new("server_requests");
+    let server = start(&rig, &[]).await;
+    let output = call(&rig, &server, "ask").await.expect("ask answers");
+    assert_eq!(
+        output.text(),
+        "asked",
+        "the call completes after the requests"
+    );
+    let transcript = rig.transcript();
+    assert_eq!(
+        transcript.get(transcript.len() - 2..),
+        Some(
+            &[
+                r#"{"jsonrpc":"2.0","id":"s1","error":{"code":-32601,"message":"Method not found"}}"#.to_owned(),
+                r#"{"jsonrpc":"2.0","id":9,"result":{}}"#.to_owned(),
+            ][..]
+        ),
+        "sampling is not offered; a ping is answered; each id echoed as the server wrote it"
+    );
+}
+
+#[tokio::test]
+async fn stderr_is_drained_so_a_noisy_server_never_blocks_and_its_tail_is_bounded() {
+    let rig = Rig::new("noise");
+    let server = start(&rig, &[("FAKE_START", "noise")]).await;
+    let tail = server.stderr_tail();
+    assert!(
+        !tail.is_empty() && tail.len() <= 1024 && tail.bytes().all(|b| b == b'0' || b == b'\n'),
+        "70 KB of stderr were read and the last kilobyte kept: {} bytes",
+        tail.len()
+    );
+}
+
+#[tokio::test]
+async fn a_command_that_cannot_start_is_named() {
+    let spec = ServerSpec::new(ServerName::new("ghost").unwrap(), "/nonexistent/mcp-server");
+    let error = start_failure(&spec).await;
+    assert!(
+        matches!(&error, McpError::Spawn { command, kind: std::io::ErrorKind::NotFound, .. } if command == "/nonexistent/mcp-server"),
+        "named with the command: {error}"
+    );
+}
+
+#[tokio::test]
+async fn an_older_revision_is_accepted_and_an_unknown_one_refused_by_name() {
+    let rig = Rig::new("versions");
+    let older = start(&rig, &[("FAKE_VERSION", "2024-11-05")]).await;
+    assert_eq!(
+        older.revision(),
+        Revision::V2024_11_05,
+        "a revision tongs speaks is kept"
+    );
+    let error = start_failure(&rig.spec(&[("FAKE_VERSION", "1999-01-01")])).await;
+    assert!(
+        matches!(&error, McpError::VersionRefused { version, .. } if version == "1999-01-01"),
+        "named with the version: {error}"
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_refuses_initialize_is_named_with_the_revisions_tongs_speaks() {
+    let rig = Rig::new("refuse_start");
+    let error = start_failure(&rig.spec(&[("FAKE_START", "refuse")])).await;
+    assert!(
+        matches!(
+            &error,
+            McpError::ServerError {
+                method: Method::Initialize,
+                code: -32603,
+                ..
+            }
+        ),
+        "named with the refused method: {error}"
+    );
+    assert!(
+        error.to_string().contains(
+            "check that the server speaks MCP 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05"
+        ),
+        "the next step names the revisions tongs speaks: {error}"
+    );
+}
+
+#[tokio::test]
+async fn a_server_of_the_stateless_revision_only_is_named_with_it() {
+    let rig = Rig::new("modern");
+    let named = start_failure(&rig.spec(&[("FAKE_START", "modern_named")])).await;
+    assert_eq!(
+        named,
+        McpError::RevisionUnspoken {
+            server: ServerName::new("fake").unwrap(),
+            why: Unspoken::Named(vec!["2026-07-28".to_owned()]),
+        },
+        "the revisions its error names, as received"
+    );
+    assert!(
+        named.to_string().starts_with(
+            "mcp_revision_unspoken: fake speaks only MCP 2026-07-28, and tongs does not speak that yet"
+        ),
+        "a person reads the revision and that tongs does not speak it: {named}"
+    );
+    let unnamed = start_failure(&rig.spec(&[("FAKE_START", "modern")])).await;
+    assert!(
+        matches!(
+            &unnamed,
+            McpError::RevisionUnspoken {
+                why: Unspoken::NoHandshake,
+                ..
+            }
+        ),
+        "no initialize at all is the stateless revision: {unnamed}"
+    );
+    assert!(
+        unnamed.to_string().contains("MCP 2026-07-28 or later")
+            && unnamed
+                .to_string()
+                .contains("tongs does not speak that yet"),
+        "named with the revision: {unnamed}"
+    );
+}
+
+#[tokio::test]
+async fn a_tool_list_that_never_ends_is_a_protocol_error_not_a_hang() {
+    let rig = Rig::new("endless");
+    let error = start_failure(&rig.spec(&[("FAKE_START", "endless")])).await;
+    assert!(
+        matches!(&error, McpError::Protocol { detail, .. } if detail == "sent the same tools/list cursor twice"),
+        "named: {error}"
+    );
+}
+
+#[tokio::test]
+async fn a_reply_to_an_id_never_sent_is_a_protocol_error() {
+    let rig = Rig::new("foreign_id");
+    let error = start_failure(&rig.spec(&[("FAKE_START", "foreign_id")])).await;
+    assert!(
+        matches!(&error, McpError::Protocol { detail, .. } if detail.contains("id 99, which tongs never sent")),
+        "named: {error}"
+    );
+}
+
+#[tokio::test]
+async fn a_json_rpc_error_on_a_call_is_named_with_its_code() {
+    let rig = Rig::new("refuse");
+    let server = start(&rig, &[]).await;
+    let error = mcp_error(call(&rig, &server, "refuse").await);
+    assert!(
+        matches!(&error, McpError::ServerError { method: Method::ToolsCall, code: -32602, message, .. } if message == "Unknown tool"),
+        "named: {error}"
+    );
+}
+
+#[tokio::test]
+async fn the_child_gets_the_listed_variables_and_nothing_else() {
+    let rig = Rig::new("env");
+    let server = start(&rig, &[("FOO", "bar")]).await;
+    let output = call(&rig, &server, "env").await.expect("env answers");
+    assert_eq!(
+        output.text(),
+        "FOO=bar KEEP=yes CARGO=unset",
+        "the spec's own variable, the host's allow-list, and none of the host's other variables"
+    );
+}
+
+#[tokio::test]
+async fn shutdown_closes_the_input_and_later_calls_fail_as_closed() {
+    let rig = Rig::new("shutdown");
+    let server = start(&rig, &[]).await;
+    let pid = rig.pid("pid");
+    let started = tokio::time::Instant::now();
+    server.shutdown().await;
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "a server that exits at the end of its input is not waited on for the grace"
+    );
+    assert!(gone(pid).await, "the server exited");
+    assert!(
+        matches!(
+            mcp_error(call(&rig, &server, "echo").await),
+            McpError::Closed { .. }
+        ),
+        "its tools fail by name"
+    );
+}
+
+#[tokio::test]
+async fn dropping_the_server_and_its_tools_kills_the_whole_group() {
+    let rig = Rig::new("drop_server");
+    let server = start(&rig, &[("FAKE_START", "grandchild")]).await;
+    let echo = tool(&server, "echo");
+    let grandchild = rig.pid("child");
+    drop(server);
+    call_with(&rig, &echo, "{}", &CancellationToken::new())
+        .await
+        .expect("a tool keeps the server alive after the handle is dropped");
+    drop(echo);
+    assert!(gone(grandchild).await, "the last drop killed the group");
+}

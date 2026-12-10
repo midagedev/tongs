@@ -19,7 +19,7 @@ pub use capture::Captured;
 pub use executor::{Event, ExecError, ExecRequest, Executor, ExitReport, RunningCommand};
 pub use local::LocalExecutor;
 
-use self::capture::Capture;
+pub(crate) use self::capture::Capture;
 use super::cx::ToolCx;
 use super::error::ToolError;
 use super::name::ToolName;

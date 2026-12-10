@@ -12,6 +12,7 @@ use super::approval::ApprovalError;
 use super::output::ToolOutput;
 use super::seam::Bytes;
 use super::shell::ExecError;
+use crate::mcp::McpError;
 use crate::workfolder::WorkFolderError;
 
 /// How many line numbers an ambiguous edit names.
@@ -74,6 +75,9 @@ pub enum ToolError {
     /// The executor could not run a command.
     #[error(transparent)]
     Exec(#[from] ExecError),
+    /// An MCP server failed, or one of its tools reported an error.
+    #[error(transparent)]
+    Mcp(#[from] McpError),
     /// The host or the user refused the call.
     #[error(
         "rejected: the call to {tool} was not allowed ({why}) — do not repeat it; ask the user or choose another way"
@@ -230,6 +234,7 @@ impl ToolError {
             Self::WorkFolder(error) => error.name(),
             Self::Approval(error) => error.name(),
             Self::Exec(error) => error.name(),
+            Self::Mcp(error) => error.name(),
             Self::Rejected { .. } => "rejected",
             Self::NotFound { .. } => "not_found",
             Self::NotAFile { .. } => "not_a_file",
@@ -271,6 +276,7 @@ impl ToolError {
             Self::WorkFolder(error) => error.for_model(),
             Self::Approval(error) => error.for_model(),
             Self::Exec(error) => error.for_model(),
+            Self::Mcp(error) => error.for_model(),
             Self::Rejected { tool, why } => format!(
                 "{name}: the user did not allow this call to {tool} ({why}); do not repeat it, ask the user or choose another way."
             ),

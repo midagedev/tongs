@@ -229,13 +229,17 @@ impl Mapper {
             | Effect::Write(_)
             | Effect::Move { .. }
             | Effect::Network { .. }
-            | Effect::Host { .. } => None,
+            | Effect::Host { .. }
+            | Effect::Mcp { .. } => None,
         });
         let path = effects.iter().find_map(|effect| match effect {
             Effect::Read(path) | Effect::Write(path) | Effect::Move { from: path, .. } => {
                 Some(path.requested().to_owned())
             }
-            Effect::Process { .. } | Effect::Network { .. } | Effect::Host { .. } => None,
+            Effect::Process { .. }
+            | Effect::Network { .. }
+            | Effect::Host { .. }
+            | Effect::Mcp { .. } => None,
         });
         let ui = self.fresh();
         self.calls.push(Call {
@@ -310,6 +314,7 @@ fn always_words(key: &AlwaysKey, home: Option<&str>) -> String {
             }
             KeyPart::Network { tool, host } => format!("{tool} reaching {host}"),
             KeyPart::Host { tool, class } => format!("{tool} doing {class}"),
+            KeyPart::Mcp { server, tool } => format!("{tool} of the MCP server {server}"),
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -345,7 +350,8 @@ fn approval(
         | Effect::Write(_)
         | Effect::Move { .. }
         | Effect::Network { .. }
-        | Effect::Host { .. } => None,
+        | Effect::Host { .. }
+        | Effect::Mcp { .. } => None,
     });
     let ask = match (process, preview) {
         (Some((command, folder)), _) => Ask::Command {
