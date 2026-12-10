@@ -168,14 +168,36 @@ where
 
 type Pool = Client<TimedConnector<HttpsConnector<HttpConnector>>, Full<Bytes>>;
 
-/// The body of a 200 response, read in chunks: the first chunk may have been read already, to know the server answered.
+/// The body of a 200 response, read in chunks: the first chunk is read before the body is handed out, to know the server
+/// answered, so the body begins with it.
 #[derive(Debug)]
 pub(crate) struct ResponseBody {
-    first: Option<Bytes>,
     rest: Incoming,
+    stage: Stage,
+}
+
+/// Where the reading of a [`ResponseBody`] stands.
+#[derive(Debug)]
+enum Stage {
+    /// The first chunk has been read and is the next to hand out.
+    First(Bytes),
+    /// The chunks to come are in `rest`.
+    Open,
+    /// The body ended, so `rest` is not read again: [`ResponseBody::chunk`] says `None` for good. A body that broke is
+    /// not a stage: the error is handed out once, and no reader reads on after one.
+    Ended,
 }
 
 impl ResponseBody {
+    /// The body of a response whose first data was read as `first`, or `None` when the body ended before any.
+    fn begun(first: Option<Bytes>, rest: Incoming) -> Self {
+        let stage = match first {
+            Some(first) => Stage::First(first),
+            None => Stage::Ended,
+        };
+        Self { rest, stage }
+    }
+
     /// The next non-empty chunk of the body, or `None` at its end.
     ///
     /// # Errors
@@ -184,11 +206,23 @@ impl ResponseBody {
     ///
     /// # Cancel safety
     ///
-    /// Cancel safe: a chunk is returned whole or not at all, so a dropped future loses nothing.
+    /// Cancel safe: a chunk is returned whole or not at all, so a dropped future loses nothing. The one await is on the
+    /// body in place, and the stage changes only after it.
     pub(crate) async fn chunk(&mut self) -> Result<Option<Bytes>, hyper::Error> {
-        match self.first.take() {
-            Some(first) => Ok(Some(first)),
-            None => next_data(&mut self.rest).await,
+        match &mut self.stage {
+            Stage::First(first) => {
+                let first = std::mem::take(first);
+                self.stage = Stage::Open;
+                Ok(Some(first))
+            }
+            Stage::Open => {
+                let next = next_data(&mut self.rest).await?;
+                if next.is_none() {
+                    self.stage = Stage::Ended;
+                }
+                Ok(next)
+            }
+            Stage::Ended => Ok(None),
         }
     }
 }
@@ -427,10 +461,7 @@ impl Transport {
                 partial: Answer::default(),
             });
         }
-        Ok(ResponseBody {
-            first,
-            rest: incoming,
-        })
+        Ok(ResponseBody::begun(first, incoming))
     }
 
     /// A `GET` to the end of its body, which must be a 200 of at most `limit` bytes; `what` names it in an error.

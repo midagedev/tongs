@@ -123,6 +123,18 @@ const FIXTURES: &[Fixture] = &[
         before_end: &[(None, "a")],
     },
     Fixture {
+        name: "a byte-order mark after a blank first line is part of a field name",
+        bytes: b"\n\xEF\xBB\xBFdata: a\n\ndata: b\n\n",
+        events: &[(None, "b")],
+        before_end: &[(None, "b")],
+    },
+    Fixture {
+        name: "a byte-order mark after a first line that is a lone CR is part of a field name",
+        bytes: b"\r\xEF\xBB\xBFdata: a\n\ndata: b\n\n",
+        events: &[(None, "b")],
+        before_end: &[(None, "b")],
+    },
+    Fixture {
         name: "escapes and multi-byte text pass through as bytes",
         bytes: "data: {\"c\":\"h\u{e9}llo \\\"q\\\"\\n\",\"d\":\"\u{1F600}\"}\n\n".as_bytes(),
         events: &[(
@@ -262,6 +274,72 @@ fn a_cr_ending_one_chunk_and_an_lf_opening_the_next_are_one_line_end() {
         owned(&[(None, "a")]),
         "CR then CR is a line end and a blank line"
     );
+}
+
+#[test]
+fn the_edge_moves_by_the_table_and_no_other_way() {
+    // `open_chunk`: only a chunk with a first byte settles a CR that ended the last one, and only an LF is skipped.
+    let opened = [
+        (Edge::Fresh, Some(b'\n'), (Edge::Fresh, 0)),
+        (Edge::Fresh, Some(b'x'), (Edge::Fresh, 0)),
+        (Edge::Fresh, None, (Edge::Fresh, 0)),
+        (Edge::Clean, Some(b'\n'), (Edge::Clean, 0)),
+        (Edge::Clean, Some(b'x'), (Edge::Clean, 0)),
+        (Edge::Clean, None, (Edge::Clean, 0)),
+        (Edge::AfterCr, Some(b'\n'), (Edge::Clean, 1)),
+        (Edge::AfterCr, Some(b'x'), (Edge::Clean, 0)),
+        (Edge::AfterCr, None, (Edge::AfterCr, 0)),
+    ];
+    for (edge, first, expected) in opened {
+        assert_eq!(
+            edge.open_chunk(first.as_ref()),
+            expected,
+            "{edge:?} opening a chunk that starts with {first:?}"
+        );
+    }
+    // `read_line`: a mark is possible on the first line only, and only a CR ending a chunk leaves one waiting.
+    for edge in [Edge::Fresh, Edge::Clean, Edge::AfterCr] {
+        let bom = if edge == Edge::Fresh {
+            Bom::Possible
+        } else {
+            Bom::Past
+        };
+        for ended in [
+            Ended::Lf,
+            Ended::Cr,
+            Ended::CrLf,
+            Ended::CrLast,
+            Ended::Body,
+        ] {
+            let next = if ended == Ended::CrLast {
+                Edge::AfterCr
+            } else {
+                Edge::Clean
+            };
+            assert_eq!(
+                edge.read_line(ended),
+                (next, bom),
+                "{edge:?} reading a line that ended {ended:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_line_end_is_read_off_the_chunk_it_ends_in() {
+    let ended = [
+        (&b"a\nb"[..], 1, Ended::Lf, 1),
+        (b"a\rb", 1, Ended::Cr, 1),
+        (b"a\r\nb", 1, Ended::CrLf, 2),
+        (b"a\r", 1, Ended::CrLast, 1),
+        (b"a\n", 1, Ended::Lf, 1),
+    ];
+    for (chunk, end, expected, len) in ended {
+        let got = Ended::of(chunk, end);
+        assert_eq!(got, expected, "the line end at {end} of {chunk:?}");
+        assert_eq!(got.len(), len, "its length");
+    }
+    assert_eq!(Ended::Body.len(), 0, "the end of the body has no bytes");
 }
 
 #[test]

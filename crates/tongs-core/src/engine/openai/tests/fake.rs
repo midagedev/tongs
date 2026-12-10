@@ -483,7 +483,10 @@ async fn a_stream_that_stalls_after_its_pieces_can_be_dropped_and_keeps_what_arr
         "the server went silent, so the read has not ended"
     );
     assert_eq!(
-        stream.partial().text,
+        stream
+            .partial()
+            .expect("a stream still reading has an answer so far")
+            .text,
         TEXT,
         "every piece sent before the silence is in the partial answer"
     );

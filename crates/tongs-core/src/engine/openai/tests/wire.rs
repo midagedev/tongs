@@ -9,7 +9,7 @@ use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 use tongs_fake::{FakeServer, Reply};
 
-use super::super::{Bearer, Endpoint, OpenAiError, Retry, Timeouts, Transport};
+use super::super::{Bearer, ChatStream, Endpoint, OpenAiError, Retry, Timeouts, Transport};
 use super::raw::{Conn, RawServer};
 use super::support::{GENEROUS, Recorder, Res, ask, transport, transport_with};
 
@@ -56,7 +56,11 @@ async fn dropping_the_stream_closes_the_connection() -> Res<()> {
         held.is_err(),
         "the server went quiet, so the read is still waiting"
     );
-    assert_eq!(stream.partial().text, "one two ", "the piece is in");
+    assert_eq!(
+        stream.partial().expect("the stream is still reading").text,
+        "one two ",
+        "the piece is in"
+    );
     drop(stream);
     let left = timeout(Duration::from_secs(5), async {
         loop {
@@ -144,7 +148,7 @@ async fn a_read_dropped_mid_wait_loses_nothing_and_a_later_read_carries_on() -> 
         "the read is waiting for the rest of the event"
     );
     assert_eq!(
-        stream.partial().text,
+        stream.partial().expect("the stream is still reading").text,
         "first ",
         "only the whole events before the split are in"
     );
@@ -582,6 +586,302 @@ async fn the_model_list_refuses_what_is_not_a_list() -> Res<()> {
     assert!(
         matches!(&error, OpenAiError::Malformed { what, .. } if what.contains("not a model list")),
         "{error:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_body_that_ends_before_its_first_byte_is_a_cut_not_a_hang() -> Res<()> {
+    // Chunked with its closing chunk first, and `Content-Length: 0`: the two ways a 200 body is empty.
+    for chunked in [true, false] {
+        let server = RawServer::start(move |_, mut conn| async move {
+            if conn.request().await.ok().flatten().is_none() {
+                return;
+            }
+            let sent = async {
+                if chunked {
+                    conn.start_stream().await?;
+                    conn.end_chunks().await
+                } else {
+                    conn.respond("200 OK", &["content-type: text/event-stream"], b"")
+                        .await
+                }
+            };
+            // A failed write means the client is gone; there is nothing to report to.
+            sent.await.ok();
+        })
+        .await?;
+        let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
+        let error = timeout(
+            Duration::from_secs(2),
+            stream.read(&mut Recorder::default()),
+        )
+        .await?
+        .expect_err("nothing was said");
+        assert!(
+            matches!(&error, OpenAiError::StreamCut { partial, .. } if partial.text.is_empty()),
+            "chunked {chunked}: an empty body is a cut with nothing in it: {error:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A server that serves one whole answer, `one two`, and keeps its body open after `[DONE]` until the client leaves.
+async fn whole_answer_then_open_body() -> Res<RawServer> {
+    Ok(RawServer::start(|_, mut conn| async move {
+        if conn.request().await.ok().flatten().is_none() {
+            return;
+        }
+        if answer_after(&mut conn, &["one ", "two"], None)
+            .await
+            .is_ok()
+        {
+            conn.client_left_within(GENEROUS).await;
+        }
+    })
+    .await?)
+}
+
+/// Reads `stream` in short reads, each dropped while it waits, until `sink` has recorded `last`: how long the
+/// server takes to send does not decide what a test sees.
+async fn read_until_seen(stream: &mut ChatStream, sink: &mut Recorder, last: &str) {
+    let seen = timeout(GENEROUS, async {
+        while !sink.0.iter().any(|delta| delta == last) {
+            let read = timeout(Duration::from_millis(20), stream.read(sink)).await;
+            assert!(
+                read.is_err(),
+                "the body stays open, so no read comes back before it is dropped"
+            );
+        }
+    })
+    .await;
+    assert!(seen.is_ok(), "the server's {last:?} arrives");
+}
+
+/// Reads `stream` until the read is dropped: after `[DONE]` it waits for the body's end, which does not come. The
+/// last read is shorter than the stream's own wait for that end, so it is dropped inside the wait.
+async fn read_until_dropped_in_the_wait(stream: &mut ChatStream, sink: &mut Recorder) {
+    read_until_seen(stream, sink, "text two").await;
+    let waited = timeout(Duration::from_millis(50), stream.read(sink)).await;
+    assert!(
+        waited.is_err(),
+        "the body stays open after [DONE], so the read is still waiting for its end"
+    );
+}
+
+#[tokio::test]
+async fn a_read_dropped_after_done_leaves_the_whole_answer_in_the_stream_for_the_next_read()
+-> Res<()> {
+    let server = whole_answer_then_open_body().await?;
+    let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
+    let mut sink = Recorder::default();
+    read_until_dropped_in_the_wait(&mut stream, &mut sink).await;
+    let held = stream
+        .partial()
+        .expect("a stream that has not handed its result out has an answer");
+    assert_eq!(
+        held.text, "one two",
+        "the answer is whole, not what the machine held"
+    );
+    assert_eq!(
+        held.finish.as_deref(),
+        Some("stop"),
+        "with its finish reason"
+    );
+    let done = timeout(GENEROUS, stream.read(&mut sink)).await??;
+    assert_eq!(
+        done.answer.text, "one two",
+        "the next read gives that answer"
+    );
+    assert_eq!(
+        sink.0,
+        ["text one ", "text two"],
+        "no delta lost or repeated across the dropped read"
+    );
+    assert!(
+        stream.partial().is_none(),
+        "the answer went out with the result: the stream holds none"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_finished_answer_taken_out_leaves_the_stream_spent() -> Res<()> {
+    let server = whole_answer_then_open_body().await?;
+    let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
+    let mut sink = Recorder::default();
+    read_until_dropped_in_the_wait(&mut stream, &mut sink).await;
+    let taken = stream
+        .take_finished()
+        .expect("[DONE] had come, so the answer is finished");
+    assert_eq!(taken.answer.text, "one two");
+    assert!(stream.partial().is_none(), "nothing is left in the stream");
+    assert!(stream.take_finished().is_none(), "an answer goes out once");
+    let again = timeout(Duration::from_secs(2), stream.read(&mut sink))
+        .await
+        .expect("a spent stream refuses at once; it does not wait on the body again")
+        .expect_err("it is spent");
+    assert!(
+        matches!(&again, OpenAiError::Malformed { what, partial }
+            if what.contains("already read") && partial.text.is_empty()),
+        "a read after the answer went out is refused by name: {again:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stream_still_reading_gives_nothing_to_take_and_stays_as_it_is() -> Res<()> {
+    let server = RawServer::start(|_, mut conn| async move {
+        if conn.request().await.ok().flatten().is_none() {
+            return;
+        }
+        let sent = async {
+            conn.start_stream().await?;
+            conn.chunk(&event("one ")).await
+        };
+        if sent.await.is_ok() {
+            conn.client_left_within(GENEROUS).await;
+        }
+    })
+    .await?;
+    let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
+    let mut sink = Recorder::default();
+    read_until_seen(&mut stream, &mut sink, "text one ").await;
+    let waited = timeout(Duration::from_millis(100), stream.read(&mut sink)).await;
+    assert!(waited.is_err(), "the server went quiet before [DONE]");
+    assert!(
+        stream.take_finished().is_none(),
+        "no [DONE] has come, so nothing is finished"
+    );
+    assert_eq!(
+        stream.partial().expect("the stream is still reading").text,
+        "one ",
+        "and what arrived is still the stream's"
+    );
+    assert_eq!(stream.into_partial().text, "one ");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_stream_waiting_for_the_bodys_end_hands_over_its_whole_answer_when_dropped_into_a_partial()
+-> Res<()> {
+    let server = whole_answer_then_open_body().await?;
+    let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
+    read_until_dropped_in_the_wait(&mut stream, &mut Recorder::default()).await;
+    let answer = stream.into_partial();
+    assert_eq!(
+        (answer.text.as_str(), answer.finish.as_deref()),
+        ("one two", Some("stop")),
+        "the answer had arrived whole, and into_partial gives all of it"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stream_that_failed_is_spent() -> Res<()> {
+    let server = RawServer::start(|_, mut conn| async move {
+        if conn.request().await.ok().flatten().is_none() {
+            return;
+        }
+        let sent = async {
+            conn.start_stream().await?;
+            conn.chunk(&event("partial ")).await?;
+            // A body that ends with neither a finish reason nor [DONE]: a cut.
+            conn.end_chunks().await
+        };
+        if sent.await.is_ok() {
+            conn.client_left_within(GENEROUS).await;
+        }
+    })
+    .await?;
+    let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
+    let mut sink = Recorder::default();
+    let cut = stream.read(&mut sink).await.expect_err("the body is cut");
+    assert!(
+        matches!(&cut, OpenAiError::StreamCut { partial, .. } if partial.text == "partial "),
+        "the cut keeps what arrived: {cut:?}"
+    );
+    assert!(
+        stream.partial().is_none(),
+        "the error took the answer: the stream holds none"
+    );
+    let again = stream.read(&mut sink).await.expect_err("it is spent");
+    assert!(
+        matches!(&again, OpenAiError::Malformed { what, partial }
+            if what.contains("already read") && partial.text.is_empty()),
+        "a read after a failure is refused by name, not read on: {again:?}"
+    );
+    assert_eq!(
+        sink.0,
+        ["text partial "],
+        "and the refused read fed the sink nothing"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_done_without_its_line_end_and_then_the_end_of_the_body_still_ends_the_stream() -> Res<()>
+{
+    // The decoder hands `[DONE]` out only when the body ends, so the stream finishes on the body's end and the wait
+    // for the body's end that follows finds it over.
+    let server = RawServer::start(|_, mut conn| async move {
+        if conn.request().await.ok().flatten().is_none() {
+            return;
+        }
+        let sent = async {
+            conn.start_stream().await?;
+            conn.chunk(&event("ok")).await?;
+            conn.chunk(
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]",
+            )
+            .await?;
+            conn.end_chunks().await
+        };
+        if sent.await.is_ok() {
+            conn.client_left_within(GENEROUS).await;
+        }
+    })
+    .await?;
+    let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
+    let started = std::time::Instant::now();
+    let done = timeout(GENEROUS, stream.read(&mut Recorder::default())).await??;
+    assert_eq!(done.answer.text, "ok");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the end of the body was the end: {:?}",
+        started.elapsed()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_cache_refusal_of_the_last_chunk_reaches_the_caller_with_the_answer() -> Res<()> {
+    let server = RawServer::start(|_, mut conn| async move {
+        if conn.request().await.ok().flatten().is_none() {
+            return;
+        }
+        let sent = async {
+            conn.start_stream().await?;
+            conn.chunk(&event("ok")).await?;
+            conn.chunk(concat!(
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],",
+                "\"timings\":{\"cache_refused\":\"no room\"}}\n\ndata: [DONE]\n\n"
+            ))
+            .await?;
+            conn.end_chunks().await
+        };
+        if sent.await.is_ok() {
+            conn.client_left_within(GENEROUS).await;
+        }
+    })
+    .await?;
+    let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
+    let done = stream.read(&mut Recorder::default()).await?;
+    assert_eq!(done.answer.text, "ok");
+    assert_eq!(
+        done.cache_refused.as_deref(),
+        Some("no room"),
+        "what the server said about its cache is not lost on the way out of the stream"
     );
     Ok(())
 }

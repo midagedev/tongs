@@ -3,7 +3,9 @@
 //!
 //! Two layers. [`Machine`] has no I/O: it takes byte chunks, calls the sink, and says when the stream is over; every
 //! byte-level case (a boundary inside an event, a cut, an error event) is tested on it directly. [`ChatStream`] is the
-//! shell that reads chunks from a response body and feeds the machine.
+//! shell that reads chunks from a response body and feeds the machine. Its [`Phase`] says which of three things holds:
+//! the machine is still reading, the answer is whole and the body's closing bytes are awaited, or a result has gone out.
+//! Only the first phase owns a machine, so a machine that has said it is over cannot be fed again.
 
 use std::ops::ControlFlow;
 use std::time::Duration;
@@ -69,7 +71,8 @@ pub(crate) struct Machine {
 #[derive(Debug, Default)]
 struct Receiver {
     answer: Answer,
-    /// The server's `index` of each call in `answer.calls`, in the same order.
+    /// The server's `index` of each call in `answer.calls`, in the same order: [`Receiver::open_call`] adds to both and
+    /// nothing else does, and every read of the two goes through a `zip`, so a call has its index or is not read.
     call_indices: Vec<u32>,
     usage: Option<Usage>,
     timings: Option<Timings>,
@@ -274,51 +277,60 @@ impl Receiver {
         let id = piece(fragment.id.as_ref());
         let function = fragment.function.as_ref();
         let name = piece(function.and_then(|function| function.name.as_ref()));
-        let position = self
+        let arguments = piece(function.and_then(|function| function.arguments.as_ref()));
+        // The call's index and the call are read together, so a call is found with its own index or not at all.
+        let known = self
             .call_indices
             .iter()
-            .position(|known| *known == index)
-            .map_or_else(|| self.open_call(index, id.zip(name), sink), Ok)?;
-        let Some(call) = self.answer.calls.get_mut(position) else {
-            return Ok(());
-        };
-        // Some servers repeat the id and the name on every fragment; a different one is another call.
-        if id.is_some_and(|id| id != call.id) || name.is_some_and(|name| name != call.name) {
-            return Err(Fault::Malformed(format!(
-                "tool call {index} changed its id or name after it began"
-            )));
+            .zip(self.answer.calls.iter_mut())
+            .find_map(|(known, call)| (*known == index).then_some(call));
+        match known {
+            Some(call) => {
+                // Some servers repeat the id and the name on every fragment; a different one is another call.
+                if id.is_some_and(|id| id != call.id) || name.is_some_and(|name| name != call.name)
+                {
+                    return Err(Fault::Malformed(format!(
+                        "tool call {index} changed its id or name after it began"
+                    )));
+                }
+                if let Some(arguments) = arguments {
+                    call.arguments.push_str(arguments);
+                    sink.delta(Delta::CallArgs {
+                        index,
+                        piece: arguments,
+                    });
+                }
+                Ok(())
+            }
+            None => self.open_call(index, id.zip(name), arguments, sink),
         }
-        if let Some(arguments) = piece(function.and_then(|function| function.arguments.as_ref())) {
-            call.arguments.push_str(arguments);
-            sink.delta(Delta::CallArgs {
-                index,
-                piece: arguments,
-            });
-        }
-        Ok(())
     }
 
-    /// Opens the call of a new index, which needs an id and a name from its first fragment. Returns its position.
+    /// Opens the call of a new index, which needs an id and a name from its first fragment, and adds the arguments piece
+    /// that fragment carries.
     fn open_call<S: Sink + ?Sized>(
         &mut self,
         index: u32,
         header: Option<(&str, &str)>,
+        arguments: Option<&str>,
         sink: &mut S,
-    ) -> Result<usize, Fault> {
+    ) -> Result<(), Fault> {
         let Some((id, name)) = header else {
             return Err(Fault::Malformed(format!(
                 "tool call {index} begins without an id and a name"
             )));
         };
-        let position = self.answer.calls.len();
         self.call_indices.push(index);
         self.answer.calls.push(Call {
             id: id.to_owned(),
             name: name.to_owned(),
-            arguments: String::new(),
+            arguments: arguments.unwrap_or_default().to_owned(),
         });
         sink.delta(Delta::CallStart { index, id, name });
-        Ok(position)
+        if let Some(piece) = arguments {
+            sink.delta(Delta::CallArgs { index, piece });
+        }
+        Ok(())
     }
 }
 
@@ -368,18 +380,74 @@ fn counts(
     Ok((reused, completion))
 }
 
+/// Where a [`ChatStream`] stands. Each phase owns what exists in it, and the machine is in the one phase that may feed it.
+///
+/// ```text
+/// Reading --[DONE] after a finish reason--> Finished --the body's closing bytes read, or the grace over--> Spent
+///    |
+///    +--a fault (an `error` event, a cut, bytes that are not the protocol)------------------------------> Spent
+/// ```
+#[derive(Debug)]
+enum Phase {
+    /// `[DONE]` has not arrived. The machine holds the answer so far.
+    Reading(Machine),
+    /// `[DONE]` has arrived and the answer is whole; the body's closing bytes are still to be read. A read dropped here
+    /// finds the answer on its next call, and [`ChatStream::take_finished`] takes it.
+    Finished(Completion),
+    /// A result has been handed out, the answer with it: nothing is left to read or to give.
+    Spent,
+}
+
+impl Phase {
+    /// The answer that has arrived and is still the stream's: the machine's so far, or the whole one of a finished read.
+    fn partial(&self) -> Option<&Answer> {
+        match self {
+            Self::Reading(machine) => Some(machine.partial()),
+            Self::Finished(done) => Some(&done.answer),
+            Self::Spent => None,
+        }
+    }
+
+    /// The answer, whole or not, moved out; a spent stream has none left.
+    fn into_partial(self) -> Answer {
+        match self {
+            Self::Reading(mut machine) => machine.take_partial(),
+            Self::Finished(done) => done.answer,
+            Self::Spent => Answer::default(),
+        }
+    }
+}
+
+impl Fault {
+    /// The error this fault is, carrying the answer that arrived.
+    fn into_error(self, partial: Answer) -> OpenAiError {
+        match self {
+            Self::Server(error) => OpenAiError::StreamError { error, partial },
+            Self::Cut(why) => OpenAiError::StreamCut { partial, why },
+            Self::Malformed(what) => OpenAiError::Malformed { what, partial },
+        }
+    }
+}
+
+/// The refusal of a read on a stream that has handed its result out.
+fn already_read() -> OpenAiError {
+    OpenAiError::Malformed {
+        what: "the stream was already read to its end".to_owned(),
+        partial: Answer::default(),
+    }
+}
+
 /// An open answer: the body of a 200 response, read as a chat stream.
 ///
 /// Dropping it closes the connection: a stream not read to its end is not returned to the pool, and the server sees the
 /// client leave. A stream read to its end leaves the connection for the next request.
+///
+/// A stream is read once: the call that hands out its result, the answer or the error, leaves it spent, and a read after
+/// that is refused by name.
 #[derive(Debug)]
 pub struct ChatStream {
     body: ResponseBody,
-    machine: Machine,
-    /// The finished answer, held while the body's last bytes are read; a read cancelled there finds it on its next call.
-    done: Option<Completion>,
-    /// A result has been returned; reading again is an error.
-    spent: bool,
+    phase: Phase,
 }
 
 impl ChatStream {
@@ -387,9 +455,7 @@ impl ChatStream {
     pub(crate) fn new(body: ResponseBody) -> Self {
         Self {
             body,
-            machine: Machine::default(),
-            done: None,
-            spent: false,
+            phase: Phase::Reading(Machine::default()),
         }
     }
 
@@ -399,89 +465,105 @@ impl ChatStream {
     ///
     /// [`OpenAiError::StreamError`] for an `error` event (nothing is read after it), [`OpenAiError::StreamCut`] when the
     /// body ends or breaks before both a finish reason and `[DONE]`, and [`OpenAiError::Malformed`] for bytes that are
-    /// not the protocol or a stream already read to its end. Each carries the answer that arrived.
+    /// not the protocol or a stream whose result has been handed out already. Each carries the answer that arrived.
     ///
     /// # Cancel safety
     ///
     /// Cancel safe. The awaits are the wait for the next chunk of the body and, after `[DONE]`, the short wait for the
-    /// body's end (the finished answer is kept in the stream meanwhile). Every chunk is read in full and handed to the
-    /// sink before the next wait, so a future dropped at either loses nothing and a later call carries on. The answer so
-    /// far is [`ChatStream::partial`]. Dropping the stream closes the connection.
+    /// body's end (the finished answer is kept in the stream meanwhile). Each await borrows the stream's phase in place
+    /// and every change of phase follows it without another wait, so a future dropped at either loses nothing: every
+    /// chunk read is in full and handed to the sink before the next wait, and a later call carries on. The answer so far
+    /// is [`ChatStream::partial`]. Dropping the stream closes the connection.
     pub async fn read<S: Sink + ?Sized>(
         &mut self,
         sink: &mut S,
     ) -> Result<Completion, OpenAiError> {
-        if self.spent {
-            return Err(OpenAiError::Malformed {
-                what: "the stream was already read to its end".to_owned(),
-                partial: Answer::default(),
-            });
-        }
-        let result = self.drive(sink).await;
-        self.spent = true;
-        result
-    }
-
-    /// The read loop of [`ChatStream::read`].
-    async fn drive<S: Sink + ?Sized>(&mut self, sink: &mut S) -> Result<Completion, OpenAiError> {
-        while self.done.is_none() {
-            let stepped = match self.body.chunk().await {
-                Ok(Some(chunk)) => self.machine.step(Input::Chunk(&chunk), sink),
-                Ok(None) => self.machine.step(Input::End, sink),
-                Err(broken) => self.machine.step(Input::Broken(&chain(&broken)), sink),
-            };
-            match stepped {
-                Ok(None) => {}
-                Ok(Some(completion)) => self.done = Some(completion),
-                Err(fault) => return Err(self.failed(fault)),
+        loop {
+            match &mut self.phase {
+                Phase::Reading(machine) => {
+                    let stepped = match self.body.chunk().await {
+                        Ok(Some(chunk)) => machine.step(Input::Chunk(&chunk), sink),
+                        Ok(None) => machine.step(Input::End, sink),
+                        Err(broken) => machine.step(Input::Broken(&chain(&broken)), sink),
+                    };
+                    match stepped {
+                        Ok(None) => {}
+                        Ok(Some(done)) => self.phase = Phase::Finished(done),
+                        Err(fault) => {
+                            let partial = machine.take_partial();
+                            self.phase = Phase::Spent;
+                            return Err(fault.into_error(partial));
+                        }
+                    }
+                }
+                Phase::Finished(done) => {
+                    drain(&mut self.body).await;
+                    // The answer is whole whatever the body did after `[DONE]`.
+                    let whole = moved_out(done);
+                    self.phase = Phase::Spent;
+                    return Ok(whole);
+                }
+                Phase::Spent => return Err(already_read()),
             }
         }
-        self.drain().await;
-        self.done.take().ok_or_else(|| OpenAiError::Malformed {
-            what: "the stream was already read to its end".to_owned(),
-            partial: Answer::default(),
-        })
     }
 
-    /// Reads what follows `[DONE]` (the body's closing bytes), so the connection returns to the pool.
-    async fn drain(&mut self) {
-        let body = &mut self.body;
-        let ended = timeout(DRAIN_GRACE, async {
-            while let Ok(Some(_)) = body.chunk().await {}
-        })
-        .await;
-        // R4 reason: the answer is complete. A body that lingers or breaks after `[DONE]` costs the next request a new
-        // connection, which is no reason to fail this one.
-        ended.ok();
-    }
-
-    /// The error for a fault, carrying the answer that arrived.
-    fn failed(&mut self, fault: Fault) -> OpenAiError {
-        let partial = self.machine.take_partial();
-        match fault {
-            Fault::Server(error) => OpenAiError::StreamError { error, partial },
-            Fault::Cut(why) => OpenAiError::StreamCut { partial, why },
-            Fault::Malformed(what) => OpenAiError::Malformed { what, partial },
-        }
-    }
-
-    /// The answer that arrived so far.
+    /// The answer that arrived so far: what the machine holds while the stream reads, the whole answer once `[DONE]` has
+    /// come, and nothing once a result has been handed out (the result has it).
     #[must_use]
-    pub fn partial(&self) -> &Answer {
-        self.machine.partial()
+    pub fn partial(&self) -> Option<&Answer> {
+        self.phase.partial()
     }
 
     /// The finished answer, when `[DONE]` has been read and the stream was still waiting for the body's closing bytes
-    /// as its read was dropped: such an answer is whole, with its counts, and is the answer, not a partial one.
+    /// as its read was dropped: such an answer is whole, with its counts, and is the answer, not a partial one. The
+    /// stream is spent after it. A stream that is still reading, or already spent, gives nothing and stays as it is.
     pub(crate) fn take_finished(&mut self) -> Option<Completion> {
-        self.done.take()
+        match &mut self.phase {
+            Phase::Finished(done) => {
+                let whole = moved_out(done);
+                self.phase = Phase::Spent;
+                Some(whole)
+            }
+            Phase::Reading(_) | Phase::Spent => None,
+        }
     }
 
-    /// Ends the stream, closing the connection, and returns the answer that arrived.
+    /// Ends the stream, closing the connection, and returns the answer that arrived: the whole one when `[DONE]` had come,
+    /// and none once a result has been handed out, which has it.
     #[must_use]
-    pub fn into_partial(mut self) -> Answer {
-        self.machine.take_partial()
+    pub fn into_partial(self) -> Answer {
+        self.phase.into_partial()
     }
+}
+
+/// The finished answer, moved out of the phase it sits in. A read cannot hold it by value across its wait for the
+/// body's end, since a dropped read would lose it, so it stays in the phase until the wait is over and is taken in place;
+/// the caller makes the phase [`Phase::Spent`] before anything else can look at it.
+fn moved_out(done: &mut Completion) -> Completion {
+    let Completion {
+        answer,
+        reused,
+        completion,
+        cache_refused,
+    } = done;
+    Completion {
+        answer: std::mem::take(answer),
+        reused: *reused,
+        completion: *completion,
+        cache_refused: cache_refused.take(),
+    }
+}
+
+/// Reads what follows `[DONE]` (the body's closing bytes), so the connection returns to the pool.
+async fn drain(body: &mut ResponseBody) {
+    let ended = timeout(DRAIN_GRACE, async {
+        while let Ok(Some(_)) = body.chunk().await {}
+    })
+    .await;
+    // R4 reason: the answer is complete. A body that lingers or breaks after `[DONE]` costs the next request a new
+    // connection, which is no reason to fail this one.
+    ended.ok();
 }
 
 #[cfg(test)]

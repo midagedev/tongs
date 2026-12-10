@@ -16,7 +16,16 @@
 //! A chunk is scanned once: the unterminated tail of one chunk is carried as bytes already known to hold no line end, so
 //! the next chunk's scan starts at its own first byte. An event whose `data` is one line inside one chunk is handed out
 //! as a slice of that chunk, with no copy; only a line split across chunks, an event with several `data` lines, or an
-//! event closed in a later chunk than it started in is copied, into buffers the decoder keeps and reuses.
+//! event closed in a later chunk than it started in is copied, into buffers the decoder keeps and reuses. An `event`
+//! field is copied into a vector of its own for the one event it names, which no chat stream sends.
+//!
+//! # State
+//!
+//! What the decoder remembers between calls is one value for each fact that varies on its own: the bytes of a line that
+//! has not ended (`tail`), the `data` of the event being read ([`Data`], which says where those bytes are, with `buffer`
+//! as the scratch they sit in when they are not a slice of the chunk), the event's `name` (an `Option`), and [`Edge`],
+//! what the bytes read so far say about the next chunk. No fact is held twice, and no two fields together say which
+//! phase the decoder is in; `edge` is moved by [`Edge::open_chunk`] and [`Edge::read_line`] only.
 
 use std::fmt;
 use std::ops::{ControlFlow, Range};
@@ -75,6 +84,109 @@ enum Data {
     Buffer,
 }
 
+/// What the bytes read so far say about the next chunk. A byte-order mark may open the stream's first line only, and an
+/// LF may be the second half of a line end only right after a CR that ended a chunk, so both facts are one value: a CR
+/// that ends a chunk has ended a line, so the first line is over by then.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Edge {
+    /// No line has been read: the first one may open with a byte-order mark.
+    #[default]
+    Fresh,
+    /// A line has been read, and no CR waits for an LF.
+    Clean,
+    /// The last chunk ended in a CR that ended a line, so an LF opening the next one belongs to that line end.
+    AfterCr,
+}
+
+/// Whether a line may open with a byte-order mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bom {
+    /// It is the stream's first line.
+    Possible,
+    /// An earlier line has been read: a mark is part of this one.
+    Past,
+}
+
+/// How a line ended, as far as the chunk it ended in shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ended {
+    /// A lone LF.
+    Lf,
+    /// A lone CR, followed by something other than an LF in the same chunk.
+    Cr,
+    /// A CR and the LF after it, both in the chunk.
+    CrLf,
+    /// A CR that is the chunk's last byte: an LF at the start of the next chunk is part of this line end.
+    CrLast,
+    /// The body ended: no line end.
+    Body,
+}
+
+impl Ended {
+    /// How the line ended by the byte at `end` of `chunk` ended; `end` is where a CR or an LF was found.
+    fn of(chunk: &[u8], end: usize) -> Self {
+        if chunk.get(end) != Some(&b'\r') {
+            return Self::Lf;
+        }
+        match chunk.get(end + 1) {
+            Some(b'\n') => Self::CrLf,
+            None => Self::CrLast,
+            Some(_) => Self::Cr,
+        }
+    }
+
+    /// The bytes of the line end.
+    fn len(self) -> usize {
+        match self {
+            Self::Lf | Self::Cr | Self::CrLast => 1,
+            Self::CrLf => 2,
+            Self::Body => 0,
+        }
+    }
+}
+
+impl Edge {
+    /// A chunk is about to be read: the state it is read in, and the offset of its first line. An LF opening the chunk
+    /// after a CR is that line end's second half and is skipped.
+    fn open_chunk(self, first: Option<&u8>) -> (Self, usize) {
+        match self {
+            Self::AfterCr => match first {
+                Some(b'\n') => (Self::Clean, 1),
+                Some(_) => (Self::Clean, 0),
+                // An empty chunk says nothing about the CR before it.
+                None => (Self::AfterCr, 0),
+            },
+            Self::Fresh | Self::Clean => (self, 0),
+        }
+    }
+
+    /// A line ended as `ended`: the state after it, and whether the line may open with a byte-order mark.
+    fn read_line(self, ended: Ended) -> (Self, Bom) {
+        let bom = match self {
+            Self::Fresh => Bom::Possible,
+            Self::Clean | Self::AfterCr => Bom::Past,
+        };
+        let next = match ended {
+            Ended::CrLast => Self::AfterCr,
+            Ended::Lf | Ended::Cr | Ended::CrLf | Ended::Body => Self::Clean,
+        };
+        (next, bom)
+    }
+}
+
+impl Bom {
+    /// `line` less a byte-order mark it opens with, when one may be there; `at` moves with it.
+    fn strip(self, line: &[u8], at: Option<usize>) -> (&[u8], Option<usize>) {
+        match self {
+            Self::Past => (line, at),
+            Self::Possible => match line.strip_prefix(BOM) {
+                Some(rest) => (rest, at.map(|at| at + BOM.len())),
+                None => (line, at),
+            },
+        }
+    }
+}
+
 /// The decoder. Feed it chunks in order; each [`feed`](SseDecoder::feed) calls back once per event the chunk completes.
 #[derive(Debug, Default)]
 pub(crate) struct SseDecoder {
@@ -83,13 +195,9 @@ pub(crate) struct SseDecoder {
     /// The joined `data` lines of the event being read, when they are held here.
     buffer: Vec<u8>,
     data: Data,
-    /// The `event` field of the event being read.
-    name: Vec<u8>,
-    has_name: bool,
-    /// The last chunk ended in a CR, so an LF opening the next one belongs to that line end.
-    after_cr: bool,
-    /// A first line has been read, so no byte-order mark is expected any more.
-    started: bool,
+    /// The `event` field of the event being read, when it has had one.
+    name: Option<Vec<u8>>,
+    edge: Edge,
 }
 
 impl SseDecoder {
@@ -114,7 +222,7 @@ impl SseDecoder {
     pub(crate) fn finish(&mut self, on_event: &mut OnEvent<'_>) -> Result<(), TooLong> {
         if !self.tail.is_empty() {
             let line = std::mem::take(&mut self.tail);
-            let flow = self.line(&line, None, &[], on_event)?;
+            let flow = self.line(&line, None, Ended::Body, &[], on_event)?;
             self.tail = line;
             self.tail.clear();
             if flow.is_break() {
@@ -128,23 +236,18 @@ impl SseDecoder {
 
     /// The scan: the lines `chunk` ends, each handed to [`SseDecoder::line`].
     fn read(&mut self, chunk: &[u8], on_event: &mut OnEvent<'_>) -> Result<(), TooLong> {
-        let mut at = 0;
-        // An empty chunk says nothing about the CR before it.
-        if let Some(first) = chunk.first()
-            && std::mem::take(&mut self.after_cr)
-            && *first == b'\n'
-        {
-            at = 1;
-        }
+        let (edge, mut at) = self.edge.open_chunk(chunk.first());
+        self.edge = edge;
         while let Some(found) = memchr2(b'\r', b'\n', within(chunk, at..)) {
             let end = at + found;
+            let ended = Ended::of(chunk, end);
             let flow = if self.tail.is_empty() {
-                self.line(within(chunk, at..end), Some(at), chunk, on_event)?
+                self.line(within(chunk, at..end), Some(at), ended, chunk, on_event)?
             } else {
                 // The line began in an earlier chunk: it is the tail and this chunk's bytes up to the line end.
                 self.carry(within(chunk, at..end))?;
                 let line = std::mem::take(&mut self.tail);
-                let flow = self.line(&line, None, chunk, on_event)?;
+                let flow = self.line(&line, None, ended, chunk, on_event)?;
                 self.tail = line;
                 self.tail.clear();
                 flow
@@ -152,14 +255,7 @@ impl SseDecoder {
             if flow.is_break() {
                 return Ok(());
             }
-            at = end + 1;
-            if chunk.get(end) == Some(&b'\r') {
-                match chunk.get(at) {
-                    Some(b'\n') => at += 1,
-                    None => self.after_cr = true,
-                    Some(_) => {}
-                }
-            }
+            at = end + ended.len();
         }
         // What is left has no line end: carry it, which no later scan will read again.
         self.carry(within(chunk, at..))
@@ -174,15 +270,18 @@ impl SseDecoder {
         Ok(())
     }
 
-    /// One line, without its end. `at` is where it sits in `chunk`, when it does.
+    /// One line, without its end, which was `ended`. `at` is where it sits in `chunk`, when it does.
     fn line(
         &mut self,
         line: &[u8],
         at: Option<usize>,
+        ended: Ended,
         chunk: &[u8],
         on_event: &mut OnEvent<'_>,
     ) -> Result<ControlFlow<()>, TooLong> {
-        let (line, at) = self.without_bom(line, at);
+        let (edge, bom) = self.edge.read_line(ended);
+        self.edge = edge;
+        let (line, at) = bom.strip(line, at);
         if line.is_empty() {
             return Ok(self.dispatch(chunk, on_event));
         }
@@ -200,11 +299,7 @@ impl SseDecoder {
         let value = within(line, value_from..);
         match field {
             b"data" => self.add_data(value, at.map(|at| at + value_from), chunk)?,
-            b"event" => {
-                self.name.clear();
-                self.name.extend_from_slice(value);
-                self.has_name = true;
-            }
+            b"event" => self.name = Some(value.to_vec()),
             // `id`, `retry` and any other field are read past.
             _ => {}
         }
@@ -246,7 +341,7 @@ impl SseDecoder {
 
     /// A blank line: hands out the event if it has `data`, and starts the next one either way.
     fn dispatch(&mut self, chunk: &[u8], on_event: &mut OnEvent<'_>) -> ControlFlow<()> {
-        let name = self.has_name.then_some(self.name.as_slice());
+        let name = self.name.as_deref();
         let flow = match &self.data {
             Data::None => ControlFlow::Continue(()),
             Data::Chunk(range) => on_event(Event {
@@ -259,8 +354,7 @@ impl SseDecoder {
             }),
         };
         self.data = Data::None;
-        self.name.clear();
-        self.has_name = false;
+        self.name = None;
         flow
     }
 
@@ -276,17 +370,6 @@ impl SseDecoder {
         self.buffer.extend_from_slice(within(chunk, range.clone()));
         self.data = Data::Buffer;
         Ok(())
-    }
-
-    /// The first line of a stream, less a byte-order mark if it starts with one.
-    fn without_bom<'l>(&mut self, line: &'l [u8], at: Option<usize>) -> (&'l [u8], Option<usize>) {
-        if std::mem::replace(&mut self.started, true) {
-            return (line, at);
-        }
-        match line.strip_prefix(BOM) {
-            Some(rest) => (rest, at.map(|at| at + BOM.len())),
-            None => (line, at),
-        }
     }
 }
 
