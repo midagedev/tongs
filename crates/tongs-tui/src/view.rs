@@ -16,6 +16,8 @@
 //!   esc stop  ^T tree                                          41k ctx · 99% warm
 //! ```
 
+use std::borrow::Cow;
+
 use crate::approval::{Approval, CardView, approval_height, approval_rows, draw_whole};
 use crate::buffer::Buffer;
 use crate::composer::PROMPT_WIDTH;
@@ -288,10 +290,11 @@ fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
     buf.put_line(0, y, &line, width);
 }
 
-/// The key hints under the composer for what the person can do now, cut from the end to fit.
-fn hint_pairs(state: &State) -> &'static [(&'static str, &'static str)] {
+/// The key hints under the composer for what the person can do now, cut from the end to fit. The key that adds a line
+/// is named from the terminal's keys ([`crate::Keys::newline`]), the one owner of those words.
+fn hint_pairs(state: &State) -> Cow<'static, [(&'static str, &'static str)]> {
     match &state.mode {
-        Mode::Running(run) => match &run.activity {
+        Mode::Running(run) => Cow::Borrowed(match &run.activity {
             Activity::Deciding { .. } => &[("←→", "choose"), ("⏎", "confirm")],
             Activity::Free {
                 stage: Stage::Stopping,
@@ -309,20 +312,20 @@ fn hint_pairs(state: &State) -> &'static [(&'static str, &'static str)] {
                     &[("esc", "stop"), ("^T", "tree")]
                 }
             }
-        },
+        }),
         Mode::Idle {
             compose: Compose::Branch(_),
             ..
-        } => &[("⏎", "send as a branch"), ("esc", "cancel")],
+        } => Cow::Borrowed(&[("⏎", "send as a branch"), ("esc", "cancel")]),
         Mode::Idle {
             compose: Compose::Message { .. },
             ..
-        } => &[
+        } => Cow::Owned(vec![
             ("⏎", "send"),
-            ("⇧⏎", "newline"),
+            (state.keys.newline().hint, "newline"),
             ("^T", "tree"),
             ("^O", "sessions"),
-        ],
+        ]),
     }
 }
 

@@ -33,7 +33,7 @@ use tongs_core::journal::JournalError;
 use tongs_core::run::{Harness, RunEnd, RunError, Session, SessionError, UserInput};
 use tongs_core::store::{DirStore, Store as _};
 use tongs_core::workfolder::WorkFolder;
-use tongs_tui::{Config, Held, Mono};
+use tongs_tui::{Config, Depth, Held, Keys, Mono, Motion, Theme};
 
 use self::grace::{Graced, with_grace};
 use self::tasks::Tasks;
@@ -43,6 +43,8 @@ use super::controller::{Action, Controller, Finish, Opening};
 use super::listing::{Listing, listing};
 use super::map::Now;
 use super::restore::{self, Replay};
+#[cfg(debug_assertions)]
+use super::term::Seam;
 use super::term::{Input, Read, Terminal};
 use super::tree::{Moved, Refreshed, elsewhere, one_state, refreshed, reopened_held};
 use crate::exit::Exit;
@@ -139,6 +141,37 @@ pub(crate) async fn open(
     Ok((session, replay, held))
 }
 
+/// What the UI looks like, as far as it is known before the terminal is taken: the terminal's size and the person's
+/// settings. The UI's [`Config`] also needs how the terminal reports keys, which only the taken terminal can say, so
+/// the one way from a `Look` to a `Config` ([`Look::config`]) takes it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Look {
+    /// Terminal width in columns.
+    pub(crate) cols: u16,
+    /// Terminal height in rows.
+    pub(crate) rows: u16,
+    /// The colour theme.
+    pub(crate) theme: Theme,
+    /// How many colours the terminal has.
+    pub(crate) depth: Depth,
+    /// Whether things move.
+    pub(crate) motion: Motion,
+}
+
+impl Look {
+    /// The UI's configuration on a terminal that reports keys as `keys`.
+    pub(crate) const fn config(self, keys: Keys) -> Config {
+        Config {
+            cols: self.cols,
+            rows: self.rows,
+            theme: self.theme,
+            depth: self.depth,
+            motion: self.motion,
+            keys,
+        }
+    }
+}
+
 /// What the loop runs on.
 pub(crate) struct Live {
     /// The session the prompts run in.
@@ -146,7 +179,10 @@ pub(crate) struct Live {
     /// The approver's questions.
     pub(crate) asks: mpsc::Receiver<Ask>,
     /// The UI's size, theme, colours and motion.
-    pub(crate) config: Config,
+    pub(crate) look: Look,
+    /// The debug build's seam for the panic hook's pty test.
+    #[cfg(debug_assertions)]
+    pub(crate) seam: Seam,
     /// What the chat opens with.
     pub(crate) opening: Opening,
     /// The saved sessions, for the list.
@@ -273,11 +309,17 @@ pub(crate) async fn run(live: Live) -> (SessionId, Result<Exit, ChatError>) {
     let Live {
         mut session,
         mut asks,
-        config,
+        look,
+        #[cfg(debug_assertions)]
+        seam,
         opening,
         saved,
     } = live;
-    let exit = chat(&mut session, &mut asks, config, opening, &saved).await;
+    // The seam is a parameter of the debug build only, so the call is written for each build.
+    #[cfg(debug_assertions)]
+    let exit = chat(&mut session, &mut asks, look, seam, opening, &saved).await;
+    #[cfg(not(debug_assertions))]
+    let exit = chat(&mut session, &mut asks, look, opening, &saved).await;
     (session.id(), exit)
 }
 
@@ -285,19 +327,25 @@ pub(crate) async fn run(live: Live) -> (SessionId, Result<Exit, ChatError>) {
 async fn chat(
     session: &mut Session,
     asks: &mut mpsc::Receiver<Ask>,
-    config: Config,
+    look: Look,
+    #[cfg(debug_assertions)] seam: Seam,
     opening: Opening,
     saved: &Saved,
 ) -> Result<Exit, ChatError> {
+    let mut signals = Signals::new()?;
+    let mut events = session.events();
+    // The terminal is taken before the controller is built: its answer to the keyboard question is a fact the UI's
+    // configuration holds (the hint row names the key that adds a line from it). The clock starts after the question,
+    // which can take two seconds, so the opening's first frame is at 0.
+    let mut terminal = Terminal::take().map_err(ChatError::Terminal)?;
+    #[cfg(debug_assertions)]
+    terminal.arm(seam);
+    let mut controller = Controller::new(look.config(terminal.keys()));
+    controller.open(opening);
     let clock = Clock {
         start: Instant::now(),
         base: Mono(0),
     };
-    let mut controller = Controller::new(config);
-    controller.open(opening);
-    let mut signals = Signals::new()?;
-    let mut events = session.events();
-    let mut terminal = Terminal::take().map_err(ChatError::Terminal)?;
     let (sent, mut keys) = mpsc::channel::<Read>(INPUT_QUEUE);
     let input = Input::start(sent);
     let mut tasks = Tasks::new();
@@ -362,6 +410,7 @@ async fn chat(
             () = sleep(wait.unwrap_or_default()), if wait.is_some() => {},
         }
     };
+    let ended = first_cause(ended, &mut tasks);
     let last = controller.finish();
     let given = terminal.give_back(&last).map_err(ChatError::Terminal);
     // Closed first, so the input thread is never left blocked on a full queue while it is joined.
@@ -370,6 +419,18 @@ async fn chat(
     let exit = ended?;
     given?;
     Ok(exit)
+}
+
+/// The error the chat ends with: `ended`, unless it is only the consequence of a panic. A panic gives the terminal back
+/// from its hook, so the loop's next write is refused ([`ChatError::is_given_back`]); that refusal can come before the
+/// loop has read the panicked task's end, and it would then be printed in place of the cause. When a task has panicked,
+/// its end is the first cause and is the one returned; when none has (the panic was on another thread, or no task's),
+/// the refusal stands, and it names a panic.
+fn first_cause(ended: Result<Exit, ChatError>, tasks: &mut Tasks) -> Result<Exit, ChatError> {
+    match ended {
+        Err(error) if error.is_given_back() => Err(tasks.panicked().map_or(error, ChatError::Task)),
+        other => other,
+    }
 }
 
 /// Carries out the controller's actions.
@@ -428,3 +489,5 @@ fn act(
 
 mod grace;
 mod tasks;
+#[cfg(test)]
+mod tests;

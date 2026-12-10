@@ -25,7 +25,7 @@ use crate::state_dir::Os;
 pub(crate) use command::{LINES, show};
 pub(crate) use error::Error;
 pub(crate) use file::{ENGINE, MCP_SERVER, Shape, TOP};
-pub(crate) use resolve::{ENDPOINT_VAR, Flags, Origin, Resolved, Setting};
+pub(crate) use resolve::{ENDPOINT_VAR, Flags, MOTION_WORDS, Origin, Resolved, Setting};
 // Only the tests of other modules name a variable; the code reads one off an `Origin`.
 #[cfg(test)]
 pub(crate) use resolve::Var;

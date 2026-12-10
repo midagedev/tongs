@@ -2,13 +2,14 @@
 //! and the exit code a script reads. None quotes a value from the file; a key is named by its path
 //! (`engines.zai.endpoint`).
 
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
 use super::file::{Name, Shape};
 use super::path::{Named, NoPlace, VARIABLE};
-use super::resolve::{ENDPOINT_VAR, Pick};
+use super::resolve::{ENDPOINT_VAR, MOTION_WORDS, Pick, REDUCED_MOTION_VAR};
 use crate::exit::Exit;
 
 /// Why the config file, or the settings made from it, cannot be used.
@@ -68,6 +69,8 @@ pub(crate) enum Error {
     Write { path: PathBuf, error: io::Error },
     /// `$TONGS_ENDPOINT` is not UTF-8.
     EndpointNotUnicode,
+    /// `$TONGS_REDUCED_MOTION` holds a value that is none of the words it accepts.
+    BadReducedMotion { value: OsString },
 }
 
 impl Error {
@@ -86,9 +89,19 @@ impl Error {
             | Self::BadValue { .. }
             | Self::UnknownEngine { .. }
             | Self::NoFile { .. }
-            | Self::Exists { .. } => Exit::Config,
+            | Self::Exists { .. }
+            | Self::BadReducedMotion { .. } => Exit::Config,
         }
     }
+}
+
+/// `value` between quotes, with a line break or a byte that is not text escaped, so a refusal stays one line.
+#[expect(
+    clippy::unnecessary_debug_formatting,
+    reason = "the escapes are the point: the value is shown as it is, and never breaks the line"
+)]
+fn escaped(value: &OsStr) -> String {
+    format!("{value:?}")
 }
 
 /// A key as a refusal names it: the path in backticks, or the whole file for the empty path.
@@ -207,6 +220,11 @@ impl fmt::Display for Error {
             Self::EndpointNotUnicode => write!(
                 f,
                 "bad_endpoint: the value of ${ENDPOINT_VAR} is not valid UTF-8 — a URL is plain text"
+            ),
+            Self::BadReducedMotion { value } => write!(
+                f,
+                "bad_reduced_motion: ${REDUCED_MOTION_VAR} is {}, which is not a word it accepts — use {MOTION_WORDS}, or unset it",
+                escaped(value)
             ),
         }
     }

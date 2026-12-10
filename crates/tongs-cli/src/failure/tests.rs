@@ -520,6 +520,10 @@ fn a_dumb_terminal_is_refused_by_name_with_what_term_held_and_the_way_that_works
             text.contains("tongs run -p"),
             "and names the way that needs no cursor: {text}"
         );
+        assert!(
+            text.contains("`TERM=xterm-256color tongs chat`"),
+            "and the way for a terminal that can move the cursor after all: {text}"
+        );
     }
 }
 

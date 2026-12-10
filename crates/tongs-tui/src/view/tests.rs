@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::buffer::Cell;
+use crate::esc::Keys;
 use crate::event::{
     Ask, Held, Mono, NodeId, Price, Stop, Tokens, TreeNode, TreeSnapshot, UiEvent, WaitKind,
 };
@@ -25,6 +26,7 @@ fn state(cols: u16, motion: Motion) -> State {
         theme: Theme::Dark,
         depth: Depth::TrueColor,
         motion,
+        keys: Keys::Disambiguated,
     })
 }
 

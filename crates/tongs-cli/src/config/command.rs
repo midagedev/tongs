@@ -58,7 +58,7 @@ pub(crate) const LINES: &[(&str, &str)] = &[
     ("reduced_motion", "true or false, for tongs chat"),
     (
         "reduced_motion_source",
-        "$TONGS_REDUCED_MOTION, or the key of the file it came from; - when nothing set it",
+        "$TONGS_REDUCED_MOTION (1, true, on or yes for on; 0, false, off or no for off; empty for not given), or the key of the file it came from; - when nothing set it",
     ),
     ("mcp_servers", "how many MCP servers the file lists"),
     ("mcp.NAME.command", "the program to start"),

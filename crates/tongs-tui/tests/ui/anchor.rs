@@ -4,7 +4,7 @@
 use super::scenes;
 use super::snapshots::SIZES;
 use super::support::Term;
-use tongs_tui::{Config, Depth, Motion, Msg, Theme, Ui};
+use tongs_tui::{Config, Depth, Keys, Motion, Msg, Theme, Ui};
 
 fn ui(cols: u16, rows: u16) -> Ui {
     Ui::new(Config {
@@ -13,6 +13,7 @@ fn ui(cols: u16, rows: u16) -> Ui {
         theme: Theme::Dark,
         depth: Depth::TrueColor,
         motion: Motion::Full,
+        keys: Keys::Disambiguated,
     })
 }
 

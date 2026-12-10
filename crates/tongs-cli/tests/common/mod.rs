@@ -23,7 +23,7 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The variables the binary reads: they are removed from the child's environment, so a test's result never depends on
 /// the machine's.
-const CLEARED: [&str; 7] = [
+const CLEARED: [&str; 10] = [
     "XDG_DATA_HOME",
     "XDG_CONFIG_HOME",
     "HOME",
@@ -31,6 +31,10 @@ const CLEARED: [&str; 7] = [
     "APPDATA",
     "TONGS_ENDPOINT",
     "TONGS_CONFIG",
+    // The chat reads the terminal's facts from these three; a run of any command starts without them.
+    "TERM",
+    "NO_COLOR",
+    "COLORTERM",
 ];
 
 /// A directory under the system's temporary one, removed when it goes out of scope.

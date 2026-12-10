@@ -1,0 +1,37 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+
+ ─────╲ ╱──     ▀█▀ █▀█ █▄ █ █▀▀ █▀
+       ╳         █  █▄█ █ ▀█ █▄█ ▄█
+ ─────╱ ╲──     qwen3.8-27b q4 · bloomery · ~/src/parser
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+›
+  ⏎ send  ^J newline  ^T tree  ^O sessions                        qwen3.8-27b q4
+--
+cursor (2, 22)
+
+== styles, dark ==
+ 1: [1..7) cold [8..11) cold [16..19) accent+bold [20..23) accent+bold [24..26) accent+bold [27..28) accent+bold [29..32) accent+bold [33..35) accent+bold
+ 2: [7..8) cold [17..18) accent+bold [20..23) accent+bold [24..25) accent+bold [26..28) accent+bold [29..32) accent+bold [33..35) accent+bold
+ 3: [1..7) cold [8..11) cold [11..16) faint [30..33) faint [33..41) ash [41..44) faint [44..56) ash
+21: [0..80) faint
+22: [0..2) accent+bold
+23: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [66..80) ash

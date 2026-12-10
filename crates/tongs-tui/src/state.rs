@@ -19,6 +19,7 @@ use crate::cards::{
     reasoning_done, refusal_rows, resume_card, splash, stopped_line, switched_line, tool_done,
 };
 use crate::composer::{Composer, Outcome};
+use crate::esc::Keys;
 use crate::event::{
     Held, Mono, NodeId, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiVerdict,
 };
@@ -50,6 +51,8 @@ pub struct Config {
     pub depth: Depth,
     /// Whether things move.
     pub motion: Motion,
+    /// How the terminal reports keys: the hint row names the key that adds a line from it.
+    pub keys: Keys,
 }
 
 /// What the transcript's last committed piece was, for the blank row between prose and cards.
@@ -155,6 +158,8 @@ pub struct State {
     pub(crate) held: u16,
     pub(crate) palette: Palette,
     pub(crate) motion: Motion,
+    /// How the terminal reports keys, which decides the words for the key that adds a line.
+    pub(crate) keys: Keys,
     pub(crate) now: Mono,
     pub(crate) focused: bool,
     /// What the UI is doing: the one phase every key, frame and event reads.
@@ -189,6 +194,7 @@ impl State {
             held: config.rows.max(1),
             palette: Palette::new(config.theme, config.depth),
             motion: config.motion,
+            keys: config.keys,
             now: Mono(0),
             focused: true,
             mode: Mode::default(),
@@ -1263,6 +1269,7 @@ mod tests {
             theme: Theme::Dark,
             depth: Depth::TrueColor,
             motion: Motion::Full,
+            keys: Keys::Disambiguated,
         })
     }
 
@@ -1947,6 +1954,7 @@ mod tests {
             theme: Theme::Light,
             depth: Depth::Ansi16,
             motion: Motion::Reduced,
+            keys: Keys::Disambiguated,
         });
         type_text(&mut calm, "q");
         enter(&mut calm);
@@ -2093,6 +2101,7 @@ mod tests {
             theme: Theme::Dark,
             depth: Depth::TrueColor,
             motion: Motion::Reduced,
+            keys: Keys::Disambiguated,
         })
     }
 
@@ -2831,6 +2840,7 @@ mod tests {
             theme: Theme::Dark,
             depth: Depth::TrueColor,
             motion: Motion::Reduced,
+            keys: Keys::Disambiguated,
         });
         event(
             &mut s,

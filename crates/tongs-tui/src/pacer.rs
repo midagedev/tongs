@@ -96,6 +96,7 @@ impl Pacer {
 mod tests {
     use super::*;
     use crate::buffer::Buffer;
+    use crate::esc::Keys;
     use crate::event::{Held, NodeId, Price, Stop, Tokens, TreeNode, TreeSnapshot, UiEvent};
     use crate::msg::{Key, KeyCode, Msg};
     use crate::state::Config;
@@ -171,6 +172,7 @@ mod tests {
                     theme: Theme::Dark,
                     depth: Depth::TrueColor,
                     motion: Motion::Full,
+                    keys: Keys::Disambiguated,
                 }),
                 pacer: Pacer::new(16),
                 now: 0,

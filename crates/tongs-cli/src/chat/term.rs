@@ -19,6 +19,8 @@
 
 mod hold;
 
+#[cfg(debug_assertions)]
+use std::ffi::OsString;
 use std::io::{self, IsTerminal};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,8 +29,11 @@ use std::time::Duration;
 
 use crossterm::event::{self, Event as TermEvent, KeyCode as TermKey, KeyEventKind, KeyModifiers};
 use tokio::sync::mpsc;
-use tongs_tui::{Key, KeyCode, Keys, Mods, Msg, setup};
+use tongs_tui::{Key, KeyCode, Keys, Mods, Msg};
 
+#[cfg(test)]
+pub(crate) use self::hold::given_back;
+pub(crate) use self::hold::is_given_back;
 use self::hold::{Previous, Real, Shared};
 
 /// How long the input thread waits for input before it looks at its stop flag: the longest a quit waits for it.
@@ -66,6 +71,8 @@ pub(crate) fn size() -> io::Result<(u16, u16)> {
 /// The terminal while the chat holds it.
 pub(crate) struct Terminal {
     shared: Arc<Shared<Real>>,
+    /// How the terminal reports keys, as its answer at [`Terminal::take`] gave it.
+    keys: Keys,
     /// The panic hook that was in place before the chat's, to be put back; `None` once it was.
     previous: Option<Previous>,
     /// The debug build's seam for the panic hook's tests.
@@ -73,40 +80,56 @@ pub(crate) struct Terminal {
     seam: Seam,
 }
 
-/// Asks the terminal whether it speaks the keyboard protocol: `CSI ? u` and then the primary device attributes query
-/// `CSI c`, which every terminal answers, so the wait ends with an answer. A terminal that answers the second only
-/// has no protocol. crossterm sends the pair and reads the reply from the same queue the input thread reads, so a key
-/// the person typed meanwhile stays in that queue, in order, for the input thread to take.
-fn probe() -> Keys {
-    match crossterm::terminal::supports_keyboard_enhancement() {
-        Ok(true) => Keys::Disambiguated,
-        // `Ok(false)` is a terminal that answered the device attributes query and no flags. `Err` is R4's reason:
-        // crossterm waits two seconds for that answer, and a terminal that gives none (or a tty that cannot be asked)
-        // is one the chat cannot tell apart from one without the protocol; its keys are then the legacy ones the chat
-        // has always read, so it loses nothing it had, and its key help names only what works there.
-        Ok(false) | Err(_) => Keys::Legacy,
-    }
+/// Asks the terminal on standard input and output whether it speaks the keyboard protocol, with crossterm 0.29's
+/// `supports_keyboard_enhancement`. What that does, as read in the crate's source (`src/terminal/sys/unix.rs`,
+/// `query_keyboard_enhancement_flags_raw`, and `src/event/read.rs`, `InternalEventReader::read`; read, not run against
+/// a terminal that is silent):
+///
+/// - It writes `CSI ? u` and then `CSI c` (the primary device attributes) to `/dev/tty` when that can be written, and
+///   else to standard output. It opens the device with `File::open`, which is read-only, so the write fails and the
+///   query goes to standard output, the descriptor the chat draws on. The answers are read from standard input when
+///   that is a terminal, which the chat requires of it.
+/// - It waits up to 2 000 ms for the flags' answer and then returns an error (`Err`): a terminal that answers nothing
+///   leaves a blank screen for two seconds at every start. Keys typed meanwhile stay in the reader's queue, in order,
+///   and are read afterwards.
+/// - Once the flags' answer is in, it reads the device attributes' answer with no time limit. A terminal that answered
+///   the flags and never the device attributes would hold the chat here with no bound, in raw mode, where Ctrl-C is a
+///   key byte and the signals the chat listens for (SIGINT, SIGTERM, SIGHUP) are only recorded until its loop starts.
+///   No such terminal is known. A bounded query of the chat's own would close it, and the chat has none yet.
+fn ask_the_terminal() -> io::Result<bool> {
+    crossterm::terminal::supports_keyboard_enhancement()
 }
 
 impl Terminal {
-    /// Takes the terminal: raw mode, the question whether it has the keyboard protocol, then the UI's modes (and the
-    /// protocol's first level, when it has it) and the panic hook.
+    /// Takes the terminal: raw mode, the question whether it has the keyboard protocol ([`ask_the_terminal`]), then
+    /// the UI's modes (and the protocol's first level, when it has it) and the panic hook.
     ///
     /// # Errors
     ///
     /// The terminal's error when raw mode or the first write fails; raw mode is off again by then.
     pub(crate) fn take() -> io::Result<Self> {
-        crossterm::terminal::enable_raw_mode()?;
-        let keys = probe();
-        let mut terminal = Self {
-            shared: Arc::new(Shared::new(Real, keys)),
-            previous: None,
+        let (shared, keys) = Shared::take(Real, |_| ask_the_terminal())?;
+        let shared = Arc::new(shared);
+        let previous = Some(hold::install(&shared));
+        Ok(Self {
+            shared,
+            keys,
+            previous,
             #[cfg(debug_assertions)]
-            seam: Seam::read(),
-        };
-        terminal.write(&setup(keys))?;
-        terminal.previous = Some(hold::install(&terminal.shared));
-        Ok(terminal)
+            seam: Seam::default(),
+        })
+    }
+
+    /// How the terminal reports keys: the answer it gave when it was taken, which the key help and the hint row's
+    /// words follow.
+    pub(crate) const fn keys(&self) -> Keys {
+        self.keys
+    }
+
+    /// Arms the debug build's seam.
+    #[cfg(debug_assertions)]
+    pub(crate) fn arm(&mut self, seam: Seam) {
+        self.seam = seam;
     }
 
     /// Writes `bytes` to the terminal in one write(2) (more only where the terminal takes less than it is given).
@@ -114,7 +137,7 @@ impl Terminal {
     /// # Errors
     ///
     /// The terminal's error when it cannot be written (it went away), or when a panic has already given the terminal
-    /// back: nothing is drawn on a terminal that is cooked again.
+    /// back ([`is_given_back`]): nothing is drawn on a terminal that is cooked again.
     pub(crate) fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         #[cfg(debug_assertions)]
         self.seam.before(bytes);
@@ -147,10 +170,17 @@ impl Drop for Terminal {
     }
 }
 
-/// The debug build's seam for the pty test of the panic hook: while `$TONGS_DEBUG_PANIC_AFTER` names text, the write
-/// after the first one that carried it panics. A release build has no such code, so no flag of the product does it.
+/// The variable that arms the debug build's seam: the text whose write the panic follows.
 #[cfg(debug_assertions)]
-struct Seam {
+pub(crate) const SEAM_VAR: &str = "TONGS_DEBUG_PANIC_AFTER";
+
+/// The debug build's seam for the pty test of the panic hook: while it holds text, the write after the first one that
+/// carried it panics. A release build has no such code (the type, the field and the calls are all `cfg(debug_assertions)`),
+/// so no flag or variable of a shipped binary does it. The variable is read where the command reads its environment
+/// and handed in ([`Seam::new`]).
+#[cfg(debug_assertions)]
+#[derive(Default)]
+pub(crate) struct Seam {
     /// The bytes whose write arms the seam; `None` when the variable is not set, and an empty text never matches.
     needle: Option<Vec<u8>>,
     /// A write has carried the needle.
@@ -159,23 +189,18 @@ struct Seam {
 
 #[cfg(debug_assertions)]
 impl Seam {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "R18: the debug-build seam of the panic hook's pty test reads its one variable here, once"
-    )]
-    fn read() -> Self {
+    /// The seam the value of [`SEAM_VAR`] arms (`None`: unset, no seam).
+    pub(crate) fn new(value: Option<OsString>) -> Self {
         Self {
-            needle: std::env::var_os("TONGS_DEBUG_PANIC_AFTER")
-                .map(|text| text.as_encoded_bytes().to_vec()),
+            needle: value.map(|text| text.as_encoded_bytes().to_vec()),
             armed: false,
         }
     }
 
     // R2 bans the panicking macros in shipped code, and `tools/check-asserts.sh` holds that for every form of them. This
     // is code that exists only in a debug build, whose one job is to panic on the loop's thread when a test asks, so the
-    // panic hook can be tested end to end in a pty. It raises the panic with `panic_any`, which that grep does not
-    // match, under the `#[expect]` clippy's `panic` lint asks for. The exception is this function and no other, and a
-    // release build has none of it.
+    // panic hook can be tested end to end in a pty: the script's named exemption (the marker on the line) allows it
+    // inside an item that is `cfg(debug_assertions)`, and `#[expect]` is what clippy's `panic` lint asks for.
     #[expect(
         clippy::panic,
         reason = "the seam exists to make the chat panic on the loop's thread, for the panic hook's pty test"
@@ -185,9 +210,9 @@ impl Seam {
             return;
         };
         if self.armed {
-            std::panic::panic_any(String::from(
-                "TONGS_DEBUG_PANIC_AFTER: the write after the one that carried the text",
-            ));
+            // Once: the seam is spent by the panic it makes.
+            self.armed = false;
+            panic!("{SEAM_VAR}: the write after the one that carried the text"); // check-asserts: debug seam — the panic hook's pty test
         }
         self.armed =
             !needle.is_empty() && bytes.windows(needle.len()).any(|window| window == needle);
@@ -276,6 +301,35 @@ fn convert(event: TermEvent) -> Option<Msg> {
     }
 }
 
+/// The modifiers of a key the UI models: shift, control and alt.
+const MODELLED: KeyModifiers = KeyModifiers::SHIFT
+    .union(KeyModifiers::CONTROL)
+    .union(KeyModifiers::ALT);
+
+/// The modifiers a key carries, in the UI's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Modified {
+    /// Every modifier the key carries is one the UI names.
+    Known(Mods),
+    /// The key carries a modifier the UI has no name for (super, hyper, meta, or a bit crossterm names no better): the
+    /// chord is none of the UI's, and a plain key is the one thing it is not (Cmd+J is not `j`).
+    Unmodelled,
+}
+
+/// crossterm's modifiers in the UI's words: [`Modified::Known`] when every bit set is one of [`MODELLED`], else
+/// [`Modified::Unmodelled`]. Decided over the bits, so a bit crossterm adds later is unmodelled until it is named
+/// here. The lock keys are not modifiers: crossterm reports them in the event's state.
+fn modified(modifiers: KeyModifiers) -> Modified {
+    if modifiers.bits() & !MODELLED.bits() != 0 {
+        return Modified::Unmodelled;
+    }
+    Modified::Known(Mods {
+        shift: modifiers.contains(KeyModifiers::SHIFT),
+        ctrl: modifiers.contains(KeyModifiers::CONTROL),
+        alt: modifiers.contains(KeyModifiers::ALT),
+    })
+}
+
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "crossterm has a key for every function and media key; the chat takes the dozen the UI knows"
@@ -298,12 +352,10 @@ fn convert_key(code: TermKey, modifiers: KeyModifiers) -> Option<Key> {
         TermKey::Esc => KeyCode::Esc,
         _ => return None,
     };
-    let mods = Mods {
-        shift: modifiers.contains(KeyModifiers::SHIFT),
-        ctrl: modifiers.contains(KeyModifiers::CONTROL),
-        alt: modifiers.contains(KeyModifiers::ALT),
-    };
-    Some(Key { code, mods })
+    match modified(modifiers) {
+        Modified::Known(mods) => Some(Key { code, mods }),
+        Modified::Unmodelled => None,
+    }
 }
 
 #[cfg(test)]

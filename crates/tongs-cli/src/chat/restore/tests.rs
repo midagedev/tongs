@@ -14,7 +14,8 @@ use tongs_core::store::DirStore;
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
 use tongs_tui::{
-    Config, Depth, Held, Mono, Motion, MoveKind, Msg, Stop, Theme, Tokens, ToolOutcome, UiEvent,
+    Config, Depth, Held, Keys, Mono, Motion, MoveKind, Msg, Stop, Theme, Tokens, ToolOutcome,
+    UiEvent,
 };
 
 use super::{call_view, firsts, partial_end, replay, replay_entries};
@@ -66,6 +67,7 @@ fn drawn_in(tree: &tongs_core::tree::Tree, motion: Motion) -> String {
         theme: Theme::Dark,
         depth: Depth::Ansi16,
         motion,
+        keys: Keys::Disambiguated,
     });
     chat.open(Opening {
         session: SessionId::from_bytes([0; 16]),

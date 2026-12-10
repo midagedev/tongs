@@ -14,7 +14,7 @@ use tongs_core::run::{Price, RunError, SessionError, Stop};
 use tongs_core::tools::Decision;
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::{
-    Config, Depth, Held, Key, KeyCode, Mods, Mono, Motion, Msg, NodeId, Price as TreePrice,
+    Config, Depth, Held, Key, KeyCode, Keys, Mods, Mono, Motion, Msg, NodeId, Price as TreePrice,
     SessionCard, SessionId as CardId, Stop as UiStop, Theme, Tokens, TreeNode, TreeSnapshot,
     UiEvent,
 };
@@ -52,6 +52,7 @@ impl Rig {
             theme: Theme::Dark,
             depth: Depth::Ansi16,
             motion,
+            keys: Keys::Disambiguated,
         });
         chat.clock(Mono(1));
         Self {

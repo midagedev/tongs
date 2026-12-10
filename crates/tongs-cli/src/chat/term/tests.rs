@@ -135,3 +135,105 @@ fn a_paste_and_the_focus_reports_are_events_and_the_mouse_is_not() {
         "focus out"
     );
 }
+
+const SUPER: KeyModifiers = KeyModifiers::SUPER;
+const HYPER: KeyModifiers = KeyModifiers::HYPER;
+const META: KeyModifiers = KeyModifiers::META;
+
+#[test]
+fn a_chord_with_a_modifier_the_ui_has_no_name_for_is_no_key_alone_or_with_one_it_has() {
+    // Under the keyboard protocol Cmd+J reaches the chat as `j` with SUPER. It is not the letter, and typing it would
+    // put a `j` in the composer with no sign of why.
+    let named = [
+        (KeyModifiers::NONE, "alone"),
+        (KeyModifiers::CONTROL, "with Ctrl"),
+        (KeyModifiers::ALT, "with Alt"),
+        (KeyModifiers::SHIFT, "with Shift"),
+        (
+            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
+            "with all three",
+        ),
+    ];
+    for (bit, bit_name) in [(SUPER, "Super"), (HYPER, "Hyper"), (META, "Meta")] {
+        for (with, with_name) in named {
+            for code in [
+                TermKey::Char('j'),
+                TermKey::Enter,
+                TermKey::Esc,
+                TermKey::Up,
+            ] {
+                assert_eq!(
+                    converted(code, bit | with),
+                    None,
+                    "{bit_name} {with_name} on {code:?} is no key"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        converted(TermKey::Char('j'), SUPER | HYPER | META),
+        None,
+        "all three together"
+    );
+}
+
+#[test]
+fn a_modifier_bit_nothing_names_is_no_key_either() {
+    // `from_bits_retain` keeps bits the type has no name for, as a later crossterm may give them one.
+    for bits in [0b0100_0000, 0b1000_0000, 0b0100_0001] {
+        let modifiers = KeyModifiers::from_bits_retain(bits);
+        assert_eq!(
+            converted(TermKey::Char('j'), modifiers),
+            None,
+            "{bits:#010b}"
+        );
+    }
+}
+
+#[test]
+fn every_combination_of_the_six_named_modifiers_is_known_only_when_it_holds_the_three_the_ui_names()
+{
+    let named = [
+        KeyModifiers::SHIFT,
+        KeyModifiers::CONTROL,
+        KeyModifiers::ALT,
+        SUPER,
+        HYPER,
+        META,
+    ];
+    let mut known = 0;
+    for subset in 0_u32..(1 << named.len()) {
+        let modifiers = named
+            .iter()
+            .enumerate()
+            .filter(|(bit, _)| subset >> bit & 1 == 1)
+            .fold(KeyModifiers::NONE, |all, (_, one)| all | *one);
+        let wanted = if modifiers.intersects(SUPER | HYPER | META) {
+            Modified::Unmodelled
+        } else {
+            known += 1;
+            Modified::Known(Mods {
+                shift: modifiers.contains(KeyModifiers::SHIFT),
+                ctrl: modifiers.contains(KeyModifiers::CONTROL),
+                alt: modifiers.contains(KeyModifiers::ALT),
+            })
+        };
+        assert_eq!(modified(modifiers), wanted, "{modifiers:?}");
+    }
+    assert_eq!(known, 8, "the eight combinations of shift, ctrl and alt");
+}
+
+#[test]
+fn the_lock_keys_are_no_modifiers() {
+    // crossterm keeps caps lock and num lock in the event's state, so Ctrl-C with Num Lock on is still Ctrl-C.
+    let event = TermEvent::Key(KeyEvent {
+        code: TermKey::Char('c'),
+        modifiers: KeyModifiers::CONTROL,
+        kind: KeyEventKind::Press,
+        state: KeyEventState::NUM_LOCK | KeyEventState::CAPS_LOCK,
+    });
+    assert_eq!(
+        convert(event),
+        Some(key(KeyCode::Char('c'), false, true, false))
+    );
+}

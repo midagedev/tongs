@@ -3,13 +3,14 @@
 //!
 //! For each setting the command line wins over the chosen engine's field; two settings have an environment variable,
 //! which comes between the command line and the file: the server's address (`$TONGS_ENDPOINT`) and reduced motion
-//! (`$TONGS_REDUCED_MOTION`, on for any value but `0`, off for `0`, not read when empty). Which engine is chosen: `--engine NAME`; else the file's `default`, unless
+//! (`$TONGS_REDUCED_MOTION`: on, off or not given by [`Wish`]'s words, and any other value refused by name). Which
+//! engine is chosen: `--engine NAME`; else the file's `default`, unless
 //! a server is given by hand (`--endpoint` or `$TONGS_ENDPOINT`), which is a server of its own: no engine's model or
 //! key rides along to an address it never named. With `--engine NAME` given, `$TONGS_ENDPOINT` is not applied at all,
 //! so a named engine's key goes to the engine's own address, or to one typed as `--endpoint`, and never to an address
 //! that only happened to be exported.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use super::error::Error;
@@ -20,9 +21,49 @@ use crate::app::Env;
 /// The variable that names the server's address when `--endpoint` is not given.
 pub(crate) const ENDPOINT_VAR: &str = "TONGS_ENDPOINT";
 
-/// The variable that turns reduced motion on (any value but `0`) or off (`0`) when `--reduced-motion` is not given;
-/// empty is as if unset.
+/// The variable that turns reduced motion on or off by [`Wish`]'s words when `--reduced-motion` is not given; empty is
+/// as if unset.
 pub(crate) const REDUCED_MOTION_VAR: &str = "TONGS_REDUCED_MOTION";
+
+/// The words of `$TONGS_REDUCED_MOTION` that mean on, ASCII case-insensitive.
+const ON_WORDS: [&str; 4] = ["1", "true", "on", "yes"];
+
+/// The words of `$TONGS_REDUCED_MOTION` that mean off, ASCII case-insensitive.
+const OFF_WORDS: [&str; 4] = ["0", "false", "off", "no"];
+
+/// The words `$TONGS_REDUCED_MOTION` accepts, as `--help` and the refusal say them; a test holds this text to
+/// [`ON_WORDS`] and [`OFF_WORDS`].
+pub(crate) const MOTION_WORDS: &str =
+    "1, true, on or yes for on; 0, false, off or no for off; empty for not given";
+
+/// What `$TONGS_REDUCED_MOTION` says: one of three things, and never a guess from a word that is none of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wish {
+    /// Empty: as if the variable were unset.
+    NotGiven,
+    /// One of [`ON_WORDS`].
+    On,
+    /// One of [`OFF_WORDS`].
+    Off,
+}
+
+impl Wish {
+    /// What `value` says; `None` for a value that is not one of the words (or is not text at all).
+    fn read(value: &OsStr) -> Option<Self> {
+        if value.is_empty() {
+            return Some(Self::NotGiven);
+        }
+        let text = value.to_str()?;
+        let is_one_of = |words: &[&str]| words.iter().any(|word| text.eq_ignore_ascii_case(word));
+        if is_one_of(&ON_WORDS) {
+            Some(Self::On)
+        } else if is_one_of(&OFF_WORDS) {
+            Some(Self::Off)
+        } else {
+            None
+        }
+    }
+}
 
 /// An environment variable a setting can come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,11 +284,22 @@ impl Layer {
     }
 }
 
-/// `$TONGS_REDUCED_MOTION` as a setting: `None` when it is unset or empty, off for `0`, on for any other value.
-fn reduced_motion_var(env: Env<'_>) -> Option<bool> {
-    env(REDUCED_MOTION_VAR)
-        .filter(|value| !value.is_empty())
-        .map(|value| value != "0")
+/// `$TONGS_REDUCED_MOTION` as a setting: `None` when it is unset or empty, `Some(true)` and `Some(false)` for the words
+/// of [`Wish`].
+///
+/// # Errors
+///
+/// [`Error::BadReducedMotion`] for any other value: a mistyped word is not guessed at.
+fn reduced_motion_var(env: Env<'_>) -> Result<Option<bool>, Error> {
+    let Some(value) = env(REDUCED_MOTION_VAR) else {
+        return Ok(None);
+    };
+    match Wish::read(&value) {
+        Some(Wish::NotGiven) => Ok(None),
+        Some(Wish::On) => Ok(Some(true)),
+        Some(Wish::Off) => Ok(Some(false)),
+        None => Err(Error::BadReducedMotion { value }),
+    }
 }
 
 /// `$TONGS_ENDPOINT`, when it is set and not empty.
@@ -294,8 +346,9 @@ fn choose<'l>(
 ///
 /// # Errors
 ///
-/// [`Error::EndpointNotUnicode`] when `$TONGS_ENDPOINT` is applied and is not text; [`Error::UnknownEngine`] when `--engine` names an
-/// engine the file lacks, and [`Error::NoFile`] when there is no file to hold one.
+/// [`Error::EndpointNotUnicode`] when `$TONGS_ENDPOINT` is applied and is not text; [`Error::BadReducedMotion`] when
+/// `$TONGS_REDUCED_MOTION` is read and is no word of [`Wish`]; [`Error::UnknownEngine`] when `--engine` names an engine
+/// the file lacks, and [`Error::NoFile`] when there is no file to hold one.
 pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Result<Resolved, Error> {
     // A named engine is asked for by name, and an address that was only exported does not go with its key.
     let named = flags.engine.is_some();
@@ -310,7 +363,13 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     };
     let by_hand = flags.endpoint.is_some() || from_env.is_some();
     let chosen = choose(loaded, flags, by_hand)?;
-    let mut layer = Layer::of_flags(flags).over(Layer::of_env(from_env, reduced_motion_var(env)));
+    // The flag wins over the variable, so with it the variable is not read: a value that is no word is no error then.
+    let motion = if flags.reduced_motion {
+        None
+    } else {
+        reduced_motion_var(env)?
+    };
+    let mut layer = Layer::of_flags(flags).over(Layer::of_env(from_env, motion));
     let mut mcp_servers = Vec::new();
     let mut engine = None;
     if let Some((place, file)) = loaded.found() {

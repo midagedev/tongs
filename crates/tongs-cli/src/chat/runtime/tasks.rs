@@ -35,6 +35,20 @@ impl Tasks {
         self.0.join_next().await
     }
 
+    /// The first task that already ended in a panic, its end taken from the set; the ends of the other tasks that
+    /// already ended are dropped with it. Does not wait: a task that is still running is not looked at. `None` when
+    /// none has panicked.
+    pub(super) fn panicked(&mut self) -> Option<JoinError> {
+        while let Some(ended) = self.0.try_join_next() {
+            if let Err(error) = ended
+                && error.is_panic()
+            {
+                return Some(error);
+            }
+        }
+        None
+    }
+
     /// Whether no task is in the set.
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()

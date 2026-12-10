@@ -6,18 +6,21 @@
 //! take one lock, so a frame is never cut by the undoing, and a frame written after the terminal was given back is
 //! refused by name instead of being drawn on a cooked terminal.
 
+use std::fmt;
 use std::io;
 use std::mem;
 use std::panic::{self, PanicHookInfo};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tongs_tui::{Keys, Surface, fresh_line, teardown};
+use tongs_tui::{Keys, Surface, fresh_line, setup, teardown};
 
-/// The terminal as the chat reaches it: bytes go to it, and raw mode is left. The real one is [`Real`]; a test's is a
-/// recorder.
+/// The terminal as the chat reaches it: raw mode is entered and left, and bytes go to it. The real one is [`Real`]; a
+/// test's is a recorder.
 pub(super) trait Tty {
     /// Writes all of `bytes`.
     fn write_all(&self, bytes: &[u8]) -> io::Result<()>;
+    /// Enters raw mode.
+    fn raw_on(&self) -> io::Result<()>;
     /// Leaves raw mode.
     fn raw_off(&self) -> io::Result<()>;
 }
@@ -44,8 +47,22 @@ impl Tty for Real {
         out.flush()
     }
 
+    fn raw_on(&self) -> io::Result<()> {
+        crossterm::terminal::enable_raw_mode()
+    }
+
     fn raw_off(&self) -> io::Result<()> {
         crossterm::terminal::disable_raw_mode()
+    }
+}
+
+/// How the keys come, from a terminal's answer to the question whether it speaks the keyboard protocol. A terminal that
+/// said no is one without it, and so is one whose answer could not be had (the question failed or timed out): the chat
+/// cannot tell the two apart, and its keys are then the legacy ones it has always read, so it loses nothing it had.
+pub(super) fn keys_of(answer: io::Result<bool>) -> Keys {
+    match answer.ok() {
+        Some(true) => Keys::Disambiguated,
+        Some(false) | None => Keys::Legacy,
     }
 }
 
@@ -69,6 +86,30 @@ pub(super) fn write_fully(
         }
     }
     Ok(())
+}
+
+/// What a write to a terminal that a panic gave back fails with: nothing is drawn on a terminal that is cooked again.
+/// A value of its own, so that the loop can tell this failure from the terminal's own ([`is_given_back`]): the panic's
+/// message is what the person reads, and this error is only the consequence of it.
+#[derive(Debug)]
+struct GivenBack;
+
+impl fmt::Display for GivenBack {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the terminal was given back after a panic, and nothing more is drawn on it")
+    }
+}
+
+impl std::error::Error for GivenBack {}
+
+/// The refusal of a write to a terminal that a panic gave back.
+pub(crate) fn given_back() -> io::Error {
+    io::Error::other(GivenBack)
+}
+
+/// Whether `error` is the refusal of a write to a terminal that a panic gave back, and not the terminal's own failure.
+pub(crate) fn is_given_back(error: &io::Error) -> bool {
+    matches!(error.get_ref(), Some(inner) if inner.is::<GivenBack>())
 }
 
 /// What the chat has set on the terminal, and so what giving it back has to undo.
@@ -117,6 +158,29 @@ pub(super) struct Shared<T: Tty> {
 }
 
 impl<T: Tty> Shared<T> {
+    /// Takes the terminal on `tty`: raw mode on, then `ask` the question whether it speaks the keyboard protocol (with
+    /// raw mode on, so the answer arrives as bytes and is not echoed, and before any byte of the chat's is written),
+    /// then the modes' setup, with the protocol's first level only when the answer was yes ([`keys_of`]). Returns the
+    /// terminal and the keys its answer gave.
+    ///
+    /// # Errors
+    ///
+    /// The terminal's error when raw mode or the first write fails; the terminal is given back (raw mode off) by then.
+    pub(super) fn take(
+        tty: T,
+        ask: impl FnOnce(&T) -> io::Result<bool>,
+    ) -> io::Result<(Self, Keys)> {
+        tty.raw_on()?;
+        let keys = keys_of(ask(&tty));
+        let shared = Self::new(tty, keys);
+        if let Err(error) = shared.write(&setup(keys)) {
+            // R4 reason: the first write's error is the one reported; the undoing is tried whatever it does.
+            shared.give_back(&[], &[]).ok();
+            return Err(error);
+        }
+        Ok((shared, keys))
+    }
+
     /// A terminal just taken, with the keys `keys` its answer gave and the main screen on.
     pub(super) fn new(tty: T, keys: Keys) -> Self {
         Self {
@@ -147,9 +211,7 @@ impl<T: Tty> Shared<T> {
                 held.surface = held.surface.after(bytes);
                 Ok(())
             }
-            Phase::GivenBack => Err(io::Error::other(
-                "the terminal was given back after a panic, and nothing more is drawn on it",
-            )),
+            Phase::GivenBack => Err(given_back()),
         }
     }
 

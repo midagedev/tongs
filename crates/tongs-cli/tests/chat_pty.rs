@@ -11,15 +11,14 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
-use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::process::CommandExt;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process, setsid};
+use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 use tongs_fake::{FakeServer, Profile, RecordedRequest, Reply, ToolCallReply};
@@ -137,9 +136,6 @@ const PLAIN: Start<'static> = Start {
     answers: Answers::Da1,
 };
 
-/// The variable that carries what [`launch`] starts.
-const LAUNCH: &str = "TONGS_PTY_LAUNCH";
-
 impl Chat {
     /// Starts `tongs chat` against `url`, its state and work folder under `dir`.
     fn start(url: &str, dir: &Path) -> Res<Self> {
@@ -189,28 +185,17 @@ impl Chat {
         if let Some(bad) = lines.iter().find(|line| line.contains('\n')) {
             return Err(format!("a line break in what the chat is started with: {bad:?}").into());
         }
-        // A chat with a keyboard is started through `launch`, in a session of its own: it has no controlling
-        // terminal, so the terminal it asks and reads is the slave it was given, whatever terminal the test run has.
-        // A chat without one is refused before it asks anything, and is started directly.
-        let mut command = if how.keyboard {
-            let mut command = Command::new(std::env::current_exe()?);
-            command
-                .args(["--ignored", "--exact", "launch", "--test-threads=1"])
-                .env_clear()
-                .env(LAUNCH, lines.join("\n"))
-                .stdin(Stdio::from(slave.try_clone()?))
-                // The test harness's own lines (`running 1 test`) are not the chat's screen.
-                .stdout(Stdio::null())
-                .stderr(Stdio::from(slave.try_clone()?));
-            command
-        } else {
-            let mut command = chat_command(&lines)?;
-            command
-                .stdin(Stdio::null())
-                .stdout(Stdio::from(slave.try_clone()?))
-                .stderr(Stdio::from(slave.try_clone()?));
-            command
-        };
+        // The chat's three descriptors are the slave, or standard input is empty when the test gives it no keyboard (the
+        // chat is then refused before it asks anything).
+        let mut command = chat_command(&lines)?;
+        command
+            .stdin(if how.keyboard {
+                Stdio::from(slave.try_clone()?)
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::from(slave.try_clone()?))
+            .stderr(Stdio::from(slave.try_clone()?));
         let child = command.spawn()?;
         // The command's copies of the slave go with it; the one the test holds is closed when the chat is dropped.
         drop(command);
@@ -419,8 +404,8 @@ impl Chat {
             .screen_mut()
             .set_size(nonzero(rows), nonzero(cols));
         self.cols = cols;
-        // The chat has no controlling terminal (it was started in a session of its own), so the kernel does not signal
-        // it: the test does.
+        // The slave is not the chat's controlling terminal (the chat is a child of the test, in the test's session), so
+        // the kernel does not signal it: the test does.
         kill_process(Pid::from_child(&self.child), Signal::WINCH)?;
         Ok(())
     }
@@ -463,41 +448,6 @@ fn chat_command(lines: &[String]) -> Res<Command> {
         }
     }
     Ok(command)
-}
-
-/// Starts the chat in a session of its own, with the slave it was given as its terminal and no controlling one. Not a
-/// test: it is ignored, and [`Chat::start_with`] runs it by name. A terminal that is the process's controlling one is
-/// what `/dev/tty` opens, and crossterm asks that first; a chat in a session of its own can only ask the slave, so the
-/// test's terminal answers it whether the test run has a terminal (a person at a keyboard) or none (CI).
-#[test]
-#[ignore = "the program a chat with a keyboard is started through, not a test"]
-fn launch() -> Res<()> {
-    // The one place the lines are read: without them this is the ignored test run by hand, and has nothing to launch.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test launcher's one input, named by LAUNCH"
-    )]
-    let Some(spec) = std::env::var_os(LAUNCH) else {
-        return Ok(());
-    };
-    let spec = spec.to_str().ok_or("the launch lines are not text")?;
-    let lines: Vec<String> = spec.split('\n').map(str::to_owned).collect();
-    let mut command = chat_command(&lines)?;
-    // The slave this process was started with (standard input) is the chat's terminal on all three descriptors.
-    let slave = std::io::stdin().as_fd().try_clone_to_owned()?;
-    command
-        .stdout(Stdio::from(slave.try_clone()?))
-        .stderr(Stdio::from(slave));
-    setsid()?;
-    // `exec` replaces this process and returns only with the reason it could not.
-    let error = command.exec();
-    // The test harness's own output goes nowhere; the slave is where the test reads from.
-    writeln!(
-        std::io::stderr(),
-        "launch: the chat could not be started: {error}"
-    )
-    .ok();
-    Err(error.into())
 }
 
 /// How many times `needle` is in `bytes`.
@@ -1853,6 +1803,11 @@ fn a_terminal_that_speaks_the_keyboard_protocol_gets_its_first_level_and_gives_i
         },
     )?;
     chat.expect("send")?;
+    let hint = chat.text();
+    assert!(
+        hint.contains("⏎ send  ⇧⏎ newline"),
+        "a terminal that has Shift-Enter is told so in the hint row:\n{hint}"
+    );
     let bytes = chat.bytes();
     assert_eq!(count(&bytes, QUERY), 1, "the chat asked once");
     assert_eq!(
@@ -1910,6 +1865,40 @@ fn a_terminal_that_speaks_the_keyboard_protocol_gets_its_first_level_and_gives_i
 }
 
 #[test]
+fn a_chord_with_a_modifier_the_chat_has_no_name_for_types_nothing() -> Res<()> {
+    let dir = Tmp::new("unmodelled")?;
+    let (_runtime, server) = fake(vec![Reply::text("Only letters.")])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools"],
+            answers: Answers::Kitty,
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    // `CSI 106;9u` is Cmd+J (Super, modifier bits 1 + 8), `106;17u` Hyper, `106;33u` Meta and `106;13u` Ctrl+Super: the
+    // chords a terminal under the protocol sends when it does not bind them itself. Each is no key of the chat's; the
+    // letters between them are typed.
+    chat.keys(b"a\x1b[106;9ub\x1b[106;17uc\x1b[106;33ud\x1b[106;13ue")?;
+    chat.until("the letters in the composer", |text| text.contains("abcde"))?;
+    chat.keys(b"\r")?;
+    chat.expect("Only letters.")?;
+    assert!(
+        asked_with(&server, "abcde"),
+        "five letters and no `j` between them: {:?}",
+        chat_requests(&server)
+            .iter()
+            .map(|request| request.body.clone())
+            .collect::<Vec<_>>()
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[test]
 fn a_terminal_without_the_protocol_is_asked_once_gets_no_push_and_no_pop_and_keeps_its_line_breaks()
 -> Res<()> {
     let dir = Tmp::new("legacy")?;
@@ -1923,6 +1912,12 @@ fn a_terminal_without_the_protocol_is_asked_once_gets_no_push_and_no_pop_and_kee
         },
     )?;
     chat.expect("send")?;
+    // Shift-Enter is a plain Enter there, which sends: the hint row names the key that adds a line, and never Shift-Enter.
+    let hint = chat.text();
+    assert!(
+        hint.contains("⏎ send  ^J newline") && !hint.contains('⇧'),
+        "a terminal without the protocol is told the key it has:\n{hint}"
+    );
     // Alt-Enter is ESC CR and Ctrl-J is LF in a terminal that has only the legacy keys.
     chat.keys(b"one\x1b\rtwo\nthree\r")?;
     chat.expect("Three lines read.")?;

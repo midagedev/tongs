@@ -4,8 +4,8 @@
 use super::scenes::{self, Script};
 use super::support::{Lcg, Term};
 use tongs_tui::{
-    Buffer, Config, Depth, Frame, Line, Motion, Palette, Presenter, Role, Stop, Style, Theme, Ui,
-    UiEvent,
+    Buffer, Config, Depth, Frame, Keys, Line, Motion, Palette, Presenter, Role, Stop, Style, Theme,
+    Ui, UiEvent,
 };
 
 const ALPHABET: &[&str] = &[
@@ -506,6 +506,7 @@ fn an_answer_that_arrives_while_the_tree_is_open_is_not_lost_when_the_chat_ends(
         theme: Theme::Dark,
         depth: Depth::TrueColor,
         motion: Motion::Full,
+        keys: Keys::Disambiguated,
     });
     let mut term = Term::new(cols, rows);
     let mut script = Script::new();

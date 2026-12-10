@@ -8,7 +8,7 @@ use crate::app::input::STDIN_LIMIT;
 use crate::app::project;
 use crate::args::{CHAT_FLAGS, CONFIG_FLAGS, Flag, RUN_FLAGS, SESSIONS_FLAGS};
 use crate::chat::KEYS;
-use crate::config::{ENGINE, LINES, MCP_SERVER, Shape, TOP};
+use crate::config::{ENGINE, LINES, MCP_SERVER, MOTION_WORDS, Shape, TOP};
 use crate::eventlog::EVENTS;
 use crate::exit::Exit;
 use crate::script::DIRECTIVES;
@@ -120,7 +120,11 @@ fn config_file(out: &mut String) {
     out.push_str("and no engine's model or key goes with it. With --engine NAME, $TONGS_ENDPOINT is not read, so an engine's key\n");
     out.push_str("goes to the engine's own address or to the one you typed as --endpoint, never to one that was only exported.\n");
     out.push_str("A switch (--exclusive, --reduced-motion) can only turn its setting on. $TONGS_REDUCED_MOTION is read between the\n");
-    out.push_str("flag and the file, whichever engine is named: any value but 0 turns reduced motion on, 0 turns it off, empty is unset.\n\n");
+    out.push_str(
+        "flag and the file, whichever engine is named. It accepts only these words, in any case:\n",
+    );
+    out.push_str(MOTION_WORDS);
+    out.push_str(".\nAny other value is refused by name, never guessed at.\n\n");
 }
 
 /// The keys of one place in the config file as two columns.

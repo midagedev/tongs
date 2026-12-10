@@ -2,7 +2,7 @@
 
 use super::scenes;
 use super::snapshots::{play, play_with, style_plane};
-use tongs_tui::{Config, Depth, Effect, Motion, Msg, Theme, Ui, UiEvent, decode, encode};
+use tongs_tui::{Config, Depth, Effect, Keys, Motion, Msg, Theme, Ui, UiEvent, decode, encode};
 
 const DEMO: &str = include_str!("../../demo/session.jsonl");
 
@@ -187,6 +187,7 @@ fn the_demo_log_ends_idle_and_every_decision_gets_an_answer() {
         theme: Theme::Dark,
         depth: Depth::TrueColor,
         motion: Motion::Full,
+        keys: Keys::Disambiguated,
     });
     let mut effects = Vec::new();
     for msg in msgs {
@@ -241,6 +242,7 @@ fn after_the_demo_control_c_quits() {
         theme: Theme::Dark,
         depth: Depth::TrueColor,
         motion: Motion::Full,
+        keys: Keys::Disambiguated,
     });
     for msg in decode(DEMO).expect("the demo log is valid") {
         ui.apply(msg);
@@ -260,6 +262,7 @@ fn changed_frames(msgs: &[Msg], motion: Motion) -> usize {
         theme: Theme::Dark,
         depth: Depth::TrueColor,
         motion,
+        keys: Keys::Disambiguated,
     });
     for msg in msgs {
         ui.apply(msg.clone());

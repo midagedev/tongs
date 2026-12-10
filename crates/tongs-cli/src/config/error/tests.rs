@@ -122,6 +122,12 @@ fn table() -> Vec<(Error, Exit)> {
             Exit::CantCreate,
         ),
         (Error::EndpointNotUnicode, Exit::Usage),
+        (
+            Error::BadReducedMotion {
+                value: "maybe".into(),
+            },
+            Exit::Config,
+        ),
     ]
 }
 

@@ -20,7 +20,9 @@ them, and removes here, with the date, any name the pinned clippy lacks.
   is `get` plus a named error. Recovering a poisoned `std` mutex with `lock().unwrap_or_else(PoisonError::into_inner)`
   is not an unwrap. `catch_unwind` appears only in tests. `tongs-fake` is a library crate and keeps every rule here,
   though only tests use it (design §15.1); a helper in `tests/*.rs` follows `clippy.toml`'s note. The grep for
-  `assert!` is `tools/check-asserts.sh` (from M0), run in Verification and CI.
+  `assert!` is `tools/check-asserts.sh` (from M0), run in Verification and CI. Its one named exemption is a debug
+  build's test seam: a `panic!` marked `// check-asserts: debug seam — <reason>` on its line, inside an item under
+  `#[cfg(debug_assertions)]`; the script refuses the marker anywhere else, and a release build has no such item.
 - **R3** Errors are enums with names a caller can match: each public function of `tongs-core` returns its module's
   enum (`EngineError`, `StoreError`, `SessionError`, `RunError`, `ToolError`, `ApprovalError`, `JobError`,
   `ConfigError`); `thiserror` is allowed. No

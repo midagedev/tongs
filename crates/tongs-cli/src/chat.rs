@@ -43,7 +43,7 @@ use tongs_core::run::{Harness, HarnessConfig, Session, SessionSpec, Toolset};
 use tongs_core::store::DirStore;
 use tongs_core::tools::{LocalExecutor, SchemaSubset, ShellConfig, ShellEnv, Toolbox};
 use tongs_core::workfolder::WorkFolder;
-use tongs_tui::{Config, Held, Motion, Theme};
+use tongs_tui::{Held, Motion, Theme};
 
 pub(crate) use keys::KEYS;
 
@@ -89,6 +89,15 @@ pub(crate) enum ChatError {
 }
 
 impl ChatError {
+    /// Whether this is a write refused because a panic gave the terminal back: a consequence of that panic, never
+    /// its cause.
+    pub(crate) fn is_given_back(&self) -> bool {
+        match self {
+            Self::Terminal(error) => term::is_given_back(error),
+            Self::Input(_) | Self::Signals(_) | Self::Task(_) => false,
+        }
+    }
+
     /// The exit code of this error.
     pub(crate) const fn exit(&self) -> Exit {
         match self {
@@ -289,27 +298,10 @@ pub(crate) fn chat(
     )?;
     let home = home(env);
     let folder = map::under_home(&root, home.as_deref());
-    if !term::is_terminal() {
-        return Err(Failure::NotATerminal);
-    }
-    let terminal = facts::Facts::read(env);
-    if terminal.dumb() {
-        return Err(Failure::DumbTerminal {
-            term: terminal.term,
-        });
-    }
-    let (cols, rows) = term::size().map_err(|_| Failure::NotATerminal)?;
-    let ui = Config {
-        cols,
-        rows,
-        theme,
-        depth: terminal.depth(),
-        motion: if settings.reduced_motion {
-            Motion::Reduced
-        } else {
-            Motion::Full
-        },
-    };
+    let look = look_of(env, theme, settings.reduced_motion)?;
+    // The debug build's seam for the panic hook's pty test, read here with the rest of the environment.
+    #[cfg(debug_assertions)]
+    let seam = term::Seam::new(env(term::SEAM_VAR));
     let shell = ShellConfig {
         env: shell_env(env),
         ..ShellConfig::default()
@@ -365,7 +357,9 @@ pub(crate) fn chat(
             },
             session,
             asks,
-            config: ui,
+            look,
+            #[cfg(debug_assertions)]
+            seam,
             saved: runtime::Saved {
                 harness,
                 store,
@@ -383,6 +377,33 @@ pub(crate) fn chat(
     )
     .map_err(Failure::Output)?;
     exit.map_err(Failure::Chat)
+}
+
+/// What the UI looks like on the terminal this process has: refused by name when standard input and output are not both
+/// one, or when `TERM` names one that cannot move the cursor; else its size, the colours its environment allows, and
+/// `theme` and the motion the person asked for. Nothing is written to the terminal and it is not taken.
+fn look_of(env: Env<'_>, theme: Theme, reduced_motion: bool) -> Result<runtime::Look, Failure> {
+    if !term::is_terminal() {
+        return Err(Failure::NotATerminal);
+    }
+    let terminal = facts::Facts::read(env);
+    if terminal.dumb() {
+        return Err(Failure::DumbTerminal {
+            term: terminal.term,
+        });
+    }
+    let (cols, rows) = term::size().map_err(|_| Failure::NotATerminal)?;
+    Ok(runtime::Look {
+        cols,
+        rows,
+        theme,
+        depth: terminal.depth(),
+        motion: if reduced_motion {
+            Motion::Reduced
+        } else {
+            Motion::Full
+        },
+    })
 }
 
 /// What the header names as serving the session: the backend the server declares, or the endpoint's host when it

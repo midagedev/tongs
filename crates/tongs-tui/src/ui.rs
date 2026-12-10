@@ -98,6 +98,7 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::esc::Keys;
     use crate::event::{NodeId, Price, Stop, Tokens, TreeNode, TreeSnapshot, UiEvent};
     use crate::msg::{Key, KeyCode};
     use crate::status::{Motion, TICK_MS};
@@ -110,6 +111,7 @@ mod tests {
             theme: Theme::Dark,
             depth: Depth::TrueColor,
             motion: Motion::Full,
+            keys: Keys::Disambiguated,
         })
     }
 

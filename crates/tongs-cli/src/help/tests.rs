@@ -262,6 +262,30 @@ fn every_command_that_reads_the_config_file_says_where_it_is_what_it_holds_and_w
 }
 
 #[test]
+fn every_help_that_names_the_motion_variable_says_the_words_it_accepts_and_that_another_is_refused()
+{
+    for (name, text) in [
+        ("run", run("0.0.0")),
+        ("chat", chat("0.0.0")),
+        ("config", config("0.0.0")),
+    ] {
+        for word in [
+            "$TONGS_REDUCED_MOTION is read between the",
+            "1, true, on or yes for on; 0, false, off or no for off; empty for not given",
+            "refused by name",
+        ] {
+            assert!(text.contains(word), "`tongs {name} --help` lacks `{word}`");
+        }
+    }
+    assert!(
+        config("0.0.0").contains(
+            "$TONGS_REDUCED_MOTION (1, true, on or yes for on; 0, false, off or no for off; empty for not given)"
+        ),
+        "and the table of `tongs config`'s lines says them beside the line that shows the variable"
+    );
+}
+
+#[test]
 fn the_config_help_names_its_flags_and_every_line_of_its_output() {
     let text = config("0.0.0");
     for word in [

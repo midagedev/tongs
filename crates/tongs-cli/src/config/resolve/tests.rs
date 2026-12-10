@@ -1,7 +1,7 @@
 //! The one rule that combines the flags, the environment and the chosen engine, as a table over the cases that matter:
 //! which engine is chosen, which value wins, and that an address given by hand never carries an engine's key.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use super::{Chosen, Flags, Origin, Pick, Resolved, Setting, Var, resolve};
@@ -353,14 +353,14 @@ fn without_the_flag_reduced_motion_comes_from_the_variable_then_the_file() {
     );
     motion_is(false, None, Some(true), true, file, "the file's true");
     motion_is(false, Some("1"), None, true, var, "the variable: 1");
-    motion_is(false, Some("yes"), None, true, var, "any value but 0 is on");
+    motion_is(false, Some("yes"), None, true, var, "yes is on");
     motion_is(
         false,
         Some("false"),
         None,
-        true,
+        false,
         var,
-        "even the word false: the rule is present, not empty, not 0",
+        "the word false is off, as 0 is, and the variable is what said so",
     );
     motion_is(
         false,
@@ -450,19 +450,131 @@ fn the_motion_variable_is_read_whichever_engine_is_named() {
 }
 
 #[test]
-fn a_motion_variable_that_is_not_text_still_counts_as_set() {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt as _;
-        let not_text = OsString::from_vec(vec![0xff]);
-        let env = move |name: &str| (name == "TONGS_REDUCED_MOTION").then(|| not_text.clone());
-        let got = resolve(&loaded("{}"), &Flags::default(), &env)
-            .unwrap_or_else(|error| panic!("{error}"));
+fn the_motion_variable_is_one_of_three_things_by_a_table_of_words() {
+    use super::{OFF_WORDS, ON_WORDS, Wish};
+    let said = |text: &str| Wish::read(OsStr::new(text));
+    // Every word, as written and in the other cases (ASCII only).
+    for word in ON_WORDS {
+        for text in [word.to_owned(), word.to_uppercase(), capitalised(word)] {
+            assert_eq!(said(&text), Some(Wish::On), "{text:?} is on");
+        }
+    }
+    for word in OFF_WORDS {
+        for text in [word.to_owned(), word.to_uppercase(), capitalised(word)] {
+            assert_eq!(said(&text), Some(Wish::Off), "{text:?} is off");
+        }
+    }
+    assert_eq!(said(""), Some(Wish::NotGiven), "empty says nothing");
+    // What is none of the words is not guessed at: not as on (the reading this replaced, for anything but 0), and not as
+    // off. Near misses, other numbers, other languages' yes, padding and non-ASCII look-alikes are all refused.
+    for text in [
+        "maybe",
+        "2",
+        "-1",
+        "y",
+        "n",
+        "t",
+        "f",
+        "enable",
+        "disabled",
+        "true!",
+        "truee",
+        " 1",
+        "1 ",
+        "1\n",
+        "o n",
+        "ye\u{15f}",
+        "\u{ff11}",
+        "si",
+        "oui",
+        "ja",
+        "nein",
+    ] {
+        assert_eq!(said(text), None, "{text:?} is no word");
+    }
+}
+
+/// `word` with its first letter in capitals.
+fn capitalised(word: &str) -> String {
+    let mut letters = word.chars();
+    letters
+        .next()
+        .map(|first| format!("{}{}", first.to_ascii_uppercase(), letters.as_str()))
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_text_that_names_the_accepted_words_is_the_two_tables_and_nothing_else() {
+    use super::{MOTION_WORDS, OFF_WORDS, ON_WORDS};
+    let listed =
+        |words: [&str; 4]| format!("{}, {}, {} or {}", words[0], words[1], words[2], words[3]);
+    assert_eq!(
+        MOTION_WORDS,
+        format!(
+            "{} for on; {} for off; empty for not given",
+            listed(ON_WORDS),
+            listed(OFF_WORDS)
+        ),
+        "help and the refusal say what the parse accepts"
+    );
+}
+
+#[test]
+fn a_motion_variable_that_is_no_word_is_refused_by_name_with_what_it_held() {
+    for value in ["maybe", "2", "enable"] {
+        let error = resolve(
+            &loaded("{}"),
+            &Flags::default(),
+            &env(&[("TONGS_REDUCED_MOTION", value)]),
+        )
+        .unwrap_err();
+        let Error::BadReducedMotion { value: held } = &error else {
+            panic!("{value:?}: not the refusal that names the variable: {error:?}");
+        };
+        assert_eq!(held, value, "the refusal carries the value");
+        let text = error.to_string();
         assert!(
-            got.reduced_motion,
-            "present, not empty and not 0: on, whatever its bytes"
+            text.starts_with("bad_reduced_motion: $TONGS_REDUCED_MOTION is ")
+                && text.contains(&format!("{value:?}"))
+                && text.contains(super::MOTION_WORDS),
+            "names the variable, the value and the accepted words: {text}"
         );
     }
+}
+
+#[test]
+fn a_motion_variable_that_is_no_word_is_no_error_when_the_flag_already_says_on() {
+    // The flag wins, so with it the variable is not read, as `$TONGS_ENDPOINT` is not when `--endpoint` gives the address.
+    let got = resolve(
+        &loaded("{}"),
+        &Flags {
+            reduced_motion: true,
+            ..Flags::default()
+        },
+        &env(&[("TONGS_REDUCED_MOTION", "maybe")]),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(got.reduced_motion);
+    assert_eq!(got.reduced_motion_origin, Some(Origin::Flag));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_motion_variable_that_is_not_text_is_refused_like_any_other_value_that_is_no_word() {
+    // Changed from "present, not empty and not 0: on, whatever its bytes": that rule guessed on at any value but 0, and
+    // `$TONGS_REDUCED_MOTION=false` turned reduced motion on. A value that is not text is no word either.
+    use std::os::unix::ffi::OsStringExt as _;
+    let not_text = OsString::from_vec(vec![0xff]);
+    let env = move |name: &str| (name == "TONGS_REDUCED_MOTION").then(|| not_text.clone());
+    let error = resolve(&loaded("{}"), &Flags::default(), &env).unwrap_err();
+    assert!(
+        matches!(&error, Error::BadReducedMotion { value } if value.as_encoded_bytes() == [0xff]),
+        "{error:?}"
+    );
+    assert!(
+        error.to_string().contains("$TONGS_REDUCED_MOTION"),
+        "{error}"
+    );
 }
 
 #[test]

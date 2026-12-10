@@ -1283,3 +1283,51 @@ async fn a_named_engine_is_asked_at_its_own_address_and_an_exported_variable_get
     exported.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn the_commands_that_draw_nothing_work_on_a_dumb_terminal_and_with_no_term_at_all() -> Res<()>
+{
+    // `tongs chat` refuses a `TERM` that cannot move the cursor; `tongs run -p` and `tongs config` draw no region, so
+    // they have no use for the terminal's facts and must not read them.
+    let terms = [
+        (Some("dumb"), "TERM=dumb"),
+        (Some(""), "TERM is empty"),
+        (None, "TERM is not set"),
+    ];
+    let server = FakeServer::start(terms.iter().map(|_| Reply::text("the answer"))).await?;
+    let tmp = Tmp::new()?;
+    let state = tmp.path().join("state");
+    for (term, what) in terms {
+        let vars: Vec<(&str, &str)> = term.map(|term| ("TERM", term)).into_iter().collect();
+        let url = server.url();
+        let ran = tongs(
+            DEADLINE,
+            &[
+                OsStr::new("run"),
+                OsStr::new("--endpoint"),
+                OsStr::new(&url),
+                OsStr::new("--state-dir"),
+                state.as_os_str(),
+                OsStr::new("-p"),
+                OsStr::new("hello"),
+            ],
+            &vars,
+        )
+        .await?;
+        assert_eq!(ran.code, Some(0), "{what}: run -p; stderr: {}", ran.stderr);
+        assert!(
+            ran.stdout.contains("the answer"),
+            "{what}: the answer is on standard output: {:?}",
+            ran.stdout
+        );
+        let ran = tongs(DEADLINE, &[OsStr::new("config")], &vars).await?;
+        assert_eq!(ran.code, Some(0), "{what}: config; stderr: {}", ran.stderr);
+        assert!(
+            ran.stdout.starts_with("config_path "),
+            "{what}: the settings are shown: {:?}",
+            ran.stdout
+        );
+    }
+    server.shutdown().await?;
+    Ok(())
+}

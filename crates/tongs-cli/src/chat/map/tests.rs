@@ -11,8 +11,8 @@ use tongs_core::tools::{
 };
 use tongs_core::units::{Millis, Tokens as CoreTokens, UnixMillis};
 use tongs_tui::{
-    Ask, Config, Depth, Mono, Motion, Msg, Stop as UiStop, Theme, Tokens, ToolOutcome, Ui, UiEvent,
-    UiVerdict, WaitKind,
+    Ask, Config, Depth, Keys, Mono, Motion, Msg, Stop as UiStop, Theme, Tokens, ToolOutcome, Ui,
+    UiEvent, UiVerdict, WaitKind,
 };
 
 use super::{Mapper, Now, Reader};
@@ -571,6 +571,7 @@ fn a_meter_with_no_floor_shows_the_measured_counts_and_no_word() {
         theme: Theme::Dark,
         depth: Depth::Ansi16,
         motion: Motion::Reduced,
+        keys: Keys::Disambiguated,
     });
     for event in events {
         drop(ui.apply(Msg::Event(event)));
@@ -599,6 +600,7 @@ fn drawn(events: Vec<UiEvent>, cols: u16, rows: u16) -> String {
         theme: Theme::Dark,
         depth: Depth::Ansi16,
         motion: Motion::Reduced,
+        keys: Keys::Disambiguated,
     });
     drop(ui.apply(Msg::Event(UiEvent::TurnStarted)));
     for event in events {

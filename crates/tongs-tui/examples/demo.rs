@@ -34,6 +34,10 @@ use tongs_tui::{
 const BUNDLED_LOG: &str = include_str!("../demo/session.jsonl");
 const FRAME_MS: u64 = 16;
 
+/// The demo does not ask the terminal whether it speaks the keyboard protocol: it runs as for one that does not, so
+/// the hint row names Ctrl-J for a new line and no keyboard level is pushed.
+const KEYS: Keys = Keys::Legacy;
+
 #[derive(Debug)]
 enum DemoError {
     /// The command line is not one this example accepts.
@@ -309,10 +313,11 @@ fn play(args: &Args) -> Result<(), DemoError> {
         theme: args.theme,
         depth: args.depth,
         motion: args.motion,
+        keys: KEYS,
     });
     let mut out = io::stdout().lock();
     let _raw = RawMode::enter()?;
-    out.write_all(&setup(Keys::Legacy))?;
+    out.write_all(&setup(KEYS))?;
     out.flush()?;
     let (tx, rx) = mpsc::channel::<Msg>();
     std::thread::spawn(move || read_input(&tx));
@@ -374,7 +379,7 @@ fn play(args: &Args) -> Result<(), DemoError> {
         };
     }
     out.write_all(&ui.finish())?;
-    out.write_all(&teardown(Keys::Legacy))?;
+    out.write_all(&teardown(KEYS))?;
     out.flush()?;
     Ok(())
 }
@@ -434,6 +439,7 @@ fn measure(out: &mut impl Write) -> Result<(), DemoError> {
         theme: Theme::Dark,
         depth: Depth::TrueColor,
         motion: Motion::Full,
+        keys: KEYS,
     };
     let mut ui = Ui::new(config);
     ui.apply(Msg::Event(UiEvent::TurnStarted));

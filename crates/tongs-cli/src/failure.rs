@@ -290,7 +290,7 @@ fn dumb_terminal(f: &mut fmt::Formatter<'_>, term: Option<&str>) -> fmt::Result 
     };
     write!(
         f,
-        "dumb_terminal: tongs chat draws a live region by moving the cursor, and this terminal cannot ({named}) — run it in a terminal that sets TERM to its name, or use `tongs run -p \"...\"` for one answer on standard output"
+        "dumb_terminal: tongs chat draws a live region by moving the cursor, and this terminal cannot ({named}) — run it in a terminal that sets TERM to its name, or, if the terminal can move the cursor, start it as `TERM=xterm-256color tongs chat`; or use `tongs run -p \"...\"` for one answer on standard output"
     )
 }
 

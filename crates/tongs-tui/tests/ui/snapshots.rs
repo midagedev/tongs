@@ -6,7 +6,7 @@
 use super::scenes;
 use super::support::Term;
 use std::fmt::Write as _;
-use tongs_tui::{Color, Config, Depth, Motion, Msg, Palette, Role, Theme, Ui};
+use tongs_tui::{Color, Config, Depth, Keys, Motion, Msg, Palette, Role, Theme, Ui};
 
 pub(crate) const SIZES: [(u16, u16); 4] = [(100, 30), (80, 24), (40, 12), (20, 3)];
 
@@ -15,22 +15,62 @@ pub(crate) struct Played {
     pub(crate) bytes: Vec<u8>,
 }
 
+/// Plays on a terminal that speaks the keyboard protocol: every scene's snapshot takes the key names that go with it
+/// (`⇧⏎ newline` in the hint row).
 pub(crate) fn play(msgs: &[Msg], cols: u16, rows: u16, theme: Theme, depth: Depth) -> Played {
-    run(msgs, cols, rows, theme, depth, Motion::Full)
+    run(
+        msgs,
+        cols,
+        rows,
+        theme,
+        depth,
+        Motion::Full,
+        Keys::Disambiguated,
+    )
 }
 
 /// Plays in the dark truecolour palette with the given motion.
 pub(crate) fn play_with(msgs: &[Msg], cols: u16, rows: u16, motion: Motion) -> Played {
-    run(msgs, cols, rows, Theme::Dark, Depth::TrueColor, motion)
+    run(
+        msgs,
+        cols,
+        rows,
+        Theme::Dark,
+        Depth::TrueColor,
+        motion,
+        Keys::Disambiguated,
+    )
 }
 
-fn run(msgs: &[Msg], cols: u16, rows: u16, theme: Theme, depth: Depth, motion: Motion) -> Played {
+/// Plays in the dark truecolour palette on a terminal whose keys are `keys`.
+fn play_keys(msgs: &[Msg], cols: u16, rows: u16, keys: Keys) -> Played {
+    run(
+        msgs,
+        cols,
+        rows,
+        Theme::Dark,
+        Depth::TrueColor,
+        Motion::Full,
+        keys,
+    )
+}
+
+fn run(
+    msgs: &[Msg],
+    cols: u16,
+    rows: u16,
+    theme: Theme,
+    depth: Depth,
+    motion: Motion,
+    keys: Keys,
+) -> Played {
     let mut ui = Ui::new(Config {
         cols,
         rows,
         theme,
         depth,
         motion,
+        keys,
     });
     let mut term = Term::new(cols, rows);
     let mut bytes = tongs_tui::setup(tongs_tui::Keys::Legacy);
@@ -332,6 +372,34 @@ fn without_colour_the_screens_that_lean_on_it_keep_their_meaning_in_words_and_ma
         });
     }
     assert_eq!(shown, WITHOUT_COLOUR.len(), "every named screen is a scene");
+}
+
+/// A terminal without the keyboard protocol sends Shift+Enter as Enter, which sends the message: its hint row names the
+/// key that does add a line there (`^J`), and never `⇧⏎`. The idle screen at two sizes, the wide one with every hint and
+/// the narrow one cut from the end.
+#[test]
+fn a_terminal_without_the_keyboard_protocol_is_told_the_newline_key_it_has() {
+    let idle = scenes::idle();
+    for (cols, rows) in [(80, 24), (40, 12)] {
+        let mut played = play_keys(&idle, cols, rows, Keys::Legacy);
+        let text = text_plane(&mut played.term);
+        assert!(
+            text.contains("^J newline") && !text.contains('⇧'),
+            "{cols}x{rows}: the hint row names Ctrl-J and not Shift-Enter:\n{text}"
+        );
+        let snapshot = format!(
+            "{text}\n\n== styles, dark ==\n{}",
+            style_plane(
+                &played.term,
+                Palette::new(Theme::Dark, Depth::TrueColor),
+                cols,
+                rows
+            )
+        );
+        insta::with_settings!({ snapshot_path => "snapshots", prepend_module_to_snapshot => false, omit_expression => true }, {
+            insta::assert_snapshot!(format!("legacy_keys_idle_{cols}x{rows}"), snapshot);
+        });
+    }
 }
 
 /// Faint (about 2:1 against the background) is for rules, separators and glyphs; a word or a number in it is a word a

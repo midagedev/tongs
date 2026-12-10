@@ -9,6 +9,13 @@
 # the grep could not tell where its test code ends. Comment lines (`//`, `///`, `//!`) are skipped: a doc example is a
 # test.
 #
+# One named exemption: a panicking macro may carry the marker `// check-asserts: debug seam — <reason>` at the end of its
+# own line, and is then allowed, but only inside an item under `#[cfg(debug_assertions)]` (found the way a test module
+# is: the item's closing brace at the item's own indentation), which a release build does not have. The marker is
+# refused outside such an item and without a reason, and it exempts nothing but a panicking macro. It exists for the
+# debug build's test seams, whose job is to panic when a test asks, so that no seam has to hide its panic from this
+# grep by another route (`panic_any`).
+#
 #   tools/check-asserts.sh [ROOT]      check ROOT (default: the repository); exit 0 clean, 1 on a finding, 2 on misuse
 #   tools/check-asserts.sh --self-test plant each kind of finding in a scratch tree and see the check fail on it
 #
@@ -16,13 +23,20 @@
 
 set -euo pipefail
 
+# The marker of the one exemption, as it ends a line of code.
+MARK='// check-asserts: debug seam — '
+
 # The scan, one awk program over every file; prints `path:line: R2: …` per finding and exits 1 when there is one.
 read -r -d '' SCAN <<'AWK' || true
 function finding(what) {
     printf "%s:%d: R2: %s outside a test — move it into a #[cfg(test)] module or return an error variant\n", FILENAME, FNR, what
     found++
 }
-FNR == 1 { state = "code"; pending = 0 }
+function count(text, ch,    copy) {
+    copy = text
+    return gsub(ch, "", copy)
+}
+FNR == 1 { state = "code"; pending = 0; dbg = 0; dbg_pending = 0; attr_depth = 0 }
 {
     line = $0
     trimmed = line
@@ -48,10 +62,43 @@ FNR == 1 { state = "code"; pending = 0 }
     }
     if (trimmed == "#[cfg(test)]") { pending = 1; next }
     if (trimmed ~ /^\/\//) next
+    # An item under `#[cfg(debug_assertions)]`: skip its other attributes (a multi-line one too); its first line says
+    # whether it has a body (a line ending in `{`, or a function signature that goes on), which is the scope up to the
+    # closing brace at its indentation.
+    # A scope already open covers an item inside it.
+    if (dbg_pending) {
+        if (attr_depth > 0) { attr_depth += count(trimmed, "\\[") - count(trimmed, "\\]"); next }
+        if (trimmed == "") next
+        if (trimmed ~ /^#\[/) { attr_depth = count(trimmed, "\\[") - count(trimmed, "\\]"); next }
+        dbg_pending = 0
+        if (!dbg && (trimmed ~ /[{]$/ || trimmed ~ /^(pub(\([a-z]+\))? )?((async|const|unsafe) )*fn .*[(]$/)) {
+            indent = line
+            sub(/[^ \t].*$/, "", indent)
+            dbg_close = indent "}"
+            dbg = 1
+        }
+    }
+    if (trimmed == "#[cfg(debug_assertions)]") { dbg_pending = 1; next }
+    mark = index(line, MARK)
+    exempt = 0
+    if (mark > 0) {
+        if (substr(line, mark + length(MARK)) !~ /[^ \t]/) {
+            printf "%s:%d: R2: the debug-seam marker has no reason after it — say what the seam is for\n", FILENAME, FNR
+            found++
+        } else if (!dbg) {
+            printf "%s:%d: R2: the debug-seam marker is outside an item under #[cfg(debug_assertions)] — only a debug build may carry it\n", FILENAME, FNR
+            found++
+        } else {
+            exempt = 1
+        }
+    }
     if (line ~ /(^|[^A-Za-z0-9_])(debug_)?assert(_eq|_ne|_matches)?!/) finding("an assertion")
-    else if (line ~ /(^|[^A-Za-z0-9_])(panic|todo|unimplemented|unreachable)!/) finding("a panicking macro")
+    else if (line ~ /(^|[^A-Za-z0-9_])(panic|todo|unimplemented|unreachable)!/) {
+        if (!exempt) finding("a panicking macro")
+    }
     else if (line ~ /[.](unwrap|unwrap_err)[(][)]/) finding("unwrap")
     else if (line ~ /[.](expect|expect_err)[(]/) finding("expect")
+    if (dbg && line == dbg_close) dbg = 0
 }
 END { exit (found > 0) }
 AWK
@@ -69,9 +116,12 @@ check() {
         return 2
     fi
     # shellcheck disable=SC2086 # the list is paths without spaces, split on purpose
-    (cd "$root" && awk "$SCAN" $list) || status=$?
+    (cd "$root" && awk -v MARK="$MARK" "$SCAN" $list) || status=$?
     if [ "$status" -eq 0 ]; then
-        echo "check-asserts: $(printf '%s\n' "$list" | wc -l | tr -d ' ') files, no assertion, panic, unwrap or expect outside tests"
+        local seams
+        # shellcheck disable=SC2086 # the list is paths without spaces, split on purpose
+        seams=$(cd "$root" && grep -hF -- "$MARK" $list | wc -l | tr -d ' ')
+        echo "check-asserts: $(printf '%s\n' "$list" | wc -l | tr -d ' ') files, no assertion, panic, unwrap or expect outside tests (debug-seam exemptions: $seams)"
     fi
     return "$status"
 }
@@ -119,6 +169,32 @@ pub(crate) mod nested {
 }
 RS
     printf 'fn t() { Some(1).unwrap(); }\n' >"$dir/crates/a/src/inner/tests.rs"
+    # The exemption, used as it is meant: a marked panic inside an item under `#[cfg(debug_assertions)]`, in an `impl`
+    # and in a function behind a multi-line attribute.
+    cat >"$dir/crates/a/src/seam.rs" <<'RS'
+#[cfg(debug_assertions)]
+struct Seam;
+
+#[cfg(debug_assertions)]
+impl Seam {
+    fn before(&self, armed: bool) {
+        if armed {
+            panic!("seam"); // check-asserts: debug seam — a test makes the loop's thread panic
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[expect(
+    clippy::panic,
+    reason = "a seam"
+)]
+fn lone(armed: bool) {
+    if armed {
+        panic!("lone"); // check-asserts: debug seam — the same behind a multi-line attribute
+    }
+}
+RS
     if ! check "$dir" >"$dir/out" 2>&1; then
         echo "check-asserts self-test: FAIL — the clean tree was refused:" >&2
         cat "$dir/out" >&2
@@ -137,7 +213,14 @@ RS
         '1|fn a(x: Result<u8, u8>) -> u8 { x.unwrap_err() }' \
         '1|fn a(x: Option<u8>) -> u8 { x.expect("why") }' \
         '6|#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n\nfn after(x: Option<u8>) -> u8 { x.unwrap() }' \
-        '2|#[cfg(test)]\nfn helper() {}'; do
+        '2|#[cfg(test)]\nfn helper() {}' \
+        '2|fn a() {\n    panic!("no"); // check-asserts: debug seam — a reason\n}' \
+        '3|#[cfg(debug_assertions)]\nfn a() {\n    panic!("no");\n}' \
+        '3|#[cfg(debug_assertions)]\nfn a() {\n    panic!("no"); // check-asserts: debug seam — \n}' \
+        '5|#[cfg(debug_assertions)]\nfn a() {}\n\nfn b() {\n    panic!("no"); // check-asserts: debug seam — late\n}' \
+        '3|#[cfg(debug_assertions)]\nfn a(x: Option<u8>) -> u8 {\n    x.unwrap() // check-asserts: debug seam — not for unwrap\n}' \
+        '5|#[cfg(debug_assertions)]\nuse std::fmt;\n\nfn a() {\n    panic!("no"); // check-asserts: debug seam — a one-line item has no scope\n}' \
+        '4|#[cfg(debug_assertions)]\nfn a() {\n    // check-asserts: debug seam — on its own line it is no marker\n    panic!("no");\n}'; do
         line=${plant%%|*}
         printf '%b\n' "${plant#*|}" >"$dir/crates/a/src/planted.rs"
         if check "$dir" >"$dir/out" 2>&1; then
@@ -152,7 +235,7 @@ RS
         fi
         plants=$((plants + 1))
     done
-    echo "check-asserts self-test: $plants plants caught at their lines; the clean tree, with test code and comments, passes"
+    echo "check-asserts self-test: $plants plants caught at their lines; the clean tree, with test code, comments and debug-seam exemptions, passes"
 }
 
 case "${1:-}" in

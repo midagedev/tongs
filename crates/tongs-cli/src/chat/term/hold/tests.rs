@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::*;
 
@@ -6,13 +6,14 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Asked {
     Wrote(Vec<u8>),
+    RawOn,
     RawOff,
 }
 
 /// A terminal that records, and can be told to fail its writes.
 #[derive(Default)]
 struct Fake {
-    log: Mutex<Vec<Asked>>,
+    log: Arc<Mutex<Vec<Asked>>>,
     fails: bool,
 }
 
@@ -26,7 +27,7 @@ impl Fake {
             .into_iter()
             .flat_map(|asked| match asked {
                 Asked::Wrote(bytes) => bytes,
-                Asked::RawOff => Vec::new(),
+                Asked::RawOn | Asked::RawOff => Vec::new(),
             })
             .collect()
     }
@@ -47,6 +48,13 @@ impl Tty for Fake {
         Ok(())
     }
 
+    fn raw_on(&self) -> io::Result<()> {
+        if let Ok(mut log) = self.log.lock() {
+            log.push(Asked::RawOn);
+        }
+        Ok(())
+    }
+
     fn raw_off(&self) -> io::Result<()> {
         if let Ok(mut log) = self.log.lock() {
             log.push(Asked::RawOff);
@@ -57,6 +65,8 @@ impl Tty for Fake {
 
 const ALT_ON: &[u8] = b"\x1b[?1049h";
 const ALT_OFF: &[u8] = b"\x1b[?1049l";
+const MODES_ON: &[u8] = b"\x1b[?2004h\x1b[?1004h";
+const PUSH: &[u8] = b"\x1b[>1u";
 const MODES_OFF: &[u8] = b"\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m";
 const POP: &[u8] = b"\x1b[<1u";
 const FRESH: &[u8] = b"\r\n\x1b[J";
@@ -314,5 +324,106 @@ fn every_step_of_giving_back_is_tried_whatever_an_earlier_one_did() {
         shared.tty.log(),
         [Asked::RawOff],
         "the writes failed, and raw mode was still left"
+    );
+}
+
+/// What a fake terminal answers to the keyboard question.
+type Answer = fn() -> io::Result<bool>;
+
+/// Takes a fake terminal that answers the keyboard question with `answer`; returns it, the keys its answer gave, and
+/// what the fake had been asked when the question came.
+fn taken(answer: Answer) -> (Shared<Fake>, Keys, Vec<Asked>) {
+    let at_the_question = Mutex::new(Vec::new());
+    let (shared, keys) = Shared::take(Fake::default(), |tty| {
+        if let Ok(mut seen) = at_the_question.lock() {
+            *seen = tty.log();
+        }
+        answer()
+    })
+    .expect("a terminal that takes the writes");
+    let seen = at_the_question.into_inner().unwrap_or_default();
+    (shared, keys, seen)
+}
+
+#[test]
+fn a_terminal_that_answers_yes_is_taken_with_the_first_level_pushed_and_gives_it_back() {
+    let (shared, keys, _) = taken(|| Ok(true));
+    assert_eq!(keys, Keys::Disambiguated, "yes is the protocol's keys");
+    assert_eq!(
+        shared.tty.log(),
+        [Asked::RawOn, Asked::Wrote([MODES_ON, PUSH].concat())],
+        "raw mode, then the modes and the level, in one write"
+    );
+    shared.give_back(&[], &[]).expect("given back");
+    assert_eq!(
+        shared.tty.bytes(),
+        [MODES_ON, PUSH, POP, MODES_OFF].concat(),
+        "and the level is popped first of the undoing"
+    );
+}
+
+#[test]
+fn a_terminal_that_answers_no_or_cannot_be_asked_is_taken_with_nothing_pushed_and_nothing_popped() {
+    // `Ok(false)`: the device attributes came and no flags. `Err`: no answer within crossterm's wait, or a tty that
+    // cannot be asked. Both are the keys a terminal without the protocol has, and neither writes a byte of its stack.
+    let answers: [(&str, Answer); 2] = [
+        ("no", || Ok(false)),
+        ("no answer", || {
+            Err(io::Error::from(io::ErrorKind::TimedOut))
+        }),
+    ];
+    for (what, answer) in answers {
+        let (shared, keys, _) = taken(answer);
+        assert_eq!(keys, Keys::Legacy, "{what}: the legacy keys");
+        assert_eq!(
+            shared.tty.log(),
+            [Asked::RawOn, Asked::Wrote(MODES_ON.to_vec())],
+            "{what}: the modes and no level"
+        );
+        shared.give_back(&[], &[]).expect("given back");
+        let bytes = shared.tty.bytes();
+        assert_eq!(
+            bytes,
+            [MODES_ON, MODES_OFF].concat(),
+            "{what}: nothing is popped either"
+        );
+        assert!(
+            !bytes
+                .windows(3)
+                .any(|window| window == b"\x1b[>" || window == b"\x1b[<"),
+            "{what}: no byte of the keyboard stack at all"
+        );
+    }
+}
+
+#[test]
+fn the_question_is_asked_with_raw_mode_on_and_before_any_byte_is_written() {
+    // Raw mode, so the answer arrives as bytes the terminal does not echo; and before the setup, so a terminal that
+    // never answers has had nothing pushed.
+    for answer in [(|| Ok(true)) as Answer, || Ok(false)] {
+        let (_, _, at_the_question) = taken(answer);
+        assert_eq!(at_the_question, [Asked::RawOn]);
+    }
+}
+
+#[test]
+fn a_first_write_that_fails_is_the_error_and_leaves_raw_mode_off_again() {
+    let tty = Fake {
+        fails: true,
+        ..Fake::default()
+    };
+    let log = Arc::clone(&tty.log);
+    let Err(error) = Shared::take(tty, |_| Ok(false)) else {
+        panic!("a terminal that takes no write is not taken");
+    };
+    assert_eq!(
+        error.kind(),
+        io::ErrorKind::BrokenPipe,
+        "the write's own error"
+    );
+    assert_eq!(
+        log.lock().map(|log| log.clone()).unwrap_or_default(),
+        [Asked::RawOn, Asked::RawOff],
+        "raw mode was entered and is left again"
     );
 }
