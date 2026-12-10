@@ -392,7 +392,7 @@ enum Phase {
     /// `[DONE]` has not arrived. The machine holds the answer so far.
     Reading(Machine),
     /// `[DONE]` has arrived and the answer is whole; the body's closing bytes are still to be read. A read dropped here
-    /// finds the answer on its next call, and [`ChatStream::take_finished`] takes it.
+    /// finds the answer on its next call, and [`ChatStream::cancelled`] takes it whole.
     Finished(Completion),
     /// A result has been handed out, the answer with it: nothing is left to read or to give.
     Spent,
@@ -408,14 +408,25 @@ impl Phase {
         }
     }
 
-    /// The answer, whole or not, moved out; a spent stream has none left.
-    fn into_partial(self) -> Answer {
+    /// What the phase holds, moved out: the whole answer of a finished read, the answer so far of one still reading;
+    /// `None` once a result has been handed out, which has it.
+    fn held(self) -> Option<Cancelled> {
         match self {
-            Self::Reading(mut machine) => machine.take_partial(),
-            Self::Finished(done) => done.answer,
-            Self::Spent => Answer::default(),
+            Self::Reading(mut machine) => Some(Cancelled::Partial(machine.take_partial())),
+            Self::Finished(done) => Some(Cancelled::Whole(done)),
+            Self::Spent => None,
         }
     }
+}
+
+/// What a stream holds when its read was cancelled.
+#[derive(Debug)]
+pub(crate) enum Cancelled {
+    /// `[DONE]` had been read and the stream was waiting for the body's closing bytes: the answer is whole, with its
+    /// counts, and is the answer, not a partial one.
+    Whole(Completion),
+    /// `[DONE]` had not come: the answer that arrived before the cancel.
+    Partial(Answer),
 }
 
 impl Fault {
@@ -430,7 +441,7 @@ impl Fault {
 }
 
 /// The refusal of a read on a stream that has handed its result out.
-fn already_read() -> OpenAiError {
+pub(crate) fn already_read() -> OpenAiError {
     OpenAiError::Malformed {
         what: "the stream was already read to its end".to_owned(),
         partial: Answer::default(),
@@ -515,25 +526,22 @@ impl ChatStream {
         self.phase.partial()
     }
 
-    /// The finished answer, when `[DONE]` has been read and the stream was still waiting for the body's closing bytes
-    /// as its read was dropped: such an answer is whole, with its counts, and is the answer, not a partial one. The
-    /// stream is spent after it. A stream that is still reading, or already spent, gives nothing and stays as it is.
-    pub(crate) fn take_finished(&mut self) -> Option<Completion> {
-        match &mut self.phase {
-            Phase::Finished(done) => {
-                let whole = moved_out(done);
-                self.phase = Phase::Spent;
-                Some(whole)
-            }
-            Phase::Reading(_) | Phase::Spent => None,
-        }
+    /// Ends a stream whose read was cancelled (or never began), closing the connection, and returns what it holds:
+    /// [`Cancelled::Whole`] when `[DONE]` had been read as the read was dropped, else [`Cancelled::Partial`]; `None`
+    /// once a result has been handed out, which has it, as for [`ChatStream::partial`]. A read that hands its result
+    /// out spends the stream with no wait between, so a cancelled read never leaves it spent.
+    pub(crate) fn cancelled(self) -> Option<Cancelled> {
+        self.phase.held()
     }
 
-    /// Ends the stream, closing the connection, and returns the answer that arrived: the whole one when `[DONE]` had come,
-    /// and none once a result has been handed out, which has it.
+    /// Ends the stream, closing the connection, and returns the answer that arrived: the whole one when `[DONE]` had
+    /// come; `None` once a result has been handed out, which has it, as for [`ChatStream::partial`].
     #[must_use]
-    pub fn into_partial(self) -> Answer {
-        self.phase.into_partial()
+    pub fn into_partial(self) -> Option<Answer> {
+        self.cancelled().map(|held| match held {
+            Cancelled::Whole(done) => done.answer,
+            Cancelled::Partial(answer) => answer,
+        })
     }
 }
 

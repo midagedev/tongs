@@ -1,9 +1,12 @@
-//! The session handle (design §6.1): a cloneable handle over one open journal. Its state sits in a slot that a run
-//! takes whole and puts back when it ends or its future is dropped; a call that finds the slot empty is `busy`, never
-//! queued. The slot's lock is held only to take or put the state, so no event is ever sent, and no await happens,
-//! while a lock is held: events go through the session's channel, which never waits.
+//! The session handle (design §6.1): a cloneable handle over one open journal. Its state sits behind an async lock
+//! that a call holds for its whole length, across its awaits, and that its guard gives back when the call ends or its
+//! future is dropped. The lock is only ever tried, never waited for: a call that finds the state held is `busy`, never
+//! queued. A second, plain lock orders the tries, held for one try (and a read's copies) and never across an await, so
+//! a call and a read that meet wait the moment it takes instead of finding each other busy; both locks sit in one
+//! private door, so nothing tries the state outside that order. Events go through the session's channel, which never
+//! waits.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use super::error::{RunError, SessionError};
 use super::harness::{Limits, ToolSeat};
@@ -177,8 +180,54 @@ struct Inner {
     seats: Arc<Seats>,
     /// The event channel, outside the state's lock.
     events: Channel,
-    /// The state while no run holds it.
-    slot: Mutex<Option<State>>,
+    /// The state, behind its one door.
+    door: door::Door,
+}
+
+/// The state was held by another call.
+struct Busy;
+
+/// The state's one door (the module's doc). A call holds the state and a read copies from it, and both try it inside
+/// the order of the tries, which nothing outside this module can reach: so of a call and a read that meet, the first
+/// to take the order goes first, by rule, and the other finds the state as that one left it. A read leaves it free (a
+/// call that meets it waits for its copies); a call leaves it held until its guard drops (a read or call that meets it
+/// is [`Busy`]). Two calls: the first holds it, the second is [`Busy`]. Two reads: one after the other.
+mod door {
+    use std::sync::{Mutex, PoisonError};
+
+    use super::{Busy, State};
+
+    /// The state and the order of its tries.
+    pub(super) struct Door {
+        /// The state, held by one call at a time; only ever tried, never waited for.
+        state: tokio::sync::Mutex<State>,
+        /// Orders the tries of `state`: held for one try, or one read's copies, never across an await.
+        tries: Mutex<()>,
+    }
+
+    impl Door {
+        /// A door over `state`, free.
+        pub(super) fn new(state: State) -> Self {
+            Self {
+                state: tokio::sync::Mutex::new(state),
+                tries: Mutex::new(()),
+            }
+        }
+
+        /// The state, held for one call until the guard drops, which gives it back whether the call ends or its
+        /// future is dropped; [`Busy`] while another call holds it.
+        pub(super) fn hold(&self) -> Result<tokio::sync::MutexGuard<'_, State>, Busy> {
+            let _order = self.tries.lock().unwrap_or_else(PoisonError::into_inner);
+            self.state.try_lock().map_err(|_held| Busy)
+        }
+
+        /// `read` of the state, which is held for it only, inside the order; [`Busy`] while a call holds the state.
+        pub(super) fn read<T>(&self, read: impl FnOnce(&State) -> T) -> Result<T, Busy> {
+            let _order = self.tries.lock().unwrap_or_else(PoisonError::into_inner);
+            let state = self.state.try_lock().map_err(|_held| Busy)?;
+            Ok(read(&state))
+        }
+    }
 }
 
 /// An open session (design §6.1): a cloneable handle. The host's UI, an ACP agent and a job runner each hold a clone;
@@ -276,7 +325,7 @@ impl Session {
                 id,
                 seats: Arc::clone(seats),
                 events: Channel::new(seats.limits.events.get()),
-                slot: Mutex::new(Some(state)),
+                door: door::Door::new(state),
             }),
         }
     }
@@ -356,11 +405,12 @@ impl Session {
     /// earlier is idempotent. It takes no token: nothing it does waits on the engine or a person.
     pub async fn branch(&self, at: EntryId, name: HeadName) -> Result<(), SessionError> {
         let session = self.inner.id;
-        let mut taken = Taken::take(&self.inner.slot);
-        let Some(state) = taken.state.as_mut() else {
-            return Err(SessionError::Busy { session });
-        };
-        self.settle_interrupted(state).await?;
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| SessionError::Busy { session })?;
+        self.settle_interrupted(&mut state).await?;
         let tree = state.journal.tree();
         if let Some(existing) = tree.head(&name) {
             return Err(SessionError::HeadExists {
@@ -378,7 +428,7 @@ impl Session {
             .move_head(self.inner.seats.as_ref(), name.clone(), at)
             .await?;
         let price = state.price();
-        drop(taken);
+        drop(state);
         self.inner.events.send(Event::Branched {
             head: name,
             at,
@@ -403,11 +453,12 @@ impl Session {
     /// again and goes on from the head it names.
     pub async fn switch(&self, head: &HeadName) -> Result<(), SessionError> {
         let session = self.inner.id;
-        let mut taken = Taken::take(&self.inner.slot);
-        let Some(state) = taken.state.as_mut() else {
-            return Err(SessionError::Busy { session });
-        };
-        self.settle_interrupted(state).await?;
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| SessionError::Busy { session })?;
+        self.settle_interrupted(&mut state).await?;
         let tree = state.journal.tree();
         let Some(to) = tree.head(head) else {
             return Err(SessionError::UnknownHead {
@@ -423,7 +474,7 @@ impl Session {
             .move_head(self.inner.seats.as_ref(), head.clone(), to)
             .await?;
         let price = state.price();
-        drop(taken);
+        drop(state);
         self.inner.events.send(Event::HeadSwitched {
             from,
             head: head.clone(),
@@ -470,24 +521,20 @@ impl Session {
         Ok(price::prices(&tree, &cached, &facts))
     }
 
-    /// Copies of what a read of the state needs: the tree, what the session's engine holds and its facts. The slot
-    /// is locked for the copies only and the state stays in it.
+    /// Copies of what a read of the state needs: the tree, what the session's engine holds and its facts.
     fn snapshot(&self) -> Result<(Tree, Cached, EngineFacts), SessionError> {
-        let slot = self
-            .inner
-            .slot
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(state) = slot.as_ref() else {
-            return Err(SessionError::Busy {
+        self.inner
+            .door
+            .read(|state| {
+                (
+                    state.journal.tree().clone(),
+                    state.requests.cached(state.engine.id()),
+                    state.facts.clone(),
+                )
+            })
+            .map_err(|Busy| SessionError::Busy {
                 session: self.inner.id,
-            });
-        };
-        Ok((
-            state.journal.tree().clone(),
-            state.requests.cached(state.engine.id()),
-            state.facts.clone(),
-        ))
+            })
     }
 
     /// Repairs the journal when the last call did not finish: a run future dropped inside a write, or while a call
@@ -503,7 +550,7 @@ impl Session {
         Ok(())
     }
 
-    /// One run: the state taken from the slot, a repair when the last run did not finish, then the turns.
+    /// One run: the state held, a repair when the last run did not finish, then the turns.
     async fn run(
         &self,
         how: RunStart,
@@ -511,12 +558,13 @@ impl Session {
         cancel: &CancellationToken,
     ) -> Result<RunEnd, RunError> {
         let session = self.inner.id;
-        let mut taken = Taken::take(&self.inner.slot);
-        let Some(state) = taken.state.as_mut() else {
-            return Err(RunError::Busy { session });
-        };
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| RunError::Busy { session })?;
         let seats = self.inner.seats.as_ref();
-        self.settle_interrupted(state).await?;
+        self.settle_interrupted(&mut state).await?;
         if how == RunStart::Resume {
             let last = state
                 .projection
@@ -534,10 +582,9 @@ impl Session {
         let ctx = Ctx {
             seats,
             events: &self.inner.events,
-            session,
         };
-        let result = turn::drive(state, &ctx, input, cancel).await;
-        drop(taken);
+        let result = turn::drive(&mut state, &ctx, input, cancel).await;
+        drop(state);
         self.inner.events.send(match &result {
             Ok(end) => Event::RunEnded {
                 stop: end.stop,
@@ -548,31 +595,6 @@ impl Session {
             },
         });
         result
-    }
-}
-
-/// The state taken out of the slot for one run. Dropped, at the run's end or with its future, it puts the state back;
-/// a run dropped inside a write leaves its journal unsettled, so the next run reads the journal again first.
-struct Taken<'a> {
-    /// The slot it came from.
-    slot: &'a Mutex<Option<State>>,
-    /// The state; `None` when a run held it, and then nothing is put back.
-    state: Option<State>,
-}
-
-impl<'a> Taken<'a> {
-    /// Takes the state; it is `None` while a run holds it.
-    fn take(slot: &'a Mutex<Option<State>>) -> Self {
-        let state = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-        Self { slot, state }
-    }
-}
-
-impl Drop for Taken<'_> {
-    fn drop(&mut self) {
-        if let Some(state) = self.state.take() {
-            *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(state);
-        }
     }
 }
 

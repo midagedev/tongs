@@ -31,14 +31,88 @@ struct Last {
     count: u32,
 }
 
+impl Last {
+    /// `call`'s first result in a row: `result`.
+    fn first(call: &Call, result: &ToolResult) -> Self {
+        Self {
+            tool: call.name.as_str().to_owned(),
+            arguments: call.arguments.clone(),
+            result: result.clone(),
+            count: 1,
+        }
+    }
+
+    /// Whether `call` is this one: the same name and the same argument bytes.
+    fn is(&self, call: &Call) -> bool {
+        self.tool == call.name.as_str() && self.arguments == call.arguments
+    }
+
+    /// Whether `call` giving `result` goes on this streak: the same call with the same result.
+    fn goes_on(&self, call: &Call, result: &ToolResult) -> bool {
+        self.is(call) && self.result == *result
+    }
+
+    /// The streak one result longer.
+    fn again(self) -> Self {
+        Self {
+            count: self.count.saturating_add(1),
+            ..self
+        }
+    }
+}
+
+/// The streak of identical results the run is in, one state at a time.
+///
+/// ```text
+/// None --a call ran--> Going --the same call ran, the same result--> Going (count + 1)
+///                        |  ^--another call, or another result, ran------------------+
+///                        +--the same call after `limit` results in a row: Block--> Blocked --the same call: Stop
+///                                                                                    +--another call ran--> Going
+/// ```
+enum Streak {
+    /// No call has run yet.
+    None,
+    /// `Last` gave its result `count` times in a row.
+    Going(Last),
+    /// `Last` gave its result `limit` times in a row, was blocked once and the model told: the same call once more
+    /// ends the run.
+    Blocked(Last),
+}
+
+impl Streak {
+    /// The streak after `check` of `call` under `limit`, and what the rule says: a call that reached the limit is
+    /// blocked once, which moves the streak to `Blocked`, and stops the run when it comes again.
+    fn check(self, call: &Call, limit: u32) -> (Self, Check) {
+        match self {
+            Self::Going(last) if limit > 0 && last.count >= limit && last.is(call) => {
+                (Self::Blocked(last), Check::Block)
+            }
+            Self::Blocked(last) if last.is(call) => (Self::Blocked(last), Check::Stop),
+            Self::None => (Self::None, Check::Run),
+            Self::Going(last) => (Self::Going(last), Check::Run),
+            Self::Blocked(last) => (Self::Blocked(last), Check::Run),
+        }
+    }
+
+    /// The streak after `call` gave `result`: one longer when it is the same call with the same result (a blocked
+    /// call that comes again stops the run before it runs, so a blocked streak only ever ends here), else a new one.
+    fn record(self, call: &Call, result: &ToolResult) -> Self {
+        match self {
+            Self::Going(last) if last.goes_on(call, result) => Self::Going(last.again()),
+            Self::Blocked(last) if last.goes_on(call, result) => Self::Blocked(last.again()),
+            Self::None | Self::Going(_) | Self::Blocked(_) => {
+                Self::Going(Last::first(call, result))
+            }
+        }
+    }
+}
+
 /// The rule's state over one run.
 pub(crate) struct Repeats {
     /// Identical results in a row before a call is blocked.
     limit: u32,
-    /// The last call that ran or failed.
-    last: Option<Last>,
-    /// Whether the last call was blocked once already.
-    told: bool,
+    /// The streak the run is in.
+    streak: Streak,
 }
 
 impl Repeats {
@@ -46,48 +120,23 @@ impl Repeats {
     pub(crate) const fn new(limit: u32) -> Self {
         Self {
             limit,
-            last: None,
-            told: false,
+            streak: Streak::None,
         }
     }
 
-    /// What to do with `call`.
-    pub(crate) fn check(&self, call: &Call) -> Check {
-        match &self.last {
-            Some(last) if self.limit > 0 && last.count >= self.limit && same(last, call) => {
-                if self.told { Check::Stop } else { Check::Block }
-            }
-            Some(_) | None => Check::Run,
-        }
-    }
-
-    /// `call` was blocked and the model told.
-    pub(crate) fn told(&mut self) {
-        self.told = true;
+    /// What to do with `call`. [`Check::Block`] is given once per streak: the caller tells the model, and the same
+    /// call once more is [`Check::Stop`].
+    pub(crate) fn check(&mut self, call: &Call) -> Check {
+        let (streak, check) =
+            std::mem::replace(&mut self.streak, Streak::None).check(call, self.limit);
+        self.streak = streak;
+        check
     }
 
     /// `call` gave `result`.
     pub(crate) fn record(&mut self, call: &Call, result: &ToolResult) {
-        if let Some(last) = &mut self.last
-            && same(last, call)
-            && last.result == *result
-        {
-            last.count = last.count.saturating_add(1);
-            return;
-        }
-        self.told = false;
-        self.last = Some(Last {
-            tool: call.name.as_str().to_owned(),
-            arguments: call.arguments.clone(),
-            result: result.clone(),
-            count: 1,
-        });
+        self.streak = std::mem::replace(&mut self.streak, Streak::None).record(call, result);
     }
-}
-
-/// Whether `call` is the one `last` holds: the same name and the same argument bytes.
-fn same(last: &Last, call: &Call) -> bool {
-    last.tool == call.name.as_str() && last.arguments == call.arguments
 }
 
 #[cfg(test)]
@@ -123,11 +172,10 @@ mod tests {
             Check::Block,
             "after two identical results the call is blocked"
         );
-        rule.told();
         assert_eq!(
             rule.check(&read),
             Check::Stop,
-            "once told, the same call ends the run"
+            "the block is given once: the model was told, and the same call ends the run"
         );
     }
 
@@ -143,7 +191,7 @@ mod tests {
             "a changed result is progress, not a repeat"
         );
         rule.record(&read, &output("y"));
-        rule.told();
+        assert_eq!(rule.check(&read), Check::Block, "two results in a row");
         let spaced = call("read", r#"{"path": "a"}"#);
         assert_eq!(
             rule.check(&spaced),
@@ -156,6 +204,31 @@ mod tests {
             rule.check(&read),
             Check::Run,
             "the count started again and the warning with it"
+        );
+    }
+
+    #[test]
+    fn a_blocked_call_stays_blocked_until_another_call_runs() {
+        let mut rule = Repeats::new(1);
+        let read = call("read", "{}");
+        let list = call("list", "{}");
+        rule.record(&read, &output("x"));
+        assert_eq!(rule.check(&read), Check::Block, "one result is the limit");
+        assert_eq!(
+            rule.check(&list),
+            Check::Run,
+            "another call may run while one is blocked"
+        );
+        assert_eq!(
+            rule.check(&read),
+            Check::Stop,
+            "a call that was checked but did not run leaves the block in place"
+        );
+        rule.record(&list, &output("y"));
+        assert_eq!(
+            rule.check(&read),
+            Check::Run,
+            "another call that ran ended the blocked streak"
         );
     }
 

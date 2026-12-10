@@ -4,16 +4,18 @@
 //! the journal (a torn line cut, calls answered `not_run`) and runs; and a fresh open after a drop does the same.
 
 use std::pin::pin;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::task::{Context, Poll, Waker};
 
 use tongs_core::engine::CancellationToken;
-use tongs_core::entry::{EntryBody, ToolResult};
+use tongs_core::entry::{EntryBody, Kind, ToolResult};
 use tongs_core::events::Event;
 use tongs_core::run::{Session, SessionSpec, Stop, UserInput};
+use tongs_core::store::{Durability, Store};
 use tongs_core::units::Bytes;
 
-use super::support::{Rig, Step, Tearing, drain, rig};
+use super::support::{Recording, Rig, Step, Tearing, drain, rig};
 
 /// A first answer with two calls, its follow-up, and plain answers for whatever runs after a drop.
 fn script() -> Vec<Step> {
@@ -99,6 +101,46 @@ async fn a_run_dropped_while_its_answer_streams_writes_nothing_and_resume_repeat
         "resume sends the list again"
     );
     assert!(!repaired(&drain(&mut events), &mut Seen::default()));
+}
+
+#[tokio::test]
+async fn a_run_that_writes_nothing_after_a_dropped_one_still_ends_with_the_journal_synced() {
+    let store = Recording::new();
+    let rig = rig()
+        .store(Arc::clone(&store) as Arc<dyn Store>)
+        .build(vec![Step::hang(&["The "])]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut run = pin!(session.prompt(
+            UserInput::typed("Describe the sea."),
+            CancellationToken::new()
+        ));
+        for _ in 0..8 {
+            assert!(run.as_mut().poll(&mut cx).is_pending());
+        }
+    }
+    let dropped = store.appends();
+    assert!(
+        matches!(dropped.last(), Some(&(len, Durability::Written)) if len > 0),
+        "the dropped run wrote its input and was dropped before its closing sync: {dropped:?}"
+    );
+
+    // A resume whose token has fired sends nothing and writes nothing of its own.
+    let fired = CancellationToken::new();
+    fired.cancel();
+    let end = session.resume_run(fired).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::Cancelled, 0));
+    assert_eq!(
+        end.last.kind(),
+        Kind::User,
+        "the run's last entry is the input"
+    );
+    assert_eq!(
+        store.appends().last(),
+        Some(&(0, Durability::Synced)),
+        "the run's last entry is synced however the run ends (design §3.3), though another run wrote it"
+    );
 }
 
 async fn fresh() -> (Rig, Session) {

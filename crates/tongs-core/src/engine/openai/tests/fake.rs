@@ -491,7 +491,10 @@ async fn a_stream_that_stalls_after_its_pieces_can_be_dropped_and_keeps_what_arr
         "every piece sent before the silence is in the partial answer"
     );
     assert_eq!(
-        stream.into_partial().text,
+        stream
+            .into_partial()
+            .expect("a stream still reading has an answer so far")
+            .text,
         TEXT,
         "and the stream hands it over when it is dropped"
     );

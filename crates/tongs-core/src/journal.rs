@@ -7,6 +7,18 @@
 //! an effectful call, the `tool` entry of an effectful call, a run's last entry). Other appends become durable at the
 //! next sync: one sync a text turn, three more for each effectful call.
 //!
+//! The journal knows where it stands against its store, one state at a time:
+//!
+//! ```text
+//! Settled(Synced) --a written append lands--> Settled(Unsynced) --a sync, or a synced append, lands--> Settled(Synced)
+//!        |                                            |
+//!        +--a write goes out (append, settle)---------+------> Unsettled --a settle lands--> Settled(..)
+//! ```
+//!
+//! A write whose future is dropped, or that fails, leaves the journal `Unsettled`: the store may hold a line, whole or
+//! torn, that the tree does not, and nothing is written until [`Journal::settle`] reads the store again. A sync writes
+//! no line, so a dropped or failed one leaves the journal as it was.
+//!
 //! # Repair
 //!
 //! At [`Journal::open`], and at [`Journal::settle`] after a write that did not finish (a dropped future, a store
@@ -104,8 +116,53 @@ pub struct Journal {
     len: Bytes,
     /// The active path's calls still waiting for their `tool` entries.
     calls: OpenCalls,
-    /// Set while a write is in flight and left set when it does not finish.
-    unsettled: bool,
+    /// Where the journal stands against its store.
+    standing: Standing,
+}
+
+/// Where a journal stands against its store (the module's diagram).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// The tree holds the store's whole lines.
+    Settled(Tail),
+    /// A write did not finish: its future was dropped, or the store failed. The store may hold a line, whole or torn,
+    /// that the tree does not.
+    Unsettled,
+}
+
+/// Whether lines a settled journal wrote wait for a sync.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tail {
+    /// None does: every line the journal wrote since it was opened, or since its last sync, is durable.
+    Synced,
+    /// A line was written after the last sync; the next sync makes it durable, with every line before it.
+    Unsynced,
+}
+
+impl Tail {
+    /// The tail once a write at `durability` landed: a synced write makes every earlier line durable too.
+    const fn after(durability: Durability) -> Self {
+        match durability {
+            Durability::Synced => Self::Synced,
+            Durability::Written => Self::Unsynced,
+        }
+    }
+}
+
+impl Standing {
+    /// The standing once a settle that started at `self` landed with `repair`. A repair that cut a line or answered a
+    /// call synced the store (a cut syncs, and the answers are one synced append), so every line is durable; a clean
+    /// one wrote nothing, so the tail is as it was, and unsynced after a write that did not finish, since that line
+    /// may have landed without its sync.
+    fn settled(self, repair: &Repair) -> Self {
+        if !repair.is_clean() {
+            return Self::Settled(Tail::Synced);
+        }
+        match self {
+            Self::Settled(tail) => Self::Settled(tail),
+            Self::Unsettled => Self::Settled(Tail::Unsynced),
+        }
+    }
 }
 
 /// What [`load`] read and repaired.
@@ -126,7 +183,7 @@ impl std::fmt::Debug for Journal {
             .field("session", &self.session)
             .field("entries", &self.tree.entries().len())
             .field("len", &self.len)
-            .field("unsettled", &self.unsettled)
+            .field("standing", &self.standing)
             .finish_non_exhaustive()
     }
 }
@@ -175,7 +232,7 @@ impl Journal {
             tree,
             len: Bytes::of_len(line.len()),
             calls: OpenCalls::default(),
-            unsettled: false,
+            standing: Standing::Settled(Tail::Synced),
         })
     }
 
@@ -206,7 +263,8 @@ impl Journal {
             tree: loaded.tree,
             len: loaded.len,
             calls: loaded.calls,
-            unsettled: false,
+            // The lines read were another handle's; this one has written none.
+            standing: Standing::Settled(Tail::Synced),
         };
         Ok((journal, loaded.repair))
     }
@@ -264,10 +322,13 @@ impl Journal {
         entry: Entry,
         durability: Durability,
     ) -> Result<Arc<Entry>, JournalError> {
-        if self.unsettled {
-            return Err(JournalError::Unsettled {
-                session: self.session,
-            });
+        match self.standing {
+            Standing::Settled(Tail::Synced | Tail::Unsynced) => {}
+            Standing::Unsettled => {
+                return Err(JournalError::Unsettled {
+                    session: self.session,
+                });
+            }
         }
         self.tree.check(&entry)?;
         let calls = self.calls_with(&entry)?;
@@ -275,9 +336,10 @@ impl Journal {
         entry.write_line(&mut line)?;
         let durability = durability.max(floor(entry.kind()));
 
-        self.unsettled = true;
+        // Unsettled while the line is out: a future dropped at this await, or a store that fails, leaves it so.
+        self.standing = Standing::Unsettled;
         self.store.append(&self.session, &line, durability).await?;
-        self.unsettled = false;
+        self.standing = Standing::Settled(Tail::after(durability));
 
         let entry = Arc::new(entry);
         self.tree.push(Arc::clone(&entry))?;
@@ -305,13 +367,44 @@ impl Journal {
         clock: &dyn Clock,
         ids: &dyn Ids,
     ) -> Result<Repair, JournalError> {
-        self.unsettled = true;
+        // Unsettled while the store is read and repaired: a future dropped at an await here, or a store that fails,
+        // leaves it so.
+        let before = std::mem::replace(&mut self.standing, Standing::Unsettled);
         let loaded = load(self.store.as_ref(), self.session, clock, ids).await?;
         self.tree = loaded.tree;
         self.len = loaded.len;
         self.calls = loaded.calls;
-        self.unsettled = false;
+        self.standing = before.settled(&loaded.repair);
         Ok(loaded.repair)
+    }
+
+    /// Makes every line the journal wrote durable: one sync of the store when a written line waits for one, nothing
+    /// when none does (design §3.3: a run's last entry is synced however the run ends).
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::Unsettled`] after a write that did not finish, which [`Journal::settle`] repairs first;
+    /// [`JournalError::Store`] when the sync fails, after which the lines still wait for one.
+    ///
+    /// # Cancel safety
+    ///
+    /// A sync writes no line. Dropped, the lines are as durable as the store got them and still wait for a sync, and
+    /// the journal is settled as before.
+    pub async fn sync(&mut self) -> Result<(), JournalError> {
+        match self.standing {
+            Standing::Settled(Tail::Synced) => Ok(()),
+            Standing::Settled(Tail::Unsynced) => {
+                // An empty synced append is the store's sync of what is already written.
+                self.store
+                    .append(&self.session, &[], Durability::Synced)
+                    .await?;
+                self.standing = Standing::Settled(Tail::Synced);
+                Ok(())
+            }
+            Standing::Unsettled => Err(JournalError::Unsettled {
+                session: self.session,
+            }),
+        }
     }
 
     /// Checks `entry` against guarantee 1 on the path it extends, and returns the active path's open calls once it
@@ -379,7 +472,10 @@ impl Journal {
     /// Whether a write did not finish and [`Journal::settle`] is due.
     #[must_use]
     pub fn is_unsettled(&self) -> bool {
-        self.unsettled
+        match self.standing {
+            Standing::Settled(Tail::Synced | Tail::Unsynced) => false,
+            Standing::Unsettled => true,
+        }
     }
 }
 

@@ -1,9 +1,14 @@
 //! The turns of one run (design §6.2): render, send with retries, decide, answer the calls, and again.
+//!
+//! The loop's state between two requests is explicit: what the next request is ([`Ask`]: a fresh one, or the one
+//! retry of an unreadable answer), how many turns in a row slipped ([`Slips`]), the repeat rule's streak
+//! ([`Repeats`]) and the run's last entry. The run's closing sync is one step after the loop, on every way out of it
+//! ([`Run::end`]), and the journal knows whether a line waits for it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::calls::Halt;
+use super::calls::{Answering, Halt, Open, TurnCalls};
 use super::error::RunError;
 use super::input::{RunEnd, Stop, UserInput};
 use super::price;
@@ -23,13 +28,13 @@ use crate::entry::{
 };
 use crate::events::{Channel, Event, Refusal, TurnEnd, Wait};
 use crate::facts::EngineFacts;
-use crate::ids::{EntryId, SessionId};
+use crate::ids::EntryId;
 use crate::journal::JournalError;
 use crate::outcome::{Prior, Reused, Usage, Verdict};
 use crate::projection::ProjectionError;
 use crate::store::Durability;
 use crate::units::{Millis, Tokens, UnixMillis};
-use crate::wire::{ChatRequest, ToolChoice};
+use crate::wire::{ChatRequest, RequestFields, ToolChoice};
 
 /// What a run reads besides its state.
 pub(crate) struct Ctx<'a> {
@@ -37,8 +42,6 @@ pub(crate) struct Ctx<'a> {
     pub(crate) seats: &'a Seats,
     /// The session's events.
     pub(crate) events: &'a Channel,
-    /// The session.
-    pub(crate) session: SessionId,
 }
 
 /// The finish reason of an answer cut at its length limit.
@@ -50,127 +53,78 @@ const LENGTH: &str = "length";
 const UNREADABLE_NOTE: &str = "Your last answer held a tool call the server could not read. Call the tool again, \
      with its arguments as one JSON object that matches its schema.";
 
-/// Runs `input` (or the path's end, for a resume) to the run's end.
+/// Runs `input` (or the path's end, for a resume) to the run's end, then syncs the journal: however the run ends, its
+/// last entry is durable (design §3.3).
 pub(crate) async fn drive(
     state: &mut State,
     ctx: &Ctx<'_>,
     input: Option<UserInput>,
     cancel: &CancellationToken,
 ) -> Result<RunEnd, RunError> {
-    let mut run = Run {
-        state,
-        ctx,
-        wrote: false,
-    };
-    let mut last = run.tip_entry()?;
-    run.policy_start().await?;
-    if let Some(input) = input {
-        for part in input.into_parts() {
-            last = run.append_path(EntryBody::User(part)).await?;
+    let mut run = Run { state, ctx };
+    let ended = run.turns(input, cancel).await;
+    run.end(ended).await
+}
+
+/// What the next request is (design §6.3): the loop's one state between two requests that decides what it sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    /// The run's first request, or one after a readable answer.
+    Fresh,
+    /// The one retry of an unreadable answer.
+    Retry(Retry),
+}
+
+/// How the one retry of an unreadable answer goes (design §6.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Retry {
+    /// With `tool_choice: "required"`: every tool can be forced (§7.2).
+    Forced,
+    /// After the context note, which the path ends with: not every tool can be forced.
+    Noted,
+}
+
+impl Ask {
+    /// The fields the request goes with: the session's `fields`, with a call required for the forced retry.
+    fn fields(self, fields: RequestFields) -> RequestFields {
+        match self {
+            Self::Fresh | Self::Retry(Retry::Noted) => fields,
+            Self::Retry(Retry::Forced) => {
+                let mut fields = fields;
+                fields.tool_choice = Some(ToolChoice::Required);
+                fields
+            }
         }
     }
-    let limits = &ctx.seats.limits;
-    let mut turns: u32 = 0;
-    let mut slips: u32 = 0;
-    let mut repeats = Repeats::new(limits.repeats);
-    // Whether the last answer was unreadable: the next request is its one retry (design §6.3).
-    let mut unreadable = false;
-    let mut force = false;
-    let stop = loop {
-        if cancel.is_cancelled() {
-            break Stop::Cancelled;
+
+    /// The retry an unreadable answer to this request gets: forced when every tool can be constrained
+    /// (`all_constrainable`), else noted; `None` when this request was the retry, whose unreadable answer ends the run.
+    const fn after_unreadable(self, all_constrainable: bool) -> Option<Retry> {
+        match self {
+            Self::Fresh if all_constrainable => Some(Retry::Forced),
+            Self::Fresh => Some(Retry::Noted),
+            Self::Retry(Retry::Forced | Retry::Noted) => None,
         }
-        if turns >= limits.turns {
-            break Stop::TurnLimit;
-        }
-        turns = turns.saturating_add(1);
-        ctx.events.send(Event::TurnStarted { turn: turns });
-        let mut fields = run.state.fields.clone();
-        if std::mem::take(&mut force) {
-            fields.tool_choice = Some(ToolChoice::Required);
-        }
-        let request = run
-            .state
-            .projection
-            .request(fields)
-            .map_err(JournalError::from)?;
-        let sent = run.sent(&request);
-        let decided = match run.complete(&request, cancel).await {
-            Sending::Answered(completion) => {
-                run.answered(turns, &request, sent, *completion).await?
-            }
-            Sending::Failed(error) => {
-                let partial = run.partial(turns, sent, &error).await?;
-                run.sync().await?;
-                if let EngineError::Cancelled { .. } = error {
-                    return Ok(RunEnd {
-                        stop: Stop::Cancelled,
-                        turns,
-                        last: partial.unwrap_or(last),
-                    });
-                }
-                return Err(RunError::Engine(error));
-            }
-            Sending::Unreadable { error, answer } => {
-                last = run.refused(turns, sent, answer, &error).await?;
-                if std::mem::replace(&mut unreadable, true) {
-                    run.sync().await?;
-                    return Err(RunError::Unreadable { error });
-                }
-                if run.state.tools.all_constrainable() {
-                    force = true;
-                } else {
-                    last = run
-                        .append_path(EntryBody::User(UserEntry {
-                            text: UNREADABLE_NOTE.to_owned(),
-                            origin: Origin::Note,
-                        }))
-                        .await?;
-                }
-                continue;
-            }
-            Sending::ContextFull(error) => {
-                run.sync().await?;
-                return Err(RunError::ContextFull { error });
-            }
-            Sending::Cancelled => break Stop::Cancelled,
-        };
-        unreadable = false;
-        last = Arc::clone(&decided.entry);
-        if decided.calls.is_empty() {
-            break if decided.length {
-                Stop::Length
-            } else {
-                Stop::EndTurn
-            };
-        }
-        let calls = run
-            .calls(&decided.entry, decided.calls, cancel, &mut repeats)
-            .await?;
-        last = calls.last;
-        match calls.halt {
-            Some(Halt::Stop(stop)) => break stop,
-            Some(Halt::Fail(error)) => {
-                run.sync().await?;
-                return Err(error);
-            }
-            Some(Halt::Turn) | None => {}
-        }
-        if cancel.is_cancelled() {
-            break Stop::Cancelled;
-        }
-        // A turn whose every call was `unknown_tool` or `bad_arguments` is a slip (design §6.2).
-        slips = if calls.usable {
-            0
-        } else {
-            slips.saturating_add(1)
-        };
-        if slips >= limits.slips {
-            break Stop::SlipLimit;
-        }
-    };
-    run.sync().await?;
-    Ok(RunEnd { stop, turns, last })
+    }
+}
+
+/// Turns in a row with no usable call where one was due (design §6.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Slips(u32);
+
+impl Slips {
+    /// The count the run starts with, and goes back to after a turn with a usable call.
+    const NONE: Self = Self(0);
+
+    /// The count after one more turn whose every call was a slip.
+    const fn one_more(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+
+    /// Whether the count reached `limit`, which ends the run [`Stop::SlipLimit`].
+    const fn reached(self, limit: u32) -> bool {
+        self.0 >= limit
+    }
 }
 
 /// How sending one request ended.
@@ -192,14 +146,31 @@ enum Sending {
     Cancelled,
 }
 
+/// What a journaled answer leaves the loop to do.
+enum Then {
+    /// It made no call: the run ends, [`Stop::Length`] when the answer hit its length limit, else [`Stop::EndTurn`].
+    Stop(Stop),
+    /// Its calls, to answer in order.
+    Calls(TurnCalls),
+}
+
+impl Then {
+    /// What an answer with `calls` and `finish` leaves to do.
+    fn of(calls: Vec<Call>, finish: Option<&str>) -> Self {
+        match TurnCalls::of(calls) {
+            Some(calls) => Self::Calls(calls),
+            None if finish == Some(LENGTH) => Self::Stop(Stop::Length),
+            None => Self::Stop(Stop::EndTurn),
+        }
+    }
+}
+
 /// An answer journaled, as the loop reads it on.
 struct Decided {
     /// Its `assistant` entry.
     entry: Arc<Entry>,
-    /// Its calls, in order.
-    calls: Vec<Call>,
-    /// Whether it ended at its length limit.
-    length: bool,
+    /// What it leaves to do.
+    then: Then,
 }
 
 /// One run over a session's state.
@@ -208,11 +179,123 @@ pub(super) struct Run<'s, 'c> {
     pub(super) state: &'s mut State,
     /// What the run reads besides.
     pub(super) ctx: &'c Ctx<'c>,
-    /// Whether the run wrote an entry not yet synced.
-    wrote: bool,
 }
 
 impl Run<'_, '_> {
+    /// The run from its input to its end, before the closing sync: the input appended, then turn after turn until an
+    /// answer without calls, a limit, the token or a failure.
+    async fn turns(
+        &mut self,
+        input: Option<UserInput>,
+        cancel: &CancellationToken,
+    ) -> Result<RunEnd, RunError> {
+        let mut last = self.tip_entry()?;
+        self.policy_start().await?;
+        if let Some(input) = input {
+            for part in input.into_parts() {
+                last = self.append_path(EntryBody::User(part)).await?;
+            }
+        }
+        let ctx = self.ctx;
+        let limits = &ctx.seats.limits;
+        let mut turns: u32 = 0;
+        let mut slips = Slips::NONE;
+        let mut repeats = Repeats::new(limits.repeats);
+        let mut ask = Ask::Fresh;
+        let stop = loop {
+            if cancel.is_cancelled() {
+                break Stop::Cancelled;
+            }
+            if turns >= limits.turns {
+                break Stop::TurnLimit;
+            }
+            turns = turns.saturating_add(1);
+            ctx.events.send(Event::TurnStarted { turn: turns });
+            let request = self
+                .state
+                .projection
+                .request(ask.fields(self.state.fields.clone()))
+                .map_err(JournalError::from)?;
+            let sent = self.sent(&request);
+            let decided = match self.complete(&request, cancel).await {
+                Sending::Answered(completion) => {
+                    self.answered(turns, &request, sent, *completion).await?
+                }
+                Sending::Failed(error) => {
+                    let partial = self.partial(turns, sent, &error).await?;
+                    if let EngineError::Cancelled { .. } = error {
+                        return Ok(RunEnd {
+                            stop: Stop::Cancelled,
+                            turns,
+                            last: partial.unwrap_or(last),
+                        });
+                    }
+                    return Err(RunError::Engine(error));
+                }
+                Sending::Unreadable { error, answer } => {
+                    last = self.refused(turns, sent, answer, &error).await?;
+                    let all_constrainable = self.state.tools.all_constrainable();
+                    let Some(retry) = ask.after_unreadable(all_constrainable) else {
+                        return Err(RunError::Unreadable { error });
+                    };
+                    match retry {
+                        Retry::Forced => {}
+                        Retry::Noted => {
+                            last = self
+                                .append_path(EntryBody::User(UserEntry {
+                                    text: UNREADABLE_NOTE.to_owned(),
+                                    origin: Origin::Note,
+                                }))
+                                .await?;
+                        }
+                    }
+                    ask = Ask::Retry(retry);
+                    continue;
+                }
+                Sending::ContextFull(error) => return Err(RunError::ContextFull { error }),
+                Sending::Cancelled => break Stop::Cancelled,
+            };
+            ask = Ask::Fresh;
+            last = Arc::clone(&decided.entry);
+            let calls = match decided.then {
+                Then::Stop(stop) => break stop,
+                Then::Calls(calls) => calls,
+            };
+            let answered = self
+                .calls(&decided.entry, calls, cancel, &mut repeats)
+                .await?;
+            last = answered.last;
+            // A turn whose every call was `unknown_tool` or `bad_arguments` is a slip (design §6.2).
+            match answered.came {
+                Answering::Halted(Halt::Cancelled) => break Stop::Cancelled,
+                Answering::Halted(Halt::RepeatLimit) => break Stop::RepeatLimit,
+                Answering::Halted(Halt::Fail(error)) => return Err(error),
+                Answering::Halted(Halt::Rejected) | Answering::Open(Open::Usable) => {
+                    slips = Slips::NONE;
+                }
+                Answering::Open(Open::Slipping) => slips = slips.one_more(),
+            }
+            if cancel.is_cancelled() {
+                break Stop::Cancelled;
+            }
+            if slips.reached(limits.slips) {
+                break Stop::SlipLimit;
+            }
+        };
+        Ok(RunEnd { stop, turns, last })
+    }
+
+    /// Ends the run `ended` with the journal synced (design §3.3: a run's last entry is synced however the run
+    /// ends): `ended`, or the sync's error when the sync fails. A journal a failed write left unsettled is not
+    /// synced: `ended` is that failure, and the session's next call settles the journal first.
+    async fn end(&mut self, ended: Result<RunEnd, RunError>) -> Result<RunEnd, RunError> {
+        if self.state.journal.is_unsettled() {
+            return ended;
+        }
+        self.state.journal.sync().await?;
+        ended
+    }
+
     /// The active path's last entry.
     fn tip_entry(&self) -> Result<Arc<Entry>, JournalError> {
         // A projection's path holds at least its root header; an empty one fails to project, as here.
@@ -256,7 +339,6 @@ impl Run<'_, '_> {
     ) -> Result<Arc<Entry>, JournalError> {
         let entry = self.entry(body);
         let entry = self.state.journal.append(entry, durability).await?;
-        self.wrote = durability == Durability::Written;
         self.state.projection.push(Arc::clone(&entry))?;
         self.state.requests.advance(&entry);
         Ok(entry)
@@ -268,9 +350,7 @@ impl Run<'_, '_> {
         body: EntryBody,
     ) -> Result<Arc<Entry>, JournalError> {
         let entry = self.entry(body);
-        let entry = self.state.journal.append(entry, Durability::Synced).await?;
-        self.wrote = false;
-        Ok(entry)
+        self.state.journal.append(entry, Durability::Synced).await
     }
 
     /// Writes the `policy` entry the session's calls run under (design §3.1, §7.5), when it lists tools and its
@@ -304,20 +384,6 @@ impl Run<'_, '_> {
             event: seat.start.clone(),
         }))
         .await?;
-        Ok(())
-    }
-
-    /// Syncs the run's last entry, when it wrote one not yet synced (design §6.2: the run's last entry is synced
-    /// however the run ends). An empty synced append is the store's sync of what is already written.
-    async fn sync(&mut self) -> Result<(), JournalError> {
-        if self.wrote {
-            self.ctx
-                .seats
-                .store
-                .append(&self.ctx.session, &[], Durability::Synced)
-                .await?;
-            self.wrote = false;
-        }
         Ok(())
     }
 
@@ -447,8 +513,7 @@ impl Run<'_, '_> {
         };
         let engine = sent.engine.clone();
         let finish = answer.finish.clone();
-        let calls = answer.calls.clone();
-        let length = finish.as_deref() == Some(LENGTH);
+        let then = Then::of(answer.calls.clone(), finish.as_deref());
         let entry = self
             .append_path(EntryBody::Assistant(AssistantEntry {
                 answer,
@@ -471,11 +536,7 @@ impl Run<'_, '_> {
             reread: usage.reused.reread(),
             verdict,
         });
-        Ok(Decided {
-            entry,
-            calls,
-            length,
-        })
+        Ok(Decided { entry, then })
     }
 
     /// Journals what arrived of an answer that did not finish as a synced `partial` entry, and records the request;
@@ -515,7 +576,6 @@ impl Run<'_, '_> {
             ended: ended.clone(),
         }));
         let entry = self.state.journal.append(entry, Durability::Synced).await?;
-        self.wrote = false;
         self.state.requests.record(&engine, prior, parent, None);
         self.ctx.events.send(Event::TurnEnded {
             turn,
@@ -562,7 +622,6 @@ impl Run<'_, '_> {
             .journal
             .append(entry, Durability::Written)
             .await?;
-        self.wrote = true;
         self.state.requests.record(&engine, prior, parent, None);
         self.ctx.events.send(Event::TurnEnded {
             turn,
@@ -663,5 +722,31 @@ async fn first_token_within(
         call.await
     } else {
         Err(EngineError::FirstTokenTimeout { waited: limit })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_answer_gets_one_retry_whichever_answer_came_before_it() {
+        // A first request, or one after a readable answer: one retry, forced when every tool can be.
+        assert_eq!(Ask::Fresh.after_unreadable(true), Some(Retry::Forced));
+        assert_eq!(Ask::Fresh.after_unreadable(false), Some(Retry::Noted));
+        // The retry's own unreadable answer ends the run, however the retry was made.
+        for retry in [Retry::Forced, Retry::Noted] {
+            for all_constrainable in [true, false] {
+                assert_eq!(Ask::Retry(retry).after_unreadable(all_constrainable), None);
+            }
+        }
+    }
+
+    #[test]
+    fn slips_reach_the_limit_only_in_a_row() {
+        let one = Slips::NONE.one_more();
+        assert!(!one.reached(2));
+        assert!(one.one_more().reached(2));
+        assert!(Slips::NONE.reached(0), "a limit of zero is reached at once");
     }
 }

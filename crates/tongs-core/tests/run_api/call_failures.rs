@@ -221,6 +221,73 @@ async fn a_rejected_call_leaves_the_rest_of_its_turn_not_run_and_the_run_goes_on
 }
 
 #[tokio::test]
+async fn a_turn_a_rejection_stopped_is_no_slip() {
+    let dir = TempDir::new("rejected-slip");
+    let answers = Arc::new(Answers::new(vec![Ok(Decision::RejectOnce {
+        why: "not today".to_owned(),
+    })]));
+    let limits = Limits {
+        slips: 1,
+        ..Limits::default()
+    };
+    let rig = rig()
+        .limits(limits)
+        .tools(Arc::clone(&answers) as _)
+        .build(vec![
+            Step::reply(&[]).call("c1", "nope", &json!({})).call(
+                "c2",
+                "write",
+                &json!({"path": "w.txt", "content": "x"}),
+            ),
+            Step::reply(&["Understood."]),
+        ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let end = session.prompt(typed("Write."), go()).await.unwrap();
+    assert_eq!(
+        (end.stop, end.turns),
+        (Stop::EndTurn, 2),
+        "a slip, then a rejection the model reads: the turn had a usable call, so one slip allowed is not reached"
+    );
+}
+
+#[tokio::test]
+async fn a_usable_turn_between_two_slips_starts_their_count_again() {
+    let dir = TempDir::new("slip-usable-slip");
+    dir.file("a.txt", "alpha\n");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        Step::reply(&[]).call("c1", "nope", &json!({})),
+        Step::reply(&[]).call("c2", "read", &json!({"path": "a.txt"})),
+        Step::reply(&[]).call("c3", "nope", &json!({})),
+        Step::reply(&["Done."]),
+    ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let end = session.prompt(typed("Read."), go()).await.unwrap();
+    assert_eq!(
+        (end.stop, end.turns),
+        (Stop::EndTurn, 4),
+        "slip, usable, slip: never two slips in a row, the limit being two"
+    );
+}
+
+#[tokio::test]
+async fn two_slips_after_a_usable_turn_end_the_run() {
+    let dir = TempDir::new("usable-slip-slip");
+    dir.file("a.txt", "alpha\n");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        Step::reply(&[]).call("c1", "read", &json!({"path": "a.txt"})),
+        Step::reply(&[]).call("c2", "nope", &json!({})),
+        Step::reply(&[]).call("c3", "nope", &json!({})),
+    ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let end = session.prompt(typed("Read."), go()).await.unwrap();
+    assert_eq!(
+        (end.stop, end.turns),
+        (Stop::SlipLimit, 3),
+        "usable, slip, slip: the usable turn counts nothing toward the two"
+    );
+}
+
+#[tokio::test]
 async fn an_approver_that_cannot_answer_fails_the_run_by_name_with_its_calls_answered() {
     let dir = TempDir::new("transport");
     let rig = rig().tools(Arc::new(Answers::new(vec![]))).build(vec![

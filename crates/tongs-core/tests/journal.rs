@@ -520,12 +520,45 @@ async fn started_head_and_policy_are_always_synced_and_a_repair_syncs_its_answer
     );
 }
 
+#[tokio::test]
+async fn a_sync_writes_only_when_a_written_line_waits_for_one() {
+    let store = Arc::new(Recording::default());
+    let mut p = PathBuilder::new();
+    let mut journal = Journal::create(store.clone(), session(1), p.path(header("s")))
+        .await
+        .unwrap();
+    journal.sync().await.unwrap();
+    journal
+        .append(p.path(user("q")), Durability::Written)
+        .await
+        .unwrap();
+    journal.sync().await.unwrap();
+    journal.sync().await.unwrap();
+    journal
+        .append(p.path(assistant("a", &[])), Durability::Synced)
+        .await
+        .unwrap();
+    journal.sync().await.unwrap();
+    let appends = store.appends.lock().unwrap().clone();
+    assert_eq!(
+        appends,
+        vec![
+            (vec![Kind::User], Durability::Written),
+            (vec![], Durability::Synced),
+            (vec![Kind::Assistant], Durability::Synced),
+        ],
+        "a sync is one empty synced append, made only while a written line waits: not after the create, not twice, \
+         not after a synced append, which made every line before it durable"
+    );
+}
+
 /// A store whose next armed append writes only its first `keep` bytes and then never returns, like a write cut off
-/// by a dropped future mid-way.
+/// by a dropped future mid-way. It records the byte count and durability of every append that returns.
 #[derive(Default)]
 struct Tearing {
     inner: MemStore,
     keep: Mutex<Option<usize>>,
+    appends: Mutex<Vec<(usize, Durability)>>,
 }
 
 impl Store for Tearing {
@@ -546,7 +579,10 @@ impl Store for Tearing {
         durability: Durability,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         match self.keep.lock().unwrap().take() {
-            None => self.inner.append(id, lines, durability),
+            None => {
+                self.appends.lock().unwrap().push((lines.len(), durability));
+                self.inner.append(id, lines, durability)
+            }
             Some(keep) => Box::pin(async move {
                 self.inner.append(id, &lines[..keep], durability).await?;
                 std::future::pending().await
@@ -628,6 +664,159 @@ async fn a_dropped_append_unsettles_the_journal_until_settle_cuts_its_torn_line(
         journal.tree().path().len(),
         2,
         "appends work again after the settle"
+    );
+}
+
+#[tokio::test]
+async fn a_journal_left_unsettled_refuses_a_sync_and_a_settle_says_whether_one_is_owed() {
+    let store = Arc::new(Tearing::default());
+    let mut p = PathBuilder::new();
+    let mut journal = Journal::create(store.clone(), session(1), p.path(header("s")))
+        .await
+        .unwrap();
+
+    // A write that landed whole and never returned: the settle cuts nothing and writes nothing.
+    let whole = p.path(user("whole"));
+    *store.keep.lock().unwrap() = Some(lines(std::slice::from_ref(&whole)).len());
+    assert!(poll_once(journal.append(whole, Durability::Synced)).is_pending());
+    let refused = journal.sync().await;
+    assert!(
+        matches!(refused, Err(JournalError::Unsettled { .. })),
+        "a sync of an unsettled journal is refused by name, got {refused:?}"
+    );
+    let repair = journal.settle(&p.clock, &p.ids).await.unwrap();
+    assert!(repair.is_clean(), "the line landed whole: {repair:?}");
+    assert!(store.appends.lock().unwrap().is_empty());
+    journal.sync().await.unwrap();
+    assert_eq!(
+        store.appends.lock().unwrap().clone(),
+        vec![(0, Durability::Synced)],
+        "the line may have landed without its sync, so the settled journal owes one"
+    );
+
+    // A write torn mid-way: the settle's cut syncs the store, so nothing is owed after it.
+    p.tip = Some(journal.tree().active_entry());
+    *store.keep.lock().unwrap() = Some(10);
+    assert!(poll_once(journal.append(p.path(user("torn")), Durability::Written)).is_pending());
+    let repair = journal.settle(&p.clock, &p.ids).await.unwrap();
+    assert_eq!(repair.cut, Bytes::new(10), "the torn bytes are cut");
+    journal.sync().await.unwrap();
+    assert_eq!(
+        store.appends.lock().unwrap().len(),
+        1,
+        "a cut syncs every line, so the sync after it writes nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_sync_that_ends_before_the_next_write_leaves_that_write_a_sync_of_its_own() {
+    let store = Arc::new(Tearing::default());
+    let mut p = PathBuilder::new();
+    let mut journal = Journal::create(store.clone(), session(1), p.path(header("s")))
+        .await
+        .unwrap();
+    journal
+        .append(p.path(user("q")), Durability::Written)
+        .await
+        .unwrap();
+    journal.sync().await.unwrap();
+    journal
+        .append(p.path(user("r")), Durability::Written)
+        .await
+        .unwrap();
+    journal.sync().await.unwrap();
+    let synced: Vec<(bool, Durability)> = store
+        .appends
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|&(len, durability)| (len == 0, durability))
+        .collect();
+    assert_eq!(
+        synced,
+        [
+            (false, Durability::Written),
+            (true, Durability::Synced),
+            (false, Durability::Written),
+            (true, Durability::Synced),
+        ],
+        "the first sync covered the line before it, not the one after"
+    );
+}
+
+#[tokio::test]
+async fn a_sync_dropped_before_its_end_leaves_the_journal_writable_and_the_sync_owed() {
+    let store = Arc::new(Tearing::default());
+    let mut p = PathBuilder::new();
+    let mut journal = Journal::create(store.clone(), session(1), p.path(header("s")))
+        .await
+        .unwrap();
+    journal
+        .append(p.path(user("q")), Durability::Written)
+        .await
+        .unwrap();
+    *store.keep.lock().unwrap() = Some(0);
+    assert!(
+        poll_once(journal.sync()).is_pending(),
+        "the sync never returns"
+    );
+    assert!(
+        !journal.is_unsettled(),
+        "a sync writes no line, so a dropped one tears none"
+    );
+    journal
+        .append(p.path(user("r")), Durability::Written)
+        .await
+        .unwrap();
+    journal.sync().await.unwrap();
+    assert_eq!(
+        store.appends.lock().unwrap().last(),
+        Some(&(0, Durability::Synced)),
+        "the dropped sync may not have reached the disk, so the next one is still owed and made"
+    );
+}
+
+#[tokio::test]
+async fn a_settle_dropped_at_its_repair_leaves_the_journal_unsettled_until_a_settle_ends() {
+    let store = Arc::new(Tearing::default());
+    let mut p = PathBuilder::new();
+    let mut journal = Journal::create(store.clone(), session(1), p.path(header("s")))
+        .await
+        .unwrap();
+    journal
+        .append(p.path(user("q")), Durability::Written)
+        .await
+        .unwrap();
+    journal
+        .append(p.path(assistant("", &["a"])), Durability::Synced)
+        .await
+        .unwrap();
+    *store.keep.lock().unwrap() = Some(0);
+    assert!(
+        poll_once(journal.settle(&p.clock, &p.ids)).is_pending(),
+        "the repair's write never returns"
+    );
+    assert!(
+        journal.is_unsettled(),
+        "a settle dropped mid-way settles nothing"
+    );
+    let write = journal.append(p.path(user("r")), Durability::Written).await;
+    assert!(
+        matches!(write, Err(JournalError::Unsettled { .. })),
+        "a write after the dropped settle is refused by name, got {write:?}"
+    );
+    let repair = journal.settle(&p.clock, &p.ids).await.unwrap();
+    assert_eq!(
+        repair.calls,
+        repaired(&[("a", ToolResult::NotRun)]),
+        "the settle that ends makes the repair the dropped one did not"
+    );
+    let before = store.appends.lock().unwrap().len();
+    journal.sync().await.unwrap();
+    assert_eq!(
+        store.appends.lock().unwrap().len(),
+        before,
+        "the repair's write was synced, so nothing is owed"
     );
 }
 

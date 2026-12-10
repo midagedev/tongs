@@ -377,6 +377,27 @@ async fn a_head_move_while_a_run_is_on_is_busy() {
     session.branch(root, head("x")).await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reads_from_many_threads_wait_for_each_other_and_never_find_the_state_busy() {
+    let rig = rig().build(vec![Step::reply(&["A."]), Step::reply(&["B."])]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    session.prompt(typed("q"), token()).await.unwrap();
+    session.prompt(typed("r"), token()).await.unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            let session = session.clone();
+            scope.spawn(move || {
+                for _ in 0..2_000 {
+                    assert!(
+                        session.tree().is_ok() && session.prices().is_ok(),
+                        "no call holds the state, so a read meeting another read waits its copies out"
+                    );
+                }
+            });
+        }
+    });
+}
+
 #[tokio::test]
 async fn a_branch_dropped_while_its_head_entry_is_written_is_cut_and_the_next_call_goes_on() {
     let rig = rig()

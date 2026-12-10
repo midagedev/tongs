@@ -21,6 +21,7 @@ use super::endpoint::{Bearer, Endpoint, SetupError};
 use super::error::{OpenAiError, ServerError};
 use super::identity::{IdentityError, identify};
 use super::props::Props;
+use super::stream::{Cancelled, already_read};
 use super::transport::{Timeouts, Transport};
 use super::units::Millis;
 use crate::BoxFuture;
@@ -300,11 +301,13 @@ impl Engine for OpenAi {
                 Some(read) => read.map(convert::completion).map_err(convert::error),
                 // A token that fires after `[DONE]`, while the stream waits for the body's closing bytes, finds the
                 // answer whole: it is the answer, not a partial one.
-                None => match stream.take_finished() {
-                    Some(done) => Ok(convert::completion(done)),
-                    None => Err(EngineError::Cancelled {
-                        partial: Box::new(convert::answer(stream.into_partial())),
+                None => match stream.cancelled() {
+                    Some(Cancelled::Whole(done)) => Ok(convert::completion(done)),
+                    Some(Cancelled::Partial(answer)) => Err(EngineError::Cancelled {
+                        partial: Box::new(convert::answer(answer)),
                     }),
+                    // A cancelled read never leaves the stream spent; were it, it is refused as a read of it is.
+                    None => Err(convert::error(already_read())),
                 },
             }
         })

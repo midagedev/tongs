@@ -9,6 +9,7 @@ use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 use tongs_fake::{FakeServer, Reply};
 
+use super::super::stream::Cancelled;
 use super::super::{Bearer, ChatStream, Endpoint, OpenAiError, Retry, Timeouts, Transport};
 use super::raw::{Conn, RawServer};
 use super::support::{GENEROUS, Recorder, Res, ask, transport, transport_with};
@@ -702,21 +703,6 @@ async fn a_read_dropped_after_done_leaves_the_whole_answer_in_the_stream_for_the
         stream.partial().is_none(),
         "the answer went out with the result: the stream holds none"
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_finished_answer_taken_out_leaves_the_stream_spent() -> Res<()> {
-    let server = whole_answer_then_open_body().await?;
-    let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
-    let mut sink = Recorder::default();
-    read_until_dropped_in_the_wait(&mut stream, &mut sink).await;
-    let taken = stream
-        .take_finished()
-        .expect("[DONE] had come, so the answer is finished");
-    assert_eq!(taken.answer.text, "one two");
-    assert!(stream.partial().is_none(), "nothing is left in the stream");
-    assert!(stream.take_finished().is_none(), "an answer goes out once");
     let again = timeout(Duration::from_secs(2), stream.read(&mut sink))
         .await
         .expect("a spent stream refuses at once; it does not wait on the body again")
@@ -730,7 +716,41 @@ async fn a_finished_answer_taken_out_leaves_the_stream_spent() -> Res<()> {
 }
 
 #[tokio::test]
-async fn a_stream_still_reading_gives_nothing_to_take_and_stays_as_it_is() -> Res<()> {
+async fn a_finished_answer_is_taken_whole_from_a_stream_whose_read_was_cancelled() -> Res<()> {
+    let server = whole_answer_then_open_body().await?;
+    let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
+    let mut sink = Recorder::default();
+    read_until_dropped_in_the_wait(&mut stream, &mut sink).await;
+    let held = stream.cancelled();
+    assert!(
+        matches!(&held, Some(Cancelled::Whole(done)) if done.answer.text == "one two"),
+        "[DONE] had come, so the answer is whole, with its counts: {held:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_spent_stream_holds_no_answer() -> Res<()> {
+    let server = whole_answer_then_open_body().await?;
+    let mut sink = Recorder::default();
+    let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
+    timeout(GENEROUS, stream.read(&mut sink)).await??;
+    assert_eq!(
+        stream.into_partial(),
+        None,
+        "the answer went out with the result; the stream fabricates no empty one"
+    );
+    let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
+    timeout(GENEROUS, stream.read(&mut sink)).await??;
+    assert!(
+        stream.cancelled().is_none(),
+        "nor a whole or partial one to a cancel"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stream_still_reading_hands_over_what_arrived_when_its_read_was_cancelled() -> Res<()> {
     let server = RawServer::start(|_, mut conn| async move {
         if conn.request().await.ok().flatten().is_none() {
             return;
@@ -749,16 +769,16 @@ async fn a_stream_still_reading_gives_nothing_to_take_and_stays_as_it_is() -> Re
     read_until_seen(&mut stream, &mut sink, "text one ").await;
     let waited = timeout(Duration::from_millis(100), stream.read(&mut sink)).await;
     assert!(waited.is_err(), "the server went quiet before [DONE]");
-    assert!(
-        stream.take_finished().is_none(),
-        "no [DONE] has come, so nothing is finished"
-    );
     assert_eq!(
         stream.partial().expect("the stream is still reading").text,
         "one ",
-        "and what arrived is still the stream's"
+        "what arrived is still the stream's"
     );
-    assert_eq!(stream.into_partial().text, "one ");
+    let held = stream.cancelled();
+    assert!(
+        matches!(&held, Some(Cancelled::Partial(answer)) if answer.text == "one "),
+        "no [DONE] has come, so the answer is partial: {held:?}"
+    );
     Ok(())
 }
 
@@ -768,7 +788,9 @@ async fn the_stream_waiting_for_the_bodys_end_hands_over_its_whole_answer_when_d
     let server = whole_answer_then_open_body().await?;
     let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
     read_until_dropped_in_the_wait(&mut stream, &mut Recorder::default()).await;
-    let answer = stream.into_partial();
+    let answer = stream
+        .into_partial()
+        .expect("a stream that has not handed its result out has an answer");
     assert_eq!(
         (answer.text.as_str(), answer.finish.as_deref()),
         ("one two", Some("stop")),

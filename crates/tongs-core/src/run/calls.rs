@@ -19,7 +19,6 @@
 use std::sync::Arc;
 
 use super::error::RunError;
-use super::input::Stop;
 use super::repeats::{Check, Repeats};
 use super::turn::Run;
 use crate::engine::{Call, CancellationToken};
@@ -36,45 +35,108 @@ use crate::tools::{
 };
 use crate::units::{Bytes, Millis};
 
-/// What stops the rest of a turn's calls.
+/// What stops the rest of a turn's calls (the module's table).
 pub(super) enum Halt {
-    /// The rest are `not_run`; the run goes on (a rejection).
-    Turn,
-    /// The run stops: the rest are `cancelled` when it was cancelled, else `not_run`.
-    Stop(Stop),
+    /// The host rejected the call: the rest are `not_run`, and the run goes on.
+    Rejected,
+    /// The token fired, or the host withdrew the request: the rest are `cancelled`, and the run ends
+    /// [`super::Stop::Cancelled`].
+    Cancelled,
+    /// The model made the call it was told repeats: the rest are `not_run`, and the run ends
+    /// [`super::Stop::RepeatLimit`].
+    RepeatLimit,
     /// The run fails: the rest are `not_run`.
     Fail(RunError),
 }
 
-/// What a turn's calls came to.
-pub(super) struct Calls {
-    /// The last `tool` entry.
-    pub(super) last: Arc<Entry>,
-    /// Whether any call was usable: a turn with none is a slip.
-    pub(super) usable: bool,
-    /// What stopped the rest, when something did.
-    pub(super) halt: Option<Halt>,
+/// What one call came to, as the rest of its turn reads it.
+enum Outcome {
+    /// The model reads it on, and it stopped nothing.
+    Usable,
+    /// tongs could not run it (`unknown_tool`, `bad_arguments`): a slip (design §6.4), and it stopped nothing.
+    Slip,
+    /// It stopped the rest; a call that stops the rest is never a slip.
+    Halt(Halt),
 }
 
 /// One call answered.
 struct Answered {
     /// Its `tool` entry.
     entry: Arc<Entry>,
-    /// Whether it was usable: neither `unknown_tool` nor `bad_arguments`.
-    usable: bool,
-    /// What it stopped, if anything.
-    halt: Option<Halt>,
+    /// What it came to.
+    outcome: Outcome,
 }
 
 impl Answered {
     /// A call that was usable and stopped nothing.
-    const fn on(entry: Arc<Entry>) -> Self {
+    const fn usable(entry: Arc<Entry>) -> Self {
         Self {
             entry,
-            usable: true,
-            halt: None,
+            outcome: Outcome::Usable,
         }
     }
+
+    /// A call that stopped the rest with `halt`.
+    const fn halt(entry: Arc<Entry>, halt: Halt) -> Self {
+        Self {
+            entry,
+            outcome: Outcome::Halt(halt),
+        }
+    }
+}
+
+/// Where a turn's calls stand while no call has stopped the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Open {
+    /// Every call so far was a slip.
+    Slipping,
+    /// A call was usable.
+    Usable,
+}
+
+/// Where a turn's calls stand, call by call; once the last is answered, what the turn came to (design §6.2: a turn
+/// whose every call was a slip is a slip).
+pub(super) enum Answering {
+    /// No call has stopped the rest: the next call is answered on its own.
+    Open(Open),
+    /// A call stopped the rest: each later call gets `cancelled` or `not_run`, as the halt says.
+    Halted(Halt),
+}
+
+impl Open {
+    /// Where the turn stands once a call it reached came to `outcome`.
+    fn after(self, outcome: Outcome) -> Answering {
+        match outcome {
+            Outcome::Usable => Answering::Open(Self::Usable),
+            Outcome::Slip => Answering::Open(self),
+            Outcome::Halt(halt) => Answering::Halted(halt),
+        }
+    }
+}
+
+/// The calls of one answer, in order: at least one.
+pub(super) struct TurnCalls {
+    /// The first.
+    first: Call,
+    /// The rest, in order.
+    rest: std::vec::IntoIter<Call>,
+}
+
+impl TurnCalls {
+    /// `calls`, when the answer made any.
+    pub(super) fn of(calls: Vec<Call>) -> Option<Self> {
+        let mut rest = calls.into_iter();
+        let first = rest.next()?;
+        Some(Self { first, rest })
+    }
+}
+
+/// What a turn's calls came to.
+pub(super) struct Called {
+    /// The last `tool` entry.
+    pub(super) last: Arc<Entry>,
+    /// Where the turn stands after its last call.
+    pub(super) came: Answering,
 }
 
 /// A named error a call is answered with: its name, the text the model reads after the name, the text a person reads.
@@ -150,37 +212,54 @@ impl Run<'_, '_> {
     pub(super) async fn calls(
         &mut self,
         assistant: &Arc<Entry>,
-        calls: Vec<Call>,
+        calls: TurnCalls,
         cancel: &CancellationToken,
         repeats: &mut Repeats,
-    ) -> Result<Calls, RunError> {
-        let mut last = Arc::clone(assistant);
-        let mut usable = false;
-        let mut halt = None;
-        for call in calls {
-            let answered = match &halt {
-                Some(Halt::Stop(Stop::Cancelled)) => {
-                    let outcome = CallOutcome::Cancelled { took: None };
-                    let entry = self
-                        .finish(&call, ToolResult::Cancelled, outcome, false)
-                        .await?;
-                    Answered::on(entry)
-                }
-                Some(Halt::Turn | Halt::Stop(_) | Halt::Fail(_)) => {
-                    let entry = self
-                        .finish(&call, ToolResult::NotRun, CallOutcome::NotRun, false)
-                        .await?;
-                    Answered::on(entry)
-                }
-                None => self.call(assistant.id, &call, cancel, repeats).await?,
-            };
-            last = answered.entry;
-            if halt.is_none() {
-                usable |= answered.usable;
-                halt = answered.halt;
+    ) -> Result<Called, RunError> {
+        let TurnCalls { first, rest } = calls;
+        let start = Answering::Open(Open::Slipping);
+        let (mut last, mut came) = self
+            .next(assistant.id, &first, start, cancel, repeats)
+            .await?;
+        for call in rest {
+            (last, came) = self
+                .next(assistant.id, &call, came, cancel, repeats)
+                .await?;
+        }
+        Ok(Called { last, came })
+    }
+
+    /// Answers `call` in a turn that stands at `answering`, and says where the turn stands after it: on its own
+    /// while no call has stopped the rest, else as the halt says.
+    async fn next(
+        &mut self,
+        assistant: EntryId,
+        call: &Call,
+        answering: Answering,
+        cancel: &CancellationToken,
+        repeats: &mut Repeats,
+    ) -> Result<(Arc<Entry>, Answering), RunError> {
+        match answering {
+            Answering::Open(open) => {
+                let answered = self.call(assistant, call, cancel, repeats).await?;
+                Ok((answered.entry, open.after(answered.outcome)))
+            }
+            Answering::Halted(halt) => {
+                let entry = self.halted(call, &halt).await?;
+                Ok((entry, Answering::Halted(halt)))
             }
         }
-        Ok(Calls { last, usable, halt })
+    }
+
+    /// Answers a call that `halt` stopped before it ran: `cancelled` when the run was cancelled, else `not_run`.
+    async fn halted(&mut self, call: &Call, halt: &Halt) -> Result<Arc<Entry>, RunError> {
+        let (result, outcome) = match halt {
+            Halt::Cancelled => (ToolResult::Cancelled, CallOutcome::Cancelled { took: None }),
+            Halt::Rejected | Halt::RepeatLimit | Halt::Fail(_) => {
+                (ToolResult::NotRun, CallOutcome::NotRun)
+            }
+        };
+        self.finish(call, result, outcome, false).await
     }
 
     /// Answers one call: the repeat rule, the plan, the approval, then the run.
@@ -196,30 +275,23 @@ impl Run<'_, '_> {
             let entry = self
                 .finish(call, ToolResult::Cancelled, outcome, false)
                 .await?;
-            return Ok(Answered {
-                halt: Some(Halt::Stop(Stop::Cancelled)),
-                ..Answered::on(entry)
-            });
+            return Ok(Answered::halt(entry, Halt::Cancelled));
         }
         match repeats.check(call) {
             Check::Run => {}
             Check::Block => {
-                repeats.told();
                 self.ctx.events.send(Event::RepeatBlocked {
                     call: call.id.clone(),
                     tool: call.name.clone(),
                 });
                 let entry = self.failed(call, Named::repeat()?, None, false).await?;
-                return Ok(Answered::on(entry));
+                return Ok(Answered::usable(entry));
             }
             Check::Stop => {
                 let entry = self
                     .finish(call, ToolResult::NotRun, CallOutcome::NotRun, false)
                     .await?;
-                return Ok(Answered {
-                    halt: Some(Halt::Stop(Stop::RepeatLimit)),
-                    ..Answered::on(entry)
-                });
+                return Ok(Answered::halt(entry, Halt::RepeatLimit));
             }
         }
         let Some(toolbox) = self.state.tools.toolbox() else {
@@ -250,19 +322,14 @@ impl Run<'_, '_> {
                     let entry = self
                         .finish(call, ToolResult::Cancelled, outcome, false)
                         .await?;
-                    return Ok(Answered {
-                        halt: Some(Halt::Stop(Stop::Cancelled)),
-                        ..Answered::on(entry)
-                    });
+                    return Ok(Answered::halt(entry, Halt::Cancelled));
                 }
                 Asked::Failed(detail) => {
                     let entry = self
                         .finish(call, ToolResult::NotRun, CallOutcome::NotRun, false)
                         .await?;
-                    return Ok(Answered {
-                        halt: Some(Halt::Fail(RunError::ApprovalTransport { detail })),
-                        ..Answered::on(entry)
-                    });
+                    let failed = RunError::ApprovalTransport { detail };
+                    return Ok(Answered::halt(entry, Halt::Fail(failed)));
                 }
             },
         };
@@ -383,23 +450,20 @@ impl Run<'_, '_> {
                 let result = ToolResult::Output { text, exit };
                 repeats.record(call, &result);
                 let entry = self.finish(call, result, outcome, effectful).await?;
-                Ok(Answered::on(entry))
+                Ok(Answered::usable(entry))
             }
             Err(ToolError::Cancelled { .. }) => {
                 let outcome = CallOutcome::Cancelled { took: Some(took) };
                 let entry = self
                     .finish(call, ToolResult::Cancelled, outcome, effectful)
                     .await?;
-                Ok(Answered {
-                    halt: Some(Halt::Stop(Stop::Cancelled)),
-                    ..Answered::on(entry)
-                })
+                Ok(Answered::halt(entry, Halt::Cancelled))
             }
             Err(error) => {
                 let named = Named::of(&error)?;
                 repeats.record(call, &error_result(&named));
                 let entry = self.failed(call, named, Some(took), effectful).await?;
-                Ok(Answered::on(entry))
+                Ok(Answered::usable(entry))
             }
         }
     }
@@ -413,11 +477,15 @@ impl Run<'_, '_> {
         repeats: &mut Repeats,
     ) -> Result<Answered, RunError> {
         let named = Named::of(error)?;
-        let slip = matches!(
+        let outcome = if matches!(
             error,
             ToolError::UnknownTool { .. } | ToolError::BadArguments { .. }
-        );
-        if slip {
+        ) {
+            Outcome::Slip
+        } else {
+            Outcome::Usable
+        };
+        if let Outcome::Slip = outcome {
             self.ctx.events.send(Event::Slip {
                 call: call.id.clone(),
                 tool: call.name.clone(),
@@ -426,10 +494,7 @@ impl Run<'_, '_> {
         }
         repeats.record(call, &error_result(&named));
         let entry = self.failed(call, named, None, false).await?;
-        Ok(Answered {
-            usable: !slip,
-            ..Answered::on(entry)
-        })
+        Ok(Answered { entry, outcome })
     }
 
     /// Answers a call the host rejected; the turn's later calls are not run (the module's table).
@@ -446,10 +511,7 @@ impl Run<'_, '_> {
         repeats.record(call, &result);
         let outcome = CallOutcome::Rejected { why, remembered };
         let entry = self.finish(call, result, outcome, false).await?;
-        Ok(Answered {
-            halt: Some(Halt::Turn),
-            ..Answered::on(entry)
-        })
+        Ok(Answered::halt(entry, Halt::Rejected))
     }
 
     /// Writes a call's named error as its `tool` entry.
@@ -507,5 +569,48 @@ fn error_result(named: &Named) -> ToolResult {
     ToolResult::Error {
         name: named.name.clone(),
         message: named.for_model.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether the turn stands open with a usable call.
+    fn usable(stands: &Answering) -> bool {
+        matches!(stands, Answering::Open(Open::Usable))
+    }
+
+    /// Where a turn stands after two calls that came to `first` and `second`.
+    fn after_two(first: Outcome, second: Outcome) -> Answering {
+        match Open::Slipping.after(first) {
+            Answering::Open(open) => open.after(second),
+            Answering::Halted(halt) => Answering::Halted(halt),
+        }
+    }
+
+    #[test]
+    fn a_usable_call_and_a_slip_leave_the_turn_usable_in_either_order() {
+        assert!(usable(&after_two(Outcome::Slip, Outcome::Usable)));
+        assert!(usable(&after_two(Outcome::Usable, Outcome::Slip)));
+        assert!(usable(&after_two(Outcome::Usable, Outcome::Usable)));
+        assert!(matches!(
+            after_two(Outcome::Slip, Outcome::Slip),
+            Answering::Open(Open::Slipping)
+        ));
+    }
+
+    #[test]
+    fn a_halt_stops_the_turn_after_a_slip_or_a_usable_call() {
+        for first in [Outcome::Slip, Outcome::Usable] {
+            assert!(matches!(
+                after_two(first, Outcome::Halt(Halt::Rejected)),
+                Answering::Halted(Halt::Rejected)
+            ));
+        }
+        assert!(matches!(
+            Open::Slipping.after(Outcome::Halt(Halt::Cancelled)),
+            Answering::Halted(Halt::Cancelled)
+        ));
     }
 }
