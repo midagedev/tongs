@@ -74,9 +74,12 @@ fn place_saying(work: &Path, date: &str, git: Git, shell: &str) -> String {
         Git::Inside => "the work folder is inside a git repository",
         Git::Outside => "the work folder is not in a git repository",
     };
+    // 2026-12-12: the note names the folder by where it leads (on macOS a temp folder under /var is /private/var), so
+    // the expectation resolves the name the test made the same way.
+    let resolved = std::fs::canonicalize(work).unwrap_or_else(|_| work.to_path_buf());
     format!(
         "{LEAD}the work folder is {}; the system is {} {}; {shell}today is {date} (UTC); {repository}.",
-        work.display(),
+        resolved.display(),
         std::env::consts::OS,
         std::env::consts::ARCH,
     )
