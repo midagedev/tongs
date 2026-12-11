@@ -960,8 +960,12 @@ fn no_mcp_is_a_switch_of_chat_only_and_the_servers_start_by_default() {
         parse_words(&["chat", "--no-mcp=1"]).is_err(),
         "a switch takes no value: a `--no-mcp=0` is not read as `on`"
     );
-    assert!(
-        parse_words(&["run", "-p", "x", "--no-mcp"]).is_err(),
-        "`tongs run` has no tools, so it starts no server and has no flag to turn them off"
+    assert_eq!(
+        parse_words(&["run", "-p", "x", "--no-mcp"]),
+        Err(ArgError::UnknownFlag {
+            verb: Verb::Run,
+            flag: "--no-mcp".to_owned()
+        }),
+        "`tongs run` has no tools, so it starts no server and has no flag to turn them off: the flag is refused by its name"
     );
 }

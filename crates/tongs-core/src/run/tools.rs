@@ -1,13 +1,17 @@
 //! A session's tools (design §7, §7.6): the list fixed when the session starts and kept in its header as the bytes
 //! sent, the toolbox that plans, approves and runs their calls, and the "always" answers its journal holds.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
+
+use serde::Deserialize;
+use serde_json::value::RawValue;
 
 use super::harness::ToolSeat;
 use crate::entry::{EntryBody, PolicyEvent};
 use crate::ids::EntryId;
-use crate::tools::{KeyPart, Registry, ToolError, Toolbox};
+use crate::tools::{KeyPart, Registry, ToolError, ToolSpec, Toolbox};
 use crate::tree::Tree;
 use crate::wire::{ToolSpecs, write_json_str};
 use crate::workfolder::WorkFolder;
@@ -21,6 +25,12 @@ pub(crate) struct SessionTools {
     /// The names the header lists that the harness has no tool for: they stay in the bytes sent, and their calls are
     /// answered `unknown_tool`. Empty for a session made now, whose names the harness checked.
     unavailable: Vec<String>,
+    /// Every name the header lists, in its order: the tools the session was made with.
+    names: Vec<String>,
+    /// The names the header lists whose bytes there are not what the harness's tool of that name lists now (a server
+    /// described the tool differently): the model reads the header's, and the tool's own rules are the new ones. Empty
+    /// for a session made now.
+    changed: Vec<String>,
 }
 
 impl SessionTools {
@@ -39,6 +49,8 @@ impl SessionTools {
                 toolbox: None,
                 work,
                 unavailable: Vec::new(),
+                names: Vec::new(),
+                changed: Vec::new(),
             });
         };
         let Some(seat) = seat else {
@@ -54,6 +66,8 @@ impl SessionTools {
             toolbox: Some(Arc::new(seat.set.toolbox(registry, work.clone()))),
             work,
             unavailable: Vec::new(),
+            names: names.to_vec(),
+            changed: Vec::new(),
         })
     }
 
@@ -63,23 +77,30 @@ impl SessionTools {
     /// gate: a grant on another branch does not hold here. The
     /// header's bytes are sent as written; nothing is rendered again.
     pub(crate) fn opened(seat: Option<&ToolSeat>, tree: &Tree, work: WorkFolder) -> Self {
-        let names = header_names(tree);
+        let header = header_specs(tree);
+        let names: Vec<String> = header.iter().map(|(name, _)| name.clone()).collect();
         let Some(seat) = seat.filter(|_| !names.is_empty()) else {
             // No toolset here: every name the header lists is one this session cannot call.
             return Self {
                 toolbox: None,
                 work,
-                unavailable: names,
+                unavailable: names.clone(),
+                names,
+                changed: Vec::new(),
             };
         };
         let mut registry = Registry::new(seat.set.registry().subset());
         let mut unavailable = Vec::new();
+        let mut changed = Vec::new();
         // A name the harness lacks is left out: its calls are `unknown_tool`.
-        for name in &names {
+        for (name, bytes) in &header {
             let Ok(tool) = seat.set.registry().get(name) else {
                 unavailable.push(name.clone());
                 continue;
             };
+            if spec_bytes(tool.spec()) != bytes.get().as_bytes() {
+                changed.push(name.clone());
+            }
             // A header lists each name once (`listed` refused a second); one that lists a name twice keeps the first,
             // which is what refusing the second leaves.
             registry.register(Arc::clone(tool)).unwrap_or_default();
@@ -101,12 +122,24 @@ impl SessionTools {
             toolbox: Some(Arc::new(toolbox)),
             work,
             unavailable,
+            names,
+            changed,
         }
     }
 
     /// The names the session's header lists and the harness has no tool for, in the header's order.
     pub(crate) fn unavailable(&self) -> &[String] {
         &self.unavailable
+    }
+
+    /// Every name the session's header lists, in its order.
+    pub(crate) fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// The names the header lists whose bytes differ from what the harness's tool of that name lists now.
+    pub(crate) fn changed(&self) -> &[String] {
+        &self.changed
     }
 
     /// The toolbox, when the session lists tools.
@@ -149,13 +182,7 @@ impl SessionTools {
             if at > 0 {
                 out.push(b',');
             }
-            out.extend_from_slice(br#"{"type":"function","function":{"name":"#);
-            write_json_str(&mut out, spec.name().as_str());
-            out.extend_from_slice(br#","description":"#);
-            write_json_str(&mut out, spec.description());
-            out.extend_from_slice(br#","parameters":"#);
-            compact_into(&mut out, spec.schema().text());
-            out.extend_from_slice(b"}}");
+            write_spec(&mut out, spec);
         }
         out.push(b']');
         let text = String::from_utf8_lossy(&out);
@@ -169,9 +196,41 @@ impl SessionTools {
     }
 }
 
-/// The tool names of the active path's last header, in its order; empty when it lists none or its bytes do not read
-/// as a list of functions.
-fn header_names(tree: &Tree) -> Vec<String> {
+/// One tool as the header lists it: `{"type":"function","function":{"name":…,"description":…,"parameters":…}}`, the
+/// schema as its author wrote it with the whitespace between tokens left out.
+fn write_spec(out: &mut Vec<u8>, spec: &ToolSpec) {
+    out.extend_from_slice(br#"{"type":"function","function":{"name":"#);
+    write_json_str(out, spec.name().as_str());
+    out.extend_from_slice(br#","description":"#);
+    write_json_str(out, spec.description());
+    out.extend_from_slice(br#","parameters":"#);
+    compact_into(out, spec.schema().text());
+    out.extend_from_slice(b"}}");
+}
+
+/// The bytes [`write_spec`] writes for `spec`.
+fn spec_bytes(spec: &ToolSpec) -> Vec<u8> {
+    let mut out = Vec::with_capacity(256);
+    write_spec(&mut out, spec);
+    out
+}
+
+/// The name a header's tool has: its `function.name`.
+#[derive(Deserialize)]
+struct Listed<'a> {
+    #[serde(borrow)]
+    function: Function<'a>,
+}
+
+#[derive(Deserialize)]
+struct Function<'a> {
+    #[serde(borrow)]
+    name: Cow<'a, str>,
+}
+
+/// The tools of the active path's last header, in its order, each its name and the bytes of its entry; empty when the
+/// header lists none or its bytes do not read as a list of functions (an entry with no name is left out).
+fn header_specs(tree: &Tree) -> Vec<(String, Box<RawValue>)> {
     let tools = tree
         .path()
         .iter()
@@ -191,15 +250,15 @@ fn header_names(tree: &Tree) -> Vec<String> {
     let Some(Some(tools)) = tools else {
         return Vec::new();
     };
-    let Ok(serde_json::Value::Array(specs)) = serde_json::from_str(tools.as_json()) else {
+    let Ok(entries) = serde_json::from_str::<Vec<Box<RawValue>>>(tools.as_json()) else {
         return Vec::new();
     };
-    specs
-        .iter()
-        .filter_map(|spec| {
-            spec.pointer("/function/name")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
+    entries
+        .into_iter()
+        .filter_map(|bytes| {
+            let listed: Listed<'_> = serde_json::from_str(bytes.get()).ok()?;
+            let name = listed.function.name.into_owned();
+            Some((name, bytes))
         })
         .collect()
 }

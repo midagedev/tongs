@@ -9,14 +9,17 @@
 //! - The tool list is frozen where the servers are started: [`Servers::tools`] is built once and a server that dies or
 //!   announces another list later changes nothing of it (the core already ignores `list_changed`; the owner holds the one
 //!   list every session of the process is made with).
-//! - [`Servers::shutdown`] ends every running server gracefully; dropping the owner and every tool of it kills their
-//!   process groups ([`tongs_core::mcp`]'s guard), which is what a panic or an early return relies on.
-//! - [`rows`] writes the named rows a person reads (a start that failed, tools a reopened session cannot call) and the
-//!   cards `/mcp` lists.
+//! - [`Servers::shutdown_until`] ends every running server gracefully on every way out of the chat after they started, and
+//!   a signal that comes while it waits ends the wait at once; dropping the owner and every tool of it kills their process
+//!   groups ([`tongs_core::mcp`]'s guard), which is what a panic and a cut shutdown rely on.
+//! - A tool name two servers both register is offered once, for the server that comes first in the config file; the other
+//!   is left out by name ([`Servers::start_rows`], `/mcp`), and the chat starts.
+//! - [`rows`] writes the named rows a person reads (a start that failed, a tool name taken, tools a reopened session
+//!   cannot call or was not made with) and the cards `/mcp` lists.
 
 mod rows;
 mod servers;
 mod together;
 
-pub(crate) use rows::{STARTING_ERASED, starting_line};
-pub(crate) use servers::{Off, Servers, Started};
+pub(crate) use rows::{STARTING_ERASED, ending_line, starting_line};
+pub(crate) use servers::{InSession, Off, Servers, Shutdown, Started};

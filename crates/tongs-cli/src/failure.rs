@@ -94,6 +94,10 @@ pub(crate) enum Failure {
     Config(ConfigError),
     /// The session could not be made.
     Session(SessionError),
+    /// A chat's new session could not be made because its header would be longer than a store reads
+    /// ([`JournalError::HeaderTooLarge`]): the chat's tools are in it, so the MCP servers are a way out the text names, as
+    /// `tongs run`, which starts none, does not have.
+    SessionTooLarge(SessionError),
     /// The standard input or the text of `--prompt` makes no prompt to run.
     Prompt(input::Error),
     /// The project's instruction file is there and cannot be used.
@@ -123,8 +127,6 @@ pub(crate) enum Failure {
     /// A server of the config file has a name the core's MCP client refuses: the file's rule and the client's are the
     /// same rule, so this is a disagreement between them.
     McpName(McpError),
-    /// Two servers of the config file register a tool under one name.
-    McpClash(ToolError),
     /// The session `--session` names could not be opened.
     Open(SessionError),
     /// The state directory's sessions could not be listed.
@@ -344,11 +346,8 @@ impl Failure {
             | Self::OtherFolder { .. }
             | Self::FolderNotRecorded { .. }
             | Self::FirstLineTooLong { .. } => Exit::Usage,
-            // Two servers of the person's own config file whose tool names clash: a setting that does not fit, as a config
-            // file that cannot be used is.
             Self::StateDir(_)
             | Self::Key(_)
-            | Self::McpClash(_)
             | Self::CurrentDir { .. }
             | Self::NotATerminal
             | Self::DumbTerminal { .. } => Exit::Config,
@@ -384,7 +383,9 @@ impl Failure {
                 | SessionError::Busy { .. }
                 | SessionError::NoFactStore,
             ) => Exit::Internal,
-            Self::Session(SessionError::Journal(_)) | Self::List(_) => Exit::CantCreate,
+            Self::Session(SessionError::Journal(_)) | Self::SessionTooLarge(_) | Self::List(_) => {
+                Exit::CantCreate
+            }
             Self::Play(error) => match &**error {
                 PlayError::Run { error, .. } => of_run(error),
                 PlayError::Output(_) => Exit::Output,
@@ -415,14 +416,6 @@ fn mcp_name(f: &mut fmt::Formatter<'_>, error: &McpError) -> fmt::Result {
     write!(
         f,
         "internal: {error} — the config file's rule for a server's name and the MCP client's disagree; report this as a tongs defect"
-    )
-}
-
-/// The `mcp_tool_clash` refusal: two servers of the config file register one tool name.
-fn mcp_clash(f: &mut fmt::Formatter<'_>, error: &ToolError) -> fmt::Result {
-    write!(
-        f,
-        "mcp_tool_clash: two MCP servers of the config file register one tool name ({error}) — rename one of the servers under mcpServers"
     )
 }
 
@@ -520,6 +513,10 @@ impl fmt::Display for Failure {
             Self::Ids(error) => error.fmt(f),
             Self::Config(error) => error.fmt(f),
             Self::Session(error) | Self::Open(error) => error.fmt(f),
+            Self::SessionTooLarge(error) => write!(
+                f,
+                "{error}; the tools of the MCP servers are in it: start the chat with --no-mcp, or list fewer servers under mcpServers in the config file"
+            ),
             Self::List(error) => write!(f, "{error} — check the state directory (--state-dir)"),
             Self::Prompt(error) => error.fmt(f),
             Self::ProjectFile(error) => f.write_str(&error.says(project::Asker::CommandLine)),
@@ -603,7 +600,6 @@ impl fmt::Display for Failure {
             Self::Work { error, asker } => f.write_str(&inert(&work_refusal(error, *asker))),
             Self::Tools(error) => write!(f, "internal: the built-in tools could not be made: {error} — this is a defect in tongs; report it"),
             Self::McpName(error) => mcp_name(f, error),
-            Self::McpClash(error) => mcp_clash(f, error),
             Self::NotATerminal => f.write_str(
                 "not_a_terminal: tongs chat draws on a terminal, and standard input or output is not one — run it in a terminal, or use tongs run for a script",
             ),

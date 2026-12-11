@@ -430,9 +430,9 @@ pub(crate) fn approval_mcp() -> Vec<Msg> {
     s.ev(UiEvent::ApprovalRequested {
         id: 4,
         tool: "mcp__files__search".to_owned(),
-        ask: Ask::Command {
-            command: r#"{"query":"error recovery after an unclosed bracket in the lexer","paths":["src/lexer.rs","src/parser.rs","tests/recovery.rs"],"max_results":50,"include_hidden":false}"#.to_owned(),
-            folder: Some("MCP server files".to_owned()),
+        ask: Ask::Mcp {
+            server: "files".to_owned(),
+            arguments: r#"{"query":"error recovery after an unclosed bracket in the lexer","paths":["src/lexer.rs","src/parser.rs","tests/recovery.rs"],"max_results":50,"include_hidden":false}"#.to_owned(),
         },
         always: Some("search of the MCP server files".to_owned()),
     })
@@ -618,6 +618,7 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("cut_short", cut_short()),
         ("queued", queued()),
         ("tool_outcomes", tool_outcomes()),
+        ("tool_mcp", tool_mcp()),
         ("rhythm", rhythm()),
         ("usage_no_counts", usage_no_counts()),
         ("open_markers", open_markers()),
@@ -812,6 +813,25 @@ pub(crate) fn tool_outcomes() -> Vec<Msg> {
     tool(&mut s, 7, "shell", "cargo test").wait(1_600);
     s.code(KeyCode::Esc).wait(160);
     s.ended(Stop::Cancelled).wait(80);
+    s.msgs
+}
+
+/// A tool of an MCP server called with arguments longer than the row: the row names the tool and shows what the model
+/// sent, cut to the width with the mark that it is cut, as a shell call's command is; one with short arguments shows them
+/// whole.
+pub(crate) fn tool_mcp() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("find it").enter().wait(160);
+    tool(
+        &mut s,
+        1,
+        "mcp__files__search",
+        r#"{"query":"error recovery after an unclosed bracket in the lexer","paths":["src/lexer.rs","src/parser.rs"],"max_results":50}"#,
+    )
+    .wait(240);
+    finished(&mut s, 1, ToolOutcome::Done { exit: None }, Some(420)).wait(80);
+    tool(&mut s, 2, "mcp__files__stat", r#"{"path":"src/lexer.rs"}"#).wait(240);
+    finished(&mut s, 2, ToolOutcome::Done { exit: None }, Some(12)).wait(80);
     s.msgs
 }
 

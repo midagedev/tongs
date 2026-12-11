@@ -26,6 +26,7 @@ use tongs_core::tree::Tree;
 use tongs_tui::{Mono, MoveKind, Msg, SETTLE_MS, Stop, ToolOutcome, UiEvent};
 
 use super::map::{move_read_event, refusal_of, unreadable, usage_event};
+use crate::mcp::InSession;
 
 /// The transcript's messages, and the UI instant its last one was played at (the live clock starts after it).
 #[derive(Debug, Default)]
@@ -34,6 +35,9 @@ pub(crate) struct Replay {
     pub(crate) messages: Vec<Msg>,
     /// The instant of the last.
     pub(crate) end: Mono,
+    /// How the MCP tools of the session this transcript is of stand against the tools of this process: what its header
+    /// lists, for `/mcp`. `None` for a session made now, which has every one of them.
+    pub(crate) tools: Option<Box<InSession>>,
 }
 
 impl Replay {

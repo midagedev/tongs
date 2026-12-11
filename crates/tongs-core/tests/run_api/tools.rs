@@ -13,7 +13,8 @@ use tongs_core::events::{CallOutcome, Event};
 use tongs_core::run::{SessionSpec, Stop, Toolset, UserInput};
 use tongs_core::store::{Durability, Store};
 use tongs_core::tools::{
-    AllowAll, Allowance, Decision, LocalExecutor, Registry, SchemaSubset, Scripted, Toolbox,
+    AllowAll, Allowance, BoxFuture, Decision, Effect, LocalExecutor, Plan, Registry, SchemaSubset,
+    Scripted, Tool, ToolCx, ToolError, ToolOutput, ToolSpec, Toolbox,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -231,6 +232,11 @@ async fn a_reopened_session_names_the_tools_of_its_header_the_harness_lacks_in_t
         Vec::<String>::new(),
         "a session made with the tools it lists lacks none"
     );
+    assert_eq!(
+        made.tool_names().unwrap(),
+        ["read", "grep", "shell", "write"],
+        "the names it was made with, in order"
+    );
     made.prompt(typed("Hello."), CancellationToken::new())
         .await
         .unwrap();
@@ -258,6 +264,11 @@ async fn a_reopened_session_names_the_tools_of_its_header_the_harness_lacks_in_t
         ["grep", "write"],
         "the names the header lists and the harness lacks, in the header's order"
     );
+    assert_eq!(
+        opened.tool_names().unwrap(),
+        ["read", "grep", "shell", "write"],
+        "the header's names are the session's whatever the harness has"
+    );
     drop(opened); // a session is open once: the next harness opens it after this one lets go
 
     // A harness with no tools at all lacks every one of them.
@@ -268,6 +279,122 @@ async fn a_reopened_session_names_the_tools_of_its_header_the_harness_lacks_in_t
         ["read", "grep", "shell", "write"],
         "with no toolset every listed name is one the session cannot call"
     );
+    assert_eq!(
+        opened.tool_names().unwrap(),
+        ["read", "grep", "shell", "write"],
+        "and every one is still the session's"
+    );
+}
+
+/// A host tool that says its description and schema, and does nothing.
+struct Described {
+    spec: ToolSpec,
+}
+
+impl Described {
+    fn new(description: &str, schema: &str) -> Arc<Self> {
+        Arc::new(Self {
+            spec: ToolSpec::new("echo", description, schema).unwrap(),
+        })
+    }
+}
+
+impl Tool for Described {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    fn plan(&self, arguments: &str, _cx: &ToolCx) -> Result<Plan, ToolError> {
+        Ok(Plan::new(
+            self.spec.name().clone(),
+            arguments,
+            vec![Effect::Host {
+                class: "echo".to_owned(),
+            }],
+        ))
+    }
+
+    fn run<'a>(
+        &'a self,
+        _plan: Plan,
+        _cx: &'a tongs_core::tools::ToolCx,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
+        Box::pin(async { Ok(ToolOutput::new("ok".to_owned())) })
+    }
+}
+
+/// A harness whose tools are the built-in `read` and a host tool `echo` described as `echo` says.
+fn rig_with_echo(echo: Arc<Described>, store: Option<Arc<dyn Store>>) -> super::support::Rig {
+    let mut registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).unwrap();
+    registry.register(echo).unwrap();
+    let toolset = Toolset::new(
+        registry,
+        Arc::new(AllowAll),
+        Arc::new(LocalExecutor::new(TEST_GRACE)),
+    );
+    let builder = rig().toolset(toolset);
+    match store {
+        Some(store) => builder.store(store).build(vec![]),
+        None => builder.build(vec![]),
+    }
+}
+
+#[tokio::test]
+async fn a_reopened_session_names_the_tools_whose_description_or_schema_the_harness_lists_otherwise_now()
+ {
+    let dir = TempDir::new("changed");
+    let work = || WorkFolder::new([dir.path()]).unwrap();
+    let schema = r#"{"type":"object","properties":{"x":{"type":"integer"}}}"#;
+    let author = rig_with_echo(Described::new("Says ok.", schema), None);
+    let made = author
+        .harness
+        .new_session(SessionSpec::new().tools(["read", "echo"]).work(work()))
+        .await
+        .unwrap();
+    assert!(
+        made.changed_tools().unwrap().is_empty(),
+        "a session made now holds the bytes its tools list"
+    );
+    let id = made.id();
+    drop(made);
+    let store = Arc::clone(&author.store);
+
+    // The same description and schema: the header's bytes are the tool's.
+    let same = rig_with_echo(Described::new("Says ok.", schema), Some(Arc::clone(&store)));
+    let opened = same.harness.open_session_with(&id, work()).await.unwrap();
+    assert!(
+        opened.changed_tools().unwrap().is_empty(),
+        "a tool that lists what its header says is not changed"
+    );
+    drop(opened);
+
+    // Another description, and then another schema: each is one changed tool, `read` is not.
+    for (what, description, schema) in [
+        ("description", "Says hello.", schema),
+        (
+            "schema",
+            "Says ok.",
+            r#"{"type":"object","properties":{"x":{"type":"string"}}}"#,
+        ),
+    ] {
+        let other = rig_with_echo(
+            Described::new(description, schema),
+            Some(Arc::clone(&store)),
+        );
+        let opened = other.harness.open_session_with(&id, work()).await.unwrap();
+        assert_eq!(
+            opened.changed_tools().unwrap(),
+            ["echo"],
+            "a tool whose {what} is not the header's is the one changed tool"
+        );
+        assert_eq!(
+            opened.unavailable_tools().unwrap(),
+            Vec::<String>::new(),
+            "and it is still here: a call goes to it as it is now"
+        );
+        drop(opened);
+    }
 }
 
 #[tokio::test]

@@ -617,26 +617,30 @@ fn the_one_message_the_escape_cannot_write_is_one_the_composer_never_makes() {
 }
 
 #[test]
-fn the_status_line_stands_beside_the_whole_list_or_the_list_without_its_last_name_and_no_shorter_one()
- {
+fn the_status_line_stands_beside_every_form_of_the_list_and_the_list_is_what_is_cut() {
     use crate::style::{Depth, Palette, Theme};
     let offer = offer("/").expect("a bare slash offers every command");
     let forms = rows::completion_forms(&offer, "/", Palette::new(Theme::Dark, Depth::TrueColor));
     let names = Name::ALL.len();
     assert_eq!(forms.len(), names, "one form for each count of names shown");
-    let beside: Vec<bool> = forms.iter().map(|form| form.beside_status).collect();
-    let expected: Vec<bool> = (0..names).map(|cut| cut < 2).collect();
-    assert_eq!(
-        beside, expected,
-        "the whole list and the list less its last name, longest form first"
+    assert!(
+        forms.iter().all(|form| form.beside_status),
+        "every form of the list stands beside the status line: {:?}",
+        forms
+            .iter()
+            .map(|form| form.beside_status)
+            .collect::<Vec<_>>()
     );
-    // 2026-12-11: at 80 columns the list with `/edit` and the model name of the status line did not fit together, and
-    // the status line lost the model name. Derivation: `  /help  /sessions  /tree  /new  /edit  /model  …` is 49 cells,
-    // `qwen3.8-27b q4 · 44k/131k ctx` is 29, and the row keeps 2 apart: 49 + 29 + 2 = 80.
+    // 2026-12-11, re-pinned: the pins of this test before it (49, then 55, and `beside_status` true only for the whole list
+    // and the list less its last name) pinned a width and a count, not the property that matters: that the completion row
+    // costs the status line nothing. The 55 was the list less `/quit` after `/mcp` joined the table; beside the 29-cell
+    // status line it needs 55 + 29 + 2 = 86 columns, so on 80 the rule gave the status line a shorter form and the model
+    // name vanished while the person typed `/`; the earlier re-pin from 49 to 55 only made the test agree. The property is
+    // `view::tests::the_completion_row_never_costs_the_status_line_any_of_its_text`.
+    // The widths below are still read here (one form for each count, longest first), and only that they shrink.
     let widths: Vec<u16> = forms.iter().map(|form| form.line.width()).collect();
-    // Re-pinned 2026-12-11 for `/mcp` (the table's seventh name, before `/quit`): the list less its last name is
-    // `  /help  /sessions  /tree  /new  /edit  /model  /mcp  …`, the 49 cells above plus `  /mcp` (2 + 4 = 6) = 55 (seen
-    // failing at 55 before this edit). Beside the 29-cell status line it needs 55 + 29 + 2 = 86, so on 80 columns the
-    // hint row gives the status line a shorter form, as `gauge_forms` lists them.
-    assert_eq!(widths.get(1), Some(&55), "the list less its last name");
+    assert!(
+        widths.windows(2).all(|pair| pair[0] > pair[1]),
+        "each form is shorter than the one before it: {widths:?}"
+    );
 }

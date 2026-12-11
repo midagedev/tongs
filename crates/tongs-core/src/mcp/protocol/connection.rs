@@ -409,14 +409,13 @@ impl Connection {
         })
     }
 
-    /// Ends the server the way MCP's stdio transport asks: close its input, wait `grace` for it to exit, then
-    /// terminate its group, wait `grace` again, then kill it. From the start every call fails with
-    /// [`McpError::Closed`].
+    /// The first step of ending the server the way MCP's stdio transport asks: close its input and wait `grace` for it
+    /// to exit. From the start every call fails with [`McpError::Closed`]. Whether the server is gone.
     ///
     /// # Cancel safety
     ///
     /// Dropped part way, the server may still be winding down; dropping the connection kills its group.
-    pub(super) async fn shutdown(&self, grace: Duration) {
+    pub(super) async fn close_input(&self, grace: Duration) -> bool {
         // A link that died already keeps its reason; a shutdown only stops the process.
         self.shared.close(McpError::Closed {
             server: self.shared.server.clone(),
@@ -425,9 +424,16 @@ impl Connection {
         timeout(grace, self.outgoing.send(Outgoing::Close))
             .await
             .ok();
-        if timeout(grace, self.shared.until_gone()).await.is_ok() {
-            return;
-        }
+        timeout(grace, self.shared.until_gone()).await.is_ok()
+    }
+
+    /// The rest of the end, for a server that did not exit when its input was closed: terminate its group, wait `grace`
+    /// again, then kill it.
+    ///
+    /// # Cancel safety
+    ///
+    /// As [`close_input`](Self::close_input).
+    pub(super) async fn end_group(&self, grace: Duration) {
         self.shared.terminate();
         if timeout(grace, self.shared.until_gone()).await.is_ok() {
             return;

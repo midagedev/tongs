@@ -9,6 +9,7 @@ use crate::event::{
     Ask, Held, Mono, NodeId, Price, Stop, Tokens, TreeNode, TreeSnapshot, UiEvent, WaitKind,
 };
 use crate::msg::{Key, KeyCode, Msg};
+use crate::slash::{Name, Offer};
 use crate::state::{Config, commit, reduce};
 use crate::status::{Pulse, TICK_MS, ember as breathing_ember};
 use crate::style::{Depth, Palette, Theme};
@@ -857,5 +858,74 @@ fn the_narrow_header_does_not_say_what_the_tongs_hold() {
             rows(Held::Unknown),
             "whatever the tongs hold ({cols} columns)"
         );
+    }
+}
+
+/// The hint row `state` draws at `width`: the completion row of `offer`, or without one the row of keys.
+fn hint_row(state: &State, width: u16, offer: Option<&Offer>) -> String {
+    let mut buf = Buffer::new(width, 1);
+    match offer {
+        Some(offer) => draw_completion(state, &mut buf, 0, offer),
+        None => draw_hint(state, &mut buf, 0),
+    }
+    buf.row_text(0)
+}
+
+/// The status line `row` ends with: the longest form of `state`'s status line that is a suffix of it, empty when the row
+/// shows none.
+fn status_in(state: &State, row: &str) -> String {
+    gauge_forms(state)
+        .iter()
+        .map(|(form, _)| form.plain())
+        .filter(|text| row.trim_end().ends_with(text.as_str()))
+        .max_by_key(String::len)
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_completion_row_never_costs_the_status_line_any_of_its_text() {
+    // 2026-12-11: the property the earlier pins of `slash::tests` (a width of 49, then 55, and a rule that let the status
+    // line stand beside the whole list and the list less one name) did not hold: with the completion row on the screen,
+    // the status line reads what it reads without it. On 80 columns, with eight commands, the model name had vanished from
+    // the status line while the person typed `/`.
+    let mut s = state(100, Motion::Full);
+    s.model = Some("qwen3.8-27b q4".to_owned());
+    s.context = Some((Tokens(44_000), Some(Tokens(131_072))));
+    let full = gauge_forms(&s)[0].0.plain();
+    assert_eq!(
+        full, "qwen3.8-27b q4 · 44k/131k ctx",
+        "the status line the test reads"
+    );
+    // The narrowest width the plain hint row draws the whole status line at.
+    let narrowest = (1..=200)
+        .find(|width| status_in(&s, &hint_row(&s, *width, None)) == full)
+        .expect("a wide row shows the whole status line");
+    assert!(
+        narrowest <= 80,
+        "the whole status line is drawn on an 80-column row: {narrowest}"
+    );
+    let lists: Vec<Offer> = (2..=Name::ALL.len())
+        .map(|count| Offer::Names(Name::ALL[..count].to_vec()))
+        .collect();
+    for width in narrowest..=200 {
+        for offer in &lists {
+            let row = hint_row(&s, width, Some(offer));
+            assert_eq!(
+                status_in(&s, &row),
+                full,
+                "at {width} columns with {offer:?} the completion row costs the status line: {row:?}"
+            );
+        }
+    }
+    // Below that width the completion row may show more of the status line than the keys do, never less.
+    for width in 1..narrowest {
+        let without = status_in(&s, &hint_row(&s, width, None));
+        for offer in &lists {
+            let with = status_in(&s, &hint_row(&s, width, Some(offer)));
+            assert!(
+                with.len() >= without.len(),
+                "at {width} columns the completion row shows {with:?}, the keys' row {without:?}"
+            );
+        }
     }
 }

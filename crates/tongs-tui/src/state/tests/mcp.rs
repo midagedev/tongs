@@ -10,6 +10,7 @@ fn card(name: &str, state: McpState, tools: usize, list_changed: u64) -> McpCard
         name: name.to_owned(),
         state,
         tools,
+        in_session: tools,
         skipped: Vec::new(),
         list_changed,
     }
@@ -83,6 +84,25 @@ fn each_server_is_one_card_with_its_state_counts_reason_and_skipped_tools_by_nam
 }
 
 #[test]
+fn a_card_says_how_many_of_its_tools_the_open_session_has_only_when_that_is_not_all_of_them() {
+    let mut files = card("files", McpState::Running, 17, 2);
+    files.in_session = 12;
+    let listing = McpListing::Servers(vec![files, card("notes", McpState::Running, 3, 0)]);
+    let rows = answered(120, listing);
+    let text = rows.join("\n");
+    assert!(
+        rows.iter().any(|row| row.trim_end()
+            == "  files running · 17 tools · 0 skipped · 2 list_changed ignored · this session has 12"),
+        "a session made before the server listed five of its tools has twelve of them: {text}"
+    );
+    assert!(
+        rows.iter().any(|row| row.trim_end()
+            == "  notes running · 3 tools · 0 skipped · 0 list_changed ignored"),
+        "a session that has every tool says nothing of it: {text}"
+    );
+}
+
+#[test]
 fn every_row_fits_the_width_and_no_word_of_the_answer_is_cut_at_40_columns() {
     let rows = answered(40, servers());
     for row in &rows {
@@ -140,18 +160,48 @@ fn no_server_listed_says_so_and_where_they_are_configured_and_a_flag_that_turned
 
 #[test]
 fn what_a_server_wrote_never_reaches_the_screen_as_itself() {
-    let hostile = McpListing::Servers(vec![card(
-        "evil",
-        McpState::Failed {
-            why: "mcp_start_timeout: evil \u{1b}[2J\u{7}\u{202e}".to_owned(),
-        },
-        0,
-        0,
-    )]);
+    let hazard = "\u{1b}[2J\u{7}\u{202e}\u{85}";
+    // Every text of a card a server can reach: why a start failed, a skipped tool's name and reason, why a server exited.
+    let mut running = card("quirky", McpState::Running, 1, 0);
+    running.skipped = vec![SkippedTool {
+        name: format!("bad{hazard}name"),
+        why: format!("mcp_bad_tool_name: bad{hazard}name is not a tool name"),
+    }];
+    let hostile = McpListing::Servers(vec![
+        card(
+            "evil",
+            McpState::Failed {
+                why: "mcp_start_timeout: evil \u{1b}[2J\u{7}\u{202e}".to_owned(),
+            },
+            0,
+            0,
+        ),
+        running,
+        card(
+            "gone",
+            McpState::Exited {
+                why: format!("mcp_server_exited: gone {hazard}stopped"),
+            },
+            1,
+            0,
+        ),
+    ]);
     let rows = answered(80, hostile);
     assert!(
         rows.iter()
             .all(|row| !row.chars().any(crate::width::is_terminal_hazard)),
         "a control character or an override reached the transcript as itself: {rows:?}"
     );
+    let text = rows.join("\n");
+    for wanted in [
+        "evil failed",
+        "skipped bad",
+        "gone exited",
+        "mcp_server_exited: gone",
+    ] {
+        assert!(
+            text.contains(wanted),
+            "the row {wanted:?} is still there, only its hazards are not: {text}"
+        );
+    }
 }

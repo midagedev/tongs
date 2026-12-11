@@ -147,7 +147,7 @@ $ tongs config                                       # its last line says whethe
     "hosted": { "endpoint": "https://api.example.com/v1", "model": "MODEL-NAME", "key_env": "EXAMPLE_API_KEY" }
   },
   "mcpServers": {
-    "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "TOKEN_ENV": "value" } }
+    "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "LOG_LEVEL": "warn" } }
   },
   "theme": "dark",
   "reduced_motion": false,
@@ -165,7 +165,8 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 
 - **Where it is.** `--config FILE`, then `$TONGS_CONFIG`, then `$XDG_CONFIG_HOME/tongs/config.json`, then
   `$HOME/.config/tongs/config.json` (on macOS too). On Windows it is `%APPDATA%\tongs\config.json`. A file named by
-  `--config` or `$TONGS_CONFIG` must exist; a missing file at the platform's place is simply no config.
+  `--config` or `$TONGS_CONFIG` must exist; a missing file at the platform's place is simply no config. The first two
+  are taken as typed, so a relative path is read against the folder tongs was started in (not `--work`).
 - **What wins.** A flag wins over the chosen engine's field. `--engine` names the engine; with none, `default` applies,
   unless the server's address was given by hand with `--endpoint` or `$TONGS_ENDPOINT`: then no engine is chosen, so
   the default engine's model and key never ride along to an address it did not name. With `--engine NAME`,
@@ -181,9 +182,12 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   `tongs config` prints the value as `notify`.
 - **No secret in the file.** `key_env` names the environment variable that holds the key. The file's keys are checked
   strictly: an unknown key, a wrong type, a repeated key or invalid JSON is refused by its key path (or line and
-  column) with exit code 78, before the server is asked.
+  column) with exit code 78, before the server is asked. That rule is the engine's key. An MCP server's `env` (below) is
+  written in the file as values: tongs has no form yet that takes a server's variable from your environment by name, so a
+  secret a server needs is in the file in plain text if you put it there, which is your choice until there is one.
+  `tongs config` prints the names of a server's variables, never their values.
 - **`mcpServers`** lists MCP servers that speak stdio: a name, the `command` and its `args` (run without a shell), and
-  the `env` that is set for that server beside the variables a `shell` command gets. `tongs chat` starts
+  the `env` that is set for that server (written as values, see above) beside the variables a `shell` command gets. `tongs chat` starts
   them all at once before the first session, the model sees each tool as `mcp__NAME__TOOL`, and every call asks.
   A server's name is 1 to 32 of `a-z`, `0-9` and `_` (it becomes part of a tool name, so no `-`). `--no-mcp` starts
   none and says nothing; `--no-tools` starts none either. A server that fails to start is named (`mcp_start_failed`)

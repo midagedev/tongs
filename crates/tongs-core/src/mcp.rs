@@ -45,7 +45,7 @@ pub use listing::{Skipped, ToolPart};
 pub use name::{McpToolName, ServerName};
 pub use protocol::{McpStats, Revision, ServerInfo, ServerState};
 pub use rpc::Method;
-pub use server::McpServer;
+pub use server::{Lingering, McpServer};
 pub use shown::ShownArguments;
 pub use spec::ServerSpec;
 pub use text::{Capped, ListedText};

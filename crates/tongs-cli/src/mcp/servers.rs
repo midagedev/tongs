@@ -1,11 +1,12 @@
 //! [`Servers`]: the owner of the MCP servers of one process, and the two states a start can leave it in.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io;
 use std::sync::Arc;
 
-use tokio::select;
 use tongs_core::engine::CancellationToken;
-use tongs_core::mcp::{self, McpError, McpServer, ServerName, ServerSpec, ServerState};
+use tongs_core::mcp::{self, Lingering, McpError, McpServer, ServerName, ServerSpec, ServerState};
 use tongs_core::tools::{ShellEnv, Tool};
 use tongs_tui::{McpCard, McpListing, McpState, SkippedTool};
 
@@ -98,13 +99,50 @@ enum Mode {
     Listed(Vec<Entry>),
 }
 
+/// One MCP tool this process offers, and the server it is of: the server travels with the tool, so no row has to read it
+/// back out of the joined name `mcp__SERVER__tool`, which two servers' names can both make.
+struct Offer {
+    server: ServerName,
+    tool: Arc<dyn Tool>,
+}
+
+impl Offer {
+    /// The name the tool is registered under.
+    fn name(&self) -> &str {
+        self.tool.spec().name().as_str()
+    }
+}
+
+/// A tool a running server listed that this process does not offer, because the name it registers under is already one of
+/// a tool of a server that comes before it in the config file.
+struct Clash {
+    /// The server whose tool is left out.
+    server: ServerName,
+    /// The name both register under, `mcp__SERVER__tool`.
+    registered: String,
+    /// The server that has the name.
+    holder: ServerName,
+}
+
+impl Clash {
+    /// The tool's own name on its server: the registered name without its `mcp__SERVER__` head.
+    fn own_name(&self) -> &str {
+        let head = format!("mcp__{}__", self.server);
+        self.registered
+            .strip_prefix(&head)
+            .unwrap_or(&self.registered)
+    }
+}
+
 /// The servers of this process.
 pub(crate) struct Servers {
     mode: Mode,
-    /// The tools of the running servers, in the order of the servers' names and each one's own order, built once when the
-    /// servers were started and never again: the list a session's header freezes is this one for every session of the
-    /// process (`/new`, a session chosen in the list), whatever a server does afterwards.
-    tools: Vec<Arc<dyn Tool>>,
+    /// The tools of the running servers that are offered, in the order of the servers' names and each one's own order,
+    /// built once when the servers were started and never again: the list a session's header freezes is this one for
+    /// every session of the process (`/new`, a session chosen in the list), whatever a server does afterwards.
+    tools: Vec<Offer>,
+    /// The tools of running servers left out because their registered name was taken, in the order they were met.
+    clashes: Vec<Clash>,
 }
 
 impl fmt::Debug for Servers {
@@ -117,6 +155,7 @@ impl fmt::Debug for Servers {
         f.debug_struct("Servers")
             .field("mode", &mode)
             .field("tools", &self.tools.len())
+            .field("clashes", &self.clashes.len())
             .finish()
     }
 }
@@ -127,6 +166,7 @@ impl Servers {
         Self {
             mode: Mode::Off(why),
             tools: Vec::new(),
+            clashes: Vec::new(),
         }
     }
 
@@ -176,8 +216,8 @@ impl Servers {
 
     /// [`start`](Self::start) with the signals listened for: the first SIGINT cancels the starts under way (they are
     /// reported as cancelled, by name) and the command goes on without them; a second signal, or a first that is not
-    /// SIGINT, ends the command with that signal's exit. When the start and a signal are both ready the start wins: the
-    /// answer is named by rule (a biased select), not by scheduling.
+    /// SIGINT, ends the command with that signal's exit. When the start and a signal are both ready the signal wins
+    /// ([`Signals::or_exit`]): the answer is named by rule, not by scheduling.
     ///
     /// # Errors
     ///
@@ -196,49 +236,72 @@ impl Servers {
         tokio::pin!(start);
         let mut phase = Starting::Under;
         loop {
-            select! {
-                biased;
-                servers = &mut start => return servers.map(Started::Ready),
-                exit = signals.next() => match (phase, exit) {
+            match signals.or_exit(start.as_mut()).await {
+                Ok(servers) => return servers.map(Started::Ready),
+                Err(exit) => match (phase, exit) {
                     (Starting::Under, Exit::Interrupted) => {
                         cancel.cancel();
                         phase = Starting::Cancelling;
                     }
-                    (Starting::Under | Starting::Cancelling, exit) => return Ok(Started::Ended(exit)),
+                    (Starting::Under | Starting::Cancelling, exit) => {
+                        return Ok(Started::Ended(exit));
+                    }
                 },
             }
         }
     }
 
-    /// The servers `entries` with their tools gathered once.
+    /// The servers `entries` with their tools gathered once. Two servers can register one name (`a` with a tool `b__c` and
+    /// `a__b` with a tool `c` both make `mcp__a__b__c`): the tool of the server that comes first in `entries` (the config
+    /// file's order, which is the order of the names) is offered, and the other is left out and named, so one server's tool
+    /// names never stop the chat.
     fn listed(entries: Vec<Entry>) -> Self {
-        let tools = entries
-            .iter()
-            .flat_map(|entry| match &entry.outcome {
-                Outcome::Running(server) => server.tools(),
-                Outcome::Failed(_) | Outcome::Cancelled => Vec::new(),
-            })
-            .collect();
+        let mut held: BTreeMap<String, ServerName> = BTreeMap::new();
+        let mut tools = Vec::new();
+        let mut clashes = Vec::new();
+        for entry in &entries {
+            let Outcome::Running(server) = &entry.outcome else {
+                continue;
+            };
+            for tool in server.tools() {
+                let registered = tool.spec().name().as_str().to_owned();
+                if let Some(holder) = held.get(&registered) {
+                    clashes.push(Clash {
+                        server: entry.name.clone(),
+                        registered,
+                        holder: holder.clone(),
+                    });
+                } else {
+                    held.insert(registered, entry.name.clone());
+                    tools.push(Offer {
+                        server: entry.name.clone(),
+                        tool,
+                    });
+                }
+            }
+        }
         Self {
             mode: Mode::Listed(entries),
             tools,
+            clashes,
         }
     }
 
-    /// The tools of the running servers: the list every session of this process is made with. Built once at the start.
-    #[must_use]
-    pub(crate) fn tools(&self) -> &[Arc<dyn Tool>] {
-        &self.tools
+    /// The tools of the running servers that are offered: the list every session of this process is made with. Built once
+    /// at the start.
+    pub(crate) fn tools(&self) -> impl Iterator<Item = &Arc<dyn Tool>> {
+        self.tools.iter().map(|offer| &offer.tool)
     }
 
     /// The rows the chat shows before its first prompt: one for each server that did not start (a failure by its error, a
-    /// cancel by name). Nothing for a server that is running, and nothing at all for a process that started none.
+    /// cancel by name), then one for each server whose tools were left out because their names were taken. Nothing for a
+    /// server that is running with every tool offered, and nothing at all for a process that started none.
     #[must_use]
     pub(crate) fn start_rows(&self) -> Vec<String> {
         let Mode::Listed(entries) = &self.mode else {
             return Vec::new();
         };
-        entries
+        let mut out: Vec<String> = entries
             .iter()
             .filter_map(|entry| match &entry.outcome {
                 Outcome::Running(_) => None,
@@ -250,78 +313,267 @@ impl Servers {
                     },
                 )),
             })
-            .collect()
+            .collect();
+        for entry in entries {
+            let left_out: Vec<&str> = self
+                .clashes
+                .iter()
+                .filter(|clash| clash.server == entry.name)
+                .map(|clash| clash.registered.as_str())
+                .collect();
+            if !left_out.is_empty() {
+                out.push(rows::name_clash(&entry.name, &left_out));
+            }
+        }
+        out
     }
 
-    /// The rows that say which MCP tools of a reopened session are not here now: `names` are the tools its header lists
-    /// that this process has no tool for, and each row names the server they were of and why it is not here (it failed to
-    /// start, was cancelled, was left out by a flag, is not in the config file, or no longer lists the tool). A name that
-    /// is not an MCP tool's gets no row: the core answers its call `unknown_tool` as before.
+    /// The rows that say how the MCP tools of a reopened session stand against the tools this process offers: first the
+    /// ones its header lists that are not here now, each row naming the server they were of and why it is not here (it
+    /// failed to start, was cancelled, was left out by a flag, is not in the config file, or no longer lists the tool); then,
+    /// for each server, the tools it offers that the session was not made with (`mcp_tools_not_in_session`: the header is
+    /// the session's list, never made again, so the model is never offered them); then the tools whose description or schema
+    /// is not the header's (`mcp_tool_changed`). A name that is not an MCP tool's gets no row: the core answers a call to it
+    /// `unknown_tool` as before.
     #[must_use]
-    pub(crate) fn unavailable_rows(&self, names: &[String]) -> Vec<String> {
-        rows::unavailable(self, names)
+    pub(crate) fn session_rows(&self, session: &InSession) -> Vec<String> {
+        let mut out = rows::unavailable(self, &session.unavailable);
+        let Mode::Listed(entries) = &self.mode else {
+            return out;
+        };
+        for entry in entries {
+            let absent: Vec<&str> = self
+                .offered_by(&entry.name)
+                .map(Offer::name)
+                .filter(|name| !session.names.contains(*name))
+                .collect();
+            if !absent.is_empty() {
+                out.push(rows::not_in_session(&entry.name, absent.len()));
+            }
+        }
+        for entry in entries {
+            let changed: Vec<&str> = self
+                .offered_by(&entry.name)
+                .map(Offer::name)
+                .filter(|name| session.changed.contains(*name))
+                .collect();
+            if !changed.is_empty() {
+                out.push(rows::tool_changed(&entry.name, &changed));
+            }
+        }
+        out
     }
 
-    /// How `name`'s server stands here, for [`rows::unavailable`]: the longest server name of the file that `tool` is
-    /// registered under (`mcp__<server>__<tool>`), since a server name may hold `_` and `a` and `a__b` can both be listed.
+    /// The tools of `server` that are offered, in their order.
+    fn offered_by<'a>(&'a self, server: &'a ServerName) -> impl Iterator<Item = &'a Offer> {
+        self.tools
+            .iter()
+            .filter(move |offer| offer.server == *server)
+    }
+
+    /// Whose a tool that is not here is, for [`rows::unavailable`]. The header holds only the joined name
+    /// `mcp__<server>__<tool>`, which two listed servers can both make (`a` with a tool `b__c`, `a__b` with a tool `c`), so
+    /// the server is named only when one listed name is a head of it; with more than one the row names each of them and how
+    /// it stands, and never picks one.
     pub(super) fn owner_of(&self, tool: &str) -> Owner<'_> {
         match &self.mode {
             Mode::Off(why) => Owner::Off(*why),
-            Mode::Listed(entries) => entries
-                .iter()
-                .filter(|entry| tool.starts_with(&format!("mcp__{}__", entry.name)))
-                .max_by_key(|entry| entry.name.as_str().len())
-                .map_or(Owner::NotListed, |entry| Owner::Listed {
-                    name: &entry.name,
-                    how: entry.outcome.standing(),
-                }),
+            Mode::Listed(entries) => {
+                let mut heads: Vec<(&ServerName, Standing)> = entries
+                    .iter()
+                    .filter(|entry| tool.starts_with(&format!("mcp__{}__", entry.name)))
+                    .map(|entry| (&entry.name, entry.outcome.standing()))
+                    .collect();
+                match heads.len() {
+                    0 => Owner::NotListed,
+                    1 => heads
+                        .pop()
+                        .map_or(Owner::NotListed, |(name, how)| Owner::Listed { name, how }),
+                    _ => Owner::Several(heads),
+                }
+            }
         }
     }
 
-    /// What `/mcp` lists now: the state is read at the call, so a server that has exited since it started says so.
+    /// What `/mcp` lists now: the state is read at the call, so a server that has exited since it started says so. With the
+    /// tools of the session open, each card says how many of its tools that session has; without (a session made now has
+    /// every tool of this process) it says nothing of it.
     #[must_use]
-    pub(crate) fn listing(&self) -> McpListing {
+    pub(crate) fn listing(&self, session: Option<&InSession>) -> McpListing {
         match &self.mode {
             Mode::Off(why) => McpListing::Off {
                 flag: why.flag().to_owned(),
             },
-            Mode::Listed(entries) => McpListing::Servers(entries.iter().map(card).collect()),
+            Mode::Listed(entries) => McpListing::Servers(
+                entries
+                    .iter()
+                    .map(|entry| self.card(entry, session))
+                    .collect(),
+            ),
         }
     }
 
-    /// Ends every running server as MCP's stdio transport asks, all at the same time: input closed, then SIGTERM, then
-    /// SIGKILL, each after a two-second grace. A server that failed or was cancelled has nothing left to end.
+    /// One server as `/mcp` lists it, its state read now.
+    fn card(&self, entry: &Entry, session: Option<&InSession>) -> McpCard {
+        let name = entry.name.to_string();
+        match &entry.outcome {
+            Outcome::Failed(error) => McpCard {
+                name,
+                state: McpState::Failed {
+                    why: error.to_string(),
+                },
+                tools: 0,
+                in_session: 0,
+                skipped: Vec::new(),
+                list_changed: 0,
+            },
+            Outcome::Cancelled => McpCard {
+                name,
+                state: McpState::Cancelled,
+                tools: 0,
+                in_session: 0,
+                skipped: Vec::new(),
+                list_changed: 0,
+            },
+            Outcome::Running(server) => {
+                let offered = self.offered_by(&entry.name).count();
+                let in_session = session.map_or(offered, |session| {
+                    self.offered_by(&entry.name)
+                        .filter(|offer| session.names.contains(offer.name()))
+                        .count()
+                });
+                let mut skipped: Vec<SkippedTool> = server
+                    .skipped()
+                    .iter()
+                    .map(|skipped| SkippedTool {
+                        name: skipped.tool().to_owned(),
+                        why: skipped.to_string(),
+                    })
+                    .collect();
+                skipped.extend(
+                    self.clashes
+                        .iter()
+                        .filter(|clash| clash.server == entry.name)
+                        .map(|clash| SkippedTool {
+                            name: clash.own_name().to_owned(),
+                            why: rows::clash_reason(&clash.registered, &clash.holder),
+                        }),
+                );
+                McpCard {
+                    name,
+                    state: match server.state() {
+                        ServerState::Live => McpState::Running,
+                        ServerState::Dead(reason) => McpState::Exited {
+                            why: reason.to_string(),
+                        },
+                    },
+                    tools: offered,
+                    in_session,
+                    skipped,
+                    list_changed: server.stats().list_changed,
+                }
+            }
+        }
+    }
+
+    /// Ends every running server as MCP's stdio transport asks, all at the same time: the input of each is closed and it
+    /// has a grace to exit; the ones still here are then named through `waiting` (once, before the wait), and sent SIGTERM,
+    /// then SIGKILL, each after a grace. A server that failed or was cancelled has nothing left to end. Which servers
+    /// `waiting` names is decided by where the shutdown stands, the first step not having ended them, and never by how
+    /// long it has taken.
+    ///
+    /// A signal that arrives while the shutdown waits ends the wait at once ([`Signals::or_exit`]): [`Shutdown::Cut`] with
+    /// its exit. The servers still here are then ended by their drop, which kills their process groups, when the caller
+    /// lets go of this owner and every tool of it.
+    ///
+    /// # Errors
+    ///
+    /// What `waiting` returns.
     ///
     /// # Cancel safety
     ///
     /// Dropped part way, the servers still winding down are killed when this owner and every tool of it are dropped.
-    pub(crate) async fn shutdown(&self) {
+    pub(crate) async fn shutdown_until(
+        &self,
+        signals: &mut Signals,
+        waiting: impl FnOnce(&[&ServerName]) -> io::Result<()>,
+    ) -> io::Result<Shutdown> {
         let Mode::Listed(entries) = &self.mode else {
-            return;
+            return Ok(Shutdown::Finished);
         };
-        let ends = entries
+        let closings = entries
             .iter()
             .filter_map(|entry| match &entry.outcome {
-                Outcome::Running(server) => Some(server.shutdown()),
+                Outcome::Running(server) => Some(server.close_input()),
                 Outcome::Failed(_) | Outcome::Cancelled => None,
             })
             .collect();
-        together::<(), _>(ends).await;
+        let lingering: Vec<Lingering<'_>> = match signals.or_exit(together(closings)).await {
+            Ok(first) => first.into_iter().flatten().collect(),
+            Err(exit) => return Ok(Shutdown::Cut(exit)),
+        };
+        if lingering.is_empty() {
+            return Ok(Shutdown::Finished);
+        }
+        let names: Vec<&ServerName> = lingering.iter().map(Lingering::name).collect();
+        waiting(&names)?;
+        let ends = lingering.into_iter().map(Lingering::end).collect();
+        Ok(match signals.or_exit(together::<(), _>(ends)).await {
+            Ok(_) => Shutdown::Finished,
+            Err(exit) => Shutdown::Cut(exit),
+        })
+    }
+}
+
+/// How ending the servers went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shutdown {
+    /// Every server was ended, or there was none to end.
+    Finished,
+    /// A signal came while it waited: the wait stopped there, and this is the signal's exit.
+    Cut(Exit),
+}
+
+/// What a session's header says of its tools, read when the session was opened: which names it lists, which of those this
+/// process has no tool for, and which have a description or schema other than the header's.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct InSession {
+    /// Every name the header lists.
+    names: BTreeSet<String>,
+    /// The names the header lists whose bytes there are not the tool's now.
+    changed: BTreeSet<String>,
+    /// The names the header lists that this process has no tool for, in the header's order.
+    unavailable: Vec<String>,
+}
+
+impl InSession {
+    /// A session's tools as the core reports them: [`Session::tool_names`](tongs_core::run::Session::tool_names),
+    /// [`Session::changed_tools`](tongs_core::run::Session::changed_tools) and
+    /// [`Session::unavailable_tools`](tongs_core::run::Session::unavailable_tools).
+    pub(crate) fn new(names: Vec<String>, changed: Vec<String>, unavailable: Vec<String>) -> Self {
+        Self {
+            names: names.into_iter().collect(),
+            changed: changed.into_iter().collect(),
+            unavailable,
+        }
     }
 }
 
 /// Which server a tool belongs to, and how that server stands, for a row about a tool that is not here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Owner<'a> {
     /// A flag left every server out.
     Off(Off),
-    /// A server of the file.
+    /// The one server of the file whose name heads the tool's.
     Listed {
         /// Its name.
         name: &'a ServerName,
         /// How its start ended.
         how: Standing,
     },
+    /// More than one server of the file has a name that heads the tool's: it may be any of theirs, each with how its start
+    /// ended, in the order of the names.
+    Several(Vec<(&'a ServerName, Standing)>),
     /// No server of that name is in the file.
     NotListed,
 }
@@ -335,48 +587,6 @@ pub(super) enum Standing {
     Failed,
     /// Its start was cancelled.
     Cancelled,
-}
-
-/// One server as `/mcp` lists it, its state read now.
-fn card(entry: &Entry) -> McpCard {
-    let name = entry.name.to_string();
-    match &entry.outcome {
-        Outcome::Failed(error) => McpCard {
-            name,
-            state: McpState::Failed {
-                why: error.to_string(),
-            },
-            tools: 0,
-            skipped: Vec::new(),
-            list_changed: 0,
-        },
-        Outcome::Cancelled => McpCard {
-            name,
-            state: McpState::Cancelled,
-            tools: 0,
-            skipped: Vec::new(),
-            list_changed: 0,
-        },
-        Outcome::Running(server) => McpCard {
-            name,
-            state: match server.state() {
-                ServerState::Live => McpState::Running,
-                ServerState::Dead(reason) => McpState::Exited {
-                    why: reason.to_string(),
-                },
-            },
-            tools: server.tools().len(),
-            skipped: server
-                .skipped()
-                .iter()
-                .map(|skipped| SkippedTool {
-                    name: skipped.tool().to_owned(),
-                    why: skipped.to_string(),
-                })
-                .collect(),
-            list_changed: server.stats().list_changed,
-        },
-    }
 }
 
 #[cfg(test)]

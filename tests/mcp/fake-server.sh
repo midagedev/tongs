@@ -1,6 +1,7 @@
 # The fake MCP server the tests start: a POSIX `sh` script that answers tongs's lines by pattern, keeps a transcript of
 # every line it reads, and has one scripted behaviour per tool name or per `FAKE_START` mode. `$1` is the transcript's path;
-# `$1.pid` gets its pid, `$1.child` a grandchild's. `chatty` mode writes a line to stderr at its start and at each `echo` call and starts a grandchild, `gate` mode starts a grandchild and blocks the start on a read of the
+# `$1.pid` gets its pid, `$1.child` a grandchild's, and `$1.eof` is made when its input reaches the end (a server that is
+# ended by a kill never makes it, so a graceful end is told from a kill by that file). `chatty` mode writes a line to stderr at its start and at each `echo` call and starts a grandchild, `gate` mode starts a grandchild and blocks the start on a read of the
 # fifo `$FAKE_GATE`: a test that never opens the fifo for writing holds the start for as long as it wants, with no clock
 # in it.
 log=$1
@@ -80,3 +81,4 @@ while IFS= read -r line; do
     *'"name":"refuse"'*) refuse '-32602,"message":"Unknown tool"' ;;
   esac
 done
+: > "$log.eof"

@@ -1185,6 +1185,75 @@ async fn a_server_request_with_an_id_over_the_bound_is_a_protocol_error() {
 }
 
 #[tokio::test]
+async fn a_server_that_exits_when_its_input_closes_is_gone_and_leaves_no_second_step() {
+    let rig = Rig::new("close-input-polite");
+    let server = start(&rig, &[]).await;
+    let pid = rig.pid("pid");
+    assert!(
+        server.close_input().await.is_none(),
+        "the fake leaves its read loop at end of input, so the first step ended it"
+    );
+    assert!(gone(pid).await, "and it is gone");
+}
+
+#[tokio::test]
+async fn a_server_that_reads_nothing_is_still_here_after_the_first_step_and_the_second_ends_it() {
+    let rig = Rig::new("close-input-deaf");
+    let spec = rig
+        .spec(&[("FAKE_START", "deaf")])
+        .with_shutdown_grace(Millis::new(50));
+    let server = connect(&spec, &inherited(), &CancellationToken::new())
+        .await
+        .expect("the fake reads until it has answered the tool list");
+    let pid = rig.pid("pid");
+    let lingering = server
+        .close_input()
+        .await
+        .expect("the fake never reads its input again, so the first step does not end it");
+    assert_eq!(
+        lingering.name().as_str(),
+        "fake",
+        "the server that is left is named"
+    );
+    assert!(
+        kill(pid, None).is_ok(),
+        "the first step alone leaves the process running"
+    );
+    lingering.end().await;
+    assert!(
+        gone(pid).await,
+        "the second step, SIGTERM then SIGKILL, ended it"
+    );
+}
+
+#[tokio::test]
+async fn a_shutdown_waits_the_spec_s_grace_at_each_step_and_two_seconds_is_the_default() {
+    let rig = Rig::new("shutdown-grace");
+    // A grace longer than the default's, so only a shutdown that reads it can take this long: a lower bound, which a
+    // slow machine cannot break.
+    let spec = rig
+        .spec(&[("FAKE_START", "deaf")])
+        .with_shutdown_grace(Millis::new(2_500));
+    let server = connect(&spec, &inherited(), &CancellationToken::new())
+        .await
+        .expect("the fake reads until it has answered the tool list");
+    let pid = rig.pid("pid");
+    let started = Instant::now();
+    server.shutdown().await;
+    assert!(
+        started.elapsed() >= Duration::from_millis(4_800),
+        "two graces of 2.5 s passed before the kill, so the spec's grace was read: {:?}",
+        started.elapsed()
+    );
+    assert!(gone(pid).await, "the kill ended it");
+    assert_eq!(
+        ServerSpec::new(ServerName::new("x").unwrap(), "/bin/true").shutdown_grace(),
+        Millis::new(2_000),
+        "the host that sets nothing gets the protocol's two seconds"
+    );
+}
+
+#[tokio::test]
 async fn a_server_that_reads_nothing_leaves_a_call_to_its_deadline_and_a_shutdown_to_the_kill() {
     let rig = Rig::new("deaf");
     let spec = rig

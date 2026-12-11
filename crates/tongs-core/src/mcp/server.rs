@@ -12,11 +12,6 @@ use super::spec::ServerSpec;
 use super::tool::McpTool;
 use crate::tools::{Tool, ToolError, ToolName, ToolSpec};
 
-/// How long a server has to exit at each step of [`McpServer::shutdown`].
-// PIN(2026-12-10): design value, MCP's stdio shutdown ("a reasonable time"); the shell tool gives a terminated group the
-// same two seconds (design §7.5).
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
-
 /// A connected MCP server.
 ///
 /// Its tools hold the connection: the server process lives while this handle or any of its tools does, and its whole
@@ -28,6 +23,8 @@ pub struct McpServer {
     tools: Vec<Arc<dyn Tool>>,
     skipped: Vec<Skipped>,
     ready: Ready,
+    /// How long it has to exit at each step of a shutdown: the spec's.
+    grace: Duration,
 }
 
 impl McpServer {
@@ -70,6 +67,7 @@ impl McpServer {
             tools,
             skipped,
             ready,
+            grace: Duration::from_millis(spec.shutdown_grace().get()),
         }
     }
 
@@ -124,15 +122,55 @@ impl McpServer {
     }
 
     /// Ends the server as MCP's stdio transport asks: its input closed, then its process group terminated, then
-    /// killed, each step after a two-second grace. From the start every call to its tools fails with
-    /// [`McpError::Closed`](super::McpError::Closed).
+    /// killed, each step after the spec's grace (two seconds unless the spec says otherwise). From the start every call
+    /// to its tools fails with [`McpError::Closed`](super::McpError::Closed).
     ///
     /// # Cancel safety
     ///
     /// No token: a shutdown is short and bounded (at most two graces). Dropped part way, the server may still be winding
     /// down, and it is killed when the last of this handle and its tools is dropped.
     pub async fn shutdown(&self) {
-        self.ready.shutdown(SHUTDOWN_GRACE).await;
+        if let Some(lingering) = self.close_input().await {
+            lingering.end().await;
+        }
+    }
+
+    /// The first step of [`shutdown`](Self::shutdown): the server's input is closed and it has one grace to exit. `None`
+    /// when it has; else the server that is still here, which [`Lingering::end`] ends. A host that wants to say that a
+    /// shutdown is waiting calls the two steps itself, and the second only for a server the first left.
+    ///
+    /// # Cancel safety
+    ///
+    /// As [`shutdown`](Self::shutdown).
+    pub async fn close_input(&self) -> Option<Lingering<'_>> {
+        if self.ready.close_input(self.grace).await {
+            None
+        } else {
+            Some(Lingering { server: self })
+        }
+    }
+}
+
+/// A server whose input was closed and that has not exited: the way to the shutdown's second step, which only a server
+/// that is still here can be given.
+pub struct Lingering<'a> {
+    server: &'a McpServer,
+}
+
+impl Lingering<'_> {
+    /// The server's name.
+    #[must_use]
+    pub fn name(&self) -> &ServerName {
+        &self.server.name
+    }
+
+    /// The rest of the shutdown: the server's process group is terminated, then, after the grace, killed.
+    ///
+    /// # Cancel safety
+    ///
+    /// As [`McpServer::shutdown`].
+    pub async fn end(self) {
+        self.server.ready.end_group(self.server.grace).await;
     }
 }
 

@@ -111,7 +111,7 @@ use super::restore::Replay;
 use super::resume::Placement;
 use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
 use crate::exit::Exit;
-use crate::mcp::{Off, Servers};
+use crate::mcp::{InSession, Off, Servers};
 use crate::printed::Shell;
 use crate::sessions::Admitted;
 
@@ -313,6 +313,9 @@ struct Here {
     listed: Vec<Admitted>,
     /// Whether a tree was read in this session.
     read: TreeRead,
+    /// How the MCP tools of the session stand: what its header lists, for `/mcp`. `None` for a session made now, which
+    /// has every tool this process offers.
+    tools: Option<InSession>,
 }
 
 /// Whether a tree was read in the session on screen: before one is, the overlay has nothing to show.
@@ -337,6 +340,7 @@ impl Here {
             paying: None,
             listed: Vec::new(),
             read: TreeRead::Not,
+            tools: None,
         }
     }
 }
@@ -516,7 +520,7 @@ impl Controller {
     ///
     /// The header's tongs hold what `began` says: what the engine holds of the session, read when it was opened (never the list
     /// card's, which was read at Ctrl-O), as the resume card of this opening says it.
-    fn enter(&mut self, session: SessionId, replay: Replay, began: Began, at: Mono) {
+    fn enter(&mut self, session: SessionId, mut replay: Replay, began: Began, at: Mono) {
         // A new session holds nothing and shows no card; a reopened one shows its card and holds what it was read to.
         let (held, resumed) = match began {
             Began::New => (Held::Empty, false),
@@ -524,6 +528,7 @@ impl Controller {
         };
         self.current = Some(session);
         self.here = Here::new(self.home.clone());
+        self.here.tools = replay.tools.take().map(|tools| *tools);
         if let Some(Header {
             model,
             engine,
@@ -1933,7 +1938,7 @@ impl Controller {
                 Effect::SwitchTo { node } => self.go_to(node),
                 Effect::ListSessions => self.list(),
                 Effect::ListMcp => self.show(UiEvent::McpListed {
-                    listing: self.servers.listing(),
+                    listing: self.servers.listing(self.here.tools.as_ref()),
                 }),
                 Effect::OpenTree => self.tree_asked(),
                 Effect::NewSession => self.ask_for(Want::New),

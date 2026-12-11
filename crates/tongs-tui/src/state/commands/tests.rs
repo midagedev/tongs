@@ -616,12 +616,18 @@ fn the_names_are_cut_whole_with_an_ellipsis_inside_a_narrow_row() {
     type_text(&mut s, "/");
     let row = hint_row(&s);
     assert!(
-        row.chars().count() <= 40 && row.trim_end().ends_with('…'),
+        row.chars().count() <= 40 && row.contains('…'),
         "the row says it is cut and stays inside the width: {row:?}"
     );
+    // 2026-12-11, re-pinned: this pinned `  /help  /sessions  /tree  /new  …` (four names, 34 cells) and a row that ended
+    // in the `…`, which was the list taking the columns of the status line's model name: the status line stood beside the
+    // list only when it was whole or less one name, so at 40 columns the model name was dropped for one more command.
+    // The list is what is cut now and the status line is whole (`qwen-27b`, 8 cells): a form of the list and its two-cell
+    // gap must fit beside it, so 34 + 2 + 8 = 44 > 40 refuses the four names and 28 + 2 + 8 = 38 <= 40 takes three and the
+    // `…`. The names are still cut whole from the end, never mid-word.
     assert!(
-        row.starts_with("  /help  /sessions  /tree  /new  …"),
-        "names are cut whole from the end, never mid-word: {row:?}"
+        row.starts_with("  /help  /sessions  /tree  …") && row.trim_end().ends_with("qwen-27b"),
+        "names are cut whole from the end, never mid-word, and the model name stays: {row:?}"
     );
     let mut s = opened_state(40, 12);
     type_text(&mut s, "/ses");

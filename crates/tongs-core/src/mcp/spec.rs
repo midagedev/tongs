@@ -13,6 +13,10 @@ use crate::units::{Bytes, Millis};
 const DEFAULT_START_TIMEOUT: Millis = Millis::new(30_000);
 const DEFAULT_CALL_TIMEOUT: Millis = Millis::new(120_000);
 const DEFAULT_OUTPUT_CAP: Bytes = Bytes::new(30_000);
+// PIN(2026-12-10): design value, MCP's stdio shutdown ("a reasonable time"); the shell tool gives a terminated group the
+// same two seconds (design §7.5). A spec's own value exists so a test can end a server that ignores both steps in
+// milliseconds; the default is what every host gets.
+const DEFAULT_SHUTDOWN_GRACE: Millis = Millis::new(2_000);
 
 /// How to start one MCP server over stdio, and its limits.
 ///
@@ -28,11 +32,13 @@ pub struct ServerSpec {
     start_timeout: Millis,
     call_timeout: Millis,
     output_cap: Bytes,
+    shutdown_grace: Millis,
 }
 
 impl ServerSpec {
     /// A server called `name`, started as `command` with no arguments, no variables of its own, the host's working
-    /// directory, and the default limits (30 s to start, 120 s a call, 30 KB of output a call).
+    /// directory, and the default limits (30 s to start, 120 s a call, 30 KB of output a call, 2 s to end at each step
+    /// of a shutdown).
     #[must_use]
     pub fn new(name: ServerName, command: &str) -> Self {
         Self {
@@ -44,6 +50,7 @@ impl ServerSpec {
             start_timeout: DEFAULT_START_TIMEOUT,
             call_timeout: DEFAULT_CALL_TIMEOUT,
             output_cap: DEFAULT_OUTPUT_CAP,
+            shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
         }
     }
 
@@ -94,6 +101,15 @@ impl ServerSpec {
         self
     }
 
+    /// This spec with `grace` as how long the server has to exit at each step of
+    /// [`McpServer::shutdown`](super::McpServer::shutdown): after its input is closed, and after its group is
+    /// terminated.
+    #[must_use]
+    pub fn with_shutdown_grace(mut self, grace: Millis) -> Self {
+        self.shutdown_grace = grace;
+        self
+    }
+
     /// The server's name.
     #[must_use]
     pub fn name(&self) -> &ServerName {
@@ -140,5 +156,11 @@ impl ServerSpec {
     #[must_use]
     pub fn output_cap(&self) -> Bytes {
         self.output_cap
+    }
+
+    /// How long the server has to exit at each step of a shutdown.
+    #[must_use]
+    pub fn shutdown_grace(&self) -> Millis {
+        self.shutdown_grace
     }
 }

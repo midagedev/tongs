@@ -197,6 +197,11 @@ fn card_pieces(
             pieces.push((format!("{} skipped", card.skipped.len()), ash));
             pieces.push(("·".to_owned(), faint));
             pieces.push((format!("{} list_changed ignored", card.list_changed), ash));
+            // A session that was made before the server listed all of them says how many it has.
+            if card.in_session != card.tools {
+                pieces.push(("·".to_owned(), faint));
+                pieces.push((format!("this session has {}", card.in_session), ash));
+            }
         }
         McpState::Failed { .. } | McpState::Cancelled => {}
     }
@@ -212,8 +217,9 @@ fn flat(text: &str) -> String {
 pub(crate) struct Form {
     /// The form, with the row's two-column margin.
     pub(crate) line: Line,
-    /// Whether the status line may stand beside it: false for a form that is already cut to fit (more than the last name
-    /// dropped from the list), which the status line must not cost more of.
+    /// Whether the status line may stand beside it: true for every form of a list of names, which is cut to fit the status
+    /// line and not the other way round; false for the cut-down forms of one name or of a near-name hint, which the status
+    /// line must not cost more of.
     pub(crate) beside_status: bool,
 }
 
@@ -284,11 +290,13 @@ pub(crate) fn completion_forms(offer: &Offer, text: &str, palette: Palette) -> V
                     if shown < several.len() {
                         line.push_text("  …", ash);
                     }
-                    // The whole list stands beside the status line, and so does the list without its last name (the `…`
-                    // says it): one name is given up for the status line's model name, no more.
+                    // Every form of the list stands beside the status line: the list is what is cut, and the longest one
+                    // that fits beside the whole status line is drawn (`draw_completion` tries the gauge longest first
+                    // and, for each, the lists longest first), so the status line never gives up a piece of itself to the
+                    // completion row.
                     Form {
                         line,
-                        beside_status: shown + 1 >= several.len(),
+                        beside_status: true,
                     }
                 })
                 .collect(),

@@ -287,7 +287,9 @@ fn head(approval: &Approval, width: u16, palette: Palette) -> Line {
 fn head_words(approval: &Approval, palette: Palette) -> Line {
     let mut line = Line::styled(&clean(&approval.tool), palette.style(Role::Text).bold());
     match &approval.ask {
-        Ask::Command { .. } => line.push_text(" wants to run", palette.style(Role::Text)),
+        Ask::Command { .. } | Ask::Mcp { .. } => {
+            line.push_text(" wants to run", palette.style(Role::Text));
+        }
         Ask::Diff { path, diff } => {
             line.push_text(" wants to change ", palette.style(Role::Text));
             line.push_text(&clean(path), palette.style(Role::Code));
@@ -313,23 +315,38 @@ fn body_row(content: &Line, width: u16, palette: Palette) -> Line {
     line.truncated(width)
 }
 
+/// The rows of a call that is one line of text: `text` wrapped to `inner` columns after a `$`, then the folder or server
+/// it is in.
+fn command_rows(text: &str, folder: Option<&str>, inner: u16, palette: Palette) -> Vec<Line> {
+    let mut rows = Vec::new();
+    for (i, part) in wrap_words(&clean(text), inner).into_iter().enumerate() {
+        let mut line = Line::styled(if i == 0 { "$ " } else { "  " }, palette.style(Role::Faint));
+        line.push_text(&part, palette.style(Role::Code));
+        rows.push(line);
+    }
+    if let Some(folder) = folder {
+        let mut line = Line::styled("  in ", palette.style(Role::Dim));
+        line.push_text(&clean(folder), palette.style(Role::Dim));
+        rows.push(line);
+    }
+    rows
+}
+
 /// The rows of what the call would do, all of them, a command wrapped to `inner` columns; the caller keeps as many as
 /// fit.
 fn body(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
     let mut rows = Vec::new();
     match &approval.ask {
         Ask::Command { command, folder } => {
-            for (i, part) in wrap_words(&clean(command), inner).into_iter().enumerate() {
-                let mut line =
-                    Line::styled(if i == 0 { "$ " } else { "  " }, palette.style(Role::Faint));
-                line.push_text(&part, palette.style(Role::Code));
-                rows.push(line);
-            }
-            if let Some(folder) = folder {
-                let mut line = Line::styled("  in ", palette.style(Role::Dim));
-                line.push_text(&clean(folder), palette.style(Role::Dim));
-                rows.push(line);
-            }
+            rows.extend(command_rows(command, folder.as_deref(), inner, palette));
+        }
+        Ask::Mcp { server, arguments } => {
+            rows.extend(command_rows(
+                arguments,
+                Some(&format!("MCP server {server}")),
+                inner,
+                palette,
+            ));
         }
         Ask::Diff { diff, .. } => {
             for source in diff_lines(diff) {
@@ -510,6 +527,11 @@ pub(crate) fn draw_whole(approval: &Approval, top: usize, buf: &mut Buffer, pale
     );
 }
 
+/// The fewest rows between the head and the choices at which an MCP call's card keeps the words of what "always" covers
+/// while it cuts the arguments: that line, one row of the arguments and the row that counts the rest. Below it the card
+/// is as every card is: the body first, and what "always" covers only when the whole body leaves it a row.
+const ALWAYS_FIRST_ROOM: usize = 3;
+
 /// The card in `rows` rows at most: the head, as much of the body as fits (cut with a count), what "always" covers
 /// when there is room, and the choices. Fewer than three rows give the one-row form.
 pub(crate) fn approval_rows(
@@ -533,7 +555,10 @@ pub(crate) fn approval_rows(
         line
     });
     let room = usize::from(rows - 2);
-    let always_fits = always.is_some() && body.len() < room;
+    // What "always" covers is kept before the body when the call is an MCP tool's, whose "always" covers every argument
+    // the tool may be given and is on no row of the body; the body gives a row to it. The floor is `ALWAYS_FIRST_ROOM`.
+    let first = matches!(approval.ask, Ask::Mcp { .. }) && room >= ALWAYS_FIRST_ROOM;
+    let always_fits = always.is_some() && (body.len() < room || first);
     let body_room = room - usize::from(always_fits);
     if body.len() > body_room {
         let keep = body_room.saturating_sub(1);
@@ -561,22 +586,33 @@ pub(crate) fn approval_height(approval: &Approval, width: u16, palette: Palette)
     u16::try_from(body + 2).unwrap_or(u16::MAX)
 }
 
-/// The card on one row: `? shell rm -rf target [y/a/n]`.
+/// The card on one row: `? shell rm -rf target [y/a/n]`. The tag with the choices always stays: a tool name too long for
+/// the row is cut (with `…`) before the tag loses a column, and the summary is what the row has left after the whole name.
 pub(crate) fn approval_compact(approval: &Approval, width: u16, palette: Palette) -> Line {
     let mut line = Line::styled("? ", palette.style(Role::Warn));
-    line.push_text(
-        &format!("{} ", clean(&approval.tool)),
-        palette.style(Role::Text),
-    );
     let tail = if approval.always.is_some() {
         " [y/a/n]"
     } else {
         " [y/n]"
     };
-    let room = width.saturating_sub(line.width() + display_width(tail));
-    line.append(
-        &Line::styled(&clean(approval.ask.summary()), palette.style(Role::Code)).truncated(room),
-    );
+    let tag = display_width(tail);
+    let name = Line::styled(&clean(&approval.tool), palette.style(Role::Text));
+    let name_room = width.saturating_sub(line.width() + tag);
+    if name.width() > name_room {
+        line.append(&name.truncated(name_room));
+    } else {
+        line.append(&name);
+        // The space after the name and the summary take what the tag leaves; with nothing left the row is the name and the
+        // tag.
+        let room = width.saturating_sub(line.width() + 1 + tag);
+        if room > 0 {
+            line.push_text(" ", palette.style(Role::Text));
+            line.append(
+                &Line::styled(&clean(approval.ask.summary()), palette.style(Role::Code))
+                    .truncated(room),
+            );
+        }
+    }
     line.push_text(tail, palette.style(Role::Hot));
     line.truncated(width)
 }
@@ -639,6 +675,115 @@ mod tests {
                 .map(String::as_str),
             Some("╰─ y allow once   n reject"),
             "no always when the call offers none"
+        );
+    }
+
+    #[test]
+    fn an_mcp_card_that_must_cut_its_arguments_keeps_what_always_covers_and_the_floor_is_three_rows()
+     {
+        // At 40 columns the arguments wrap to six rows and `in MCP server files` is a seventh: seven rows of body.
+        let at = |rows: u16| {
+            plain(&approval_rows(
+                &mcp(LONG_ARGUMENTS, "files"),
+                rows,
+                40,
+                palette(),
+            ))
+        };
+        // Six rows: room is four between the head and the choices. The line of what an always covers takes one, an
+        // argument row gives way, and the body has three: two of its rows and the count of the five that are cut. The line
+        // is cut to the card's width, as every row is; `v` shows it whole.
+        assert_eq!(
+            at(6),
+            [
+                "╭─ mcp__files__search wants to run",
+                "│  $ {\"query\":\"error recovery after an",
+                "│    unclosed bracket in the",
+                "│  … 5 more lines · v shows all",
+                "│  a always allows search of the MCP se…",
+                "╰─ y allow once   a always   n reject",
+            ],
+        );
+        // The floor is three rows of room: the line, one row of the arguments and the count of the rest.
+        let three = at(5);
+        assert_eq!(
+            three,
+            [
+                "╭─ mcp__files__search wants to run",
+                "│  $ {\"query\":\"error recovery after an",
+                "│  … 6 more lines · v shows all",
+                "│  a always allows search of the MCP se…",
+                "╰─ y allow once   a always   n reject",
+            ],
+            "the floor keeps the line and gives the arguments one row"
+        );
+        // Below it the card is as every card is: the body first, and the line only when the whole body leaves it a row.
+        let two = at(4);
+        assert!(
+            two.iter().all(|row| !row.contains("always allows")),
+            "below the floor the body keeps the room: {two:?}"
+        );
+        assert_eq!(
+            two.len(),
+            4,
+            "the head, one body row, the count, the choices: {two:?}"
+        );
+        // A card with room for all of it shows every row of the body and then the line.
+        let whole = at(20);
+        assert!(
+            whole.iter().any(|row| row == "│    in MCP server files")
+                && whole
+                    .iter()
+                    .any(|row| row.starts_with("│  a always allows ")),
+            "a card with room shows all of it: {whole:?}"
+        );
+    }
+
+    #[test]
+    fn a_shell_card_that_must_cut_keeps_its_body_first_as_it_always_did() {
+        let long = Approval::new(
+            2,
+            "shell".to_owned(),
+            Ask::Command {
+                command:
+                    "rm -rf target && cargo build --release && cargo test --workspace --all-targets"
+                        .to_owned(),
+                folder: Some("~/src/parser".to_owned()),
+            },
+            Some("this exact command".to_owned()),
+            Mono(0),
+        );
+        let rows = plain(&approval_rows(&long, 5, 24, palette()));
+        assert!(
+            rows.iter().all(|row| !row.contains("always allows")),
+            "the line is the exact command, which the body shows: the body keeps the room, as before: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn the_one_row_card_cuts_a_long_name_and_never_the_tag_with_the_choices() {
+        for width in [20, 24, 30, 40] {
+            let row = approval_compact(&mcp(LONG_ARGUMENTS, "files"), width, palette());
+            let text = row.plain();
+            assert!(
+                row.width() <= width && text.ends_with(" [y/a/n]"),
+                "at {width} columns the tag stays: {text:?}"
+            );
+        }
+        assert_eq!(
+            approval_compact(&mcp(LONG_ARGUMENTS, "files"), 20, palette()).plain(),
+            "? mcp__file… [y/a/n]",
+            "the name is cut to what the tag leaves"
+        );
+        assert_eq!(
+            approval_compact(&command(true), 60, palette()).plain(),
+            "? shell rm -rf target && cargo build --release [y/a/n]",
+            "a short name and a summary that fits are as they were"
+        );
+        assert_eq!(
+            approval_compact(&command(true), 20, palette()).plain(),
+            "? shell rm … [y/a/n]",
+            "the summary gives way to the tag"
         );
     }
 
@@ -751,15 +896,14 @@ mod tests {
         }
     }
 
-    /// The card of a call to a tool of an MCP server, as the chat asks for it: the arguments as the model sent them where a
-    /// shell card shows its command, and the server in the place of the folder.
+    /// The card of a call to a tool of an MCP server, as the chat asks for it.
     fn mcp(arguments: &str, server: &str) -> Approval {
         Approval::new(
             4,
             "mcp__files__search".to_owned(),
-            Ask::Command {
-                command: arguments.to_owned(),
-                folder: Some(format!("MCP server {server}")),
+            Ask::Mcp {
+                server: server.to_owned(),
+                arguments: arguments.to_owned(),
             },
             Some(format!("search of the MCP server {server}")),
             Mono(0),
@@ -845,9 +989,9 @@ mod tests {
         let card = Approval::new(
             5,
             "mcp__ev\u{1b}il__x".to_owned(),
-            Ask::Command {
-                command: hostile.to_owned(),
-                folder: Some("MCP server ev\u{1b}il".to_owned()),
+            Ask::Mcp {
+                server: "ev\u{1b}il".to_owned(),
+                arguments: hostile.to_owned(),
             },
             Some("x of the MCP server ev\u{1b}il".to_owned()),
             Mono(0),

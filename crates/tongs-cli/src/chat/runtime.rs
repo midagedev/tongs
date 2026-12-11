@@ -69,7 +69,7 @@ use crate::app::project::{self, Project};
 use crate::args::{ChatArgs, ProjectFile};
 use crate::config::Resolved;
 use crate::exit::Exit;
-use crate::mcp::Servers;
+use crate::mcp::{InSession, Servers};
 use crate::sessions::Admitted;
 use crate::signals::Signals;
 
@@ -208,8 +208,8 @@ impl Saved {
 
 /// Opens the admitted session with the folders it was admitted to granted, and the transcript it replays: the same for
 /// `--session` and for a session chosen in the list. It takes no bare id and no folder of its own: the admission is the
-/// folder check and the folder that check was made against, so the two cannot differ. `servers` says which of the MCP
-/// tools the session's header lists are not here now. `engine_holds` is whether the
+/// folder check and the folder that check was made against, so the two cannot differ. `servers` says how the MCP tools
+/// the session's header lists stand against the ones here now. `engine_holds` is whether the
 /// engine may still hold what the session's journal says; the caller decides it
 /// ([`held_by_engine`](super::tree::held_by_engine)) and this only carries it into the opening's picture.
 ///
@@ -228,8 +228,16 @@ pub(crate) async fn open(
         .await?;
     let mut replay = restore::replay(session.tree()?.tree());
     // The header is the session's tool list and is never made again: an MCP tool it lists that this process has no tool
-    // for stays in it, and a call to it fails as `unknown_tool`. The person is told which, by name, after the transcript.
-    replay.say(&servers.unavailable_rows(&session.unavailable_tools()?));
+    // for stays in it, and a call to it fails as `unknown_tool`; an MCP tool this process has that it does not list is
+    // never offered to the model in it; one whose description or schema is not the header's is called as it is now. The
+    // person is told which, by server, after the transcript, and `/mcp` reads the same facts.
+    let tools = InSession::new(
+        session.tool_names()?,
+        session.changed_tools()?,
+        session.unavailable_tools()?,
+    );
+    replay.say(&servers.session_rows(&tools));
+    replay.tools = Some(Box::new(tools));
     // The opening's picture and its resume card read one price: what the engine holds of this session now, with its
     // floor gone once the chat sent the engine another session's request.
     let held = reopened_held(&session, engine_holds)?;
@@ -303,9 +311,10 @@ impl Look {
 }
 
 /// What the loop runs on.
-pub(crate) struct Live {
-    /// The signals that end the chat, listened for since before the MCP servers were started, so none falls between.
-    pub(crate) signals: Signals,
+pub(crate) struct Live<'a> {
+    /// The signals that end the chat, listened for since before the engine was connected, so none falls between. The
+    /// host lends them: it listens on after the loop, while the MCP servers are ended.
+    pub(crate) signals: &'a mut Signals,
     /// The session the prompts run in.
     pub(crate) session: Session,
     /// The approver's questions.
@@ -442,7 +451,7 @@ fn drain(events: &mut EventStream, controller: &mut Controller, now: Now) {
 ///
 /// Not meant to be dropped: `main` blocks on it. Dropped, the terminal and the input thread are given back by their
 /// guards and a run's future is dropped with its task set (the journal is repaired at the next open).
-pub(crate) async fn run(live: Live) -> (SessionId, Result<Exit, ChatError>) {
+pub(crate) async fn run(live: Live<'_>) -> (SessionId, Result<Exit, ChatError>) {
     let Live {
         signals,
         session,
@@ -469,8 +478,8 @@ pub(crate) async fn run(live: Live) -> (SessionId, Result<Exit, ChatError>) {
 
 /// What the loop reads from and acts on: the signals that end the chat, the session open (one chosen in the list takes
 /// its place), and the approver's questions.
-struct Sources {
-    signals: Signals,
+struct Sources<'a> {
+    signals: &'a mut Signals,
     session: Session,
     asks: mpsc::Receiver<Ask>,
 }
@@ -498,7 +507,7 @@ fn controller_for(
 
 /// The loop of [`run`], on the session of `sources` until one chosen in the list takes its place.
 async fn chat(
-    sources: &mut Sources,
+    sources: &mut Sources<'_>,
     look: Look,
     #[cfg(debug_assertions)] seam: Seam,
     opening: Opening,

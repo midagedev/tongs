@@ -399,9 +399,15 @@ impl Ready {
         self.0.stats()
     }
 
-    /// Ends the server: see [`McpServer::shutdown`](super::McpServer::shutdown).
-    pub(super) async fn shutdown(&self, grace: Duration) {
-        self.0.shutdown(grace).await;
+    /// The first step of ending the server: see [`McpServer::close_input`](super::McpServer::close_input). Whether the
+    /// server is gone.
+    pub(super) async fn close_input(&self, grace: Duration) -> bool {
+        self.0.close_input(grace).await
+    }
+
+    /// The last step, for a server that is not gone: see [`Lingering::end`](super::Lingering::end).
+    pub(super) async fn end_group(&self, grace: Duration) {
+        self.0.end_group(grace).await;
     }
 }
 

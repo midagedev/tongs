@@ -557,6 +557,37 @@ impl Session {
             })
     }
 
+    /// Every tool the session's header lists, in its order: the tools the session was made with, whatever this harness
+    /// has now. Empty for a session that lists none.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on.
+    pub fn tool_names(&self) -> Result<Vec<String>, SessionError> {
+        self.inner
+            .door
+            .read(|state| state.tools.names().to_vec())
+            .map_err(|Busy| SessionError::Busy {
+                session: self.inner.id,
+            })
+    }
+
+    /// The tools the header lists that this harness has too, whose bytes in the header are not what the harness's tool
+    /// of that name lists now, in the header's order: the model reads the header's description and schema (the header is
+    /// never made again) while a call goes to the tool as it is now. Empty for a session made now.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on.
+    pub fn changed_tools(&self) -> Result<Vec<String>, SessionError> {
+        self.inner
+            .door
+            .read(|state| state.tools.changed().to_vec())
+            .map_err(|Busy| SessionError::Busy {
+                session: self.inner.id,
+            })
+    }
+
     /// Repairs the journal when the last call did not finish: a run future dropped inside a write, or while a call
     /// waited for its approval or ran, left it unsettled or a call without its `tool` entry (design §3.3: the repair
     /// at the next call). Sends [`Event::JournalRepaired`] when the repair changed anything.

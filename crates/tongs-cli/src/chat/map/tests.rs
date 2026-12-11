@@ -756,12 +756,12 @@ fn an_mcp_calls_card_shows_the_arguments_the_server_will_receive_and_the_server(
             card.as_slice(),
             [UiEvent::ApprovalRequested {
                 tool,
-                ask: Ask::Command { command, folder: Some(folder) },
+                ask: Ask::Mcp { server, arguments },
                 always: Some(always),
                 ..
             }] if tool == "mcp__docs__search"
-                && command == "{\"query\":\"a  b\",\"note\":\"\\u{202e}x\"}"
-                && folder == "MCP server docs"
+                && arguments == "{\"query\":\"a  b\",\"note\":\"\\u{202e}x\"}"
+                && server == "docs"
                 && always == "search of the MCP server docs"
         ),
         "the card shows the arguments as one compact line with the hidden character as a code point, the server they go \
@@ -782,16 +782,142 @@ fn an_mcp_calls_card_cuts_long_arguments_with_the_count_of_what_it_left_out() {
     );
     let [
         UiEvent::ApprovalRequested {
-            ask: Ask::Command { command, .. },
+            ask: Ask::Mcp { arguments, .. },
             ..
         },
     ] = card.as_slice()
     else {
-        panic!("one card with a command line: {card:?}");
+        panic!("one card of an MCP call: {card:?}");
     };
     assert!(
-        command.starts_with("{\"text\":\"xxx") && command.ends_with("… 7963 more bytes"),
+        arguments.starts_with("{\"text\":\"xxx") && arguments.ends_with("… 7963 more bytes"),
         "ten thousand bytes of arguments are 2048 shown and the rest counted, never a silent cut: {}",
-        &command[command.len() - 40..]
+        &arguments[arguments.len() - 40..]
+    );
+}
+
+/// The events of an answer's call as the engine streams it: its name and its arguments, in pieces.
+fn streamed(call: &str, index: u32, registered: &str, pieces: &[&str]) -> Vec<Event> {
+    let mut events = vec![Event::CallStart {
+        index,
+        id: CallId::new(call),
+        name: tool(registered),
+    }];
+    events.extend(pieces.iter().map(|piece| Event::CallArgs {
+        index,
+        piece: Arc::from(*piece),
+    }));
+    events
+}
+
+/// The events of an MCP call once the answer is complete: its plan, then its start.
+fn run_mcp(call: &str, registered: &str) -> Vec<Event> {
+    let server = ServerName::new("docs").unwrap();
+    let own = McpToolName::new(&server, "search").unwrap();
+    vec![
+        Event::CallPlanned {
+            call: CallId::new(call),
+            tool: tool(registered),
+            effects: vec![Effect::Mcp { server, tool: own }],
+        },
+        Event::CallStarted {
+            call: CallId::new(call),
+            tool: tool(registered),
+            allowance: Allowance::Once,
+        },
+    ]
+}
+
+/// Maps every event of `events`, in order.
+fn mapped(mapper: &mut Mapper, events: impl IntoIterator<Item = Event>) -> Vec<UiEvent> {
+    events
+        .into_iter()
+        .flat_map(|event| map(mapper, &event))
+        .collect()
+}
+
+/// The detail of each row of `rows` that started a call.
+fn details(rows: &[UiEvent]) -> Vec<Option<&str>> {
+    rows.iter()
+        .filter_map(|row| {
+            let UiEvent::ToolStarted { command, .. } = row else {
+                return None;
+            };
+            Some(command.as_deref())
+        })
+        .collect()
+}
+
+#[test]
+fn an_mcp_calls_row_shows_the_arguments_the_model_streamed_bounded_as_the_card_bounds_them() {
+    let mut mapper = Mapper::new(None);
+    let started = mapped(
+        &mut mapper,
+        [
+            streamed("c1", 0, "mcp__docs__search", &["{\"query\":", "\"a  b\"}"]),
+            run_mcp("c1", "mcp__docs__search"),
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        details(&started),
+        [Some("{\"query\":\"a  b\"}")],
+        "the row's detail is the arguments as the card shows them, pieces joined"
+    );
+    // The same bound as the card's, so a row is never a page.
+    let mut mapper = Mapper::new(None);
+    let big = format!("{{\"text\":\"{}\"}}", "x".repeat(10_000));
+    let started = mapped(
+        &mut mapper,
+        [
+            streamed("c1", 0, "mcp__docs__search", &[&big]),
+            run_mcp("c1", "mcp__docs__search"),
+        ]
+        .concat(),
+    );
+    let [Some(shown)] = details(&started)[..] else {
+        panic!("one row with a detail: {started:?}");
+    };
+    assert!(
+        shown.len() < 2_100 && shown.ends_with("… 7963 more bytes"),
+        "ten thousand bytes of arguments are bounded, the rest counted: {} bytes",
+        shown.len()
+    );
+}
+
+#[test]
+fn the_arguments_of_two_calls_of_one_answer_stay_with_their_own_calls_and_a_new_turn_forgets_them()
+{
+    let mut mapper = Mapper::new(None);
+    // Both calls stream before either is planned, as an answer's calls do.
+    let rows = mapped(
+        &mut mapper,
+        [
+            streamed("c1", 0, "mcp__docs__search", &["{\"n\":", "1}"]),
+            streamed("c2", 1, "mcp__docs__search", &["{\"n\":2}"]),
+            run_mcp("c1", "mcp__docs__search"),
+            run_mcp("c2", "mcp__docs__search"),
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        details(&rows),
+        [Some("{\"n\":1}"), Some("{\"n\":2}")],
+        "each row has its own arguments"
+    );
+    // Ids repeat across turns: a call of the next answer that streamed nothing must not read the old one's.
+    map(&mut mapper, &Event::TurnStarted { turn: 2 });
+    let second = mapped(
+        &mut mapper,
+        [
+            streamed("c1", 0, "mcp__docs__search", &[]),
+            run_mcp("c1", "mcp__docs__search"),
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        details(&second),
+        [None],
+        "no arguments streamed, none shown"
     );
 }

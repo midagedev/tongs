@@ -16,8 +16,9 @@ default place). Never from the work folder (a `.mcp.json` there is not read), ne
 from a session's journal: a folder you open cannot start a program on your machine. A test starts the chat in a work folder
 that holds a `.mcp.json` and checks that nothing starts. A server gets the variables the `shell` tool gets (`PATH`, `HOME`,
 `LANG`, `LC_ALL`, `TERM`, `TMPDIR`, `USER`, where set) and the `env` of its own entry, nothing else of tongs's environment.
-Its stderr is a pipe tongs reads, so it never reaches the terminal; a start that fails may carry the last kilobyte of it in
-the error row, where control characters are drawn inert.
+A server's stderr is a pipe tongs reads, so what the server writes there never reaches the terminal; a start that fails
+may carry the last kilobyte of it in the error row, where control characters are drawn inert. That is a statement about
+the pipe: a program the server starts can open the terminal device itself and write to it, and tongs does not stop that.
 
 **When they start.** Once per process, all at the same time, after the config file is read and before the first session
 is made: the tool list is part of a session's header, so the servers' tools must be known by then. `/new` and a session
@@ -27,26 +28,47 @@ it starts no server either, and `/mcp` names the flag.
 
 **While they start.** The terminal is not taken yet, so one plain line on the screen names the servers:
 `tongs: starting MCP servers: files, notes (Ctrl-C cancels them)`, never wider than the terminal. It is erased when the
-start ends. Keys typed meanwhile wait in the terminal's input and are read when the chat takes it. The first Ctrl-C
+start ends. The terminal is not the chat's yet, so it is cooked: what is typed meanwhile is echoed after that line and
+waits in the terminal's input, and the chat reads it as keys once it opens, so it is in the composer as typed. An Enter
+among those keys arrives as a line break in the composer (`^J`), never as the key that sends, so nothing is sent without a
+look; its echo moves the cursor off the start line, which the erase then leaves on the screen with what was typed after
+it (not pinned by a test; the rest is, in `chat_pty`). The first Ctrl-C
 cancels the starts under way: each one is reported by name (`mcp_start_failed: NAME: mcp_start_cancelled: …`) and the
 chat opens without them. A second signal, and a first SIGTERM, SIGHUP or SIGQUIT, end the chat with that signal's exit; the
 servers still starting are ended first. Esc is not a cancel there: no key is read before the terminal is taken. A start
-that takes longer than the start timeout fails as `mcp_start_timeout`.
+that takes longer than the start timeout fails as `mcp_start_timeout`. A signal that comes while the chat connects to the
+engine, before any server starts, ends the chat with its exit: the signals are listened for from the first line of the
+chat's work, and the connect is one of the things a signal ends.
+
+**A tool name two servers make.** A server's tool is registered as `mcp__SERVER__TOOL`, and two servers can make one name
+(`a` with a tool `b__echo` and `a__b` with a tool `echo` both make `mcp__a__b__echo`). The tool of the server that comes
+first in the config file (the servers are read in the order of their names) is offered; the other's is left out, and
+that does not end the chat: a row before the first prompt, `mcp_name_clash: N tools of the MCP server NAME were left out
+…`, and `/mcp` lists each left-out tool as skipped with the server whose name it is. The server's other tools are
+offered. A row about a tool that is not here now never picks a server for a name more than one server could have made: it
+names each of them (see "A reopened session").
 
 **A server that fails to start.** It does not end the chat: its tools are not offered, and the transcript opens with one
 named row before the first prompt, `mcp_start_failed: NAME: <the client's error>` (name and way out included, as the table
 below words it). The other servers serve as usual.
 
 **What a call does.** Every MCP call asks, and the card shows the tool, the arguments as the model sent them, and the
-server (`in MCP server NAME`); `a` covers that one tool of that one server for the session and is kept in the journal's
-`policy` entries, so a reopened session keeps it. A control character or a bidirectional override in the arguments, a tool's
-name or a server's name is drawn as its visible symbol or U+FFFD, never as itself.
+server (`in MCP server NAME`); `a` covers that one tool of that one server for the session, whatever arguments it is given
+later, and is kept in the journal's `policy` entries, so a reopened session keeps it. The arguments the card shows are
+the head of one compact line of at most 2,048 bytes, then `… N more bytes`: a call with longer arguments is approved on
+that head, and the server gets all of them. A card that has to cut its arguments keeps the line `a always allows …`, which
+says what `a` covers: an argument row gives way to it while the card has three rows between its head and its choices, and
+below that the card is as every card is, the body first. At one row the tool's name is cut before the choices lose a
+column. After the call is allowed, its row in the transcript names the tool and shows the same arguments, cut to the width.
+A control character or a bidirectional override in the arguments, a tool's name or a server's name is drawn as its visible
+symbol or U+FFFD, never as itself.
 
 **`/mcp`.** One row for each server of the config file: its name, how it stands (`running`, `failed`, `cancelled`,
 `exited`; read when the command is typed, so a server that died says so), how many tools it offers, the tools skipped
 (each by name with the reason), and how many `list_changed` notices were ignored; a failed or exited server adds its
-reason. With no server listed it says so and that they are listed under `mcpServers` in the config file; with a flag that
-turned them off it names the flag.
+reason. In a reopened session a server that has tools this session was not made with (or has fewer of its tools) adds
+`this session has N`: the number of its tools the session's header lists. With no server listed it says so and that they
+are listed under `mcpServers` in the config file; with a flag that turned them off it names the flag.
 
 **A reopened session.** A session's header lists its tools in the order they were given, as bytes, and is never made
 again. When a session is reopened (`--continue`, `--session`, the list): the tools it lists that the harness has now are
@@ -56,20 +78,48 @@ header does not list is never offered to that session (it is not an error: `/new
 person is told which of the session's MCP tools are not here, by a named row after the transcript, one for each server:
 `mcp_tools_unavailable: N tools of the MCP server NAME are not here now (…) — <why>; a call to one fails as unknown_tool; …`,
 where the reason is that the server failed to start, that its start was cancelled, that it does not list them now, that no
-server of that name is in the config file, or that the chat was started with `--no-mcp` or `--no-tools`.
+server of that name is in the config file, or that the chat was started with `--no-mcp` or `--no-tools`. The header holds
+only the joined name, so a name that two listed servers could both have made gets one row naming each of them and how it
+stands, never one of them picked.
 
-**Ending the servers.** Every server's process group is ended on every exit path of the process but one:
+The other directions get a row as well, one for each server. A server that offers tools the session was not made with:
+`mcp_tools_not_in_session: N tools of the MCP server NAME were not part of this session when it was made — /new starts
+one that has them`. A tool the header lists whose description or schema is not what the server lists now (the bytes are
+compared one tool at a time, as the tool's spec is written into a header): `mcp_tool_changed: N tools of the MCP server
+NAME are listed differently now …`; the model keeps reading the header's text, and the server may refuse a call by its new
+rules.
+
+**Ending the servers.** Every server's process group is ended on every exit path of the process but one. One place does
+it for every way out of the chat after the servers started (`ended` in `chat.rs`): the part that can fail returns its
+result whatever it is, the servers are ended, and the result follows. Ending is two steps, each bounded by the spec's
+shutdown grace (two seconds; `ServerSpec::with_shutdown_grace` sets it, and the chat uses the default): every server's
+input is closed and each is waited for; the ones that are not gone get SIGTERM and are waited for again, then SIGKILL.
+When the first step leaves a server alive, one line on the terminal the chat gave back names it:
+`tongs: ending MCP servers: NAME (Ctrl-C ends them at once)`, decided by the state of the shutdown, never by how long it
+has taken, so a server that ends at the input's close never makes the line. The signals are still listened for through all
+of it: a signal that comes meanwhile ends the wait at once, the groups are killed as the handles are dropped, and the
+chat's exit is that signal's. A chat that ended with an error keeps the error as its exit, whatever signal comes
+during the shutdown.
 
 | Path | What ends them |
 |---|---|
-| Quit, a signal that ends the chat (SIGINT, SIGTERM, SIGHUP, SIGQUIT), or an error the chat ends with | After the loop returns, `Servers::shutdown`: each server's input is closed, then its group gets SIGTERM, then SIGKILL, each after a two-second grace. |
+| Quit, a signal that ends the chat (SIGINT, SIGTERM, SIGHUP, SIGQUIT), an error the chat ends with, or an early return after the servers started (the id seat, the tools, the harness, a session that cannot be made or opened, one another client holds) | The shutdown above. |
 | A signal while the servers start | The start is dropped, and the client kills the process group of a start that is dropped. |
-| An error before the chat runs, or a panic | The handles are dropped as the stack unwinds, and a dropped server kills its group (SIGKILL). The workspace sets no `panic = "abort"`, so a panic unwinds. |
+| A signal while the chat connects to the engine | No server exists yet. |
+| A signal while the shutdown waits | The wait ends at once; the handles are dropped, which kills each group (SIGKILL). |
+| A panic | The handles are dropped as the stack unwinds, and a dropped server kills its group (SIGKILL). The workspace sets no `panic = "abort"`, so a panic unwinds. |
 | SIGKILL of tongs, or the machine losing power | Nothing: tongs cannot run. A server learns by reading end of file on its input, and a well-behaved one exits then; one that does not keeps running. |
 
-Each path above but the last has a test that starts the fake server with a child of its own and checks that both are gone
-after tongs ended (quit, each of the four signals, a signal in the start, a panic). An error before the chat runs ends the
-servers by the same drop as a panic does, and has no test of its own.
+These paths have a test in `crates/tongs-cli/tests/chat_pty.rs` that starts the fake server (with a child of its own where
+the path kills a group) and checks that the server is gone after tongs ended: quit, each of SIGINT, SIGTERM, SIGHUP and
+SIGQUIT in a running chat, a signal in the start, a signal in the connect (no server exists then; the exit is the
+signal's), a session another client holds (an early return after the start: the server's input was closed, not the server
+killed, which the fake shows by making `NAME.log.eof` when it reads the end of its input), a server that does not end at
+its input's close (the line is on the screen, and the chat ends), a signal while that wait runs, and a panic. One path has
+none: an error the chat ends with. Its way out is the same call as a quit's (`ended` runs on whatever the loop
+returned), but no test can make the loop return an error without a terminal that fails in the middle of a chat, and the
+chat has no seam for that. The shutdown's two steps are also tested in `tongs-core` with a server that ignores its input
+and a term (`FAKE_START=deaf`), through a short grace.
 
 ## Starting a server
 
@@ -159,8 +209,10 @@ comes after is ignored and counted. Requests from the server get a JSON-RPC `-32
 roots are not offered), except `ping`, which gets an empty result.
 
 Dropping the `McpServer` and every tool of it kills the server's process group. `McpServer::shutdown` closes the
-server's input, waits up to two seconds for it to exit, then sends the group SIGTERM, waits again, and kills it. A server
-that reads nothing from its input does not hold a call past its deadline or a shutdown past its two graces.
+server's input, waits up to the spec's shutdown grace (two seconds by default) for it to exit, then sends the group
+SIGTERM, waits again, and kills it. A host that wants to say that it is waiting between the two steps calls
+`close_input` (it returns a `Lingering` for a server that is not gone) and `Lingering::end`; `shutdown` is the two in one.
+A server that reads nothing from its input does not hold a call past its deadline or a shutdown past its two graces.
 
 ## Limits
 
@@ -178,12 +230,12 @@ so a text the model reads through `for_model` is never megabytes.
 | A server request's id | 256 bytes | `mcp_protocol_error`: the server is ended. The id is echoed back byte for byte, so it is not read longer. |
 | A result's text, a refusal's message, an unreadable result's detail | the output cap (30,000 bytes) | The head and tail stay and the bytes between are counted, in the text the model reads. |
 | An unusable listed name an error quotes | 80 bytes | The head, and `… N more bytes`. |
-| The arguments an approval card shows | 2,048 bytes | The head, and `… N more bytes`. |
+| The arguments an approval card, and the call's row in the transcript, show | 2,048 bytes | The head, and `… N more bytes`. The server gets the arguments whole. |
 | The server's stderr kept | 1 KiB | The last kilobyte; the rest is read and dropped. |
 | Lines waiting for the server's input | 64 | A call waits for room until its deadline; a notification that finds no room is counted (`unsent_cancels`, `unsent_answers`). |
 | The start | 30 s | `mcp_start_timeout`: the server is ended. |
 | A call | 120 s | `mcp_call_timeout`: the call is cancelled at the server. |
-| Each step of a shutdown | 2 s | The next step: SIGTERM, then SIGKILL. |
+| Each step of a shutdown | 2 s (`ServerSpec::with_shutdown_grace`) | The next step: SIGTERM, then SIGKILL. |
 
 The tools of a server are built from at most 256 x (8 KiB + 32 KiB) = 10 MiB of text, so what the start does after its
 last wait is bounded work, and the duplicate-name check is a set.

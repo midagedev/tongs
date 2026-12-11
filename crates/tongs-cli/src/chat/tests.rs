@@ -63,3 +63,34 @@ fn a_folder_the_person_named_is_repeated_by_the_exit_hint_and_the_current_direct
         "the hint repeats the folder that was granted"
     );
 }
+
+#[test]
+fn a_header_too_large_for_a_store_is_the_chats_own_refusal_and_no_other_session_failure_is() {
+    use tongs_core::ids::SessionId;
+    use tongs_core::journal::JournalError;
+    use tongs_core::run::SessionError;
+    use tongs_core::units::Bytes;
+
+    use super::new_session_failure;
+    use crate::failure::Failure;
+
+    let session = SessionId::from_bytes([7; 16]);
+    let too_large = SessionError::Journal(JournalError::HeaderTooLarge {
+        session,
+        size: Bytes::new(20_000_000),
+        bound: Bytes::new(16_777_216),
+        system: Bytes::new(1_000),
+        tools: Bytes::new(19_990_000),
+    });
+    assert!(
+        matches!(new_session_failure(too_large), Failure::SessionTooLarge(_)),
+        "the tools of the MCP servers are in the header, so the way out through them is the chat's to name"
+    );
+    assert!(
+        matches!(
+            new_session_failure(SessionError::Busy { session }),
+            Failure::Session(SessionError::Busy { .. })
+        ),
+        "any other failure is the session's, as before"
+    );
+}

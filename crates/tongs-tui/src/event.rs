@@ -198,6 +198,14 @@ pub enum Ask {
         /// The folder it runs in, as the person would type it.
         folder: Option<String>,
     },
+    /// Call a tool of an MCP server. An "always" answer covers the tool of that server whatever arguments it is given, so
+    /// the card keeps the words that say so in view when it must cut what it shows.
+    Mcp {
+        /// The server's name.
+        server: String,
+        /// The arguments the model sent, as the card shows them (one line; the host made them safe to read).
+        arguments: String,
+    },
     /// Change a file.
     Diff {
         /// The file, relative to the work folder.
@@ -213,11 +221,12 @@ pub enum Ask {
 }
 
 impl Ask {
-    /// The ask in one line: the command, the path, or the summary.
+    /// The ask in one line: the command, the arguments, the path, or the summary.
     #[must_use]
     pub fn summary(&self) -> &str {
         match self {
             Ask::Command { command, .. } => command,
+            Ask::Mcp { arguments, .. } => arguments,
             Ask::Diff { path, .. } => path,
             Ask::Other { summary } => summary,
         }
@@ -334,6 +343,9 @@ pub struct McpCard {
     pub state: McpState,
     /// How many of its tools the chat offers; none for a server that did not start.
     pub tools: usize,
+    /// How many of those the session open now has: its header lists them, and a session made before the server listed
+    /// them never offers the model the rest. The same as `tools` for a session made now.
+    pub in_session: usize,
     /// The tools it listed that the chat does not offer.
     pub skipped: Vec<SkippedTool>,
     /// How many `notifications/tools/list_changed` it sent: counted, and never applied.
@@ -449,7 +461,7 @@ pub enum UiEvent {
         id: u64,
         /// The tool's name.
         name: String,
-        /// The shell command, for a shell call.
+        /// The shell command, for a shell call; the arguments, for a call of an MCP tool.
         command: Option<String>,
     },
     /// A tool call ends.

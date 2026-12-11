@@ -10,9 +10,10 @@ use tongs_core::engine::{EngineError, ServerError};
 use tongs_core::entry::{HeadName, Kind, NameError};
 use tongs_core::facts::ReuseModel;
 use tongs_core::ids::{EntryId, IdsError, SessionId};
+use tongs_core::journal::JournalError;
 use tongs_core::run::{ConfigError, RunError, SessionError, Stop};
 use tongs_core::tools::ToolError;
-use tongs_core::units::Millis;
+use tongs_core::units::{Bytes, Millis};
 use tongs_core::workfolder::{RootFault, WorkFolderError};
 
 use super::{Asker, Failure, KeyError, attributed, of_engine, of_status, with_flag};
@@ -287,7 +288,19 @@ fn session_failures() -> Vec<(Failure, Exit)> {
             })),
             Exit::Internal,
         ),
+        (Failure::SessionTooLarge(too_large()), Exit::CantCreate),
     ]
+}
+
+/// The refusal of a header longer than a store reads.
+fn too_large() -> SessionError {
+    SessionError::Journal(JournalError::HeaderTooLarge {
+        session: session(),
+        size: Bytes::new(70_000),
+        bound: Bytes::new(65_536),
+        system: Bytes::new(1_000),
+        tools: Bytes::new(68_000),
+    })
 }
 
 /// The failures of the harness and of a run, and of the output.
@@ -544,6 +557,24 @@ fn every_failure_reads_name_what_dash_next_step_on_one_line() {
         );
         assert!(rest.contains(" — "), "{text}: a next step follows the dash");
     }
+}
+
+#[test]
+fn a_chat_session_too_large_for_its_header_names_the_mcp_servers_as_a_way_out_and_a_run_does_not() {
+    let chat = Failure::SessionTooLarge(too_large()).to_string();
+    assert!(
+        chat.starts_with("header_too_large: ")
+            && chat.contains("--no-mcp")
+            && chat.contains("mcpServers in the config file"),
+        "the chat's tools are in the header: {chat}"
+    );
+    let run = Failure::Session(too_large()).to_string();
+    assert!(
+        run.starts_with("header_too_large: ")
+            && !run.contains("--no-mcp")
+            && !run.contains("mcpServers"),
+        "`tongs run` starts no MCP server, so the way out is not its own: {run}"
+    );
 }
 
 #[test]

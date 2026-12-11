@@ -65,7 +65,7 @@ fn a_process_that_started_none_says_nothing_at_the_start() {
 #[test]
 fn the_tool_list_is_the_one_gathered_when_the_servers_started_and_a_failed_server_has_none() {
     assert!(
-        two_that_did_not_start().tools().is_empty(),
+        two_that_did_not_start().tools().next().is_none(),
         "a failed or cancelled server offers no tool"
     );
 }
@@ -73,23 +73,23 @@ fn the_tool_list_is_the_one_gathered_when_the_servers_started_and_a_failed_serve
 #[test]
 fn the_listing_says_each_server_by_state_and_a_flag_by_its_name() {
     assert_eq!(
-        Servers::off(Off::NoMcp).listing(),
+        Servers::off(Off::NoMcp).listing(None),
         McpListing::Off {
             flag: "--no-mcp".to_owned()
         }
     );
     assert_eq!(
-        Servers::off(Off::NoTools).listing(),
+        Servers::off(Off::NoTools).listing(None),
         McpListing::Off {
             flag: "--no-tools".to_owned()
         }
     );
     assert_eq!(
-        Servers::listed(Vec::new()).listing(),
+        Servers::listed(Vec::new()).listing(None),
         McpListing::Servers(Vec::new()),
         "none listed is an empty list, which the UI words with where they are configured"
     );
-    let McpListing::Servers(cards) = two_that_did_not_start().listing() else {
+    let McpListing::Servers(cards) = two_that_did_not_start().listing(None) else {
         panic!("two servers are listed");
     };
     let states: Vec<(&str, &McpState)> = cards
@@ -118,39 +118,52 @@ fn the_listing_says_each_server_by_state_and_a_flag_by_its_name() {
 }
 
 #[test]
-fn a_tool_belongs_to_the_longest_server_name_that_prefixes_it() {
+fn a_tool_named_by_two_servers_heads_is_never_given_to_one_of_them() {
     let servers = Servers::listed(vec![
         entry("a", Outcome::Cancelled),
         entry("a__b", Outcome::Failed(spawn_failed("a__b"))),
     ]);
-    let owned = |tool: &str| match servers.owner_of(tool) {
-        Owner::Listed { name, how } => Some((name.to_string(), how)),
-        Owner::Off(_) | Owner::NotListed => None,
-    };
+    // 2026-12-11: the header holds the joined name only. `mcp__a__b__read` is the tool `b__read` of `a` and the tool `read`
+    // of `a__b`; the owner used to be the longer head, which a row then named as the server that had lost the tool when it
+    // may have been the other. Both are named now, each with how it stands.
     assert_eq!(
-        owned("mcp__a__b__read"),
-        Some(("a__b".to_owned(), Standing::Failed)),
-        "`a__b` and `a` both prefix it; the longer one is the server"
+        servers.owner_of("mcp__a__b__read"),
+        Owner::Several(vec![
+            (&name("a"), Standing::Cancelled),
+            (&name("a__b"), Standing::Failed),
+        ]),
+        "`a__b` and `a` both head it, and the order of the names is the config file's"
     );
-    assert_eq!(
-        owned("mcp__a__read"),
-        Some(("a".to_owned(), Standing::Cancelled))
+    assert!(
+        matches!(
+            servers.owner_of("mcp__a__read"),
+            Owner::Listed { name, how: Standing::Cancelled } if name.as_str() == "a"
+        ),
+        "one head only: that server"
     );
     assert_eq!(
         servers.owner_of("mcp__other__read"),
         Owner::NotListed,
         "a server the file does not list"
     );
+    let rows = rows_for(&servers, &["mcp__a__b__read"]);
+    assert_eq!(rows.len(), 1, "one row for the one name: {rows:?}");
+    assert!(
+        rows[0].contains("the servers a (its start was cancelled), a__b (it failed to start)")
+            && rows[0].contains("(mcp__a__b__read)")
+            && rows[0].contains("cannot say whose"),
+        "the row names each server it may be of, with its standing: {}",
+        rows[0]
+    );
 }
 
 /// The row text, for the tests of what each owner says.
 fn rows_for(servers: &Servers, names: &[&str]) -> Vec<String> {
-    servers.unavailable_rows(
-        &names
-            .iter()
-            .map(|name| (*name).to_owned())
-            .collect::<Vec<_>>(),
-    )
+    servers.session_rows(&InSession::new(
+        Vec::new(),
+        Vec::new(),
+        names.iter().map(|name| (*name).to_owned()).collect(),
+    ))
 }
 
 #[test]
@@ -273,7 +286,6 @@ async fn a_program_that_is_not_there_is_a_failed_start_by_name_and_the_others_ar
         "{}",
         rows[1]
     );
-    servers.shutdown().await;
 }
 
 #[tokio::test]

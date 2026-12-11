@@ -40,7 +40,8 @@ fails by name when one of them disagrees with it.
     chat on that word is printed.
 - `/mcp` lists one row for each server of the config file: its name, its state (`running`, `failed`, `cancelled` or
   `exited`, read when the command is typed), its tool count, the tools skipped by name with the reason, and how many
-  `list_changed` notices were ignored; a failed or exited server adds its reason. With no server listed it says so and
+  `list_changed` notices were ignored; a failed or exited server adds its reason, and in a reopened session a server
+  whose tools the session's header does not all list adds `this session has N`. With no server listed it says so and
   where they are configured, and with `--no-mcp` or `--no-tools` it names the flag. Nothing is sent to the model or
   journaled (`docs/mcp.md`).
 - `/quit` ends the chat as Ctrl-D does on an empty composer, including the line that names the command which opens the

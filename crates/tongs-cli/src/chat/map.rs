@@ -5,7 +5,9 @@
 //! file a `write` or `edit` call would change, when its approval is asked (the core waits for the decision, so it is the
 //! file the call would change), for the card's diff; the reader is a field, so a test gives its own. It keeps only what
 //! the events themselves name later by reference: the calls of the run, so a `CallFinished` can name the row its
-//! `CallStarted` opened, and the size of an approved file change for that row.
+//! `CallStarted` opened, the size of an approved file change for that row, and the arguments an answer's calls streamed in,
+//! until the call is planned: an MCP call's row shows them (as [`ShownArguments`] writes them), so a call that runs after
+//! an "always" still has its arguments on the screen.
 //!
 //! A core turn is one request; a UI turn is the run that answers one message. So each request's end is a `Usage` (the
 //! UI counts them and draws one meter a run), and the run's end is the one `TurnEnded` (or the refusal row that ends
@@ -68,10 +70,21 @@ struct Call {
     ui: u64,
     /// The tool's name.
     tool: String,
-    /// What its row shows beside the tool: the command, or the first path it names.
+    /// What its row shows beside the tool: the command, the first path it names, or an MCP call's arguments.
     detail: Option<String>,
     /// Its row is open (`ToolStarted` was sent).
     started: bool,
+}
+
+/// A call of the answer that is streaming in: the arguments its pieces made so far, kept until the call is planned.
+#[derive(Debug)]
+struct Streaming {
+    /// The call's index in the answer, which its pieces name.
+    index: u32,
+    /// The id the server gave it.
+    id: CallId,
+    /// The arguments, as sent.
+    arguments: String,
 }
 
 /// The mapping and the little it remembers.
@@ -79,6 +92,9 @@ struct Call {
 pub(crate) struct Mapper {
     /// The calls planned and not yet finished, in order.
     calls: Vec<Call>,
+    /// The calls of the answer being streamed, with their arguments so far; emptied when the next turn starts, so a call
+    /// that was never planned (a slip) leaves nothing behind.
+    streaming: Vec<Streaming>,
     /// The UI id the next call gets.
     next: u64,
     /// The person's home folder, which a folder on an approval card is written under as `~`.
@@ -97,6 +113,7 @@ impl Mapper {
     pub(crate) const fn reading(home: Option<String>, read: Reader) -> Self {
         Self {
             calls: Vec::new(),
+            streaming: Vec::new(),
             next: 0,
             home,
             read,
@@ -117,7 +134,20 @@ impl Mapper {
     /// Appends the UI events `event` means to `out`.
     pub(crate) fn map(&mut self, event: &Event, now: Now, out: &mut Vec<UiEvent>) {
         match event {
-            Event::TurnStarted { .. } => out.push(UiEvent::TurnStarted),
+            Event::TurnStarted { .. } => {
+                self.streaming.clear();
+                out.push(UiEvent::TurnStarted);
+            }
+            Event::CallStart { index, id, .. } => self.streaming.push(Streaming {
+                index: *index,
+                id: id.clone(),
+                arguments: String::new(),
+            }),
+            Event::CallArgs { index, piece } => {
+                if let Some(call) = self.streaming.iter_mut().rev().find(|call| call.index == *index) {
+                    call.arguments.push_str(piece);
+                }
+            }
             Event::Waiting { wait, since } => {
                 if let Some(kind) = self.wait_kind(wait) {
                     out.push(UiEvent::Wait {
@@ -212,8 +242,6 @@ impl Mapper {
             }),
             // A branch or a switch changes the tree, which the mapper does not hold.
             Event::RunStarted { .. }
-            | Event::CallStart { .. }
-            | Event::CallArgs { .. }
             | Event::Slip { .. }
             | Event::RepeatBlocked { .. }
             | Event::JournalRepaired { .. }
@@ -242,12 +270,25 @@ impl Mapper {
             | Effect::Host { .. }
             | Effect::Mcp { .. } => None,
         });
+        // An MCP call's row shows the arguments the model sent, the one thing about the call the row has no other word for,
+        // bounded as the approval card bounds them. A call that streamed none shows none.
+        let arguments = effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Mcp { .. }))
+            .then(|| {
+                self.streaming
+                    .iter()
+                    .find(|streamed| &streamed.id == call)
+                    .map(|streamed| ShownArguments::new(&streamed.arguments).to_string())
+            })
+            .flatten()
+            .filter(|shown| !shown.is_empty());
         let ui = self.fresh();
         self.calls.push(Call {
             core: call.clone(),
             ui,
             tool: tool.to_owned(),
-            detail: command.or(path),
+            detail: command.or(path).or(arguments),
             started: false,
         });
     }
@@ -346,12 +387,16 @@ fn approval(
     home: Option<&str>,
 ) -> UiEvent {
     let process = request.effects().iter().find_map(|effect| match effect {
-        Effect::Process { command, cwd } => Some((command.clone(), folder(cwd, home))),
-        // What the server will be sent, where a shell card shows its command; the folder line names the server.
-        Effect::Mcp { server, .. } => Some((
-            ShownArguments::new(request.arguments()).to_string(),
-            format!("MCP server {server}"),
-        )),
+        Effect::Process { command, cwd } => Some(Ask::Command {
+            command: command.clone(),
+            folder: Some(folder(cwd, home)),
+        }),
+        // What the server will be sent, where a shell card shows its command; the card names the server, and keeps what
+        // "always" covers in view where it must cut the arguments.
+        Effect::Mcp { server, .. } => Some(Ask::Mcp {
+            server: server.to_string(),
+            arguments: ShownArguments::new(request.arguments()).to_string(),
+        }),
         Effect::Read(_)
         | Effect::Write(_)
         | Effect::Move { .. }
@@ -359,10 +404,7 @@ fn approval(
         | Effect::Host { .. } => None,
     });
     let ask = match (process, preview) {
-        (Some((command, folder)), _) => Ask::Command {
-            command,
-            folder: Some(folder),
-        },
+        (Some(ask), _) => ask,
         (None, Some((path, Ok(change)))) => Ask::Diff {
             path: path.shown().to_owned(),
             diff: change.diff,
