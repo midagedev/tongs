@@ -14,7 +14,11 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// Columns the prompt glyph takes (`› `).
 pub(crate) const PROMPT_WIDTH: u16 = 2;
-const HISTORY_LIMIT: usize = 200;
+/// The most prompts the composer's history holds: this chat's and the earlier chats' of the project that the host
+/// read, the oldest dropped first.
+// PIN(2026-12-11): design value; a thousand prompts of a project reach back weeks of use, and a search over them is
+// a scan of a few hundred kilobytes of text. The host reads at most this many from its file.
+pub const HISTORY_LIMIT: usize = 1000;
 
 /// What a key did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +161,13 @@ pub(crate) struct VisualRow {
     pub(crate) ends_line: bool,
 }
 
+/// The composer's text, caret and history.
+///
+/// A search through the history (Ctrl-R) shows an entry in the composer's text while the draft waits in the search. The
+/// methods the host calls to change the text (`clear`, `insert`, `replace`, `used_as`, `kept`) each begin by ending
+/// the search the way Esc ends it ([`Composer::end_search`]), so none of them can act on a match as if it were the
+/// draft, and the draft is never lost to them. The keys go through [`Composer::on_key`], which hands them to the search
+/// while one is open.
 #[derive(Debug, Default)]
 pub(crate) struct Composer {
     text: String,
@@ -177,9 +188,255 @@ enum Recall {
     Recalled {
         /// The entry the text is, an index of the history.
         at: usize,
-        /// What was typed when the walk began; walking past the newest entry brings it back.
-        draft: String,
+        /// What was typed when the walk began; walking past the newest entry brings it back, caret and all.
+        draft: Draft,
     },
+    /// An incremental search through the history is open (Ctrl-R): the text is the entry found, or what it was when the
+    /// search began.
+    Searching(Box<Search>),
+}
+
+/// What was typed when a walk through the history began: the text and where its caret stood.
+#[derive(Debug)]
+struct Draft {
+    text: String,
+    /// A byte offset of `text`, on a grapheme boundary: it was the composer's caret when the walk began.
+    cursor: usize,
+}
+
+/// How the composer rested before a search began, which a search that is left puts back exactly: the text, the caret and
+/// the walk through the history. A search never begins inside another, so there is no third case.
+#[derive(Debug)]
+enum Walk {
+    /// The person's own text.
+    Typed,
+    /// An entry of the history, with the draft the walk began from.
+    Recalled {
+        /// The entry.
+        at: usize,
+        /// The draft.
+        draft: Draft,
+    },
+}
+
+impl From<Walk> for Recall {
+    fn from(walk: Walk) -> Recall {
+        match walk {
+            Walk::Typed => Recall::Typed,
+            Walk::Recalled { at, draft } => Recall::Recalled { at, draft },
+        }
+    }
+}
+
+/// What the composer held when a search began.
+#[derive(Debug)]
+struct Before {
+    text: String,
+    cursor: usize,
+    walk: Walk,
+}
+
+impl Before {
+    /// The draft a walk that starts from here returns to: the text and its caret, or the draft the walk it began in kept.
+    fn into_draft(self) -> Draft {
+        match self.walk {
+            Walk::Typed => Draft {
+                text: self.text,
+                cursor: self.cursor,
+            },
+            Walk::Recalled { draft, .. } => draft,
+        }
+    }
+}
+
+/// Where an open search stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    /// Nothing is typed to search for: the text is what it was.
+    Asking,
+    /// No entry holds the query: the text is what it was.
+    Missing,
+    /// The entry `at` is the match shown.
+    At(usize),
+}
+
+/// An incremental search through the history.
+#[derive(Debug)]
+struct Search {
+    /// What is searched for, as typed.
+    query: String,
+    /// Where it stands.
+    found: Found,
+    /// What the composer held when it began.
+    before: Before,
+}
+
+/// What the row under the composer says of an open search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Position {
+    /// Nothing is typed yet.
+    Asking,
+    /// No entry holds the query.
+    Missing,
+    /// The `nth` match from the newest, among `of`.
+    At {
+        /// Its place, from 1.
+        nth: usize,
+        /// How many entries hold the query.
+        of: usize,
+    },
+}
+
+/// An open search, for the view.
+#[derive(Debug)]
+pub(crate) struct SearchView<'a> {
+    /// What is searched for.
+    pub(crate) query: &'a str,
+    /// Where it stands.
+    pub(crate) position: Position,
+}
+
+/// Where the prompts of earlier chats stand: the host reads them once, at the chat's start, and the composer's Up and
+/// Ctrl-R find them only once they have landed. The phase is what lets the screen say so when a key finds nothing yet.
+///
+/// The transitions are total: `reading` (the host began the read), `asked` (a key found nothing to recall while the
+/// read was out), `read` and `failed` (the read ended).
+///
+/// | from / by | `reading` | `asked` | `read` | `failed` |
+/// |---|---|---|---|---|
+/// | `NotRead` | `Reading` | `NotRead` | `Read` | `Failed` |
+/// | `Reading` | `Reading` | `Awaited` | `Read` | `Failed` |
+/// | `Awaited` | `Awaited` | `Awaited` | `Read` | `Failed` |
+/// | `Read` | `Read` | `Read` | `Read` | `Failed` |
+/// | `Failed` | `Failed` | `Failed` | `Read` | `Failed` |
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Earlier {
+    /// Nothing was asked of the host: the history is this chat's alone (it is off, or the host keeps none).
+    #[default]
+    NotRead,
+    /// The host's read is out; the person has asked for nothing it would answer.
+    Reading,
+    /// The host's read is out, and a key found nothing to recall: the row says the prompts are being read. When the read
+    /// lands the row goes and the composer is as it was: the key is not applied afterwards, so no text changes under a
+    /// person who has gone on typing; they press the key again.
+    Awaited,
+    /// The read landed: the prompts are the composer's older history.
+    Read,
+    /// The read failed (a note says why): this chat's own prompts are recalled as ever.
+    Failed,
+}
+
+impl Earlier {
+    /// The host began the read.
+    pub(crate) fn reading(self) -> Earlier {
+        match self {
+            Earlier::NotRead => Earlier::Reading,
+            kept @ (Earlier::Reading | Earlier::Awaited | Earlier::Read | Earlier::Failed) => kept,
+        }
+    }
+
+    /// A key found nothing to recall.
+    pub(crate) fn asked(self) -> Earlier {
+        match self {
+            Earlier::Reading | Earlier::Awaited => Earlier::Awaited,
+            kept @ (Earlier::NotRead | Earlier::Read | Earlier::Failed) => kept,
+        }
+    }
+
+    /// The read landed, whatever the phase was: the prompts are in the history.
+    pub(crate) fn read(self) -> Earlier {
+        match self {
+            Earlier::NotRead
+            | Earlier::Reading
+            | Earlier::Awaited
+            | Earlier::Read
+            | Earlier::Failed => Earlier::Read,
+        }
+    }
+
+    /// The read failed, whatever the phase was.
+    pub(crate) fn failed(self) -> Earlier {
+        match self {
+            Earlier::NotRead
+            | Earlier::Reading
+            | Earlier::Awaited
+            | Earlier::Read
+            | Earlier::Failed => Earlier::Failed,
+        }
+    }
+
+    /// Whether the read is out: a key that finds nothing to recall now is answered by the row, not by silence.
+    pub(crate) fn is_reading(self) -> bool {
+        match self {
+            Earlier::Reading | Earlier::Awaited => true,
+            Earlier::NotRead | Earlier::Read | Earlier::Failed => false,
+        }
+    }
+
+    /// Whether the row says the prompts are being read.
+    pub(crate) fn is_awaited(self) -> bool {
+        self == Earlier::Awaited
+    }
+}
+
+/// What a key is to an open search.
+enum SearchKey {
+    /// Ctrl-R: the next older match.
+    Older,
+    /// A character: added to the query.
+    Type(char),
+    /// Backspace: the query's last character goes.
+    Erase,
+    /// Enter: take the match into the composer.
+    Take,
+    /// Esc, Ctrl-C: leave, the composer as it was.
+    Leave,
+    /// Anything else: the search does not use it.
+    Other,
+}
+
+impl SearchKey {
+    fn of(key: Key) -> SearchKey {
+        let mods = key.mods;
+        match key.code {
+            KeyCode::Char('r') if mods.ctrl && !mods.alt => SearchKey::Older,
+            KeyCode::Char('c') if mods.ctrl && !mods.alt => SearchKey::Leave,
+            KeyCode::Char(c) if !mods.ctrl && !mods.alt => SearchKey::Type(c),
+            KeyCode::Backspace => SearchKey::Erase,
+            KeyCode::Enter if !mods.shift && !mods.alt => SearchKey::Take,
+            KeyCode::Esc => SearchKey::Leave,
+            KeyCode::Char(_)
+            | KeyCode::Enter
+            | KeyCode::Tab
+            | KeyCode::Delete
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Home
+            | KeyCode::End
+            | KeyCode::PageUp
+            | KeyCode::PageDown => SearchKey::Other,
+        }
+    }
+}
+
+/// Whether a search began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Began {
+    /// It is open.
+    Searching,
+    /// The history is empty: there is nothing to search, and the text is as it was.
+    NothingToSearch,
+}
+
+/// Whether `used_as` added the line to the history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pushed {
+    /// The line is a new last entry.
+    New,
+    /// The last entry was already this line: the history is as it was.
+    Repeat,
 }
 
 /// Which way a step through the history goes.
@@ -196,24 +453,43 @@ enum Way {
 enum Stepped {
     /// There was nowhere to go: the text is as it was.
     Stayed(Recall),
-    /// The text is another entry, or the draft again.
+    /// The text is another entry: the caret goes to its end.
     Moved(Recall),
+    /// The text is the draft again, with the caret where it stood when the walk began.
+    Returned {
+        /// The draft's caret.
+        cursor: usize,
+    },
 }
 
 impl Recall {
     /// One step through `history` from here. A move leaves the text in `text`: the entry the step lands on, or the
-    /// draft when it passes the newest; the first step takes what was typed and keeps it as the draft.
-    fn step(self, way: Way, text: &mut String, history: &VecDeque<String>) -> Stepped {
+    /// draft when it passes the newest; the first step takes what was typed, with the caret `cursor` stood at, and keeps
+    /// it as the draft.
+    fn step(
+        self,
+        way: Way,
+        text: &mut String,
+        cursor: usize,
+        history: &VecDeque<String>,
+    ) -> Stepped {
         match (self, way) {
             (Recall::Typed, Way::Older) => {
                 if let Some((at, entry)) = history.iter().enumerate().next_back() {
-                    let draft = mem::replace(text, entry.clone());
+                    let draft = Draft {
+                        text: mem::replace(text, entry.clone()),
+                        cursor,
+                    };
                     Stepped::Moved(Recall::Recalled { at, draft })
                 } else {
                     Stepped::Stayed(Recall::Typed)
                 }
             }
             (Recall::Typed, Way::Newer) => Stepped::Stayed(Recall::Typed),
+            // A search takes its keys itself; a step asked of one leaves it open.
+            (searching @ Recall::Searching(_), Way::Older | Way::Newer) => {
+                Stepped::Stayed(searching)
+            }
             (Recall::Recalled { at, draft }, Way::Older) => {
                 if let Some(older) = at.checked_sub(1)
                     && let Some(entry) = history.get(older)
@@ -229,12 +505,19 @@ impl Recall {
                     text.clone_from(entry);
                     Stepped::Moved(Recall::Recalled { at: at + 1, draft })
                 } else {
-                    *text = draft;
-                    Stepped::Moved(Recall::Typed)
+                    *text = draft.text;
+                    Stepped::Returned {
+                        cursor: draft.cursor,
+                    }
                 }
             }
         }
     }
+}
+
+/// `entry`, a prompt read from a file, as the composer can hold it: the same normalisation as typed text and in NFC.
+fn recallable(entry: &str) -> String {
+    normalise(entry).nfc().collect()
 }
 
 fn normalise(text: &str) -> String {
@@ -267,7 +550,9 @@ impl Composer {
         &self.text
     }
 
+    /// Empties the text. A search that is open ends first ([`Composer::end_search`]).
     pub(crate) fn clear(&mut self) {
+        self.end_search();
         self.text.clear();
         self.cursor = 0;
         self.edited();
@@ -280,8 +565,10 @@ impl Composer {
     }
 
     /// Inserts text at the caret as one edit: line endings become `\n`, control characters are dropped, the text
-    /// before the caret is put in NFC again so a combining mark typed after its base joins it.
+    /// before the caret is put in NFC again so a combining mark typed after its base joins it. A search that is open ends
+    /// first ([`Composer::end_search`]), so the text inserted into is the draft, never a match the search shows.
     pub(crate) fn insert(&mut self, text: &str) {
+        self.end_search();
         let inserted = normalise(text);
         if inserted.is_empty() {
             return;
@@ -302,23 +589,28 @@ impl Composer {
 
     /// The text was used, and `line` is what the history remembers for it: the line that, typed into a plain composer,
     /// does again what this text did. They differ where the composer's text was not a line (a branch edit sends its
-    /// text as it is, whatever a line of that text would mean). Returns the text.
-    pub(crate) fn used_as(&mut self, line: String) -> String {
+    /// text as it is, whatever a line of that text would mean). Returns the text, and whether the history gained an entry.
+    pub(crate) fn used_as(&mut self, line: String) -> (String, Pushed) {
+        self.end_search();
         let text = std::mem::take(&mut self.text);
         self.cursor = 0;
         self.edited();
-        if self.history.back() != Some(&line) {
+        let pushed = if self.history.back() == Some(&line) {
+            Pushed::Repeat
+        } else {
             self.history.push_back(line);
             if self.history.len() > HISTORY_LIMIT {
                 self.history.pop_front();
             }
-        }
-        text
+            Pushed::New
+        };
+        (text, pushed)
     }
 
     /// The text was refused: it stays exactly as typed, the caret at its end, and it is not in the history (it was
     /// not sent). A walk through the history is not ended: the text is still the entry it was.
     pub(crate) fn kept(&mut self) {
+        self.end_search();
         self.cursor = self.text.len();
     }
 
@@ -446,7 +738,7 @@ impl Composer {
     }
 
     fn history_step(&mut self, way: Way) -> bool {
-        match mem::take(&mut self.recall).step(way, &mut self.text, &self.history) {
+        match mem::take(&mut self.recall).step(way, &mut self.text, self.cursor, &self.history) {
             Stepped::Stayed(recall) => {
                 self.recall = recall;
                 false
@@ -456,11 +748,20 @@ impl Composer {
                 self.cursor = self.text.len();
                 true
             }
+            Stepped::Returned { cursor } => {
+                self.recall = Recall::Typed;
+                self.cursor = cursor;
+                true
+            }
         }
     }
 
     /// Applies a key. `width` is the composer's width in columns, for the vertical moves.
     pub(crate) fn on_key(&mut self, key: Key, width: u16) -> Outcome {
+        if self.is_searching() {
+            self.search_key(key);
+            return Outcome::Edited;
+        }
         match Binding::of(key) {
             Some(binding) => self.bound(binding, width),
             None => Outcome::Ignored,
@@ -537,6 +838,231 @@ impl Composer {
         Outcome::Edited
     }
 
+    /// The caret's byte offset.
+    pub(crate) fn caret_byte(&self) -> usize {
+        self.cursor
+    }
+
+    /// Replaces the bytes `from..to` with `text` (put through the same normalisation as typed text) and puts the caret
+    /// after it, as one edit. A range that is not on boundaries of the text changes nothing.
+    pub(crate) fn replace(&mut self, from: usize, to: usize, text: &str) {
+        self.end_search();
+        if from <= to
+            && self.text.is_char_boundary(from)
+            && self.text.is_char_boundary(to)
+            && to <= self.text.len()
+        {
+            self.text.replace_range(from..to, "");
+            self.cursor = from;
+            self.insert(text);
+        }
+    }
+
+    /// Whether a search through the history is open.
+    pub(crate) fn is_searching(&self) -> bool {
+        matches!(self.recall, Recall::Searching(_))
+    }
+
+    /// Prompts that earlier chats kept, oldest first, become the history's older end. Each goes through the same
+    /// normalisation as typed text ([`recallable`]) before it can be recalled, so a file that was edited by hand cannot
+    /// put an escape sequence or a control character into a prompt that Up then sends; an entry that is nothing once
+    /// normalised is dropped. Entries of this chat stay newest; a prompt equal to its neighbour is kept once; past
+    /// [`HISTORY_LIMIT`] the oldest go. A walk or a search that is open keeps pointing at the entries it pointed at.
+    pub(crate) fn preload(&mut self, entries: Vec<String>) {
+        let mut older: Vec<String> = Vec::new();
+        for entry in entries {
+            let entry = recallable(&entry);
+            if !entry.trim().is_empty() && older.last() != Some(&entry) {
+                older.push(entry);
+            }
+        }
+        if older.last() == self.history.front() {
+            older.pop();
+        }
+        let room = HISTORY_LIMIT.saturating_sub(self.history.len());
+        let skip = older.len().saturating_sub(room);
+        let older: Vec<String> = older.into_iter().skip(skip).collect();
+        let added = older.len();
+        for entry in older.into_iter().rev() {
+            self.history.push_front(entry);
+        }
+        match &mut self.recall {
+            Recall::Typed => {}
+            Recall::Recalled { at, .. } => *at += added,
+            Recall::Searching(search) => {
+                if let Found::At(at) = &mut search.found {
+                    *at += added;
+                }
+                if let Walk::Recalled { at, .. } = &mut search.before.walk {
+                    *at += added;
+                }
+            }
+        }
+    }
+
+    /// Ctrl-R: an incremental search through the history opens over the text, which stays as it is until a match replaces
+    /// it on screen.
+    pub(crate) fn begin_search(&mut self) -> Began {
+        if self.history.is_empty() {
+            return Began::NothingToSearch;
+        }
+        let walk = match mem::take(&mut self.recall) {
+            Recall::Typed => Walk::Typed,
+            Recall::Recalled { at, draft } => Walk::Recalled { at, draft },
+            open @ Recall::Searching(_) => {
+                self.recall = open;
+                return Began::Searching;
+            }
+        };
+        self.recall = Recall::Searching(Box::new(Search {
+            query: String::new(),
+            found: Found::Asking,
+            before: Before {
+                text: self.text.clone(),
+                cursor: self.cursor,
+                walk,
+            },
+        }));
+        Began::Searching
+    }
+
+    /// The newest entry at or before `limit` (exclusive) that holds `query`, lower-cased on both sides.
+    fn find(&self, query: &str, limit: usize) -> Found {
+        let wanted = query.to_lowercase();
+        self.history
+            .iter()
+            .enumerate()
+            .take(limit)
+            .rev()
+            .find(|(_, entry)| entry.to_lowercase().contains(&wanted))
+            .map_or(Found::Missing, |(at, _)| Found::At(at))
+    }
+
+    /// The composer as it was when a search began: the text and the caret.
+    fn restore(&mut self, before: &Before) {
+        self.text.clone_from(&before.text);
+        self.cursor = before.cursor;
+    }
+
+    /// What `found` shows in the composer: the match, or what the composer held when the search began. Returns what the
+    /// search stands at once it is shown: an entry that is not in the history shows as no match (it cannot be: while a
+    /// search is open the history only grows at its older end, and [`Composer::preload`] moves the search's index with
+    /// it), so the row never claims a match the composer is not showing.
+    fn show_search(&mut self, found: Found, before: &Before) -> Found {
+        match found {
+            Found::At(at) => {
+                if let Some(entry) = self.history.get(at) {
+                    self.text.clone_from(entry);
+                    self.cursor = self.text.len();
+                    found
+                } else {
+                    self.restore(before);
+                    Found::Missing
+                }
+            }
+            Found::Asking | Found::Missing => {
+                self.restore(before);
+                found
+            }
+        }
+    }
+
+    /// Ends a search the way Esc does: the text, the caret and the walk through the history are exactly what they were when
+    /// the search began. With no search open it does nothing.
+    pub(crate) fn end_search(&mut self) {
+        match mem::take(&mut self.recall) {
+            Recall::Searching(search) => {
+                let Search { before, .. } = *search;
+                self.restore(&before);
+                self.recall = before.walk.into();
+            }
+            other @ (Recall::Typed | Recall::Recalled { .. }) => self.recall = other,
+        }
+    }
+
+    /// A key on the open search: Ctrl-R steps to the next older match; a character or Backspace changes the query and
+    /// searches again from the newest entry; Enter takes the match into the composer (the walk through the history goes on
+    /// from it) and Esc or Ctrl-C closes the search with the composer exactly as it was; every other key is not used.
+    pub(crate) fn search_key(&mut self, key: Key) {
+        let Recall::Searching(mut search) = mem::take(&mut self.recall) else {
+            return;
+        };
+        match SearchKey::of(key) {
+            SearchKey::Older => {
+                search.found = match search.found {
+                    Found::At(at) => match self.find(&search.query, at) {
+                        older @ Found::At(_) => older,
+                        Found::Asking | Found::Missing => Found::At(at),
+                    },
+                    stays @ (Found::Asking | Found::Missing) => stays,
+                };
+            }
+            SearchKey::Type(c) if !c.is_control() => {
+                search.query.push(c);
+                search.found = self.find(&search.query, self.history.len());
+            }
+            SearchKey::Erase => {
+                let kept = search
+                    .query
+                    .grapheme_indices(true)
+                    .next_back()
+                    .map_or(0, |(start, _)| start);
+                search.query.truncate(kept);
+                search.found = if search.query.is_empty() {
+                    Found::Asking
+                } else {
+                    self.find(&search.query, self.history.len())
+                };
+            }
+            SearchKey::Take => {
+                let Search { found, before, .. } = *search;
+                self.recall = match self.show_search(found, &before) {
+                    Found::At(at) => Recall::Recalled {
+                        at,
+                        draft: before.into_draft(),
+                    },
+                    Found::Asking | Found::Missing => before.walk.into(),
+                };
+                return;
+            }
+            SearchKey::Leave => {
+                self.recall = Recall::Searching(search);
+                self.end_search();
+                return;
+            }
+            SearchKey::Type(_) | SearchKey::Other => {}
+        }
+        search.found = self.show_search(search.found, &search.before);
+        self.recall = Recall::Searching(search);
+    }
+
+    /// The open search, for the row under the composer.
+    pub(crate) fn search_view(&self) -> Option<SearchView<'_>> {
+        let Recall::Searching(search) = &self.recall else {
+            return None;
+        };
+        let position = match search.found {
+            Found::Asking => Position::Asking,
+            Found::Missing => Position::Missing,
+            Found::At(at) => {
+                let wanted = search.query.to_lowercase();
+                let holds = |entry: &String| entry.to_lowercase().contains(&wanted);
+                let of = self.history.iter().filter(|entry| holds(entry)).count();
+                let nth = 1 + self
+                    .history
+                    .iter()
+                    .skip(at + 1)
+                    .filter(|entry| holds(entry))
+                    .count();
+                Position::At { nth, of }
+            }
+        };
+        Some(SearchView {
+            query: &search.query,
+            position,
+        })
+    }
+
     /// The text of one row.
     pub(crate) fn row_text(&self, row: &VisualRow) -> &str {
         self.text.get(row.start..row.end).unwrap_or("")
@@ -552,7 +1078,7 @@ mod tests {
         /// The text was used (sent, queued or run as a command) as the line it is: remembered, and the composer empties.
         fn used(&mut self) -> String {
             let line = self.text.clone();
-            self.used_as(line)
+            self.used_as(line).0
         }
 
         /// Takes the text to send, remembers it in the history and clears the composer. `None` when there is nothing
@@ -983,5 +1509,150 @@ mod tests {
             "so does ctrl-j"
         );
         assert_eq!(c.text, "a\nb\n", "each adds one line break");
+    }
+
+    #[test]
+    fn down_back_to_the_draft_puts_the_caret_where_it_was_and_not_at_the_end() {
+        let mut c = sent(&["one", "two"]);
+        c.insert("abc def");
+        for _ in 0..4 {
+            press(&mut c, KeyCode::Left);
+        }
+        assert_eq!(c.cursor, 3, "the caret stands after `abc`");
+        press(&mut c, KeyCode::Up);
+        assert_eq!(c.text, "two", "Up recalls the newest entry");
+        press(&mut c, KeyCode::Down);
+        assert_eq!(c.text, "abc def", "Down brings the draft back");
+        assert_eq!(
+            c.cursor, 3,
+            "with the caret where it stood when the walk began"
+        );
+        // The same from a deeper walk, and with a draft that holds a new line.
+        let mut c = sent(&["one", "two"]);
+        c.insert("x\nyz");
+        press(&mut c, KeyCode::Left);
+        let at = c.cursor;
+        press(&mut c, KeyCode::Up);
+        press(&mut c, KeyCode::Up);
+        press(&mut c, KeyCode::Down);
+        press(&mut c, KeyCode::Down);
+        assert_eq!((c.text.as_str(), c.cursor), ("x\nyz", at));
+    }
+
+    #[test]
+    fn a_search_shown_at_an_entry_the_history_does_not_hold_is_no_match_and_the_draft_is_back() {
+        let mut c = sent(&["one"]);
+        c.insert("dra");
+        let before = Before {
+            text: "dra".to_owned(),
+            cursor: 3,
+            walk: Walk::Typed,
+        };
+        "something else".clone_into(&mut c.text);
+        let shown = c.show_search(Found::At(99), &before);
+        assert_eq!(
+            shown,
+            Found::Missing,
+            "no entry 99: the row must not claim a match"
+        );
+        assert_eq!(
+            (c.text.as_str(), c.cursor),
+            ("dra", 3),
+            "the composer shows the draft, not a text that is no entry"
+        );
+        let shown = c.show_search(Found::At(0), &before);
+        assert_eq!(shown, Found::At(0), "an entry it holds is shown");
+        assert_eq!(c.text, "one");
+    }
+
+    #[test]
+    fn prompts_read_from_a_file_are_normalised_as_typed_text_is_and_a_blank_one_is_dropped() {
+        let mut c = Composer::default();
+        c.preload(vec![
+            "plain".to_owned(),
+            "a\u{1b}[31mred\u{0}x".to_owned(),
+            "tab\there\r\nnext".to_owned(),
+            "\u{1b}\u{0}".to_owned(),
+            "   ".to_owned(),
+            "e\u{301}".to_owned(),
+        ]);
+        assert_eq!(
+            c.history.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["plain", "a[31mredx", "tab    here\nnext", "\u{e9}"],
+            "a control character is not in a recalled prompt (Up then Enter would send it), a tab is four spaces, a \\r\\n is one new line, a prompt of nothing is not an entry, and a combining accent is composed"
+        );
+        c.on_key(Key::plain(KeyCode::Up), 40);
+        assert!(
+            !c.text.chars().any(|ch| ch.is_control() && ch != '\n'),
+            "what Up puts in the composer holds none: {:?}",
+            c.text
+        );
+    }
+
+    #[test]
+    fn the_earlier_phase_has_a_total_transition_table_and_the_doc_says_it() {
+        use Earlier::{Awaited, Failed, NotRead, Read, Reading};
+        // Rows: from; columns: reading, asked, read, failed. The same table as the type's doc.
+        let table = [
+            (NotRead, [Reading, NotRead, Read, Failed]),
+            (Reading, [Reading, Awaited, Read, Failed]),
+            (Awaited, [Awaited, Awaited, Read, Failed]),
+            (Read, [Read, Read, Read, Failed]),
+            (Failed, [Failed, Failed, Read, Failed]),
+        ];
+        for (from, to) in table {
+            assert_eq!(from.reading(), to[0], "{from:?} by reading");
+            assert_eq!(from.asked(), to[1], "{from:?} by asked");
+            assert_eq!(from.read(), to[2], "{from:?} by read");
+            assert_eq!(from.failed(), to[3], "{from:?} by failed");
+        }
+        assert!(Reading.is_reading() && Awaited.is_reading());
+        assert!(!NotRead.is_reading() && !Read.is_reading() && !Failed.is_reading());
+        assert!(Awaited.is_awaited() && !Reading.is_awaited());
+    }
+
+    /// A composer holding the draft `dra` with a search open over it that shows the match `one two`.
+    fn searching_over_a_draft() -> Composer {
+        let mut c = sent(&["one two"]);
+        c.insert("dra");
+        assert_eq!(c.begin_search(), Began::Searching);
+        c.on_key(Key::char('o'), 40);
+        assert!(c.is_searching(), "a search is open");
+        assert_eq!(c.text, "one two", "and shows its match");
+        c
+    }
+
+    #[test]
+    fn every_change_that_is_not_the_searchs_ends_the_search_first_and_is_made_in_the_draft() {
+        let mut c = searching_over_a_draft();
+        c.clear();
+        assert!(!c.is_searching() && c.text.is_empty(), "clear");
+
+        let mut c = searching_over_a_draft();
+        c.insert("!");
+        assert!(!c.is_searching(), "insert");
+        assert_eq!(
+            c.text, "dra!",
+            "insert is made in the draft, not in the match"
+        );
+
+        let mut c = searching_over_a_draft();
+        let (taken, _) = c.used_as("sent".to_owned());
+        assert!(!c.is_searching() && c.text.is_empty(), "used_as");
+        assert_eq!(taken, "dra", "what was used is the draft, not the match");
+
+        let mut c = searching_over_a_draft();
+        c.kept();
+        assert!(!c.is_searching(), "kept");
+        assert_eq!(
+            (c.text.as_str(), c.cursor),
+            ("dra", 3),
+            "the draft stays as it was"
+        );
+
+        let mut c = searching_over_a_draft();
+        c.replace(0, 0, ">");
+        assert!(!c.is_searching(), "replace");
+        assert_eq!(c.text, ">dra", "replace is made in the draft");
     }
 }

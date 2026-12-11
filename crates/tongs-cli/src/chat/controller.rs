@@ -75,6 +75,11 @@
 //!   its resume card owes one row: the next request's re-read from its own counts, beside the bound the screen quoted
 //!   for the move (the switch line's, the resume card's; none for a fork rule). The next request's end pays it, with
 //!   counts or without.
+//! - **The composer's files and history** are the UI's, and the controller carries them to the core: the UI asks for
+//!   the work folder's files when an `@` begins a word (one walk out at a time, off the loop's thread) and keeps each
+//!   prompt it sent; the controller drains those at every pass of the loop into appends to the project's history file,
+//!   one write out at a time in the order they were sent (the runtime chains them), and tells the UI what came back
+//!   ([`super::composing`]). With `history` off nothing is read or written.
 
 mod job;
 mod lending;
@@ -88,7 +93,8 @@ use tongs_core::events::{Event, Refusal};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::outcome::Reused;
 use tongs_core::run::{RunEnd, RunError, SessionError, Stop as CoreStop};
-use tongs_core::tools::Decision;
+use tongs_core::store::{Recalled, StoreError};
+use tongs_core::tools::{Decision, ToolError, WorkFiles};
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::{
     Config, Decision as UiDecision, Effect, Engine, Held, Key, KeyCode, Mono, MoveKind, Msg,
@@ -105,6 +111,7 @@ pub(crate) use self::lending::Written;
 use self::lending::{Lending, Told};
 use super::Began;
 use super::approver::Ask;
+use super::composing::{files_event, history_events, kept_event};
 use super::context::Context;
 use super::editor::{CommandLine, Editor, Outcome, Passed, Word};
 use super::keys::{self, Facts, Picked, Route, TreeKey};
@@ -113,6 +120,7 @@ use super::map::{Mapper, Now, Running, move_read_event, refusal_of};
 use super::restore::Replay;
 use super::resume::Placement;
 use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
+use crate::config::History;
 use crate::exit::Exit;
 use crate::mcp::{Off, Servers, SessionTools};
 use crate::printed::Shell;
@@ -193,6 +201,16 @@ pub(crate) enum Action {
     /// Make a new session in this folder in place of the one open now (`/new`), with the project file read as a new chat
     /// reads it; its transcript is empty.
     New,
+    /// Walk the work folder's files for the `@` mention, off the loop's thread; its end is [`Wake::Files`].
+    Files,
+    /// Read the project's prompt history, once, at the chat's start; its end is [`Wake::History`].
+    ReadHistory,
+    /// Append these prompts to the project's history file, in the order they were sent, each after the write asked
+    /// before it has ended; the end is [`Wake::Remembered`].
+    Remember {
+        /// The prompts, oldest first.
+        lines: Vec<String>,
+    },
     /// Write these bytes outside a frame: the bell, a clipboard copy. Never made while the editor has the terminal
     /// ([`Written`]).
     Bytes(Written),
@@ -222,6 +240,9 @@ impl Action {
             | Action::List { .. }
             | Action::Open { .. }
             | Action::New
+            | Action::Files
+            | Action::ReadHistory
+            | Action::Remember { .. }
             | Action::Bytes(_)
             | Action::Tell(_)
             | Action::Edit { .. } => false,
@@ -393,6 +414,12 @@ pub(crate) enum Wake {
     Opened(Result<(SessionId, Replay, Held), SessionError>),
     /// A new session's making ended: its id and its (empty) transcript, or why none was made and the open one stays.
     Made(Result<(SessionId, Replay), Refusal>),
+    /// The walk of the work folder's files ended.
+    Files(Result<WorkFiles, ToolError>),
+    /// The read of the project's prompt history ended.
+    History(Result<Recalled, StoreError>),
+    /// A write of prompts to the history ended: how many were not kept for their length, or why the write failed.
+    Remembered(Result<usize, StoreError>),
     /// The person's editor ended, and the terminal is the chat's again: how it ended, and the terminal's size now (it may
     /// have changed while the editor had the screen).
     Edited {
@@ -420,6 +447,9 @@ impl Wake {
             | Wake::Listed(_)
             | Wake::Opened(_)
             | Wake::Made(_)
+            | Wake::Files(_)
+            | Wake::History(_)
+            | Wake::Remembered(_)
             | Wake::Edited { .. }
             | Wake::Timer => now.mono,
         }
@@ -465,6 +495,8 @@ pub(crate) struct Controller {
     /// stopped by an automatic compaction the model answered unusably): the one place the policy is held. A new session
     /// arms it again ([`Controller::enter`]); so does a compaction run that worked, at its end ([`Controller::run_done`]).
     context: Context,
+    /// Whether the prompts sent are kept in the project's history file.
+    history: History,
 }
 
 impl Controller {
@@ -489,6 +521,22 @@ impl Controller {
             notices: Vec::new(),
             servers: Arc::new(Servers::off(Off::NoMcp)),
             context: Context::Unknown,
+            history: History::Off,
+        }
+    }
+
+    /// Tells the controller whether the prompts sent are kept in the project's history file. On, the file is read at the
+    /// chat's start (the first pass of the loop takes the ask) and each prompt sent is appended; off, no file is read or
+    /// written and the history is this chat's alone. Said once, before the chat opens.
+    pub(crate) fn history(&mut self, history: History) {
+        self.history = history;
+        match history {
+            History::On => {
+                self.actions.push(Action::ReadHistory);
+                // The screen says the earlier prompts are being read to an Up that finds none yet.
+                self.show(UiEvent::HistoryReading);
+            }
+            History::Off => {}
         }
     }
 
@@ -653,6 +701,9 @@ impl Controller {
             Wake::Listed(result) => self.listed(result),
             Wake::Opened(result) => self.opened(result),
             Wake::Made(result) => self.made(result),
+            Wake::Files(result) => self.told([files_event(result)]),
+            Wake::History(result) => self.told(history_events(result)),
+            Wake::Remembered(result) => self.told(kept_event(result)),
             Wake::Edited { outcome, size } => self.edited(outcome, size),
         }
     }
@@ -1047,6 +1098,14 @@ impl Controller {
                 None
             }
         }
+    }
+
+    /// Tells the UI what the composer's files or history brought, and wants a frame for it: no key changed the screen.
+    fn told(&mut self, events: impl IntoIterator<Item = UiEvent>) {
+        for event in events {
+            self.show(event);
+        }
+        self.pacer.mark_dirty();
     }
 
     /// Applies one UI event and acts on what it asks.
@@ -2042,6 +2101,15 @@ impl Controller {
 
     /// What the runtime must do, in order; each is returned once. A run asked is the runtime's from here on.
     pub(crate) fn actions(&mut self) -> Vec<Action> {
+        // The prompts the UI kept since the last pass go to the history file, in the order they were sent; with the
+        // history off they are dropped here, and the UI holds them for this chat alone.
+        let sent = self.ui.take_remembered();
+        if !sent.is_empty() {
+            match self.history {
+                History::On => self.actions.push(Action::Remember { lines: sent }),
+                History::Off => {}
+            }
+        }
         match &mut self.out {
             Out::Live(lanes) => match &mut lanes.job {
                 Job::Run(run) => run.start = run.start.taken(),
@@ -2083,6 +2151,7 @@ impl Controller {
                 }),
                 Effect::SwitchTo { node } => self.go_to(node),
                 Effect::ListSessions => self.list(),
+                Effect::ListFiles => self.actions.push(Action::Files),
                 Effect::ListMcp => self.show(UiEvent::McpListed {
                     listing: self.servers.listing(&self.here.tools),
                 }),

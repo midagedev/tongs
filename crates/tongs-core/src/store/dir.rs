@@ -9,6 +9,9 @@
 //! dropped, and the next operation on that session waits for it. So a dropped append is whole before any later
 //! read, append or truncate begins, or it never started.
 
+mod history;
+
+pub use history::{Appended, ENTRY_MAX, FILE_MAX, HistoryKey, Recalled};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -338,14 +341,20 @@ impl DirStore {
     fn facts_path(&self, engine: &EngineId) -> PathBuf {
         // An id of three strings always serializes.
         let id = serde_json::to_vec(engine).unwrap_or_default();
-        let mut name = [0_u8; 64];
-        hex::encode_into(digest(&SHA256, &id).as_ref(), &mut name);
-        let name = std::str::from_utf8(&name).unwrap_or_default();
-        self.root.join(FACTS).join(format!("{name}.json"))
+        self.root
+            .join(FACTS)
+            .join(format!("{}.json", digest_name(&id)))
     }
 }
 
-/// The error for fact-file work `op` on `path`.
+/// The SHA-256 of `bytes` as 64 lowercase hex digits: the name of a file that belongs to whatever the bytes name.
+fn digest_name(bytes: &[u8]) -> String {
+    let mut name = [0_u8; 64];
+    hex::encode_into(digest(&SHA256, bytes).as_ref(), &mut name);
+    String::from_utf8_lossy(&name).into_owned()
+}
+
+/// The error for work `op` on `path` of a file no session owns: a fact file or a history file.
 fn facts_error(op: StoreOp, path: &Path) -> impl FnOnce(io::Error) -> StoreError + use<> {
     let path = path.to_path_buf();
     move |source| StoreError::Io { op, path, source }

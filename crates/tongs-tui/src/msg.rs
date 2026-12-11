@@ -273,6 +273,10 @@ pub enum Effect {
         /// What the file the editor gets holds.
         text: String,
     },
+    /// The `@` mention opened with no list of the work folder's files, or with an older one: the host walks the work folder
+    /// off the UI's path and answers with [`UiEvent::FilesListed`] or [`UiEvent::FilesFailed`]. At most one walk is out at
+    /// a time: the UI asks again only after the answer.
+    ListFiles,
     /// Leave the program.
     Quit,
     /// A recorded [`Msg::Tick`] changed what the view shows, the last frame of a movement included: draw a frame. The

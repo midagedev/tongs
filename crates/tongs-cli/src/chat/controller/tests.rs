@@ -165,6 +165,9 @@ impl Rig {
                     | Action::List { .. }
                     | Action::Open { .. }
                     | Action::New
+                    | Action::Files
+                    | Action::ReadHistory
+                    | Action::Remember { .. }
                     | Action::Edit { .. }
                     | Action::Tell(_)
                     | Action::Bytes(_) => {}
@@ -3295,6 +3298,9 @@ fn branched_at(actions: &[Action]) -> Option<EntryId> {
         | Action::Open { .. }
         | Action::Edit { .. }
         | Action::Tell(_)
+        | Action::Files
+        | Action::ReadHistory
+        | Action::Remember { .. }
         | Action::New => None,
     })
 }
@@ -4541,6 +4547,8 @@ fn one_row(text: &str) -> String {
 
 mod compacting;
 
+mod composing;
+
 /// The person's editor: Ctrl-G and `/edit` hand the terminal over and take it back, through the controller alone.
 mod editing {
     use super::*;
@@ -4573,6 +4581,9 @@ mod editing {
                 | Action::List { .. }
                 | Action::Open { .. }
                 | Action::New
+                | Action::Files
+                | Action::ReadHistory
+                | Action::Remember { .. }
                 | Action::Tell(_)
                 | Action::Bytes(_) => None,
             })
@@ -5048,6 +5059,9 @@ mod held {
             | Action::List { .. }
             | Action::Open { .. }
             | Action::New
+            | Action::Files
+            | Action::ReadHistory
+            | Action::Remember { .. }
             | Action::Edit { .. }
             | Action::Tell(_)
             | Action::Bytes(_) => None,

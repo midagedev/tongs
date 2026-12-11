@@ -5,7 +5,7 @@ use std::fs;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use super::tree::{Flow, Found, Kind, Walker};
+use super::tree::{Flow, Found, Kind, Size, Walker};
 use super::{builtin_name, foreign_plan, plural};
 use crate::tools::cx::ToolCx;
 use crate::tools::error::ToolError;
@@ -111,7 +111,9 @@ impl Tool for ListTool {
                     }
                     lines.push(match found.kind {
                         Kind::Dir => format!("{}/", found.rel),
-                        Kind::File(bytes) => format!("{} ({bytes} bytes)", found.rel),
+                        Kind::File(Size::Bytes(bytes)) => format!("{} ({bytes} bytes)", found.rel),
+                        // `list` reads every size, so this is not reached; the name alone says no size was read.
+                        Kind::File(Size::Unread) => found.rel,
                         Kind::Link => format!("{} (symbolic link)", found.rel),
                     });
                     Flow::Continue

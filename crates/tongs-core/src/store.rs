@@ -25,7 +25,7 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
-pub use dir::DirStore;
+pub use dir::{Appended, DirStore, ENTRY_MAX, FILE_MAX, HistoryKey, Recalled};
 pub use holder::{Holder, HolderToken};
 pub use mem::MemStore;
 
@@ -95,6 +95,10 @@ pub enum StoreOp {
     ReadFacts,
     /// Writing an engine's fact file.
     WriteFacts,
+    /// Reading a project's prompt history.
+    ReadHistory,
+    /// Appending to a project's prompt history.
+    AppendHistory,
 }
 
 impl fmt::Display for StoreOp {
@@ -108,6 +112,8 @@ impl fmt::Display for StoreOp {
             Self::List => "list",
             Self::ReadFacts => "read the fact file",
             Self::WriteFacts => "write the fact file",
+            Self::ReadHistory => "read the prompt history",
+            Self::AppendHistory => "append to the prompt history",
         })
     }
 }

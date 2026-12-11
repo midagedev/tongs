@@ -13,6 +13,7 @@
 
 use super::{Compose, Last, Mode, Opened, Overlay, State};
 use crate::cards::refusal_rows;
+use crate::composer::{HISTORY_LIMIT, Pushed};
 use crate::msg::{Effect, Key};
 use crate::slash::rows::{
     busy_refusal, help_rows, malformed_refusal, model_refusal, model_rows, unknown_refusal,
@@ -75,7 +76,17 @@ impl State {
         };
         match answered {
             Answered::Used(effects) => {
-                self.composer.used_as(recalled);
+                let kept = recalled.clone();
+                match self.composer.used_as(recalled).1 {
+                    Pushed::New => {
+                        // A host that keeps no history never takes these: they stay bounded like the history itself.
+                        if self.remembered.len() >= HISTORY_LIMIT {
+                            self.remembered.remove(0);
+                        }
+                        self.remembered.push(kept);
+                    }
+                    Pushed::Repeat => {}
+                }
                 effects
             }
             Answered::Refused => {

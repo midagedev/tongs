@@ -45,6 +45,9 @@ fn compactions(rig: &mut Rig) -> Vec<(CancellationToken, Option<CoreTokens>)> {
                 | Action::Open { .. }
                 | Action::New
                 | Action::Edit { .. }
+                | Action::Files
+                | Action::ReadHistory
+                | Action::Remember { .. }
                 | Action::Tell(_)
                 | Action::Bytes(_) => {}
             }

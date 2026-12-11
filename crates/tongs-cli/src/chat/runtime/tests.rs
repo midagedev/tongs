@@ -264,3 +264,196 @@ async fn a_reopened_session_is_warm_where_the_engine_holds_it_and_cold_once_the_
         );
     }
 }
+
+/// A directory for a history file, removed when it drops.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(what: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("tongs-history-{what}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+fn store_in(dir: &std::path::Path) -> DirStore {
+    DirStore::new(dir.to_path_buf(), tongs_core::store::Holder::fixed(1))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_waits_for_the_one_asked_before_it_and_the_end_waits_for_the_last() {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let mut tasks = Tasks::new();
+    let (release, gate) = tokio::sync::oneshot::channel::<()>();
+    let (begun, first_has_begun) = tokio::sync::oneshot::channel::<()>();
+    let first = Arc::clone(&order);
+    tasks.spawn_write(async move {
+        // R4 reason: the receiver is this test's, held until it has seen the write begin.
+        begun.send(()).ok();
+        // R4 reason: the gate's sender is this test's, dropped only after it sent.
+        gate.await.ok();
+        first.lock().unwrap_or_else(PoisonError::into_inner).push(1);
+        Ok(0)
+    });
+    let second = Arc::clone(&order);
+    tasks.spawn_write(async move {
+        second
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(2);
+        Ok(0)
+    });
+    // The first write has begun and waits at its gate. On a runtime of one thread every task that can run runs each time
+    // this one yields, and the second write has no wait of its own: had it not been chained behind the first it would
+    // have run to its end in the first of these.
+    first_has_begun
+        .await
+        .expect("the first write ran to its beginning");
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        order
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty(),
+        "the second write does not start while the first has not ended"
+    );
+    release
+        .send(())
+        .expect("the first write is waiting on its gate");
+    assert_eq!(
+        tasks.writes_done(Duration::from_secs(10)).await,
+        Flushed::Saved,
+        "both ended well"
+    );
+    assert_eq!(
+        *order.lock().unwrap_or_else(PoisonError::into_inner),
+        [1, 2],
+        "the writes ran in the order they were asked, and the wait for the last returned after both"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_wait_for_the_last_write_is_bounded_when_the_write_never_ends_and_says_so() {
+    let mut tasks = Tasks::new();
+    tasks.spawn_write(std::future::pending());
+    let began = Instant::now();
+    let flushed = tasks.writes_done(Duration::from_millis(30)).await;
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "the end of the chat does not wait for a disk that does not answer"
+    );
+    assert_eq!(
+        flushed,
+        Flushed::Expired,
+        "a write still out when the wait ran out is said, not dropped without a word"
+    );
+    // With no write out the wait is no wait.
+    assert_eq!(
+        tasks.writes_done(Duration::from_secs(60)).await,
+        Flushed::Expired,
+        "the write is still in the set: the end is still not known"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_with_no_write_out_has_nothing_to_say_and_a_failed_write_is_named() {
+    let mut none = Tasks::new();
+    assert_eq!(
+        none.writes_done(Duration::from_secs(60)).await,
+        Flushed::Saved,
+        "no write was asked"
+    );
+    let mut failing = Tasks::new();
+    failing.spawn_write(async {
+        Err(StoreError::Io {
+            op: tongs_core::store::StoreOp::AppendHistory,
+            path: "history".into(),
+            source: io::Error::from(io::ErrorKind::PermissionDenied),
+        })
+    });
+    failing.spawn_write(async { Ok(0) });
+    let flushed = failing.writes_done(Duration::from_secs(10)).await;
+    let Flushed::Failed(reason) = &flushed else {
+        panic!("a write that failed after the loop ended is named: {flushed:?}");
+    };
+    assert!(
+        reason.contains("history"),
+        "the reason names the file: {reason}"
+    );
+    let line = flushed
+        .line(Duration::from_secs(2))
+        .expect("a failed write is said");
+    assert!(
+        line.starts_with("history_not_saved: ") && !line.contains('\n'),
+        "one line with the stable prefix: {line:?}"
+    );
+}
+
+#[test]
+fn the_line_says_what_may_be_missing_and_never_carries_a_control_character() {
+    let two = Duration::from_secs(2);
+    assert_eq!(
+        Flushed::Saved.line(two),
+        None,
+        "nothing to say when it was saved"
+    );
+    let expired = Flushed::Expired.line(two).expect("a line");
+    assert_eq!(
+        expired,
+        "history_not_saved: a write was still out after 2 s and ends with the process"
+    );
+    let both = Flushed::FailedThenExpired("denied\u{1b}[31m\nnext".to_owned())
+        .line(two)
+        .expect("a line");
+    assert!(
+        both.starts_with("history_not_saved: denied")
+            && both.contains("still out after 2 s")
+            && !both.chars().any(char::is_control),
+        "the reason is made inert and both causes are said: {both:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keep_appends_in_order_counts_the_prompts_over_the_bound_and_names_a_failed_write() {
+    use tongs_core::store::{ENTRY_MAX, HistoryKey};
+
+    let scratch = Scratch::new("keep");
+    let store = store_in(&scratch.0);
+    let key = HistoryKey::of_folder("/work/a");
+    let long = "x".repeat(ENTRY_MAX + 1);
+    let kept = keep(&store, &key, &["one".to_owned(), long, "two".to_owned()]).await;
+    assert!(
+        matches!(kept, Ok(1)),
+        "one prompt was over the bound: {kept:?}"
+    );
+    let read = store
+        .read_history(&key, 10)
+        .await
+        .expect("the history reads");
+    assert_eq!(
+        read.entries,
+        ["one", "two"],
+        "the others are written, in order"
+    );
+
+    // A root that is a file: no folder can be made under it, by any user.
+    let file = scratch.0.join("a-file");
+    std::fs::write(&file, "x").expect("a file");
+    let broken = store_in(&file);
+    let failed = keep(&broken, &key, &["three".to_owned()]).await;
+    assert!(
+        matches!(failed, Err(StoreError::Io { .. })),
+        "a write that cannot be made is an error naming the file: {failed:?}"
+    );
+}

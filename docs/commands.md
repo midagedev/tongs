@@ -297,6 +297,127 @@ Several names and a suggestion are never completed by Tab, so what the row shows
 status line on its right where both fit. Nothing is offered while an edit's text is in the composer, or for text that is
 not a `/` and letters.
 
+## The `@` file mention
+
+Typing `@` at the start of a word offers the files of the work folder in the hint row, in the same row and the same
+style as the slash completion. It completes a path and nothing more: **the prompt that is sent is the composer's text,
+byte for byte**, and a path is written into it only by Tab, never by Enter. tongs attaches no file content to it; the
+model reads the file with its own `read` tool, as it would for a path you typed. How far "what the composer shows is
+what is sent" holds is in "What is left out" below.
+
+- **The word.** A mention is the word that ends at the caret: it starts at an `@` that is the first character of the text
+  or follows white space, runs to the caret, and the caret is at its end (white space or the end of the text comes
+  next). `name@host` and `(@x` are not mentions. What follows the `@` is the query, at most 200 bytes; a longer word
+  offers nothing.
+- **The match.** A file matches when the query's characters, lower-cased, appear in the path's lower-cased characters in
+  order, not necessarily next to each other (a subsequence of the relative path). The empty query matches every file.
+  The matches are ordered by the number of characters in the path, fewest first, then by the path's bytes, so the order
+  depends on neither the walk nor a hash. The row shows the first match with its place (`1/7`); Ctrl-N and Ctrl-P move
+  to the next and the previous and stop at the ends. The matches are computed when the word or the list changes, not at
+  each frame. The pick follows the path, not the place: a list that arrives equal to the one on screen changes nothing,
+  and a different list keeps the pick on the same path wherever it now stands among the matches, or goes to the first
+  match when the path is gone.
+- **What is written.** The path as listed, relative to the work folder and `/`-separated, in place of the word (the `@`
+  goes with it). A path with white space in it is written in double quotes. Tab writes the match the row shows; the row
+  says `tab insert` only when that changes the text. **Enter does not write the path: it sends the text as it stands,
+  the word as typed**, with the row open or not, so one Enter never rewrites the draft and a held Enter (a session
+  opening) is a new line where text follows it and a bell where none does, as with no row. Esc closes the row and leaves
+  what you typed: it opens again at the next change of the word. While a turn runs, Esc is still the stop, and the row
+  stays.
+- **What is left out.** A name the composer cannot hold as it is (a control character, a bidirectional override, a
+  double quote, text that is not in Unicode normal form C) is not offered and is never changed into another name; nor is
+  a name that holds a character that draws nothing: a tag character (U+E0000 to U+E007F), a zero-width space or a
+  directional mark (U+200B, U+200E, U+200F, U+061C), an invisible operator (U+2060 to U+2064), a byte order mark
+  (U+FEFF), a soft hyphen (U+00AD), U+180E, U+034F, or a Hangul filler (U+115F, U+1160, U+3164, U+FFA0). The zero-width
+  joiner and non-joiner (U+200D, U+200C) stay allowed, because emoji sequences and several scripts spell words with
+  them. Names that are not UTF-8, symbolic links and folders that could not be read are not offered either. The row
+  counts them (`3 left out`) and says `list cut` when a bound stopped the walk. So a path Tab writes is one the
+  composer can show; the claim goes no further than that list: a character outside it that draws nothing (a variation
+  selector, another format character) is not caught, and text you type or paste is the composer's text as you made it.
+- **The walk.** The first `@` of a chat asks the chat to walk the folder, once, off the UI's thread; the row says
+  `looking at the files…` until the list arrives. Each later new mention walks again and offers the list it has until the
+  new one arrives. Only one walk is out at a time. The walk is the one `list` and `grep` share: names in byte order,
+  `.git` never entered, `.gitignore` rules honoured (the root's and each folder's own), symbolic links never followed. It
+  visits at most 20 000 entries (files and folders) and goes at most 12 folders deep; a folder at the 12th level is not
+  entered, and the list is said to be cut. The work is bounded as well as the list: a folder is read only as far as the
+  walk can still visit it (the entries left of the 20 000, and one more), so a folder of millions of names is not read
+  whole, and the names kept are the first the operating system returned for it, not the first by name; the names that
+  `.gitignore` hides or that are not UTF-8 count against a bound of their own, 100 000 for the walk, past which the list
+  is cut too; no file's size is read (the entry's own type says file, folder or link); and a stop is looked for at every
+  name. The walk goes depth first, so a cut list holds the folders that came first in byte order, not the shallowest
+  files. Those numbers are design values, not measured ones. A walk that fails (the folder cannot be read) puts the
+  reason in the row (`files: ...`) and the next mention tries again; a failed list never blocks a message. A read that
+  never returns does not hold the chat: its end waits at most one second for what the walk still has out.
+- **Nothing costs when unused.** A chat in which no `@` is typed never walks.
+
+## The prompt history
+
+Up and Down at the first and last line of the composer recall earlier prompts, as before; they now reach prompts of
+earlier chats in the same folder as well. Ctrl-R searches them.
+
+- **What is kept.** Each line that is sent or run (a message, a queued message, a command that ran) is appended to a file
+  of the project's folder, once: a line that repeats the one before it, and a line that was refused, are not. **The text
+  is stored as typed, in plain text**: anything you send is in the file, a pasted secret included. The file is
+  `history/KEY.jsonl` under the `sessions` directory of the state directory, where `KEY` is the SHA-256 of the work
+  folder's root in hex; the file holds one JSON string a line, oldest first, and `KEY.jsonl.1` is the file before it
+  was moved aside. `history` in the config file turns it off (`"history": "off"`; `"on"` is the default): off reads and
+  writes no file, and the history is this chat's alone. `tongs config` prints the value as `history`.
+- **The bounds.** A prompt of more than 4096 bytes is sent as ever and not kept (a row says so). A write that finds the file
+  at 1 MiB or more moves it to `KEY.jsonl.1` first, so the history of a folder is at most two files of about that size;
+  the chat reads the newest 1000 prompts of the two. The bounds are design values, not measured ones.
+- **Two chats of one folder.** The file is only appended to, never read, edited and written back. A write is one `write`
+  of one whole line, made under an exclusive lock of `KEY.lock` that every chat of the folder takes for that write and
+  no longer, so two chats appending at once never interleave a line and never lose one. A write that finds the file not
+  ending in a newline (a line a crash or a full disk cut) writes one first, so the new prompt is a line of its own and
+  the fragment stays one line that cannot be read. A reader takes the same lock, shared, for the read of the two files,
+  so it never reads across a move to `KEY.jsonl.1`; a folder never written has no lock file, and a read makes none. A
+  last line with no newline (a write in flight) is not read, and a complete line that is not a JSON string is skipped
+  and counted (a row says how many). A prompt reaches the file in the order it was sent; the chat's end waits for the
+  write that is out, for at most two seconds. If that wait runs out, or a write failed after the chat's loop had ended,
+  one line is written to standard error once the terminal is given back, `history_not_saved: ` and the reason; it never
+  changes the exit.
+- **Who can read it.** On Unix the `history` folder is made `0700` and the file and its lock `0600`. A folder or a file
+  that was already there keeps the mode it has; the chat does not change it. Where the platform has no such mode
+  (Windows) none is set, and the files take their folder's access rules.
+- **The file is read once**, at the start of the chat, off the UI's thread: the earlier prompts are the oldest entries of
+  the composer's history, and a read that lands after you have walked back keeps the walk on the same entry. Each prompt
+  read goes through the composer's own normalisation before it can be recalled (a control character is dropped, a tab
+  is four spaces, a line break is one new line, a prompt of nothing is not an entry), so Up then Enter cannot send what
+  typing could not have put in the composer. A file that cannot be read puts the reason in a row, and this chat's own
+  prompts are still recalled.
+- **While it is read.** The read is a phase: not asked, being read, read, or failed. Up (or Ctrl-R) pressed while it is
+  being read finds no prompt yet and the hint row says `reading earlier prompts…` (`reading…` where the row is narrow),
+  instead of nothing. **The key is not applied when the read lands**: nothing moves under you; press it again. A read
+  that failed ends the phase, with its reason in a row.
+- **Ctrl-R, the search.** Ctrl-R opens an incremental search through the history, newest first; the hint row says
+  `search QUERY  n/m  ^R older  ⏎ take  esc back`. Typing narrows (the match is a case-insensitive substring search, from the
+  newest prompt again), Backspace removes the last character, Ctrl-R again steps to the next older match and stops at the
+  oldest, Enter takes the match into the composer with the caret at its end and sends nothing, and Esc or Ctrl-C puts back
+  exactly what you had typed, with the caret where it was, and the walk of Up and Down where it was. Every other key
+  does nothing while the search is open (a paste rings the bell: the query is typed). A quit (Ctrl-D), the stop of a
+  running turn and the editor key wait for the search to end; Esc and Ctrl-C end it. With no history, Ctrl-R rings the
+  bell. A recall never loses your draft: Down past the newest prompt brings it back, with the caret where it stood, after
+  a search that was taken as well. A change that is not the search's (the messages of a stopped turn given back to the
+  composer, a text put in, a clear) ends the search first, as Esc does, and is made in the draft: with a search open when
+  a stop lands, the queued messages come back in front of the draft you had, and the match the search showed is not
+  taken for it. One exception to "Ctrl-C ends it": a second Ctrl-C while a stop is landing ends the chat once the run
+  has ended, with a search open as with none (the same force quit as ever).
+
+### The keys these add
+
+| key | what it does now | what had it before |
+|---|---|---|
+| `@` (typed) | opens the file row at a word start | an ordinary character |
+| Tab | writes the picked path while the `@` row is open; completes a slash command as before | the slash completion only |
+| Enter | sends, with the `@` row open too: it never writes the path | send |
+| Esc | closes the `@` row while no turn runs; stops the turn as before while one runs; closes a search | stop the turn |
+| Ctrl-N, Ctrl-P | pick the next or the previous match of the `@` row | nothing |
+| Ctrl-R | opens the history search | nothing |
+
+Ctrl-G (the editor), Ctrl-T, Ctrl-O, Ctrl-Y and the quit keys are not touched. Held keys (a session opening) are handled
+as before: Tab, Ctrl-N, Ctrl-P and Ctrl-R are keys the composer's own table does not bind, so a draft made of held keys
+leaves them out, as it leaves out Ctrl-G.
+
 ## Held keys and paste
 
 - Keys typed while the chat cannot take them (a session opening, a move being drawn) wait, and come back as the person's

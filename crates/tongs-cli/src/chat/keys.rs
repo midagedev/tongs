@@ -21,7 +21,7 @@
 use tongs_tui::{Key, KeyCode, Keys, NodeId};
 
 /// The keys `tongs chat --help` lists.
-pub(crate) const KEYS: [(&str, &str); 13] = [
+pub(crate) const KEYS: [(&str, &str); 15] = [
     (
         "Ctrl-T",
         "the tree: arrows move, Enter goes there, Esc closes",
@@ -52,6 +52,14 @@ pub(crate) const KEYS: [(&str, &str); 13] = [
     (
         "Up",
         "on an empty composer: take the last queued message back",
+    ),
+    (
+        "@",
+        "a file of the work folder: type @ and a few letters of its path; Tab writes the path in the text (Enter still sends what you typed), Ctrl-N and Ctrl-P pick another match, Esc closes the row",
+    ),
+    (
+        "Ctrl-R",
+        "search the prompts you sent before in this project: type to narrow, Ctrl-R for the next older one, Enter takes it, Esc puts back what you had typed",
     ),
     // The help is read where no terminal is asked: it names the keys that work in every terminal, and Shift-Enter as a
     // condition.

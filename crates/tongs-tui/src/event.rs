@@ -401,6 +401,29 @@ pub enum KeptTurn {
     Unfinished,
 }
 
+/// Whether the host's walk of the work folder reached the end of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cut {
+    /// Every file the walk is to list was listed.
+    Whole,
+    /// A bound of the walk (its count of entries or its depth) stopped it: files exist that are not in the list.
+    Cut,
+}
+
+/// The files of the work folder, as the host walked them, for the `@` mention.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileListing {
+    /// The files' paths below the work folder, `/`-separated, in the order the host walked them. The UI sorts what it
+    /// offers by its own rule; this order decides nothing but which files a cut keeps.
+    pub files: Vec<String>,
+    /// Whether a bound of the walk cut it short.
+    pub cut: Cut,
+    /// What the walk met and did not list: names that are not UTF-8, symbolic links (never followed) and each folder
+    /// it could not read.
+    pub left_out: u32,
+}
+
 /// One thing the core tells the UI.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -442,6 +465,39 @@ pub enum UiEvent {
     McpListed {
         /// What the command lists.
         listing: McpListing,
+    },
+    /// The host's walk of the work folder ended, answering [`crate::Effect::ListFiles`]: the `@` mention offers these
+    /// files. Without a walk out the event does nothing.
+    FilesListed {
+        /// The files.
+        listing: FileListing,
+    },
+    /// The host's walk of the work folder failed, answering [`crate::Effect::ListFiles`]: the `@` row says why. Without
+    /// a walk out the event does nothing.
+    FilesFailed {
+        /// Why, as the host says it; the UI neutralises it.
+        reason: String,
+    },
+    /// The host began reading the prompts earlier chats of this project kept: until [`UiEvent::HistoryRead`] or
+    /// [`UiEvent::HistoryFailed`] lands, an Up or a Ctrl-R that finds nothing to recall says they are being read. Sent
+    /// once, with the read's ask. Absent from a log made before the read was a phase the screen shows.
+    HistoryReading,
+    /// The prompts earlier chats of this project kept, oldest first: they become the composer's older history (Up, Ctrl-R).
+    /// Sent once. Absent from a log made before history was kept across chats.
+    HistoryRead {
+        /// The prompts, as they were sent.
+        entries: Vec<String>,
+    },
+    /// The read of the earlier prompts failed: the composer's history stays this chat's alone. The `Note` that follows says
+    /// why. Absent from a log made before the read was a phase the screen shows.
+    HistoryFailed,
+    /// The host has something to say that is not a turn's: a row in the refusal grammar, drawn beside whatever runs. It
+    /// ends no turn and is neither journaled nor sent. Absent from a log made before the host said such things.
+    Note {
+        /// What happened (`history_not_saved`).
+        reason: String,
+        /// What the person can do about it.
+        next_step: String,
     },
     /// The saved sessions of this folder, newest first: the session list opens with them.
     SessionsListed {

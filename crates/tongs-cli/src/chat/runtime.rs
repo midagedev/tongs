@@ -42,16 +42,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::select;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
-use tongs_core::engine::EngineId;
+use tongs_core::engine::{CancellationToken, EngineId};
 use tongs_core::events::{EventStream, Refusal};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::JournalError;
 use tongs_core::run::{Harness, RunEnd, RunError, Session, SessionError, Snapshot, UserInput};
-use tongs_core::store::{DirStore, Store as _};
+use tongs_core::store::{Appended, DirStore, HistoryKey, Recalled, Store as _, StoreError};
+use tongs_core::tools::{ToolError, WalkBounds, WorkFiles, list_work_files};
 use tongs_core::workfolder::WorkFolder;
-use tongs_tui::{Config, Depth, Held, Keys, Mono, Motion, Notify, Theme};
+use tongs_tui::{Config, Depth, HISTORY_LIMIT, Held, Keys, Mono, Motion, Notify, Theme};
 
 use self::grace::{Graced, with_grace};
+pub(crate) use self::tasks::Flushed;
 use self::tasks::Tasks;
 use super::approver::Ask;
 use super::context::Context;
@@ -68,7 +70,7 @@ use super::tree::{Moved, Refreshed, elsewhere, refreshed, reopened_held};
 use super::{ChatError, Start};
 use crate::app::project::{self, Project};
 use crate::args::{ChatArgs, ProjectFile};
-use crate::config::Resolved;
+use crate::config::{History, Resolved};
 use crate::exit::Exit;
 use crate::mcp::{InSession, Servers, SessionTools};
 use crate::sessions::Admitted;
@@ -154,6 +156,8 @@ pub(crate) struct Fixed {
     pub(crate) placement: Placement,
     /// What the file says of the engine's context window and when to compact.
     pub(crate) context: Context,
+    /// Whether the prompts sent are kept in the project's history file.
+    pub(crate) history: History,
 }
 
 impl Fixed {
@@ -177,11 +181,17 @@ impl Fixed {
                 .map(|engine| engine.name.to_string()),
             placement: placement.clone(),
             context: Context::of(settings.context, settings.compact_at),
+            history: settings.history,
         }
     }
 }
 
 impl Saved {
+    /// Whose prompt history this chat keeps: the work folder's root, as the chat names it.
+    fn history_key(&self) -> HistoryKey {
+        HistoryKey::of_folder(&self.fixed.root)
+    }
+
     /// Every saved session but `current`, each read once, as the list shows them; `sent` as [`listing`] takes it.
     ///
     /// # Errors
@@ -264,6 +274,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         chosen: _,
         placement: _,
         context: _,
+        history: _,
     } = &saved.fixed;
     let (project, root, tools) = (*project, root.clone(), tools.clone());
     // The file is read on the blocking pool: the loop's one thread does not wait on the disk.
@@ -315,6 +326,11 @@ impl Look {
     }
 }
 
+/// The longest the chat's end waits for the history write that is out.
+// PIN(2026-12-11): design value. A write is one bounded line under a lock held for that line alone, so the wait is
+// the disk's; two seconds is the longest a quit waits for one that does not answer.
+pub(crate) const HISTORY_FLUSH: Duration = Duration::from_secs(2);
+
 /// What the loop runs on.
 pub(crate) struct Live<'a> {
     /// The signals that end the chat, listened for since before the engine was connected, so none falls between. The
@@ -347,6 +363,12 @@ enum Done {
     Refresh(Result<Refreshed, SessionError>),
     /// The list's read.
     Listed(Result<Listing, SessionError>),
+    /// The work folder's files, walked for the `@` mention.
+    Files(Result<WorkFiles, ToolError>),
+    /// The project's prompt history, read.
+    History(Result<Recalled, StoreError>),
+    /// A write of prompts to the project's history ended: how many were over the bound and not written.
+    Remembered(Result<usize, StoreError>),
     /// An opening's: the session and its transcript.
     Opened(Result<(Session, Replay, Held), SessionError>),
     /// A new session's making: the session and its (empty) transcript, or why none was made.
@@ -444,19 +466,31 @@ fn drain(events: &mut EventStream, controller: &mut Controller, now: Now) {
     }
 }
 
-/// Runs the chat until it is quit or a signal ends it; the terminal is given back on every way out. Returns the
-/// session open at the end (one chosen in the list may have taken the first's place) and how the chat ended.
+/// How a chat ended: the session open at the end (one chosen in the list may have taken the first's place), how the loop
+/// ended, and whether the prompts it sent reached the history file.
+pub(crate) struct Ended {
+    /// The session open at the end.
+    pub(crate) id: SessionId,
+    /// How the loop ended.
+    pub(crate) exit: Result<Exit, ChatError>,
+    /// How the history writes the loop had not read came to ([`Flushed`]): said once the terminal is given back.
+    pub(crate) history: Flushed,
+}
+
+/// Runs the chat until it is quit or a signal ends it; the terminal is given back on every way out. Returns how it
+/// ended ([`Ended`]).
 ///
 /// # Errors
 ///
-/// [`ChatError::Terminal`] when the terminal cannot be taken, written or given back; [`ChatError::Input`] when it
-/// cannot be read; [`ChatError::Signals`]; [`ChatError::Task`] when a run's task failed inside.
+/// The `exit` of the result is [`ChatError::Terminal`] when the terminal cannot be taken, written or given back;
+/// [`ChatError::Input`] when it cannot be read; [`ChatError::Signals`]; [`ChatError::Task`] when a run's task failed
+/// inside.
 ///
 /// # Cancel safety
 ///
 /// Not meant to be dropped: `main` blocks on it. Dropped, the terminal and the input thread are given back by their
 /// guards and a run's future is dropped with its task set (the journal is repaired at the next open).
-pub(crate) async fn run(live: Live<'_>) -> (SessionId, Result<Exit, ChatError>) {
+pub(crate) async fn run(live: Live<'_>) -> Ended {
     let Live {
         signals,
         session,
@@ -475,10 +509,14 @@ pub(crate) async fn run(live: Live<'_>) -> (SessionId, Result<Exit, ChatError>) 
     };
     // The seam is a parameter of the debug build only, so the call is written for each build.
     #[cfg(debug_assertions)]
-    let exit = chat(&mut sources, look, seam, opening, &saved, &editing).await;
+    let (exit, history) = chat(&mut sources, look, seam, opening, &saved, &editing).await;
     #[cfg(not(debug_assertions))]
-    let exit = chat(&mut sources, look, opening, &saved, &editing).await;
-    (sources.session.id(), exit)
+    let (exit, history) = chat(&mut sources, look, opening, &saved, &editing).await;
+    Ended {
+        id: sources.session.id(),
+        exit,
+        history,
+    }
 }
 
 /// What the loop reads from and acts on: the signals that end the chat, the session open (one chosen in the list takes
@@ -507,11 +545,13 @@ fn controller_for(
     controller.servers(Arc::clone(&saved.servers));
     controller.notify(look.notify);
     controller.context(saved.fixed.context);
+    controller.history(saved.fixed.history);
     controller.open(opening);
     controller
 }
 
-/// The loop of [`run`], on the session of `sources` until one chosen in the list takes its place.
+/// The loop of [`run`], on the session of `sources` until one chosen in the list takes its place: how it ended and how
+/// the history writes it had not read came to. A chat whose terminal could not be taken wrote nothing.
 async fn chat(
     sources: &mut Sources<'_>,
     look: Look,
@@ -519,7 +559,7 @@ async fn chat(
     opening: Opening,
     saved: &Saved,
     editing: &Editing,
-) -> Result<Exit, ChatError> {
+) -> (Result<Exit, ChatError>, Flushed) {
     let Sources {
         signals,
         session,
@@ -529,7 +569,10 @@ async fn chat(
     // The terminal is taken before the controller is built: its answer to the keyboard question is a fact the UI's
     // configuration holds (the hint row names the key that adds a line from it). The clock starts after the question,
     // which can take two seconds, so the opening's first frame is at 0.
-    let mut terminal = Terminal::take().map_err(ChatError::Terminal)?;
+    let mut terminal = match Terminal::take() {
+        Ok(terminal) => terminal,
+        Err(error) => return (Err(ChatError::Terminal(error)), Flushed::Saved),
+    };
     #[cfg(debug_assertions)]
     terminal.arm(seam);
     let mut controller = controller_for(look, terminal.keys(), saved, editing, opening);
@@ -601,6 +644,9 @@ async fn chat(
                     Some(Ok(Done::Move(graced))) => controller.wake(Wake::Move(graced.into_finish()), now),
                     Some(Ok(Done::Refresh(result))) => controller.wake(Wake::Refreshed(result), now),
                     Some(Ok(Done::Listed(result))) => controller.wake(Wake::Listed(result), now),
+                    Some(Ok(Done::Files(result))) => controller.wake(Wake::Files(result), now),
+                    Some(Ok(Done::History(result))) => controller.wake(Wake::History(result), now),
+                    Some(Ok(Done::Remembered(result))) => controller.wake(Wake::Remembered(result), now),
                     Some(Ok(Done::Opened(result))) => controller.wake(Wake::Opened(result.map(|(opened, replay, held)| {
                         *session = opened;
                         events = session.events();
@@ -633,6 +679,10 @@ async fn chat(
             () = sleep(wait.unwrap_or_default()), if wait.is_some() => controller.wake(Wake::Timer, clock.now()),
         }
     };
+    // The prompts the chat sent are on the disk before it ends: the write that is out, and each chained behind it, is
+    // waited for, so a command typed and a quit pressed at once does not lose the line. How they came to is said by the
+    // host once the terminal is given back ([`Flushed::line`]).
+    let history = tasks.writes_done(HISTORY_FLUSH).await;
     let ended = first_cause(ended, &mut tasks);
     // Tasks go first: an editor still running (the chat ends on an error while it has the terminal) is killed before the
     // UI's last bytes are written to a terminal it is not drawing on.
@@ -642,9 +692,7 @@ async fn chat(
     // Closed first, so the input thread is never left blocked on a full queue when it is stopped.
     keys.close();
     input.stop();
-    let exit = ended?;
-    given?;
-    Ok(exit)
+    (ended.and_then(|exit| given.map(|()| exit)), history)
 }
 
 /// The error the chat ends with: `ended`, unless it is only the consequence of a panic. A panic gives the terminal back
@@ -711,6 +759,27 @@ fn act(
                 let saved = saved.clone();
                 tasks.spawn(async move { Done::Listed(saved.list(current, sent).await) });
             }
+            Action::Files => {
+                let work = saved.work.clone();
+                tasks.spawn(async move {
+                    // The token is never fired: the walk ends when it has, or with the loop's end, when its future is
+                    // dropped and the walk's own flag is set.
+                    Done::Files(
+                        list_work_files(&work, WalkBounds::MENTION, &CancellationToken::new())
+                            .await,
+                    )
+                });
+            }
+            Action::ReadHistory => {
+                let (store, key) = (Arc::clone(&saved.store), saved.history_key());
+                tasks.spawn(
+                    async move { Done::History(store.read_history(&key, HISTORY_LIMIT).await) },
+                );
+            }
+            Action::Remember { lines } => {
+                let (store, key) = (Arc::clone(&saved.store), saved.history_key());
+                tasks.spawn_write(async move { keep(&store, &key, &lines).await });
+            }
             Action::Open {
                 session: admitted,
                 engine_holds,
@@ -736,6 +805,23 @@ fn act(
         }
     }
     Ok(())
+}
+
+/// Appends `lines` to the history of `key`, oldest first, stopping at the first write that fails; how many were over the
+/// bound and so not written.
+///
+/// # Errors
+///
+/// The [`StoreError`] of the first append that failed: the lines after it were not tried.
+async fn keep(store: &DirStore, key: &HistoryKey, lines: &[String]) -> Result<usize, StoreError> {
+    let mut too_long = 0;
+    for line in lines {
+        match store.append_history(key, line).await? {
+            Appended::Written => {}
+            Appended::TooLong { .. } => too_long += 1,
+        }
+    }
+    Ok(too_long)
 }
 
 /// Tells the editor `word`. With the editor out it is sent to the task that runs it (a word for an editor that ended

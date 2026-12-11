@@ -41,6 +41,11 @@ const ROWS: u16 = 24;
 // PIN(2026-12-09): a hung chat fails the test in 20 s, not at the CI job's limit.
 const STEP: Duration = Duration::from_secs(20);
 
+/// How long a Ctrl-R pressed to ask whether the history is read waits for its answer before it is pressed again.
+// PIN(2026-12-11): design value, not measured: long enough for the frame that answers the key to arrive on a loaded
+// machine, short enough that a read still out costs a quarter second and not the step.
+const HISTORY_ASK: Duration = Duration::from_millis(250);
+
 /// The bytes that open a frame (a synchronized update).
 const FRAME: &[u8] = b"\x1b[?2026h";
 
@@ -375,6 +380,33 @@ impl Chat {
                 .into());
             }
         }
+    }
+
+    /// Waits until the chat holds the folder's earlier prompts. They are read beside the chat's start, and the screen
+    /// shows no sign of the read's end, so the test asks: Ctrl-R opens the search where there is a history to search; where
+    /// the read is still out it rings the bell or puts `reading earlier prompts…` in the hint row, and the read's end
+    /// draws nothing. So the key is pressed again after [`HISTORY_ASK`] without a search row, until the row answers, and
+    /// then the search is closed again.
+    fn until_history_read(&mut self) -> Res<()> {
+        let until = Instant::now() + STEP;
+        let searching = |text: &str| {
+            text.lines()
+                .any(|line| line.trim_start().starts_with("search"))
+        };
+        while Instant::now() < until {
+            self.keys(b"\x12")?;
+            let asked = Instant::now() + HISTORY_ASK;
+            while Instant::now() < asked && !searching(&self.text()) {
+                self.pump(asked);
+            }
+            if searching(&self.text()) {
+                self.keys(b"\x1b")?;
+                return self
+                    .until("the search closed again", |text| !searching(text))
+                    .map(drop);
+            }
+        }
+        Err(format!("the chat never read the history:\n{}", self.text()).into())
     }
 
     /// Sends `bytes` as typed keys.
@@ -2421,7 +2453,8 @@ fn the_line_a_chat_ends_with_is_a_command_that_opens_its_session_from_where_it_i
     Ok(())
 }
 
-/// The ids of the sessions under `state`, each with its journal's text.
+/// The ids of the sessions under `state`, each with its journal's text. A session is a folder named by 32 hex digits;
+/// the folders the store keeps beside them (`facts`, `history`) are not sessions.
 fn saved(state: &Path) -> Res<Vec<(String, String)>> {
     let mut all = Vec::new();
     for session in fs::read_dir(state.join("sessions"))? {
@@ -2431,6 +2464,9 @@ fn saved(state: &Path) -> Res<Vec<(String, String)>> {
             .and_then(|name| name.to_str())
             .ok_or("a session directory with no name")?
             .to_owned();
+        if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
         all.push((id, fs::read_to_string(path.join("journal.jsonl"))?));
     }
     Ok(all)
@@ -4349,4 +4385,302 @@ fn mcp_panic_ends_the_servers_and_their_children_as_the_chat_unwinds() -> Res<()
     );
     ended(&dir.0.join("fake.log.pid"))?;
     ended(&dir.0.join("fake.log.child"))
+}
+
+/// The history files of the state directory `state`: each file's name and its text. The lock file beside them, which
+/// holds nothing, and the older file after a move aside are not among them.
+fn history_files(state: &Path) -> Res<Vec<(String, String)>> {
+    let folder = state.join("sessions").join("history");
+    let mut all = Vec::new();
+    if folder.is_dir() {
+        for entry in fs::read_dir(folder)? {
+            let path = entry?.path();
+            if path.extension().is_none_or(|ext| ext != "jsonl") {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("a history file with no name")?
+                .to_owned();
+            all.push((name, fs::read_to_string(&path)?));
+        }
+    }
+    all.sort();
+    Ok(all)
+}
+
+#[test]
+fn an_at_completes_a_path_of_the_work_folder_and_the_prompt_sent_is_what_the_composer_shows()
+-> Res<()> {
+    let dir = Tmp::new("at-mention")?;
+    let work = dir.0.join("work");
+    fs::create_dir_all(work.join("src"))?;
+    fs::write(work.join("src").join("main.rs"), "UNIQUE_BODY_7f3a\n")?;
+    fs::write(work.join("README.md"), "the readme\n")?;
+    fs::write(work.join(".gitignore"), "ignored.txt\n")?;
+    fs::write(work.join("ignored.txt"), "hidden\n")?;
+    let (_runtime, server) = fake(vec![Reply::text("First.")])?;
+    let how = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"read @mai")?;
+    chat.until(
+        "the row offers the file with its place and the key",
+        |text| {
+            text.lines().any(|line| {
+                line.trim_start()
+                    .starts_with("src/main.rs  tab insert  1/1")
+            })
+        },
+    )?;
+    chat.keys(b"\t")?;
+    chat.until(
+        "the path is in the composer, in place of the word",
+        |text| {
+            text.lines()
+                .any(|line| line.starts_with("› read src/main.rs"))
+        },
+    )?;
+    chat.keys(b"\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let requests = chat_requests(&server);
+    assert_eq!(requests.len(), 1, "one message was sent: {requests:?}");
+    let body = &requests.first().ok_or("a request")?.body;
+    assert!(
+        body.contains("read src/main.rs"),
+        "the prompt is the text the composer showed: {body}"
+    );
+    assert!(
+        !body.contains("UNIQUE_BODY_7f3a") && !body.contains('@'),
+        "no file content is attached and the @ went with the word: {body}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_at_with_nothing_to_match_says_so_and_a_message_with_it_goes_as_typed() -> Res<()> {
+    let dir = Tmp::new("at-no-match")?;
+    fs::write(dir.0.join("work").join("a.txt"), "a\n")?;
+    let (_runtime, server) = fake(vec![Reply::text("First.")])?;
+    let how = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"ping @zzz")?;
+    chat.until("the row says no file matches", |text| {
+        text.contains("no file matches @zzz")
+    })?;
+    chat.keys(b"\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let requests = chat_requests(&server);
+    let body = &requests.first().ok_or("a request")?.body;
+    assert!(body.contains("ping @zzz"), "sent as typed: {body}");
+    Ok(())
+}
+
+#[test]
+fn earlier_prompts_of_the_folder_come_back_in_the_next_chat_and_ctrl_r_searches_them() -> Res<()> {
+    let dir = Tmp::new("history")?;
+    let (_runtime, server) = fake(vec![Reply::text("First."), Reply::text("Second.")])?;
+    let how = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"alpha question\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"bravo question\r")?;
+    chat.expect("Second.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let files = history_files(&dir.0.join("state"))?;
+    assert_eq!(files.len(), 1, "one folder, one history file: {files:?}");
+    assert_eq!(
+        files.first().ok_or("a file")?.1,
+        "\"alpha question\"\n\"bravo question\"\n",
+        "the prompts sent, one JSON string a line, oldest first"
+    );
+
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.until_history_read()?;
+    chat.keys(b"\x1b[A")?;
+    chat.until("the newest earlier prompt is in the composer", |text| {
+        text.lines()
+            .any(|line| line.starts_with("› bravo question"))
+    })?;
+    chat.keys(b"\x1b[A")?;
+    chat.until("and then the one before it", |text| {
+        text.lines()
+            .any(|line| line.starts_with("› alpha question"))
+    })?;
+    chat.keys(b"\x15")?;
+    chat.keys(b"\x12")?;
+    chat.keys(b"bra")?;
+    chat.until("the search shows its query and its match", |text| {
+        text.lines()
+            .any(|line| line.starts_with("› bravo question"))
+            && text
+                .lines()
+                .any(|line| line.trim_start().starts_with("search bra  1/1"))
+    })?;
+    chat.keys(b"\r")?;
+    chat.until(
+        "Enter took the match into the composer and the search is closed",
+        |text| {
+            text.lines()
+                .any(|line| line.starts_with("› bravo question"))
+                && !text
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("search"))
+        },
+    )?;
+    chat.keys(b"\x15\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    assert_eq!(
+        chat_requests(&server).len(),
+        2,
+        "the second chat sent nothing: recalling and searching send nothing"
+    );
+    Ok(())
+}
+
+#[test]
+fn history_off_in_the_config_reads_and_writes_no_file() -> Res<()> {
+    let dir = Tmp::new("history-off")?;
+    let config = dir.0.join("config.json");
+    fs::write(&config, r#"{"history": "off"}"#)?;
+    let config = config.display().to_string();
+    let (_runtime, server) = fake(vec![Reply::text("First.")])?;
+    let how = Start {
+        more: &["--no-tools", "--config", &config],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"alpha question\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"\x1b[A")?;
+    chat.until("this chat's own prompt is still recalled", |text| {
+        text.lines()
+            .any(|line| line.starts_with("› alpha question"))
+    })?;
+    chat.keys(b"\x15\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    assert!(
+        !dir.0
+            .join("state")
+            .join("sessions")
+            .join("history")
+            .exists(),
+        "no history file was made"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_command_typed_and_a_quit_pressed_at_once_still_leave_the_command_in_the_history() -> Res<()> {
+    let dir = Tmp::new("history-quit")?;
+    let (_runtime, server) = fake(vec![])?;
+    let how = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    // One write: the command, its Enter and the quit reach the chat together, so the chat ends in the pass that
+    // follows the one that asked for the history write.
+    chat.keys(b"/help\r\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let files = history_files(&dir.0.join("state"))?;
+    let kept: Vec<&String> = files.iter().map(|(_, text)| text).collect();
+    assert_eq!(
+        kept,
+        ["\"/help\"\n"],
+        "the line was written before the chat ended: {files:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_history_write_that_failed_after_the_loop_ended_is_one_line_on_stderr_and_the_exit_is_unchanged()
+-> Res<()> {
+    let dir = Tmp::new("history-not-saved")?;
+    // A file where the history folder would be: the write cannot make its folder, whoever the user is.
+    let sessions = dir.0.join("state").join("sessions");
+    fs::create_dir_all(&sessions)?;
+    fs::write(sessions.join("history"), "in the way")?;
+    let (_runtime, server) = fake(vec![])?;
+    let how = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    // One write: the command, its Enter and the quit reach the chat together, so it ends in the pass that follows the one
+    // that asked for the history write, and the write's end is not read by the loop.
+    chat.keys(b"/help\r\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "the line never changes the exit");
+    let bytes = chat.bytes();
+    let given = bytes
+        .windows(TEARDOWN.len())
+        .rposition(|window| window == TEARDOWN)
+        .ok_or("the teardown bytes were never written")?;
+    let said = found_after(&bytes, given, b"history_not_saved: ").ok_or_else(|| {
+        format!(
+            "no line after the terminal was given back:\n{}",
+            chat.text()
+        )
+    })?;
+    let line_end = found_after(&bytes, said, b"\n").ok_or("the line is not ended")?;
+    let line = String::from_utf8_lossy(&bytes[said..line_end]).into_owned();
+    assert!(
+        line.contains("history") && !line.contains('\u{1b}'),
+        "one plain line naming the file: {line:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn enter_on_an_open_row_sends_the_draft_as_typed_and_the_row_names_only_tab() -> Res<()> {
+    let dir = Tmp::new("at-enter-sends")?;
+    let work = dir.0.join("work");
+    fs::create_dir_all(work.join("src"))?;
+    fs::write(work.join("src").join("main.rs"), "x\n")?;
+    let (_runtime, server) = fake(vec![Reply::text("First.")])?;
+    let how = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"read @mai")?;
+    chat.until("the row offers the file and names only Tab", |text| {
+        text.lines().any(|line| {
+            let row = line.trim_start();
+            row.starts_with("src/main.rs  tab insert  1/1") && !row.contains('\u{23ce}')
+        })
+    })?;
+    chat.keys(b"\r")?;
+    chat.expect("First.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let requests = chat_requests(&server);
+    let body = &requests.first().ok_or("a request")?.body;
+    assert!(
+        body.contains("read @mai") && !body.contains("src/main.rs"),
+        "Enter sent the word as typed and wrote no path: {body}"
+    );
+    Ok(())
 }

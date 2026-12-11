@@ -73,6 +73,10 @@ pub(crate) const LINES: &[(&str, &str)] = &[
         "notify",
         "bell, osc9 or off, for tongs chat: how it calls you back to a window you left (the file's notify; bell when it says nothing)",
     ),
+    (
+        "history",
+        "on or off, for tongs chat: whether the prompts you send are kept in the project's history file (the file's history; on when it says nothing)",
+    ),
     ("mcp_servers", "how many MCP servers the file lists"),
     ("mcp.NAME.command", "the program to start"),
     (
@@ -281,6 +285,7 @@ fn report(loaded: &Loaded, resolved: &Resolved, env: Env<'_>) -> String {
             .as_deref(),
     );
     line(&mut out, "notify", resolved.notify.name());
+    line(&mut out, "history", resolved.history.name());
     line(
         &mut out,
         "mcp_servers",

@@ -11,6 +11,7 @@
 
 mod commands;
 mod lent;
+mod mentions;
 mod mode;
 mod window;
 
@@ -24,12 +25,15 @@ use crate::cards::{
     move_read_row, prompt_echo, reasoning_done, refusal_rows, resume_card, splash, stopped_line,
     switched_line, tool_done,
 };
-use crate::composer::{Composer, KeyUse, Outcome, is_interrupt_key, key_use, opens_editor};
+use crate::composer::{
+    Composer, Earlier, KeyUse, Outcome, is_interrupt_key, key_use, opens_editor,
+};
 use crate::esc::Keys;
 use crate::event::{
     Edited, Engine, Held, KeptTurn, Mono, NodeId, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent,
     UiVerdict,
 };
+use crate::mention::{Arrival, Files, Mention};
 use crate::meter::meter_rows;
 use crate::msg::{Effect, Key, KeyCode, Msg, Notice};
 use crate::sessions::SessionsModel;
@@ -216,6 +220,15 @@ pub struct State {
     /// The last turn's answer, for a copy while no turn runs.
     last_answer: String,
     pub(crate) composer: Composer,
+    /// The phase of the work folder's file list, which the `@` mention offers ([`Files`]).
+    files: Files,
+    /// The phase of the `@` mention at the composer's caret ([`Mention`]).
+    mention: Mention,
+    /// Lines the composer's history gained that the host has not taken yet ([`State::take_remembered`]).
+    remembered: Vec<String>,
+    /// Where the prompts of earlier chats stand ([`Earlier`]): read by the Up and Ctrl-R that find nothing yet, and by the
+    /// hint row.
+    earlier: Earlier,
     pub(crate) tree: TreeModel,
     pub(crate) settle: Option<Settle>,
     /// The breadcrumb's glow, lit when the conversation moves to another node.
@@ -253,6 +266,10 @@ impl State {
             last_usage: None,
             last_answer: String::new(),
             composer: Composer::default(),
+            files: Files::default(),
+            mention: Mention::default(),
+            remembered: Vec::new(),
+            earlier: Earlier::default(),
             tree: TreeModel::default(),
             settle: None,
             crumb: Crumb::Cool,
@@ -518,6 +535,14 @@ impl State {
         }
     }
 
+    /// The lines the composer's history gained since the last call, oldest first, for the host to keep across chats: a line
+    /// that was sent, queued or run as a command and that the history did not already end with. It is not an
+    /// [`Effect`]: it is asked for after any message, and a host that keeps no history never asks.
+    #[must_use]
+    pub fn take_remembered(&mut self) -> Vec<String> {
+        mem::take(&mut self.remembered)
+    }
+
     /// Whether an overlay or a waiting tool call holds the keys: the host's key router sends keys to the UI first
     /// while this is true.
     #[must_use]
@@ -534,8 +559,9 @@ impl State {
     /// never held behind them.
     #[must_use]
     pub fn quits(&self, key: Key) -> bool {
-        let empty =
-            matches!(self.mode.overlay(), Some(Overlay::Closed)) && self.composer.is_empty();
+        let empty = matches!(self.mode.overlay(), Some(Overlay::Closed))
+            && self.composer.is_empty()
+            && !self.composer.is_searching();
         let idle = match self.mode {
             Mode::Idle {
                 compose: Compose::Message { .. },
@@ -594,6 +620,7 @@ impl State {
         key_use(key) == Some(KeyUse::Sends)
             && matches!(self.mode.overlay(), Some(Overlay::Closed))
             && !self.composer.is_empty()
+            && !self.composer.is_searching()
     }
 
     /// Whether `key` interrupts something if it comes now: an interrupt key ([`is_interrupt_key`]) while a turn runs and
@@ -602,6 +629,7 @@ impl State {
     #[must_use]
     pub fn interrupts(&self, key: Key) -> bool {
         is_interrupt_key(key)
+            && !self.composer.is_searching()
             && matches!(
                 &self.mode,
                 Mode::Running(run) if matches!(run.activity, Activity::Free { overlay: Overlay::Closed, .. })
@@ -744,6 +772,9 @@ impl State {
         if queued.is_empty() {
             return;
         }
+        // A search that is open ends first, as Esc ends it: the draft is what the composer held before the search, not the
+        // match the search shows, and the queue goes back in front of that draft.
+        self.composer.end_search();
         let mut text = queued.join("\n");
         // The draft is taken as text, not as a sent line: it was never sent, so the history does not get it.
         if let Some(draft) = self.composer.submission().map(str::to_owned) {
@@ -942,6 +973,20 @@ impl State {
         }
     }
 
+    /// A branch was made at turn `from_turn`: its rule is drawn once, unless an edit's echo already drew it.
+    fn forked(&mut self, from_turn: u32, kept_tokens: Option<Tokens>) {
+        let (mode, rule) = mem::take(&mut self.mode).fork(from_turn);
+        self.mode = mode;
+        match rule {
+            Rule::Drawn => {}
+            Rule::Draw => {
+                let note = ForkNote::Kept(kept_tokens);
+                let lines = fork_rows(from_turn, note, self.cols, self.palette);
+                self.push_spaced(lines);
+            }
+        }
+    }
+
     /// Another session: nothing of this one's tree, gauge, edit or owed fork echo carries over, and its first tree is no
     /// move. An edit in progress ends; its text stays in the composer as a plain draft.
     fn resumed(&mut self, mut card: Vec<Line>) {
@@ -1039,6 +1084,15 @@ impl State {
                 let rows = mcp_rows(&listing, self.cols, self.palette);
                 self.put_notice(rows);
             }
+            UiEvent::FilesListed { listing } => self.files_listed(listing),
+            UiEvent::FilesFailed { reason } => self.files_arrived(Arrival::failed(&reason)),
+            UiEvent::HistoryReading => self.earlier = self.earlier.reading(),
+            UiEvent::HistoryRead { entries } => self.history_read(entries),
+            UiEvent::HistoryFailed => self.earlier = self.earlier.failed(),
+            UiEvent::Note { reason, next_step } => {
+                let rows = refusal_rows(&reason, &next_step, self.cols, self.palette);
+                self.put_notice(rows);
+            }
             UiEvent::SessionsListed { sessions, left_out } => {
                 return self.open_overlay(Overlay::Sessions(
                     SessionsModel::new(sessions).left_out(left_out),
@@ -1114,18 +1168,7 @@ impl State {
             UiEvent::Forked {
                 from_turn,
                 kept_tokens,
-            } => {
-                let (mode, rule) = mem::take(&mut self.mode).fork(from_turn);
-                self.mode = mode;
-                match rule {
-                    Rule::Drawn => {}
-                    Rule::Draw => {
-                        let note = ForkNote::Kept(kept_tokens);
-                        let lines = fork_rows(from_turn, note, self.cols, self.palette);
-                        self.push_spaced(lines);
-                    }
-                }
-            }
+            } => self.forked(from_turn, kept_tokens),
             UiEvent::TreeChanged { tree } => self.tree_changed(tree),
             UiEvent::Resumed {
                 turns,
@@ -1240,8 +1283,16 @@ impl State {
     /// A key the composer holds: the global keys first (stop, quit, the tree, the sessions, a copy, an edit's way
     /// out, a queued message taken back), then the composer's own.
     fn composer_key(&mut self, key: Key) -> Vec<Effect> {
+        // An open search takes every key: what it does not use is ignored, so no key leaves the composer's text half
+        // searched (a quit, a stop and the editor wait for the search to end).
+        if self.composer.is_searching() {
+            return self.search_key(key);
+        }
         if self.quits(key) {
             return vec![Effect::Quit];
+        }
+        if let Some(effects) = self.mention_key(key) {
+            return effects;
         }
         // The composer's text, as typed, goes to the editor: from a plain message composer and from a branch edit's.
         if opens_editor(key) {
@@ -1262,6 +1313,7 @@ impl State {
                 return vec![self.sessions_ask().unwrap_or(Effect::Bell)];
             }
             KeyCode::Char('y') if ctrl => return self.copy(),
+            KeyCode::Char('r') if ctrl && !key.mods.alt => return self.begin_search(),
             KeyCode::Tab if !key.mods.shift && !key.mods.alt && !ctrl => {
                 if self.complete() {
                     return Vec::new();
@@ -1311,6 +1363,11 @@ impl State {
         }
         match self.composer.on_key(key, self.cols) {
             Outcome::SubmitRequested => self.submit(),
+            // Up found nothing to recall: while the earlier prompts are being read the row says so.
+            Outcome::Ignored if key.code == KeyCode::Up => {
+                self.earlier = self.earlier.asked();
+                Vec::new()
+            }
             Outcome::Edited | Outcome::Ignored => Vec::new(),
         }
     }
@@ -1418,15 +1475,23 @@ impl State {
     /// was typed); everything else is as of the clock.
     fn update(&mut self, msg: Msg, at: Mono) -> Vec<Effect> {
         let was_editing = self.is_editing();
-        let effects = match msg {
+        // Only these can change the composer's text, its caret or who has the keys; a tick, a resize or a focus report
+        // cannot, so they cost the mention nothing.
+        let may_move_mention = matches!(msg, Msg::Key(_) | Msg::Paste { .. } | Msg::Event(_));
+        let mut effects = match msg {
             Msg::Event(event) => self.on_event(event),
             Msg::Key(key) => self.on_key(key, at),
             Msg::Paste { text } => {
                 // A composer lent to the editor takes nothing: what is pasted now is not the text the editor brings back.
-                if !self.holds_keys() && !self.lent.is_out() {
+                if self.holds_keys() || self.lent.is_out() {
+                    Vec::new()
+                } else if self.composer.is_searching() {
+                    // The search's query is typed; a paste would change the text under the search, so it is refused.
+                    vec![Effect::Bell]
+                } else {
                     self.composer.insert(&text);
+                    Vec::new()
                 }
-                Vec::new()
             }
             Msg::Resize { cols, rows } => {
                 let rows = rows.max(1);
@@ -1454,6 +1519,9 @@ impl State {
         };
         if was_editing && !self.is_editing() {
             self.edit_text_becomes_a_draft();
+        }
+        if may_move_mention {
+            effects.extend(self.follow_mention());
         }
         self.resettle();
         effects
@@ -4715,4 +4783,5 @@ mod tests {
     mod editor;
     mod leftover;
     mod mcp;
+    mod mention;
 }

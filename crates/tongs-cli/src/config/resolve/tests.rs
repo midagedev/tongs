@@ -874,3 +874,42 @@ fn the_window_and_the_share_come_from_the_chosen_engine_alone() {
         "an address given by hand names no engine, so no window: the default engine's is not carried over"
     );
 }
+
+#[test]
+fn history_is_the_files_word_or_on_and_no_flag_or_variable_sets_it() {
+    use crate::config::History;
+    let history = |text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]| {
+        resolve(&loaded(text), flags, &env(vars))
+            .unwrap_or_else(|error| panic!("{error}"))
+            .history
+    };
+    assert_eq!(
+        history("{}", &Flags::default(), &[]),
+        History::On,
+        "a file that says nothing keeps the history"
+    );
+    let none = resolve(&Loaded::default(), &Flags::default(), &env(&[]))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(none.history, History::On, "no file");
+    assert_eq!(
+        history(r#"{"history": "off"}"#, &Flags::default(), &[]),
+        History::Off
+    );
+    assert_eq!(
+        history(r#"{"history": "on"}"#, &Flags::default(), &[]),
+        History::On
+    );
+    let calm = Flags {
+        reduced_motion: true,
+        ..Flags::default()
+    };
+    assert_eq!(
+        history(
+            r#"{"history": "off"}"#,
+            &calm,
+            &[("TONGS_REDUCED_MOTION", "1")]
+        ),
+        History::Off,
+        "no other setting turns it back on"
+    );
+}

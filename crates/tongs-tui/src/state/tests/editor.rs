@@ -364,6 +364,7 @@ fn notices(effects: &[Effect]) -> Vec<Notice> {
             | Effect::Resume { .. }
             | Effect::ListSessions
             | Effect::ListMcp
+            | Effect::ListFiles
             | Effect::NewSession
             | Effect::Compact
             | Effect::Copy { .. }

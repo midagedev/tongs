@@ -83,6 +83,7 @@ theme dark
 reduced_motion false
 reduced_motion_source -
 notify bell
+history on
 mcp_servers 1
 mcp.files.command some-mcp-server
 mcp.files.args 2
@@ -117,9 +118,24 @@ fn notify_is_the_files_word_and_the_bell_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "reduced_motion_source -\nnotify {shown_word}\nmcp_servers"
+                "reduced_motion_source -\nnotify {shown_word}\nhistory on\nmcp_servers"
             )),
             "{text}: the line follows the motion's:\n{out}"
+        );
+    }
+}
+
+#[test]
+fn history_is_the_files_word_and_on_when_the_file_says_nothing() {
+    for (text, shown_word) in [
+        (r#"{"history": "off"}"#, "off"),
+        (r#"{"history": "on"}"#, "on"),
+        ("{}", "on"),
+    ] {
+        let out = shown(text, &Flags::default(), &[]);
+        assert!(
+            out.contains(&format!("notify bell\nhistory {shown_word}\nmcp_servers")),
+            "{text}: the line follows notify's:\n{out}"
         );
     }
 }
@@ -232,6 +248,7 @@ theme -
 reduced_motion false
 reduced_motion_source -
 notify bell
+history on
 mcp_servers 0
 "
     );

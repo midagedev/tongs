@@ -86,6 +86,20 @@ fn notify_is_one_of_three_words_and_the_file_keeps_which() {
 }
 
 #[test]
+fn history_is_on_or_off_and_the_file_keeps_which() {
+    use crate::config::History;
+    for word in ["on", "off"] {
+        let file = parse(&format!(r#"{{"history": "{word}"}}"#)).expect("a word of the setting");
+        assert_eq!(
+            file.history.map(History::name),
+            Some(word),
+            "{word}: kept as the setting it names"
+        );
+    }
+    assert_eq!(parse("{}").expect("an empty file").history, None);
+}
+
+#[test]
 fn an_empty_object_is_a_file_with_nothing_set() {
     for text in ["{}", " \n{ }\n"] {
         let file = parse(text).unwrap_or_else(|error| panic!("{error}"));
@@ -202,6 +216,7 @@ fn a_value_of_the_wrong_type_names_its_key_what_was_wanted_and_what_was_found() 
         ),
         (r#"{"theme": true}"#, "theme", "a string", "a boolean"),
         (r#"{"notify": true}"#, "notify", "a string", "a boolean"),
+        (r#"{"history": false}"#, "history", "a string", "a boolean"),
         (r#"{"default": {}}"#, "default", "a string", "an object"),
         (
             r#"{"mcpServers": {"f": {"command": "c", "args": "x"}}}"#,
@@ -273,6 +288,9 @@ fn a_value_that_cannot_be_used_names_its_key_and_why() {
         ),
         (r#"{"theme": ""}"#, "theme", "is empty"),
         (r#"{"notify": ""}"#, "notify", "is empty"),
+        (r#"{"history": ""}"#, "history", "is empty"),
+        (r#"{"history": "yes"}"#, "history", "is not on or off"),
+        (r#"{"history": "On"}"#, "history", "is not on or off"),
         (
             r#"{"notify": "Bell"}"#,
             "notify",

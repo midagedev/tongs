@@ -19,6 +19,7 @@
 
 mod approver;
 mod change;
+mod composing;
 mod context;
 mod controller;
 mod editor;
@@ -38,6 +39,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinError;
@@ -87,6 +89,22 @@ const SHELL_VARS: [&str; 7] = [
 
 /// How many questions of the approver may wait for the loop: the gate asks one at a time.
 const ASKS: usize = 4;
+
+/// Ends `runtime`, waiting at most `grace` for what it still has on the blocking pool: a walk or a write that does not
+/// end (a directory read that hangs) does not keep a quit from ending. What is still out when `grace` runs out ends
+/// with the process.
+fn end_runtime(runtime: tokio::runtime::Runtime, grace: Duration) {
+    runtime.shutdown_timeout(grace);
+}
+
+/// The longest the chat's end waits for what its runtime still has on the blocking pool: a directory read that does not
+/// return, a history write behind a lock another process holds. A blocking call cannot be cancelled, and dropping a
+/// runtime waits for it without a bound, so the end is bounded here ([`tokio::runtime::Runtime::shutdown_timeout`]) and
+/// the process ends with the call still out.
+// PIN(2026-12-11): design value, not measured. The history write has had its own wait ([`runtime::HISTORY_FLUSH`]) by
+// the time this runs, and the walk stops at its next name when its future is dropped, so this is only for a call that
+// never returns.
+const BLOCKING_GRACE: Duration = Duration::from_secs(1);
 
 /// The folder of the state directory the editor's files are made in.
 const EDITOR_DIR: &str = "tmp";
@@ -360,7 +378,9 @@ pub(crate) enum Began {
 }
 
 /// Runs `tongs chat`: refuses what it can before the terminal is taken, then chats until quit or a signal, and writes
-/// the session's id to `out` once the terminal is given back.
+/// the session's id to `out` once the terminal is given back. A prompt of the chat that may be missing from the history
+/// file is said in one line on `err` before it ([`runtime::Flushed::line`]); that line never changes the exit, and when
+/// `err` cannot take it there is nowhere else to say it.
 ///
 /// # Errors
 ///
@@ -372,6 +392,7 @@ pub(crate) fn chat(
     here: Here<'_>,
     process: Process,
     out: &mut dyn Write,
+    err: &mut dyn Write,
 ) -> Result<Exit, Failure> {
     let Process { os, holder } = process;
     let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
@@ -437,7 +458,9 @@ pub(crate) fn chat(
         placement: &placement,
         start,
     };
-    let chatted = match runtime.block_on(sail(config, &mcp, afloat, out))? {
+    let sailed = runtime.block_on(sail(config, &mcp, afloat, out));
+    end_runtime(runtime, BLOCKING_GRACE);
+    let chatted = match sailed? {
         Ran::Chatted(chatted) => chatted,
         // A signal ended the chat before it opened a session (the engine's connect, the servers' start): there is no
         // session to name.
@@ -446,7 +469,17 @@ pub(crate) fn chat(
     // The id is printed whatever the chat's end, so a chat that failed can be reopened where it stopped; it is the
     // session open at the end, which one chosen in the list may have taken the first's place as. A session chosen in
     // the list is the work folder's own, so `--here` is repeated only for the one this chat opened with it.
-    let Sitting { first, id, exit } = chatted.sitting;
+    let Sitting {
+        first,
+        id,
+        exit,
+        history,
+    } = chatted.sitting;
+    // R4 reason: the line says a prompt may be missing from a file; it is not the chat's answer, and a standard error that
+    // is gone has nowhere to take it. It never changes the exit.
+    if let Some(line) = history.line(runtime::HISTORY_FLUSH) {
+        writeln!(err, "{line}").ok();
+    }
     let resume = Resume::after(id, first, placed, &placement, Shell::HOST);
     // Both lines are the chat's output on the way out: the first that could not be written is what `settled` weighs.
     let left = chatted.said.and(writeln!(out, "{resume}"));
@@ -539,8 +572,13 @@ impl Afloat<'_> {
                 servers: Arc::clone(servers),
             },
         };
-        let (id, exit) = runtime::run(live).await;
-        Ok(Sitting { first, id, exit })
+        let runtime::Ended { id, exit, history } = runtime::run(live).await;
+        Ok(Sitting {
+            first,
+            id,
+            exit,
+            history,
+        })
     }
 }
 
@@ -724,11 +762,14 @@ enum Ran {
     Chatted(Chatted),
 }
 
-/// One sitting of the chat: the session it opened with, the one open at the end, and how its loop ended.
+/// One sitting of the chat: the session it opened with, the one open at the end, how its loop ended and how its last
+/// history writes came to.
 struct Sitting {
     first: SessionId,
     id: SessionId,
     exit: Result<Exit, ChatError>,
+    /// How the history writes the loop had not read came to: said on `err` once the terminal is given back.
+    history: runtime::Flushed,
 }
 
 /// A chat that ran: its sitting, how ending its MCP servers went, and whether the line that says the shutdown waits could

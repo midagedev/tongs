@@ -246,3 +246,38 @@ mod settling {
         );
     }
 }
+
+#[test]
+fn a_call_on_the_blocking_pool_that_does_not_return_does_not_delay_the_end_of_the_chat() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    use super::end_runtime;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let (started, has_started) = mpsc::channel::<()>();
+    let (release, gate) = mpsc::channel::<()>();
+    let returned = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&returned);
+    // A directory read that hangs: it returns only when the test lets it, or after a bound that keeps the test from
+    // hanging if the end of the runtime waits for it.
+    drop(runtime.spawn_blocking(move || {
+        // R4 reason: the test's receiver is held until it has seen this.
+        started.send(()).ok();
+        gate.recv_timeout(Duration::from_secs(30)).ok();
+        seen.store(true, Ordering::SeqCst);
+    }));
+    has_started
+        .recv()
+        .expect("the blocking call began: the sender lives until it has sent");
+    end_runtime(runtime, Duration::from_millis(10));
+    assert!(
+        !returned.load(Ordering::SeqCst),
+        "the end returned while the call was still out: it did not wait for it"
+    );
+    // R4 reason: the call may have ended by its own bound; there is then nothing to release.
+    release.send(()).ok();
+}

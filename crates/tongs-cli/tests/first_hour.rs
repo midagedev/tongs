@@ -1312,12 +1312,21 @@ fn not_utf8_folder(place: &Place) -> Res<std::path::PathBuf> {
     Ok(dir)
 }
 
-/// The first line of every journal in the place's state directory.
+/// The first line of every journal in the place's state directory. A session is a folder named by 32 hex digits; the
+/// folders the store keeps beside them (`facts`, `history`) are not sessions.
 #[cfg(target_os = "linux")]
 fn first_lines(place: &Place) -> Res<Vec<String>> {
     let mut lines = Vec::new();
     for entry in fs::read_dir(place.tmp.path().join("state").join("sessions"))? {
-        let journal = fs::read_to_string(entry?.path().join("journal.jsonl"))?;
+        let path = entry?.path();
+        let named = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        if named.len() != 32 || !named.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        let journal = fs::read_to_string(path.join("journal.jsonl"))?;
         lines.push(journal.lines().next().ok_or("an empty journal")?.to_owned());
     }
     Ok(lines)

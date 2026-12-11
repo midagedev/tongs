@@ -584,6 +584,18 @@ const CONTEXT_FULL: &str = "context_full";
 const CONTEXT_FULL_NEXT: &str =
     "/compact summarizes the turns before this one; or branch earlier, or start /new";
 
+/// A row of the refusal grammar that is not a turn's, from an error's text `<name>: <what> — <next step>`; `otherwise`
+/// is what the person can do when the text names no step.
+pub(crate) fn note_of(refusal: &Refusal, otherwise: &str) -> UiEvent {
+    UiEvent::Note {
+        reason: match refusal.name() {
+            Some(name) => format!("{name}: {}", refusal.what()),
+            None => refusal.what().to_owned(),
+        },
+        next_step: refusal.next_step().unwrap_or(otherwise).to_owned(),
+    }
+}
+
 /// The milliseconds the UI shows for a measured time.
 const fn ms(took: Millis) -> u64 {
     took.get()

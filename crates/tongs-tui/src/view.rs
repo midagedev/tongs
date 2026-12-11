@@ -20,12 +20,13 @@ use std::borrow::Cow;
 
 use crate::approval::{Approval, CardView, approval_height, approval_rows, draw_whole};
 use crate::buffer::Buffer;
-use crate::composer::PROMPT_WIDTH;
+use crate::composer::{PROMPT_WIDTH, Position, SearchView};
+use crate::mention::forms as mention_forms;
 use crate::meter::{at_most, format_tokens, percent_warm};
 use crate::present::Frame;
 use crate::sessions::{SessionsModel, hints};
 use crate::slash::Offer;
-use crate::slash::rows::completion_forms;
+use crate::slash::rows::{Form, completion_forms};
 use crate::state::{
     Activity, After, Compose, Editing, Ember, Mode, Overlay, Run, RunningTool, Stage, State,
 };
@@ -33,7 +34,7 @@ use crate::status::{
     Awaited, Motion, Said, Shown, cooling, done_line, elapsed, ember, right_room, rule_glow,
     status_rule, thinking_line, wait_line, working_line,
 };
-use crate::style::{Role, Style};
+use crate::style::{Palette, Role, Style};
 use crate::text::{Line, first_fitting};
 use crate::width::{clean, display_width};
 
@@ -460,8 +461,14 @@ fn share_of(used: u64, window: u64) -> u64 {
 /// with `…` inside the width. The same row as the keys' and the same owner of what it may show: the state's offer,
 /// which Tab writes out ([`State::offer`]).
 fn draw_completion(state: &State, buf: &mut Buffer, y: u16, offer: &Offer) {
-    let width = buf.width();
     let forms = completion_forms(offer, state.composer.text(), state.palette);
+    draw_forms(state, buf, y, forms);
+}
+
+/// `forms` (longest first) on the hint row: the first that fits beside the status line where it is allowed beside it,
+/// else the first that fits alone, the last one cut to the width.
+fn draw_forms(state: &State, buf: &mut Buffer, y: u16, forms: Vec<Form>) {
+    let width = buf.width();
     for (gauge, _) in gauge_forms(state) {
         let beside = forms
             .iter()
@@ -477,10 +484,93 @@ fn draw_completion(state: &State, buf: &mut Buffer, y: u16, offer: &Offer) {
     buf.put_line(0, y, &alone, width);
 }
 
+/// The hint row while a search through the history is open, longest form first: what is searched for, where it stands and
+/// the keys that matter. Nothing beside it but the status line where it fits.
+fn search_forms(search: &SearchView<'_>, palette: Palette) -> Vec<Form> {
+    let ash = palette.style(Role::Dim);
+    let bright = palette.style(Role::Text);
+    let query = clean(search.query);
+    let head = |line: &mut Line| {
+        line.push_text("search", ash);
+        if !query.is_empty() {
+            line.push_text(" ", Style::DEFAULT);
+            line.push_text(&query, bright);
+        }
+    };
+    let keys = |pairs: &[(&str, &str)]| {
+        let mut line = Line::styled("  ", Style::DEFAULT);
+        head(&mut line);
+        let place;
+        let tail: &str = match search.position {
+            Position::Asking => "  type to look through earlier prompts",
+            Position::Missing => "  no match",
+            Position::At { nth, of } => {
+                place = format!("  {nth}/{of}");
+                &place
+            }
+        };
+        line.push_text(tail, ash);
+        line.push_text("  ", Style::DEFAULT);
+        line.append(&hints(pairs, palette));
+        line
+    };
+    let older = ("^R", "older");
+    let take = ("⏎", "take");
+    let back = ("esc", "back");
+    let pairs: Vec<Vec<(&str, &str)>> = match search.position {
+        Position::At { .. } => vec![vec![older, take, back], vec![take, back], vec![back]],
+        Position::Asking | Position::Missing => vec![vec![back]],
+    };
+    let mut forms: Vec<Form> = pairs
+        .iter()
+        .map(|pairs| Form {
+            line: keys(pairs),
+            beside_status: true,
+        })
+        .collect();
+    let mut bare = Line::styled("  ", Style::DEFAULT);
+    head(&mut bare);
+    forms.push(Form {
+        line: bare,
+        beside_status: false,
+    });
+    forms
+}
+
+/// The hint row while the earlier prompts are being read and a key found none to recall, longest form first: the read is
+/// the host's and has not landed; the key is not applied when it does.
+fn earlier_forms(palette: Palette) -> Vec<Form> {
+    let ash = palette.style(Role::Dim);
+    let form = |text: &str, beside_status: bool| {
+        let mut line = Line::styled("  ", Style::DEFAULT);
+        line.push_text(text, ash);
+        Form {
+            line,
+            beside_status,
+        }
+    };
+    vec![
+        form("reading earlier prompts…", true),
+        form("reading…", false),
+    ]
+}
+
 fn draw_hint(state: &State, buf: &mut Buffer, y: u16) {
     let width = buf.width();
+    if let Some(search) = state.composer.search_view() {
+        draw_forms(state, buf, y, search_forms(&search, state.palette));
+        return;
+    }
+    if let Some(row) = state.mention_row() {
+        draw_forms(state, buf, y, mention_forms(&row, width, state.palette));
+        return;
+    }
     if let Some(offer) = state.offer() {
         draw_completion(state, buf, y, &offer);
+        return;
+    }
+    if state.earlier_awaited() {
+        draw_forms(state, buf, y, earlier_forms(state.palette));
         return;
     }
     let pairs = hint_pairs(state);

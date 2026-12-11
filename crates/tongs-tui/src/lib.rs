@@ -100,6 +100,7 @@ mod esc;
 mod event;
 mod log;
 mod markdown;
+mod mention;
 mod meter;
 mod msg;
 mod pacer;
@@ -120,12 +121,12 @@ mod view;
 mod width;
 
 pub use buffer::{Buffer, Cell};
-pub use composer::{KeyUse, is_interrupt_key, key_use, opens_editor};
+pub use composer::{HISTORY_LIMIT, KeyUse, is_interrupt_key, key_use, opens_editor};
 pub use esc::{Keys, Newline, Surface, copy_to_clipboard, fresh_line, scrub, setup, teardown};
 pub use event::{
-    Ask, Edited, Engine, Held, KeptTurn, LeftOut, McpCard, McpListing, McpState, Mono, MoveKind,
-    NodeId, Price, SessionCard, SessionId, SkippedTool, Stop, Tokens, ToolOutcome, TreeNode,
-    TreeSnapshot, UiEvent, UiVerdict, WaitKind,
+    Ask, Cut, Edited, Engine, FileListing, Held, KeptTurn, LeftOut, McpCard, McpListing, McpState,
+    Mono, MoveKind, NodeId, Price, SessionCard, SessionId, SkippedTool, Stop, Tokens, ToolOutcome,
+    TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
 };
 pub use log::{LogError, decode, encode};
 pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg, Notice, Notify};

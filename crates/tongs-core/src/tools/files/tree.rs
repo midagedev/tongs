@@ -3,6 +3,15 @@
 //!
 //! Not following links is the work-folder limit's part of the walk: a directory link inside the folder may lead outside
 //! it, and the arguments' resolution does not cover what a walk finds below them.
+//!
+//! # A bounded walk
+//!
+//! A walk given a [`Budget`] bounds its work, not only the entries it hands to its caller. The names of one directory
+//! are read until the walk has as many as it may still visit plus one (a directory with millions of names is not read
+//! whole: the names kept are the first the operating system returned, not the first by name, and the walk is cut); names
+//! that are set aside (hidden by `.gitignore`, or not UTF-8) are counted against a bound of their own, so a directory of
+//! millions of ignored names cannot make the walk unbounded either; and the stop flag is read at every name. Names read
+//! and not yet visited count against the entries bound too, so the walk holds at most one more name than it may visit.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,10 +28,49 @@ use crate::workfolder::WorkPath;
 pub(super) enum Kind {
     /// A directory.
     Dir,
-    /// A regular file of this many bytes.
-    File(u64),
+    /// A file, with its size where the walk reads it.
+    File(Size),
     /// A symbolic link, not followed.
     Link,
+}
+
+/// A file's size as far as the walk was asked to read it: reading it is one `lstat` a name, which a caller that only
+/// wants the names ([`Walker::without_sizes`]) does not pay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Size {
+    /// The file is this many bytes.
+    Bytes(u64),
+    /// The walk was not asked for sizes.
+    Unread,
+}
+
+/// How much work a walk may do ([`Walker::bounded`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Budget {
+    /// The most entries the walk hands to its caller; the entry after them ends it ([`Cut::AtEntries`]).
+    pub(super) entries: usize,
+    /// The most names it sets aside (hidden by `.gitignore`, or not UTF-8); one more ends it ([`Cut::AtSetAside`]).
+    pub(super) set_aside: usize,
+}
+
+impl Budget {
+    /// No bound: `list` and `grep` answer for the whole tree.
+    pub(super) const UNBOUNDED: Self = Self {
+        entries: usize::MAX,
+        set_aside: usize::MAX,
+    };
+}
+
+/// Whether a bounded walk stopped short, and at which bound.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Cut {
+    /// The walk was not stopped by its budget.
+    #[default]
+    Whole,
+    /// The walk met an entry past [`Budget::entries`].
+    AtEntries,
+    /// The walk set aside more than [`Budget::set_aside`] names.
+    AtSetAside,
 }
 
 /// One entry: its path below the walk's start (`/`-separated) and what it is.
@@ -38,6 +86,16 @@ pub(super) enum Flow {
     Stop,
 }
 
+/// What the walk does when a folder below its start cannot be read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Unreadable {
+    /// The walk ends with the error: a tool that answers for the whole tree cannot answer for part of it.
+    #[default]
+    Fail,
+    /// The folder is counted in [`Left::unreadable`] and the walk goes on. The start folder always fails the walk.
+    Skip,
+}
+
 /// What the walk left out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Left {
@@ -45,14 +103,35 @@ pub(super) struct Left {
     pub(super) ignored: usize,
     /// Names that are not valid UTF-8.
     pub(super) not_utf8: usize,
+    /// Folders below the start that could not be read ([`Unreadable::Skip`] only).
+    pub(super) unreadable: usize,
+}
+
+/// Whether the walk reads each file's size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Sizes {
+    /// One `lstat` a file: [`Size::Bytes`].
+    #[default]
+    Read,
+    /// The directory entry's own file type answers, and the size is [`Size::Unread`].
+    Skip,
 }
 
 /// A walk over one directory tree.
 pub(super) struct Walker<'a> {
     stop: &'a Stop,
     ignores: Vec<Gitignore>,
+    unreadable: Unreadable,
+    sizes: Sizes,
+    budget: Budget,
+    /// The entries handed to the caller so far.
+    visited: usize,
+    /// The names read from the directories being walked and not yet handed on.
+    queued: usize,
     /// What was left out so far.
     pub(super) left: Left,
+    /// Whether the budget ended the walk, and at which bound.
+    pub(super) cut: Cut,
 }
 
 impl<'a> Walker<'a> {
@@ -68,8 +147,32 @@ impl<'a> Walker<'a> {
         Self {
             stop,
             ignores,
+            unreadable: Unreadable::Fail,
+            sizes: Sizes::Read,
+            budget: Budget::UNBOUNDED,
+            visited: 0,
+            queued: 0,
             left: Left::default(),
+            cut: Cut::Whole,
         }
+    }
+
+    /// The same walk, going on past a folder below its start that cannot be read.
+    pub(super) fn skipping_unreadable(mut self) -> Self {
+        self.unreadable = Unreadable::Skip;
+        self
+    }
+
+    /// The same walk, reading no file's size: no `lstat` a name where the directory entry's file type answers.
+    pub(super) fn without_sizes(mut self) -> Self {
+        self.sizes = Sizes::Skip;
+        self
+    }
+
+    /// The same walk, bounded by `budget` ([`Cut`] says whether it ended the walk).
+    pub(super) fn bounded(mut self, budget: Budget) -> Self {
+        self.budget = budget;
+        self
     }
 
     /// Visits the entries below `dir` in order, descending `depth` levels (1 is `dir`'s own entries), calling `visit`
@@ -91,19 +194,28 @@ impl<'a> Walker<'a> {
         visit: &mut dyn FnMut(Found) -> Flow,
     ) -> Result<Flow, ToolError> {
         self.stop.check()?;
-        let mut entries = self.read_sorted(dir)?;
+        let mut entries = match self.read_sorted(dir) {
+            Ok(entries) => entries,
+            Err(_unreadable) if self.unreadable == Unreadable::Skip && !prefix.is_empty() => {
+                self.left.unreadable += 1;
+                return Ok(Flow::Continue);
+            }
+            Err(error) => return Err(error),
+        };
+        self.queued = self.queued.saturating_add(entries.len());
         entries.sort_by(|left, right| left.0.cmp(&right.0));
         for (name, kind) in entries {
-            let path = dir.join(&name);
+            self.queued = self.queued.saturating_sub(1);
+            if self.visited >= self.budget.entries {
+                self.cut = Cut::AtEntries;
+                return Ok(Flow::Stop);
+            }
+            self.visited += 1;
             let rel = if prefix.is_empty() {
                 name.clone()
             } else {
                 format!("{prefix}/{name}")
             };
-            if self.is_ignored(&path, kind == Kind::Dir) {
-                self.left.ignored += 1;
-                continue;
-            }
             if visit(Found {
                 rel: rel.clone(),
                 kind,
@@ -111,7 +223,9 @@ impl<'a> Walker<'a> {
             {
                 return Ok(Flow::Stop);
             }
-            if kind == Kind::Dir && depth > 1 {
+            // A walk the set-aside bound ended hands on the names it had read and goes no deeper.
+            if kind == Kind::Dir && depth > 1 && self.cut == Cut::Whole {
+                let path = dir.join(&name);
                 let pushed = load_ignore(&path);
                 let has_rules = pushed.is_some();
                 self.ignores.extend(pushed);
@@ -124,10 +238,15 @@ impl<'a> Walker<'a> {
                 }
             }
         }
-        Ok(Flow::Continue)
+        Ok(match self.cut {
+            Cut::Whole => Flow::Continue,
+            Cut::AtEntries | Cut::AtSetAside => Flow::Stop,
+        })
     }
 
-    /// The names in `dir` with their kinds, `.git` left out and non-UTF-8 names counted.
+    /// The names in `dir` with their kinds, `.git` left out, names `.gitignore` hides and non-UTF-8 names counted and
+    /// left out. Reading stops once the walk has as many names as it may still visit plus one, or has set aside more
+    /// names than its budget allows ([`Cut::AtSetAside`]); the stop flag is read at every name.
     fn read_sorted(&mut self, dir: &Path) -> Result<Vec<(String, Kind)>, ToolError> {
         let io_failed = |error: &std::io::Error| ToolError::Io {
             op: "list",
@@ -137,27 +256,60 @@ impl<'a> Walker<'a> {
             ),
             kind: error.kind(),
         };
+        let room = self
+            .budget
+            .entries
+            .saturating_sub(self.visited.saturating_add(self.queued));
         let mut found = Vec::new();
         for entry in fs::read_dir(dir).map_err(|error| io_failed(&error))? {
+            self.stop.check()?;
             let entry = entry.map_err(|error| io_failed(&error))?;
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 self.left.not_utf8 += 1;
+                if self.set_aside_is_over() {
+                    break;
+                }
                 continue;
             };
             if name == ".git" {
                 continue;
             }
             let kind_of = entry.file_type().map_err(|error| io_failed(&error))?;
+            let is_dir = !kind_of.is_symlink() && kind_of.is_dir();
+            if self.is_ignored(&dir.join(&name), is_dir) {
+                self.left.ignored += 1;
+                if self.set_aside_is_over() {
+                    break;
+                }
+                continue;
+            }
             let kind = if kind_of.is_symlink() {
                 Kind::Link
-            } else if kind_of.is_dir() {
+            } else if is_dir {
                 Kind::Dir
             } else {
-                Kind::File(entry.metadata().map_err(|error| io_failed(&error))?.len())
+                match self.sizes {
+                    Sizes::Read => Kind::File(Size::Bytes(
+                        entry.metadata().map_err(|error| io_failed(&error))?.len(),
+                    )),
+                    Sizes::Skip => Kind::File(Size::Unread),
+                }
             };
             found.push((name, kind));
+            if found.len() > room {
+                break;
+            }
         }
         Ok(found)
+    }
+
+    /// Whether the names set aside so far are more than the budget allows; if so the walk is cut at that bound.
+    fn set_aside_is_over(&mut self) -> bool {
+        let over = self.left.ignored.saturating_add(self.left.not_utf8) > self.budget.set_aside;
+        if over {
+            self.cut = Cut::AtSetAside;
+        }
+        over
     }
 
     /// Whether the nearest `.gitignore` that has an opinion hides `path`: a deeper file overrides a shallower one.
@@ -185,3 +337,6 @@ fn load_ignore(dir: &Path) -> Option<Gitignore> {
     builder.add(&file);
     builder.build().ok()
 }
+
+#[cfg(test)]
+mod tests;

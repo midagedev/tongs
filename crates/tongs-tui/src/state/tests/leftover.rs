@@ -80,6 +80,41 @@ fn a_queue_given_back_does_not_put_the_unsent_draft_in_the_history() {
 }
 
 #[test]
+fn a_stop_landing_while_a_search_is_open_returns_the_queue_before_the_restored_draft_and_loses_nothing()
+ {
+    let mut s = state(60, 12);
+    type_text(&mut s, "go");
+    enter(&mut s);
+    type_text(&mut s, "later");
+    enter(&mut s);
+    type_text(&mut s, "unsent draft");
+    reduce(&mut s, Msg::Key(Key::ctrl('r')));
+    type_text(&mut s, "lat");
+    assert!(s.composer.is_searching(), "the search is open");
+    assert_eq!(
+        s.composer.text(),
+        "later",
+        "and shows the queued message it found, which is not the draft"
+    );
+    event(&mut s, delta("x"));
+    event(
+        &mut s,
+        UiEvent::TurnEnded {
+            stop: Stop::Cancelled,
+        },
+    );
+    assert!(
+        !s.composer.is_searching(),
+        "the search ended as Esc ends it"
+    );
+    assert_eq!(
+        s.composer.text(),
+        "later\nunsent draft",
+        "the queue is back in front of the draft the search covered: nothing is lost and the match is not taken for the draft"
+    );
+}
+
+#[test]
 fn up_and_down_are_keys_that_recall_and_a_host_counts_them_as_changing_the_text() {
     for code in [KeyCode::Up, KeyCode::Down] {
         let key = Key::plain(code);

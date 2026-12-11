@@ -276,6 +276,10 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
                     next_step: "run tongs chat, which opens $VISUAL or $EDITOR".to_owned(),
                 },
             })),
+            // The stand-in host has no work folder to walk: the `@` row says so.
+            Effect::ListFiles => ui.apply(Msg::Event(UiEvent::FilesFailed {
+                reason: "the demo has no work folder to list".to_owned(),
+            })),
             Effect::Submit { text } | Effect::Edit { text, .. } => {
                 ui.apply(Msg::Event(UiEvent::TextDelta {
                     text: format!("(demo) you sent: {text}"),

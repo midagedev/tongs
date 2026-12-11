@@ -109,6 +109,12 @@ impl Ui {
         self.state.tree_selection()
     }
 
+    /// The lines the composer's history gained since the last call ([`State::take_remembered`]).
+    #[must_use]
+    pub fn take_remembered(&mut self) -> Vec<String> {
+        self.state.take_remembered()
+    }
+
     /// The state, to read.
     #[must_use]
     pub fn state(&self) -> &State {

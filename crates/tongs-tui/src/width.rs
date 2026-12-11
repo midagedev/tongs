@@ -34,6 +34,46 @@ pub fn is_terminal_hazard(c: char) -> bool {
     c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+/// Whether `c` is a format character that draws nothing (or a blank) and so lets a text say what its reader cannot see.
+/// The one list of them: a name the `@` mention offers is left out when it holds one ([`crate::mention`]), and a widening
+/// of [`is_terminal_hazard`] reuses this function instead of writing the list again.
+///
+/// The groups, each with what it is for:
+///
+/// - **Tags** (U+E0000 to U+E007F): an invisible alphabet that can spell a whole sentence no terminal draws.
+/// - **Zero-width and directional marks** (U+200B zero-width space, U+200E and U+200F left-to-right and right-to-left
+///   marks, U+061C Arabic letter mark): draw nothing and move nothing, or reorder what is next to them.
+/// - **Invisible operators** (U+2060 to U+2064: word joiner, the function, times, separator and plus signs): draw nothing.
+/// - **Byte order mark** (U+FEFF): a zero-width no-break space in the middle of a text.
+/// - **Soft hyphen** (U+00AD): drawn only where a line breaks.
+/// - **Mongolian vowel separator** (U+180E) and **combining grapheme joiner** (U+034F): draw nothing.
+/// - **Fillers** (U+115F and U+1160 Hangul choseong and jungseong, U+3164 Hangul filler, U+FFA0 halfwidth Hangul
+///   filler): blank letters that read as spaces or as nothing.
+///
+/// The zero-width joiner (U+200D) and non-joiner (U+200C) are not on the list: emoji sequences, Persian and the Indic
+/// scripts spell words with them. Nor is the rest of the Unicode category of format characters, nor the variation
+/// selectors: this is the list of these groups, not a claim that no other character draws as nothing.
+#[must_use]
+pub(crate) fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{e0000}'..='\u{e007f}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{061c}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{feff}'
+            | '\u{00ad}'
+            | '\u{180e}'
+            | '\u{034f}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{3164}'
+            | '\u{ffa0}'
+    )
+}
+
 /// Replaces what must never reach a terminal as itself ([`is_terminal_hazard`]) and puts the text in NFC.
 ///
 /// Model output, tool output and labels can hold escape sequences (an OSC 52 would write the clipboard), so every
@@ -136,6 +176,56 @@ pub(crate) fn wrap_words(text: &str, width: u16) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_invisible_format_list_names_each_group_edge_and_leaves_the_joiners_and_letters_out() {
+        let listed = [
+            '\u{e0000}',
+            '\u{e0041}',
+            '\u{e007f}',
+            '\u{200b}',
+            '\u{200e}',
+            '\u{200f}',
+            '\u{061c}',
+            '\u{2060}',
+            '\u{2061}',
+            '\u{2064}',
+            '\u{feff}',
+            '\u{00ad}',
+            '\u{180e}',
+            '\u{034f}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{3164}',
+            '\u{ffa0}',
+        ];
+        for c in listed {
+            assert!(
+                is_invisible_format(c),
+                "U+{:04X} is on the list",
+                u32::from(c)
+            );
+        }
+        let unlisted = [
+            '\u{200c}',
+            '\u{200d}',
+            '\u{e0080}',
+            '\u{2065}',
+            '\u{200a}',
+            '\u{1161}',
+            'a',
+            '한',
+            ' ',
+            '\u{301}',
+        ];
+        for c in unlisted {
+            assert!(
+                !is_invisible_format(c),
+                "U+{:04X} is not on the list",
+                u32::from(c)
+            );
+        }
+    }
 
     #[test]
     fn wrap_words_fills_rows() {

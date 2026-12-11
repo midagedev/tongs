@@ -52,6 +52,15 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   or oversized file or ends on a signal leaves the composer as it was, with a row that says why. It opens only where
   the composer takes keys: not on an approval card, in the tree or the session list, or while a session opens. The
   rules are in `docs/commands.md`.
+- **A file by `@`.** Type `@` at the start of a word and a few letters of a path: the row under the composer offers the
+  files of the work folder (`.gitignore` honoured, `.git` and symbolic links left out), Tab writes the path in the
+  text (Enter still sends what you typed), `Ctrl-N` and `Ctrl-P` pick another match, Esc closes the row. The path is
+  plain text: what you send is the composer's text, a name that draws nothing is never offered, and tongs attaches no
+  file content (the model reads the file with its own tool).
+- **Earlier prompts.** Up and Down at the first and last line recall earlier prompts, including those of earlier chats
+  in the same folder; `Ctrl-R` searches them (Enter takes one, Esc puts back what you typed). The prompts are kept in
+  plain text in a history file of the folder under the state directory (readable by you alone on Unix), up to 4096
+  bytes each; `"history": "off"` in the config file reads and writes no file.
 - **A call back when you are away.** In a terminal that reports focus, a turn that ends, and an approval card that
   shows (once while you are away, not again for the next card of the turn), ring the bell when the window is out of
   focus; `notify` in the config file picks `bell` (the default), `osc9` (a desktop notification, with fixed text) or
@@ -187,6 +196,9 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   motion on, `0`, `false`, `off` or `no` turns it off (any case), empty is as unset, and any other value is refused by
   name (exit code 78). The flag wins over it and it wins over the file, whichever engine is named; `tongs config`
   shows what set it as `reduced_motion_source`.
+- **`history`** is `on` (the default) or `off`: whether `tongs chat` keeps the prompts you send, in plain text, in a history
+  file of the folder under the state directory and reads them back in the next chat of the folder. Another word is refused
+  by key path. `tongs config` prints the value as `history`.
 - **`notify`** is `bell` (the default), `osc9` or `off`: how `tongs chat` calls you back to a window you left. `osc9`
   writes `ESC ] 9 ; <text> BEL` with the fixed text `tongs: turn ended` or `tongs: approval needed`, for terminals
   that show it as a desktop notification; tongs does not detect the terminal. Another word is refused by key path.

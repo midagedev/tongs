@@ -12,6 +12,7 @@ mod list;
 mod mv;
 mod read;
 mod tree;
+mod work_files;
 mod write;
 
 use std::fs;
@@ -21,6 +22,7 @@ pub use grep::GrepTool;
 pub use list::ListTool;
 pub use mv::MoveTool;
 pub use read::ReadTool;
+pub use work_files::{Reach, WalkBounds, WorkFiles, list_work_files};
 pub use write::WriteTool;
 
 use super::error::ToolError;

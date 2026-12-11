@@ -126,7 +126,7 @@ fn command(
         Command::Run(args) => {
             return run(&args, env, here, process, input, out, err).map(|()| Exit::Ok);
         }
-        Command::Chat(args) => return chat::chat(&args, env, here, process, out),
+        Command::Chat(args) => return chat::chat(&args, env, here, process, out, err),
         Command::Sessions(args) => return sessions::list(&args, env, here, process, out),
         Command::Config(args) => return config::show(&args, env, here, process.os, out),
     };

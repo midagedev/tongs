@@ -29,7 +29,10 @@ pub use approval::{
 };
 pub use cx::{FileLimits, ShellConfig, ShellEnv, ToolCx};
 pub use error::ToolError;
-pub use files::{EditTool, GrepTool, ListTool, MoveTool, ReadTool, WriteTool};
+pub use files::{
+    EditTool, GrepTool, ListTool, MoveTool, Reach, ReadTool, WalkBounds, WorkFiles, WriteTool,
+    list_work_files,
+};
 pub use name::ToolName;
 pub use output::ToolOutput;
 pub use plan::{AlwaysKey, Effect, KeyPart, Plan};

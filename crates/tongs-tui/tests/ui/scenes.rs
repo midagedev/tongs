@@ -1,9 +1,9 @@
 //! Scripted sessions: the messages a runtime would send, with the clock the runtime would stamp.
 
 use tongs_tui::{
-    Ask, Engine, Held, KeptTurn, Key, KeyCode, LeftOut, Mono, MoveKind, Msg, NodeId, Price,
-    SessionCard, SessionId, Stop, Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict,
-    WaitKind,
+    Ask, Cut, Engine, FileListing, Held, KeptTurn, Key, KeyCode, LeftOut, Mono, MoveKind, Msg,
+    NodeId, Price, SessionCard, SessionId, Stop, Tokens, ToolOutcome, TreeNode, TreeSnapshot,
+    UiEvent, UiVerdict, WaitKind,
 };
 
 pub(crate) struct Script {
@@ -639,6 +639,13 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("compaction_unfinished", compaction_unfinished()),
         ("compaction_stopped", compaction_stopped()),
         ("meter_no_window", meter_no_window()),
+        ("mention_walking", mention_walking()),
+        ("mention_matches", mention_matches()),
+        ("mention_cut", mention_cut()),
+        ("mention_no_match", mention_no_match()),
+        ("history_search", history_search()),
+        ("history_search_none", history_search_none()),
+        ("earlier_reading", earlier_reading()),
     ]
 }
 
@@ -727,6 +734,98 @@ pub(crate) fn slash_complete_near() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
     s.typed("/sesions").code(KeyCode::Tab).wait(160);
+    s.msgs
+}
+
+/// `@` typed: the walk of the work folder is out, so the hint row says it is looking.
+pub(crate) fn mention_walking() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("see @").wait(160);
+    s.msgs
+}
+
+/// The files the `@` scenes' walk found: a wide path, a path with a space and two that tie on length.
+fn mention_files(cut: Cut) -> UiEvent {
+    UiEvent::FilesListed {
+        listing: FileListing {
+            files: [
+                "src/main.rs",
+                "src/lib.rs",
+                "docs/main.md",
+                "문서/설명서/최종본.md",
+                "my notes/main plan.md",
+            ]
+            .iter()
+            .map(|f| (*f).to_owned())
+            .collect(),
+            cut,
+            left_out: 0,
+        },
+    }
+}
+
+/// `@ma` typed after the walk ended: the best match is in the hint row with its place and the Tab that writes it, and
+/// Ctrl-N has moved the pick to the second.
+pub(crate) fn mention_matches() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("read @ma").ev(mention_files(Cut::Whole));
+    s.key(Key::ctrl('n')).wait(160);
+    s.msgs
+}
+
+/// A walk that a bound cut: the row says the list is cut.
+pub(crate) fn mention_cut() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("@lib").ev(mention_files(Cut::Cut)).wait(160);
+    s.msgs
+}
+
+/// A query no file holds.
+pub(crate) fn mention_no_match() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("ask @zzz").ev(mention_files(Cut::Whole)).wait(160);
+    s.msgs
+}
+
+/// Four prompts sent, a draft typed, and Ctrl-R pressed with a query typed: the match is in the composer and the hint
+/// row says what is searched, where it stands and the keys.
+pub(crate) fn history_search() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    for line in ["fix the parser", "run cargo test", "fix the lexer"] {
+        s.typed(line)
+            .enter()
+            .ev(UiEvent::TurnEnded { stop: Stop::Done });
+    }
+    s.typed("half a thought")
+        .key(Key::ctrl('r'))
+        .typed("fix")
+        .wait(160);
+    s.msgs
+}
+
+/// The search with nothing found: the composer shows the draft and the row says there is no match.
+pub(crate) fn history_search_none() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("one")
+        .enter()
+        .ev(UiEvent::TurnEnded { stop: Stop::Done });
+    s.typed("draft").key(Key::ctrl('r')).typed("zzz").wait(160);
+    s.msgs
+}
+
+/// Up pressed while the host is still reading the project's earlier prompts: the hint row says so, in the words the
+/// narrow screens shorten, and the key is not applied when the read lands.
+pub(crate) fn earlier_reading() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.ev(UiEvent::HistoryReading);
+    s.key(Key::plain(KeyCode::Up)).wait(160);
     s.msgs
 }
 
