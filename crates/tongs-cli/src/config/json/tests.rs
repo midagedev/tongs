@@ -46,7 +46,7 @@ fn text_that_is_not_one_json_value_says_its_line_and_column() {
         ("{", "unclosed"),
         ("{\"a\": 1,}", "a trailing comma"),
         ("{\"a\": 1} {}", "two values"),
-        // 2026-12-11 (tongs130, T6): a line that starts with `//` is a comment now (the next test), so the row that
+        // 2026-12-11: a line that starts with `//` is a comment now (the next test), so the row that
         // refused one is gone; a `//` anywhere else in a line is still no JSON.
         ("{\"a\": 1} // note\n", "a comment after a value"),
         ("{\"a\": // note\n 1}", "a comment inside a line's text"),

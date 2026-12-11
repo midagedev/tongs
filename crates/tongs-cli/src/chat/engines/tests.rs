@@ -796,7 +796,7 @@ async fn an_engine_whose_settings_cannot_be_used_is_refused_by_name_when_a_move_
     );
 }
 
-// ---- the rule `tongs run PROMPT` shares with the chat (spec tongs134) ------------------------------------------------
+// ---- the rule `tongs run PROMPT` shares with the chat ------------------------------------------------
 
 #[test]
 fn a_session_that_cannot_continue_where_it_last_ran_says_why_in_one_sentence_the_chat_s_row_and_a_run_s_refusal_share()
@@ -1081,7 +1081,7 @@ fn a_session_left_on_an_address_is_still_refused_where_the_start_is_an_engine_of
 #[test]
 fn an_address_the_variable_holds_is_a_start_on_an_address_alone_even_over_a_file_that_names_a_default_engine()
  {
-    // 2026-12-11 (tongs134): an address comes from three places, and one of them gives it without an engine.
+    // 2026-12-11: an address comes from three places, and one of them gives it without an engine.
     // `--endpoint` names what serves. A file's `endpoint` is an engine's (`engines.NAME.endpoint`, with the engine that
     // `--engine` or the file's `default` chose); the file has no `endpoint` of its own, and refuses that key by name
     // (`config_unknown_key`). `$TONGS_ENDPOINT` is given by hand: the file's default is not chosen beside it, so the

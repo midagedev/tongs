@@ -67,7 +67,7 @@ async fn a_prompt_after_a_cancelled_turn_reads_the_cancelled_list_again() {
             "reopen {reopen}"
         );
         let seen = rig.engine.seen();
-        // RE-PIN 2026-12-11 (tongs130, T3): N's list was 3 messages, [u1, a1, u2 merged with u3]; the next message after
+        // RE-PIN 2026-12-11: N's list was 3 messages, [u1, a1, u2 merged with u3]; the next message after
         // a stopped answer now carries what arrived, so it is [u1, a1, u2, the cut answer "The ", u3 with the note] = 5,
         // and the stopped list is its prefix. FAIL-first: the old pin read `left: (3, 5) right: (3, 3)` against the
         // carrying code. The verdict above did not move.

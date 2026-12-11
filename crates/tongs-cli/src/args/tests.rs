@@ -122,9 +122,9 @@ fn the_flag_table_and_the_parser_agree() {
             "--show",
             "--events",
             "--no-project-file",
-            // 2026-12-12: `--system SETTING` (spec tongs146), for both kinds of run but a script.
+            // 2026-12-12: `--system SETTING`, for both kinds of run but a script.
             "--system",
-            // 2026-12-11: the flags of `tongs run PROMPT` (spec tongs122), in the order `--help` lists them.
+            // 2026-12-11: the flags of `tongs run PROMPT`, in the order `--help` lists them.
             "--mode",
             "--max-turns",
             "--timeout",
@@ -136,7 +136,7 @@ fn the_flag_table_and_the_parser_agree() {
             "--continue",
             "--no-tools",
             "--no-mcp",
-            // 2026-12-11 (tongs144): the sandbox level, the one flag a prompt run took from the chat's table.
+            // 2026-12-11: the sandbox level, the one flag a prompt run took from the chat's table.
             "--sandbox"
         ]
     );
@@ -152,7 +152,7 @@ fn the_flag_table_and_the_parser_agree() {
             "--show",
             "--events",
             "--no-project-file",
-            // 2026-12-11: the switches of `tongs run PROMPT` (spec tongs122).
+            // 2026-12-11: the switches of `tongs run PROMPT`.
             "--json",
             "--quiet",
             "--here",
@@ -192,7 +192,7 @@ fn a_one_letter_form_is_a_dash_and_one_letter_and_belongs_to_one_flag_of_a_comma
     }
     assert_eq!(
         shorts,
-        // 2026-12-11: `tongs run PROMPT` continues a session as the chat does (spec tongs122, behaviour 1), so `-c` is
+        // 2026-12-11: `tongs run PROMPT` continues a session as the chat does, so `-c` is
         // run's too, with the same word.
         [
             ("run", "--prompt", "-p"),
@@ -340,7 +340,7 @@ fn one_word_that_is_not_a_flag_is_the_prompt_and_a_second_one_points_to_quoting_
 fn no_arguments_and_an_unknown_command_say_what_to_type() {
     let none = parse(&[], Attached::Elsewhere).unwrap_err();
     assert_eq!(none, ArgError::NoCommand);
-    // 2026-12-11 (tongs134): the lead's decision, which re-pins this text. `tongs` alone is the chat on a terminal, so the
+    // 2026-12-11: this text is re-pinned. `tongs` alone is the chat on a terminal, so the
     // refusal is for the caller with none, and it names the two ways to go on, `tongs run PROMPT` and `tongs chat`, in
     // place of the flags of the scripted run it named before.
     assert_eq!(
@@ -358,7 +358,7 @@ fn no_arguments_and_an_unknown_command_say_what_to_type() {
         unknown.to_string().contains(
             "the commands are `run`, `chat`, `sessions` and `config`; type `tongs --help`, or `tongs help COMMAND` for one"
         ),
-        "the refusal lists the commands the table has (2026-12-11, tongs134: it named two of the four): {unknown}"
+        "the refusal lists the commands the table has (2026-12-11: it named two of the four): {unknown}"
     );
     assert_eq!(
         parse(&words("--endpoint http://h"), Attached::Elsewhere)
@@ -865,7 +865,7 @@ fn a_one_letter_form_belongs_to_its_own_command() {
         }),
         "the prompt is run's"
     );
-    // 2026-12-11: continuing is a flag of `run PROMPT` as well (spec tongs122, behaviour 1); next to a script it has
+    // 2026-12-11: continuing is a flag of `run PROMPT` as well; next to a script it has
     // no prompt to continue with, and says so by name.
     assert_eq!(
         parse_words(&["run", "--script", "s.txt", "-c"]),
@@ -1313,7 +1313,7 @@ fn every_flag_of_run_is_for_both_kinds_of_run_or_named_for_one() {
     );
 }
 
-// ---- the bare form, `tongs help COMMAND`, and the advice the refusal texts give (spec tongs134) -----------------------
+// ---- the bare form, `tongs help COMMAND`, and the advice the refusal texts give -----------------------
 
 #[test]
 fn tongs_alone_is_the_chat_with_the_defaults_on_a_terminal_and_the_named_refusal_anywhere_else() {
@@ -1541,7 +1541,7 @@ pub(crate) fn literals(source: &str) -> Vec<String> {
 
 #[test]
 fn the_advice_of_the_cli_s_refusals_names_only_commands_that_exist() {
-    // 2026-12-11 (tongs134): the walk that was missing. Two refusals of the core sent a person to `tongs sessions show`,
+    // 2026-12-11: the walk that was missing. Two refusals of the core sent a person to `tongs sessions show`,
     // a command that was never there. A small walk, for the texts this crate owns or shows: the parser's refusals that
     // name a way on, the core's lock refusals the CLI prints, and the five help texts, each read for the `tongs ...` it
     // sends a person to.
@@ -1600,8 +1600,8 @@ fn the_advice_of_the_cli_s_refusals_names_only_commands_that_exist() {
         "the walk found {named} commands: the texts or the walk changed so that it reads nothing"
     );
 
-    // 2026-12-11 (tongs140): the sources' own words too, the cases the branch `fix` walked with a reader of its own
-    // (tongs130's T4): every string literal of the two crates that is not test code, read by the same rules.
+    // 2026-12-11: the sources' own words too: every string literal of the two crates that is not test code, read by
+    // the same rules.
     let files = sources_of_the_crates();
     assert!(
         files.len() > 100,

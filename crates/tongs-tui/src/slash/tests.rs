@@ -762,7 +762,7 @@ fn the_hint_row_offers_a_shell_line_for_a_bang_first_and_nothing_for_a_space_bef
         Some(Offer::Shell),
         "blanks before the command"
     );
-    // 2026-12-11 (tongs105, review finding): the hint says what Enter does, so it is shown only for a draft Enter would
+    // 2026-12-11 (review finding): the hint says what Enter does, so it is shown only for a draft Enter would
     // run as a command. `!` alone and a draft of several lines are refused by name on Enter and run nothing; they were
     // offered "runs as a command" while they were typed.
     assert_eq!(offer("!"), None, "a bare ! names no command");

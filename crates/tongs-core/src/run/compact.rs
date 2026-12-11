@@ -7,7 +7,7 @@
 //!                                  │ failed · too long · calls · no text · cut at the length limit ─▶ RunError
 //! ```
 //!
-//! Every way out but `Compacted` writes nothing: no `header`, and no `partial` for the cut request (the lead's rule, over
+//! Every way out but `Compacted` writes nothing: no `header`, and no `partial` for the cut request (a rule that replaced
 //! design §8's earlier line on a cancelled request). The path, its projection and the tally are as they were, so the next
 //! prompt sends what it would have sent.
 

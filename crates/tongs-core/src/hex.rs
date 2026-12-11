@@ -2,7 +2,7 @@
 //! One macro defines each type so the three share one text rule: exactly two lowercase hex digits a byte, nothing
 //! else, in the journal, in a directory name and in an error message alike.
 
-/// Writes `bytes` as lowercase hex into `out`, which must be twice as long; a shorter `out` keeps the leading digits.
+/// Writes `bytes` as lowercase hex into `out`, which must be twice as long; a shorter `out` keeps the first digits.
 pub(crate) fn encode_into(bytes: &[u8], out: &mut [u8]) {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     for (byte, pair) in bytes.iter().zip(out.chunks_exact_mut(2)) {

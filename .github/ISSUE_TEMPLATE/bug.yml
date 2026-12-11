@@ -1,0 +1,53 @@
+name: Bug report
+description: tongs did something it should not have, or did not do what its documentation says.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. A security problem does not go here: see `SECURITY.md`.
+        Do not paste a key, a token or a conversation you want to keep private. The journal of a session holds every
+        message and every file the model read.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `tongs --version`.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: The operating system and its version, and the terminal if the chat is involved.
+      placeholder: "Linux x86_64, Ghostty"
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: The server
+      description: The server and its version or build, and the model. `tongs config` shows the engine and the address.
+      placeholder: "llama-server build 1234, Some-Model-8B"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did
+      description: The command line or the keys, as exactly as you can. Say if the problem comes every time.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened
+      description: The named error or exit code, if there was one (`tongs: NAME: …`, exit 78, and so on). Paste the lines.
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: The output of `tongs config`
+      description: It prints the settings the flags, the environment and the config file came to, with secrets left out.
+      render: text

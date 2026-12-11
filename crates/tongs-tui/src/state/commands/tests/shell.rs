@@ -158,7 +158,7 @@ fn a_bang_that_does_not_start_the_draft_is_part_of_a_message() {
 
 #[test]
 fn the_hint_says_runs_as_a_command_only_for_a_draft_enter_would_run() {
-    // 2026-12-11 (tongs105, review finding): `!` alone and a draft of several lines are refused on Enter, so the hint
+    // 2026-12-11 (review finding): `!` alone and a draft of several lines are refused on Enter, so the hint
     // that said they run as a command was not true of them.
     for (draft, runs) in [
         ("!ls", true),

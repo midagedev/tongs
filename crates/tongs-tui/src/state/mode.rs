@@ -1565,7 +1565,7 @@ mod tests {
     #[test]
     fn a_shell_line_sent_from_either_composer_leaves_a_new_message_with_nothing_said_of_a_turn_before()
      {
-        // 2026-12-11 (tongs105, review finding): the arm that starts a command named no composer and dropped it with a
+        // 2026-12-11 (review finding): the arm that starts a command named no composer and dropped it with a
         // `..`; each composer is a named case now. An edit's composer cannot hold a shell line (its text is a message), so
         // this is the mode's own answer, pinned.
         for compose in [

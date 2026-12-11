@@ -1,0 +1,35 @@
+name: Feature request
+description: Something tongs does not do, or an idea you want to talk about before anyone writes it.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `docs/features.md` lists what exists and what does not, and `docs/ideas.md` what is planned. Please look there
+        first.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The task, and what stops you today. A description of the problem helps more than a description of a solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like tongs to do
+      description: A command, a flag or a key, and what it would print or change.
+    validations:
+      required: false
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do instead, and what you considered
+    validations:
+      required: false
+  - type: checkboxes
+    id: offer
+    attributes:
+      label: Help
+      options:
+        - label: I would like to write this change myself.

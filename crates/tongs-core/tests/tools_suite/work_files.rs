@@ -117,7 +117,7 @@ async fn the_entry_bound_stops_the_walk_and_says_the_list_is_cut() {
         },
     )
     .await;
-    // PIN(2026-12-11, round tongs104, S1): this said `["a.txt", "b.txt", "c.txt", "d.txt"]`. A bounded walk reads a folder
+    // PIN(2026-12-11): this said `["a.txt", "b.txt", "c.txt", "d.txt"]`. A bounded walk reads a folder
     // only as far as it can still visit it (4 and one more of the 6 names, in the order the file system returns them), so
     // which four it holds is the file system's, not the byte order's; what stays pinned is the count, the byte order of
     // the four, and the cut. The new tree tests (`a_directory_is_read_only_as_far_as_the_walk_can_still_visit_it`) FAIL

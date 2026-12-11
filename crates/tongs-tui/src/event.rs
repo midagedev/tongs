@@ -101,7 +101,7 @@ impl Price {
     /// before the field existed) nothing says warm, so it is cold. The session list, the tree, the opening picture and the
     /// resume card all read it here.
     ///
-    /// The comparison is a design value (2026-12-11, round tongs130), not the reuse fact's own rule (a verdict is `met`
+    /// The comparison is a design value (2026-12-11), not the reuse fact's own rule (a verdict is `met`
     /// when the re-read is within the slack): the word has to agree with what a person feels, and most of the prompt is
     /// not read again when nearly all of it is kept.
     #[must_use]
@@ -821,7 +821,7 @@ pub enum UiEvent {
     /// model was told, never as a turn. A live one comes before the answer it was written for; a restored one stands
     /// where the journal holds it. Absent from a log made before notes existed.
     Noted {
-        /// What the note says, without the lead every note starts with ("Context from tongs, not from the user: "); the
+        /// What the note says, without the opening words every note starts with ("Context from tongs, not from the user: "); the
         /// row cuts it to the screen's width.
         text: String,
     },

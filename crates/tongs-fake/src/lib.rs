@@ -105,7 +105,7 @@
 //! counted against that sequence only:
 //!
 //! - `prompt_tokens` is the cost of its units, as the server processed them;
-//! - the **shared** tokens are the cost of the leading units it has in common with the held sequence; the answer's last
+//! - the **shared** tokens are the cost of the first units it has in common with the held sequence; the answer's last
 //!   [`Echo::short_by`] tokens do not count when the whole answer is shared;
 //! - `cached_tokens` is what the [`ReuseModel`] makes of the shared tokens (the formulas of design §4.3, step 3, are on
 //!   its variants): an exact repeat of the last prompt follows the model's formula, so a `LiveAppend` slot reuses the

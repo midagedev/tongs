@@ -348,7 +348,7 @@ proptest! {
     // No failure file: a failing case shrinks and prints; the tree stays as checked out.
     #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
 
-    // RE-PIN 2026-12-11 (tongs130, T2): the cut falls before the last turn, or before the earlier turn that holds the first
+    // RE-PIN 2026-12-11: the cut falls before the last turn, or before the earlier turn that holds the first
     // result after the last answer: a result no answered request held is not put in the summary request. Derived: the
     // engine refused a tool loop as too long, and the message sent after it was a turn of its own, so the old cut left the
     // refused loop in the summary request (`summary_too_long` with `/compact` advised). FAIL-first: with the old cut, the
@@ -390,7 +390,7 @@ proptest! {
                 prop_assert_eq!(found.tail_start, path[turns[kept_turn]].id, "the kept turn is the last, or the one with the unread result");
                 prop_assert_eq!(found.summarized as usize, kept_turn, "the turns before it, from the floor");
                 prop_assert_eq!(Some(found.kept), kept, "the kept turn is finished when its last entry is an answer without calls");
-                // RE-PIN 2026-12-12 (tongs146): the cut falls before a user entry, or before the notes the host wrote for it
+                // RE-PIN 2026-12-12: the cut falls before a user entry, or before the notes the host wrote for it
                 // (a place, an unattended or an attended note belongs to the turn its prompt opens): the first entry
                 // from there that is not a note is the user entry. Derived: a turn opens at the first of those notes,
                 // so a cut keeps them with their prompt. FAIL-first: with the assertion as it was (`Kind::User`

@@ -796,7 +796,7 @@ fn opening(cols: u16, held: Held) -> Vec<String> {
 fn the_opening_shows_gleed_in_the_pose_the_engines_state_names_at_72_columns() {
     // The rows are the design sheet's cells for each state, placed from column 1 with the wordmark from column 10
     // (see `cards::tests`, which derives them). Plain text tells the four poses apart without colour.
-    // 2026-12-11 (the vision verdict on the header, tongs131): re-pinned to the sheet's new cells, as `cards::tests`.
+    // 2026-12-11 (the vision verdict on the header): re-pinned to the sheet's new cells, as `cards::tests`.
     assert_eq!(
         opening(COLS, Held::Empty),
         [
@@ -1001,7 +1001,7 @@ fn the_meter_shows_nothing_until_a_request_reports_one() {
 
 #[test]
 fn the_meter_never_costs_the_model_name() {
-    // 2026-12-11, the lead's decision for the compaction round: the meter yields to the model name. The property, as the
+    // 2026-12-11: the meter yields to the model name. The property, as the
     // completion row's: at every width, with the keys' row or with the completion row, a row that has room for the model
     // when the status line holds no meter has the model when it holds one.
     let mut with_meter = state(100, Motion::Full);

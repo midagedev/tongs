@@ -467,7 +467,7 @@ fn side_goldens() -> Vec<(Entry, &'static str)> {
             ),
             r#"{"v":1,"id":"00000000000000000000000000000007","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"fact","engine":{"backend":"bloomery-cuda","served_model":"qwen","fingerprint":"unknown"},"capability":"render_probe","value":true,"source":{"probed":{"requests":4,"server_version":"0.4.6"}}}"#,
         ),
-        // 2026-12-11 (tongs105): the entry's name is an enum (`named` with the config's name, or `addressed` for a chat
+        // 2026-12-11: the entry's name is an enum (`named` with the config's name, or `addressed` for a chat
         // started with an address alone), not a string that can be empty. The first form of this entry (`"name":"fast"`)
         // was never released and is not read.
         (

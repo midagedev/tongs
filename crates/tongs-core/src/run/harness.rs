@@ -84,14 +84,12 @@ pub struct Limits {
     pub retries: Retries,
 }
 
-/// PIN(2026-12-12): 100 turns, design value (design §6.2). The survey of 21 harnesses (round tongs138) found the finite
-/// defaults at 100 (gemini-cli, qwen-code), 200 (nanocoder headless), 500 (openhands) and 1000 (goose, kimi-cli,
-/// mistral-vibe); none was near the 24 this had been, which was the desktop app's own bound for a job. At the limit a
-/// run asks the model once more with no tool call allowed ([`super::Stop::TurnLimit`]), as three of the 21 do.
+/// PIN(2026-12-12): 100 turns, design value (design §6.2); it was 24 before, a bound meant for a short job. At the limit
+/// a run asks the model once more with no tool call allowed ([`super::Stop::TurnLimit`]).
 const TURNS: u32 = 100;
-/// PIN(2026-12-09): 2 slips, the desktop app's limit (`desktop: crates/bot/src/job.rs:43-73`), design §6.2.
+/// PIN(2026-12-09): 2 slips, design value (design §6.2).
 const SLIPS: u32 = 2;
-/// PIN(2026-12-09): 2 repeats, the desktop app's limit (`desktop: crates/bot/src/job.rs:43-73`), design §6.2.
+/// PIN(2026-12-09): 2 repeats, design value (design §6.2).
 const REPEATS: u32 = 2;
 
 impl Default for Limits {

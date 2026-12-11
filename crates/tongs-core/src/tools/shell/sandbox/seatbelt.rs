@@ -12,7 +12,7 @@ use std::path::Path;
 use super::{Kept, SandboxError};
 
 /// The profile up to the writes: what a command needs to start and read, and nothing that writes.
-// PIN(2026-12-11): measured on macOS 26 with `sandbox-exec` (round tongs129): each line is one the probe battery needed
+// PIN(2026-12-11): measured on macOS 26 with `sandbox-exec`: each line is one the probe battery needed
 // or one the design's appendix B names; the Mach names are the two that user lookups and TLS trust evaluation asked for
 // (`curl` over https fails with exit 60 without `com.apple.TrustEvaluationAgent`).
 const HEAD: &str = "(version 1)

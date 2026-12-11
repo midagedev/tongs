@@ -13,11 +13,11 @@ fn digest(text: &str) -> String {
     PrefixDigest::root(WireVersion::V1, text.as_bytes()).to_string()
 }
 
-// PIN(2026-12-12): the built-in texts are the lead's (round tongs146), written once. A deliberate edit changes these four
+// PIN(2026-12-12): the built-in texts are written once. A deliberate edit changes these four
 // numbers in the same commit, with a new dated line here and the reason; an edit by accident fails here.
-// RE-PIN(2026-12-12, the lead's addendum A2 of tongs146): core.md gained one line under "# Finishing" ("If one part is
+// RE-PIN(2026-12-12): core.md gained one line under "# Finishing" ("If one part is
 // blocked, finish the parts that are not, then say what blocked it."; source: the corpus synthesis, tongsprompt
-// SYNTHESIS.md §7). Derivation: 2292 + 83 = 2375 bytes (`wc -c` of the file as the lead wrote it), under the 2,600
+// SYNTHESIS.md §7). Derivation: 2292 + 83 = 2375 bytes (`wc -c` of the file as written), under the 2,600
 // ceiling. FAIL-first: the old pins read `left: 2375 right: 2292` and then, with the length moved, the digest
 // `left: "b942a0ca…" right: "066a50fa…"` against the new text; no_tools.md is unchanged (728, same digest).
 #[test]
@@ -38,7 +38,7 @@ fn the_built_in_texts_are_the_ones_pinned_by_length_and_digest() {
 
 #[test]
 fn the_default_text_for_sessions_with_tools_stays_under_its_ceiling() {
-    // PIN(2026-12-12): design value (the lead's, tongs146). The text is in the header of every request of every session,
+    // PIN(2026-12-12): design value. The text is in the header of every request of every session,
     // read once per session and kept warm in the prefix; 2,600 bytes is about 650 tokens at 4 bytes a token [u].
     const CORE_CEILING: usize = 2_600;
     assert!(

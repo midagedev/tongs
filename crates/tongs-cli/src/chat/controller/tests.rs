@@ -3637,7 +3637,7 @@ fn a_tree_whose_first_read_failed_shows_why_and_an_empty_one_says_it_is_read() {
 /// from column 1, which `tongs-tui` derives and pins (its `cards` tests). Written here from the sheet, not read from the
 /// crate, so a pose that changes there fails here by name.
 ///
-/// 2026-12-11 (the vision verdict on the header, tongs131): re-pinned to the sheet's new cells, the idle row 3
+/// 2026-12-11 (the vision verdict on the header): re-pinned to the sheet's new cells, the idle row 3
 /// ` ▟ ▗▗▙` and the failed row 1 `  ▝▖`, each with a blank before it for column 0.
 const GLEED_IDLE: [&str; 4] = ["     ▗▘   ", "   ▗▟ ▐   ", "  ▟ ▗▗▙   ", "  ▜   ▛   "];
 const GLEED_DONE: [&str; 4] = ["     ▗    ", "   ▗▟ ▐   ", "  ▟ ╺╺▙   ", "  ▜   ▛   "];

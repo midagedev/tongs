@@ -1,0 +1,330 @@
+# Your first session with tongs
+
+This page goes from a server address to a first useful session. It uses only what the program does today; the README
+is the reference, and each section says where the detail is.
+
+You need a server that is already running and speaks the OpenAI chat protocol, such as `llama-server` or
+`bloomery-serve`, and a `tongs` binary (README, "Install" and "Build"). tongs does not start a server.
+
+**About the transcripts.** Every command and output below was run against a small stand-in server that answers from a
+script, so the model's words are the script's and the token counts are the stand-in's own. Yours will differ. The work
+folder is a small folder with `src/lib.rs` (a `parse` function) and `notes.md`; its real path is written `~/demo`.
+
+## 1. Check the address
+
+```
+$ tongs run --endpoint http://127.0.0.1:8080 -p "say hello" < /dev/null
+Hello. I am a stand-in engine, so I only say what my script says.
+1 802 0 802 - no_floor stop
+```
+
+The first line is the answer, on standard output. The second is on standard error: the turn, the prompt tokens, the
+tokens the server reused (`cached`) and read again (`reread`), the floor, the verdict and how the turn ended. The verdict
+is `no_floor` because no reuse rule was given; section 3 gives one.
+
+`-p` sends one prompt and gives the model no tools. When its standard input is not a terminal it reads that input to the
+end first, which is why the line ends with `< /dev/null`: without it, a script that leaves its input open waits.
+
+When something is wrong, the line starts with `tongs: NAME:`, says what failed and what to do next, and the exit code
+says it too (`tongs run --help` lists them). A key the server refuses, for example:
+
+```
+tongs: http_401: the server refused the key: bad key (the prompt) — set the variable that holds the key and pass its name with --key-env NAME
+```
+
+That exits 77. For a hosted API see the README, "Attaching to a server".
+
+## 2. Write a config file once
+
+```
+$ tongs config --init
+config_path ~/.config/tongs/config.json
+config_file created
+```
+
+The file it writes has a `local` engine for a server on this machine and a `hosted` one whose address and model are
+placeholders, with comments that explain the keys. It never overwrites a file that is there. `tongs config` shows what the
+flags, the environment and the file come to, with secrets left out. The README's "The config file" has every key.
+
+Two keys matter first. `"reuse": "live-append:1"` and `"exclusive": true` are the rule `tongs run --help` gives for
+`llama-server` and `bloomery-serve`: the server keeps the last sequence it read, and tongs is its only client. With them
+tongs can say, request by request, whether the server reused as much as it should have. Set `exclusive` only when it is
+true.
+
+From now on `tongs chat` uses the file's `default` engine, and `tongs chat --engine hosted` the other.
+
+## 3. Start the chat
+
+```
+$ cd ~/demo
+$ tongs chat
+```
+
+`tongs chat` needs a terminal, and it draws inline: the conversation stays in your terminal's own scrollback. What you
+see first:
+
+```
+     ▗▘
+   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘
+  ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
+  ▜   ▛   stub-model ∙ 127.0.0.1 ∙ ~/demo/work
+```
+
+The header names the model the server serves, the server's address and the work folder: the folder the tools may read
+and change. Gleed, the flame, stands beside it; it shows what the server still holds of a session you reopen (section
+10). If the server declares its context window, a row under the header says where the number came from.
+
+Below is the composer, between two rows. The rule above it says where you are in the conversation and the mode
+(`start · mode ask`). The row under it lists the keys and, at the right, the model, how full the context is and, once
+there is a request, how warm it is.
+
+## 4. Ask, and read the meter
+
+Type a question and press Enter.
+
+```
+› what does src/lib.rs do?
+
+· note: the work folder is ~/demo/work; the system is li…
+✓ read src/lib.rs  <1 ms
+
+It turns a comma separated string such as "1, 2, 3" into a list of numbers. It panics when a part is not a number, and
+an empty string is one of those parts.
+
+███████████████████░  93% warm · 1.3k reused · 90 re-read · last of 2 requests
+```
+
+- The `· note:` row is a note tongs wrote for the model, once, about the place it works in (section 14).
+- `✓ read src/lib.rs` is a tool call: a mark, the tool, its argument and the time. `read`, `list` and `grep` inside the
+  work folder run without asking.
+- The line with the bar is the reuse meter. After every run it says how many prompt tokens the server reused and how
+  many it read again, as the server reported them; here the last two requests made one run. The tokens after
+  `re-read` are the ones the server had to process again.
+- The status line at the right of the key row shows the prompt the server counted for the last request, and with its
+  window known the share of the window that is used: `1.4k/33k ctx (4%)`. When the share gets high, `/compact` summarizes
+  the earlier turns, and with the window known the chat does it by itself (README, "What works today": "Compaction and
+  the context meter").
+
+`Esc` stops a run. The text that had arrived stays, and your next message carries it. `Ctrl-D` on an empty composer ends
+the chat.
+
+## 5. Approve an edit
+
+Ask for a change.
+
+```
+› make parse return an empty list for an empty string
+
+╭─ edit wants to change src/lib.rs  +3
+│  @@ -1,3 +1,6 @@
+│   pub fn parse(src: &str) -> Vec<u32> {
+│  +    if src.trim().is_empty() {
+│  +        return Vec::new();
+│  +    }
+│       src.split(',').map(|s| s.trim().parse().unwrap()).collect()
+│   }
+│  a always allows edit writing in ~/demo/work
+╰─ y allow once   a always   n reject
+```
+
+Nothing is written before you answer. `y` allows this call once. `n` rejects it, and the model is told. `a` allows the
+same kind of call again without asking, for the branch of the conversation you are on: that exact command, that tool
+writing in the work folder, or that one tool of that MCP server. `Esc` rejects this one call and the run goes on. The
+card takes `y`, `a`, `n` and Enter only a moment after it shows, so keys you typed ahead never answer a card you had not
+seen. A command shows itself the same way, and so does an MCP tool's call.
+
+After `y`:
+
+```
+✓ edit src/lib.rs +3  4 ms
+Done. parse now returns an empty list for an empty or blank string.
+```
+
+## 6. Modes
+
+The mode says how much the chat may do without asking. The status line always shows it.
+
+| mode | what runs without asking |
+|---|---|
+| `ask` (the default) | a read inside the work folder |
+| `edits` | the above, and a file write or move inside the work folder |
+| `plan` | a read; a call that changes anything is not run, and the model is told |
+| `all` | everything |
+
+Shift-Tab goes `ask`, `edits`, `plan`, `ask`. `/mode` lists the four and `/mode NAME` sets one. `all` is never entered by
+a key: start the chat with `tongs chat --allow-all` first. A write or a move into `.git`, the config file or the state
+directory asks in every mode but `all`. A mode is not a sandbox (section 13). `docs/permissions.md` has the rules.
+
+```
+› /mode
+  mode ask
+  ▸ ask   asks before anything that changes something
+    edits writes and moves in the folder run; commands and MCP calls ask
+    plan  nothing that changes anything runs, and nothing asks
+    all   nothing asks
+```
+
+## 7. Your own commands: `!cmd`
+
+A line that starts with `!` is a shell command, run in the work folder as you, with no approval and no model turn.
+
+```
+› !wc -l src/lib.rs
+! wc -l src/lib.rs
+  6 src/lib.rs
+✓ exit 0
+```
+
+It runs in every mode. The model reads what it printed with your next message, so do not print a secret you do not want
+it to read. A space before the `!` sends the line as a message. `docs/commands.md` ("The shell line") has the rest.
+
+## 8. Files: `@path`
+
+Type `@` at the start of a word and a few letters of a path. A row under the composer offers the files of the work
+folder, honouring `.gitignore`:
+
+```
+› look at @no
+  notes.md  tab insert  1/1
+```
+
+Tab writes the path into your text, `Ctrl-N` and `Ctrl-P` pick another match, `Esc` closes the row, and Enter sends what
+you typed. tongs attaches no file content: the model reads the file with its own `read` tool.
+
+## 9. Another engine: `/model`
+
+`/model` says where the chat is, and `/model NAME` moves the session to another engine of the config file, between turns.
+The conversation goes with it.
+
+```
+› /model
+  model stub-model · engine 127.0.0.1 (config: local) · engines in the config: local, second
+› /model second
+  now on second · other-model on 127.0.0.1
+```
+
+The server keeps its cache per engine, so the first request after a switch reads the whole conversation again.
+
+## 10. Come back later: `-c` and the price card
+
+Every session is a journal on disk, and it belongs to the folder it was started in. When the chat ends it prints the
+command that opens the session again. `tongs sessions` lists them all:
+
+```
+$ tongs sessions
+01a2673c26680e3860ced163a4d4fb99  2026-12-11 22:32Z  1 turn  1 head (main)  met  ~/demo/work (here)  what does src/lib.rs do?
+```
+
+The columns are the id, the last activity (UTC), the turns, the heads (branches), the last verdict, the folder and the
+title. `tongs chat -c` reopens the session of this folder used last, where it stopped:
+
+```
+$ tongs chat -c
+...
+↺ resumed · 1 turn
+  engine warm · 1.4k tokens kept · re-read up to 24
+```
+
+That second row is the price card. It says what the next request will cost before you send it:
+
+- **kept** is how much of the session's prompt the engine still holds, as far as the journal and the reuse rule know;
+- **re-read up to** is the most it may read again;
+- **warm** means it keeps at least as much as it may read again, and **cold** means it may read more than it keeps. A
+  cold card follows a request this chat sent the engine for another session, or a switch to an engine that holds
+  nothing of it;
+- **engine state unknown** means tongs cannot price the next request, and shows no number. Without a reuse rule (no
+  `--reuse`, no `reuse` in the config) the card says this.
+
+`Ctrl-O` lists the sessions of this folder inside the chat, and `Ctrl-T` opens the conversation as a tree: edit an
+earlier message and it branches there. Each place shows what the next request would read again. A session of another
+folder opens only on purpose, with `tongs chat --session ID --here`.
+
+## 11. Scripts: `tongs run`
+
+`tongs run "PROMPT"` runs one task with the chat's tools and nobody to ask. A call that would ask in the chat is not run:
+the model is told, and the run goes on.
+
+```
+$ tongs run --endpoint http://127.0.0.1:8080 --mode edits "fix the failing test in src/lib.rs"
+✓ read src/lib.rs  1 ms
+✓ edit src/lib.rs  4 ms
+⊘ shell cargo test 2>&1 | tail -50  needs approval
+tongs: partial_result: as far as it got, the run edited src/lib.rs — the session holds the run so far; `tongs run --session 01a267418b1ea6f717c9d31e536c1784` goes on from it
+I changed src/lib.rs so that parse returns an empty list for a blank string. I could not run cargo test: it needed approval.
+stop end_turn · turns 4 · tool calls 3 · refusals 1 (needs_approval 1) · tokens prompt 5966, cached 4330, completion 96 · cache no_floor 4 · session 01a267418b1ea6f717c9d31e536c1784
+$ echo $?
+80
+```
+
+The rows, the `tongs: partial_result` line and the last `stop` line are on standard error; the final text alone is on
+standard output. `--mode edits` let the edit run and the command was refused, which the exit code says: 0 done, 79 the
+run did not end whole or reached its bound (`--max-turns`), 80 the answer is whole but a call was refused, 81 `--timeout`
+ran out. Add `--json` for one JSON object a line, and `--quiet` for the final text alone. The session opens in
+`tongs chat -c`, and `tongs run -c "PROMPT"` goes on in it. The README's "Scripts and CI" has the rest.
+
+## 12. The folder you work in
+
+`--work DIR` sets the folder the tools may read and change; it defaults to the current folder. Started from your home
+folder, the model can read everything under it, and `read`, `list` and `grep` do not ask. Start in the folder of the
+project.
+
+## 13. The sandbox
+
+A command the model runs with `shell` is held by the operating system to writing in the work folder and a temp folder
+(Landlock on Linux, `sandbox-exec` on macOS), in the chat and in `tongs run`. A write outside fails:
+
+```
+$ tongs run --endpoint http://127.0.0.1:8080 --mode all "write a file"
+✗ shell echo hi > ../outside.txt  exit 2  2 ms
+✓ shell echo hi > inside.txt  2 ms
+```
+
+Afterwards `inside.txt` was in the work folder and no `outside.txt` was beside it. The sandbox limits writes only: reads,
+the network, MCP servers and your own `!` lines are not confined. Where the machine cannot enforce it, tongs says so by
+name and the commands run as they would without it; `--sandbox off` turns it off. `tongs config` shows the state
+(`sandbox_state`), and `docs/permissions.md` ("The sandbox") and `SECURITY.md` say what it does not protect you from.
+
+## 14. What the model is told
+
+A new session starts with a short built-in system text on how to work with the tools, check the work and finish. If the
+work folder has an `AGENTS.md`, its text follows, as it is, under its own heading; no other file is read. `tongs config
+--system` prints exactly what a new session started in this folder would send, and says on standard error where each
+part came from:
+
+```
+$ tongs config --system
+You are tongs, an agent that works in a terminal on the user's machine: on code, files and commands, and on questions about them. You work in one folder, the work folder; a relative path is inside it.
+...
+default text (built in, for a session with tools): 2374 bytes
+```
+
+`--system none` sends no text of its own, and `--system PATH` replaces the built-in text with a file of yours (at most
+16384 bytes). The system text never changes in a session. What is true only now goes in a note, written before the
+message that needs it: where the session works, the platform, the date in UTC, and whether anyone is there to answer.
+The chat shows each as the dim `· note:` row.
+
+## 15. Where things live
+
+```
+$ tongs config
+config_path ~/.config/tongs/config.json
+config_file found
+...
+```
+
+- **The config file** is `$XDG_CONFIG_HOME/tongs/config.json` or `~/.config/tongs/config.json` (on macOS too);
+  `--config FILE` and `$TONGS_CONFIG` name another. `tongs config` prints the place as `config_path`.
+- **The state directory** holds everything else: `$XDG_DATA_HOME/tongs` or `~/.local/share/tongs` on Linux and
+  `~/Library/Application Support/tongs` on macOS. Under it, `sessions/ID/journal.jsonl` is a session, `sessions/ID/lock`
+  is held while one is open, and `sessions/history/` holds the prompts you typed, a file for each folder.
+- **Journals and history are plain text.** They hold every message, every file the model read and the output of every
+  command, including a secret that was in one of them. Only you can read them (mode 0700 and 0600 where tongs made them).
+  `SECURITY.md` says what that means, and `"history": "off"` in the config file keeps no prompt history.
+
+## Where next
+
+- `README.md`: every command, flag and config key; "Attaching to a server" for a hosted API.
+- `docs/commands.md`: the slash commands, the editor (`Ctrl-G`), compaction and the history search.
+- `docs/permissions.md`: the modes, the allow and deny rules and the sandbox.
+- `docs/mcp.md`: MCP servers.
+- `SECURITY.md`: what tongs does not protect you from.

@@ -145,7 +145,7 @@ async fn a_full_context_is_context_full() {
         panic!("run_failed last");
     };
     assert_eq!(refusal.name(), Some("context_full"));
-    // RE-PIN 2026-12-11 (tongs130, T2): this session holds one turn and the engine refused it, so a compaction has nothing
+    // RE-PIN 2026-12-11: this session holds one turn and the engine refused it, so a compaction has nothing
     // before it to summarize (`LastTurnAlone`); the advice named `/compact`-style compaction, which could not succeed. The
     // next step is the one the path allows. FAIL-first: the old text, "compact, or branch earlier", was this line's value.
     assert_eq!(

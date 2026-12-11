@@ -300,7 +300,7 @@ async fn chat_refuses_by_name_before_it_takes_the_terminal() -> Res<()> {
 async fn typing_nothing_says_what_to_type() -> Res<()> {
     // The test's standard input and output are pipes, so `tongs` alone is the named refusal, not a chat.
     let text = refusal(&run(&[]).await?, 64, "no_command");
-    // 2026-12-11 (tongs134): the lead's decision. On a terminal `tongs` alone is `tongs chat`; where it is not one the
+    // 2026-12-11: on a terminal `tongs` alone is `tongs chat`; where it is not one the
     // refusal names the two ways to go on, `tongs run PROMPT` and `tongs chat`, in place of the flags of the scripted run.
     assert!(
         text.contains("`tongs run PROMPT`")

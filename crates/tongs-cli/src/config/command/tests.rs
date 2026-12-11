@@ -87,7 +87,7 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
     shown_on(&landlock(), text, flags, vars)
 }
 
-// 2026-12-11 (tongs130, T7): every report below gains one line, `reasoning`, after `compact_at`: the engine key it shows
+// 2026-12-11: every report below gains one line, `reasoning`, after `compact_at`: the engine key it shows
 // (send where the file says nothing) did not exist before, and no other line moved.
 #[test]
 fn the_example_of_the_design_is_shown_line_by_line() {
@@ -831,7 +831,7 @@ fn the_vision_of_the_chosen_engine_is_shown_as_true_false_or_the_dash() {
 }"#;
     // 2026-12-11 (vision port): the `reasoning` line, which the engine's entry gained first, sits between `compact_at`
     // and `vision`; the assertion is the same, from the line that now precedes `vision`.
-    // 2026-12-12 (rebase of the system text, spec tongs147): the `system` and `system_source` lines follow `vision` and
+    // 2026-12-12 (rebase of the system text): the `system` and `system_source` lines follow `vision` and
     // precede `theme` (`report` writes the window lines, then the system lines, then the theme), so each expected line
     // gains those two, same values; red first: the merged tree failed this test on `vision true\ntheme` alone.
     for (engine, line) in [

@@ -26,7 +26,7 @@ const NO_TOOLS: &str = include_str!("../src/system/no_tools.md");
 /// What goes between the chosen system text and the project file's.
 const PROJECT_HEADING: &str = "\n\n# Project instructions (from AGENTS.md)\n\n";
 
-/// The system message of a `tongs run -p` in a folder with no project file (2026-12-12, spec tongs146: before it, none).
+/// The system message of a `tongs run -p` in a folder with no project file (2026-12-12: before it, none).
 fn built_in() -> String {
     NO_TOOLS.trim_end_matches('\n').to_owned()
 }

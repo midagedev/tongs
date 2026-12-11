@@ -47,7 +47,7 @@ mod unix {
         state: GroupState,
     }
 
-    /// Where the group is: `Running` until it is killed, then `Released`, never signalled again (once the leader has
+    /// Where the group is: `Running` until it is killed, then `Released`, never signalled again (once its leader has
     /// been waited for, its id may be reused).
     enum GroupState {
         /// Signals reach the group with this id.

@@ -76,7 +76,7 @@ const EXITS: [(u8, &str); 19] = [
     (77, "no_permission"),
     (78, "config"),
     (79, "incomplete"),
-    // 2026-12-11: the two codes of `tongs run PROMPT` (spec tongs122).
+    // 2026-12-11: the two codes of `tongs run PROMPT`.
     (80, "refused"),
     (81, "timed_out"),
     (129, "hung_up"),
@@ -123,7 +123,7 @@ fn run_help_names_every_flag_and_marks_none_as_required() {
         "the address may come from the environment or an engine, and the row says so: {endpoint}"
     );
     let script = row_of("--script FILE");
-    // 2026-12-11: a PROMPT word is a third way to say what to run (spec tongs122), so the row says one of the three.
+    // 2026-12-11: a PROMPT word is a third way to say what to run, so the row says one of the three.
     assert!(
         script.contains("--prompt")
             && script.contains("PROMPT")
@@ -560,13 +560,13 @@ fn a_paragraph_is_wrapped_at_the_width_without_trailing_blanks_and_ends_in_a_bla
 }
 
 /// A string that is a place on a wire (an HTTP route, a JSON pointer) or on disk and not a command, though it starts with
-/// a slash. 2026-12-11 (tongs144): `tmp` is the folder the sandbox's session temp folder is made in when `$TMPDIR`
+/// a slash. 2026-12-11: `tmp` is the folder the sandbox's session temp folder is made in when `$TMPDIR`
 /// names none (`chat/sandbox.rs`); the walk read its string as `/tmp`, a slash command no chat has.
 const NOT_COMMANDS: [&str; 4] = ["models", "props", "type", "tmp"];
 
 #[test]
 fn every_command_an_advice_names_exists_and_resume_is_named_as_the_directive_or_the_call() {
-    // 2026-12-11 (tongs140): a `tongs …` command line that an advice writes in backticks is read by the parser in
+    // 2026-12-11: a `tongs …` command line that an advice writes in backticks is read by the parser in
     // `args::tests::the_advice_of_the_cli_s_refusals_names_only_commands_that_exist`, the one walk over these sources,
     // which reads them with the same readers. What that walk does not look at is here: the slash commands an advice
     // names, and the word "resume".

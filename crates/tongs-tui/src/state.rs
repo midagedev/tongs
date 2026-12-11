@@ -3368,7 +3368,7 @@ mod tests {
             row.ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm") && !row.contains("^O"),
             "the status keeps its room before the last keys do: {row:?}"
         );
-        // RE-PIN(2026-12-11, the lead's decision 2 of the compaction round): the meter yields to the model name, where the
+        // RE-PIN(2026-12-11): the meter yields to the model name, where the
         // pin above made the model go first ("narrower, the model goes first": `  44k/131k ctx · 68% warm`). The
         // derivation: at 50 columns the keys' left side takes 20 cells (`  ⏎ send  ⇧⏎ newline`), leaving 30 for the status
         // line. `qwen3.8-27b · 44k/131k ctx (33%) · 68% warm` is 43 cells, `… · 44k ctx (33%) · …` 38 (11 + 3 + 13 + 3 + 8; the review's S9 found 39 here) and

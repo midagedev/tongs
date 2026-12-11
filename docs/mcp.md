@@ -35,7 +35,7 @@ start ends. The terminal is not the chat's yet, so it is cooked: what is typed m
 waits in the terminal's input, and the chat reads it as keys once it opens, so it is in the composer as typed. An Enter
 among those keys arrives as a line break in the composer (`^J`), never as the key that sends, so nothing is sent without a
 look; its echo moves the cursor off the start line, which the erase then leaves on the screen with what was typed after
-it (not pinned by a test; the rest is, in `chat_pty`). The first Ctrl-C
+it. The first Ctrl-C
 cancels the starts under way: each one is reported by name (`mcp_start_failed: NAME: mcp_start_cancelled: …`) and the
 chat opens without them. A second signal, and a first SIGTERM, SIGHUP or SIGQUIT, end the chat with that signal's exit; the
 servers still starting are ended first. Esc is not a cancel there: no key is read before the terminal is taken. A start
@@ -140,8 +140,7 @@ through a terminal that is closed are tested with a pseudo-terminal whose master
 SIGHUP in the start (exit 129, the servers ended), a start that finishes after the terminal went (exit 74, the servers
 ended by closing their input), and a server that lingers past its input's close, whose line cannot be written (the
 SIGTERM still reaches it, and a SIGHUP that comes then is the exit). The one end no pty test drives is an error the chat
-ends with: it needs a terminal that fails in the middle of a chat, and the chat has no seam for that. Its rule, that the
-error is the exit whatever else happened, is pinned by the unit tests of `settled` (`chat/tests.rs`, one for each row of
+ends with (see "Known gaps"). Its rule, that the error is the exit whatever else happened, is pinned by the unit tests of `settled` (`chat/tests.rs`, one for each row of
 its table) and its way out is the same call as a quit's (`ended` runs on whatever the loop returned). The shutdown's steps
 are also tested in `tongs-core` with a server that ignores its input and a term (`FAKE_START=deaf`), through a short
 grace.
@@ -298,6 +297,14 @@ notifications; the 2026-07-28 revision (per-request `_meta`, `server/discover`).
 not answer `initialize` at all cannot be told from a hung one without speaking 2026-07-28, so it fails as
 `mcp_start_timeout`. A refusal of `initialize` that names a revision tongs speaks is not retried with it. On Windows
 `connect` refuses with `unsupported`.
+
+## Known gaps
+
+- **The echo of an Enter typed while servers start is not tested.** Its echo moves the cursor off the start line, which
+  the erase then leaves on the screen with what was typed after it (see "While they start"). The rest of that section is
+  tested, in `chat_pty`.
+- **No pty test drives an error the chat ends with.** It needs a terminal that fails in the middle of a chat, and the
+  chat has no seam for that; the rule for it is tested on `settled` alone (see "Ending the servers").
 
 ## How it is built
 

@@ -656,14 +656,14 @@ fn a_note_is_one_row_of_what_it_says_without_the_lead_every_note_has() {
         [UiEvent::Noted {
             text: "this run is unattended.".to_owned()
         }],
-        "the lead is the model's, the row says the rest"
+        "the opening words are the model's, the row says the rest"
     );
     assert_eq!(
         map(&mut mapper, &noted("a note another build wrote")),
         [UiEvent::Noted {
             text: "a note another build wrote".to_owned()
         }],
-        "a text without the lead is shown whole"
+        "a text without the opening words is shown whole"
     );
 }
 
@@ -1472,7 +1472,7 @@ fn a_compaction_that_kept_an_unfinished_turn_says_so_in_its_event() {
     );
 }
 
-// RE-PIN 2026-12-11 (tongs130, T2): the chat's words for a refusal as too long follow the refusal's typed [`Relief`], not its
+// RE-PIN 2026-12-11: the chat's words for a refusal as too long follow the refusal's typed [`Relief`], not its
 // name. The report's session sent another message after `context_full` and was told `/compact` again, which then failed
 // with `summary_too_long`: the old words were chosen by the name alone. FAIL-first: the `Alone` row below read `/compact
 // summarizes the turns before this one; ...` before the fix.

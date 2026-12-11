@@ -350,7 +350,7 @@ async fn json_is_one_object_a_line_request_calls_results_answer_and_a_last_resul
     assert_eq!(result["turns"], 2);
     assert_eq!(result["tool_calls"], 1);
     assert_eq!(result["refusals"]["total"], 0);
-    // 2026-12-12 (spec tongs146): the default is 100 turns (the harness's `Limits`, PIN 2026-12-12 with the survey); it was 24.
+    // 2026-12-12: the default is 100 turns (the harness's `Limits`, PIN 2026-12-12 with the survey); it was 24.
     assert_eq!(
         result["bounds"]["max_turns"], 100,
         "the default bound is reported"
@@ -645,7 +645,7 @@ async fn max_turns_stops_the_run_by_name_with_its_exit_and_the_result_says_what_
         )
         .await?;
     assert_eq!(ran.code, Some(INCOMPLETE), "stderr: {}", ran.stderr);
-    // 2026-12-12 (spec tongs146): a run that reached its limit with calls pending asks once more, with a note and no call
+    // 2026-12-12: a run that reached its limit with calls pending asks once more, with a note and no call
     // allowed (design §7.6); it was "two turns and no third request".
     assert_eq!(
         chats(&server).len(),
@@ -874,7 +874,7 @@ async fn a_prompt_that_starts_with_a_bang_or_a_slash_is_plain_text_nothing_runs_
         let after = notes::utc_date()?;
         assert_eq!(ran.code, Some(OK), "{prompt:?}: {}", ran.stderr);
         assert_eq!(ran.stdout, "ok.\n", "{prompt:?}: the model's answer alone");
-        // 2026-12-12 (spec tongs146): the user message now opens with the two notes a new unattended run writes (design
+        // 2026-12-12: the user message now opens with the two notes a new unattended run writes (design
         // §7.6); the prompt itself is what follows them, as it was given.
         let sent = typed_in(&server)?;
         assert!(
@@ -904,7 +904,7 @@ async fn a_prompt_that_starts_with_a_bang_or_a_slash_is_plain_text_nothing_runs_
         typed, given,
         "each prompt is one `user` entry of a session of its own, as it was given"
     );
-    // 2026-12-11 (tongs134, re-pin by the lead's decision): this test said no `engine` entry at all was written. One rule
+    // 2026-12-11 (re-pin): this test said no `engine` entry at all was written. One rule
     // now holds for the chat and for a run: before a request, the journal names the engine it goes to, and a command line
     // that names what serves (`--engine`, `--endpoint`, `--model`) is the person's word for it. Every run here is started
     // with `--endpoint`, so each session holds the one entry of its own start, written before its first request.
@@ -1077,7 +1077,7 @@ fn mcp_config(dir: &Path) -> Res<String> {
 /// the end of the output it shares with the server, which it closes as it exits, a moment before the kernel has finished
 /// the process and init has reaped it. A look at that very moment finds it still there now and then under load (a process
 /// with no file left that is finishing its exit, or one that init has not reaped yet), so its end is waited for with
-/// [`gone`], which is bounded. (Re-pinned 2026-12-11, tongs142: both checks were this one, and the helper's failed
+/// [`gone`], which is bounded. (Re-pinned 2026-12-11: both checks were this one, and the helper's failed
 /// now and then under load; a helper the run did not end is still running when `gone`'s bound passes, since the fake's
 /// helper sleeps longer than the bound.)
 fn reaped_by_the_run(file: &Path) -> Res<()> {
@@ -1193,7 +1193,7 @@ async fn sigterm_while_an_mcp_call_is_waiting_leaves_no_server_behind() -> Res<(
     Ok(())
 }
 
-// ---- what a run cut short leaves behind (spec tongs134) -----------------------------------------------------
+// ---- what a run cut short leaves behind -----------------------------------------------------
 
 /// The `partial_result` line of a run's standard error, if it wrote one.
 fn partial_line(stderr: &str) -> Option<&str> {
@@ -1418,7 +1418,7 @@ async fn quiet_still_names_the_partial_result_and_a_path_is_written_inert() -> R
         line.contains("wrote ") && !line.contains('\u{1b}'),
         "the path is shown without the escape byte: {line:?}"
     );
-    // 2026-12-12 (spec tongs146): the limit's last turn answers in text, and the text is the run's last message, so it is
+    // 2026-12-12: the limit's last turn answers in text, and the text is the run's last message, so it is
     // what `--quiet` prints; the cut turn before it had none. FAIL-first: the first full run on the changed code read
     // `left: "never reached.\n"` against the old `""`.
     assert_eq!(
@@ -1607,7 +1607,7 @@ async fn a_picture_a_run_reads_is_refused_by_name_for_an_engine_that_does_not_se
     );
     Ok(())
 }
-// ---- the sandbox: every command the model runs is held by the chat's own rule (2026-12-11, tongs144) ------------------
+// ---- the sandbox: every command the model runs is held by the chat's own rule (2026-12-11) ------------------
 
 /// The line the model reads at the end of a confined command's failed result (`docs/permissions.md`, "The sandbox").
 const HINT_START: &str = "[sandbox: a command here can write only in the work folder";
@@ -1943,7 +1943,7 @@ mod place_in_the_folder {
     }
 }
 
-// ---- the system text and the notes (spec tongs146, design §7.6) ---------------------------------------------------
+// ---- the system text and the notes (design §7.6) ---------------------------------------------------
 
 /// The built-in system text of a session with tools and of one with none, as the binary embeds them.
 const CORE: &str = include_str!("../src/system/core.md");
@@ -2190,7 +2190,7 @@ async fn no_tools_starts_with_the_text_of_a_session_with_none_and_its_place_note
         Some(trimmed(NO_TOOLS)),
         "a session with no tools starts with its own, shorter text"
     );
-    // 2026-12-12 (the lead's decision on the report of spec tongs146): a session with no tool is not told that commands
+    // 2026-12-12: a session with no tool is not told that commands
     // run with sh; the place note is the same words without that clause.
     let sent = messages_in(&server, 0)?;
     assert!(

@@ -40,7 +40,7 @@ pub(crate) const NO_TOOLS: &str = include_str!("system/no_tools.md");
 pub(crate) const PROJECT_JOIN: &str = "\n\n# Project instructions (from AGENTS.md)\n\n";
 
 /// The most bytes of a file the `system` setting names; a longer file is refused.
-// PIN(2026-12-12): design value (the lead's, tongs146). A replacement text rides in the header of every request of the
+// PIN(2026-12-12): design value. A replacement text rides in the header of every request of the
 // session; 16 KiB is about 4k tokens at 4 bytes a token [u: the ratio varies with the tokenizer and the language], half
 // of the project file's limit, which comes after it. A text that long is a manual, not instructions.
 pub(crate) const FILE_LIMIT: u64 = 16 * 1024;

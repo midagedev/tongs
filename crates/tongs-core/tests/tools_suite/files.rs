@@ -499,7 +499,7 @@ async fn grep_stops_at_its_match_limit_and_cuts_long_lines() {
     let text = call(&toolbox, "grep", &json!({"pattern": "hit"}))
         .await
         .expect("searches");
-    // RE-PIN 2026-12-11 (tongs130): the footer used to say `stopped after 4 matches`; it now says how many lines match in
+    // RE-PIN 2026-12-11: the footer used to say `stopped after 4 matches`; it now says how many lines match in
     // all. Derivation: `many.txt` holds 10 lines with `hit` and `long.txt` one, so 11 match and the list shows 4. The
     // four listed lines are as they were.
     assert_eq!(

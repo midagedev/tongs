@@ -105,7 +105,7 @@ async fn a_saved_session_opens_only_as_an_admitted_one_with_its_replay_and_the_h
     // Written before the run: with no reuse fact the core reports no count, and the picture is unknown under both. What
     // the decision (`engine_holds`) changes is pinned where it is made, by the controller's test of the opening action
     // and `held_by_price`'s table. So each row is one reuse fact.
-    // RE-PIN 2026-12-11 (tongs130, T5): with the reuse fact `live-append:1` the tip of a one-turn session is priced
+    // RE-PIN 2026-12-11: with the reuse fact `live-append:1` the tip of a one-turn session is priced
     // `floor 8, reread 10` on the slot fake (the next prompt is 18 tokens: no system text, no tools), and the picture is
     // cold by the word's rule, `kept >= reread` (8 is under 10): more than half of this prompt is read again. On main it
     // was cold for another reason (any count above zero was); under `kept > 0`, tried first in this round, it read Warm.

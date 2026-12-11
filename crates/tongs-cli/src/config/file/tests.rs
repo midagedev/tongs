@@ -450,7 +450,7 @@ fn a_key_given_twice_is_refused_where_json_would_keep_the_last() {
 #[test]
 fn text_that_is_not_json_says_the_file_the_line_and_the_column() {
     let text = refused("{\n  \"theme\": dark\n}").to_string();
-    // RE-PIN 2026-12-11 (tongs130, T6): the next step used to end "(JSON has no comments and no trailing commas)". A line
+    // RE-PIN 2026-12-11: the next step used to end "(JSON has no comments and no trailing commas)". A line
     // that starts with `//` is a comment now (the starter file explains its keys that way), so the parenthetical says
     // which comment is read and that nothing else is. FAIL-first: against the old advice this ending was not there.
     assert!(

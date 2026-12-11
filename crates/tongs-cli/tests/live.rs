@@ -19,7 +19,7 @@ use std::time::Duration;
 use common::{DEADLINE, Res, Tmp, script, tongs};
 
 /// How long the live run may take. Five model turns on a slow machine are minutes; a hang is not.
-// PIN(2026-12-09): ten minutes covers five turns of a large local model; the lead sets it from the first live run.
+// PIN(2026-12-09): ten minutes covers five turns of a large local model; the first live run sets it.
 const LIVE_DEADLINE: Duration = DEADLINE.saturating_mul(10);
 
 /// The values the gate reads from the environment.

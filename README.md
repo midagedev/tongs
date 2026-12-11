@@ -9,6 +9,12 @@ A local model reads its whole prompt again whenever the server's cache does not 
 they rewrite the prompt, switch branches or resume a session, and the wait that follows is a surprise. `tongs` keeps
 the request's prefix stable, records what the server reported, and shows the cost of a move before you make it.
 
+**New here?** [`docs/guide.md`](docs/guide.md) goes from a server address to a first useful session, one step at a time.
+**Status.** There is no release yet; the first will be 0.1.0. Before 1.0 a minor version may change the journal format,
+the bytes a request sends and the API of `tongs-core` (`CHANGELOG.md`). tongs is checked against `llama-server` and
+`bloomery-serve` (see "Attaching to a server"); another server that speaks the OpenAI chat protocol may work and is not
+tested here.
+
 ```
 $ tongs chat --endpoint http://127.0.0.1:8080
 
@@ -29,8 +35,9 @@ $ tongs chat --endpoint http://127.0.0.1:8080
 
 ## Install
 
-A release is four archives and a checksum file. tongs is not published to crates.io (the name `tongs` there belongs to
-another project), so the archives are how you get it without building it.
+There is no release yet. From the first release on, a release is four archives and a checksum file. tongs is not
+published to crates.io (the name `tongs` there belongs to another project), so the archives are how you get it without
+building it.
 
 | archive for | needs |
 |---|---|
@@ -46,7 +53,9 @@ $ tongs --version
 
 `--version` prints `tongs VERSION (COMMIT TARGET)`, and `tongs VERSION` alone for a build that cannot name its commit.
 The archive holds the `tongs` binary, `LICENSE`, `README.md` and `THIRD-PARTY-LICENSES`. The binaries are not signed or
-notarized (`SECURITY.md`). There is no Windows build: the `shell` tool and MCP servers are not supported there. To
+notarized (`SECURITY.md`), and the release workflow runs no signing step. On macOS, a program that was downloaded and is
+not signed may be stopped by the system: once the checksum matches, `xattr -d com.apple.quarantine tongs` removes the
+mark that stops it. There is no Windows build: the `shell` tool and MCP servers are not supported there. To
 build from source, see "Build" below.
 
 A release is made by `.github/workflows/release.yml`. A pushed tag `v<version>`, with the version of `Cargo.toml` and a
@@ -58,7 +67,7 @@ release.
 ## First run
 
 tongs does not start a server. It talks to one that is running and speaks the OpenAI chat protocol
-(`/v1/chat/completions`); the next section says how to attach to the two it was checked on.
+(`/v1/chat/completions`); the next section says how to attach to the two it was checked on, and to a hosted API.
 
 ```
 $ tongs run --endpoint http://127.0.0.1:8080 -p "say hello"   # the answer on stdout, a line of counts on stderr
@@ -67,7 +76,9 @@ $ tongs config --init                                         # writes a starter
 ```
 
 - The `tongs run -p` line is the check that the address is right: it needs no terminal and no config file. Its stderr
-  line has the columns `turn prompt cached reread floor verdict end`; `tongs run --help` explains each.
+  line has the columns `turn prompt cached reread floor verdict end`; `tongs run --help` explains each. When its
+  standard input is not a terminal it reads that input to the end first, so a script that leaves input open waits:
+  redirect it (`< /dev/null`).
 - `tongs chat` needs a terminal. With `TERM` unset, empty or `dumb` it is refused as `dumb_terminal` (exit 78).
 - `tongs config --init` writes a file with one engine for a server on this machine and one for a hosted API (its
   address and model name are placeholders to replace), and never over a file that is there. Then `tongs chat` uses the
@@ -76,12 +87,16 @@ $ tongs config --init                                         # writes a starter
 
 ## Attaching to a server
 
-The server's address is `--endpoint`, `$TONGS_ENDPOINT`, or the `endpoint` of an engine in the config file. tongs adds
-`/v1/chat/completions` to it. Start the server as its own documentation says; tongs does not start or stop one.
+The server's address is the first of these that is set: `--endpoint`; `$TONGS_ENDPOINT`; the `endpoint` of the engine
+the file's `default` names. `--engine NAME` picks the engine instead, and then `$TONGS_ENDPOINT` is not read at all
+(the full rule is "What wins" below). To an address whose last part is a version (`/v1`, `/api/v4`) tongs adds
+`/chat/completions`; to any other address it adds `/v1/chat/completions`. Start the server as its own documentation
+says; tongs does not start or stop one.
 
-- **`llama-server` and `bloomery-serve`.** Both were checked with tongs: `llama-server` at build `d317870` and
-  `bloomery-serve` 0.4.6. On both, `--reuse live-append:1 --exclusive` gave the verdict `met` for the requests that
-  continue the one before. Give the same two words in an engine of the config file:
+- **`llama-server` and `bloomery-serve`.** The repository keeps what both answered to the same requests, and the
+  adapter is read against those answers: `bloomery-serve` 0.4.6 and `llama-server` at llama.cpp commit `79fb30779`
+  (`tests/shapes/README.md` names the builds, the model and the flags). `tongs run --help` gives both the same reuse
+  rule, which an engine of the config file writes as:
 
   ```
   "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true }
@@ -89,12 +104,13 @@ The server's address is `--endpoint`, `$TONGS_ENDPOINT`, or the `endpoint` of an
 
   `live-append:1` says the server keeps the last sequence it read and reads at least one token of it again.
   `--exclusive` says tongs is the only client of the server: with other clients a request below its floor is `unknown`
-  and not `missed`. Set it only when it is true.
+  and not `missed`. Set it only when it is true. The verdict of each request says whether the rule held: `met`, or
+  `missed` when the server reused less than the floor.
 - **Without `--reuse`** every verdict with counts is `no_floor`: `tongs run` still prints `cached` and `reread` as the
   server reported them, and judges nothing. The other forms of `--reuse` are listed by `tongs run --help`.
-- **`llama-server --no-reasoning-preserve`.** In the same check, a `llama-server` started with that option gave
-  `missed` for some requests. The verdict was honest: the server reused less than the floor. Start it without the
-  option.
+- **`llama-server --no-reasoning-preserve`.** One run of a `llama-server` started with that option gave `missed` for some
+  requests. This repository holds no record of that run, so take it as a hint and not a rule: if you see `missed`,
+  look at the server's options first.
 - **The context window** is read from the server's `/props` (both declare it): with no `context` in the engine's entry
   the chat uses the server's number, and with one it uses yours and names a difference. With the window known, the
   status line shows how full the context is and the chat can compact by itself. "The config file" below has the rule.
@@ -102,8 +118,19 @@ The server's address is `--endpoint`, `$TONGS_ENDPOINT`, or the `endpoint` of an
   the engine's entry).
 - **A hosted API** is an engine with the API's base address (the one that ends in its version, as `/v1`), a `model`,
   and `key_env`, the name of the environment variable that holds the key: the key is never a flag and never in the
-  file. `https` is supported. tongs does not use `HTTP_PROXY` or `HTTPS_PROXY`, and it sends the whole request,
-  `AGENTS.md` and the files the model read included, to the engine you configured (`SECURITY.md`).
+  file. `https` is supported. `--model` names the model to ask for: a server that lists several is refused as
+  `model_ambiguous` without it. tongs does not use `HTTP_PROXY` or `HTTPS_PROXY`, and it sends the whole request, `AGENTS.md` and
+  the files the model read included, to the engine you configured (`SECURITY.md`). The same two lines as for a local
+  server, with the key kept in the environment:
+
+  ```
+  $ export EXAMPLE_API_KEY=...        # your key; the name is yours, and only the name goes on the command line
+  $ tongs run --endpoint https://api.example.com/v1 --model MODEL-NAME --key-env EXAMPLE_API_KEY -p "say hello"
+  $ tongs chat --endpoint https://api.example.com/v1 --model MODEL-NAME --key-env EXAMPLE_API_KEY
+  ```
+
+  Without `--reuse` the verdicts are `no_floor` (see above). A key the server refuses is `http_401`, exit 77, and says to
+  pass the variable's name with `--key-env`.
 
 ## What works today
 
@@ -258,6 +285,7 @@ $ tongs run --endpoint http://127.0.0.1:8080 --mode edits "fix the failing test 
 ✓ read src/lib.rs  N ms
 ✓ edit src/lib.rs  N ms
 ⊘ shell cargo test  needs approval
+tongs: partial_result: as far as it got, the run edited src/lib.rs — the session holds the run so far; `tongs run --session ID` goes on from it
 <the model's final text>
 stop end_turn · turns T · tool calls 3 · refusals 1 (needs_approval 1) · tokens prompt P, cached C, completion K · cache no_floor T · session ID
 $ echo $?
@@ -267,7 +295,8 @@ $ echo $?
 Each row is the chat's own row without colour: a mark (`✓` done, `✗` a command that exited with a code, `⊘` a call that
 was refused), the tool, its argument, then the time, or for a call that did not run the reason and no time. The last
 line is the totals (N is milliseconds, T the model turns taken, P, C and K token counts, `-` where the server reported
-none; with no `--reuse` every verdict is `no_floor`).
+none; with no `--reuse` every verdict is `no_floor`). The `tongs: partial_result` line, before the final text and the totals, comes
+with every exit but 0 of a run that began: here a call was refused, so the run says what it changed.
 
 - **Nobody to ask.** A call that would ask in the chat is not run and not waited for: the model reads
   `needs_approval: … — run with --mode edits, --mode all, or an allow rule for <rule>` as its result, the run goes on,
@@ -291,7 +320,7 @@ none; with no `--reuse` every verdict is `no_floor`).
   it changed in the work folder so far: `tongs: partial_result: as far as it got, the run wrote out.txt; edited a.txt;
   moved b.txt to c.txt — …`, read from its own tool calls and not from a scan of the folder (a shell command or an MCP
   call is counted, not listed). `--json` carries it as the `changed` key of `result`. The exit code does not change.
-- **Bounds.** `--max-turns N` (default 100, the harness's own limit; before this change it was 24) and `--timeout
+- **Bounds.** `--max-turns N` (default 100) and `--timeout
   SECONDS`, counted from the first request; the repeat and slip guards stop a model that loops. When the last turn
   still called tools, those calls run and the model is asked once more, with no call allowed, to say what is done, what
   is not and the next step: that answer is the run's last message, the run ends at its limit (exit 79), and its summary
@@ -307,7 +336,7 @@ none; with no `--reuse` every verdict is `no_floor`).
 
 ```
 $ tongs chat -c                                      # go on from the session used last
-$ tongs run --endpoint http://127.0.0.1:8080 -p "what does src/lib.rs do?"
+$ tongs run --endpoint http://127.0.0.1:8080 "what does src/lib.rs do?"   # with the chat's tools
 $ git diff | tongs run --endpoint http://127.0.0.1:8080 -p "review this diff"
 $ tongs config                                       # its last line says whether AGENTS.md is found here
 ```
@@ -346,11 +375,8 @@ $ tongs config                                       # its last line says whethe
 
 ## What the model is told
 
-Before this change a new session started with no system text of its own: the model was told only what `AGENTS.md`
-held, and in a folder without one, nothing (in one measured long task, 0 characters of system text; the model never
-ended its own run in 3 of 3 attempts and spent 26 % of the wall time after its work was written on checks it could not
-perform). Now a new session's header carries a short text on how to work with the tools, check the work and finish, and
-notes tell the model what is true only now.
+A new session's header carries a short text on how to work with the tools, check the work and finish, and notes tell the
+model what is true only now. In a folder with no `AGENTS.md`, that text is all the system text there is.
 
 - **The system text** is fixed for the life of a session and kept in its header, so it stays in the cached prefix. It is
   the chosen text, then, when the folder has an `AGENTS.md`, a blank line, the heading `# Project instructions (from
@@ -403,7 +429,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 
 | flag | what it does |
 |---|---|
-| `--endpoint URL` | the server's address; else the engine's, else `$TONGS_ENDPOINT` |
+| `--endpoint URL` | the server's address; without it `$TONGS_ENDPOINT`, then the chosen engine's ("What wins" below) |
 | `--engine NAME` | an entry of `engines` in the config file; with it `$TONGS_ENDPOINT` is not read |
 | `--config FILE` | the config file to read |
 | `--session ID` | reopen this session, in the folder it was started in |
@@ -430,7 +456,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 
 | flag | what it does |
 |---|---|
-| `--endpoint URL` | the server's address; else the engine's, else `$TONGS_ENDPOINT` |
+| `--endpoint URL` | the server's address; without it `$TONGS_ENDPOINT`, then the chosen engine's ("What wins" below) |
 | `--script FILE` | the script of directives to run; not with `-p` or a PROMPT |
 | `-p, --prompt TEXT` | run one user turn with no tools: the answer on stdout, the outcome line on stderr |
 | `--engine NAME` | an entry of `engines` in the config file; with it `$TONGS_ENDPOINT` is not read |
@@ -587,10 +613,10 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   by key path, since it would be a share of nothing the file names. With no window known at all, nothing compacts by
   itself; `/compact` and the server's own refusal (which names what can succeed) are left. `tongs config` prints both
   as `context` and `compact_at` (what the file says: the server's number is read only by a chat, when it connects).
-- **`reuse` and `exclusive`**, in an engine's entry, are the flags of the same names written once. `llama-server` and
-  `bloomery-serve` both gave a verdict of `met` with `"reuse": "live-append:1"` and `"exclusive": true` (with tongs as
-  their only client); a server that is shared reads `exclusive` off. With no `reuse`, a request that reports counts gets
-  `no_floor`. `tongs config --init` writes both on its `local` engine.
+- **`reuse` and `exclusive`**, in an engine's entry, are the flags of the same names written once. `"reuse":
+  "live-append:1"` with `"exclusive": true` is the rule `tongs run --help` gives for `llama-server` and `bloomery-serve`,
+  with tongs as their only client; a server that is shared reads `exclusive` off. With no `reuse`, a request that
+  reports counts gets `no_floor`. `tongs config --init` writes both on its `local` engine.
 - **`reasoning`**, in an engine's entry, is `send` (the default) or `drop`: whether a model's reasoning text goes back to
   the server with the answer it came in, for sessions started on that engine. `drop` is for a server that refuses the
   field; a session keeps the rule it started with. Another word is refused by key path.
@@ -656,6 +682,101 @@ states), background jobs, Windows. Tool calls that change files are not undone w
 branch of the conversation, not of the folder. The journal format is v1, and before 1.0 a minor version may change it
 (`CHANGELOG.md`). `docs/ideas.md` holds what is planned and not built.
 
+## Compared
+
+Two result files hold measurements of tongs beside other agent programs installed on the same machine. The tables below
+copy their numbers without change. Each names the date, the machine, tongs's commit and every program's version as the
+file gives them, and the conditions follow it. A newer tongs build and newer versions of the others will differ. The
+files are the record: `tools/bench/results/2026-12-11-gb10-linux.md` and `tools/bench/results/2026-12-10-m4pro.md`.
+The Apple table was made with `tools/bench/startup.py` (size and `--version`) and `tools/bench/tui.py` (first screen
+and idle); the Linux file writes its own method and no script in this tree runs it. A program with no version in its
+file is left out of the table. What the binary's bytes are is in `docs/size.md`.
+
+### Linux, 2026-12-11
+
+tongs commit `46991c0`, a GB10 (10 X925 cores at 3.9 GHz and 10 A725 cores at 2.8 GHz, 121 GiB), Linux 7.0 aarch64.
+
+- Every command ran pinned to the X925 cores, in an empty network namespace with only loopback up, with a warm page
+  cache and no account or API key. Cold start was not measured.
+- **install bytes** is the bytes of the install prefix (`du -sb`), a hard-linked binary counted once; the node runtime a
+  JS tool needs is in its own column. Package caches and each tool's state folder are left out. The tongs build here is
+  the default cargo release profile at that commit, before the repository had a release profile; with the profile of
+  0.1.0 the same target is 7.2 to 7.4 MB (`docs/size.md`).
+- **--version** and **--help** times are from hyperfine 2.0.0, 3 warm-up runs and 30 runs, the sd over the runs' wall
+  time. **Peak RSS** is `/usr/bin/time -v`, median of 5.
+- **Idle** columns: the program started in a 120x40 pseudo-terminal; first byte is from just before the fork to the
+  first output byte, quiet to the last output byte; RSS is the sum over the process tree two seconds after the output
+  stopped, median of 10. The idle screens are not the same state: tongs sits in its chat composer attached to a local
+  fake server; the others sit on a login, trust or provider screen, because none can reach a chat without an account.
+- claude's idle screen could not be measured: offline it prints a notice and exits (`n/m`). opencode 2.5.1 starts a
+  background service that outlives its terminal UI; its idle row counts both.
+- The machine was shared: CPU pressure (some, avg10) was at most 0.72 during the start rows and 2.13 during the RSS
+  rows, and two other processes at about 100 % ran throughout.
+
+| tool | version | install kind | install bytes | node bin bytes | --version ms mean ± sd (min) | --help ms | peak RSS --version MiB |
+|---|---|---|---|---|---|---|---|
+| tongs | tongs 0.0.0 | cargo build --release (default profile), unstripped | 12474408 | - | 0.59 ± 0.05 (0.52) | 0.64 ± 0.14 (0.53) | 3.5 |
+| tongs-stripped | tongs 0.0.0 | same binary after strip(1) | 9115856 | - | 0.69 ± 0.15 (0.58) | 0.69 ± 0.11 (0.55) | 4.7 |
+| claude | 2.1.341 (Claude Code) | npm i -g @anthropic-ai/claude-code (one native binary, hard-linked twice, counted once) | 322117665 | - | 8.27 ± 0.74 (7.25) | 44.4 ± 0.8 (43.5) | 33.3 |
+| codex | codex-cli 0.177.0 | GitHub release binary (musl) | 296758304 | - | 2.19 ± 0.14 (1.98) | 3.16 ± 0.56 (2.39) | 14.3 |
+| opencode | opencode v2.5.1 | GitHub release binary (latest release; npm lags) | 267832312 | - | 69.0 ± 15.0 (49.8) | 91.5 ± 4.7 (79.8) | 86.4 |
+| opencode-npm | 1.19.6 | npm i -g opencode-ai (native binary, hard-linked twice, counted once) | 212658562 | - | 264.1 ± 34.5 (242.6) | 246.9 ± 2.8 (242.5) | 132.6 |
+| gemini | 0.73.0 | npm i -g @google/gemini-cli (JS bundle, needs node) | 102789262 | 153185128 | 749.9 ± 5.8 (738.4) | 748.5 ± 7.8 (731.1) | 213.3 |
+| pi | 0.73.1 | npm i -g @mariozechner/pi-coding-agent (JS, needs node) | 150288707 | 153185128 | 312.9 ± 23.8 (290.5) | 311.3 ± 5.6 (295.6) | 145.2 |
+| aider | aider 0.86.2 | pip into a venv (python 3.12) | 639853526 | - | 336.3 ± 17.7 (318.0) | 343.0 ± 13.2 (323.3) | 70.8 |
+| crush | crush version v1.0.0 | GitHub release binary | 104464544 | - | 16.3 ± 0.9 (15.4) | 19.6 ± 2.6 (17.0) | 56.2 |
+| goose | 1.63.0 | GitHub release binary | 201024008 | - | 3.69 ± 0.40 (3.34) | 4.02 ± 0.18 (3.77) | 26.7 |
+
+| tool | version | idle RSS MiB (tree, median) | first byte ms | quiet ms | idle screen |
+|---|---|---|---|---|---|
+| tongs | tongs 0.0.0 | 9.2 | 25.6 | 44.2 | 10/10 reached |
+| tongs-stripped | tongs 0.0.0 | 9.5 | 25.5 | 44.2 | 10/10 reached |
+| claude | 2.1.341 (Claude Code) | n/m | 50.0 | n/m | 0/10 reached |
+| codex | codex-cli 0.177.0 | 110.4 | 258.4 | 322.6 | 10/10 reached |
+| opencode | opencode v2.5.1 | 436.8 | 53.0 | 559.5 | 10/10 reached |
+| opencode-npm | 1.19.6 | 763.1 | 336.7 | 1452.7 | 10/10 reached |
+| gemini | 0.73.0 | 448.0 | 790.0 | 1143.8 | 10/10 reached |
+| pi | 0.73.1 | 150.2 | 303.1 | 320.1 | 10/10 reached |
+| aider | aider 0.86.2 | 183.3 | 286.8 | 404.4 | 10/10 reached |
+| crush | crush version v1.0.0 | 85.8 | 52.5 | 69.5 | 10/10 reached |
+| goose | 1.63.0 | 31.2 | 5.8 | 5.8 | 10/10 reached |
+
+### Apple, 2026-12-10
+
+tongs commit `89e81c0`, an Apple M4 Pro, Darwin 27.2.0. The first table is `--version`, median of 20 warm runs (max in
+brackets). The second is a 100x30 pseudo-terminal with a scratch HOME and 20 s idle, median of 3 runs; its file gives no
+version column, so the versions here are those of the same file's first table. In the second table each program shows
+whatever it shows a person on a fresh machine: for most a sign-in or first-run screen, and tongs, which has no sign-in,
+is pointed at a server on the machine that answers only the model list and shows its chat. The `--version` runs are
+warm: that machine cannot drop its file cache without root, so no run there is a cold start. opencode did not start on
+this machine and has no version in the file, so it is not in these tables.
+
+| harness | version | installed | counted | wall | CPU | peak memory |
+|---|---|---:|---|---:|---:|---:|
+| tongs | tongs 0.0.0 | 9.2 MB | one binary | 3.5 ms [4] | 2.5 ms | 6.7 MB |
+| codex | codex-cli 0.166.0 | 426.7 MB | release folder | 9.5 ms [11] | 7.2 ms | 19.3 MB |
+| grok | grok 1.0.94 (49fbe53cca3a) | 191.8 MB | one binary | 9.6 ms [11] | 7.8 ms | 21.2 MB |
+| claude | 2.1.341 (Claude Code) | 313.7 MB | one binary | 10.3 ms [11] | 8.9 ms | 26.0 MB |
+| crush | crush version v0.89.0 | 92.7 MB | one binary | 23.6 ms [30] | 26.2 ms | 55.6 MB |
+| agy | 1.5.27 | 266.0 MB | one binary | 57.7 ms [60] | 81.7 ms | 137.1 MB |
+| pi | 1.9.0 | 246.5 MB | packages + node | 121.2 ms [129] | 142.3 ms | 120.5 MB |
+| aider | aider 0.85.1 | 773.6 MB | packages + python | 319.7 ms [344] | 312.7 ms | 69.3 MB |
+| gemini | 0.38.2 | 237.8 MB | packages + node | 387.3 ms [418] | 437.2 ms | 241.3 MB |
+
+| harness | version | first output | first screen drawn | idle memory | processes | idle CPU | drawn while idle |
+|---|---|---:|---:|---:|---:|---:|---:|
+| tongs | tongs 0.0.0 | 21 ms | 40 ms | 11.4 MB | 1 | 0 ms | 0 bytes |
+| codex | codex-cli 0.166.0 | 9 ms | 316 ms | 76.9 MB | 1 | 10 ms | 0 bytes |
+| crush | crush version v0.89.0 | 1515 ms | 1550 ms | 92.1 MB | 1 | 40 ms | 28 bytes |
+| grok | grok 1.0.94 (49fbe53cca3a) | 96 ms | 593 ms | 93.8 MB | 1 | 10 ms | 0 bytes |
+| agy | 1.5.27 | 99 ms | 99 ms | 201.5 MB | 1 | 60 ms | 1353 bytes |
+| claude | 2.1.341 (Claude Code) | 63 ms | 298 ms | 148.2 MB | 1 | 20 ms | 0 bytes |
+| gemini | 0.38.2 | 862 ms | 862 ms | 559.6 MB | 2 | 300 ms | 12696 bytes |
+| pi | 1.9.0 | 147 ms | 286 ms | 168.4 MB | 1 | 30 ms | 0 bytes |
+| aider | aider 0.85.1 | 294 ms | 296 ms | 69.6 MB | 1 | 0 ms | 273 bytes |
+
+These tables measure start-up, size and idle cost. They say nothing about how well any of the programs does a task.
+
 ## Build
 
 ```
@@ -677,6 +798,14 @@ CI on Linux (x86_64 and aarch64) and on macOS (arm64).
 The design is in `docs/design.md`. The working contract is `AGENTS.md`; the code-shape rules are
 `docs/rust-quality.md`. What the binary's bytes are, and what was and was not cut to make it smaller, is in
 `docs/size.md`. What tongs does not protect you from, and what it keeps on disk, is in `SECURITY.md`.
+
+## Reporting and contributing
+
+- A bug or a request: open an issue; the templates ask for the version (`tongs --version`), the platform, the server and
+  the steps that show it.
+- A security report does not go in a public issue: `SECURITY.md` says where it goes.
+- A change: `CONTRIBUTING.md` says how one is checked and what a pull request must show. `CODE_OF_CONDUCT.md` says how
+  we treat each other.
 
 Written with AI help (Claude), reviewed and directed by the maintainer.
 

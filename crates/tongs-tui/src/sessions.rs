@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn a_session_the_engine_keeps_is_warm_with_its_tail_named_and_one_that_it_does_not_is_cold() {
-        // 2026-12-11 (tongs130, T5): a live-append:1 server keeps the session and re-reads a tail of tens of tokens; the
+        // 2026-12-11: a live-append:1 server keeps the session and re-reads a tail of tens of tokens; the
         // list said cold, as it did of a session the engine had lost.
         let kept = SessionCard {
             price: Price {
@@ -509,7 +509,7 @@ mod tests {
 
     #[test]
     fn a_price_is_warm_while_the_engine_keeps_at_least_what_it_may_read_again() {
-        // 2026-12-11 (tongs130, T5): one function gives the word, for the list, the tree, the opening picture and the
+        // 2026-12-11: one function gives the word, for the list, the tree, the opening picture and the
         // resume card. The boundary both ways, the report's case, and the two readings it replaces.
         let held = |reread: Option<u64>, kept: Option<u64>| {
             Price {

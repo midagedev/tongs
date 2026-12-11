@@ -204,7 +204,7 @@ fn an_unknown_key_lists_the_keys_of_its_place() {
     assert!(
         top.contains("not a key of the file")
             // 2026-12-11 (permission modes): `permissions` is a top-level key now, listed between `mcpServers` and `theme`.
-            // 2026-12-12 (spec tongs146): `system` is one too, listed between `permissions` and `theme`.
+            // 2026-12-12: `system` is one too, listed between `permissions` and `theme`.
             && top.contains("default, engines, mcpServers, permissions, system, theme, reduced_motion"),
         "{top}"
     );

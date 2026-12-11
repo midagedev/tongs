@@ -380,8 +380,8 @@ pub enum Origin {
 /// person's.
 pub const NOTE_LEAD: &str = "Context from tongs, not from the user: ";
 
-/// What a note says, without the lead every note starts with ([`NOTE_LEAD`]): what a screen shows of it. A text that
-/// does not start with the lead (a journal another build wrote) is shown whole.
+/// What a note says, without the opening words every note starts with ([`NOTE_LEAD`]): what a screen shows of it. A text
+/// that does not start with them (a journal another build wrote) is shown whole.
 #[must_use]
 pub fn note_said(text: &str) -> &str {
     text.strip_prefix(NOTE_LEAD).unwrap_or(text)

@@ -1,4 +1,4 @@
-//! The overlay and its breadcrumb skip a context note (spec tongs147): a note is tongs's word, not a step a person took.
+//! The overlay and its breadcrumb skip a context note: a note is tongs's word, not a step a person took.
 //! Built from entries alone: no session, no engine.
 
 use tongs_core::entry::NoteKind;

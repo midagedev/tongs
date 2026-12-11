@@ -141,7 +141,7 @@ struct Start<'a> {
 enum Typed {
     /// `tongs chat`, with the flags every test gives.
     Chat,
-    /// `tongs` alone (2026-12-11, tongs134): no command word and none of the flags every test gives, so the address is
+    /// `tongs` alone (2026-12-11): no command word and none of the flags every test gives, so the address is
     /// `$TONGS_ENDPOINT`, the state is under `$XDG_DATA_HOME` (the `data` folder of the test's directory) and the work
     /// folder is the current directory (the `work` folder of it).
     Alone,
@@ -1257,7 +1257,7 @@ fn json_str<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
 
 #[test]
 fn a_new_session_on_an_engine_whose_entry_says_drop_sends_no_reasoning_back() -> Res<()> {
-    // 2026-12-11 (tongs130, T7): the engine key decides the wire profile a chat's new session starts with.
+    // 2026-12-11: the engine key decides the wire profile a chat's new session starts with.
     assert_eq!(
         reasoning_sent_back("")?.as_deref(),
         Some("weighing it"),
@@ -1775,7 +1775,7 @@ fn ctrl_o_lists_the_other_sessions_and_enter_resumes_one_in_the_chat_s_place() -
         text.contains("› one") && text.contains("First.")
     })?;
     let text = chat.text();
-    // The card's price is the row under its head. 2026-12-11 (tongs130, T5): the row was found by `will re-read`, words
+    // The card's price is the row under its head. 2026-12-11: the row was found by `will re-read`, words
     // the card no longer says (it reads `engine cold · 0 tokens kept · re-read up to N`); FAIL-first: with the new card
     // and the old finder this test answered `the resume card's price`.
     let lines: Vec<&str> = text.lines().collect();
@@ -2069,7 +2069,7 @@ fn continue_reopens_the_session_used_last_and_only_a_new_session_reads_the_proje
         .iter()
         .map(system_of)
         .collect::<Res<_>>()?;
-    // 2026-12-12 (spec tongs146): a session with no tools starts with the built-in text of such a session, and the project
+    // 2026-12-12: a session with no tools starts with the built-in text of such a session, and the project
     // file follows it under its heading; a session told not to read the file has the built-in text alone.
     let with = |project: &str| {
         Some(format!(
@@ -4894,7 +4894,7 @@ fn a_shell_line_runs_without_the_model_is_read_by_the_next_request_and_a_reopene
         last.get("role").and_then(serde_json::Value::as_str),
         Some("user")
     );
-    // 2026-12-12 (spec tongs146): the session's place note goes before the message of the first run, after what ran
+    // 2026-12-12: the session's place note goes before the message of the first run, after what ran
     // before it: the note a prefix never moves for is written when the run starts, so the command's text stays first.
     let work = dir.0.join("work");
     assert!(
@@ -5060,7 +5060,7 @@ fn a_session_chatted_in_run_unattended_and_chatted_in_again_is_told_once_each_wa
 
 #[test]
 fn a_session_with_notes_shows_a_breadcrumb_of_the_turns_alone() -> Res<()> {
-    // Spec tongs147: a context note is tongs's word and no step a person took, so the breadcrumb has no node for the place
+    // A context note is tongs's word and no step a person took, so the breadcrumb has no node for the place
     // note, the unattended note a `tongs run` wrote, or the attended note the chat wrote when it came back; the journal
     // and the transcript's dim rows still hold them (the requests below say they were written).
     let dir = Tmp::new("crumb-notes")?;
@@ -5546,7 +5546,7 @@ fn a_reopened_session_whose_engine_the_config_lost_says_so_by_name_and_continues
     );
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0));
-    // 2026-12-11 (tongs105): the lead's decision. The correction is written before the first request, not when the
+    // 2026-12-11: the correction is written before the first request, not when the
     // session opens, so opening a session only to read it writes nothing: before the turn the journal holds the move
     // alone (1), after it the move and the correction (2). It was (2, 2) while the open wrote the correction.
     assert_eq!(
@@ -5616,7 +5616,7 @@ fn engine_entries(pair: &Pair) -> Res<usize> {
 }
 
 /// The `engine` entries of the pair's journal in journal order: how each names the engine (`"addressed"`, or
-/// `{"named": NAME}`) and the model each says served (2026-12-11, tongs134: an entry made for an address is read by what
+/// `{"named": NAME}`) and the model each says served (2026-12-11: an entry made for an address is read by what
 /// it holds, so a test reads that and not only how many there are).
 fn engines_written(pair: &Pair) -> Res<Vec<(serde_json::Value, String)>> {
     let mut written = Vec::new();
@@ -5646,7 +5646,7 @@ fn engines_written(pair: &Pair) -> Res<Vec<(serde_json::Value, String)>> {
     Ok(written)
 }
 
-/// The review's three steps (2026-12-11, tongs105), end to end: a session moved to the second engine in one chat; another
+/// The review's three steps (2026-12-11), end to end: a session moved to the second engine in one chat; another
 /// chat that never used `/model` opens it from the list and sends a request, which goes to the first engine; the journal
 /// then says the first, so a chat that reopens the session continues where the last request went.
 #[test]
@@ -6469,7 +6469,7 @@ fn a_shell_line_runs_in_the_environment_the_chat_was_started_with_and_the_models
 }
 
 /// A shell line is the person's own command and stays outside the sandbox; the model's call in the same chat, under the
-/// same state, is held to the work folder (2026-12-11, tongs144, docs/permissions.md "The sandbox").
+/// same state, is held to the work folder (2026-12-11, docs/permissions.md "The sandbox").
 #[test]
 fn a_shell_line_writes_outside_the_work_folder_and_the_models_call_in_the_same_chat_cannot()
 -> Res<()> {
@@ -6637,7 +6637,7 @@ fn a_shell_line_and_a_move_work_in_plan_mode_which_still_refuses_the_models_writ
     Ok(())
 }
 
-// ---- `tongs run PROMPT` shares the chat's sessions (spec tongs122) ----------------------------------------------------
+// ---- `tongs run PROMPT` shares the chat's sessions ----------------------------------------------------
 
 /// `tongs run` on `prompt` in `dir`'s work folder and state, against `url`, with `flags` before the prompt; its standard
 /// input is empty.
@@ -6749,7 +6749,7 @@ fn a_run_then_the_chat_continuing_it_then_a_run_continuing_that_keep_one_prefix_
     Ok(())
 }
 
-// ---- the engine a reopened session continues on, in a run and in the chat (spec tongs134) ----------------------------
+// ---- the engine a reopened session continues on, in a run and in the chat ----------------------------
 
 impl Pair {
     /// `tongs run --no-tools` on the pair's config file, with `more` flags before `prompt`; its standard input is empty.
@@ -7012,7 +7012,7 @@ fn a_session_whose_engine_the_file_lost_or_cannot_use_is_refused_by_name_and_a_f
     Ok(())
 }
 
-// ---- a `!` line the chat left, in the next request of `tongs run -c` (spec tongs134) --------------------------------
+// ---- a `!` line the chat left, in the next request of `tongs run -c` --------------------------------
 
 #[test]
 fn a_bang_line_the_chat_left_is_in_the_next_request_of_a_run_and_that_run_never_executes_it()
@@ -7069,7 +7069,7 @@ fn a_bang_line_the_chat_left_is_in_the_next_request_of_a_run_and_that_run_never_
     Ok(())
 }
 
-// ---- `tongs` typed alone (spec tongs134) -------------------------------------------------------------------------------
+// ---- `tongs` typed alone -------------------------------------------------------------------------------
 
 #[test]
 fn tongs_typed_alone_in_a_terminal_starts_the_chat_with_the_defaults() -> Res<()> {
@@ -7096,8 +7096,8 @@ fn tongs_typed_alone_in_a_terminal_starts_the_chat_with_the_defaults() -> Res<()
     Ok(())
 }
 
-// ---- a session started by a flag is recorded on the engine the flag named, in the chat and in a run (2026-12-11, tongs134,
-// the lead's decision: the one rule, "before a request the journal names the engine it goes to", has no exception for the
+// ---- a session started by a flag is recorded on the engine the flag named, in the chat and in a run (2026-12-11:
+// the one rule, "before a request the journal names the engine it goes to", has no exception for the
 // host) ------------------------------------------------------------------------------------------------------------------
 
 #[test]
@@ -7188,8 +7188,7 @@ fn a_new_session_a_run_starts_with_an_engine_flag_is_recorded_there_and_a_run_na
     Ok(())
 }
 
-// ---- a session left on an address goes on at the same engine, in a run and in the chat (2026-12-11, tongs134, the lead's
-// decision) ------------------------------------------------------------------------------------------------------------
+// ---- a session left on an address goes on at the same engine, in a run and in the chat (2026-12-11) ------------------------------------------------------------------------------------------------------------
 //
 // The `engine` entry of a session started with `--endpoint URL` is `addressed` and holds the engine that served (backend,
 // served model, fingerprint), never the URL: the core keeps what a server is, not where it was reached. So "the same

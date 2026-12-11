@@ -63,7 +63,7 @@ pub(crate) fn place(work: &Path, date: &str, git: Git) -> String {
 }
 
 /// The place note of a session with no tool: the same words without the clause about the shell, which the session does
-/// not have (2026-12-12, the lead's decision after spec tongs146 reported it).
+/// not have (2026-12-12).
 pub(crate) fn place_without_tools(work: &Path, date: &str, git: Git) -> String {
     place_saying(work, date, git, "")
 }

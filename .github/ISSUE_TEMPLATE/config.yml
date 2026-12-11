@@ -1,0 +1,7 @@
+# The issue forms in this folder are the way to open an issue. A security problem is reported privately instead
+# (SECURITY.md); a question or an idea that is not yet a request can start as a feature issue.
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/midagedev/tongs/security/advisories/new
+    about: Do not open a public issue for a vulnerability. SECURITY.md says what to include.

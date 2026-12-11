@@ -340,7 +340,7 @@ fn a_new_mention_refreshes_the_list_and_the_old_one_answers_meanwhile() {
         hint(&s)
     );
     event(&mut s, listing(&["old.rs", "new.rs"], Cut::Whole));
-    // PIN(2026-12-11, round tongs104, S2/S3): this said `new.rs  tab insert  1/2`. The pick now follows the path it was
+    // PIN(2026-12-11): this said `new.rs  tab insert  1/2`. The pick now follows the path it was
     // on (`old.rs`) to wherever it stands in the new list; `new.rs` sorts first by bytes, so `old.rs` is second. FAIL-first:
     // mutant `s2_pick_always_first` fails here.
     assert!(
@@ -869,7 +869,7 @@ fn a_change_of_the_text_by_anything_but_the_search_ends_the_search_as_esc_does_a
             !s.composer.is_searching(),
             "{what}: an edit that is not the search's ends it"
         );
-        // PIN(2026-12-11, round tongs104, S11): the old test expected the text the search showed (`write docs!`). The
+        // PIN(2026-12-11): the old test expected the text the search showed (`write docs!`). The
         // change is now made in the draft the search covered, which is back exactly. FAIL-first: mutant
         // `s11_insert_no_guard` fails here.
         assert_eq!(

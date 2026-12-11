@@ -431,7 +431,7 @@ enum Meter {
 ///
 /// Longest first: the four pieces; without the title; the count with its share but not the window; the count alone;
 /// then the model and the warmth with no count, the count and the warmth with no model, and the warmth. The meter yields
-/// to the model name (the lead's rule of 2026-12-11): a form that shows the meter without the model comes only after
+/// to the model name (a rule of 2026-12-11): a form that shows the meter without the model comes only after
 /// every form that shows the model, so the row has the meter without the model only where no form with the model fits.
 fn gauge_forms(state: &State) -> Vec<(Line, bool)> {
     let palette = state.palette;

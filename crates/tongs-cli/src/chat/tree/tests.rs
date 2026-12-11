@@ -221,7 +221,7 @@ fn a_price_with_no_floor_is_the_whole_prompt_at_most_and_one_not_known_is_unknow
             prompt: CoreTokens::new(40),
             time: None,
         }),
-        // 2026-12-11 (tongs130, T5): the price also says what the engine keeps, and with no floor that is nothing (the same
+        // 2026-12-11: the price also says what the engine keeps, and with no floor that is nothing (the same
         // zero `kept` gives the resume card).
         Price {
             reread: Some(tongs_tui::Tokens(40)),
@@ -396,7 +396,7 @@ fn the_tongs_hold_warm_where_the_engine_keeps_the_session_and_nothing_known_is_u
     // Written before the run: the floor covering the whole prompt leaves nothing to read (warm) while the engine still
     // holds the session; once it holds another's request the floor is gone and all of the prompt is read (cold); no count
     // is no fact (unknown), whoever holds the engine.
-    // RE-PIN 2026-12-11 (tongs130, T5): a tail above the floor is warm too, with the tail named by the card: the engine
+    // RE-PIN 2026-12-11: a tail above the floor is warm too, with the tail named by the card: the engine
     // keeps 26 of the 36 tokens, and "cold" was said only of nothing kept. FAIL-first: this row read Cold before the fix.
     for (what, price, engine_holds, expected) in [
         ("whole prompt cached", Some(floor(36, 0)), true, Held::Warm),
@@ -431,7 +431,7 @@ async fn the_opening_picture_holds_what_the_resume_card_says_of_the_engine() {
     // Measured on the slot fake at the start of this round: the tip of a two-turn session re-reads its answer, so with
     // the reuse fact the card's price is a count above zero; with no reuse fact the core reports no count (unknown).
     // Another session's request in the engine takes the floor away: cold, and still unknown.
-    // RE-PIN 2026-12-11 (tongs130, T5): the held tail is warm, not cold. The engine keeps the session (the floor is above
+    // RE-PIN 2026-12-11: the held tail is warm, not cold. The engine keeps the session (the floor is above
     // zero) and re-reads a tail the slack and the answer's own tokens make non-zero; "warm" was only ever true of zero,
     // which a live-append:SLACK server (SLACK 1 or more) never gives. Derived: the floor is min(cached, prompt - slack),
     // above zero whenever the last request cached anything. FAIL-first: the first row read Cold before the fix.

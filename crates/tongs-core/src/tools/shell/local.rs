@@ -269,7 +269,7 @@ mod unix {
     /// the system raises it) between the last member's end and the signal.
     ///
     /// The only signal that can be late is the SIGKILL of this guard's drop, and only when the drop finds the phase
-    /// still `Alive` with the leader already reaped, which `Process::terminate` does while the rest of the group winds
+    /// still `Alive` with its leader already reaped, which `Process::terminate` does while the rest of the group winds
     /// down:
     ///
     /// - `terminate` returns: its last look at the group (signal 0, every `POLL`) found it empty, or the grace ran out
@@ -280,7 +280,7 @@ mod unix {
     ///   cuts `end` off and keeps the command drops it whenever it likes, and that is the one window that is not short.
     ///
     /// The harm of a hit is one SIGKILL to a process group of the same user, and it needs the wrap. That is accepted:
-    /// closing it means keeping the leader unreaped until the group is empty (`waitid` with `WNOWAIT`) or holding a
+    /// closing it means keeping its leader unreaped until the group is empty (`waitid` with `WNOWAIT`) or holding a
     /// pidfd, and std and tokio offer neither without `unsafe`. A reap through `Running::next` has no await between
     /// the wait returning and the group's drop, so the window is not open there at all.
     struct Group {

@@ -532,7 +532,7 @@ pub(crate) fn approval_whole() -> Vec<Msg> {
     s.msgs
 }
 
-// RE-PIN 2026-12-11 (tongs130, T5): the resume card of this scene and of `restored` says both numbers whatever the word
+// RE-PIN 2026-12-11: the resume card of this scene and of `restored` says both numbers whatever the word
 // (`N tokens kept · re-read up to M`), and its word is `Price::held`'s: warm while the engine keeps at least what it may
 // read again. The snapshots `resume_fork_*` and `restored_*` were written again by hand (no test writes files on the
 // machine the suite runs on): the whole line at 100 and 80 cells, the short word at 40 (`cold · 0 kept · re-read up to

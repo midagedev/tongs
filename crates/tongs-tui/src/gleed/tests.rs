@@ -12,7 +12,7 @@ use unicode_width::UnicodeWidthChar;
 /// cell). `e` ember glyph, `E` ember reverse (the cell filled with ember, the glyph cut out), `f` the
 /// terminal's foreground, `F` foreground reverse, a blank is nothing drawn.
 ///
-/// 2026-12-11, the vision verdict on the header (tongs131): the idle eyes, row 3 columns 4 and 5, are `▗▗` cut out of
+/// 2026-12-11, the vision verdict on the header: the idle eyes, row 3 columns 4 and 5, are `▗▗` cut out of
 /// the ember (`E`) where they were `▛▛` drawn in it (`e`), and the three working frames share that row and changed with
 /// it; the failed tip, row 1 column 3, gained `▝` in the foreground, so that row starts `▝▖`. The sheet was changed
 /// with these cells.

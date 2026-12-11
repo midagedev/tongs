@@ -229,7 +229,7 @@ pub(crate) const HEAT_LEVELS: usize = 7;
 /// The step of the heat scale that is the ember (the accent at rest).
 pub(crate) const EMBER_HEAT: u8 = 4;
 
-// PIN(2026-12-09): contrast computed by `text_roles_meet_contrast` (design value: >= 4.5:1, spec tongs19).
+// PIN(2026-12-09): contrast computed by `text_roles_meet_contrast` (design value: >= 4.5:1).
 const DARK: Tones = Tones {
     ash: tone(0xA3_9D_96, 247, 7),
     faint: tone(0x5E_58_53, 240, 8),

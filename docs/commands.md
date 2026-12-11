@@ -58,12 +58,12 @@ fails by name when one of them disagrees with it.
     one first, synced. It holds however the session came to be on screen: a start with `--session` or `-c`, the list
     (Ctrl-O), `/new`, a branch move. **Opening a session writes nothing**, so a session opened only to read it is not
     changed (its journal's bytes are the same after) and a session another chat holds is refused as it was; a state
-    directory that cannot be written opens as it did, which has no test of its own; a request after the first finds the entry there and writes nothing. If the entry cannot be written the
+    directory that cannot be written opens as it did; a request after the first finds the entry there and writes nothing. If the entry cannot be written the
     request is not sent (`engine_not_recorded: …`, nothing was sent; send the message, the retry or `/compact` again). A session that holds no
     `engine` entry, in a chat that named no engine, address or model on its command line and never used `/model`, gets
     none: it follows the start's ordinary choice on reopening, as it always did (a chat that moved, or that was started
     with `--engine`, `--endpoint` or `--model`, writes one for each session it sends in, so the journal says what the
-    person asked for: 2026-12-11, one rule for the chat and for `tongs run PROMPT`).
+    person asked for: one rule for the chat and for `tongs run PROMPT`).
   - **Reopening.** `tongs chat --session ID` (or `-c`) continues on the engine the session last ran on, read from its
     last `engine` entry before it is opened. `--engine NAME` or `--endpoint` on the command line wins and says nothing.
     Otherwise, by what the entry names:
@@ -154,12 +154,9 @@ fails by name when one of them disagrees with it.
     switch changes no rule. A new session takes the rule from the engine's `reasoning` key in the config file (`send` when
     it has none), so under `send` a model's reasoning text goes to the next engine as `reasoning_content`; an engine that refuses that field refuses the
     request, the failure is drawn as any request's, and `/model` back to the earlier engine goes on. No row warns of this
-    before the request, and the journal has no `wire` break for a switch: a follow-up would make the first request after
-    a switch to another engine a new series under a profile that fits it (`Why::Wire`); it is not built. The cached
+    before the request, and the journal has no `wire` break for a switch (see "Known gaps"). The cached
     prefix is per engine: the first request after a switch is a full read on the new engine, and the tree's price says so
     as it does for any engine that holds nothing.
-  - **Not done.** `/model NAME<Tab>` does not complete names (the hint row completes commands only); a reopened session's
-    transcript does not draw a row for its `engine` entries (they set the engine, not the picture).
 - `/mode` lists the four modes, `ask`, `edits`, `plan` and `all`, with what each means and a mark on the one in force.
   `/mode NAME` asks the chat to switch to it, and the status line shows the answer: the chat is the one that knows
   whether it may. `/mode all` is refused as `mode_all_withheld` unless the chat was started with `--allow-all`; a word
@@ -240,8 +237,7 @@ and owned there, and the chat adds nothing to it.
 - **Images in the meter.** An image costs the engine tokens that tongs cannot count, so the figure above does not hold
   the images a call returned after the last count: the status line says `+2 images (counted by the engine)` beside it
   (`+2 images` where the line is narrower) until the next reply reports a count. Nothing shows before a request has been
-  counted. The chat also compacts by itself, by the rule below, once the path holds 20 images (the bound Anthropic
-  documents for a request, a design value; a server that takes fewer refuses with its own message). A request carries at most 20
+  counted. The chat also compacts by itself, by the rule below, once the path holds 20 images (a design value; a server that takes fewer refuses with its own message). A request carries at most 20
   images whether or not a `context` is named: the 21st image `read` asks for is answered `too_many_images`, which says to send one
   more message and then run `/compact` (a compaction keeps the last turn whole, so it frees only the images of earlier turns: run
   on its own, right after the reads, it finds nothing to summarize), or to branch back before an earlier image.
@@ -265,16 +261,13 @@ and owned there, and the chat adds nothing to it.
   Your own `/compact` failing changes none of this, and a new session starts armed. With no `context`, nothing compacts by
   itself.
 - **In `tongs run`.** A script has no compaction, and neither has `-p`. `tongs run PROMPT` does what the chat does by itself: after a whole answer, when the engine's `context` is named and the last prompt is at least `compact_at` percent of the window, it compacts before it exits. A compaction that gives no summary is in the `result`'s `compaction` field and does not change the exit.
-- **Without a test.** The refusal when `/compact` reaches the chat while a move or an opening is out
-  (`compaction_not_started`) has none: the terminal's keys are held back while either is out, so only a draft the UI
-  held reaches it.
 
 ## Context notes
 
 The model is told a few things that are not the person's words: where the session works, whether anyone is there to
 ask, and, at the end of a run that hit its turn limit, that the turn was the last (design §7.6). Each is one `note`
 entry in the journal, and the chat shows it as one quiet row of the transcript, `· note: the work folder is …`, in the
-dim ink, cut to the width with an ellipsis. The row says the text without the lead every note begins with
+dim ink, cut to the width with an ellipsis. The row says the text without the opening words every note begins with
 (`Context from tongs, not from the user:`), so what is drawn is what the model reads after it. A reopened session draws
 the row where the journal holds it: a note comes before the message it was written with, a limit note comes before the
 answer it asked for. The session tree and its breadcrumb skip a note (`place`, `unattended`, `attended` and `limit`): it is tongs's word and
@@ -455,9 +448,7 @@ A line whose first character is `!` (nothing before it, not even a space) is not
   command's whole process group: SIGTERM first, then SIGKILL after the grace period (2 s, `LocalExecutor`'s default)
   if the group is still there; no other signal is forwarded to it. The group is a process group, not a session: the
   command keeps the chat's controlling terminal, so a program that opens `/dev/tty` itself can read it while the chat
-  holds it. This is not prevented, and it has no test. A session leader (`CommandExt::setsid`) would prevent it, but that
-  call is unstable on the pinned toolchain (1.93.1, feature `process_setsid`) and the workspace forbids `unsafe`, so
-  nothing in the code changed for it.
+  holds it (see "Known gaps").
 - **What is refused, and where the line stays.** `!` alone or `!` with only blanks after it (`a ! with no command after it`),
   and a draft of several lines that starts with `!` (`a ! line is one line`), are refused in the transcript; the
   composer keeps the line as typed, as it does for every refused line, and nothing runs or is sent. **A space before
@@ -600,8 +591,8 @@ what is sent" holds is in "What is left out" below.
 
 ## The prompt history
 
-Up and Down at the first and last line of the composer recall earlier prompts, as before; they now reach prompts of
-earlier chats in the same folder as well. Ctrl-R searches them.
+Up and Down at the first and last line of the composer recall earlier prompts, those of earlier chats in the same
+folder too. Ctrl-R searches them.
 
 - **What is kept.** Each line that is sent or run (a message, a queued message, a `!` shell line, a command that ran) is
   appended to a file of the project's folder, once: a line that repeats the one before it, and a line that was refused, are not. **The text
@@ -653,20 +644,19 @@ earlier chats in the same folder as well. Ctrl-R searches them.
   taken for it. One exception to "Ctrl-C ends it": a second Ctrl-C while a stop is landing ends the chat once the run
   has ended, with a search open as with none (the same force quit as ever).
 
-### The keys these add
+### The keys of the `@` row and the search
 
-| key | what it does now | what had it before |
-|---|---|---|
-| `@` (typed) | opens the file row at a word start | an ordinary character |
-| Tab | writes the picked path while the `@` row is open; completes a slash command as before | the slash completion only |
-| Enter | sends, with the `@` row open too: it never writes the path | send |
-| Esc | closes the `@` row while no turn runs; stops the turn as before while one runs; closes a search | stop the turn |
-| Ctrl-N, Ctrl-P | pick the next or the previous match of the `@` row | nothing |
-| Ctrl-R | opens the history search | nothing |
+| key | what it does |
+|---|---|
+| `@` (typed) | opens the file row at a word start |
+| Tab | writes the picked path while the `@` row is open; otherwise completes a slash command |
+| Enter | sends, with the `@` row open too: it never writes the path |
+| Esc | closes the `@` row while no turn runs; stops the turn while one runs; closes a search |
+| Ctrl-N, Ctrl-P | pick the next or the previous match of the `@` row |
+| Ctrl-R | opens the history search |
 
-Ctrl-G (the editor), Ctrl-T, Ctrl-O, Ctrl-Y and the quit keys are not touched. Held keys (a session opening) are handled
-as before: Tab, Shift-Tab, Ctrl-N, Ctrl-P and Ctrl-R are keys the composer's own table does not bind, so a draft made of
-held keys leaves them out, as it leaves out Ctrl-G.
+Held keys (a session opening): Tab, Shift-Tab, Ctrl-N, Ctrl-P and Ctrl-R are keys the composer's own table does not
+bind, so a draft made of held keys leaves them out, as it leaves out Ctrl-G.
 
 ## Held keys and paste
 
@@ -700,6 +690,25 @@ A command's rows are not events of the core's: `/help` and `/model` are drawn in
 journal or the model, and the model never sees that a command was typed. A command that asks the chat for something
 (`/new`, `/model NAME`) is carried out by the chat, and what it makes is journaled like any other entry: the session
 `/new` makes, the `engine` entry `/model NAME` writes.
+
+## Known gaps
+
+What is not built, and what no test covers. Each is a fact about today's program, not a promise.
+
+- **No wire break for an engine switch.** A follow-up would make the first request after a switch to another engine a new
+  series under a profile that fits it (`Why::Wire`); it is not built, so a `reasoning` rule that the new engine refuses
+  is found by the request (see `/model`, "History across models").
+- **`/model NAME<Tab>` does not complete names.** The hint row completes commands only.
+- **A reopened session's transcript draws no row for its `engine` entries.** They set the engine, not the picture.
+- **Opening a session whose state directory cannot be written has no test of its own** (see `/model`, "The journal says
+  where a session last ran").
+- **`compaction_not_started` has no test.** The refusal when `/compact` reaches the chat while a move or an opening is
+  out cannot be reached by a key: the terminal's keys are held back while either is out, so only a draft the UI held
+  reaches it.
+- **A `!` line keeps the chat's controlling terminal, and no test covers it.** The command runs in its own process
+  group, not its own session, so a program that opens `/dev/tty` itself can read the terminal while the chat holds it.
+  A session leader (`CommandExt::setsid`) would prevent it, but that call is unstable on the pinned toolchain (1.93.1,
+  feature `process_setsid`) and the workspace forbids `unsafe`.
 
 ## Adding a command
 

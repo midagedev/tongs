@@ -213,7 +213,7 @@ async fn the_seat_is_asked_for_sh_dash_c_in_the_planned_folder_with_exactly_the_
     );
 }
 
-/// 2026-12-11 (tongs105): the person's own line gets the environment the chat was started with, and the model's call
+/// 2026-12-11: the person's own line gets the environment the chat was started with, and the model's call
 /// gets the host's allow-list, from the one tool: they differ in the constructor and in nothing else.
 #[tokio::test]
 async fn a_persons_line_is_started_with_the_inherited_environment_and_the_models_call_with_the_allow_list()

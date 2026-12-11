@@ -1074,7 +1074,7 @@ mod tests {
     #[test]
     fn gleed_stands_in_the_pose_the_engines_state_names() {
         // Derived outside the code the same way, one block per `Held`: the sheet's idle, done, waiting and failed.
-        // 2026-12-11 (the vision verdict on the header, tongs131): re-pinned to the sheet's new cells. The sheet's idle
+        // 2026-12-11 (the vision verdict on the header): re-pinned to the sheet's new cells. The sheet's idle
         // row 3 is ` ▟ ▗▗▙`, and the failed pose's row 1 is `  ▝▖`; placed from column 1 they read as they do here.
         let want = [
             (
@@ -1334,7 +1334,7 @@ mod tests {
         ("markdown.rs", "•─▎▏"),
         ("mention.rs", "·…"),
         ("meter.rs", "·—█"),
-        // 2026-12-11 (tongs144): the status rule's ` · ` between the sandbox's words and the mode word, the same mark
+        // 2026-12-11: the status rule's ` · ` between the sandbox's words and the mode word, the same mark
         // `status.rs` already draws between the rule's parts. It came with the sandbox port; the list is how the
         // interface stops getting more of them, and this is one, named.
         ("permission.rs", "·"),
@@ -1561,7 +1561,7 @@ mod tests {
 
     #[test]
     fn resume_card_says_warm_or_cold() {
-        // 2026-12-11 (tongs130, T5): the card says both numbers whatever the word, and the word is `Price::held`'s (warm
+        // 2026-12-11: the card says both numbers whatever the word, and the word is `Price::held`'s (warm
         // while the engine keeps at least what it may read again). On main the word asked only whether anything was left to
         // re-read, so a live-append:1 server (which re-reads its slack, always 1 or more) read cold with the whole session
         // in its slot.

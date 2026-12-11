@@ -393,7 +393,7 @@ async fn a_command_that_ran_and_could_not_be_recorded_is_named_and_carries_what_
 
 #[tokio::test]
 async fn a_command_of_the_person_is_never_confined_while_the_models_call_in_the_same_session_is() {
-    // 2026-12-11 (tongs144): the sandbox holds the commands the model runs. `!cmd` goes through `Session::run_command`,
+    // 2026-12-11: the sandbox holds the commands the model runs. `!cmd` goes through `Session::run_command`,
     // which is the person's own: the host's chat and `tongs run PROMPT` settle one sandbox state, and only the model's
     // calls read it. Both write one file outside the work folder, in one session under one state.
     let probe = Probe::detect();

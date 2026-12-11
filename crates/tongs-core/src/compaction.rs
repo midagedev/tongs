@@ -36,7 +36,7 @@ use crate::wire::{ChatRequest, RequestFields};
 /// The instruction a compaction's request ends with: one user message after the projection, so the request is a prefix
 /// hit on an engine that reuses (design §8). Fixed text: it is stored in the compaction header as sent, and the request
 /// can be rebuilt from it (design §3.3, guarantee 3).
-// PIN(2026-12-11): the lead's decision: a fixed prompt owned by tongs-core. The 600 words are a design value for a
+// PIN(2026-12-11): a fixed prompt owned by tongs-core. The 600 words are a design value for a
 // summary a small model can keep; the request's own `max_tokens` is what bounds its length.
 // PIN(2026-12-11, the review's S4): one sentence added, so that what a tool result, a file or a web page said is
 // reported as what it said and never restated as an instruction: the summary is sent as a user message, one role above
