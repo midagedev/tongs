@@ -1079,8 +1079,8 @@ fn an_engines_400_with_the_images_hint_exits_as_the_engines_400_does() {
     );
 }
 
-// RE-PIN(2026-12-12, tongs155): this test said `(the prompt)` after a prompt run's failure, which a person reads as a
-// placeholder that leaked into the message (the first-run audit, tongs151). A prompt run has one place, so the message
+// RE-PIN(2026-12-12): this test said `(the prompt)` after a prompt run's failure, which a person reads as a
+// placeholder that leaked into the message (the first-run audit). A prompt run has one place, so the message
 // names none; a script, which has many, still names its file and line, and the text that names a place as a subject
 // (`the run at the prompt vanished`) is unchanged.
 #[test]

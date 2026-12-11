@@ -255,9 +255,9 @@ fn the_window_comes_from_the_file_or_the_server_and_a_difference_is_named_and_no
     assert_eq!(Window::settle(None, None).tokens(), None);
 }
 
-// RE-PIN(2026-12-12, tongs155): these rows were `context: N is the server's window…` in the refusal grammar, which the
+// RE-PIN(2026-12-12): these rows were `context: N is the server's window…` in the refusal grammar, which the
 // chat drew as `refused: context: …` before the first prompt: a fact about the window read as a refusal (the first-run
-// audit, tongs151). The facts are the same numbers, now said as sentences that say what they mean for the person (the
+// audit). The facts are the same numbers, now said as sentences that say what they mean for the person (the
 // window the server declares, what the meter counts against, and where compaction is armed), and drawn as information.
 #[test]
 fn the_row_says_where_the_window_came_from_only_when_the_file_did_not_say_it_alone() {

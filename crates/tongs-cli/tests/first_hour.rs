@@ -731,7 +731,7 @@ async fn a_failure_of_a_prompt_names_no_place_where_a_script_names_its_line_and_
     );
     assert_eq!(ran.stdout, "", "nothing was answered");
     assert_eq!(ran.stderr.lines().count(), 1, "{}", ran.stderr);
-    // RE-PIN(2026-12-12, tongs155): this said `(the prompt)`, a placeholder the first-run audit read as a leak.
+    // RE-PIN(2026-12-12): this said `(the prompt)`, a placeholder the first-run audit read as a leak.
     assert!(
         ran.stderr.starts_with("tongs: http_401: ") && !ran.stderr.contains("(the prompt)"),
         "{}",

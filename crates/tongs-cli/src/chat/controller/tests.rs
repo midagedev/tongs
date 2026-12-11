@@ -5791,8 +5791,8 @@ mod model_switch {
 
     /// What a move says about the window it found is information beside the turn, not a refusal that ends it: the line
     /// the person typed while the engine connected goes out when the move ends, as after a move that said nothing.
-    // RE-PIN(2026-12-12, tongs155): the row was a refusal-grammar `context: …` note drawn as `refused:`; it is a sentence
-    // drawn as dim information (the first-run audit, tongs151). What stays true is what this pins: no turn ends, the
+    // RE-PIN(2026-12-12): the row was a refusal-grammar `context: …` note drawn as `refused:`; it is a sentence
+    // drawn as dim information (the first-run audit). What stays true is what this pins: no turn ends, the
     // queued line goes.
     #[test]
     fn what_a_move_says_about_the_servers_window_ends_no_turn_and_the_queued_line_goes() {

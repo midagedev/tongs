@@ -749,7 +749,7 @@ fn top_help(key: &str) -> &'static str {
 
 #[test]
 fn the_help_of_the_keys_tongs_run_prompt_reads_says_so_and_none_says_a_run_has_no_tools() {
-    // `tongs run PROMPT` has the chat's tools, the file's rules and the sandbox (tongs155: the first-run audit found the
+    // `tongs run PROMPT` has the chat's tools, the file's rules and the sandbox (the first-run audit found the
     // help calling the run toolless and the rules the chat's alone, which the code does not).
     let permissions = top_help("permissions");
     assert!(
