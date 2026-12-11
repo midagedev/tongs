@@ -1832,7 +1832,8 @@ mod memory {
             .await?;
         let said = refusal(&ran, 78, "editor_failed");
         assert!(said.contains("could not be started"), "{said}");
-        let ran = place.run(&["--edit"], &[("EDITOR", "/bin/false")]).await?;
+        // 2026-12-12: named without a folder, because `false` is /bin/false on Linux and /usr/bin/false on macOS.
+        let ran = place.run(&["--edit"], &[("EDITOR", "false")]).await?;
         let said = refusal(&ran, 78, "editor_failed");
         assert!(
             said.contains("ended with") && said.contains("run `tongs memory` to read it"),
