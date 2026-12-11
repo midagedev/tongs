@@ -67,18 +67,13 @@ async fn gitignore_rules_hide_names_and_a_deeper_file_overrides_a_shallower_one(
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_link_is_not_followed_not_listed_and_counted_and_a_name_that_is_not_utf8_is_counted() {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-
+async fn a_link_is_not_followed_not_listed_and_counted() {
     let outside = TempDir::new("wf_outside");
     outside.file("secret.txt", "1");
     let dir = TempDir::new("wf_links");
     dir.file("real.txt", "1");
     dir.link("to_file", dir.join("real.txt"));
     dir.link("to_dir", outside.path());
-    fs::write(dir.path().join(OsStr::from_bytes(b"bad-\xff.txt")), "1")
-        .expect("a name that is not UTF-8");
     let found = walked(&dir, WIDE).await;
     assert_eq!(
         found.files,
@@ -86,7 +81,25 @@ async fn a_link_is_not_followed_not_listed_and_counted_and_a_name_that_is_not_ut
         "a link to a folder is not entered and a link to a file is not a file of the folder"
     );
     assert_eq!(found.links, 2, "both links are counted");
-    assert_eq!(found.not_utf8, 1, "and the name that is not UTF-8");
+    assert_eq!(found.not_utf8, 0, "and every name here is UTF-8");
+}
+
+// macOS file systems refuse a name that is not UTF-8 (`Illegal byte sequence` on create), so the case cannot be made
+// there; the walk's handling of such a name is the same code on every Unix.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[tokio::test]
+async fn a_name_that_is_not_utf8_is_counted_and_not_listed() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = TempDir::new("wf_not_utf8");
+    dir.file("real.txt", "1");
+    fs::write(dir.path().join(OsStr::from_bytes(b"bad-\xff.txt")), "1")
+        .expect("a name that is not UTF-8");
+    let found = walked(&dir, WIDE).await;
+    assert_eq!(found.files, ["real.txt"], "the name is not listed");
+    assert_eq!(found.links, 0, "no link here");
+    assert_eq!(found.not_utf8, 1, "the name that is not UTF-8 is counted");
 }
 
 #[tokio::test]
