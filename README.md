@@ -264,7 +264,8 @@ Rust's stable toolchain is pinned in `rust-toolchain.toml`. macOS and Linux are 
 - `tongs-cli` is the `tongs` command over both.
 
 The design is in `docs/design.md`. The working contract is `AGENTS.md`; the code-shape rules are
-`docs/rust-quality.md`.
+`docs/rust-quality.md`. What the binary's bytes are, and what was and was not cut to make it smaller, is in
+`docs/size.md`.
 
 Written with AI help (Claude), reviewed and directed by the maintainer.
 
