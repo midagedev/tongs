@@ -10,12 +10,12 @@ use tongs_fake::{FakeServer, Profile, Reply};
 
 use super::*;
 use crate::app::tests::dir::TempDir;
-use crate::args::{Command, parse};
+use crate::args::{Attached, Command, parse};
 
 /// The chat's arguments for `line`.
 fn chat_args(line: &str) -> ChatArgs {
     let words: Vec<OsString> = line.split_whitespace().map(OsString::from).collect();
-    match parse(&words) {
+    match parse(&words, Attached::Elsewhere) {
         Ok(Command::Chat(args)) => args,
         other => panic!("{line}: not a chat: {other:?}"),
     }
@@ -754,5 +754,360 @@ async fn an_engine_whose_settings_cannot_be_used_is_refused_by_name_when_a_move_
             && refusal.text().contains("the chat stays on first"),
         "{}",
         refusal.text()
+    );
+}
+
+// ---- the rule `tongs run PROMPT` shares with the chat (spec tongs134) ------------------------------------------------
+
+#[test]
+fn a_session_that_cannot_continue_where_it_last_ran_says_why_in_one_sentence_the_chat_s_row_and_a_run_s_refusal_share()
+ {
+    let dir = TempDir::new("engines-unplaced");
+    let file = config_of(&dir, &[("first", "http://one.test")]);
+    let lost = entry_of("second", "m");
+    let addressed = EngineEntry {
+        name: EngineName::Addressed,
+        engine: engine_of("m"),
+    };
+    for (entry, what) in [
+        (
+            &lost,
+            "this session last ran on second, which the config file does not have",
+        ),
+        (
+            &addressed,
+            "this session last ran on an address the command line gave, which cannot be found again",
+        ),
+    ] {
+        let (mut basis, args) = basis_of("chat", &file);
+        let unplaced = basis
+            .continue_on_last(
+                Some(entry),
+                args.config.as_deref(),
+                &args.flags(),
+                Os::Unix,
+                &no_env,
+            )
+            .expect("the session cannot continue");
+        assert_eq!(unplaced.what(), what);
+        assert!(
+            unplaced.row().starts_with(&format!(
+                "engine: {what} — it continues on first, what this start chose"
+            )),
+            "the chat's row is the sentence with the start's choice: {}",
+            unplaced.row()
+        );
+        assert_eq!(
+            basis.endpoint, "http://one.test",
+            "the start's choice stands"
+        );
+    }
+}
+
+#[test]
+fn a_model_flag_names_what_serves_but_does_not_stop_a_session_continuing_on_its_engine() {
+    let dir = TempDir::new("engines-model-flag");
+    let file = config_of(
+        &dir,
+        &[("first", "http://one.test"), ("second", "http://two.test")],
+    );
+    let (mut basis, args) = basis_of("chat --model other", &file);
+    assert!(
+        names_server(&args.flags()),
+        "a model on the command line says what serves"
+    );
+    assert_eq!(
+        basis.continue_on_last(
+            Some(&entry_of("second", "m")),
+            args.config.as_deref(),
+            &args.flags(),
+            Os::Unix,
+            &no_env
+        ),
+        None
+    );
+    assert_eq!(
+        (basis.endpoint.as_str(), basis.settings.model.as_deref()),
+        ("http://two.test", Some("other")),
+        "the session's engine, with the model the command line gave"
+    );
+    for line in ["chat", "chat --reuse whole", "chat --exclusive"] {
+        let (_, args) = basis_of(line, &file);
+        assert!(
+            !names_server(&args.flags()),
+            "{line}: it says nothing of which engine or model serves"
+        );
+    }
+    for line in ["chat --engine second", "chat --endpoint http://x.test"] {
+        let (_, args) = basis_of(line, &file);
+        assert!(names_server(&args.flags()), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn a_saved_session_the_command_line_put_on_an_engine_is_recorded_there_and_one_it_did_not_is_not()
+ {
+    let chats = Chats::new().await;
+    let harness = chats.harness(1).await;
+    let session = harness
+        .new_session(SessionSpec::new())
+        .await
+        .expect("a session");
+    let id = session.id();
+    let name = EngineName::Named("first".to_owned());
+    let before = entries_of(&chats.bytes(id).await);
+    // As started, a session with no entry is left as it is, however often it is kept.
+    let started = Placed::AsStarted {
+        name: name.clone(),
+        engine: chats.first.clone(),
+    };
+    started.keep(&session).await.expect("kept");
+    assert_eq!(entries_of(&chats.bytes(id).await), before);
+    // Asked for by the command line, it is written once.
+    let asked = Placed::Asked {
+        name,
+        engine: chats.first.clone(),
+    };
+    for _ in 0..2 {
+        asked.keep(&session).await.expect("kept");
+    }
+    assert_eq!(
+        entries_of(&chats.bytes(id).await),
+        before + 1,
+        "one `engine` entry, as a move writes"
+    );
+    assert_eq!(
+        asked.moved(),
+        None,
+        "it is no `/model` move: the line the chat ends with repeats nothing"
+    );
+    assert_eq!(asked.chosen(), Some("first"));
+}
+
+#[test]
+fn a_start_is_recorded_as_asked_when_the_command_line_named_what_serves_and_a_reopening_keeps_that()
+{
+    let dir = TempDir::new("engines-asked");
+    let file = config_of(
+        &dir,
+        &[("first", "http://one.test"), ("second", "http://two.test")],
+    );
+    let placed = |line: &str| {
+        let (basis, _) = basis_of(line, &file);
+        Placed::started(&basis, engine_of("m"))
+    };
+    assert!(
+        matches!(placed("chat"), Placed::AsStarted { .. }),
+        "nothing named: the engine its start chose"
+    );
+    for line in [
+        "chat --engine second",
+        "chat --endpoint http://flag.test",
+        "chat --model other",
+    ] {
+        assert!(
+            matches!(placed(line), Placed::Asked { .. }),
+            "{line}: the person named what serves, and the journal says it"
+        );
+    }
+    // A reopened session takes its own engine's place, and the command line stays what it was: named, or not.
+    for (line, asked) in [("chat --model other", true), ("chat", false)] {
+        let (mut basis, args) = basis_of(line, &file);
+        assert_eq!(
+            basis.continue_on_last(
+                Some(&entry_of("second", "m")),
+                args.config.as_deref(),
+                &args.flags(),
+                Os::Unix,
+                &no_env
+            ),
+            None
+        );
+        assert_eq!(
+            basis.endpoint, "http://two.test",
+            "{line}: on the session's engine"
+        );
+        assert_eq!(
+            matches!(
+                Placed::started(&basis, engine_of("m")),
+                Placed::Asked { .. }
+            ),
+            asked,
+            "{line}"
+        );
+    }
+}
+
+/// A start on an address alone: `$TONGS_ENDPOINT` holds it, no flag and no config file names an engine.
+fn address_only(line: &str) -> (Basis, ChatArgs) {
+    let args = chat_args(line);
+    let env = |name: &str| (name == "TONGS_ENDPOINT").then(|| OsString::from("http://h.test"));
+    let basis = Basis::resolve(Os::Unix, None, &args.flags(), &env)
+        .unwrap_or_else(|why| panic!("the basis of `{line}`: {why}"));
+    (basis, args)
+}
+
+#[test]
+fn a_session_left_on_an_address_goes_on_at_an_address_only_start_unless_another_model_answers_there()
+ {
+    let addressed = EngineEntry {
+        name: EngineName::Addressed,
+        engine: engine_of("m"),
+    };
+    let (mut basis, args) = address_only("chat");
+    let env = |name: &str| (name == "TONGS_ENDPOINT").then(|| OsString::from("http://h.test"));
+    assert_eq!(
+        basis.continue_on_last(Some(&addressed), None, &args.flags(), Os::Unix, &env),
+        None,
+        "an address-only start has nothing to be refused before it has connected"
+    );
+    assert_eq!(basis.endpoint, "http://h.test", "it stays where it started");
+    assert_eq!(
+        basis.engine_left_for_another(Some(&addressed), &engine_of("m")),
+        None,
+        "the same model answers: the session goes on and nothing is written"
+    );
+    // The engine answering is told by the model it serves. The same model with another fingerprint is not another
+    // engine answering (the entry that records the new fingerprint before a request is the core's own rule, as it is
+    // for an engine of the file, and no row says it); a model with another name is.
+    let mut rebuilt = engine_of("m");
+    rebuilt.fingerprint = "rebuilt".to_owned();
+    assert_eq!(
+        basis.engine_left_for_another(Some(&addressed), &rebuilt),
+        None,
+        "a fingerprint alone is not another model answering"
+    );
+    let unplaced = basis
+        .engine_left_for_another(Some(&addressed), &engine_of("other"))
+        .expect("another model answers at the address");
+    assert_eq!(
+        unplaced.what(),
+        "this session last ran on an address the command line gave, where m served; the address this start was given, http://h.test, serves other"
+    );
+    assert_eq!(
+        unplaced.row(),
+        format!(
+            "engine: {} — it continues on the address this start was given, what this start chose; --endpoint URL starts it there again",
+            unplaced.what()
+        ),
+        "the chat's row is the comparison a run refuses by, in the chat's words"
+    );
+    // What the question is not asked of: a session whose last entry names an engine of the file, a start the command line
+    // named the model of, and no entry at all.
+    assert_eq!(
+        basis.engine_left_for_another(Some(&entry_of("second", "m")), &engine_of("other")),
+        None
+    );
+    assert_eq!(
+        basis.engine_left_for_another(None, &engine_of("other")),
+        None
+    );
+    let (named, _) = address_only("chat --model other");
+    assert_eq!(
+        named.engine_left_for_another(Some(&addressed), &engine_of("other")),
+        None,
+        "the person named what serves"
+    );
+}
+
+#[test]
+fn a_session_left_on_an_address_is_still_refused_where_the_start_is_an_engine_of_the_file() {
+    let dir = TempDir::new("engines-addressed-named");
+    let file = config_of(&dir, &[("first", "http://one.test")]);
+    let (mut basis, args) = basis_of("chat", &file);
+    let addressed = EngineEntry {
+        name: EngineName::Addressed,
+        engine: engine_of("m"),
+    };
+    let unplaced = basis
+        .continue_on_last(
+            Some(&addressed),
+            args.config.as_deref(),
+            &args.flags(),
+            Os::Unix,
+            &no_env,
+        )
+        .expect("a named engine is not the address the session left");
+    assert_eq!(
+        unplaced.what(),
+        "this session last ran on an address the command line gave, which cannot be found again"
+    );
+    assert_eq!(
+        basis.engine_left_for_another(Some(&addressed), &engine_of("other")),
+        None,
+        "and the second question is not asked of a named start"
+    );
+}
+
+#[test]
+fn an_address_the_variable_holds_is_a_start_on_an_address_alone_even_over_a_file_that_names_a_default_engine()
+ {
+    // 2026-12-11 (tongs134): an address comes from three places, and one of them gives it without an engine.
+    // `--endpoint` names what serves. A file's `endpoint` is an engine's (`engines.NAME.endpoint`, with the engine that
+    // `--engine` or the file's `default` chose); the file has no `endpoint` of its own, and refuses that key by name
+    // (`config_unknown_key`). `$TONGS_ENDPOINT` is given by hand: the file's default is not chosen beside it, so the
+    // start names no engine, whatever the file holds.
+    let dir = TempDir::new("engines-variable-address");
+    let file = config_of(
+        &dir,
+        &[("first", "http://one.test"), ("second", "http://two.test")],
+    );
+    let args = chat_args(&format!("chat --config {}", file.display()));
+    let env = |name: &str| (name == "TONGS_ENDPOINT").then(|| OsString::from("http://h.test"));
+    let mut basis = Basis::resolve(Os::Unix, args.config.as_deref(), &args.flags(), &env)
+        .unwrap_or_else(|why| panic!("the basis of a start on the variable's address: {why}"));
+    assert_eq!(
+        basis.chosen_words(),
+        "the address this start was given".to_owned(),
+        "the variable's address is given by hand: the file's default engine is not chosen beside it"
+    );
+    assert_eq!(basis.endpoint, "http://h.test");
+    let addressed = EngineEntry {
+        name: EngineName::Addressed,
+        engine: engine_of("m"),
+    };
+    assert_eq!(
+        basis.continue_on_last(
+            Some(&addressed),
+            args.config.as_deref(),
+            &args.flags(),
+            Os::Unix,
+            &env
+        ),
+        None,
+        "nothing to be refused before it has connected"
+    );
+    assert_eq!(
+        basis.engine_left_for_another(Some(&addressed), &engine_of("m")),
+        None,
+        "the same model answers there: the session goes on and nothing is written"
+    );
+    let other = basis
+        .engine_left_for_another(Some(&addressed), &engine_of("other"))
+        .expect("another model answers at the address");
+    assert_eq!(
+        other.what(),
+        "this session last ran on an address the command line gave, where m served; the address this start was given, http://h.test, serves other"
+    );
+    // A file's endpoint is an engine's: the same file with no variable, a start on its default, is a start on an engine
+    // of the file, which cannot tell and says so.
+    let (mut file_start, file_args) = basis_of("chat", &file);
+    assert_eq!(
+        (file_start.chosen_words(), file_start.endpoint.as_str()),
+        ("first".to_owned(), "http://one.test"),
+        "with the variable unset the file's default is chosen, and its address is the engine's"
+    );
+    let said = file_start
+        .continue_on_last(
+            Some(&addressed),
+            file_args.config.as_deref(),
+            &file_args.flags(),
+            Os::Unix,
+            &no_env,
+        )
+        .expect("a start on an engine of the file cannot tell");
+    assert_eq!(
+        said.what(),
+        "this session last ran on an address the command line gave, which cannot be found again"
     );
 }

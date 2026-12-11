@@ -8,9 +8,9 @@ use tongs_core::tools::AllPermit;
 use tongs_core::tools::ApprovalMode;
 
 use super::{
-    Agent, ArgError, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, McpUse, Opening, Output, Placing,
-    ProjectFile, RUN_FLAGS, RunArgs, RunSource, Said, Tooling, Topic, Verb, missing_endpoint,
-    parse,
+    Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, McpUse, Opening, Output,
+    Placing, ProjectFile, RUN_FLAGS, RunArgs, RunSource, Said, Tooling, Topic, Verb,
+    commands_in_words, missing_endpoint, parse,
 };
 
 fn words(line: &str) -> Vec<OsString> {
@@ -18,7 +18,7 @@ fn words(line: &str) -> Vec<OsString> {
 }
 
 fn run(line: &str) -> Result<RunArgs, ArgError> {
-    match parse(&words(line)) {
+    match parse(&words(line), Attached::Elsewhere) {
         Ok(Command::Run(args)) => Ok(args),
         Ok(other) => panic!("{line}: not a run: {other:?}"),
         Err(error) => Err(error),
@@ -27,7 +27,7 @@ fn run(line: &str) -> Result<RunArgs, ArgError> {
 
 /// `tongs run PROMPT` as the command line reads it.
 fn agent(line: &str) -> Result<Agent, ArgError> {
-    match parse(&words(line)) {
+    match parse(&words(line), Attached::Elsewhere) {
         Ok(Command::Agent(agent)) => Ok(*agent),
         Ok(other) => panic!("{line}: not an agent run: {other:?}"),
         Err(error) => Err(error),
@@ -308,7 +308,7 @@ fn one_word_that_is_not_a_flag_is_the_prompt_and_a_second_one_points_to_quoting_
         Said::Text("hello".to_owned())
     );
     assert_eq!(said("run --endpoint http://h:1 -"), Said::Stdin);
-    let error = parse(&words("run fix the build")).unwrap_err();
+    let error = parse(&words("run fix the build"), Attached::Elsewhere).unwrap_err();
     assert_eq!(error.name(), "several_prompts");
     let text = error.to_string();
     assert!(
@@ -320,7 +320,7 @@ fn one_word_that_is_not_a_flag_is_the_prompt_and_a_second_one_points_to_quoting_
         "{text}"
     );
     let long = "x".repeat(300);
-    let error = parse(&words(&format!("run a {long}"))).unwrap_err();
+    let error = parse(&words(&format!("run a {long}")), Attached::Elsewhere).unwrap_err();
     assert!(
         error.to_string().len() < 400,
         "a long argument is quoted at its start only: {error}"
@@ -330,13 +330,16 @@ fn one_word_that_is_not_a_flag_is_the_prompt_and_a_second_one_points_to_quoting_
 
 #[test]
 fn no_arguments_and_an_unknown_command_say_what_to_type() {
-    let none = parse(&[]).unwrap_err();
+    let none = parse(&[], Attached::Elsewhere).unwrap_err();
     assert_eq!(none, ArgError::NoCommand);
+    // 2026-12-11 (tongs134): the lead's decision, which re-pins this text. `tongs` alone is the chat on a terminal, so the
+    // refusal is for the caller with none, and it names the two ways to go on, `tongs run PROMPT` and `tongs chat`, in
+    // place of the flags of the scripted run it named before.
     assert_eq!(
         none.to_string(),
-        "no_command: no command was given — type `tongs chat --endpoint URL`, `tongs run --endpoint URL --script FILE`, or `tongs --help`"
+        "no_command: no command was given — type `tongs run PROMPT` to run one prompt with nobody to ask, `tongs chat` for a chat in a terminal (`tongs` alone starts it there), or `tongs --help`"
     );
-    let unknown = parse(&words("chit")).unwrap_err();
+    let unknown = parse(&words("chit"), Attached::Elsewhere).unwrap_err();
     assert_eq!(
         unknown,
         ArgError::UnknownCommand {
@@ -344,13 +347,15 @@ fn no_arguments_and_an_unknown_command_say_what_to_type() {
         }
     );
     assert!(
-        unknown
-            .to_string()
-            .contains("the commands are `chat` and `run`"),
-        "{unknown}"
+        unknown.to_string().contains(
+            "the commands are `run`, `chat`, `sessions` and `config`; type `tongs --help`, or `tongs help COMMAND` for one"
+        ),
+        "the refusal lists the commands the table has (2026-12-11, tongs134: it named two of the four): {unknown}"
     );
     assert_eq!(
-        parse(&words("--endpoint http://h")).unwrap_err().name(),
+        parse(&words("--endpoint http://h"), Attached::Elsewhere)
+            .unwrap_err()
+            .name(),
         "unknown_command",
         "flags need a command first"
     );
@@ -359,19 +364,36 @@ fn no_arguments_and_an_unknown_command_say_what_to_type() {
 #[test]
 fn help_and_version_are_commands_in_their_own_right() {
     for word in ["--help", "-h", "help"] {
-        assert_eq!(parse(&words(word)), Ok(Command::Help(Topic::Top)), "{word}");
+        assert_eq!(
+            parse(&words(word), Attached::Elsewhere),
+            Ok(Command::Help(Topic::Top)),
+            "{word}"
+        );
     }
     for word in ["--version", "-V"] {
-        assert_eq!(parse(&words(word)), Ok(Command::Version), "{word}");
+        assert_eq!(
+            parse(&words(word), Attached::Elsewhere),
+            Ok(Command::Version),
+            "{word}"
+        );
     }
-    assert_eq!(parse(&words("run --help")), Ok(Command::Help(Topic::Run)));
-    assert_eq!(parse(&words("run -h")), Ok(Command::Help(Topic::Run)));
     assert_eq!(
-        parse(&words("run --endpoint http://h --help")),
+        parse(&words("run --help"), Attached::Elsewhere),
+        Ok(Command::Help(Topic::Run))
+    );
+    assert_eq!(
+        parse(&words("run -h"), Attached::Elsewhere),
+        Ok(Command::Help(Topic::Run))
+    );
+    assert_eq!(
+        parse(
+            &words("run --endpoint http://h --help"),
+            Attached::Elsewhere
+        ),
         Ok(Command::Help(Topic::Run)),
         "help wins wherever it stands, so a person who is lost can always ask"
     );
-    let error = parse(&words("--help run")).unwrap_err();
+    let error = parse(&words("--help run"), Attached::Elsewhere).unwrap_err();
     assert_eq!(error, ArgError::TooManyArguments { count: 2 });
     assert!(error.to_string().contains("2 arguments"), "{error}");
 }
@@ -389,7 +411,7 @@ fn an_argument_that_is_not_utf8_is_a_refusal_not_a_panic() {
         "a flag position"
     );
     assert_eq!(
-        parse(&[bad]).unwrap_err().name(),
+        parse(&[bad], Attached::Elsewhere).unwrap_err().name(),
         "unknown_command",
         "a command position is quoted lossily"
     );
@@ -405,7 +427,7 @@ fn an_argument_that_is_not_utf8_is_a_refusal_not_a_panic() {
 
 #[cfg(unix)]
 fn run_os(line: &[OsString]) -> Result<Command, ArgError> {
-    parse(line)
+    parse(line, Attached::Elsewhere)
 }
 
 #[cfg(unix)]
@@ -414,7 +436,7 @@ fn a_script_path_may_be_any_bytes() {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let mut line = words("run --endpoint http://h:1 --script");
     line.push(OsString::from_vec(vec![b'a', 0xff]));
-    match parse(&line) {
+    match parse(&line, Attached::Elsewhere) {
         Ok(Command::Run(RunArgs {
             source: RunSource::Script(path),
             ..
@@ -476,7 +498,7 @@ fn every_refusal_reads_name_what_dash_next_step() {
 }
 
 fn chat(line: &str) -> Result<ChatArgs, ArgError> {
-    match parse(&words(line)) {
+    match parse(&words(line), Attached::Elsewhere) {
         Ok(Command::Chat(args)) => Ok(args),
         Ok(other) => panic!("{line}: not a chat: {other:?}"),
         Err(error) => Err(error),
@@ -608,14 +630,14 @@ fn chat_refuses_a_session_and_new_together_and_a_prompt_on_the_command_line() {
         "the refusal points at chat's own help"
     );
     assert_eq!(
-        parse(&words("chat --help")),
+        parse(&words("chat --help"), Attached::Elsewhere),
         Ok(Command::Help(Topic::Chat)),
         "chat has its own help"
     );
 }
 
 fn config(line: &str) -> Result<ConfigArgs, ArgError> {
-    match parse(&words(line)) {
+    match parse(&words(line), Attached::Elsewhere) {
         Ok(Command::Config(args)) => Ok(args),
         Ok(other) => panic!("{line}: not a config: {other:?}"),
         Err(error) => Err(error),
@@ -702,7 +724,7 @@ fn engine_and_config_are_read_by_run_and_chat_and_a_missing_value_names_the_flag
 /// The arguments after `tongs`, each one word as given (a prompt has spaces in it).
 fn parse_words(words: &[&str]) -> Result<Command, ArgError> {
     let line: Vec<OsString> = words.iter().map(OsString::from).collect();
-    parse(&line)
+    parse(&line, Attached::Elsewhere)
 }
 
 /// The source of the run `words` ask for.
@@ -1167,14 +1189,20 @@ fn flags_that_exclude_each_other_or_belong_to_the_other_kind_of_run_are_named_er
         );
     }
     assert_eq!(
-        parse(&words("run --endpoint http://h:1 --script s.txt hello")),
+        parse(
+            &words("run --endpoint http://h:1 --script s.txt hello"),
+            Attached::Elsewhere
+        ),
         Err(ArgError::ConflictingFlags {
             first: "--script",
             second: "PROMPT"
         })
     );
     assert_eq!(
-        parse(&words("run --endpoint http://h:1 -p hi hello")),
+        parse(
+            &words("run --endpoint http://h:1 -p hi hello"),
+            Attached::Elsewhere
+        ),
         Err(ArgError::ConflictingFlags {
             first: "--prompt",
             second: "PROMPT"
@@ -1201,7 +1229,7 @@ fn a_flag_only_a_prompt_run_has_is_refused_by_name_on_a_script_or_a_p_run() {
             "run --endpoint http://h:1 -p x",
         ] {
             assert_eq!(
-                parse(&words(&format!("{base} {more}"))),
+                parse(&words(&format!("{base} {more}")), Attached::Elsewhere),
                 Err(ArgError::NeedsPrompt { flag }),
                 "{base} {more}"
             );
@@ -1233,5 +1261,199 @@ fn every_flag_of_run_is_for_both_kinds_of_run_or_named_for_one() {
             "--no-project-file"
         ],
         "a new flag of tongs run is named for one kind or listed here on purpose"
+    );
+}
+
+// ---- the bare form, `tongs help COMMAND`, and the advice the refusal texts give (spec tongs134) -----------------------
+
+#[test]
+fn tongs_alone_is_the_chat_with_the_defaults_on_a_terminal_and_the_named_refusal_anywhere_else() {
+    let chat = parse(&[], Attached::Terminal);
+    let typed = parse(&words("chat"), Attached::Terminal);
+    assert!(
+        matches!(&chat, Ok(Command::Chat(_))),
+        "a terminal: {chat:?}"
+    );
+    assert_eq!(
+        chat, typed,
+        "the same chat as `tongs chat`, defaults and all"
+    );
+    assert_eq!(
+        parse(&[], Attached::Elsewhere),
+        Err(ArgError::NoCommand),
+        "a pipe or a script: there is nobody to draw the chat for"
+    );
+    // What is typed after the first word is the same whether a person is there or not.
+    for line in ["run -p hi --endpoint http://h", "sessions", "chat -c"] {
+        assert_eq!(
+            parse(&words(line), Attached::Terminal),
+            parse(&words(line), Attached::Elsewhere),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn help_with_a_command_names_that_commands_help_and_a_wrong_or_extra_word_is_refused() {
+    for verb in Verb::ALL {
+        assert_eq!(
+            parse(
+                &words(&format!("help {}", verb.word())),
+                Attached::Elsewhere
+            ),
+            parse(
+                &words(&format!("{} --help", verb.word())),
+                Attached::Elsewhere
+            ),
+            "`tongs help {0}` is `tongs {0} --help`",
+            verb.word()
+        );
+        assert_eq!(
+            parse(
+                &words(&format!("help {}", verb.word())),
+                Attached::Elsewhere
+            ),
+            Ok(Command::Help(verb.topic()))
+        );
+    }
+    for word in ["help", "--help", "-h"] {
+        assert_eq!(
+            parse(&words(&format!("help {word}")), Attached::Elsewhere),
+            Ok(Command::Help(Topic::Top)),
+            "{word}"
+        );
+    }
+    let unknown = parse(&words("help chit"), Attached::Elsewhere).unwrap_err();
+    assert_eq!(
+        unknown,
+        ArgError::UnknownCommand {
+            given: "chit".to_owned()
+        }
+    );
+    assert_eq!(
+        parse(&words("help run chat"), Attached::Elsewhere),
+        Err(ArgError::TooManyArguments { count: 3 }),
+        "one command at a time"
+    );
+    assert_eq!(
+        parse(&words("--version run"), Attached::Elsewhere),
+        Err(ArgError::TooManyArguments { count: 2 }),
+        "the other forms that take no word still refuse one"
+    );
+}
+
+#[test]
+fn every_command_the_texts_name_is_one_the_parser_reads() {
+    // The table is the one list: each of its words parses as a command, and the refusal's sentence lists them all.
+    for verb in Verb::ALL {
+        let parsed = parse(
+            &words(&format!("{} --help", verb.word())),
+            Attached::Elsewhere,
+        );
+        assert_eq!(parsed, Ok(Command::Help(verb.topic())), "{}", verb.word());
+    }
+    let sentence = commands_in_words();
+    for verb in Verb::ALL {
+        assert!(
+            sentence.contains(&format!("`{}`", verb.word())),
+            "{sentence}"
+        );
+    }
+}
+
+/// The words of the command every `` `tongs WORD …` `` of `text` names as a next step: what follows `tongs`, up to the
+/// first flag, a placeholder (`COMMAND`, `PROMPT`: all capitals) or the end of what is typed, at most two words.
+fn advised_commands(text: &str) -> Vec<Vec<String>> {
+    let mut found = Vec::new();
+    for piece in text.split('`').skip(1).step_by(2) {
+        let mut words = piece.split_whitespace();
+        if words.next() != Some("tongs") {
+            continue;
+        }
+        let path: Vec<String> = words
+            .take_while(|word| {
+                !word.starts_with('-')
+                    && !word.starts_with(['[', '(', '"'])
+                    && !word.chars().all(|c| c.is_ascii_uppercase())
+            })
+            .take(2)
+            .map(str::to_owned)
+            .collect();
+        if !path.is_empty() {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// Whether a person can type `path` after `tongs`: the parser does not take its first word for no command and does not
+/// refuse its second as an argument the command has no place for.
+fn typed_after_tongs(path: &[String]) -> bool {
+    let line: Vec<OsString> = path.iter().map(OsString::from).collect();
+    !matches!(
+        parse(&line, Attached::Elsewhere),
+        Err(ArgError::UnknownCommand { .. } | ArgError::UnexpectedArgument { .. })
+    )
+}
+
+#[test]
+fn the_advice_of_the_cli_s_refusals_names_only_commands_that_exist() {
+    // 2026-12-11 (tongs134): the walk that was missing. Two refusals of the core sent a person to `tongs sessions show`,
+    // a command that was never there. A small walk, for the texts this crate owns or shows: the parser's refusals that
+    // name a way on, the core's lock refusals the CLI prints, and the five help texts, each read for the `tongs ...` it
+    // sends a person to.
+    let mut texts: Vec<String> = vec![
+        ArgError::NoCommand.to_string(),
+        ArgError::UnknownCommand {
+            given: "chit".to_owned(),
+        }
+        .to_string(),
+        ArgError::TooManyArguments { count: 2 }.to_string(),
+    ];
+    for verb in Verb::ALL {
+        texts.push(
+            ArgError::UnknownFlag {
+                verb,
+                flag: "--nope".to_owned(),
+            }
+            .to_string(),
+        );
+    }
+    texts.push(missing_endpoint().to_string());
+    texts.push(
+        tongs_core::store::StoreError::Locked {
+            session: tongs_core::ids::SessionId::from_bytes([7; 16]),
+            holder: Some(1),
+        }
+        .to_string(),
+    );
+    texts.push(
+        tongs_core::run::SessionError::Locked {
+            session: tongs_core::ids::SessionId::from_bytes([7; 16]),
+            holder: None,
+        }
+        .to_string(),
+    );
+    texts.extend([
+        crate::help::top("0"),
+        crate::help::run("0"),
+        crate::help::chat("0"),
+        crate::help::sessions("0"),
+        crate::help::config("0"),
+    ]);
+    let mut named = 0_usize;
+    for text in &texts {
+        for path in advised_commands(text) {
+            named += 1;
+            assert!(
+                typed_after_tongs(&path),
+                "`tongs {}` is not a command, and this text sends a person to it: {text}",
+                path.join(" ")
+            );
+        }
+    }
+    assert!(
+        named >= 8,
+        "the walk found {named} commands: the texts or the walk changed so that it reads nothing"
     );
 }

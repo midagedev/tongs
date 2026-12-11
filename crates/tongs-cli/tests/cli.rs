@@ -298,10 +298,49 @@ async fn chat_refuses_by_name_before_it_takes_the_terminal() -> Res<()> {
 
 #[tokio::test]
 async fn typing_nothing_says_what_to_type() -> Res<()> {
+    // The test's standard input and output are pipes, so `tongs` alone is the named refusal, not a chat.
     let text = refusal(&run(&[]).await?, 64, "no_command");
+    // 2026-12-11 (tongs134): the lead's decision. On a terminal `tongs` alone is `tongs chat`; where it is not one the
+    // refusal names the two ways to go on, `tongs run PROMPT` and `tongs chat`, in place of the flags of the scripted run.
     assert!(
-        text.contains("tongs run --endpoint URL --script FILE") && text.contains("tongs --help"),
+        text.contains("`tongs run PROMPT`")
+            && text.contains("`tongs chat`")
+            && text.contains("tongs --help"),
         "{text}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn help_with_a_command_prints_that_commands_help_and_a_wrong_word_is_refused_by_name()
+-> Res<()> {
+    for command in ["run", "chat", "sessions", "config"] {
+        let said = run(&["help", command]).await?;
+        let flag = run(&[command, "--help"]).await?;
+        assert_eq!(
+            said.code,
+            Some(0),
+            "`tongs help {command}`: {}",
+            said.stderr
+        );
+        assert_eq!(
+            said.stdout, flag.stdout,
+            "`tongs help {command}` prints what `tongs {command} --help` does"
+        );
+        assert!(
+            !said.stdout.is_empty(),
+            "`tongs help {command}` prints something"
+        );
+    }
+    let text = refusal(&run(&["help", "nosuch"]).await?, 64, "unknown_command");
+    assert!(
+        text.contains("`nosuch`") && text.contains("`sessions`"),
+        "{text}"
+    );
+    refusal(
+        &run(&["help", "run", "extra"]).await?,
+        64,
+        "too_many_arguments",
     );
     Ok(())
 }

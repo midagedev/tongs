@@ -873,14 +873,31 @@ async fn a_prompt_that_starts_with_a_bang_or_a_slash_is_plain_text_nothing_runs_
         typed, given,
         "each prompt is one `user` entry of a session of its own, as it was given"
     );
+    // 2026-12-11 (tongs134, re-pin by the lead's decision): this test said no `engine` entry at all was written. One rule
+    // now holds for the chat and for a run: before a request, the journal names the engine it goes to, and a command line
+    // that names what serves (`--engine`, `--endpoint`, `--model`) is the person's word for it. Every run here is started
+    // with `--endpoint`, so each session holds the one entry of its own start, written before its first request.
+    // Derivation: five prompts make five sessions, so five `engine` entries, each `addressed` (the start's address, which
+    // the run was given and no file names). What the test is about stands: a `/model other` prompt is plain text, so no
+    // entry names an engine of a file (`{"named": …}`, what a move writes) and no `command` entry (a `!` line) exists.
     let kinds: Vec<&str> = entries
         .iter()
         .filter_map(|entry| entry["kind"].as_str())
-        .filter(|kind| matches!(*kind, "command" | "engine"))
+        .filter(|kind| *kind == "command")
         .collect();
     assert!(
         kinds.is_empty(),
-        "no `command` entry (a `!` line) and no `engine` entry (a `/model` move) was written: {kinds:?}"
+        "no `command` entry (a `!` line) was written: {kinds:?}"
+    );
+    let engines: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| entry["kind"] == "engine")
+        .map(|entry| &entry["name"])
+        .collect();
+    assert_eq!(
+        engines,
+        vec![&json!("addressed"); prompts.len()],
+        "one `engine` entry a session, the address its run started on, and no move to a named engine"
     );
     Ok(())
 }
@@ -1133,5 +1150,279 @@ async fn sigterm_while_an_mcp_call_is_waiting_leaves_no_server_behind() -> Res<(
     );
     gone_now(&pid)?;
     gone_now(&rig.tmp.path().join("fake.log.child"))?;
+    Ok(())
+}
+
+// ---- what a run cut short leaves behind (spec tongs134) -----------------------------------------------------
+
+/// The `partial_result` line of a run's standard error, if it wrote one.
+fn partial_line(stderr: &str) -> Option<&str> {
+    stderr
+        .lines()
+        .find(|line| line.starts_with("tongs: partial_result: "))
+}
+
+/// The `changed` object of the `result` a `--json` run ended with.
+fn changed_of(ran: &Ran) -> Res<Value> {
+    let lines = objects(&ran.stdout)?;
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(result["event"], "result", "the last line is the result");
+    Ok(result["changed"].clone())
+}
+
+/// The three calls a model makes that change the work folder, then a text it is never allowed to reach.
+fn three_changes_then_text() -> Vec<Reply> {
+    vec![
+        call("c1", "write", &json!({"path": "out.txt", "content": "x\n"})),
+        call(
+            "c2",
+            "edit",
+            &json!({"path": "a.txt", "old_text": "alpha", "new_text": "ALPHA"}),
+        ),
+        call("c3", "move", &json!({"from": "b.txt", "to": "moved.txt"})),
+        Reply::text("never reached."),
+    ]
+}
+
+#[tokio::test]
+async fn a_run_stopped_by_max_turns_says_what_it_wrote_edited_and_moved_and_its_exit_is_unchanged()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(three_changes_then_text()).await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "edits", "--max-turns", "3"],
+            "change things",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(INCOMPLETE), "stderr: {}", ran.stderr);
+    let line = partial_line(&ran.stderr).ok_or_else(|| format!("no line: {}", ran.stderr))?;
+    for part in ["wrote out.txt", "edited a.txt", "moved b.txt to moved.txt"] {
+        assert!(line.contains(part), "{part:?} is in the line: {line}");
+    }
+    assert!(
+        line.contains(" — "),
+        "the refusal grammar, with a next step: {line}"
+    );
+    // What the line says is on the disk: the journal's record and the folder agree.
+    assert_eq!(fs::read_to_string(rig.work().join("out.txt"))?, "x\n");
+    assert!(rig.work().join("moved.txt").is_file() && !rig.work().join("b.txt").exists());
+    let last = ran.stderr.lines().last().ok_or("no stderr")?;
+    assert!(
+        last.starts_with("stop turn_limit"),
+        "the summary line is still the last line: {last}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_json_result_of_a_cut_run_lists_what_changed_and_a_whole_run_has_the_key_too() -> Res<()>
+{
+    let rig = Rig::new()?;
+    let server = fake(three_changes_then_text()).await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "edits", "--max-turns", "3", "--json"],
+            "change things",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(INCOMPLETE), "stderr: {}", ran.stderr);
+    assert_eq!(
+        changed_of(&ran)?,
+        json!({
+            "written": ["out.txt"],
+            "edited": ["a.txt"],
+            "moved": [{"from": "b.txt", "to": "moved.txt"}],
+            "interrupted": [],
+            "unlisted": 0,
+        })
+    );
+    assert!(
+        partial_line(&ran.stderr).is_none(),
+        "with --json the object says it and standard error holds refusals only: {}",
+        ran.stderr
+    );
+    // A run that ended whole says what it changed too, and writes no line.
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call("c1", "write", &json!({"path": "out.txt", "content": "x"})),
+        Reply::text("done."),
+    ])
+    .await?;
+    let ran = rig
+        .run(&server.url(), &["--mode", "edits", "--json"], "write it")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(changed_of(&ran)?["written"], json!(["out.txt"]));
+    let plain = rig
+        .run(&fake(vec![Reply::text("fine.")]).await?.url(), &[], "hi")
+        .await?;
+    assert_eq!(plain.code, Some(OK));
+    assert!(
+        partial_line(&plain.stderr).is_none(),
+        "a whole answer with nothing refused says nothing of a partial result: {}",
+        plain.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_timeout_in_a_shell_call_says_what_was_written_and_that_the_command_s_changes_are_not_listed()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call("c1", "write", &json!({"path": "out.txt", "content": "x"})),
+        call("c2", "shell", &sleeper()),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "all", "--timeout", "2", "--json"],
+            "write then sleep",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(TIMED_OUT), "stderr: {}", ran.stderr);
+    let changed = changed_of(&ran)?;
+    assert_eq!(
+        (&changed["written"], &changed["unlisted"]),
+        (&json!(["out.txt"]), &json!(1)),
+        "the write is listed and the cut-off command is counted, not listed: {changed}"
+    );
+    gone(&rig.work().join("sh.pid"))?;
+    // The same, in words: the line a person reads.
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call("c1", "write", &json!({"path": "out.txt", "content": "x"})),
+        call("c2", "shell", &sleeper()),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "all", "--timeout", "2"],
+            "write then sleep",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(TIMED_OUT), "stderr: {}", ran.stderr);
+    let line = partial_line(&ran.stderr).ok_or_else(|| format!("no line: {}", ran.stderr))?;
+    assert!(
+        line.contains("wrote out.txt") && line.contains("1 call whose changes are not listed"),
+        "{line}"
+    );
+    gone(&rig.work().join("sh.pid"))?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refusal_in_ask_mode_says_the_run_changed_no_file() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call("c1", "write", &json!({"path": "out.txt", "content": "x"})),
+        Reply::text("I could not write it."),
+    ])
+    .await?;
+    let ran = rig.run(&server.url(), &[], "write out.txt").await?;
+    assert_eq!(ran.code, Some(REFUSED), "stderr: {}", ran.stderr);
+    let line = partial_line(&ran.stderr).ok_or_else(|| format!("no line: {}", ran.stderr))?;
+    assert!(
+        line.contains("wrote, edited or moved no file"),
+        "a caller learns there is no partial result: {line}"
+    );
+    assert_eq!(ran.stdout, "I could not write it.\n", "stdout is unchanged");
+    let json = rig
+        .run(
+            &fake(vec![
+                call("c1", "write", &json!({"path": "out.txt", "content": "x"})),
+                Reply::text("no."),
+            ])
+            .await?
+            .url(),
+            &["--json"],
+            "write out.txt",
+        )
+        .await?;
+    assert_eq!(json.code, Some(REFUSED));
+    assert_eq!(
+        changed_of(&json)?,
+        json!({"written": [], "edited": [], "moved": [], "interrupted": [], "unlisted": 0})
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn quiet_still_names_the_partial_result_and_a_path_is_written_inert() -> Res<()> {
+    let rig = Rig::new()?;
+    // A file name with an escape sequence in it: the line is one line a terminal cannot be driven by.
+    let server = fake(vec![
+        call(
+            "c1",
+            "write",
+            &json!({"path": "evil\u{1b}[31m.txt", "content": "x"}),
+        ),
+        Reply::text("never reached."),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "edits", "--max-turns", "1", "--quiet"],
+            "write it",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(INCOMPLETE), "stderr: {}", ran.stderr);
+    let line = partial_line(&ran.stderr).ok_or_else(|| format!("no line: {}", ran.stderr))?;
+    assert!(
+        line.contains("wrote ") && !line.contains('\u{1b}'),
+        "the path is shown without the escape byte: {line:?}"
+    );
+    assert_eq!(ran.stdout, "", "the text alone: the cut turn had none");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_continued_session_lists_only_what_this_run_changed_each_path_from_an_output_entry_of_this_run()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call("c1", "write", &json!({"path": "one.txt", "content": "1"})),
+        Reply::text("First done."),
+        call("c2", "write", &json!({"path": "two.txt", "content": "2"})),
+        Reply::text("never reached."),
+    ])
+    .await?;
+    let first = rig
+        .run(&server.url(), &["--mode", "edits"], "write one")
+        .await?;
+    assert_eq!(first.code, Some(OK), "stderr: {}", first.stderr);
+    let second = rig
+        .run(
+            &server.url(),
+            &["--mode", "edits", "-c", "--max-turns", "1", "--json"],
+            "write two",
+        )
+        .await?;
+    assert_eq!(second.code, Some(INCOMPLETE), "stderr: {}", second.stderr);
+    assert_eq!(
+        changed_of(&second)?["written"],
+        json!(["two.txt"]),
+        "the first run's file is not this run's"
+    );
+    // The journal: after the second run's `user` entry there is one `tool` entry that returned output.
+    let entries = journal_entries(&rig)?;
+    let from = entries
+        .iter()
+        .rposition(|entry| entry["kind"] == "user")
+        .ok_or("no user entry")?;
+    let outputs = entries[from..]
+        .iter()
+        .filter(|entry| entry["kind"] == "tool" && entry["result"].get("output").is_some())
+        .count();
+    assert_eq!(
+        outputs, 1,
+        "the reported path is the one output entry of this run: {entries:?}"
+    );
     Ok(())
 }

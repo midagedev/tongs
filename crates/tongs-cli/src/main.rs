@@ -37,6 +37,7 @@ use std::process::ExitCode;
 use tongs_core::store::Holder;
 
 use crate::app::Process;
+use crate::args::Attached;
 use crate::failure::Failure;
 
 /// The environment, read in one place (R18: the CLI alone reads the process's inputs).
@@ -51,6 +52,15 @@ fn var(name: &str) -> Option<OsString> {
 /// The current directory, read in one place like the environment: every other module gets it as a function.
 fn here() -> io::Result<PathBuf> {
     std::env::current_dir()
+}
+
+/// Whether a person is at a terminal, read in one place like the environment: `tongs` typed alone is the chat only there.
+fn attached() -> Attached {
+    if chat::is_terminal() {
+        Attached::Terminal
+    } else {
+        Attached::Elsewhere
+    }
 }
 
 /// This process's name in session lock files, made once from its pid and the operating system's randomness: the pid and
@@ -69,7 +79,7 @@ fn main() -> ExitCode {
             &arguments,
             &var,
             &here,
-            Process::new(state_dir::Os::host(), holder),
+            Process::new(state_dir::Os::host(), holder, attached()),
             &mut out,
             &mut err,
         ),

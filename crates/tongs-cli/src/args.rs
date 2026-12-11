@@ -42,7 +42,37 @@ pub(crate) enum Verb {
     Config,
 }
 
+/// Where the person who typed the command is: at a terminal, or not. Read once where the process is built (R18), and the
+/// one fact the parser needs from outside the arguments: `tongs` typed alone means the chat only where there is a
+/// person to draw it for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Attached {
+    /// Standard input and output are both a terminal.
+    Terminal,
+    /// A pipe, a file, a script or a service: nobody is there to type.
+    Elsewhere,
+}
+
 impl Verb {
+    /// Every command that takes flags, in the order the texts list them: the one table the parser, `tongs help
+    /// COMMAND`, the refusal of an unknown command and the top help read.
+    pub(crate) const ALL: [Self; 4] = [Self::Run, Self::Chat, Self::Sessions, Self::Config];
+
+    /// The command typed as `word`, if there is one.
+    fn named(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|verb| verb.word() == word)
+    }
+
+    /// The help text of the command.
+    pub(crate) const fn topic(self) -> Topic {
+        match self {
+            Self::Run => Topic::Run,
+            Self::Chat => Topic::Chat,
+            Self::Sessions => Topic::Sessions,
+            Self::Config => Topic::Config,
+        }
+    }
+
     /// The command as typed.
     pub(crate) const fn word(self) -> &'static str {
         match self {
@@ -667,7 +697,7 @@ pub(crate) enum Command {
 /// Why a command line is not accepted; every variant names the flag or word it is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ArgError {
-    /// No argument at all.
+    /// No argument at all, where there is no terminal to start the chat on.
     NoCommand,
     /// The first argument is not a command.
     UnknownCommand { given: String },
@@ -768,12 +798,13 @@ impl fmt::Display for ArgError {
         write!(f, "{}: ", self.name())?;
         match self {
             Self::NoCommand => f.write_str(
-                "no command was given — type `tongs chat --endpoint URL`, `tongs run --endpoint URL --script FILE`, or `tongs --help`",
+                "no command was given — type `tongs run PROMPT` to run one prompt with nobody to ask, `tongs chat` for a chat in a terminal (`tongs` alone starts it there), or `tongs --help`",
             ),
             Self::UnknownCommand { given } => write!(
                 f,
-                "`{}` is not a command — the commands are `chat` and `run`; type `tongs --help`",
-                quoted(given)
+                "`{}` is not a command — the commands are {}; type `tongs --help`, or `tongs help COMMAND` for one",
+                quoted(given),
+                commands_in_words()
             ),
             Self::UnknownFlag { verb, flag } => write!(
                 f,
@@ -1181,6 +1212,19 @@ fn opening(given: &Given) -> Result<Opening, ArgError> {
     }
 }
 
+/// The commands of [`Verb::ALL`] as a sentence part: "`run`, `chat`, `sessions` and `config`".
+fn commands_in_words() -> String {
+    let words: Vec<String> = Verb::ALL
+        .iter()
+        .map(|verb| format!("`{}`", verb.word()))
+        .collect();
+    match words.split_last() {
+        Some((last, first)) if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
+}
+
 /// Reads the arguments after `tongs chat`.
 fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
     let given = parse_flags(Verb::Chat, args)?;
@@ -1237,15 +1281,21 @@ pub(crate) fn missing_endpoint() -> ArgError {
     }
 }
 
-/// Reads the command line, without the program name.
+/// Reads the command line, without the program name, typed `attached` as it is.
+///
+/// `tongs` alone is the chat with its defaults on a terminal, and [`ArgError::NoCommand`] anywhere else: the one place
+/// that says which command the bare form means, so no later check can disagree.
 ///
 /// # Errors
 ///
 /// The [`ArgError`] of the first argument that is not accepted, in command-line order; then a pair of flags that
 /// exclude each other, or `tongs run` with neither `--script` nor `--prompt`.
-pub(crate) fn parse(args: &[OsString]) -> Result<Command, ArgError> {
+pub(crate) fn parse(args: &[OsString], attached: Attached) -> Result<Command, ArgError> {
     let Some((first, rest)) = args.split_first() else {
-        return Err(ArgError::NoCommand);
+        return match attached {
+            Attached::Terminal => parse_chat(&[]).map(Command::Chat),
+            Attached::Elsewhere => Err(ArgError::NoCommand),
+        };
     };
     let Some(word) = first.to_str() else {
         return Err(ArgError::UnknownCommand {
@@ -1253,11 +1303,12 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, ArgError> {
         });
     };
     match word {
-        "--version" | "-V" | "--help" | "-h" | "help" if !rest.is_empty() => {
+        "--version" | "-V" | "--help" | "-h" if !rest.is_empty() => {
             Err(ArgError::TooManyArguments { count: args.len() })
         }
         "--version" | "-V" => Ok(Command::Version),
-        "--help" | "-h" | "help" => Ok(Command::Help(Topic::Top)),
+        "--help" | "-h" => Ok(Command::Help(Topic::Top)),
+        "help" => help_of(rest, args.len()),
         "run" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
             Ok(Command::Help(Topic::Run))
         }
@@ -1286,6 +1337,26 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, ArgError> {
         other => Err(ArgError::UnknownCommand {
             given: other.to_owned(),
         }),
+    }
+}
+
+/// `tongs help` and `tongs help COMMAND`: the help of one command, the same text as `tongs COMMAND --help`. `count` is
+/// the number of arguments given, `help` included.
+fn help_of(rest: &[OsString], count: usize) -> Result<Command, ArgError> {
+    match rest {
+        [] => Ok(Command::Help(Topic::Top)),
+        [word] => match word.to_str() {
+            Some("help" | "--help" | "-h") => Ok(Command::Help(Topic::Top)),
+            Some(word) => Verb::named(word)
+                .map(|verb| Command::Help(verb.topic()))
+                .ok_or_else(|| ArgError::UnknownCommand {
+                    given: word.to_owned(),
+                }),
+            None => Err(ArgError::UnknownCommand {
+                given: word.to_string_lossy().into_owned(),
+            }),
+        },
+        [_, _, ..] => Err(ArgError::TooManyArguments { count }),
     }
 }
 

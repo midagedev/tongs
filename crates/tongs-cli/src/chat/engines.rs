@@ -48,16 +48,21 @@ pub(crate) struct Basis {
     pub(crate) facts: EngineFacts,
     /// Where and how to connect.
     pub(crate) config: OpenAiConfig,
+    /// Whether the command line named what serves, by the engine, an address or the model ([`names_server`]): the sessions
+    /// the start sends requests in are then recorded as on it ([`Placed::started`]), whatever they held before. Settled
+    /// once, from the command line the host was started with, and kept when a reopened session's own engine takes the
+    /// start's place ([`Basis::continue_on_last`]).
+    asked: bool,
 }
 
 impl Basis {
-    /// What `settings` come to: the address, the facts and the connect configuration.
+    /// What `settings` come to, resolved from `flags`: the address, the facts and the connect configuration.
     ///
     /// # Errors
     ///
     /// [`Failure::NoEndpoint`] when nothing gave the address, then the refusal of the first of the reuse fact, the key and
     /// the address that cannot be used ([`engine_config`]).
-    pub(crate) fn of(settings: Resolved, env: Env<'_>) -> Result<Self, Failure> {
+    pub(crate) fn of(settings: Resolved, flags: &Flags<'_>, env: Env<'_>) -> Result<Self, Failure> {
         let endpoint = settings
             .endpoint
             .as_ref()
@@ -69,6 +74,7 @@ impl Basis {
             endpoint,
             facts,
             config,
+            asked: names_server(flags),
         })
     }
 
@@ -80,7 +86,7 @@ impl Basis {
         env: Env<'_>,
     ) -> Result<Self, String> {
         let settings = config::settings(os, file, flags, env).map_err(|error| error.to_string())?;
-        Self::of(settings, env).map_err(|error| error.to_string())
+        Self::of(settings, flags, env).map_err(|error| error.to_string())
     }
 
     /// The engine the chat's settings name, for a row: its name in the config file, or that the address was given alone.
@@ -92,14 +98,99 @@ impl Basis {
     }
 
     /// A reopened session continues on the engine it last ran on, `last` (its last `engine` entry, if it holds one): the
-    /// settings are resolved again on that engine, the command line's other flags kept. Nothing changes when the person
-    /// named an engine or an address on the command line (they win), when the session holds no entry, or when the chat is
-    /// on that engine already.
+    /// settings are resolved again on that engine, the command line's other flags (`flags`) kept. Nothing changes when
+    /// the person named an engine or an address on the command line (they win), when the session holds no entry, or when
+    /// the start is on that engine already. The one rule of which engine a reopened session uses, for `tongs chat` and
+    /// for `tongs run PROMPT` alike; each says what it means in its own words ([`Basis::reopened_on`], and the refusal
+    /// of [`Failure::SessionEngine`]).
     ///
     /// An entry that names an engine of the config file the file no longer has, or whose settings cannot be used now, and
-    /// an entry that names an address (the session last ran on one the command line gave, which cannot be found again),
-    /// leave the chat on what this start chose, and the answer is the named row that says so (`<name>: <what> — <next
-    /// step>`).
+    /// an entry that names an address where the start is on an engine of the file (the session last ran on an address the
+    /// command line gave, which cannot be found again), leave the start on what it chose, and the answer says why
+    /// ([`Unplaced`]). A start that gives an address alone cannot tell yet whether it is on the engine the session left:
+    /// that is asked of the engine once it has connected ([`Basis::engine_left_for_another`]).
+    pub(crate) fn continue_on_last(
+        &mut self,
+        last: Option<&EngineEntry>,
+        config: Option<&Path>,
+        flags: &Flags<'_>,
+        os: Os,
+        env: Env<'_>,
+    ) -> Option<Unplaced> {
+        let last = last?;
+        if names_engine(flags) {
+            return None;
+        }
+        let instead = self.chosen_words();
+        let unplaced = |because| Some(Unplaced { instead, because });
+        let name = match &last.name {
+            EngineName::Named(name) if self.chosen_words() == *name => return None,
+            EngineName::Named(name) => name,
+            // A start on an address alone, which only `$TONGS_ENDPOINT` gives (a file's `endpoint` is an engine's, and
+            // comes with the engine chosen), may be on the very engine the session left: only the engine that answers
+            // there says so, once it has connected ([`Basis::engine_left_for_another`]).
+            EngineName::Addressed if self.settings.engine.is_none() => return None,
+            EngineName::Addressed => return unplaced(Because::Addressed),
+        };
+        if !self.settings.engines.iter().any(|held| held == name) {
+            return unplaced(Because::NotInFile { name: name.clone() });
+        }
+        let flags = Flags {
+            engine: Some(name),
+            ..*flags
+        };
+        match Self::resolve(os, config, &flags, env) {
+            Ok(basis) => {
+                // The session's own engine takes the start's place; what the command line named stays what it named.
+                *self = Self {
+                    asked: self.asked,
+                    ..basis
+                };
+                None
+            }
+            Err(why) => unplaced(Because::Unusable {
+                name: name.clone(),
+                why,
+            }),
+        }
+    }
+
+    /// Whether the engine that answered at an address-only start is another engine than the one the reopened session last
+    /// ran on, when that was an address too: `served` is what connected. The `engine` entry of an address holds the engine
+    /// that served (backend, model, fingerprint) and never the URL, so the session continues when the same model answers
+    /// at the address this start was given by `$TONGS_ENDPOINT` (a file's endpoint is an engine's, so a start on one is a
+    /// start on an engine of the file), and writes nothing; another model answering there is the answer returned, for
+    /// the chat to say and for `tongs run` to refuse.
+    ///
+    /// Nothing is asked of a start on a named engine (that is [`Basis::continue_on_last`]'s), of one the command line
+    /// named (`asked`: the person's word moves the session), or of a session whose last entry is not an address.
+    pub(crate) fn engine_left_for_another(
+        &self,
+        last: Option<&EngineEntry>,
+        served: &EngineId,
+    ) -> Option<Unplaced> {
+        let last = last?;
+        let left = &last.engine.served_model;
+        if self.asked
+            || self.settings.engine.is_some()
+            || last.name != EngineName::Addressed
+            || *left == served.served_model
+        {
+            return None;
+        }
+        Some(Unplaced {
+            instead: self.chosen_words(),
+            because: Because::OtherEngine {
+                at: self.endpoint.clone(),
+                was: left.to_string(),
+                now: served.served_model.to_string(),
+            },
+        })
+    }
+
+    /// [`Basis::continue_on_last`] for the chat's command line, with the named row the chat draws when the session cannot
+    /// continue where it last ran: `engine: <what> — it continues on <START>, what this start chose; <next step>`, the
+    /// engine of the start in its place.
     pub(crate) fn reopened_on(
         &mut self,
         last: Option<&EngineEntry>,
@@ -107,38 +198,8 @@ impl Basis {
         os: Os,
         env: Env<'_>,
     ) -> Option<String> {
-        let last = last?;
-        if args.engine.is_some() || args.endpoint.is_some() {
-            return None;
-        }
-        let instead = self.chosen_words();
-        let name = match &last.name {
-            EngineName::Named(name) if self.chosen_words() == *name => return None,
-            EngineName::Named(name) => name,
-            EngineName::Addressed => {
-                return Some(format!(
-                    "engine: this session last ran on an address the command line gave, which cannot be found again — it continues on {instead}, what this start chose; --endpoint URL starts it there again"
-                ));
-            }
-        };
-        if !self.settings.engines.iter().any(|held| held == name) {
-            return Some(format!(
-                "engine: this session last ran on {name}, which the config file does not have — it continues on {instead}, what this start chose; /model lists the engines of the file"
-            ));
-        }
-        let flags = Flags {
-            engine: Some(name),
-            ..args.flags()
-        };
-        match Self::resolve(os, args.config.as_deref(), &flags, env) {
-            Ok(basis) => {
-                *self = basis;
-                None
-            }
-            Err(why) => Some(format!(
-                "engine: this session last ran on {name}, whose settings cannot be used now ({why}) — it continues on {instead}, what this start chose"
-            )),
-        }
+        self.continue_on_last(last, args.config.as_deref(), &args.flags(), os, env)
+            .map(|unplaced| unplaced.row())
     }
 
     /// The engine the chat's settings name, by the name its entries use: its name in the config file, or none for an
@@ -150,6 +211,79 @@ impl Basis {
             .map_or(EngineName::Addressed, |chosen| {
                 EngineName::Named(chosen.name.to_string())
             })
+    }
+}
+
+/// Whether the command line names the engine the start runs on, by `--engine` or by an address: what it says then wins
+/// over the engine a reopened session last ran on.
+fn names_engine(flags: &Flags<'_>) -> bool {
+    flags.engine.is_some() || flags.endpoint.is_some()
+}
+
+/// Whether the command line names what serves, by the engine, the address or the model: the sessions the host sends
+/// requests in are then on it by the person's word, and their journals are made to say so as a `/model` move does
+/// ([`Placed::started`]).
+fn names_server(flags: &Flags<'_>) -> bool {
+    names_engine(flags) || flags.model.is_some()
+}
+
+/// Why a reopened session does not continue on the engine it last ran on, and the engine this start chose in its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unplaced {
+    /// What this start chose: the engine in the config file, or the address it was given alone.
+    instead: String,
+    because: Because,
+}
+
+/// The ways a reopened session's last engine cannot be found again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Because {
+    /// The last entry names an address the command line gave: nothing says where that was.
+    Addressed,
+    /// The last entry names an address, and the address this start resolved (`at`) serves model `now`, not `was`, the
+    /// one the session last ran on.
+    OtherEngine {
+        at: String,
+        was: String,
+        now: String,
+    },
+    /// The last entry names engine `name`, which the config file does not have.
+    NotInFile { name: String },
+    /// The file has engine `name`, and its settings cannot be used now: `why` is the refusal's text.
+    Unusable { name: String, why: String },
+}
+
+impl Unplaced {
+    /// What is wrong, as a sentence that stands in a row and in a refusal alike: where the session last ran, and why it
+    /// cannot run there now.
+    pub(crate) fn what(&self) -> String {
+        match &self.because {
+            Because::Addressed => "this session last ran on an address the command line gave, which cannot be found again".to_owned(),
+            Because::OtherEngine { at, was, now } => format!(
+                "this session last ran on an address the command line gave, where {} served; the address this start was given, {}, serves {}",
+                shown(was),
+                shown(at),
+                shown(now)
+            ),
+            Because::NotInFile { name } => format!("this session last ran on {name}, which the config file does not have"),
+            Because::Unusable { name, why } => format!("this session last ran on {name}, whose settings cannot be used now ({why})"),
+        }
+    }
+
+    /// The row the chat draws before its first prompt: it goes on with what the start chose.
+    fn row(&self) -> String {
+        let hint = match &self.because {
+            Because::Addressed | Because::OtherEngine { .. } => {
+                "; --endpoint URL starts it there again"
+            }
+            Because::NotInFile { .. } => "; /model lists the engines of the file",
+            Because::Unusable { .. } => "",
+        };
+        format!(
+            "engine: {} — it continues on {}, what this start chose{hint}",
+            self.what(),
+            self.instead
+        )
     }
 }
 
@@ -175,6 +309,11 @@ impl Engaged {
             .iter()
             .cloned()
             .chain(self.model_changed(engine))
+            .chain(
+                self.basis
+                    .engine_left_for_another(self.last.as_ref(), engine)
+                    .map(|why| why.row()),
+            )
             .chain(rows)
             .collect()
     }
@@ -255,21 +394,36 @@ pub(crate) enum Placed {
         /// What serves.
         engine: EngineId,
     },
+    /// On the engine the command line named ([`Basis::asked`]) or the model it named: every session the host sends a
+    /// request in is made to say so, as a move's is, so the next start of the session, which names nothing, continues
+    /// there. Chat and `tongs run PROMPT` start here when their command line says what serves, and as
+    /// [`Placed::AsStarted`] when it does not.
+    Asked {
+        /// How an `engine` entry names it.
+        name: EngineName,
+        /// What serves.
+        engine: EngineId,
+    },
 }
 
 impl Placed {
-    /// The engine `basis` names, which connected as `engine`.
+    /// The engine `basis` names, which connected as `engine`: as the command line asked for it when it named the engine,
+    /// an address or the model, else as the start chose it. The one constructor, for the chat and for a run alike.
     pub(crate) fn started(basis: &Basis, engine: EngineId) -> Self {
-        Self::AsStarted {
-            name: basis.entry_name(),
-            engine,
+        let name = basis.entry_name();
+        if basis.asked {
+            Self::Asked { name, engine }
+        } else {
+            Self::AsStarted { name, engine }
         }
     }
 
     /// What serves now.
     pub(crate) const fn engine(&self) -> &EngineId {
         match self {
-            Self::AsStarted { engine, .. } | Self::Moved { engine, .. } => engine,
+            Self::AsStarted { engine, .. }
+            | Self::Moved { engine, .. }
+            | Self::Asked { engine, .. } => engine,
         }
     }
 
@@ -280,8 +434,16 @@ impl Placed {
                 name: EngineName::Named(name),
                 ..
             }
+            | Self::Asked {
+                name: EngineName::Named(name),
+                ..
+            }
             | Self::Moved { name, .. } => Some(name),
             Self::AsStarted {
+                name: EngineName::Addressed,
+                ..
+            }
+            | Self::Asked {
                 name: EngineName::Addressed,
                 ..
             } => None,
@@ -291,7 +453,7 @@ impl Placed {
     /// The engine the chat moved to, when it moved: what the line the chat ends with repeats as `--engine`.
     pub(crate) fn moved(&self) -> Option<&str> {
         match self {
-            Self::AsStarted { .. } => None,
+            Self::AsStarted { .. } | Self::Asked { .. } => None,
             Self::Moved { name, .. } => Some(name),
         }
     }
@@ -307,7 +469,7 @@ impl Placed {
     /// The `engine` entry that says the chat is here.
     fn entry(&self) -> EngineEntry {
         match self {
-            Self::AsStarted { name, engine } => EngineEntry {
+            Self::AsStarted { name, engine } | Self::Asked { name, engine } => EngineEntry {
                 name: name.clone(),
                 engine: engine.clone(),
             },
@@ -319,11 +481,12 @@ impl Placed {
     }
 
     /// What a session whose journal holds no entry says: that it runs on the engine the chat started on, which a chat
-    /// that never moved leaves as it is, and which a chat that moved says it is not.
+    /// that never moved leaves as it is, and which a chat that moved, or a session the command line put on an engine,
+    /// says it is not.
     const fn unrecorded(&self) -> Unrecorded {
         match self {
             Self::AsStarted { .. } => Unrecorded::AsStarted,
-            Self::Moved { .. } => Unrecorded::Record,
+            Self::Moved { .. } | Self::Asked { .. } => Unrecorded::Record,
         }
     }
 

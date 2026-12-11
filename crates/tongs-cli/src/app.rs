@@ -30,7 +30,7 @@ use tongs_core::store::{DirStore, Holder};
 use self::current::Current;
 use self::input::{Input, Prompt};
 use self::project::{Presence, Project};
-use crate::args::{self, Command, ProjectFile, RunArgs, RunSource, Topic};
+use crate::args::{self, Attached, Command, ProjectFile, RunArgs, RunSource, Topic};
 use crate::config::{self, Origin, Resolved, Setting};
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure, KeyError};
@@ -80,12 +80,18 @@ pub(crate) struct Process {
     pub(crate) os: Os,
     /// The process's name in lock files.
     pub(crate) holder: Holder,
+    /// Whether a person is at a terminal: what `tongs` typed alone means.
+    pub(crate) attached: Attached,
 }
 
 impl Process {
-    /// A process on platform `os` that calls itself `holder`.
-    pub(crate) const fn new(os: Os, holder: Holder) -> Self {
-        Self { os, holder }
+    /// A process on platform `os` that calls itself `holder`, started `attached` as it is.
+    pub(crate) const fn new(os: Os, holder: Holder, attached: Attached) -> Self {
+        Self {
+            os,
+            holder,
+            attached,
+        }
     }
 }
 
@@ -134,7 +140,7 @@ fn command(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Exit, Failure> {
-    let text = match args::parse(arguments).map_err(Failure::Args)? {
+    let text = match args::parse(arguments, process.attached).map_err(Failure::Args)? {
         Command::Version => version_line(VERSION, BUILD),
         Command::Help(Topic::Top) => help::top(VERSION),
         Command::Help(Topic::Run) => help::run(VERSION),
@@ -284,7 +290,7 @@ fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), Failure> {
-    let Process { os, holder } = process;
+    let Process { os, holder, .. } = process;
     let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
         .map_err(Failure::ConfigFile)?;
     // Before the script is read: the flag is required unless the environment or an engine gives the address.

@@ -62,10 +62,13 @@ use tongs_tui::{Held, Motion, Notify, Theme};
 
 pub(crate) use context::Context;
 pub(crate) use controller::{Finish, Unworked};
+pub(crate) use engines::{Placed, Unplaced};
 pub(crate) use keys::KEYS;
 pub(crate) use map::{Mapper, Now, Running, under_home};
+pub(crate) use term::is_terminal;
 
-use self::engines::{Basis, Engaged};
+pub(crate) use self::engines::Basis;
+use self::engines::Engaged;
 use self::resume::{Placement, Resume};
 use crate::app::current::Current;
 use crate::app::project::Project;
@@ -312,7 +315,11 @@ pub(crate) fn start(
 impl Start {
     /// The last `engine` entry of a saved session, read from its journal before it is opened; none for a new session and
     /// for one that holds no entry.
-    fn left_on(&self, store: &DirStore, runtime: &tokio::runtime::Runtime) -> Option<EngineEntry> {
+    pub(crate) fn left_on(
+        &self,
+        store: &DirStore,
+        runtime: &tokio::runtime::Runtime,
+    ) -> Option<EngineEntry> {
         match self {
             Self::New(..) => None,
             Self::Reopen(admitted) => {
@@ -448,11 +455,11 @@ impl Prepared {
         here: Here<'_>,
         process: Process,
     ) -> Result<Self, Failure> {
-        let Process { os, holder } = process;
+        let Process { os, holder, .. } = process;
         let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
             .map_err(Failure::ConfigFile)?;
         let theme = theme(settings.theme.as_ref())?;
-        let basis = Basis::of(settings, env)?;
+        let basis = Basis::of(settings, &args.flags(), env)?;
         let state =
             state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
         let chosen = work_folder(args.work.as_deref(), here)?;

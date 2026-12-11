@@ -124,6 +124,19 @@ struct Start<'a> {
     answers: Answers,
     /// The address is given at all, by flag or by variable (else the config file's engine gives it).
     addressed: bool,
+    /// What is typed.
+    typed: Typed,
+}
+
+/// What a test types to start the chat.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Typed {
+    /// `tongs chat`, with the flags every test gives.
+    Chat,
+    /// `tongs` alone (2026-12-11, tongs134): no command word and none of the flags every test gives, so the address is
+    /// `$TONGS_ENDPOINT`, the state is under `$XDG_DATA_HOME` (the `data` folder of the test's directory) and the work
+    /// folder is the current directory (the `work` folder of it).
+    Alone,
 }
 
 /// What the test's terminal answers when the chat asks it for the keyboard protocol and the device attributes.
@@ -153,7 +166,51 @@ const PLAIN: Start<'static> = Start {
     env: &[],
     answers: Answers::Da1,
     addressed: true,
+    typed: Typed::Chat,
 };
+
+/// The chat's command line, working folder and environment as the `chat_command` runner reads them: the ones every test
+/// gives, then the test's.
+fn command_lines(url: &str, dir: &Path, how: &Start<'_>) -> Res<Vec<String>> {
+    let alone = how.typed == Typed::Alone;
+    let cwd = if alone {
+        dir.join("work")
+    } else {
+        dir.to_path_buf()
+    };
+    let mut lines = vec![format!("cwd={}", cwd.display())];
+    if let Some(term) = how.term {
+        lines.push(format!("env=TERM={term}"));
+    }
+    if alone {
+        lines.push(format!("env=TONGS_ENDPOINT={url}"));
+        lines.push(format!("env=XDG_DATA_HOME={}", dir.join("data").display()));
+    } else if how.addressed && how.by_variable {
+        lines.push(format!("env=TONGS_ENDPOINT={url}"));
+    }
+    lines.extend(
+        how.env
+            .iter()
+            .map(|(name, value)| format!("env={name}={value}")),
+    );
+    if !alone {
+        lines.push("arg=chat".to_owned());
+        if how.addressed && !how.by_variable {
+            lines.extend(["arg=--endpoint".to_owned(), format!("arg={url}")]);
+        }
+        lines.extend([
+            "arg=--state-dir".to_owned(),
+            format!("arg={}", dir.join("state").display()),
+            "arg=--work".to_owned(),
+            format!("arg={}", dir.join("work").display()),
+        ]);
+    }
+    lines.extend(how.more.iter().map(|flag| format!("arg={flag}")));
+    if let Some(bad) = lines.iter().find(|line| line.contains('\n')) {
+        return Err(format!("a line break in what the chat is started with: {bad:?}").into());
+    }
+    Ok(lines)
+}
 
 impl Chat {
     /// Starts `tongs chat` against `url`, its state and work folder under `dir`.
@@ -180,33 +237,7 @@ impl Chat {
                 ws_ypixel: 0,
             },
         )?;
-        // The chat's command line, working folder and environment: the ones every test gives, then the test's.
-        let mut lines = vec![format!("cwd={}", dir.display())];
-        if let Some(term) = how.term {
-            lines.push(format!("env=TERM={term}"));
-        }
-        if how.addressed && how.by_variable {
-            lines.push(format!("env=TONGS_ENDPOINT={url}"));
-        }
-        lines.extend(
-            how.env
-                .iter()
-                .map(|(name, value)| format!("env={name}={value}")),
-        );
-        lines.push("arg=chat".to_owned());
-        if how.addressed && !how.by_variable {
-            lines.extend(["arg=--endpoint".to_owned(), format!("arg={url}")]);
-        }
-        lines.extend([
-            "arg=--state-dir".to_owned(),
-            format!("arg={}", dir.join("state").display()),
-            "arg=--work".to_owned(),
-            format!("arg={}", dir.join("work").display()),
-        ]);
-        lines.extend(how.more.iter().map(|flag| format!("arg={flag}")));
-        if let Some(bad) = lines.iter().find(|line| line.contains('\n')) {
-            return Err(format!("a line break in what the chat is started with: {bad:?}").into());
-        }
+        let lines = command_lines(url, dir, how)?;
         // The chat's three descriptors are the slave, or standard input is empty when the test gives it no keyboard (the
         // chat is then refused before it asks anything).
         let mut command = chat_command(&lines)?;
@@ -5227,6 +5258,37 @@ fn engine_entries(pair: &Pair) -> Res<usize> {
         .count())
 }
 
+/// The `engine` entries of the pair's journal in journal order: how each names the engine (`"addressed"`, or
+/// `{"named": NAME}`) and the model each says served (2026-12-11, tongs134: an entry made for an address is read by what
+/// it holds, so a test reads that and not only how many there are).
+fn engines_written(pair: &Pair) -> Res<Vec<(serde_json::Value, String)>> {
+    let mut written = Vec::new();
+    // Read with `get`, which names what a line lacks, never with an index: this helper is not a `#[test]`.
+    let text = |value: Option<&serde_json::Value>, what: &str| -> Result<String, String> {
+        value
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{what}: {value:?}"))
+    };
+    for line in journals(&pair.dir.0.join("state"))?.lines() {
+        let entry: serde_json::Value = serde_json::from_str(line)?;
+        if text(entry.get("kind"), "a journal line's `kind`")? == "engine" {
+            let model = text(
+                entry
+                    .get("engine")
+                    .and_then(|engine| engine.get("served_model")),
+                "the model an `engine` entry says served",
+            )?;
+            let name = entry
+                .get("name")
+                .cloned()
+                .ok_or("an `engine` entry says how it names the engine")?;
+            written.push((name, model));
+        }
+    }
+    Ok(written)
+}
+
 /// The review's three steps (2026-12-11, tongs105), end to end: a session moved to the second engine in one chat; another
 /// chat that never used `/model` opens it from the list and sends a request, which goes to the first engine; the journal
 /// then says the first, so a chat that reopens the session continues where the last request went.
@@ -6257,5 +6319,737 @@ fn a_run_then_the_chat_continuing_it_then_a_run_continuing_that_keep_one_prefix_
             && tools.iter().all(|list| Some(list) == tools.first()),
         "the run and the chat send one tool list"
     );
+    Ok(())
+}
+
+// ---- the engine a reopened session continues on, in a run and in the chat (spec tongs134) ----------------------------
+
+impl Pair {
+    /// `tongs run --no-tools` on the pair's config file, with `more` flags before `prompt`; its standard input is empty.
+    fn run(&self, more: &[&str], prompt: &str) -> Res<std::process::Output> {
+        let mut lines = vec![
+            format!("cwd={}", self.dir.0.display()),
+            "arg=run".to_owned(),
+            "arg=--no-tools".to_owned(),
+            "arg=--config".to_owned(),
+            format!("arg={}", self.config_path().display()),
+            "arg=--state-dir".to_owned(),
+            format!("arg={}", self.dir.0.join("state").display()),
+            "arg=--work".to_owned(),
+            format!("arg={}", self.dir.0.join("work").display()),
+        ];
+        lines.extend(more.iter().map(|flag| format!("arg={flag}")));
+        lines.push(format!("arg={prompt}"));
+        Ok(chat_command(&lines)?.stdin(Stdio::null()).output()?)
+    }
+
+    /// The models the two servers were asked for, in that order.
+    fn asked(&self) -> (Vec<String>, Vec<String>) {
+        (models_asked(&self.one), models_asked(&self.two))
+    }
+}
+
+/// What a run printed to standard error.
+fn run_said(ran: &std::process::Output) -> String {
+    String::from_utf8_lossy(&ran.stderr).into_owned()
+}
+
+/// What a run printed to standard output.
+fn run_wrote(ran: &std::process::Output) -> String {
+    String::from_utf8_lossy(&ran.stdout).into_owned()
+}
+
+fn models(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+#[test]
+fn a_run_reopening_a_session_left_on_another_engine_goes_there_writes_nothing_and_the_chat_after_it_finds_it_there()
+-> Res<()> {
+    let pair = Pair::new(
+        "run-reopen",
+        vec![Reply::text("One says.")],
+        vec![
+            Reply::text("Two says."),
+            Reply::text("Two run."),
+            Reply::text("Two run again."),
+            Reply::text("Two chat."),
+        ],
+    )?;
+    let id = pair.left_on_second()?;
+    assert_eq!(engine_entries(&pair)?, 1, "the chat's move");
+
+    // No flag: the run keeps the session's engine, as the chat's reopening does; the journal already says it.
+    let ran = pair.run(&["--session", &id], "go on")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(run_wrote(&ran), "Two run.\n");
+    assert_eq!(
+        pair.asked(),
+        (Vec::new(), models(&["m-two", "m-two"])),
+        "the run's request went to the engine the session last ran on, not to the file's default"
+    );
+    assert_eq!(
+        engine_entries(&pair)?,
+        1,
+        "the journal's last entry already named it: nothing is written"
+    );
+    // `-c` is the same session by another way.
+    let ran = pair.run(&["-c"], "and again")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(run_wrote(&ran), "Two run again.\n");
+    assert_eq!(pair.asked(), (Vec::new(), models(&["m-two"; 3])));
+
+    // And the chat that opens it afterwards finds the same: the last request went to the second engine.
+    let mut chat = pair.chat(&["--session", &id])?;
+    chat.command("last")?;
+    chat.expect("Two chat.")?;
+    chat.turn_over()?;
+    assert_eq!(pair.asked(), (Vec::new(), models(&["m-two"; 4])));
+    quit(&mut chat)?;
+    assert_eq!(engine_entries(&pair)?, 1, "still the chat's one move");
+    Ok(())
+}
+
+#[test]
+fn a_flag_that_names_the_engine_moves_a_reopened_session_and_writes_the_entry_as_a_move_does()
+-> Res<()> {
+    let pair = Pair::new(
+        "run-flag-moves",
+        vec![
+            Reply::text("One run."),
+            Reply::text("One again."),
+            Reply::text("One chat."),
+        ],
+        vec![Reply::text("Two says.")],
+    )?;
+    let id = pair.left_on_second()?;
+    assert_eq!(engine_entries(&pair)?, 1, "the chat's move");
+
+    // `--engine first` wins over the entry: the request goes to the first engine and the journal says so first.
+    let ran = pair.run(&["--session", &id, "--engine", "first"], "over to you")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(pair.asked(), (models(&["m-one"]), models(&["m-two"])));
+    assert_eq!(
+        engine_entries(&pair)?,
+        2,
+        "the move the flag made is an `engine` entry, as `/model` writes one"
+    );
+    // A run and then the chat, naming nothing, continue where the last request went.
+    let ran = pair.run(&["-c"], "and again")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(pair.asked(), (models(&["m-one"; 2]), models(&["m-two"])));
+    let mut chat = pair.chat(&["--session", &id])?;
+    chat.command("last")?;
+    chat.expect("One chat.")?;
+    chat.turn_over()?;
+    assert_eq!(pair.asked(), (models(&["m-one"; 3]), models(&["m-two"])));
+    quit(&mut chat)?;
+    assert_eq!(engine_entries(&pair)?, 2, "nothing more was written");
+    Ok(())
+}
+
+#[test]
+fn a_flag_on_a_session_with_no_engine_entry_writes_one_and_a_run_naming_nothing_follows_it()
+-> Res<()> {
+    let pair = Pair::new(
+        "run-flag-records",
+        vec![Reply::text("One says."), Reply::text("One again.")],
+        vec![Reply::text("Two says."), Reply::text("Two again.")],
+    )?;
+    // A new session made by a run on the default engine holds no `engine` entry: it is on the engine its host started.
+    let ran = pair.run(&[], "first")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(
+        engine_entries(&pair)?,
+        0,
+        "a run that moved nothing records nothing"
+    );
+
+    // `--model` names what serves: a reopened session is recorded as on it, though it is the default engine.
+    let ran = pair.run(&["-c", "--model", "m-one"], "second")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(
+        engine_entries(&pair)?,
+        1,
+        "a flag that names the model is a move, and a move is written"
+    );
+
+    // `--engine second` moves it: the entry says the second engine from then on.
+    let ran = pair.run(&["-c", "--engine", "second"], "third")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(engine_entries(&pair)?, 2);
+    let ran = pair.run(&["-c"], "fourth")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(
+        pair.asked(),
+        (models(&["m-one"; 2]), models(&["m-two"; 2])),
+        "the fourth request went where the third did: the journal says the second engine"
+    );
+    assert_eq!(engine_entries(&pair)?, 2);
+    Ok(())
+}
+
+#[test]
+fn an_address_given_to_a_reopened_run_is_recorded_as_an_address_and_a_run_naming_nothing_is_refused_for_it()
+-> Res<()> {
+    let pair = Pair::new(
+        "run-address",
+        vec![Reply::text("One by address.")],
+        vec![Reply::text("Two says.")],
+    )?;
+    let id = pair.left_on_second()?;
+    let ran = pair.run(
+        &["--session", &id, "--endpoint", &pair.one.url()],
+        "by address",
+    )?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(pair.asked(), (models(&["m-one"]), models(&["m-two"])));
+    assert!(
+        journals(&pair.dir.0.join("state"))?.contains(r#""kind":"engine","name":"addressed""#),
+        "the entry names no engine of the file: it is the address's"
+    );
+    // Nothing on the command line names an engine now, and the journal names an address that cannot be found again.
+    let before = journals(&pair.dir.0.join("state"))?;
+    let ran = pair.run(&["--session", &id], "and now?")?;
+    let said = run_said(&ran);
+    assert_eq!(ran.status.code(), Some(78), "{said}");
+    assert!(
+        said.contains("session_engine_unavailable: this session last ran on an address the command line gave, which cannot be found again")
+            && said.contains("--endpoint URL"),
+        "{said}"
+    );
+    assert_eq!(run_wrote(&ran), "", "nothing was answered");
+    assert_eq!(
+        pair.asked(),
+        (models(&["m-one"]), models(&["m-two"])),
+        "no request was sent"
+    );
+    assert_eq!(
+        journals(&pair.dir.0.join("state"))?,
+        before,
+        "the journal was not touched"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_session_whose_engine_the_file_lost_or_cannot_use_is_refused_by_name_and_a_flag_still_wins()
+-> Res<()> {
+    let pair = Pair::new(
+        "run-lost",
+        vec![Reply::text("One run.")],
+        vec![Reply::text("Two says.")],
+    )?;
+    let id = pair.left_on_second()?;
+    let state = pair.dir.0.join("state");
+    let before = journals(&state)?;
+
+    // The file loses `second`.
+    pair.config(&[("first", &pair.one.url(), "m-one")])?;
+    let ran = pair.run(&["--session", &id], "go on")?;
+    let said = run_said(&ran);
+    assert_eq!(ran.status.code(), Some(78), "{said}");
+    assert!(
+        said.contains("session_engine_unavailable: this session last ran on second, which the config file does not have")
+            && said.contains("the prompt was not sent")
+            && said.contains("--engine NAME"),
+        "{said}"
+    );
+    assert_eq!(pair.asked(), (Vec::new(), models(&["m-two"])), "no request");
+    assert_eq!(journals(&state)?, before, "the journal was not touched");
+
+    // The file has it, but its settings cannot be used now: its key variable is not set.
+    fs::write(
+        pair.config_path(),
+        format!(
+            r#"{{"default": "first", "engines": {{"first": {{"endpoint": "{}", "model": "m-one"}}, "second": {{"endpoint": "{}", "model": "m-two", "key_env": "TONGS_TEST_NO_SUCH_KEY"}}}}}}"#,
+            pair.one.url(),
+            pair.two.url()
+        ),
+    )?;
+    let ran = pair.run(&["--session", &id], "go on")?;
+    let said = run_said(&ran);
+    assert_eq!(ran.status.code(), Some(78), "{said}");
+    assert!(
+        said.contains("session_engine_unavailable: this session last ran on second, whose settings cannot be used now")
+            && said.contains("TONGS_TEST_NO_SUCH_KEY"),
+        "{said}"
+    );
+    assert_eq!(pair.asked(), (Vec::new(), models(&["m-two"])), "no request");
+    assert_eq!(journals(&state)?, before, "the journal was not touched");
+
+    // A flag that names an engine of the file wins, as it does in the chat, and the run goes there.
+    let ran = pair.run(&["--session", &id, "--engine", "first"], "over")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(pair.asked(), (models(&["m-one"]), models(&["m-two"])));
+    Ok(())
+}
+
+// ---- a `!` line the chat left, in the next request of `tongs run -c` (spec tongs134) --------------------------------
+
+#[test]
+fn a_bang_line_the_chat_left_is_in_the_next_request_of_a_run_and_that_run_never_executes_it()
+-> Res<()> {
+    let dir = Tmp::new("bang-then-run")?;
+    let (_runtime, server) = fake(vec![Reply::text("Hi."), Reply::text("I saw it.")])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    // A session that never asked anything is passed over by `-c`, so the chat asks first.
+    chat.command("hello")?;
+    chat.expect("Hi.")?;
+    chat.turn_over()?;
+    // The command appends to a file: a run that executed the line again would leave two lines in it.
+    chat.command("!echo ran >> bang.log; echo marker-out")?;
+    chat.expect("\u{2713} exit 0")?;
+    // The command's entry is what the next run reads, so the chat is quit once the command is over and not while its
+    // row is being drawn.
+    chat.turn_over()?;
+    quit(&mut chat)?;
+    drop(chat);
+    let ran = headless(&server.url(), &dir.0, &["-c"], "what did you see")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(run_wrote(&ran), "I saw it.\n");
+    assert_eq!(
+        fs::read_to_string(dir.0.join("work").join("bang.log"))?,
+        "ran\n",
+        "the person's command ran once, in the chat; the run read its entry and never ran it"
+    );
+    let requests = chat_requests(&server);
+    assert_eq!(requests.len(), 2, "the chat's request and the run's");
+    let body: serde_json::Value =
+        serde_json::from_str(&requests.get(1).ok_or("no run request")?.body)?;
+    let messages = body["messages"].as_array().ok_or("no messages")?;
+    let last = messages
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "user")
+        .and_then(|message| message["content"].as_str())
+        .ok_or("no user message")?;
+    for part in [
+        "I ran a command in the work folder myself; you did not.",
+        "$ echo ran >> bang.log; echo marker-out",
+        "marker-out\n",
+    ] {
+        assert!(
+            last.contains(part),
+            "{part:?} is in what the model read: {last}"
+        );
+    }
+    assert!(
+        last.ends_with("what did you see"),
+        "the prompt follows the note, in one user message: {last}"
+    );
+    Ok(())
+}
+
+// ---- `tongs` typed alone (spec tongs134) -------------------------------------------------------------------------------
+
+#[test]
+fn tongs_typed_alone_in_a_terminal_starts_the_chat_with_the_defaults() -> Res<()> {
+    let dir = Tmp::new("bare-tongs")?;
+    let (_runtime, server) = fake(vec![Reply::text("Hello from the default chat.")])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            typed: Typed::Alone,
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.command("hi")?;
+    chat.expect("Hello from the default chat.")?;
+    chat.turn_over()?;
+    quit(&mut chat)?;
+    assert_eq!(
+        chat_requests(&server).len(),
+        1,
+        "one request, from the chat"
+    );
+    Ok(())
+}
+
+// ---- a session started by a flag is recorded on the engine the flag named, in the chat and in a run (2026-12-11, tongs134,
+// the lead's decision: the one rule, "before a request the journal names the engine it goes to", has no exception for the
+// host) ------------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_chat_started_on_an_engine_or_a_model_by_the_command_line_writes_the_entry_as_a_move_does_and_a_plain_chat_follows_it()
+-> Res<()> {
+    let pair = Pair::new(
+        "chat-flag-records",
+        vec![Reply::text("One says."), Reply::text("One by model.")],
+        vec![Reply::text("Two says."), Reply::text("Two again.")],
+    )?;
+    // A chat that names nothing is on the engine its start chose, and a new session of it holds no entry.
+    let mut chat = pair.chat(&[])?;
+    chat.command("hello")?;
+    chat.expect("One says.")?;
+    chat.turn_over()?;
+    quit(&mut chat)?;
+    drop(chat);
+    assert_eq!(
+        engine_entries(&pair)?,
+        0,
+        "a chat that named nothing and moved nothing records nothing"
+    );
+
+    // `--engine second` names the engine: the new session it makes is recorded on it, before its first request.
+    let mut chat = pair.chat(&["--engine", "second"])?;
+    chat.command("hi")?;
+    chat.expect("Two says.")?;
+    chat.turn_over()?;
+    quit(&mut chat)?;
+    drop(chat);
+    assert_eq!(
+        engine_entries(&pair)?,
+        1,
+        "a flag that names the engine is a move, and a move is written"
+    );
+
+    // A chat that names nothing reopens the session on the engine it last ran on, and writes nothing more.
+    let mut chat = pair.chat(&["-c"])?;
+    chat.command("again")?;
+    chat.expect("Two again.")?;
+    chat.turn_over()?;
+    quit(&mut chat)?;
+    drop(chat);
+    assert_eq!(
+        pair.asked(),
+        (models(&["m-one"]), models(&["m-two"; 2])),
+        "the reopened session went where the journal says"
+    );
+    assert_eq!(engine_entries(&pair)?, 1, "nothing more was written");
+
+    // `--model` names what serves: the new session is recorded on it too, though it is the default engine.
+    let mut chat = pair.chat(&["--model", "m-one"])?;
+    chat.command("by model")?;
+    chat.expect("One by model.")?;
+    chat.turn_over()?;
+    quit(&mut chat)?;
+    assert_eq!(
+        engine_entries(&pair)?,
+        2,
+        "a flag that names the model is written"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_new_session_a_run_starts_with_an_engine_flag_is_recorded_there_and_a_run_naming_nothing_follows_it()
+-> Res<()> {
+    let pair = Pair::new(
+        "run-new-flag",
+        vec![Reply::text("One says.")],
+        vec![Reply::text("Two says."), Reply::text("Two again.")],
+    )?;
+    let ran = pair.run(&["--engine", "second"], "go")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(
+        engine_entries(&pair)?,
+        1,
+        "a run that names the engine records it, for a new session as for a reopened one"
+    );
+    let ran = pair.run(&["-c"], "again")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(
+        pair.asked(),
+        (Vec::new(), models(&["m-two"; 2])),
+        "a run that names nothing goes where the journal says"
+    );
+    assert_eq!(engine_entries(&pair)?, 1);
+    Ok(())
+}
+
+// ---- a session left on an address goes on at the same engine, in a run and in the chat (2026-12-11, tongs134, the lead's
+// decision) ------------------------------------------------------------------------------------------------------------
+//
+// The `engine` entry of a session started with `--endpoint URL` is `addressed` and holds the engine that served (backend,
+// served model, fingerprint), never the URL: the core keeps what a server is, not where it was reached. So "the same
+// address" is read as "the engine that answers at the address this start resolved is the engine the entry holds", which
+// is what the journal can say.
+
+impl Pair {
+    /// `tongs run --no-tools` with no config file, on the address `$TONGS_ENDPOINT` holds (none when `address` is `None`),
+    /// with `more` flags before `prompt`; its standard input is empty.
+    fn run_on_variable(
+        &self,
+        address: Option<&str>,
+        more: &[&str],
+        prompt: &str,
+    ) -> Res<std::process::Output> {
+        let mut lines = vec![
+            format!("cwd={}", self.dir.0.display()),
+            "arg=run".to_owned(),
+            "arg=--no-tools".to_owned(),
+            "arg=--state-dir".to_owned(),
+            format!("arg={}", self.dir.0.join("state").display()),
+            "arg=--work".to_owned(),
+            format!("arg={}", self.dir.0.join("work").display()),
+        ];
+        if let Some(address) = address {
+            lines.push(format!("env=TONGS_ENDPOINT={address}"));
+        }
+        lines.extend(more.iter().map(|flag| format!("arg={flag}")));
+        lines.push(format!("arg={prompt}"));
+        Ok(chat_command(&lines)?.stdin(Stdio::null()).output()?)
+    }
+
+    /// A chat with no config file, started on the address `url` holds in `$TONGS_ENDPOINT` (not by a flag), with `more`.
+    fn chat_on_variable(&self, url: &str, more: &[&str]) -> Res<Chat> {
+        let mut chat = Chat::start_with(
+            url,
+            &self.dir.0,
+            &Start {
+                more,
+                by_variable: true,
+                ..PLAIN
+            },
+        )?;
+        chat.expect("send")?;
+        Ok(chat)
+    }
+}
+
+#[test]
+fn a_run_goes_on_in_a_session_left_on_an_address_when_the_start_resolves_the_same_engine_and_is_refused_for_another()
+-> Res<()> {
+    let pair = Pair::new(
+        "run-addressed",
+        vec![Reply::text("One says."), Reply::text("One again.")],
+        vec![Reply::text("Two says.")],
+    )?;
+    let (one, two) = (pair.one.url(), pair.two.url());
+    let addressed = serde_json::json!("addressed");
+    // The session is made with `--endpoint`, so its journal says `addressed`, and the engine that served.
+    let ran = pair.run_on_variable(None, &["--endpoint", &one], "first")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(
+        engines_written(&pair)?,
+        vec![(addressed.clone(), "m-one".to_owned())],
+        "the address the run was given is recorded, by the engine that answered there"
+    );
+
+    // Resumed with only `$TONGS_ENDPOINT`, at the same address: it goes on there and writes nothing.
+    let ran = pair.run_on_variable(Some(&one), &["-c"], "second")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(
+        pair.asked(),
+        (models(&["m-one"; 2]), Vec::new()),
+        "the request went where the entry's engine answers"
+    );
+    assert_eq!(
+        engines_written(&pair)?,
+        vec![(addressed.clone(), "m-one".to_owned())],
+        "nothing new was written"
+    );
+
+    // At an address that serves another engine: refused by name with the whole comparison (where the session last ran,
+    // the address this start was given and both models) and the flag that would move the session. Nothing was sent, and
+    // the journal is as it was.
+    let ran = pair.run_on_variable(Some(&two), &["-c"], "third")?;
+    let said = run_said(&ran);
+    assert_eq!(ran.status.code(), Some(78), "{said}");
+    assert!(
+        said.contains(&format!(
+            "tongs: session_engine_unavailable: this session last ran on an address the command line gave, where m-one served; the address this start was given, {two}, serves m-two — the prompt was not sent"
+        )) && said.contains("--endpoint URL"),
+        "the refusal names the address and both models, and the way out: {said}"
+    );
+    assert_eq!(run_wrote(&ran), "", "nothing was answered");
+    assert_eq!(
+        pair.asked(),
+        (models(&["m-one"; 2]), Vec::new()),
+        "no request went to either server"
+    );
+    assert_eq!(
+        engines_written(&pair)?,
+        vec![(addressed.clone(), "m-one".to_owned())],
+        "a refusal writes nothing"
+    );
+
+    // Where nothing answers at all the refusal is the connect's own, by name: no engine answered, so there was nothing to
+    // compare the entry with, and the run is not refused as one that found another engine there.
+    let dead = tongs_fake::DeadPort::bind()?;
+    let ran = pair.run_on_variable(Some(&dead.url()), &["-c"], "fourth")?;
+    let said = run_said(&ran);
+    assert_eq!(ran.status.code(), Some(69), "{said}");
+    assert!(
+        said.contains("tongs: connect: ")
+            && said.contains(dead.url().as_str())
+            && !said.contains("session_engine_unavailable"),
+        "the connect's refusal, which names the address: {said}"
+    );
+    assert_eq!(run_wrote(&ran), "", "nothing was answered");
+    assert_eq!(
+        pair.asked(),
+        (models(&["m-one"; 2]), Vec::new()),
+        "no request went to either server"
+    );
+    assert_eq!(
+        engines_written(&pair)?,
+        vec![(addressed.clone(), "m-one".to_owned())],
+        "nothing new was written"
+    );
+
+    // With no address at all the run is refused before it starts, as it always was.
+    let ran = pair.run_on_variable(None, &["-c"], "fifth")?;
+    assert_eq!(ran.status.code(), Some(64), "{}", run_said(&ran));
+    assert!(run_said(&ran).contains("--endpoint"), "{}", run_said(&ran));
+    assert_eq!(pair.asked(), (models(&["m-one"; 2]), Vec::new()));
+    assert_eq!(
+        engines_written(&pair)?,
+        vec![(addressed.clone(), "m-one".to_owned())],
+        "nothing new was written"
+    );
+
+    // The flag that moves it works, and is written: the entry then says the engine at the address the flag named.
+    let ran = pair.run_on_variable(Some(&two), &["-c", "--endpoint", &two], "sixth")?;
+    assert_eq!(ran.status.code(), Some(0), "{}", run_said(&ran));
+    assert_eq!(
+        engines_written(&pair)?,
+        vec![
+            (addressed.clone(), "m-one".to_owned()),
+            (addressed, "m-two".to_owned())
+        ],
+        "the move the flag made is one `engine` entry, by the engine that answered at the address it named"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_chat_goes_on_in_a_session_left_on_an_address_silently_at_the_same_engine_and_says_so_at_another_and_moves_on()
+-> Res<()> {
+    let pair = Pair::new(
+        "chat-addressed",
+        vec![Reply::text("One says."), Reply::text("One again.")],
+        vec![Reply::text("Two says.")],
+    )?;
+    let (one, two) = (pair.one.url(), pair.two.url());
+    let addressed = serde_json::json!("addressed");
+    // Made with `--endpoint`: `addressed`, and the engine that served.
+    let mut chat = Chat::start_with(
+        &one,
+        &pair.dir.0,
+        &Start {
+            more: &["--no-tools"],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.command("hello")?;
+    chat.expect("One says.")?;
+    chat.turn_over()?;
+    quit(&mut chat)?;
+    drop(chat);
+    assert_eq!(
+        engines_written(&pair)?,
+        vec![(addressed.clone(), "m-one".to_owned())],
+        "the address the chat was given is recorded, by the engine that answered there"
+    );
+
+    // Reopened with only `$TONGS_ENDPOINT`, at the same address: it goes on there, says nothing and writes nothing.
+    let mut chat = pair.chat_on_variable(&one, &["--no-tools", "-c"])?;
+    chat.command("again")?;
+    chat.expect("One again.")?;
+    chat.turn_over()?;
+    let text = quit(&mut chat)?;
+    drop(chat);
+    assert!(
+        !text.contains("this session last ran on an address"),
+        "no row for the same engine:\n{text}"
+    );
+    assert_eq!(
+        pair.asked(),
+        (models(&["m-one"; 2]), Vec::new()),
+        "the request went where the entry's engine answers"
+    );
+    assert_eq!(
+        engines_written(&pair)?,
+        vec![(addressed.clone(), "m-one".to_owned())],
+        "nothing new was written"
+    );
+
+    // At an address that serves another engine: the row is the comparison a run refuses by (where the session last ran,
+    // the address this start was given and both models), the chat goes on at the start's address (the session's engine
+    // cannot be found again), and the journal then says the engine that answered there.
+    let mut chat = pair.chat_on_variable(&two, &["--no-tools", "-c"])?;
+    chat.until("the row about the address and both models", |text| {
+        one_line(text).contains(&format!(
+            "engine: this session last ran on an address the command line gave, where m-one served; the address this start was given, {two}, serves m-two — it continues on the address this start was given, what this start chose; --endpoint URL starts it there again"
+        ))
+    })?;
+    assert_eq!(
+        engines_written(&pair)?,
+        vec![(addressed.clone(), "m-one".to_owned())],
+        "the row alone writes nothing: the entry comes with the first request"
+    );
+    chat.command("there")?;
+    chat.expect("Two says.")?;
+    chat.turn_over()?;
+    quit(&mut chat)?;
+    drop(chat);
+    assert_eq!(
+        pair.asked(),
+        (models(&["m-one"; 2]), models(&["m-two"])),
+        "the request went to the address this start was given"
+    );
+    assert_eq!(
+        engines_written(&pair)?,
+        vec![
+            (addressed.clone(), "m-one".to_owned()),
+            (addressed.clone(), "m-two".to_owned())
+        ],
+        "the engine it went to is written: the same address, the model that answered there"
+    );
+
+    // Where nothing answers at all the chat is refused as any chat is, before the terminal is taken, and by the
+    // connect's name: nothing was sent and nothing written.
+    // Held until the end of the test, so the port stays one nothing listens on.
+    let dead = tongs_fake::DeadPort::bind()?;
+    let mut chat = Chat::start_with(
+        &dead.url(),
+        &pair.dir.0,
+        &Start {
+            more: &["--no-tools", "-c"],
+            by_variable: true,
+            ..PLAIN
+        },
+    )?;
+    let code = chat.exit()?;
+    let text = chat.text();
+    assert_eq!(code, Some(69), "the server is unavailable:\n{text}");
+    assert!(
+        text.contains("tongs: connect: ")
+            && text.contains(dead.url().as_str())
+            && !text.contains("this session last ran on an address"),
+        "the connect's refusal, which names the address, and no row:\n{text}"
+    );
+    assert_eq!(
+        pair.asked(),
+        (models(&["m-one"; 2]), models(&["m-two"])),
+        "no request was sent"
+    );
+    assert_eq!(
+        engines_written(&pair)?,
+        vec![
+            (addressed.clone(), "m-one".to_owned()),
+            (addressed, "m-two".to_owned())
+        ],
+        "nothing new was written"
+    );
+
+    // With no address at all the chat is refused before it starts.
+    let mut chat = Chat::start_with(
+        "",
+        &pair.dir.0,
+        &Start {
+            more: &["--no-tools", "-c"],
+            addressed: false,
+            ..PLAIN
+        },
+    )?;
+    assert_eq!(chat.exit()?, Some(64), "{}", chat.text());
+    assert!(chat.text().contains("no_endpoint"), "{}", chat.text());
     Ok(())
 }

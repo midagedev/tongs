@@ -223,7 +223,15 @@ Checked against llama.cpp's `llama-server` and [bloomery](https://github.com/mid
 
 `tongs run "PROMPT"` (or `-` for a prompt on standard input) runs one task with the same tools, config, MCP servers,
 journal and sessions as the chat, and nobody to ask. The session it writes opens in `tongs chat -c`, and
-`tongs run -c "PROMPT"` goes on in it.
+`tongs run -c "PROMPT"` goes on in it, on the engine the journal says it last ran on, as the chat does. `--engine`,
+`--endpoint` or `--model` on the command line name what serves, and the session's journal then says so before the first
+request, in the chat and in a run, for a new session as for a reopened one, as `/model` would. In a run, an engine the
+config file no longer has is refused by name (`session_engine_unavailable`, exit 78) with the prompt not sent; the chat
+draws a row and goes on. A session made with `--endpoint URL` records the engine that served, never the address: a later
+start that names none of the three and only gives an address (`$TONGS_ENDPOINT`) goes on there when the same model
+answers and writes nothing when the engine is the same; another model answering there is that refusal in a run, and in
+the chat a row, after which the chat goes on there and writes the entry. A `!` line the chat left is part of the next
+request, never run again.
 
 ```
 $ tongs run --endpoint http://127.0.0.1:8080 --mode edits "fix the failing test in src/lib.rs"
@@ -252,6 +260,10 @@ none; with no `--reuse` every verdict is `no_floor`).
   (`tongs: …`), and a last line of totals. `--json` makes stdout one JSON object a line, the events of the run and a
   last `result` object (`tongs run --help` lists its keys); `--quiet` prints the final text alone, and only the named
   line still reaches stderr. Both together are refused.
+- **A run cut short** (a bound, `--timeout`, a signal, a refused call) ends with a line before the totals that says what
+  it changed in the work folder so far: `tongs: partial_result: as far as it got, the run wrote out.txt; edited a.txt;
+  moved b.txt to c.txt — …`, read from its own tool calls and not from a scan of the folder (a shell command or an MCP
+  call is counted, not listed). `--json` carries it as the `changed` key of `result`. The exit code does not change.
 - **Bounds.** `--max-turns N` (default 24, the harness's own limit) and `--timeout SECONDS`, counted from the first
   request; the repeat and slip guards stop a model that loops. A signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT) or the
   timeout cancels the request and any running tool (its whole process group), writes what happened to the journal and
@@ -287,6 +299,9 @@ $ tongs config                                       # its last line says whethe
   exit code is 0 only when the model ended its turn by itself with an answer: an answer cut by the length limit, an
   empty one, or one that ended on another finish reason is exit 79 (`incomplete`), with what arrived on stdout and the
   reason on stderr.
+- **`tongs` typed alone** in a terminal is `tongs chat` with the defaults; with input or output piped it is refused
+  (`no_command`, exit 64) and the text names `tongs run PROMPT` and `tongs chat`. **`tongs help COMMAND`** prints that
+  command's help, as `tongs COMMAND --help` does.
 - **`tongs chat -c`** (`--continue`) reopens the session of this folder used last: of the sessions started in the folder
   the chat works in (`--work`, or the current directory), the one whose journal was written last (the newest
   `LAST-ACTIVITY` of `tongs sessions`). A one-shot `tongs run -p` session counts, as one started in the current
@@ -315,10 +330,10 @@ argument or after `=`.
 | `tongs --help` | the help text (`-h` and `tongs help` print it too) |
 | `tongs --version` | the version (`-V`) |
 
-`tongs` with no command prints one line to standard error, `no_command`, and exits 64. Every exit code has a name,
-listed in each `--help`; the ones that matter in a pipeline are 0 (done), 64 (a usage error), 78 (a config or setup
-error), 79 (`tongs run` ended without a whole answer, or at its own bound), 80 (`tongs run PROMPT` has a whole answer
-but a call was refused) and 81 (its `--timeout` ran out).
+`tongs` typed alone in a terminal is `tongs chat`; with input or output piped it prints one line to standard error,
+`no_command`, and exits 64. Every exit code has a name, listed in each `--help`; the ones that matter in a pipeline are
+0 (done), 64 (a usage error), 78 (a config or setup error), 79 (`tongs run` ended without a whole answer, or at its own
+bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81 (its `--timeout` ran out).
 
 ### `tongs chat`
 

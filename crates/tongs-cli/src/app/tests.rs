@@ -16,6 +16,7 @@ use self::dir::TempDir;
 use super::input::{Input, STDIN_LIMIT};
 use super::project::NAME;
 use super::{BUILD, Here, Process, VERSION, execute, execute_with, version_line};
+use crate::args::Attached;
 use crate::exit::Exit;
 use crate::state_dir::Os;
 
@@ -28,7 +29,7 @@ struct Ran {
 
 /// The process the tests run as: Linux's rules, and a holder that is the same on every run.
 fn process() -> Process {
-    Process::new(Os::Unix, Holder::fixed(1))
+    Process::new(Os::Unix, Holder::fixed(1), Attached::Elsewhere)
 }
 
 fn words(line: &str) -> Vec<OsString> {

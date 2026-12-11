@@ -136,7 +136,7 @@ pub enum StoreError {
     },
     /// Another client holds the session's lock.
     #[error(
-        "locked: session {session} is open in another client{} — close it there (`tongs sessions show` reads it)",
+        "locked: session {session} is open in another client{} — close it there, or go on in another session (`tongs sessions` lists them)",
         by(*.holder)
     )]
     Locked {

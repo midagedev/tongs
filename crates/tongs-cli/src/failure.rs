@@ -21,7 +21,7 @@ use tongs_core::workfolder::WorkFolderError;
 
 use crate::app::{input, project};
 use crate::args::ArgError;
-use crate::chat::ChatError;
+use crate::chat::{ChatError, Unplaced};
 use crate::config::{self, ENDPOINT_VAR, Origin};
 use crate::exit::Exit;
 use crate::player::PlayError;
@@ -155,6 +155,9 @@ pub(crate) enum Failure {
     /// `--session` names a session whose journal's first line is longer than a store reads (`bound`), so its folder is
     /// not known, and `--here` was not given.
     FirstLineTooLong { session: SessionId, bound: Bytes },
+    /// `--session` or `-c` names a session whose last `engine` entry cannot be found again by this start, and the command
+    /// line named no engine: `tongs run PROMPT` refuses it, where the chat says it in a row and goes on.
+    SessionEngine(Unplaced),
     /// Standard input or output is not a terminal.
     NotATerminal,
     /// `TERM` is unset, empty or `dumb`: the terminal cannot move the cursor the live region is drawn with. `term` is
@@ -326,8 +329,8 @@ fn of_engine(error: &EngineError) -> Exit {
 fn of_run(error: &RunError) -> Exit {
     match error {
         RunError::Engine(error) => of_engine(error),
-        // The chat puts a session on its engine before a request, and a journal that cannot say so is the journal's
-        // failure; `tongs run` never does it.
+        // The chat, and `tongs run PROMPT`, put a session on their engine before a request, and a journal that cannot say
+        // so is the journal's failure; `tongs run -p` and `--script` never do it.
         RunError::Journal(_) | RunError::EngineNotRecorded { .. } => Exit::CantCreate,
         RunError::NothingToResume { .. } | RunError::ContextFull { .. } => Exit::BadScript,
         RunError::Unreadable { .. } => Exit::Protocol,
@@ -375,6 +378,7 @@ impl Failure {
             Self::StateDir(_)
             | Self::Key(_)
             | Self::CurrentDir { .. }
+            | Self::SessionEngine(_)
             | Self::NotATerminal
             | Self::DumbTerminal { .. } => Exit::Config,
             Self::ScriptRead { .. } => Exit::NoScript,
@@ -462,6 +466,18 @@ const fn of_open(error: &SessionError) -> Exit {
         | SessionError::UnknownHead { .. }
         | SessionError::HeadExists { .. } => Exit::Internal,
     }
+}
+
+/// `session_engine_unavailable`: the session `tongs run PROMPT` was told to continue last ran on an engine this start
+/// cannot find again, and no flag says where to send it instead. Nothing was sent, and the journal is as it was; the
+/// chat draws the same fact as a row and goes on with the engine its start chose, which a run does not do for a caller
+/// that cannot read the row.
+fn session_engine(f: &mut fmt::Formatter<'_>, unplaced: &Unplaced) -> fmt::Result {
+    write!(
+        f,
+        "session_engine_unavailable: {} — the prompt was not sent; name the engine with --engine NAME or --endpoint URL to continue the session there, or leave out --session and -c to start a new one",
+        inert(&unplaced.what())
+    )
 }
 
 /// The `session_in_another_folder` refusal. A folder is any text: written inert in the sentence, and as one word of the
@@ -587,6 +603,7 @@ impl fmt::Display for Failure {
                 here = inert(here)
             ),
             Self::FirstLineTooLong { session, bound } => first_line_too_long(f, *session, *bound),
+            Self::SessionEngine(unplaced) => session_engine(f, unplaced),
             Self::Play(error) => match &**error {
                 PlayError::Run {
                     at,

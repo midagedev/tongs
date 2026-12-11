@@ -215,7 +215,18 @@ pub(crate) fn top(version: &str) -> String {
             "tongs config [--init] [--engine NAME]",
             "the config file and the settings it gives, or a starter file (tongs config --help)",
         ),
-        ("tongs --help, -h, help", "this text"),
+        (
+            "tongs run PROMPT [flags]",
+            "run one prompt with the chat's tools and nobody to ask (tongs run --help)",
+        ),
+        (
+            "tongs",
+            "typed alone in a terminal: the same as `tongs chat`; with input or output piped it is refused as no_command",
+        ),
+        (
+            "tongs --help, -h, help [COMMAND]",
+            "this text, or the help of one command: `tongs help run` is `tongs run --help`",
+        ),
         ("tongs --version, -V", "the version"),
     ]
     .map(|(name, text)| (name.to_owned(), text.to_owned()));
@@ -294,7 +305,7 @@ fn agent_run(out: &mut String) {
     paragraph(
         out,
         &format!(
-            "run PROMPT: `tongs run \"fix the failing test\"` (or `-` to read the prompt from standard input, up to {STDIN_LIMIT} bytes) runs one user turn with the chat's tools (read, list, grep, write, edit, move, shell and the MCP servers of the config file) in the work folder (--work DIR, else the current directory), by the same loop, config, journal and session store as `tongs chat`: the session it writes opens in `tongs chat -c`, and `tongs run -c PROMPT` (--session ID [--here] for another) goes on in the last one, its next request carrying the same prefix. --no-tools gives the model none, --no-mcp starts no MCP server. A prompt given as an argument never reads standard input. --show and --events belong to -p and --script, and the flags of this paragraph to PROMPT: a flag that does not belong is refused by name (exit 64)."
+            "run PROMPT: `tongs run \"fix the failing test\"` (or `-` to read the prompt from standard input, up to {STDIN_LIMIT} bytes) runs one user turn with the chat's tools (read, list, grep, write, edit, move, shell and the MCP servers of the config file) in the work folder (--work DIR, else the current directory), by the same loop, config, journal and session store as `tongs chat`: the session it writes opens in `tongs chat -c`, and `tongs run -c PROMPT` (--session ID [--here] for another) goes on in the last one, its next request carrying the same prefix. --no-tools gives the model none, --no-mcp starts no MCP server. A saved session goes on where it last ran, by the chat's rule: -c and --session send the request to the engine the journal's last `engine` entry names, with the other flags applied to it, and --engine, --endpoint or --model on the command line move the session there and write that `engine` entry, as /model does in the chat (none of them: nothing is written for a session that holds no entry). An engine the config file no longer has and one whose settings cannot be used now (a key variable unset) are refused as session_engine_unavailable (exit 78) with the prompt not sent: name the engine with --engine NAME or --endpoint URL, or start a new session. A session that last ran on an address an earlier command line gave (the journal holds the engine that served, never the URL) goes on at the address $TONGS_ENDPOINT holds when the same model answers there, and writes nothing; another model answering there is the same refusal, which shows that address and both models, and a start on an engine of the config file, which cannot tell, is refused too. A prompt given as an argument never reads standard input. --show and --events belong to -p and --script, and the flags of this paragraph to PROMPT: a flag that does not belong is refused by name (exit 64)."
         ),
     );
     paragraph(
@@ -304,6 +315,10 @@ fn agent_run(out: &mut String) {
     paragraph(
         out,
         "bounds: --max-turns N is the most model turns the run takes (default 24, the limit the harness has for every client: a model that cannot finish in 24 turns of calls is looping, and the session is saved to continue from); the run stops as turn_limit. --timeout SECONDS bounds the whole run, counted from when the run begins: when it ends the request and the running tool are cancelled (a tool's whole process group) and the run is journaled, exit 81. The repeat guard stops a model that repeats one call after its result was given twice (repeat_limit), and the slip guard one that sends no usable call twice in a row (slip_limit). SIGINT, SIGTERM and SIGHUP cancel the same way and exit with their own code; a second one ends the run at once. The result reports every bound. No MCP server and no tool process is left behind.",
+    );
+    paragraph(
+        out,
+        "partial result: a run that does not end whole (its exit is not 0: a bound, --timeout, a signal, a failure, or a refused call) says on stderr, after the refusal's line and before the summary line, what it changed in the work folder so far: `tongs: partial_result: as far as it got, the run wrote out.txt; edited a.txt; moved b.txt to c.txt — the session holds the run so far; `tongs run --session ID` goes on from it`, also with --quiet, and the exit does not change. It is read from the run's own tool calls that ran and returned, never from a scan of the folder: a file counts as written, edited or moved when its call returned; a call cut off while it ran is named as one that may or may not have changed its path; a shell command and an MCP call are counted as calls whose changes are not listed, never named. More than six paths of a kind are cut with the count of the rest. With --json there is no such line and the result's `changed` holds every path.",
     );
     paragraph(
         out,

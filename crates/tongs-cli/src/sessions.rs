@@ -56,7 +56,7 @@ pub(crate) fn list(
     process: Process,
     out: &mut dyn Write,
 ) -> Result<Exit, Failure> {
-    let Process { os, holder } = process;
+    let Process { os, holder, .. } = process;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
     let current = Current::read(here);

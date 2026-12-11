@@ -717,7 +717,7 @@ no global state, reads no environment variable and takes every path from the hos
   | 75 | `try_again` | the server failed for now, or the session is open elsewhere |
   | 76 | `protocol` | the server sent bytes that are not an OpenAI chat stream |
   | 77 | `no_permission` | the server refused the key |
-  | 78 | `config` | a setting does not fit: state directory, key, model, config or project file, terminal |
+  | 78 | `config` | a setting does not fit: state directory, key, model, config or project file, terminal, the engine a saved session last ran on |
   | 79 | `incomplete` | `tongs run`: the answer is not whole (cut, empty, not a normal stop) or the run stopped at its own bound (`--max-turns`, the slip and repeat guards) |
   | 80 | `refused` | `tongs run PROMPT`: the answer is whole, but a call was refused (it would have asked, a deny rule, plan mode) |
   | 81 | `timed_out` | `tongs run PROMPT`: `--timeout` ran out; the run and the tool it had running were stopped |
@@ -734,7 +734,17 @@ no global state, reads no environment variable and takes every path from the hos
   named refusal `needs_approval` (§7.4's gate is the one decision for both), output is the final text on stdout and one
   row a call on stderr (or `--json`, the events and a `result`), and the run is bounded by `--max-turns` (24, the
   harness's limit), `--timeout`, the guards and the signals. The session it writes is the chat's, so `tongs chat -c`
-  and `tongs run -c` go on from it with one prefix (a test pins it).
+  and `tongs run -c` go on from it with one prefix (a test pins it). A reopened session goes on where its journal says it
+  last ran, by the one function the chat uses (`Basis::continue_on_last`): a flag that names the engine, the address or
+  the model moves it and writes the `engine` entry as `/model` does, and an engine the config file lost or cannot use
+  now is the refusal `session_engine_unavailable` (78) where the chat draws a row. An entry made for an address holds
+  the engine that served, never the URL, so a start that gives an address alone asks the engine that answers there
+  (`Basis::engine_left_for_another`, once connected): the same model, it goes on and writes nothing; another model, or
+  a start on an engine of the file, is that refusal in a run and a row in the chat, which goes on at its own address
+  and writes the entry. A `command` entry a chat left is in the request through the core's projection and is never
+  run. A run that ends with a non-zero exit says, before the summary line, what its tool calls changed in the work
+  folder (`partial_result`, from the events' tool calls that returned, never a scan; shell and MCP calls only
+  counted), and the `result` object's `changed` key holds the same with every path.
 - **`tongs chat`** (M1): `--endpoint` or `TONGS_ENDPOINT`; the v0 tools over `--work DIR`, asked in the terminal.
   Ctrl-O lists the other saved sessions, priced against the chat's engine; Enter opens one in the chat's place.
   A `write` or `edit` approval shows the file as it is against what the call would leave, as a unified diff.
@@ -825,9 +835,10 @@ crush (FSL-1.1-MIT) is a reference for feel only: no code is taken from it.
 - **Every refusal has a name and a next step**: an error's `Display` is `<name>: <what> — <next step>`, printed by the
   CLI as is and sent by ACP as the error's message. `locked`: close the session in the other client, which
   the refusal names by its process when the lock file does (`open in another client (process N)`; `tongs sessions`
-  reads it meanwhile). `held_here`: the lock file names this process's own token (§3.5), so the holder is this
-  process (a command it is starting keeps a copy of the descriptor from its `fork` to its `exec`, which cannot be
-  avoided with `flock`; or another handle of the session is still open in it): try again, or close the other handle.
+  reads it meanwhile), or go on in another session (`tongs sessions` lists them). `held_here`: the lock file names
+  this process's own token (§3.5), so the holder is this process (a command it is starting keeps a copy of the
+  descriptor from its `fork` to its `exec`, which cannot be avoided with `flock`; or another handle of the session is
+  still open in it): try again, or close the other handle.
   `busy`: wait for `run_ended`, or cancel.
   `nothing_to_resume`: send a prompt.
   `context_full`: compact, or branch earlier. `not_a_branch_point`: §6.1's kinds. `outside_work_folder`,

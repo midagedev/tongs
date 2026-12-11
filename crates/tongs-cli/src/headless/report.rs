@@ -68,7 +68,7 @@ pub(crate) fn exit_of(cause: Option<Cause>, whole: &Result<(), Incomplete>, refu
 
 /// The keys of the `result` object `--json` ends with and what each holds: `tongs run --help` prints them, and a test holds
 /// the table to the object [`Report::result_json`] writes, so the help cannot say what the object does not.
-pub(crate) const RESULT: [(&str, &str); 15] = [
+pub(crate) const RESULT: [(&str, &str); 16] = [
     ("event", "always `result`"),
     (
         "stop",
@@ -104,6 +104,10 @@ pub(crate) const RESULT: [(&str, &str); 15] = [
     (
         "error",
         "the named line of the failure or refusal that ended the run, or null",
+    ),
+    (
+        "changed",
+        "what the run changed in the work folder, from its own tool calls: written, edited, moved (from, to), interrupted (cut off while running, so maybe changed) and unlisted (the number of shell and MCP calls, whose changes cannot be listed)",
     ),
 ];
 
@@ -197,8 +201,31 @@ impl Report<'_> {
             },
             "compaction": compaction,
             "error": self.error,
+            "changed": tally.changed().json(),
         })
         .to_string()
+    }
+
+    /// The line that says what the run changed in the work folder, for a run that did not end whole and clean (a bound, a
+    /// timeout, a signal, a failure or a refused call: its exit is not `ok`), so a caller knows whether a partial result
+    /// exists. None for a run that ended as it should, and for one that never began. It is the refusal grammar, `<name>:
+    /// <what> — <next step>`, and the exit does not change.
+    pub(crate) fn partial_line(&self) -> Option<String> {
+        if self.exit == Exit::Ok || self.ended == Ended::NotStarted {
+            return None;
+        }
+        let next = self.session.map_or_else(
+            || "the session holds the run so far".to_owned(),
+            |id| {
+                format!(
+                    "the session holds the run so far; `tongs run --session {id}` goes on from it"
+                )
+            },
+        );
+        Some(format!(
+            "partial_result: as far as it got, the run {} — {next}",
+            self.tally.changed().words()
+        ))
     }
 
     /// The summary line of the default output, the last line on stderr: what the run did and what it cost, in words a

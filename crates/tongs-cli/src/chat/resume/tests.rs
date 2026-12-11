@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use tongs_core::ids::SessionId;
 
 use super::{Placement, Resume};
-use crate::args::{ArgError, Command, Opening, Placing, parse};
+use crate::args::{ArgError, Attached, Command, Opening, Placing, parse};
 use crate::printed::Shell;
 
 const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -249,7 +249,7 @@ fn what_the_chat_prints_is_a_command_the_parser_reads_back_as_the_chat_it_descri
     for name in ["fast", "a-b_9", "-x", "--x", "--engine"] {
         let line = moved_line(&placement, name, Shell::Posix);
         let command = line.split('`').nth(1).expect("the command is in backticks");
-        let Ok(Command::Chat(args)) = parse(&words(command)) else {
+        let Ok(Command::Chat(args)) = parse(&words(command), Attached::Elsewhere) else {
             panic!("`{command}` is not a chat the parser reads");
         };
         assert_eq!(
@@ -285,7 +285,7 @@ fn what_the_chat_prints_is_a_command_the_parser_reads_back_as_the_chat_it_descri
         .split('`')
         .nth(1)
         .expect("the command is in backticks");
-    let Ok(Command::Chat(args)) = parse(&words(command)) else {
+    let Ok(Command::Chat(args)) = parse(&words(command), Attached::Elsewhere) else {
         panic!("`{command}` is not a chat the parser reads");
     };
     assert_eq!(
@@ -309,20 +309,20 @@ fn a_name_starting_with_two_dashes_is_one_word_only_attached_to_its_flag() {
     let apart: Vec<OsString> = ["chat", "--engine", "--x"].map(OsString::from).to_vec();
     assert!(
         matches!(
-            parse(&apart),
+            parse(&apart, Attached::Elsewhere),
             Err(ArgError::MissingValue {
                 flag: "--engine",
                 ..
             })
         ),
         "two words fail: {:?}",
-        parse(&apart)
+        parse(&apart, Attached::Elsewhere)
     );
     let attached: Vec<OsString> = ["chat", "--engine=--x"].map(OsString::from).to_vec();
     assert!(
-        matches!(parse(&attached), Ok(Command::Chat(args)) if args.engine.as_deref() == Some("--x")),
+        matches!(parse(&attached, Attached::Elsewhere), Ok(Command::Chat(args)) if args.engine.as_deref() == Some("--x")),
         "one word reads: {:?}",
-        parse(&attached)
+        parse(&attached, Attached::Elsewhere)
     );
     // A `--config` or `--state-dir` value that starts the same way is attached too, by the one function.
     let odd = Placement::new(None, Some(Path::new("--odd.json")), None);

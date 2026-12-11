@@ -30,7 +30,7 @@ pub(crate) enum Exit {
     /// The server refused the credential.
     NoPermission,
     /// A setting does not fit the machine or the server: no state directory, an unusable key, a model it does not serve, a
-    /// config file or a project file that cannot be used, no terminal.
+    /// config file or a project file that cannot be used, no terminal, the engine a saved session last ran on.
     Config,
     /// `tongs chat` was ended by SIGHUP (its terminal went away), after it cancelled the run and gave the terminal back.
     HungUp,
@@ -177,7 +177,7 @@ impl Exit {
             Self::Protocol => "the server sent bytes that are not an OpenAI chat stream",
             Self::NoPermission => "the server refused the key",
             Self::Config => {
-                "a setting does not fit: no state directory, an unusable key, a model the server does not serve, a config file or a project file that cannot be used, no terminal"
+                "a setting does not fit: no state directory, an unusable key, a model the server does not serve, a config file or a project file that cannot be used, no terminal, the engine a saved session last ran on"
             }
             Self::HungUp => {
                 "chat or run: the terminal went away (SIGHUP); the run was cancelled first"

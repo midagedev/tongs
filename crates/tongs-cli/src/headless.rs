@@ -9,19 +9,25 @@
 //! - **What is shown.** The final text on stdout; one row a tool call on stderr, made by the chat's own row text
 //!   ([`tongs_tui::tool_row`]); one summary line; or with `--json` every event on stdout ([`eventlog`]) and a `result`;
 //!   or with `--quiet` the text alone ([`report`]).
+//! - **Which engine.** A saved session goes on where it last ran, by the chat's one rule ([`Basis::continue_on_last`]); one
+//!   that cannot be found again is refused by name, where the chat draws a row and goes on. A session left on an address
+//!   goes on at the address `$TONGS_ENDPOINT` holds when the same model answers there, and is refused, once connected,
+//!   when another model does ([`Basis::engine_left_for_another`]). A flag that names the engine, the address or the model
+//!   moves the session and writes the `engine` entry, as `/model` does ([`Placed::started`]).
 //! - **What bounds it.** `--max-turns` and the core's repeat and slip guards end the run by name; `--timeout`, SIGINT and
 //!   SIGTERM cancel the engine's request and any tool running, and the run is journaled and exits with its code. A second
 //!   signal drops the run at once; the servers' and the tools' process groups end with their handles, so no child is
 //!   left behind.
 //!
 //! ```text
-//!   argv ─▶ settings ─▶ prompt ─▶ work folder ─▶ tools ─▶ session (new | -c | --session)
+//!   argv ─▶ settings ─▶ prompt ─▶ work folder ─▶ session (new | -c | --session) ─▶ engine ─▶ tools
 //!                                                               │
 //!        signals / --timeout ─▶ CancellationToken ─▶ Session::prompt ─▶ events ─▶ Tally ─▶ Sink (stdout/stderr)
 //!                                                               │
 //!                                   compaction when the policy says ─▶ servers ended ─▶ exit
 //! ```
 
+mod changed;
 mod report;
 mod tally;
 mod unattended;
@@ -38,8 +44,8 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until};
 use tongs_core::engine::openai::{OpenAi, OpenAiConfig};
 use tongs_core::engine::{CancellationToken, Engine, EngineId};
+use tongs_core::entry::EngineEntry;
 use tongs_core::events::{Event, EventStream};
-use tongs_core::facts::EngineFacts;
 use tongs_core::ids::RandomIds;
 use tongs_core::run::{Harness, HarnessConfig, Limits, RunEnd, RunError, Session, Stop, UserInput};
 use tongs_core::store::{DirStore, Holder};
@@ -51,9 +57,11 @@ use self::report::{Bounds, Cause, Compaction, Ended, Report, exit_of};
 use self::tally::{Refusal, Tally};
 use self::unattended::Unattended;
 use crate::app::input::{Input, Prompt};
-use crate::app::{Env, Here, Process, SESSIONS, engine_config};
+use crate::app::{Env, Here, Process, SESSIONS};
 use crate::args::{Agent, ArgError, Output, Said};
-use crate::chat::{self, Context, Finish, Mapper, Mcp, Now, Running, Start, Tools, Unworked};
+use crate::chat::{
+    self, Basis, Context, Finish, Mapper, Mcp, Now, Placed, Running, Start, Tools, Unworked,
+};
 use crate::config::{self, Resolved};
 use crate::exit::Exit;
 use crate::failure::Failure;
@@ -103,7 +111,7 @@ pub(crate) fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Exit, Failure> {
-    let Process { os, holder } = process;
+    let Process { os, holder, .. } = process;
     let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
         .map_err(Failure::ConfigFile)?;
     if settings.endpoint.is_none() {
@@ -113,23 +121,14 @@ pub(crate) fn run(
     let chosen = chat::work_folder(args.work.as_deref(), here)?;
     let work = chosen.folder().clone();
     let root = work.roots().into_iter().next().unwrap_or_default();
-    let (facts, config) = engine_config(&settings, env)?;
+    let mut basis = Basis::of(settings, &args.flags(), env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
-    let protected = chat::protected_of(&work, settings.config_path.as_deref(), &state, here)?;
+    let protected = chat::protected_of(&work, basis.settings.config_path.as_deref(), &state, here)?;
     let permit = match args.mode {
         ApprovalMode::All => AllPermit::Granted,
         ApprovalMode::Ask | ApprovalMode::Edits | ApprovalMode::Plan => AllPermit::Withheld,
     };
-    let (tools, mcp) = chat::tools_of(
-        permit,
-        args.tooling.mcp(),
-        args.tooling.no_tools(),
-        &settings,
-        env,
-        Path::new(&root),
-        protected,
-    );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -144,14 +143,35 @@ pub(crate) fn run(
         holder,
         &runtime,
     )?;
+    // A saved session goes on where it last ran, by the rule the chat's reopening uses; the tools read the settings of the
+    // engine that rule settles, so they are made after it.
+    let last = start.left_on(&DirStore::new(&journal, holder), &runtime);
+    if let Some(unplaced) = basis.continue_on_last(
+        last.as_ref(),
+        args.config.as_deref(),
+        &args.flags(),
+        os,
+        env,
+    ) {
+        return Err(Failure::SessionEngine(unplaced));
+    }
+    let (tools, mcp) = chat::tools_of(
+        permit,
+        args.tooling.mcp(),
+        args.tooling.no_tools(),
+        &basis.settings,
+        env,
+        Path::new(&root),
+        protected,
+    );
     let limits = limits_of(args);
     let afloat = Afloat {
         agent: args,
-        settings: &settings,
-        facts,
+        basis: &basis,
         journal,
         holder,
         start,
+        last,
         prompt: prompt.into_text(),
         bounds: Bounds {
             max_turns: limits.turns,
@@ -161,7 +181,7 @@ pub(crate) fn run(
         },
         limits,
     };
-    let sailed = runtime.block_on(sail(config, &mcp, tools, afloat, out, err));
+    let sailed = runtime.block_on(sail(basis.config.clone(), &mcp, tools, afloat, out, err));
     chat::end_runtime(runtime, chat::BLOCKING_GRACE);
     sailed
 }
@@ -169,11 +189,14 @@ pub(crate) fn run(
 /// What was settled before the network, for the part that runs once the servers are up.
 struct Afloat<'a> {
     agent: &'a Agent,
-    settings: &'a Resolved,
-    facts: EngineFacts,
+    /// The engine's settings and how to connect, after a saved session's last engine was settled.
+    basis: &'a Basis,
     journal: PathBuf,
     holder: Holder,
     start: Start,
+    /// The last `engine` entry of the session a saved start reopens, which the engine that connects is read against
+    /// ([`Basis::engine_left_for_another`]).
+    last: Option<EngineEntry>,
     prompt: String,
     bounds: Bounds,
     limits: Limits,
@@ -428,7 +451,7 @@ impl Afloat<'_> {
         let ids = RandomIds::new().map_err(Failure::Ids)?;
         let config = HarnessConfig::new(Arc::clone(&store) as _, Arc::new(ids))
             .engine(Arc::new(engine))
-            .facts(engine_id.clone(), self.facts.clone())
+            .facts(engine_id.clone(), self.basis.facts.clone())
             .fact_store(store)
             .limits(self.limits.clone());
         let (config, names) = if agent.tooling.no_tools() {
@@ -468,10 +491,17 @@ impl Afloat<'_> {
     ) -> Result<Exit, Failure> {
         let agent = self.agent;
         let (harness, names, engine_id) = self.harness(tools, engine, servers)?;
+        if let Some(unplaced) = self
+            .basis
+            .engine_left_for_another(self.last.as_ref(), &engine_id)
+        {
+            return Err(Failure::SessionEngine(unplaced));
+        }
         let mut notes = servers.start_rows();
         if !agent.tooling.no_tools() {
-            notes.extend(servers.rule_rows(&self.settings.rules, &names));
+            notes.extend(servers.rule_rows(&self.basis.settings.rules, &names));
         }
+        let placed = Placed::started(self.basis, engine_id.clone());
         let session =
             open_session(&harness, &engine_id, names, self.start, servers, &mut notes).await?;
         let id = session.id();
@@ -505,7 +535,12 @@ impl Afloat<'_> {
         let prompt = {
             let (session, cancel) = (session.clone(), driver.cancel.clone());
             let input = UserInput::typed(self.prompt);
-            async move { session.prompt(input, cancel).await }
+            // The journal is made to name the engine the request goes to first, as the chat's is; one that cannot be
+            // written sends nothing and ends the run as any run's journal failure does.
+            async move {
+                placed.keep(&session).await?;
+                session.prompt(input, cancel).await
+            }
         };
         let (ended, whole, failed) =
             match driver.drive(prompt, Place::Prompt).await.map_err(play)? {
@@ -533,7 +568,7 @@ impl Afloat<'_> {
             && ended == Ended::Stopped(Stop::EndTurn)
             && whole.is_ok()
         {
-            compacted(&mut driver, &session, self.settings)
+            compacted(&mut driver, &session, &self.basis.settings)
                 .await
                 .map_err(play)?
         } else {
@@ -686,6 +721,14 @@ fn finish(
 ) -> Result<(), PlayError> {
     if let Some(line) = refusal {
         // R4 reason: the line names why the exit is not 0; a standard error that is gone has nowhere to take it.
+        writeln!(sink.err, "tongs: {line}").ok();
+    }
+    // The partial result is named in words for a person, with `--quiet` too: it is the other half of why the exit is not
+    // 0. `--json` says it in the result's `changed`, and its standard error holds refusals only.
+    if sink.output != Output::Json
+        && let Some(line) = report.partial_line()
+    {
+        // R4 reason: as above.
         writeln!(sink.err, "tongs: {line}").ok();
     }
     match sink.output {

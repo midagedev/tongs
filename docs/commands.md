@@ -58,8 +58,10 @@ fails by name when one of them disagrees with it.
     changed (its journal's bytes are the same after) and a session another chat holds is refused as it was; a state
     directory that cannot be written opens as it did, which has no test of its own; a request after the first finds the entry there and writes nothing. If the entry cannot be written the
     request is not sent (`engine_not_recorded: …`, nothing was sent; send the message, the retry or `/compact` again). A session that holds no
-    `engine` entry, in a chat that never used `/model`, gets none: it follows the start's ordinary choice on reopening,
-    as it always did (a chat that moved writes one for each session it sends in).
+    `engine` entry, in a chat that named no engine, address or model on its command line and never used `/model`, gets
+    none: it follows the start's ordinary choice on reopening, as it always did (a chat that moved, or that was started
+    with `--engine`, `--endpoint` or `--model`, writes one for each session it sends in, so the journal says what the
+    person asked for: 2026-12-11, one rule for the chat and for `tongs run PROMPT`).
   - **Reopening.** `tongs chat --session ID` (or `-c`) continues on the engine the session last ran on, read from its
     last `engine` entry before it is opened. `--engine NAME` or `--endpoint` on the command line wins and says nothing.
     Otherwise, by what the entry names:
@@ -69,9 +71,17 @@ fails by name when one of them disagrees with it.
       continues on START, what this start chose; /model lists the engines of the file`;
     - an engine whose settings cannot be used now: `engine: this session last ran on NAME, whose settings cannot be used
       now (WHY) — it continues on START, what this start chose`;
-    - an address (the session last ran in a chat started with an address alone): `engine: this session last ran on an
-      address the command line gave, which cannot be found again — it continues on START, what this start chose;
-      --endpoint URL starts it there again`;
+    - an address (the session last ran in a chat or a run started with an address alone): an `engine` entry holds the
+      engine that served (backend, model, fingerprint), never the URL, so a start that gives an address alone
+      (`$TONGS_ENDPOINT`, and no `--engine`) connects there first and asks the engine that answers. The same model
+      answering, the chat goes on there, says nothing, and nothing is written (a change of the engine's fingerprint alone
+      writes the entry and says nothing, as for an engine of the file below). Another model answering, it says
+      `engine: this session last ran on an address the command line gave, where OLD served; the address this start was
+      given, URL, serves NEW — it continues on the address this start was given, what this start chose; --endpoint URL
+      starts it there again`, goes on there, and the journal's corrective entry is written with the first request. A
+      start on an engine of the file (its `default`) cannot tell, and says `engine: this session last ran on an address
+      the command line gave, which cannot be found again — it continues on START, what this start chose; --endpoint URL
+      starts it there again`;
     - the same name, serving another model than the entry's `EngineId` says (the file's `NAME` points at another model
       now): `engine: NAME now serves NEW, another model than OLD, the one this session last used on it — the session goes
       on with NEW`, said once the engine has connected. The model names are what servers chose, so each is cut at 80
@@ -82,6 +92,40 @@ fails by name when one of them disagrees with it.
     prompt; the corrective entry is written with the first request, as above. A session that holds no `engine` entry
     follows the start's ordinary choice. The line the chat ends with repeats `--engine=NAME` after a switch, so the
     command that resumes the chat is the engine it ended on.
+
+    **`tongs run PROMPT -c` / `--session ID` reopens by the same rule** (one function reads the entry and resolves the
+    settings again, for both commands: `Basis::continue_on_last`), and the run's journal says where the request went
+    exactly as the chat's does. Where the chat draws a row and goes on with START, a run has no one to read the row, so
+    the rows above that name a start that is not where the session was are a refusal, `session_engine_unavailable`
+    (exit 78), with the prompt not sent and the journal as it was (the text names the session's last engine and the way
+    out: `--engine NAME`, `--endpoint URL`, or a new session without `-c` and `--session`). The refusal is made before
+    the network, with one exception: where the entry names an address and the start is on `$TONGS_ENDPOINT` alone,
+    nothing can be compared until an engine has answered there, so that one is made once the engine has connected (the
+    connect's probe has been made; the session's request has not; where nothing answers, the refusal is the connect's
+    own).
+
+    The command line against the session's last `engine` entry:
+
+    | Command line | The session's last entry | The request goes to | The journal |
+    |---|---|---|---|
+    | `--engine NAME`, `--endpoint URL` or `--model NAME` | any, or none (a new session too) | that engine or address | an `engine` entry, written when the last one differs or there is none, as `/model` writes it |
+    | none of the three (`--reuse`, `--exclusive`, `--key-env` do not count) | none | START | nothing is written |
+    | none | names engine `NAME` of the file | `NAME`, with the command line's other flags | an entry only when the served model changed |
+    | none | an address, and the start is on `$TONGS_ENDPOINT` alone, where the same model answers | that address | nothing is written |
+    | none | an address, and another model answers at the address `$TONGS_ENDPOINT` holds | nobody: refused (78) once connected, the text naming that address and both models | unchanged |
+    | none | an address, and the start is on an engine of the file | nobody: refused (78) before the network; the address cannot be found again | unchanged |
+    | none | an engine the file lost, or settings that cannot be used now | nobody: refused (78) | unchanged |
+
+    An address without an engine comes only from `$TONGS_ENDPOINT`: a file's `endpoint` is an engine's
+    (`engines.NAME.endpoint`, with the engine `--engine` or the file's `default` chose), so a start on one is a start on
+    an engine of the file. `--model NAME` alone keeps the session on its last engine and serves `NAME` there, and the
+    entry records it. A run that names an address records `"addressed"`; a later run that names nothing goes on at the
+    address `$TONGS_ENDPOINT` holds when the same model answers there, and is refused otherwise, as the table says. The
+    chat's own row "NAME now serves NEW, another model than OLD" is not said by a run (its stderr holds a run's rows
+    only); the corrective entry is written all the same.
+  - **A `!` line the chat left.** A `command` entry (what a `!` line in the chat ran and showed) is part of the next
+    request of `tongs run -c`, read from the core's projection and never executed again: the run's request carries the
+    entry's note and the prompt after it.
   - **While it connects.** The chat is in the phase of the switch (`Work::Switch` in the UI, `Job::Connect` in the host):
     the live row reads `connecting to NAME (3s)` and the status says `esc stop`. Esc or Ctrl-C cancels the connection and
     the chat stays on the engine it was on; a signal that ends the chat cancels it too. What you send meanwhile waits as

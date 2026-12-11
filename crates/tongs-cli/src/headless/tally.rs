@@ -1,6 +1,7 @@
 //! What a headless run counts as its events go by: model turns, tool calls, the calls that were refused and why, the
-//! tokens the engine reported and the cache verdicts, and the text of the last model turn (the run's answer). Read off the
-//! core's events and nothing else, so the summary line, the `--json` result and the journal cannot disagree.
+//! tokens the engine reported and the cache verdicts, what the calls changed in the work folder, and the text of the last
+//! model turn (the run's answer). Read off the core's events and nothing else, so the summary line, the `--json` result
+//! and the journal cannot disagree.
 
 use std::collections::BTreeMap;
 
@@ -9,6 +10,7 @@ use tongs_core::outcome::{Reused, Usage};
 use tongs_core::tools::Bar;
 use tongs_core::units::Tokens;
 
+use super::changed::{Changed, Ledger};
 use super::unattended::NEEDS_APPROVAL;
 
 /// Why a call did not run, among the ways the run itself refuses one.
@@ -94,11 +96,14 @@ pub(crate) struct Tally {
     verdicts: BTreeMap<&'static str, u32>,
     /// The text the current model turn has streamed: the answer when it is the last.
     text: String,
+    /// What the run's calls did to the work folder.
+    calls_changed: Ledger,
 }
 
 impl Tally {
     /// Counts `event`; the refusal when it ends a call that was refused.
     pub(crate) fn see(&mut self, event: &Event) -> Option<Refusal> {
+        self.calls_changed.see(event);
         match event {
             Event::TurnStarted { .. } => {
                 self.turns = self.turns.saturating_add(1);
@@ -196,6 +201,11 @@ impl Tally {
     /// The text of the last model turn.
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    /// What the run changed in the work folder so far ([`Changed`]).
+    pub(crate) fn changed(&self) -> Changed {
+        self.calls_changed.changed()
     }
 }
 
