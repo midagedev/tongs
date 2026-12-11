@@ -30,7 +30,7 @@ starts a new, empty chat on that engine
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 › /model zai
-  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions                    qwen3.8-27b q4 · 44k/131k ctx · parser
+  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions              qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
 --
 cursor (12, 28)
 
@@ -44,7 +44,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  5: [0..8) error+bold [9..15) error+bold [16..20) error+bold [21..22) error+bold [23..27) error+bold [28..33) error+bold [34..37) error+bold [38..41) error+bold [42..47) error+bold [48..51) error+bold [52..58) error+bold [59..61) error+bold [62..67) error+bold [68..72) error+bold [73..74) ash
 27: [0..100) faint
 28: [0..2) accent+bold
-29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [62..76) ash [76..79) faint [82..83) faint [83..91) ash [91..94) faint [94..100) ash
+29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -56,4 +56,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  5: [0..8) error+bold [9..15) error+bold [16..20) error+bold [21..22) error+bold [23..27) error+bold [28..33) error+bold [34..37) error+bold [38..41) error+bold [42..47) error+bold [48..51) error+bold [52..58) error+bold [59..61) error+bold [62..67) error+bold [68..72) error+bold [73..74) ash
 27: [0..100) faint
 28: [0..2) accent+bold
-29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [62..76) ash [76..79) faint [82..83) faint [83..91) ash [91..94) faint [94..100) ash
+29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash

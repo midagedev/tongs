@@ -893,7 +893,7 @@ fn the_completion_row_never_costs_the_status_line_any_of_its_text() {
     s.context = Some((Tokens(44_000), Some(Tokens(131_072))));
     let full = gauge_forms(&s)[0].0.plain();
     assert_eq!(
-        full, "qwen3.8-27b q4 · 44k/131k ctx",
+        full, "qwen3.8-27b q4 · 44k/131k ctx (33%)",
         "the status line the test reads"
     );
     // The narrowest width the plain hint row draws the whole status line at.
@@ -928,4 +928,102 @@ fn the_completion_row_never_costs_the_status_line_any_of_its_text() {
             );
         }
     }
+}
+
+/// The status line's forms in text, longest first, for a state that names `window` and has had `used` counted and holds
+/// no model, no warmth and no title: the meter's own forms.
+fn meter_forms(used: u64, window: Option<u64>) -> Vec<String> {
+    let mut s = state(100, Motion::Full);
+    s.context = Some((Tokens(used), window.map(Tokens)));
+    gauge_forms(&s)
+        .iter()
+        .map(|(form, _)| form.plain())
+        .collect()
+}
+
+#[test]
+fn the_meter_reads_the_count_the_window_and_the_share_at_four_sizes() {
+    // The share is the integer floor of used over the window (never 100 while there is room), the count and the window
+    // use the meter's own units.
+    for (used, whole, share, count) in [
+        (912, "912/131k ctx (0%)", "912 ctx (0%)", "912 ctx"),
+        (4_100, "4.1k/131k ctx (3%)", "4.1k ctx (3%)", "4.1k ctx"),
+        (44_000, "44k/131k ctx (33%)", "44k ctx (33%)", "44k ctx"),
+        (131_071, "131k/131k ctx (99%)", "131k ctx (99%)", "131k ctx"),
+    ] {
+        assert_eq!(
+            meter_forms(used, Some(131_072)),
+            [whole, share, count],
+            "{used} of 131072, the three forms longest first"
+        );
+    }
+    assert_eq!(
+        meter_forms(44_000, None),
+        ["44k ctx"],
+        "a window the config does not name is not made up: the count alone, no share"
+    );
+    assert_eq!(
+        meter_forms(150_000, Some(131_072))[1],
+        "150k ctx (114%)",
+        "a count past its window says so"
+    );
+}
+
+#[test]
+fn the_meter_shows_nothing_until_a_request_reports_one() {
+    let s = state(100, Motion::Full);
+    assert!(
+        gauge_forms(&s).is_empty(),
+        "no model, no count, no warmth: no status line"
+    );
+    let mut s = state(100, Motion::Full);
+    s.model = Some("qwen3.8-27b q4".to_owned());
+    let forms: Vec<String> = gauge_forms(&s).iter().map(|(f, _)| f.plain()).collect();
+    assert_eq!(
+        forms,
+        ["qwen3.8-27b q4"],
+        "the model alone, no meter made up"
+    );
+}
+
+#[test]
+fn the_meter_never_costs_the_model_name() {
+    // 2026-12-11, the lead's decision for the compaction round: the meter yields to the model name. The property, as the
+    // completion row's: at every width, with the keys' row or with the completion row, a row that has room for the model
+    // when the status line holds no meter has the model when it holds one.
+    let mut with_meter = state(100, Motion::Full);
+    with_meter.model = Some("qwen3.8-27b q4".to_owned());
+    with_meter.context = Some((Tokens(44_000), Some(Tokens(131_072))));
+    let mut without = state(100, Motion::Full);
+    without.model = with_meter.model.clone();
+    let lists: Vec<Option<Offer>> = std::iter::once(None)
+        .chain((2..=Name::ALL.len()).map(|count| Some(Offer::Names(Name::ALL[..count].to_vec()))))
+        .collect();
+    let mut meter_beside_model = 0;
+    let mut meter_alone = 0;
+    for width in 1..=200 {
+        for offer in &lists {
+            let had = hint_row(&without, width, offer.as_ref());
+            let has = hint_row(&with_meter, width, offer.as_ref());
+            let model = "qwen3.8-27b q4";
+            assert!(
+                !had.contains(model) || has.contains(model),
+                "at {width} columns with {offer:?} the meter costs the model name: {has:?} (without it {had:?})"
+            );
+            if has.contains("ctx") && has.contains(model) {
+                meter_beside_model += 1;
+            }
+            if has.contains("ctx") && !has.contains(model) {
+                meter_alone += 1;
+            }
+        }
+    }
+    assert!(
+        meter_beside_model > 0,
+        "the property is not vacuous: the meter is drawn beside the model on some widths"
+    );
+    assert!(
+        meter_alone > 0,
+        "and on some the model gives way before nothing is left but the meter (so the order is the test's, not luck)"
+    );
 }

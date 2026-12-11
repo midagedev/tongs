@@ -145,6 +145,8 @@ impl Job {
 /// The run that is on.
 #[derive(Debug)]
 pub(super) struct Run {
+    /// What the run is: a model turn, or the compaction of the conversation.
+    pub(super) doing: Doing,
     /// Whether the core said it started.
     pub(super) start: Start,
     /// Its token, or that it fired.
@@ -157,14 +159,33 @@ pub(super) struct Run {
 
 impl Run {
     /// A run that its token `cancel` stops, asked of the runtime and not yet taken.
-    pub(super) const fn new(cancel: CancellationToken) -> Self {
+    pub(super) const fn new(cancel: CancellationToken, doing: Doing) -> Self {
         Self {
+            doing,
             start: Start::Asked,
             cancel: Cancel::Armed(cancel),
             question: Question::Closed,
             shows: Shows::Run,
         }
     }
+}
+
+/// What a run is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Doing {
+    /// A model turn: a prompt, or the last request sent again.
+    Turn,
+    /// The compaction of the conversation (`Session::compact`): the engine is asked for a summary, and no model turn runs.
+    Compaction(By),
+}
+
+/// Who asked for a compaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum By {
+    /// The person, with `/compact`.
+    Person,
+    /// The chat, between turns, because the last prompt reached the share the file names.
+    Policy,
 }
 
 /// How far a run got: asked of the runtime, spawned by it, or started by the core (`RunStarted`).
@@ -291,6 +312,9 @@ pub(super) enum Shows {
     /// An edit of an earlier turn's message sent after the run's turn ended on screen (the UI drew its fork rule and the
     /// text): it waits for the run to return.
     Edit(Edit),
+    /// A `/compact` typed after the run's turn ended on screen (the UI shows its turn running): it waits for the run to
+    /// return, and the run's end draws nothing.
+    Compaction,
 }
 
 /// An edit of `node`'s prompt to `text`: a new head where the turn's messages began, and the text sent there.

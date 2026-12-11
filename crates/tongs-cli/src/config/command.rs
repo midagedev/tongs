@@ -55,6 +55,14 @@ pub(crate) const LINES: &[(&str, &str)] = &[
         "key_env_status",
         "set or unset: whether that variable holds a value",
     ),
+    (
+        "context",
+        "the chosen engine's context window in tokens, for tongs chat (the file's `context`); - when it names none",
+    ),
+    (
+        "compact_at",
+        "the percent of that window at which tongs chat compacts on its own between turns, or off (the file's `compact_at`; 75 when it says nothing); it compacts on its own only with a `context`",
+    ),
     ("theme", "dark or light, for tongs chat"),
     ("reduced_motion", "true or false, for tongs chat"),
     (
@@ -159,6 +167,17 @@ fn source(origin: &Origin) -> String {
     }
 }
 
+/// The chosen engine's context window and the share of it at which `tongs chat` compacts, as the two lines the report
+/// prints for them: `-` for a window the file does not name.
+fn window_lines(out: &mut String, resolved: &Resolved) {
+    optional(
+        out,
+        "context",
+        resolved.context.map(|tokens| tokens.to_string()).as_deref(),
+    );
+    line(out, "compact_at", &resolved.compact_at.words());
+}
+
 /// The `tongs config` text for what was `loaded` and `resolved`; `env` tells whether the key's variable is set.
 fn report(loaded: &Loaded, resolved: &Resolved, env: Env<'_>) -> String {
     let mut out = String::new();
@@ -238,6 +257,7 @@ fn report(loaded: &Loaded, resolved: &Resolved, env: Env<'_>) -> String {
             }
         }),
     );
+    window_lines(&mut out, resolved);
     optional(
         &mut out,
         "theme",

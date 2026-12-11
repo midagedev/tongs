@@ -193,7 +193,7 @@ fn an_unknown_key_lists_the_keys_of_its_place() {
     .to_string();
     assert_eq!(
         engine,
-        "config_unknown_key: /c/config.json: `engines.a.apikey` is not a key of an engine — its keys are endpoint, model, reuse, exclusive, key_env; remove it or fix its spelling"
+        "config_unknown_key: /c/config.json: `engines.a.apikey` is not a key of an engine — its keys are endpoint, model, reuse, exclusive, key_env, context, compact_at; remove it or fix its spelling"
     );
     let top = Error::UnknownKey {
         path: path(),

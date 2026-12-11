@@ -93,6 +93,14 @@ pub(crate) const ENGINE: Shape = Shape {
             "key_env",
             "the variable that holds the bearer key, as --key-env; the key itself is never in the file",
         ),
+        (
+            "context",
+            "the server's context window in tokens (a whole number from 1 to 1000000000), for tongs chat: it shows how full the context is and lets it compact on its own; with none named, it shows the count alone and never compacts on its own",
+        ),
+        (
+            "compact_at",
+            "the share of `context` (a whole number from 1 to 99, in percent) at which tongs chat compacts on its own between turns, or \"off\"; 75 when it says nothing; needs `context`",
+        ),
     ],
 };
 
@@ -181,7 +189,8 @@ impl fmt::Display for Name {
     }
 }
 
-/// One entry of `engines`: the fields `--endpoint`, `--model`, `--reuse`, `--exclusive` and `--key-env` give.
+/// One entry of `engines`: the fields `--endpoint`, `--model`, `--reuse`, `--exclusive` and `--key-env` give, and the
+/// two the file alone gives: the context window and when to compact.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Engine {
     pub(crate) endpoint: Option<String>,
@@ -190,6 +199,47 @@ pub(crate) struct Engine {
     pub(crate) exclusive: bool,
     /// The variable that holds the bearer key; the key itself is never in the file.
     pub(crate) key_env: Option<String>,
+    /// The server's context window in tokens, as the file says it; no engine reports it on the wire the harness reads, so
+    /// it is never guessed.
+    pub(crate) context: Option<u64>,
+    /// When the chat compacts on its own, as the file says it; `None` when the file says nothing.
+    pub(crate) compact_at: Option<CompactAt>,
+}
+
+/// The largest context window the file may name, in tokens: a typo's guard (a count with an extra digit), not a claim
+/// about any server.
+// PIN(2026-12-11): design value; a whole number of tokens a person types, far above any window a server offers today.
+pub(crate) const CONTEXT_MAX: u64 = 1_000_000_000;
+
+/// What an engine's `compact_at` says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CompactAt {
+    /// Compact between turns once the last request's prompt is at least this share of the window, in whole percent
+    /// (1 to 99).
+    Percent(u8),
+    /// Never on its own: only `/compact` compacts.
+    Off,
+}
+
+impl Default for CompactAt {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl CompactAt {
+    /// The share the chat compacts at when the file says nothing: 75 percent.
+    // PIN(2026-12-11): derived in `chat::context`: the 25 percent it leaves holds the summary's cap (an eighth of the
+    // window), the summary request's own instruction, and one answer's growth with room to spare.
+    pub(crate) const DEFAULT: Self = Self::Percent(75);
+
+    /// The words the setting is printed and read as: the percent as a number, or `off`.
+    pub(crate) fn words(self) -> String {
+        match self {
+            Self::Percent(percent) => percent.to_string(),
+            Self::Off => "off".to_owned(),
+        }
+    }
 }
 
 /// One entry of `mcpServers`, as `tongs-core`'s MCP client is handed it (`crate::mcp`).
@@ -458,6 +508,21 @@ impl Reader<'_> {
 
     fn engine(&self, value: &Value, key: &Key) -> Result<Engine, Error> {
         let map = self.object(value, key, &ENGINE)?;
+        let context = map
+            .get("context")
+            .map(|value| self.context(value, &key.child("context")))
+            .transpose()?;
+        let compact_at = map
+            .get("compact_at")
+            .map(|value| self.compact_at(value, &key.child("compact_at")))
+            .transpose()?;
+        // A share of a window nobody named is a setting that does nothing: refused by name, never quietly ignored.
+        if let (Some(CompactAt::Percent(_)), None) = (compact_at, context) {
+            return Err(self.bad(
+                &key.child("compact_at"),
+                "is a share of `context`, which this engine does not name: add `context`, or use \"off\"",
+            ));
+        }
         Ok(Engine {
             endpoint: self.optional_text(map, "endpoint", key)?,
             model: self.optional_text(map, "model", key)?,
@@ -468,7 +533,39 @@ impl Reader<'_> {
                 .transpose()?
                 .unwrap_or(false),
             key_env: self.optional_text(map, "key_env", key)?,
+            context,
+            compact_at,
         })
+    }
+
+    /// A context window: a whole number of tokens from 1 to [`CONTEXT_MAX`].
+    fn context(&self, value: &Value, key: &Key) -> Result<u64, Error> {
+        let Value::Number(number) = value else {
+            return Err(self.wrong(key, "a whole number", value));
+        };
+        match number.as_u64() {
+            Some(tokens) if (1..=CONTEXT_MAX).contains(&tokens) => Ok(tokens),
+            Some(_) | None => {
+                Err(self.bad(key, "is not a whole number of tokens from 1 to 1000000000"))
+            }
+        }
+    }
+
+    /// When to compact: a whole number of percent from 1 to 99, or the word `off`.
+    fn compact_at(&self, value: &Value, key: &Key) -> Result<CompactAt, Error> {
+        const RULE: &str =
+            "is not a whole number from 1 to 99 (percent of the context), or \"off\"";
+        match value {
+            Value::String(word) if word == "off" => Ok(CompactAt::Off),
+            Value::String(_) => Err(self.bad(key, RULE)),
+            Value::Number(number) => match number.as_u64().and_then(|n| u8::try_from(n).ok()) {
+                Some(percent) if (1..=99).contains(&percent) => Ok(CompactAt::Percent(percent)),
+                Some(_) | None => Err(self.bad(key, RULE)),
+            },
+            other @ (Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_)) => {
+                Err(self.wrong(key, "a number or \"off\"", other))
+            }
+        }
     }
 
     fn mcp_servers(&self, value: &Value, key: &Key) -> Result<Vec<McpServer>, Error> {

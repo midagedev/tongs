@@ -708,8 +708,9 @@ impl Stage {
                 ..
             }
             | Stage::Working => Stage::Working,
+            // A tool's wait and a summary's are not ended by output: a summary does not stream.
             waiting @ Stage::Waiting {
-                kind: WaitKind::Tool { .. },
+                kind: WaitKind::Tool { .. } | WaitKind::Summary,
                 ..
             } => waiting,
             Stage::Stopping => Stage::Stopping,

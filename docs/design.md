@@ -574,9 +574,25 @@ app's fold marks, `desktop: crates/bot/src/fold.rs:50-56`]. The summary request 
 instruction, a prefix hit on any engine that reuses (CodeWhale `docs/CACHE.md` L85). Its result is one `header` with
 `why: compaction` holding the summary, `tail_start` (the first entry of the last whole turns kept, tool pairs
 unbroken), the instruction as sent and the request's usage; the projection (§3.4) then sends the summary and the tail.
-The cost is shown first, as a `break` event: the new series is read once, whole. A cancelled summary request leaves a
-`partial` and no header; a dropped one writes nothing. Nothing else rewrites history: a long tool output is bounded
-when the tool writes it, never cut later.
+The cost is shown first, as a `break` event: the new series is read once, whole. A summary request that is cancelled,
+fails, is cut by its length limit or comes back empty or with a tool call writes nothing (2026-12-11: the lead's decision
+for the compaction round, which replaces the earlier "a cancelled summary request leaves a `partial`"). Nothing else
+rewrites history: a long tool output is bounded when the tool writes it, never cut later.
+
+What is built (`Session::compact`, `/compact` in `tongs chat`): a run with no model turn, so its events are
+`run_started { how: compaction }`, `waiting { wait: summary }`, then `compacted { entry, summarized, usage }` and
+`run_ended { stop: compacted, turns: 0 }`, or `run_failed` with one of `nothing_to_compact`, `not_between_turns`,
+`summary_failed`, `summary_too_long`, `summary_called`, `summary_empty`, `summary_cut`. The cut is before the last turn
+start at or after the previous compaction's `tail_start` (a turn starts at a `user` entry that is not a note and does not
+follow another `user` entry), so a call and its result are never split; fewer than two turn starts there is
+`nothing_to_compact`, and a path whose tip is not an answer without calls is `not_between_turns`. The stored summary is
+the first line of the projection's user message for the covered history (`compaction::MARK`) and the model's text; the
+header does not store how many turns it covers, which a replay reads from the path (`compaction::covered`), so the
+journal format is unchanged. The summary request's `max_tokens` is the session's, or the caller's `limit` where that is
+smaller; `tongs chat` passes an eighth of the engine's `context`. It differs from the design above in three places: the
+trigger is the last request's measured prompt at `compact_at` percent of the window (75 when nothing is written, and only
+where the config names the window), not a predicted prompt at 70 %; there is no aim at 50 %, since the summary stands for
+every turn but the last; and no `break` event is sent before it (the `compacted` event comes after).
 
 ## 9. Small models (local, 10–40B), first-class
 

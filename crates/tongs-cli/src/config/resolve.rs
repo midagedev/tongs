@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use tongs_tui::Notify;
 
 use super::error::Error;
-use super::file::{Engine, McpServer, Name};
+use super::file::{CompactAt, Engine, McpServer, Name};
 use super::load::Loaded;
 use crate::app::Env;
 
@@ -185,6 +185,12 @@ pub(crate) struct Resolved {
     /// How the chat calls the person back to a window they left: the file's `notify`, else the bell. No flag or variable
     /// sets it.
     pub(crate) notify: Notify,
+    /// The chosen engine's context window in tokens, from the file; `None` with no engine chosen or none named. No flag or
+    /// variable sets it.
+    pub(crate) context: Option<u64>,
+    /// When the chat compacts on its own, from the chosen engine's file entry; [`CompactAt::DEFAULT`] where it says nothing
+    /// (and with no window named, nothing compacts on its own whatever this says).
+    pub(crate) compact_at: CompactAt,
     /// The servers the file lists, for the harness's MCP client; nothing on the command line changes them.
     pub(crate) mcp_servers: Vec<McpServer>,
     /// `$TONGS_ENDPOINT` is set but not applied, because `--engine` names an engine.
@@ -382,9 +388,13 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut engines = Vec::new();
     let mut engine = None;
     let mut notify = Notify::default();
+    let mut context = None;
+    let mut compact_at = CompactAt::DEFAULT;
     if let Some((place, file)) = loaded.found() {
         notify = file.notify.unwrap_or_default();
         if let Some((picked, listed)) = chosen {
+            context = listed.context;
+            compact_at = listed.compact_at.unwrap_or(CompactAt::DEFAULT);
             layer = layer.over(Layer::of_engine(&picked.name, listed, &place.path));
             engine = Some(picked);
         }
@@ -414,6 +424,8 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
             .is_some_and(|switch| switch.on),
         reduced_motion_origin: layer.reduced_motion.map(|switch| switch.origin),
         notify,
+        context,
+        compact_at,
         mcp_servers,
         endpoint_var_ignored,
         engines,

@@ -396,6 +396,31 @@ impl Projection {
     ///
     /// [`ProjectionError::CallsPending`] when calls wait for results: such a path is not sendable.
     pub fn request(&self, fields: RequestFields) -> Result<ChatRequest, ProjectionError> {
+        self.request_with(fields, None)
+    }
+
+    /// The request this path sends with `fields`, ending with one more user text, `instruction`: a compaction's
+    /// summary request (design §8) is the projection and an instruction after it, so it is a prefix hit on an engine
+    /// that reuses. The text joins the open user run as any user text does (design §3.4, D12), and nothing is written
+    /// to the path.
+    ///
+    /// # Errors
+    ///
+    /// [`ProjectionError::CallsPending`] when calls wait for results.
+    pub fn request_ending_with(
+        &self,
+        fields: RequestFields,
+        instruction: &str,
+    ) -> Result<ChatRequest, ProjectionError> {
+        self.request_with(fields, Some(instruction))
+    }
+
+    /// [`Projection::request`], with the user text `extra` after the open run when there is one.
+    fn request_with(
+        &self,
+        fields: RequestFields,
+        extra: Option<&str>,
+    ) -> Result<ChatRequest, ProjectionError> {
         if !self.calls.waiting().is_empty() {
             return Err(ProjectionError::CallsPending {
                 calls: self.calls.waiting().iter().cloned().collect(),
@@ -404,8 +429,10 @@ impl Projection {
         let mut messages = Vec::with_capacity(self.messages.len() + 1);
         messages.extend(self.messages.iter().cloned());
         let mut digest = self.chain.last().copied().unwrap_or(self.root);
-        if !self.open.is_empty() {
-            let open = WireMessage::user(&self.open_texts());
+        let mut texts = self.open_texts();
+        texts.extend(extra);
+        if !texts.is_empty() {
+            let open = WireMessage::user(&texts);
             digest = digest.extend(open.as_bytes());
             messages.push(open);
         }

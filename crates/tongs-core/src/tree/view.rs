@@ -369,7 +369,7 @@ fn node(entry: &Arc<Entry>, parent: Option<&Node>) -> Node {
 
 /// Whether a `user` entry of `origin`, after an entry of kind `before` (`None` at the root), opens a turn: one a
 /// person or the host wrote, not a note, that does not continue a user run.
-fn opens_turn(origin: Origin, before: Option<Kind>) -> bool {
+pub(crate) fn opens_turn(origin: Origin, before: Option<Kind>) -> bool {
     origin != Origin::Note && before != Some(Kind::User)
 }
 

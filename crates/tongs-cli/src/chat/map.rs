@@ -17,21 +17,24 @@
 //! | core | UI |
 //! |---|---|
 //! | `TurnStarted` | `TurnStarted` |
-//! | `Waiting` | `Wait` (request sent: first token, or the engine re-reading the estimate; retry; tool); an approval's wait is the card's, which the UI times itself |
+//! | `Waiting` | `Wait` (request sent: first token, or the engine re-reading the estimate; the summary of a compaction; retry; tool); an approval's wait is the card's, which the UI times itself |
 //! | `FirstToken`, `ApprovalDecided` | `WaitEnded` |
 //! | `TextDelta`, `ThoughtDelta` | `TextDelta`, `ReasoningDelta` |
 //! | `TurnEnded` | `Usage`, its counts and verdict each absent when the core has none; a refusal row for an answer the engine could not read (the run asks once more) |
 //! | `ApprovalRequested` | `ApprovalRequested`: the command and its folder; for `write` and `edit`, the file's diff (or why there is none); else what the effects would do; what "always" covers |
 //! | `CallStarted` | `ToolStarted` |
 //! | `CallFinished` | `ToolFinished` with the outcome and the measured time; a call that never started gets its row first |
-//! | `RunEnded` | `TurnEnded`: done, cancelled, or cut (the length or the turn limit); a refusal row for the slip and repeat limits |
+//! | `Compacted` | `Compacted`: the turns summarized, the summary's tokens and the prompt it read, each absent when the engine reported none |
+//! | `RunEnded` | `TurnEnded`: done (a compaction is done too), cancelled, or cut (the length or the turn limit); a refusal row for the slip and repeat limits |
 //! | `RunFailed`, `Lagged` | a refusal row naming the error (after `Lagged` the run goes on; the controller shows its turn again) |
-//! | `RunStarted`, `CallStart`, `CallArgs`, `CallPlanned`, `Slip`, `RepeatBlocked`, `JournalRepaired`, `Branched`, `HeadSwitched` | nothing seen: each is shown by the event that follows it, by the restored transcript, or by the tree read after a move |
+//! | `RunStarted` | nothing seen, but a compaction's: its run's stop is the person's of the summary request, a refusal row that says nothing was changed |
+//! | `CallStart`, `CallArgs`, `CallPlanned`, `Slip`, `RepeatBlocked`, `JournalRepaired`, `Branched`, `HeadSwitched` | nothing seen: each is shown by the event that follows it, by the restored transcript, or by the tree read after a move |
 
+use std::mem;
 use std::path::Path;
 
 use tongs_core::engine::{CallId, ServerError};
-use tongs_core::events::{CallOutcome, Event, Refusal, TurnEnd, Wait};
+use tongs_core::events::{CallOutcome, Event, Refusal, RunStart, TurnEnd, Wait};
 use tongs_core::mcp::{ShowingArguments, ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop as CoreStop;
@@ -90,9 +93,31 @@ struct Streaming {
     arguments: ShowingArguments,
 }
 
+/// What the run whose events are being mapped is, as its `RunStarted` said.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Running {
+    /// Model turns: a prompt, or the last request sent again.
+    #[default]
+    Turns,
+    /// The compaction of the conversation: no model turn runs, so a stop is the person's of the summary request.
+    Compaction,
+}
+
+impl Running {
+    /// What a run that started as `how` is.
+    const fn of(how: RunStart) -> Self {
+        match how {
+            RunStart::Compaction => Self::Compaction,
+            RunStart::Prompt | RunStart::Resume => Self::Turns,
+        }
+    }
+}
+
 /// The mapping and the little it remembers.
 #[derive(Debug)]
 pub(crate) struct Mapper {
+    /// What the run on is.
+    running: Running,
     /// The calls planned and not yet finished, in order.
     calls: Vec<Call>,
     /// The MCP calls of the answer being streamed, with their arguments so far (a built-in tool's row shows no arguments,
@@ -116,6 +141,7 @@ impl Mapper {
     /// [`Mapper::new`] whose file tools' cards read a file with `read`.
     pub(crate) const fn reading(home: Option<String>, read: Reader) -> Self {
         Self {
+            running: Running::Turns,
             calls: Vec::new(),
             streaming: Vec::new(),
             next: 0,
@@ -127,6 +153,14 @@ impl Mapper {
     /// The open call the server named `id`.
     fn call(&self, id: &CallId) -> Option<&Call> {
         self.calls.iter().rev().find(|call| &call.core == id)
+    }
+
+    /// The row a run's end is: a compaction the person stopped says so, any other end is as the stop says.
+    fn run_ended(&mut self, stop: CoreStop, turns: u32) -> UiEvent {
+        match (mem::take(&mut self.running), stop) {
+            (Running::Compaction, CoreStop::Cancelled) => compaction_stopped(),
+            (Running::Turns | Running::Compaction, _) => run_end(stop, turns),
+        }
     }
 
     /// The UI id for a row no planned call names.
@@ -235,24 +269,28 @@ impl Mapper {
                 };
                 finished(&call, outcome, out);
             }
+            Event::Compacted {
+                summarized, usage, ..
+            } => out.push(compacted_event(*summarized, usage)),
             Event::RunEnded { stop, turns } => {
                 self.calls.clear();
                 self.streaming.clear();
-                out.push(run_end(*stop, *turns));
+                out.push(self.run_ended(*stop, *turns));
             }
             Event::RunFailed { refusal } => {
                 self.calls.clear();
                 self.streaming.clear();
+                self.running = Running::Turns;
                 out.push(refusal_of(refusal));
             }
+            Event::RunStarted { how, .. } => self.running = Running::of(*how),
             Event::Lagged { dropped } => out.push(UiEvent::Refusal {
                 reason: format!("lagged: {dropped} events came faster than the screen and were not shown"),
                 next_step: "the journal holds every entry: reopen the session with --session ID to read it whole"
                     .to_owned(),
             }),
             // A branch or a switch changes the tree, which the mapper does not hold.
-            Event::RunStarted { .. }
-            | Event::Slip { .. }
+            Event::Slip { .. }
             | Event::RepeatBlocked { .. }
             | Event::JournalRepaired { .. }
             | Event::Branched { .. }
@@ -314,6 +352,7 @@ impl Mapper {
                 },
                 None => WaitKind::FirstToken,
             },
+            Wait::Summary => WaitKind::Summary,
             // The core counts retries from 1; the UI names the attempt about to be made, counted from 2.
             Wait::Retry { attempt, .. } => WaitKind::Retry {
                 attempt: attempt.saturating_add(1),
@@ -459,6 +498,20 @@ pub(crate) fn usage_event(usage: &Usage, verdict: &Verdict) -> UiEvent {
     }
 }
 
+/// The compaction rule's facts from the summary request's counts: the turns it covers, the summary's tokens as the engine
+/// counted the answer, and the prompt it read. A count the engine did not report is `None`, never a zero. The one
+/// owner of the words, for the live event and for a journal's compaction header alike.
+pub(crate) fn compacted_event(turns: u32, usage: &Usage) -> UiEvent {
+    UiEvent::Compacted {
+        turns,
+        summary: usage.completion.map(|tokens| Tokens(tokens.get())),
+        read: match usage.reused {
+            Reused::Reported { prompt, .. } => Some(Tokens(prompt.get())),
+            Reused::NotReported => None,
+        },
+    }
+}
+
 /// What the first request after a move re-read, from its own counts (`prompt − cached` as the engine reported them),
 /// beside the bound the screen quoted for the move; `None` for a request that came without counts (cancelled before
 /// them, refused, or an engine that does not report), which says nothing.
@@ -493,12 +546,17 @@ pub(crate) fn refusal_of(refusal: &Refusal) -> UiEvent {
             Some(name) => format!("{name}: {}", refusal.what()),
             None => refusal.what().to_owned(),
         },
-        next_step: refusal
-            .next_step()
-            .unwrap_or("the journal holds what happened")
-            .to_owned(),
+        next_step: match (refusal.name(), refusal.next_step()) {
+            // The chat has `/compact`, which the core's words (they serve `tongs run` too) do not name.
+            (Some(CONTEXT_FULL), _) => "/compact, or branch earlier".to_owned(),
+            (_, Some(next)) => next.to_owned(),
+            (_, None) => "the journal holds what happened".to_owned(),
+        },
     }
 }
+
+/// The name of the core's refusal of a request longer than the engine's context.
+const CONTEXT_FULL: &str = "context_full";
 
 /// The milliseconds the UI shows for a measured time.
 const fn ms(took: Millis) -> u64 {
@@ -536,12 +594,21 @@ fn finished(call: &Call, outcome: &CallOutcome, out: &mut Vec<UiEvent>) {
     });
 }
 
+/// The row for a compaction the person stopped: nothing was written, and the conversation is as it was.
+fn compaction_stopped() -> UiEvent {
+    UiEvent::Refusal {
+        reason: "compaction_stopped: the summary request was stopped".to_owned(),
+        next_step: "nothing was changed; /compact asks again".to_owned(),
+    }
+}
+
 /// The end of a run: done, cancelled, or cut short by the length or the turn limit (the answer above is partial, and a
 /// message queued behind it goes on from there); the slip and repeat limits, where the model misbehaved, are refusal
 /// rows naming what to do differently.
 pub(crate) fn run_end(stop: CoreStop, turns: u32) -> UiEvent {
     let (reason, next_step) = match stop {
-        CoreStop::EndTurn => return UiEvent::TurnEnded { stop: Stop::Done },
+        // A compaction is done when its header is written: the UI's turn for it ends as a turn's does.
+        CoreStop::EndTurn | CoreStop::Compacted => return UiEvent::TurnEnded { stop: Stop::Done },
         CoreStop::Cancelled => {
             return UiEvent::TurnEnded {
                 stop: Stop::Cancelled,

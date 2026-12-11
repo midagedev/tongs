@@ -456,3 +456,163 @@ fn no_refusal_quotes_a_value_of_the_file() {
         assert!(!shown.contains(secret), "{shown}");
     }
 }
+
+#[test]
+fn an_engine_names_its_context_window_and_when_to_compact() {
+    use crate::config::CompactAt;
+    let engine = |text: &str, name: &str| {
+        parse(text)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .engines
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let both = engine(
+        r#"{"engines": {"a": {"endpoint": "http://h", "context": 131072, "compact_at": 60}}}"#,
+        "a",
+    );
+    assert_eq!(
+        (both.context, both.compact_at),
+        (Some(131_072), Some(CompactAt::Percent(60))),
+        "both keys, as written"
+    );
+    let window = engine(r#"{"engines": {"a": {"context": 8192}}}"#, "a");
+    assert_eq!(
+        (window.context, window.compact_at),
+        (Some(8_192), None),
+        "a window alone leaves the share to its default, which the file does not repeat"
+    );
+    let off = engine(r#"{"engines": {"a": {"compact_at": "off"}}}"#, "a");
+    assert_eq!(
+        (off.context, off.compact_at),
+        (None, Some(CompactAt::Off)),
+        "off needs no window: it asks nothing of one"
+    );
+    let ends = engine(
+        r#"{"engines": {"a": {"context": 1000000000, "compact_at": 99}, "b": {"context": 1, "compact_at": 1}}}"#,
+        "a",
+    );
+    assert_eq!(
+        (ends.context, ends.compact_at),
+        (Some(1_000_000_000), Some(CompactAt::Percent(99))),
+        "the largest window and share"
+    );
+    let low = engine(
+        r#"{"engines": {"a": {"context": 1, "compact_at": 1}}}"#,
+        "a",
+    );
+    assert_eq!(
+        (low.context, low.compact_at),
+        (Some(1), Some(CompactAt::Percent(1))),
+        "the smallest"
+    );
+    assert_eq!(
+        CompactAt::default(),
+        CompactAt::Percent(75),
+        "the default share, derived in `chat::context`"
+    );
+}
+
+#[test]
+fn a_window_or_a_share_out_of_range_names_its_key_and_the_rule() {
+    const WINDOW: &str = "is not a whole number of tokens from 1 to 1000000000";
+    const SHARE: &str = "is not a whole number from 1 to 99 (percent of the context), or \"off\"";
+    for (text, key, why) in [
+        (
+            r#"{"engines": {"a": {"context": 0}}}"#,
+            "engines.a.context",
+            WINDOW,
+        ),
+        (
+            r#"{"engines": {"a": {"context": 1000000001}}}"#,
+            "engines.a.context",
+            WINDOW,
+        ),
+        (
+            r#"{"engines": {"a": {"context": -5}}}"#,
+            "engines.a.context",
+            WINDOW,
+        ),
+        (
+            r#"{"engines": {"a": {"context": 1.5}}}"#,
+            "engines.a.context",
+            WINDOW,
+        ),
+        (
+            r#"{"engines": {"a": {"context": 1000, "compact_at": 0}}}"#,
+            "engines.a.compact_at",
+            SHARE,
+        ),
+        (
+            r#"{"engines": {"a": {"context": 1000, "compact_at": 100}}}"#,
+            "engines.a.compact_at",
+            SHARE,
+        ),
+        (
+            r#"{"engines": {"a": {"context": 1000, "compact_at": 300}}}"#,
+            "engines.a.compact_at",
+            SHARE,
+        ),
+        (
+            r#"{"engines": {"a": {"context": 1000, "compact_at": 12.5}}}"#,
+            "engines.a.compact_at",
+            SHARE,
+        ),
+        (
+            r#"{"engines": {"a": {"context": 1000, "compact_at": "on"}}}"#,
+            "engines.a.compact_at",
+            SHARE,
+        ),
+        (
+            r#"{"engines": {"a": {"context": 1000, "compact_at": "OFF"}}}"#,
+            "engines.a.compact_at",
+            SHARE,
+        ),
+        (
+            r#"{"engines": {"a": {"compact_at": 75}}}"#,
+            "engines.a.compact_at",
+            "is a share of `context`, which this engine does not name: add `context`, or use \"off\"",
+        ),
+    ] {
+        let Error::BadValue {
+            key: at,
+            why: reason,
+            ..
+        } = refused(text)
+        else {
+            panic!("{text}: not a bad value");
+        };
+        assert_eq!((at.as_str(), reason), (key, why), "{text}");
+    }
+    for (text, key, wanted, found) in [
+        (
+            r#"{"engines": {"a": {"context": "big"}}}"#,
+            "engines.a.context",
+            "a whole number",
+            "a string",
+        ),
+        (
+            r#"{"engines": {"a": {"context": 1000, "compact_at": true}}}"#,
+            "engines.a.compact_at",
+            "a number or \"off\"",
+            "a boolean",
+        ),
+    ] {
+        let Error::WrongType {
+            key: at,
+            wanted: want,
+            found: got,
+            ..
+        } = refused(text)
+        else {
+            panic!("{text}: not a wrong type");
+        };
+        assert_eq!((at.as_str(), want, got), (key, wanted, found), "{text}");
+    }
+    let shown = refused(r#"{"engines": {"a": {"compact_at": 75}}}"#).to_string();
+    assert_eq!(
+        shown,
+        "config_bad_value: c.json: `engines.a.compact_at` is a share of `context`, which this engine does not name: add `context`, or use \"off\" — change it"
+    );
+}

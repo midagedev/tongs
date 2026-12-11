@@ -31,6 +31,7 @@ fn name_of(command: &Command) -> Name {
         Command::Tree => Name::Tree,
         Command::New => Name::New,
         Command::Edit => Name::Edit,
+        Command::Compact => Name::Compact,
         Command::Model(_) => Name::Model,
         Command::Mcp => Name::Mcp,
         Command::Quit => Name::Quit,

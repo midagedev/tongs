@@ -365,6 +365,7 @@ fn notices(effects: &[Effect]) -> Vec<Notice> {
             | Effect::ListSessions
             | Effect::ListMcp
             | Effect::NewSession
+            | Effect::Compact
             | Effect::Copy { .. }
             | Effect::OpenEditor { .. }
             | Effect::Redraw

@@ -170,7 +170,7 @@ fn closing(
 }
 
 /// How sending one request ended.
-enum Sending {
+pub(super) enum Sending {
     /// The engine answered.
     Answered(Box<Completion>),
     /// The engine refused or failed, after the retries it gets.
@@ -186,6 +186,16 @@ enum Sending {
     ContextFull(ServerError),
     /// The token fired before a retry's wait ended, or by the time it did ([`retry_wait`]); nothing more was sent.
     Cancelled,
+}
+
+/// What a request is for, which decides how its wait and its stream are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asking {
+    /// A model turn: the wait is [`Wait::RequestSent`] and the answer streams as events.
+    Turn,
+    /// A compaction's summary request (design §8): the wait is [`Wait::Summary`] and the answer does not stream, since a
+    /// summary is not a turn's answer.
+    Summary,
 }
 
 /// What a journaled answer leaves the loop to do.
@@ -259,7 +269,7 @@ impl Run<'_, '_> {
                 .request(ask.fields(self.state.fields.clone()))
                 .map_err(JournalError::from)?;
             let sent = self.sent(&request);
-            let decided = match self.complete(&request, cancel).await {
+            let decided = match self.complete(&request, cancel, Asking::Turn).await {
                 Sending::Answered(completion) => {
                     self.answered(turns, &request, sent, *completion).await?
                 }
@@ -326,13 +336,16 @@ impl Run<'_, '_> {
 
     /// Ends the run `ended` with the journal synced (design §3.3: a run's last entry is synced however the run
     /// ends), and answers as [`closing`] says.
-    async fn end(&mut self, ended: Result<RunEnd, RunError>) -> Result<RunEnd, RunError> {
+    pub(super) async fn end(
+        &mut self,
+        ended: Result<RunEnd, RunError>,
+    ) -> Result<RunEnd, RunError> {
         let synced = self.state.journal.sync().await;
         closing(ended, synced)
     }
 
     /// The active path's last entry.
-    fn tip_entry(&self) -> Result<Arc<Entry>, JournalError> {
+    pub(super) fn tip_entry(&self) -> Result<Arc<Entry>, JournalError> {
         // A projection's path holds at least its root header; an empty one fails to project, as here.
         self.state
             .projection
@@ -351,7 +364,7 @@ impl Run<'_, '_> {
     }
 
     /// An entry hanging off the tip, made now.
-    fn entry(&self, body: EntryBody) -> Entry {
+    pub(super) fn entry(&self, body: EntryBody) -> Entry {
         Entry {
             id: self.ctx.seats.ids.entry(),
             parent: Some(self.tip()),
@@ -438,7 +451,7 @@ impl Run<'_, '_> {
     }
 
     /// What the journal records of `request`.
-    fn sent(&self, request: &ChatRequest) -> Sent {
+    pub(super) fn sent(&self, request: &ChatRequest) -> Sent {
         Sent {
             digest: request.digest(),
             messages: u32::try_from(request.messages().len()).unwrap_or(u32::MAX),
@@ -448,18 +461,29 @@ impl Run<'_, '_> {
     }
 
     /// Sends `request`, with the retries design §6.3 gives a refusal before any stream began.
-    async fn complete(&self, request: &ChatRequest, cancel: &CancellationToken) -> Sending {
+    pub(super) async fn complete(
+        &self,
+        request: &ChatRequest,
+        cancel: &CancellationToken,
+        asking: Asking,
+    ) -> Sending {
         let seats = self.ctx.seats;
         let engine = Arc::clone(&self.state.engine);
         let mut retried: usize = 0;
-        let reread_estimate = self.reread_estimate();
+        let reread_estimate = match asking {
+            Asking::Turn => self.reread_estimate(),
+            Asking::Summary => None,
+        };
         let limit = first_token_limit(request, &self.state.facts);
         loop {
             let since = seats.clock.now();
             self.ctx.events.send(Event::Waiting {
-                wait: Wait::RequestSent {
-                    reread_estimate,
-                    first_token_limit: limit,
+                wait: match asking {
+                    Asking::Turn => Wait::RequestSent {
+                        reread_estimate,
+                        first_token_limit: limit,
+                    },
+                    Asking::Summary => Wait::Summary,
                 },
                 since,
             });
@@ -470,6 +494,7 @@ impl Run<'_, '_> {
                 since,
                 first: true,
                 arrived: &arrived,
+                asking,
             };
             let call = engine.complete(request, &mut sink, cancel);
             let answered = match limit {
@@ -709,6 +734,8 @@ struct Events<'a> {
     first: bool,
     /// Set by the first delta, for the first-token limit, which reads it while the engine holds this sink.
     arrived: &'a AtomicBool,
+    /// What the request is for: a summary's deltas set `arrived` and are not sent.
+    asking: Asking,
 }
 
 impl Sink for Events<'_> {
@@ -716,10 +743,15 @@ impl Sink for Events<'_> {
         if self.first {
             self.first = false;
             self.arrived.store(true, Ordering::Release);
-            let waited = self.clock.now().get().saturating_sub(self.since.get());
-            self.channel.send(Event::FirstToken {
-                waited: Millis::new(waited),
-            });
+            if self.asking == Asking::Turn {
+                let waited = self.clock.now().get().saturating_sub(self.since.get());
+                self.channel.send(Event::FirstToken {
+                    waited: Millis::new(waited),
+                });
+            }
+        }
+        if self.asking == Asking::Summary {
+            return;
         }
         self.channel.send(match delta {
             Delta::Text(text) => Event::TextDelta { text: text.into() },

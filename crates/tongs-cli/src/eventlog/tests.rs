@@ -155,6 +155,14 @@ fn one_of_each() -> Vec<Event> {
             call: CallId::new("c1"),
             tool: ToolName::new("write"),
         },
+        Event::Compacted {
+            entry: EntryId::from_bytes([7; 16]),
+            summarized: 9,
+            usage: Usage {
+                reused,
+                completion: Some(Tokens::new(12)),
+            },
+        },
         Event::RunEnded {
             stop: Stop::EndTurn,
             turns: 1,
@@ -233,7 +241,7 @@ fn keys_are_sorted_so_a_line_is_the_same_bytes_each_time() {
 #[test]
 fn the_documented_fields_are_the_fields_a_line_has() {
     // The schema in `EVENTS` is prose; this pins the keys of the lines a reader parses.
-    let expect: [(&str, &[&str]); 22] = [
+    let expect: [(&str, &[&str]); 23] = [
         ("run_started", &["engine", "event", "how"]),
         ("turn_started", &["event", "turn"]),
         ("waiting", &["event", "since", "wait"]),
@@ -261,6 +269,7 @@ fn the_documented_fields_are_the_fields_a_line_has() {
             &["call", "entry", "event", "outcome", "tool"],
         ),
         ("repeat_blocked", &["call", "event", "tool"]),
+        ("compacted", &["entry", "event", "summarized", "usage"]),
         ("run_ended", &["event", "stop", "turns"]),
         ("run_failed", &["event", "name", "refusal"]),
         ("journal_repaired", &["calls", "cut_bytes", "event"]),
@@ -314,6 +323,15 @@ fn values_are_the_events_values() {
     );
     assert_eq!(ended["usage"]["prompt"], 80, "{ended}");
     assert_eq!(by("run_ended")["stop"], "end_turn");
+    let compacted = by("compacted");
+    assert_eq!(compacted["summarized"], 9, "{compacted}");
+    assert_eq!(
+        compacted["entry"],
+        EntryId::from_bytes([7; 16]).to_string(),
+        "the entry that holds the summary"
+    );
+    assert_eq!(compacted["usage"]["prompt"], 80, "{compacted}");
+    assert_eq!(compacted["usage"]["completion"], 12, "{compacted}");
     let failed = by("run_failed");
     assert_eq!(failed["name"], "busy");
     assert_eq!(failed["refusal"], "busy: another run is open — wait for it");
@@ -631,5 +649,32 @@ fn the_session_line_names_the_session_and_where_its_journal_is() {
     assert!(
         EVENTS.iter().any(|(name, _)| *name == "session"),
         "the first line's kind is in the table"
+    );
+}
+
+#[test]
+fn a_compaction_run_names_itself_and_what_it_waits_for() {
+    let started = json(&Event::RunStarted {
+        how: RunStart::Compaction,
+        engine: EngineId {
+            backend: "llama.cpp".to_owned(),
+            served_model: ModelName::new("m"),
+            fingerprint: "ab".repeat(32),
+        },
+    });
+    assert_eq!(started["how"], "compaction", "{started}");
+    let waiting = json(&Event::Waiting {
+        wait: Wait::Summary,
+        since: UnixMillis::new(5),
+    });
+    assert_eq!(waiting["wait"]["kind"], "summary", "{waiting}");
+    let ended = json(&Event::RunEnded {
+        stop: Stop::Compacted,
+        turns: 0,
+    });
+    assert_eq!(ended["stop"], "compacted", "{ended}");
+    assert_eq!(
+        ended["turns"], 0,
+        "a compaction runs no model turn: {ended}"
     );
 }

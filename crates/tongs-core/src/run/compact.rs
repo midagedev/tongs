@@ -1,0 +1,194 @@
+//! The compaction run (design §8): one summary request over the projection, and when the model answers with a summary,
+//! one `header` entry that carries it.
+//!
+//! ```text
+//!   Ready ── request sent ──▶ Summary wait ── answered with text ──▶ header written (synced) ──▶ Compacted
+//!                                  │ token fires, or a retry's wait is cut ───────────────────▶ Cancelled
+//!                                  │ failed · too long · calls · no text · cut at the length limit ─▶ RunError
+//! ```
+//!
+//! Every way out but `Compacted` writes nothing: no `header`, and no `partial` for the cut request (the lead's rule, over
+//! design §8's earlier line on a cancelled request). The path, its projection and the tally are as they were, so the next
+//! prompt sends what it would have sent.
+
+use std::sync::Arc;
+
+use super::error::RunError;
+use super::input::{RunEnd, Stop};
+use super::session::State;
+use super::turn::{Asking, Ctx, Run, Sending};
+use crate::compaction::{self, Cut};
+use crate::engine::{CancellationToken, Completion, EngineError};
+use crate::entry::{Compaction, Entry, EntryBody, Folder, HeaderEntry, Why};
+use crate::events::{Event, Refusal};
+use crate::journal::JournalError;
+use crate::projection::Projection;
+use crate::store::Durability;
+use crate::units::Tokens;
+
+/// The longest list of tool names a refusal names; the rest is a count.
+// PIN(2026-12-11): design value: a refusal is one row; a model that calls a dozen tools in a summary is not worth a longer one.
+const NAMED_TOOLS: usize = 4;
+
+/// Runs the compaction `cut` of the active path, then syncs the journal as every run's end does: `limit` bounds the
+/// summary's `max_tokens` when set (the smaller of it and the session's own).
+pub(super) async fn drive(
+    state: &mut State,
+    ctx: &Ctx<'_>,
+    cut: Cut,
+    limit: Option<Tokens>,
+    cancel: &CancellationToken,
+) -> Result<RunEnd, RunError> {
+    let mut run = Run { state, ctx };
+    let ended = run.compaction(cut, limit, cancel).await;
+    run.end(ended).await
+}
+
+impl Run<'_, '_> {
+    /// The summary request, and on a summary the header.
+    async fn compaction(
+        &mut self,
+        cut: Cut,
+        limit: Option<Tokens>,
+        cancel: &CancellationToken,
+    ) -> Result<RunEnd, RunError> {
+        let last = self.tip_entry()?;
+        let cancelled = |last: Arc<Entry>| RunEnd {
+            stop: Stop::Cancelled,
+            turns: 0,
+            last,
+        };
+        if cancel.is_cancelled() {
+            return Ok(cancelled(last));
+        }
+        let mut fields = self.state.fields.clone();
+        if let Some(limit) = limit {
+            fields.max_tokens = Some(fields.max_tokens.map_or(limit, |own| own.min(limit)));
+        }
+        let request = self
+            .state
+            .projection
+            .request_ending_with(fields, compaction::INSTRUCTION)
+            .map_err(JournalError::from)?;
+        match self.complete(&request, cancel, Asking::Summary).await {
+            Sending::Answered(completion) => self.written(cut, *completion).await,
+            Sending::Cancelled | Sending::Failed(EngineError::Cancelled { .. }) => {
+                Ok(cancelled(last))
+            }
+            Sending::Failed(error) => Err(RunError::SummaryFailed { said: said(&error) }),
+            Sending::ContextFull(error) => Err(RunError::SummaryTooLong {
+                said: error.message,
+            }),
+            Sending::Unreadable { answer, .. } => Err(called(&answer.calls)),
+        }
+    }
+
+    /// Writes the compaction header for the summary `completion` holds, or names why it is not one.
+    async fn written(&mut self, cut: Cut, completion: Completion) -> Result<RunEnd, RunError> {
+        let Completion {
+            answer,
+            usage,
+            cache_refused: _,
+        } = completion;
+        if !answer.calls.is_empty() {
+            return Err(called(&answer.calls));
+        }
+        if answer.finish.as_deref() == Some("length") {
+            return Err(RunError::SummaryCut);
+        }
+        if answer.text.trim().is_empty() {
+            return Err(RunError::SummaryEmpty);
+        }
+        let header = self.header(&cut, &answer.text, usage);
+        // The path with the header is projected before anything is written: a path this build cannot send is refused
+        // with the journal as it was (the cut came from this path, so it can).
+        let mut path: Vec<Arc<Entry>> = self.state.projection.path().to_vec();
+        path.push(Arc::new(self.entry(EntryBody::Header(header.clone()))));
+        Projection::new(path).map_err(JournalError::from)?;
+        let entry = self
+            .append_path_as(EntryBody::Header(header), Durability::Synced)
+            .await?;
+        self.ctx.events.send(Event::Compacted {
+            entry: entry.id,
+            summarized: cut.summarized,
+            usage,
+        });
+        Ok(RunEnd {
+            stop: Stop::Compacted,
+            turns: 0,
+            last: entry,
+        })
+    }
+
+    /// The compaction header: the series' last header as it stands (its system text, tools, settings and wire profile,
+    /// so the request's start does not move), with the summary, the cut and the instruction as `why`.
+    fn header(&self, cut: &Cut, text: &str, usage: crate::outcome::Usage) -> HeaderEntry {
+        let last = self
+            .state
+            .projection
+            .path()
+            .iter()
+            .rev()
+            .find_map(|entry| match &entry.body {
+                EntryBody::Header(header) => Some(header),
+                EntryBody::User(_)
+                | EntryBody::Assistant(_)
+                | EntryBody::Tool(_)
+                | EntryBody::Partial(_)
+                | EntryBody::Refused(_)
+                | EntryBody::Head(_)
+                | EntryBody::Started(_)
+                | EntryBody::Fact(_)
+                | EntryBody::Policy(_) => None,
+            });
+        let why = Why::Compaction(Compaction {
+            summary: compaction::marked(text),
+            tail_start: cut.tail_start,
+            instruction: compaction::INSTRUCTION.to_owned(),
+            usage,
+        });
+        match last {
+            Some(last) => HeaderEntry {
+                system: last.system.clone(),
+                tools: last.tools.clone(),
+                settings: last.settings.clone(),
+                wire: last.wire,
+                why,
+                folder: Folder::Unrecorded,
+            },
+            // A projection's path starts at a header, so this does not happen; the profile of the projection stands in.
+            None => HeaderEntry {
+                system: String::new(),
+                tools: None,
+                settings: None,
+                wire: self.state.projection.profile(),
+                why,
+                folder: Folder::Unrecorded,
+            },
+        }
+    }
+}
+
+/// An engine's error as a person reads it in a refusal's middle: its name and what happened, without its next step.
+fn said(error: &dyn std::fmt::Display) -> String {
+    let refusal = Refusal::of(error);
+    match refusal.name() {
+        Some(name) => format!("{name}: {}", refusal.what()),
+        None => refusal.what().to_owned(),
+    }
+}
+
+/// The refusal for a summary request the model answered with calls.
+fn called(calls: &[crate::engine::Call]) -> RunError {
+    let mut names: Vec<&str> = calls.iter().map(|call| call.name.as_str()).collect();
+    let more = names.len().saturating_sub(NAMED_TOOLS);
+    names.truncate(NAMED_TOOLS);
+    let mut tools = names.join(", ");
+    if tools.is_empty() {
+        tools.push_str("one the engine could not read");
+    }
+    if more > 0 {
+        tools = format!("{tools} and {more} more");
+    }
+    RunError::SummaryCalled { tools }
+}

@@ -242,6 +242,10 @@ pub enum Effect {
     /// The person asked for a new session in this folder, in this chat's place (`/new`): the chat starts it when no turn
     /// runs and no card waits, and the UI is told by [`UiEvent::Opened`], as for a session chosen in the list.
     NewSession,
+    /// The person asked for the conversation to be compacted with `/compact` (no turn runs): the host asks the engine
+    /// for a summary and tells the UI how it went, as a turn that has begun ([`UiEvent::TurnStarted`]), a wait for the
+    /// summary and then [`UiEvent::Compacted`] and the turn's end, or a refusal row.
+    Compact,
     /// The person asked for the MCP servers with `/mcp`: the host reads how each stands now and answers with
     /// [`UiEvent::McpListed`], which the UI draws.
     ListMcp,

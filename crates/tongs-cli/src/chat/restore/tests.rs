@@ -6,6 +6,9 @@ use std::sync::Arc;
 
 use tongs_core::engine::{CallId, CancellationToken};
 use tongs_core::entry::{Ended, Entry, EntryBody, HeadName};
+
+use tongs_core::engine::CancellationToken;
+use tongs_core::entry::{Ended, Entry, EntryBody, HeadName, Why};
 use tongs_core::events::{Event, EventStream};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
@@ -532,5 +535,114 @@ async fn the_first_request_after_each_move_replays_its_own_count_by_the_move_s_w
             quoted: None,
         }],
         "the retry's row on its own path"
+    );
+}
+
+/// Three turns, a compaction, and a fourth turn: the journal a compacted chat leaves.
+async fn compacted(dir: &Dir) -> tongs_core::tree::Tree {
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([
+            Reply::text("First."),
+            Reply::text("Second."),
+            Reply::text("Third."),
+            Reply::text("The summary."),
+            Reply::text("Fourth."),
+        ])
+        .start()
+        .await
+        .unwrap();
+    let (harness, store, _) = harness(&dir.0, &fake, None).await;
+    let session = harness.new_session(SessionSpec::new()).await.unwrap();
+    for text in ["one", "two", "three"] {
+        session
+            .prompt(UserInput::typed(text), CancellationToken::new())
+            .await
+            .unwrap();
+    }
+    session
+        .compact(None, CancellationToken::new())
+        .await
+        .unwrap();
+    session
+        .prompt(UserInput::typed("four"), CancellationToken::new())
+        .await
+        .unwrap();
+    Journal::view(&*store, session.id()).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compaction_replays_as_the_rule_where_it_happened_with_the_counts_its_header_kept() {
+    let dir = Dir::new("compacted");
+    let tree = compacted(&dir).await;
+    let usage = tree
+        .entries()
+        .iter()
+        .find_map(|entry| {
+            if let EntryBody::Header(header) = &entry.body
+                && let Why::Compaction(compaction) = &header.why
+            {
+                Some(compaction.usage)
+            } else {
+                None
+            }
+        })
+        .expect("the journal holds the compaction's header");
+    let events = events_of(&tree);
+    let at = events
+        .iter()
+        .position(|event| matches!(event, UiEvent::Compacted { .. }))
+        .expect("the compaction is replayed");
+    assert_eq!(
+        events[at],
+        crate::chat::map::compacted_event(2, &usage),
+        "the turns it covered (three, the last kept whole) and the counts its header kept, from the one owner of the words"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, UiEvent::Compacted { .. }))
+            .count(),
+        1,
+        "once"
+    );
+    assert!(
+        matches!(
+            events.get(at - 1),
+            Some(UiEvent::TurnEnded { stop: Stop::Done })
+        ),
+        "after the run of the third turn closed, as it was live: {events:?}"
+    );
+    assert!(
+        matches!(events.get(at + 1), Some(UiEvent::UserMessage { text }) if text == "four"),
+        "and before the message that came after it: {events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_replaying_only_the_tail_still_counts_the_turns_a_compaction_covered() {
+    let dir = Dir::new("compacted-tail");
+    let tree = compacted(&dir).await;
+    let path = tree.path();
+    let header = path
+        .iter()
+        .position(|entry| {
+            matches!(&entry.body, EntryBody::Header(header) if matches!(header.why, Why::Compaction(_)))
+        })
+        .expect("the header is on the path");
+    let tail: Vec<UiEvent> = replay_entries(&tree, &path[header..])
+        .messages
+        .into_iter()
+        .filter_map(|message| {
+            if let Msg::Event(event) = message {
+                Some(event)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(
+        tail.iter()
+            .any(|event| matches!(event, UiEvent::Compacted { turns: 2, .. })),
+        "the turns are read from the whole path, not from the part being replayed: {tail:?}"
     );
 }

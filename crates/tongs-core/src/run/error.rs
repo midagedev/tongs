@@ -181,6 +181,58 @@ pub enum RunError {
         /// The kind of the path's last entry.
         last: Kind,
     },
+    /// `compact` on a path whose projection holds fewer than two turns: the kept turn would be all of it (design §8).
+    #[error(
+        "nothing_to_compact: session {session} sends fewer than two turns, and a compaction keeps the last one whole — keep talking, or compact later"
+    )]
+    NothingToCompact {
+        /// The session.
+        session: SessionId,
+    },
+    /// `compact` on a path that does not end in an answer without calls: a compaction is made between turns.
+    #[error(
+        "not_between_turns: session {session}'s path ends in a {last} entry, not an answer — send a prompt, or resume the turn, and compact when it has ended"
+    )]
+    NotBetweenTurns {
+        /// The session.
+        session: SessionId,
+        /// The kind of the path's last entry.
+        last: Kind,
+    },
+    /// The engine failed the summary request; nothing was written.
+    #[error(
+        "summary_failed: the engine could not answer the summary request ({said}) — nothing was changed; send /compact again"
+    )]
+    SummaryFailed {
+        /// The engine's error as a person reads it: its name and what happened.
+        said: String,
+    },
+    /// The engine refused the summary request as longer than its context; nothing was written.
+    #[error(
+        "summary_too_long: the engine refused the summary request as too long for its context ({said}) — nothing was changed; branch from an earlier turn"
+    )]
+    SummaryTooLong {
+        /// The engine's error as a person reads it: its name and what happened.
+        said: String,
+    },
+    /// The model answered the summary request with a tool call; nothing was written.
+    #[error(
+        "summary_called: the model answered the summary request with a tool call ({tools}), not a summary — nothing was changed; send /compact again, or try another model"
+    )]
+    SummaryCalled {
+        /// The tools it named, `, `-joined, as the model wrote them (bounded).
+        tools: String,
+    },
+    /// The model answered the summary request with no text; nothing was written.
+    #[error(
+        "summary_empty: the model answered the summary request with no text — nothing was changed; send /compact again, or try another model"
+    )]
+    SummaryEmpty,
+    /// The summary hit the request's length limit before it ended; nothing was written.
+    #[error(
+        "summary_cut: the summary hit the length limit before it ended — nothing was changed; branch from an earlier turn, or compact sooner"
+    )]
+    SummaryCut,
     /// The engine refused the request as longer than its context (an `Http` 400 of type
     /// `exceed_context_size_error`).
     #[error(

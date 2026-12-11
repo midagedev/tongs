@@ -815,3 +815,59 @@ fn notify_is_the_files_word_or_the_bell_and_reduced_motion_does_not_touch_it() {
         "the flag, the variable and the file's reduced_motion do not silence the notice"
     );
 }
+
+/// A file whose two engines differ in what they say of the window and of compaction.
+const WINDOWS: &str = r#"{
+  "default": "big",
+  "engines": {
+    "big": { "endpoint": "http://127.0.0.1:8080", "context": 131072, "compact_at": 60 },
+    "small": { "endpoint": "http://127.0.0.1:8081", "context": 8192 },
+    "manual": { "endpoint": "http://127.0.0.1:8082", "compact_at": "off" },
+    "plain": { "endpoint": "http://127.0.0.1:8083" }
+  }
+}"#;
+
+fn windows(flags: &Flags<'_>) -> Resolved {
+    resolve(&loaded(WINDOWS), flags, &env(&[])).unwrap_or_else(|error| panic!("{error}"))
+}
+
+#[test]
+fn the_window_and_the_share_come_from_the_chosen_engine_alone() {
+    use crate::config::CompactAt;
+    let named = |name| Flags {
+        engine: Some(name),
+        ..Flags::default()
+    };
+    let got = windows(&Flags::default());
+    assert_eq!(
+        (got.context, got.compact_at),
+        (Some(131_072), CompactAt::Percent(60)),
+        "the file's default engine"
+    );
+    let got = windows(&named("small"));
+    assert_eq!(
+        (got.context, got.compact_at),
+        (Some(8_192), CompactAt::DEFAULT),
+        "another engine's own window, and the default share where it names none: the first engine's 60 is not borrowed"
+    );
+    let got = windows(&named("manual"));
+    assert_eq!(
+        (got.context, got.compact_at),
+        (None, CompactAt::Off),
+        "off with no window"
+    );
+    let got = windows(&named("plain"));
+    assert_eq!(
+        (got.context, got.compact_at),
+        (None, CompactAt::DEFAULT),
+        "an engine that says nothing has no window to share; the default share is inert there"
+    );
+    let by_hand = windows(&Flags {
+        endpoint: Some("http://127.0.0.1:9"),
+        ..Flags::default()
+    });
+    assert_eq!(
+        by_hand.context, None,
+        "an address given by hand names no engine, so no window: the default engine's is not carried over"
+    );
+}

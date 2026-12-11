@@ -257,6 +257,7 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
             | Effect::Notice(_)
             | Effect::ListSessions
             | Effect::ListMcp
+            | Effect::Compact
             | Effect::NewSession => {
                 out.write_all(b"\x07")?;
                 Vec::new()

@@ -9,6 +9,7 @@ use tongs_core::engine::{CallId, ToolName};
 use tongs_core::entry::HeadName;
 use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, RunStart, Wait};
 use tongs_core::ids::{EntryId, SessionId};
+use tongs_core::outcome::Usage;
 use tongs_core::run::Price;
 use tongs_core::tools::{Allowance, Effect, Millis};
 use tongs_core::units::Tokens;
@@ -16,19 +17,19 @@ use tongs_core::units::Tokens;
 use crate::lines;
 
 /// Every `event` value a line can have, with the fields it carries: the schema `--help` prints.
-pub(crate) const EVENTS: [(&str, &str); 23] = [
+pub(crate) const EVENTS: [(&str, &str); 24] = [
     (
         "session",
         "session (the id), journal (the directory its journal is in); the command's own first line",
     ),
     (
         "run_started",
-        "how (prompt, resume), engine (backend, served_model, fingerprint)",
+        "how (prompt, resume, compaction), engine (backend, served_model, fingerprint)",
     ),
     ("turn_started", "turn (counted from 1 in the run)"),
     (
         "waiting",
-        "since (ms since the epoch), wait: {kind: request_sent, reread_estimate, first_token_limit_ms} or {kind: retry, attempt, after_ms, why} or {kind: approval, call} or {kind: tool, call}",
+        "since (ms since the epoch), wait: {kind: request_sent, reread_estimate, first_token_limit_ms} or {kind: summary} or {kind: retry, attempt, after_ms, why} or {kind: approval, call} or {kind: tool, call}",
     ),
     ("first_token", "waited_ms"),
     ("text_delta", "text"),
@@ -61,6 +62,10 @@ pub(crate) const EVENTS: [(&str, &str); 23] = [
         "call, tool, entry, outcome: {kind: output, exit, bytes, preview, took_ms} or {kind: failed, error, refusal, name, took_ms} or {kind: rejected, why, remembered} or {kind: cancelled, took_ms} or {kind: not_run}",
     ),
     ("repeat_blocked", "call, tool"),
+    (
+        "compacted",
+        "entry (the compaction header), summarized (the turns the summary covers), usage (as in turn_ended); the chat's /compact, never `tongs run`'s",
+    ),
     ("run_ended", "stop, turns"),
     ("run_failed", "refusal (the text after `tongs: `), name"),
     ("journal_repaired", "cut_bytes, calls: [{call, result}]"),
@@ -94,6 +99,7 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
         Event::CallStarted { .. } => "call_started",
         Event::CallFinished { .. } => "call_finished",
         Event::RepeatBlocked { .. } => "repeat_blocked",
+        Event::Compacted { .. } => "compacted",
         Event::RunEnded { .. } => "run_ended",
         Event::RunFailed { .. } => "run_failed",
         Event::JournalRepaired { .. } => "journal_repaired",
@@ -128,6 +134,7 @@ fn wait_json(wait: &Wait) -> Value {
             "after_ms": after.get(),
             "why": why.text(),
         }),
+        Wait::Summary => json!({"kind": "summary"}),
         Wait::Approval { call } => json!({"kind": "approval", "call": call.as_str()}),
         Wait::Tool { call } => json!({"kind": "tool", "call": call.as_str()}),
     }
@@ -288,15 +295,27 @@ fn finished_json(
     })
 }
 
+/// The word a run's start is logged as.
+const fn how_word(how: RunStart) -> &'static str {
+    match how {
+        RunStart::Prompt => "prompt",
+        RunStart::Resume => "resume",
+        RunStart::Compaction => "compaction",
+    }
+}
+
+/// The JSON of a compaction: the entry that holds the summary, how many turns it stands for, and the summary request's counts.
+fn compacted_json(name: &str, entry: &EntryId, summarized: u32, usage: &Usage) -> Value {
+    json!({"event": name, "entry": entry.to_string(), "summarized": summarized, "usage": value_of(usage)})
+}
+
 /// The JSON of an event.
 pub(crate) fn json(event: &Event) -> Value {
     let name = kind(event);
     match event {
-        Event::RunStarted { how, engine } => json!({
-            "event": name,
-            "how": match how { RunStart::Prompt => "prompt", RunStart::Resume => "resume" },
-            "engine": value_of(engine),
-        }),
+        Event::RunStarted { how, engine } => {
+            json!({"event": name, "how": how_word(*how), "engine": value_of(engine)})
+        }
         Event::TurnStarted { turn } => json!({"event": name, "turn": turn}),
         Event::Waiting { wait, since } => {
             json!({"event": name, "since": since.get(), "wait": wait_json(wait)})
@@ -377,6 +396,11 @@ pub(crate) fn json(event: &Event) -> Value {
         Event::RepeatBlocked { call, tool } => {
             json!({"event": name, "call": call.as_str(), "tool": tool.as_str()})
         }
+        Event::Compacted {
+            entry,
+            summarized,
+            usage,
+        } => compacted_json(name, entry, *summarized, usage),
         Event::RunEnded { stop, turns } => {
             json!({"event": name, "stop": stop.name(), "turns": turns})
         }

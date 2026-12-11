@@ -1011,6 +1011,8 @@ reuse live-append:1
 exclusive true
 key_env -
 key_env_status -
+context -
+compact_at 75
 theme dark
 reduced_motion false
 reduced_motion_source -

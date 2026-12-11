@@ -55,6 +55,17 @@
 //! after the session was dropped. A `started` entry is the only record that an effect may have begun: a call it
 //! names is settled `interrupted`, and no call is ever run again by tongs (D5).
 //!
+//! # Compaction (design §8)
+//!
+//! [`Session::compact`] is a run with no model turn. With the session between turns (its path ends in an answer
+//! without calls) and two turns or more in what the projection sends, it asks the session's engine for a summary: the
+//! projection and one user message, [`crate::compaction::INSTRUCTION`], sent as a [`crate::events::Wait::Summary`] that
+//! does not stream. An answer with text and no calls that ended on its own is written as one `header` entry with
+//! `why: compaction`, synced, and the run ends [`Stop::Compacted`]. A request that fails, is refused as too long, is
+//! answered with a call or with no text, or is cut at its length limit is a named error ([`RunError::SummaryFailed`],
+//! [`RunError::SummaryTooLong`], [`RunError::SummaryCalled`], [`RunError::SummaryEmpty`], [`RunError::SummaryCut`]); a
+//! token that fires ends it [`Stop::Cancelled`]. None of them writes an entry, so the session stands as it did.
+//!
 //! # Retries (design §6.3)
 //!
 //! A refused attempt is sent again when no stream began: [`crate::engine::EngineError::Connect`], or `Http` 502,
@@ -69,6 +80,7 @@
 //! tool, else after one context note, a user entry. A second in a row is [`RunError::Unreadable`] (design §6.3).
 
 mod calls;
+mod compact;
 mod error;
 mod harness;
 mod input;

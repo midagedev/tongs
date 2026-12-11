@@ -18,12 +18,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Origin};
+use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Origin, Why};
 use tongs_core::events::Event;
 use tongs_core::ids::{EntryId, SessionId};
+use tongs_core::outcome::Reused;
 use tongs_core::run::{Price, Session, SessionError};
 use tongs_core::tree::{Node, Tree, TreeView};
-use tongs_core::units::Millis;
+use tongs_core::units::{Millis, Tokens as CoreTokens};
 use tongs_tui::{Held, NodeId, Price as TreePrice, Tokens, TreeNode, TreeSnapshot, UiEvent};
 
 use super::restore::{Replay, replay_entries};
@@ -113,7 +114,7 @@ pub(crate) struct Refreshed {
     pub(crate) card: Option<UiEvent>,
     /// The session's title; empty until it has one.
     pub(crate) title: String,
-    /// The tokens of the active path, where a count covers it.
+    /// The last request's prompt on the active path, as the engine counted it ([`last_prompt`]); `None` where none did.
     pub(crate) used: Option<Tokens>,
 }
 
@@ -132,11 +133,34 @@ pub(crate) fn refreshed(
         tip,
         card: card.then(|| resume_card(view, prices)),
         title: view.card().title.clone(),
-        used: tip
-            .and_then(|tip| view.node(tip))
-            .and_then(|node| node.tokens)
-            .map(|tokens| Tokens(tokens.get())),
+        used: last_prompt(&view.tree().path()).map(|tokens| Tokens(tokens.get())),
     }
+}
+
+/// The prompt of the last request on `path` (root first), as the engine counted it: the nearest answer back from the tip
+/// that reported one. Never the prompt and the completion together (a template may leave an answer's reasoning out of the
+/// next request, so their sum would count tokens that are not sent), and never an estimate: `None` when the last answer
+/// reported no count, when the path has no answer, and when a compaction comes first walking back from the tip, since what
+/// is sent now is the summary and the kept turn, not what that request read.
+pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<CoreTokens> {
+    path.iter().rev().find_map(|entry| match &entry.body {
+        EntryBody::Assistant(answer) => Some(match answer.usage.reused {
+            Reused::Reported { prompt, .. } => Some(prompt),
+            Reused::NotReported => None,
+        }),
+        EntryBody::Header(header) => match header.why {
+            Why::Compaction(_) => Some(None),
+            Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
+        },
+        EntryBody::User(_)
+        | EntryBody::Tool(_)
+        | EntryBody::Partial(_)
+        | EntryBody::Refused(_)
+        | EntryBody::Head(_)
+        | EntryBody::Started(_)
+        | EntryBody::Fact(_)
+        | EntryBody::Policy(_) => None,
+    })?
 }
 
 /// The UI's price of a move: what it reads again at most (all of the prompt with no floor), and that in seconds when

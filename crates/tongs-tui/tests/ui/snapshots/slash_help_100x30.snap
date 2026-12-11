@@ -11,6 +11,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   /tree          the conversation's tree; Enter goes to a node (Ctrl-T)
   /new           a new session in this folder, here; this one stays saved
   /edit          write the message in your editor (Ctrl-G)
+  /compact       summarize the conversation so far to free context
   /model [NAME]  the model and engine in use; another one starts a new chat
   /mcp           the MCP servers of the config file and how each started
   /quit          leave the chat (Ctrl-D)
@@ -27,10 +28,9 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 
 
-
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ›
-  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions                    qwen3.8-27b q4 · 44k/131k ctx · parser
+  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions              qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
 --
 cursor (2, 28)
 
@@ -46,13 +46,14 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  7: [17..71) ash
  8: [17..73) ash
  9: [17..58) ash
-10: [17..75) ash
-11: [17..72) ash
-12: [17..40) ash
-13: [17..58) ash
+10: [17..66) ash
+11: [17..75) ash
+12: [17..72) ash
+13: [17..40) ash
+14: [17..58) ash
 27: [0..100) faint
 28: [0..2) accent+bold
-29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [62..76) ash [76..79) faint [82..83) faint [83..91) ash [91..94) faint [94..100) ash
+29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -66,10 +67,11 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  7: [17..71) ash
  8: [17..73) ash
  9: [17..58) ash
-10: [17..75) ash
-11: [17..72) ash
-12: [17..40) ash
-13: [17..58) ash
+10: [17..66) ash
+11: [17..75) ash
+12: [17..72) ash
+13: [17..40) ash
+14: [17..58) ash
 27: [0..100) faint
 28: [0..2) accent+bold
-29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [62..76) ash [76..79) faint [82..83) faint [83..91) ash [91..94) faint [94..100) ash
+29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash

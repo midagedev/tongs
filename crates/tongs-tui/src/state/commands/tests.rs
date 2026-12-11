@@ -158,7 +158,11 @@ fn sessions_and_tree_are_what_their_keys_are() {
 
 #[test]
 fn a_command_that_needs_the_chat_idle_is_refused_by_name_while_a_turn_runs() {
-    for (line, name) in [("/sessions", "sessions"), ("/new", "new")] {
+    for (line, name) in [
+        ("/sessions", "sessions"),
+        ("/new", "new"),
+        ("/compact", "compact"),
+    ] {
         let mut s = opened_state(100, 24);
         run_line(&mut s, "go");
         committed(&mut s);
@@ -598,7 +602,8 @@ fn a_bare_slash_lists_every_name_and_tab_chooses_none_of_them() {
     let mut s = opened_state(100, 24);
     type_text(&mut s, "/");
     assert!(
-        hint_row(&s).starts_with("  /help  /sessions  /tree  /new  /edit  /model  /mcp  /quit"),
+        hint_row(&s)
+            .starts_with("  /help  /sessions  /tree  /new  /edit  /compact  /model  /mcp  /quit"),
         "every command, in the table's order: {:?}",
         hint_row(&s)
     );

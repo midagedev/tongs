@@ -20,8 +20,9 @@ use self::lent::{Lent, Put};
 use self::window::Window;
 use crate::approval::{Approval, Arm, CardView};
 use crate::cards::{
-    ForkNote, MoveRead, SPLASH_COLS, Took, ToolEnd, fork_rows, header, move_read_row, prompt_echo,
-    reasoning_done, refusal_rows, resume_card, splash, stopped_line, switched_line, tool_done,
+    ForkNote, MoveRead, SPLASH_COLS, Took, ToolEnd, compaction_rows, fork_rows, header,
+    move_read_row, prompt_echo, reasoning_done, refusal_rows, resume_card, splash, stopped_line,
+    switched_line, tool_done,
 };
 use crate::composer::{Composer, KeyUse, Outcome, is_interrupt_key, key_use, opens_editor};
 use crate::esc::Keys;
@@ -901,6 +902,20 @@ impl State {
         }
     }
 
+    /// The conversation was compacted: one rule in the transcript, below every row it already holds, and the figures of
+    /// the history it replaced go. The context the status line showed was the last request's prompt, which is no longer
+    /// what is sent, and the last turn's warmth says nothing of the next request, which reads the summary and the kept
+    /// turn cold: both come back from the next request's own counts.
+    fn compacted(&mut self, turns: u32, summary: Option<Tokens>, read: Option<Tokens>) {
+        self.flush_reasoning();
+        self.flush_stream();
+        let mut lines = compaction_rows(turns, summary, read, self.cols, self.palette);
+        lines.push(Line::new());
+        self.push_spaced(lines);
+        self.context = None;
+        self.last_usage = None;
+    }
+
     /// What a move's first request re-read: a running turn holds it for the row under its meter; outside a turn the
     /// row is drawn at once.
     fn move_read(&mut self, read: MoveRead) {
@@ -1074,6 +1089,15 @@ impl State {
                 self.chosen = chosen;
             }
             UiEvent::Context { used, window } => self.context = Some((used, window)),
+            UiEvent::ContextUnknown => {
+                self.context = None;
+                self.last_usage = None;
+            }
+            UiEvent::Compacted {
+                turns,
+                summary,
+                read,
+            } => self.compacted(turns, summary, read),
             UiEvent::SessionTitled { title } => self.title = Some(title),
             UiEvent::Forked {
                 from_turn,
@@ -3056,7 +3080,7 @@ mod tests {
             },
         );
         assert!(
-            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx"),
+            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%)"),
             "{:?}",
             hint(&s)
         );
@@ -3065,7 +3089,7 @@ mod tests {
         request(&mut s, Some(30_000), Some(14_000), Some(UiVerdict::Met));
         ended(&mut s, Stop::Done);
         assert!(
-            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx · 68% warm"),
+            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm"),
             "{:?}",
             hint(&s)
         );
@@ -3076,7 +3100,7 @@ mod tests {
             },
         );
         assert!(
-            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx · 68% warm · fix parser"),
+            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm · fix parser"),
             "the session's title last: {:?}",
             hint(&s)
         );
@@ -3088,7 +3112,7 @@ mod tests {
         );
         s.cols = 200;
         assert!(
-            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx · 68% warm"),
+            hint(&s).ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm"),
             "a title over the status line's budget is left out, never cut mid-word, however wide the row: {:?}",
             hint(&s)
         );
@@ -3102,13 +3126,19 @@ mod tests {
         s.cols = 80;
         let row = hint(&s);
         assert!(
-            row.ends_with("qwen3.8-27b · 44k/131k ctx · 68% warm") && !row.contains("^O"),
+            row.ends_with("qwen3.8-27b · 44k/131k ctx (33%) · 68% warm") && !row.contains("^O"),
             "the status keeps its room before the last keys do: {row:?}"
         );
+        // RE-PIN(2026-12-11, the lead's decision 2 of the compaction round): the meter yields to the model name, where the
+        // pin above made the model go first ("narrower, the model goes first": `  44k/131k ctx · 68% warm`). The
+        // derivation: at 50 columns the keys' left side takes 20 cells (`  ⏎ send  ⇧⏎ newline`), leaving 30 for the status
+        // line. `qwen3.8-27b · 44k/131k ctx (33%) · 68% warm` is 43 cells, `… · 44k ctx (33%) · …` 39 and
+        // `… · 44k ctx · …` 32: none is within 30, and `qwen3.8-27b · 68% warm` (22) does, so the meter goes whole and the model
+        // stays. (FAIL-first: with the old order of forms this line reads `44k/131k ctx · 68% warm` and the assertion fails.)
         s.cols = 50;
         assert!(
-            hint(&s).ends_with("  44k/131k ctx · 68% warm"),
-            "narrower, the model goes first: {:?}",
+            hint(&s).ends_with("  qwen3.8-27b · 68% warm"),
+            "narrower, the meter goes before the model: {:?}",
             hint(&s)
         );
     }
@@ -4669,6 +4699,7 @@ mod tests {
         assert!(!s.sends(enter), "with the tree up, Enter is the tree's");
     }
 
+    mod compaction;
     mod editor;
     mod leftover;
     mod mcp;

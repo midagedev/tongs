@@ -331,10 +331,29 @@ fn hint_pairs(state: &State) -> Cow<'static, [(&'static str, &'static str)]> {
     }
 }
 
+/// How much of the context's gauge a form of the status line shows: the window and its share, the share, or the
+/// count alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Meter {
+    /// `44k/131k ctx (33%)`: the count, the window and the share (the window and the share only where the engine's
+    /// config entry names the window).
+    Whole,
+    /// `44k ctx (33%)`: the count and the share.
+    Share,
+    /// `44k ctx`.
+    Count,
+}
+
 /// The status line at the right of the hint row, longest form first: the served model, how much of the context
-/// window is in use, how much of the last run was warm and the session's title (`qwen3.8-27b · 44k/128k ctx · 68%
-/// warm · fix parser`). Each piece shows only when the core gave it; narrower forms drop the title, then the model,
-/// then the window, then the context.
+/// window the last request filled, how much of the last run was warm and the session's title (`qwen3.8-27b ·
+/// 44k/131k ctx (33%) · 68% warm · fix parser`). Each piece shows only when the core gave it. The context is the last
+/// request's prompt as the engine counted it, so it shows nothing before a request reports, and after a compaction
+/// until the next one does; its window and share show only where the config names the window.
+///
+/// Longest first: the four pieces; without the title; the count with its share but not the window; the count alone;
+/// then the model and the warmth with no count, the count and the warmth with no model, and the warmth. The meter yields
+/// to the model name (the lead's rule of 2026-12-11): a form that shows the meter without the model comes only after
+/// every form that shows the model, so the row has the meter without the model only where no form with the model fits.
 fn gauge_forms(state: &State) -> Vec<(Line, bool)> {
     let palette = state.palette;
     let warm = state.last_usage.as_ref().map(|reuse| {
@@ -358,14 +377,24 @@ fn gauge_forms(state: &State) -> Vec<(Line, bool)> {
             )
         })
     });
-    let ctx = |with_window: bool| {
+    let ctx = |meter: Meter| {
         context.map(|(used, window)| {
             let mut line = Line::styled(&format_tokens(used), palette.style(Role::Text));
-            if with_window && let Some(window) = window {
+            if meter == Meter::Whole
+                && let Some(window) = window
+            {
                 line.push_text("/", palette.style(Role::Faint));
                 line.push_text(&format_tokens(window), palette.style(Role::Dim));
             }
             line.push_text(" ctx", palette.style(Role::Dim));
+            if meter != Meter::Count
+                && let Some(window) = window
+            {
+                line.push_text(
+                    &format!(" ({}%)", share_of(used.0, window.0)),
+                    palette.style(Role::Dim),
+                );
+            }
             line
         })
     };
@@ -393,18 +422,37 @@ fn gauge_forms(state: &State) -> Vec<(Line, bool)> {
     // The title is the least of it: it shows only beside every key.
     let mut forms = Vec::new();
     if title.is_some() {
-        let all = join(vec![model.clone(), ctx(true), warm.clone(), title]);
+        let all = join(vec![model.clone(), ctx(Meter::Whole), warm.clone(), title]);
         forms.push((all, true));
     }
     forms.extend([
-        (join(vec![model, ctx(true), warm.clone()]), false),
-        (join(vec![ctx(true), warm.clone()]), false),
-        (join(vec![ctx(false), warm.clone()]), false),
+        (
+            join(vec![model.clone(), ctx(Meter::Whole), warm.clone()]),
+            false,
+        ),
+        (
+            join(vec![model.clone(), ctx(Meter::Share), warm.clone()]),
+            false,
+        ),
+        (
+            join(vec![model.clone(), ctx(Meter::Count), warm.clone()]),
+            false,
+        ),
+        // The meter is gone and the model stays.
+        (join(vec![model, warm.clone()]), false),
+        // Not even the model with the warmth fits: a meter that fits goes before the warmth, for the model had its turn.
+        (join(vec![ctx(Meter::Count), warm.clone()]), false),
         (join(vec![warm]), false),
     ]);
     forms.retain(|(form, _)| !form.is_empty());
     forms.dedup_by(|(b, _), (a, _)| a == b);
     forms
+}
+
+/// The share of `window` that `used` is, in whole percent, rounded down: never 100 while the window has room. A window
+/// of zero tokens has no share, and `0` is what the arithmetic gives it.
+fn share_of(used: u64, window: u64) -> u64 {
+    used.saturating_mul(100).checked_div(window).unwrap_or(0)
 }
 
 /// The hint row's left side while the composer is a `/` and letters: what the commands offer, in the forms

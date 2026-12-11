@@ -315,10 +315,18 @@ fn of_run(error: &RunError) -> Exit {
         RunError::NothingToResume { .. } | RunError::ContextFull { .. } => Exit::BadScript,
         RunError::Unreadable { .. } => Exit::Protocol,
         // `tongs run` has no approver, and a name the run writes breaking its rule is a build defect (the core's own
-        // words): none is the user's to fix.
-        RunError::Busy { .. } | RunError::ApprovalTransport { .. } | RunError::Name(_) => {
-            Exit::Internal
-        }
+        // words): none is the user's to fix. It never compacts either (the chat's `/compact` does), so no compaction's
+        // refusal reaches here.
+        RunError::Busy { .. }
+        | RunError::ApprovalTransport { .. }
+        | RunError::Name(_)
+        | RunError::NothingToCompact { .. }
+        | RunError::NotBetweenTurns { .. }
+        | RunError::SummaryFailed { .. }
+        | RunError::SummaryTooLong { .. }
+        | RunError::SummaryCalled { .. }
+        | RunError::SummaryEmpty
+        | RunError::SummaryCut => Exit::Internal,
     }
 }
 

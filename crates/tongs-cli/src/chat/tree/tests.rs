@@ -7,13 +7,14 @@ use std::sync::Arc;
 
 use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
 use tongs_core::engine::{CancellationToken, Engine};
-use tongs_core::entry::HeadName;
+use tongs_core::entry::{EntryBody, HeadName};
 use tongs_core::facts::{EngineFacts, Tenancy};
 use tongs_core::ids::RandomIds;
+use tongs_core::outcome::Reused;
 use tongs_core::run::{Harness, HarnessConfig, Session, SessionSpec, UserInput};
 use tongs_core::store::{DirStore, Holder};
 use tongs_fake::{FakeServer, Profile, Reply};
-use tongs_tui::{Held, Msg, Price, UiEvent};
+use tongs_tui::{Held, Msg, Price, Tokens, UiEvent};
 
 use super::{
     Moved, Target, elsewhere, held_by_price, refreshed, reopened_held, resume_card, shown,
@@ -517,4 +518,110 @@ async fn a_reopened_session_of_no_turns_has_a_picture_and_a_card_that_read_one_p
             "{name}: the picture holds what the card's price says, with no turns as with two"
         );
     }
+}
+
+/// The prompt and the completion the engine counted for the last answer on the view's active path.
+fn last_counts(view: &tongs_core::tree::TreeView) -> (u64, u64) {
+    let path = view.tree().path();
+    let answer = path
+        .iter()
+        .rev()
+        .find_map(|entry| {
+            if let EntryBody::Assistant(answer) = &entry.body {
+                Some(answer)
+            } else {
+                None
+            }
+        })
+        .expect("the path has an answer");
+    let Reused::Reported { prompt, .. } = answer.usage.reused else {
+        panic!("the fake reports its counts");
+    };
+    (
+        prompt.get(),
+        answer
+            .usage
+            .completion
+            .map_or(0, tongs_core::units::Tokens::get),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_context_in_use_is_the_last_requests_prompt_alone_and_nothing_after_a_compaction_until_one_reports()
+ {
+    let dir = Dir::new("meter");
+    let (session, _fake) =
+        two_turns(&dir, Some("live-append:1"), &["The summary.", "Third."]).await;
+    let view = session.tree().unwrap();
+    let (prompt, completion) = last_counts(&view);
+    assert!(
+        completion > 0,
+        "the test needs an answer with a completion, or it cannot tell the prompt from the sum"
+    );
+    let shown = refreshed(&view, &session.prices().unwrap(), None, false);
+    assert_eq!(
+        shown.used,
+        Some(Tokens(prompt)),
+        "the prompt of the last request as the engine counted it, not the prompt and the completion ({})",
+        prompt + completion
+    );
+    session
+        .compact(None, CancellationToken::new())
+        .await
+        .unwrap();
+    let view = session.tree().unwrap();
+    assert_eq!(
+        refreshed(&view, &session.prices().unwrap(), None, false).used,
+        None,
+        "right after a compaction what is sent is the summary and the kept turn: no request has counted it"
+    );
+    session
+        .prompt(UserInput::typed("three"), CancellationToken::new())
+        .await
+        .unwrap();
+    let view = session.tree().unwrap();
+    let (prompt, _) = last_counts(&view);
+    assert_eq!(
+        refreshed(&view, &session.prices().unwrap(), None, false).used,
+        Some(Tokens(prompt)),
+        "the next request's own count, which is of the compacted history"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_from_before_the_compaction_has_its_own_count_and_the_compacted_one_has_none() {
+    let dir = Dir::new("meter-branch");
+    let (session, _fake) = two_turns(&dir, Some("live-append:1"), &["The summary."]).await;
+    session
+        .compact(None, CancellationToken::new())
+        .await
+        .unwrap();
+    let view = session.tree().unwrap();
+    let first_answer = view
+        .nodes()
+        .iter()
+        .find(|node| node.label == "First.")
+        .unwrap()
+        .id;
+    session
+        .branch(first_answer, HeadName::new("before").unwrap())
+        .await
+        .unwrap();
+    let view = session.tree().unwrap();
+    let (prompt, _) = last_counts(&view);
+    assert_eq!(
+        refreshed(&view, &session.prices().unwrap(), None, false).used,
+        Some(Tokens(prompt)),
+        "a branch cut before the compaction sends its own whole history, which the first request counted"
+    );
+    session
+        .switch(&HeadName::new("main").unwrap())
+        .await
+        .unwrap();
+    let view = session.tree().unwrap();
+    assert_eq!(
+        refreshed(&view, &session.prices().unwrap(), None, false).used,
+        None,
+        "and the compacted branch has none until a request counts it"
+    );
 }

@@ -12,7 +12,7 @@ Size: S is a day or less, M a few days, L a project.
 | Config file | user and project settings file | 7 | partial (a user file; no project file) | M |
 | Project instruction file | repo file the agent reads first (AGENTS.md, CLAUDE.md, GEMINI.md, CONVENTIONS.md) | 7 | yes (AGENTS.md only, a new session's system text) | - |
 | Switch model mid-session | change model without leaving the chat | 7 | no | S |
-| Compaction | summarize old history to free context | 7 | no | L |
+| Compaction | summarize old history to free context | 7 | yes (`/compact`, and by itself between turns when the engine's `context` is named in the config file; the status line shows the last prompt's count; not in `tongs run`) | - |
 | Resume a session | reopen an earlier session | 7 | yes (a session belongs to the folder it was started in; `--here` opens another's) | - |
 | External editor for the prompt | open `$EDITOR` for a long prompt | 7 | yes (`Ctrl-G` or `/edit`: `$VISUAL`, then `$EDITOR`; the saved text comes back to the composer and is sent only by Enter) | - |
 | One-shot headless prompt | run one prompt, print, exit | 7 | yes (`tongs run -p`) | - |

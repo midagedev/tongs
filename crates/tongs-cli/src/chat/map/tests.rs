@@ -1003,3 +1003,157 @@ fn the_streamed_arguments_of_a_call_that_was_never_planned_go_when_the_run_ends_
         );
     }
 }
+
+/// The events of one compaction run, as the core sends them.
+fn compaction_run(entry_byte: u8, usage: Usage) -> Vec<Event> {
+    vec![
+        compaction_started(),
+        Event::Waiting {
+            wait: Wait::Summary,
+            since: UnixMillis::new(999_000),
+        },
+        Event::Compacted {
+            entry: tongs_core::ids::EntryId::from_bytes([entry_byte; 16]),
+            summarized: 9,
+            usage,
+        },
+        Event::RunEnded {
+            stop: Stop::Compacted,
+            turns: 0,
+        },
+    ]
+}
+
+fn compaction_started() -> Event {
+    Event::RunStarted {
+        how: tongs_core::events::RunStart::Compaction,
+        engine: tongs_core::engine::EngineId {
+            backend: "llama.cpp".to_owned(),
+            served_model: tongs_core::engine::ModelName::new("m"),
+            fingerprint: "ab".repeat(32),
+        },
+    }
+}
+
+#[test]
+fn a_compaction_run_is_a_wait_for_the_summary_one_row_and_an_ended_turn() {
+    let mut mapper = Mapper::new(None);
+    let usage = Usage {
+        reused: Reused::Reported {
+            prompt: CoreTokens::new(84_000),
+            cached: CoreTokens::new(80_000),
+        },
+        completion: Some(CoreTokens::new(1_200)),
+    };
+    let rows = mapped(&mut mapper, compaction_run(1, usage));
+    assert_eq!(
+        rows,
+        [
+            UiEvent::Wait {
+                kind: WaitKind::Summary,
+                since: Mono(9_000),
+            },
+            UiEvent::Compacted {
+                turns: 9,
+                summary: Some(Tokens(1_200)),
+                read: Some(Tokens(84_000)),
+            },
+            UiEvent::TurnEnded { stop: UiStop::Done },
+        ],
+        "the wait names the summary, the row carries the engine's counts (the answer's tokens and the prompt it read), and \
+         the turn the UI showed ends as a turn's does"
+    );
+    let unreported = Usage {
+        reused: Reused::NotReported,
+        completion: None,
+    };
+    let rows = mapped(&mut Mapper::new(None), compaction_run(2, unreported));
+    assert!(
+        rows.contains(&UiEvent::Compacted {
+            turns: 9,
+            summary: None,
+            read: None,
+        }),
+        "counts the engine did not report are None, never a zero: {rows:?}"
+    );
+}
+
+#[test]
+fn a_compaction_the_person_stopped_says_nothing_was_changed_and_a_turn_stopped_still_ends_calm() {
+    let mut mapper = Mapper::new(None);
+    map(&mut mapper, &compaction_started());
+    let stopped = map(
+        &mut mapper,
+        &Event::RunEnded {
+            stop: Stop::Cancelled,
+            turns: 0,
+        },
+    );
+    assert_eq!(
+        stopped,
+        [refusal(
+            "compaction_stopped: the summary request was stopped",
+            "nothing was changed; /compact asks again"
+        )],
+        "a stopped compaction is a row that says what became of it, not the calm stop mark of a stopped answer"
+    );
+    let calm = || {
+        [UiEvent::TurnEnded {
+            stop: UiStop::Cancelled,
+        }]
+    };
+    let cancelled_turn = Event::RunEnded {
+        stop: Stop::Cancelled,
+        turns: 1,
+    };
+    // The next run is the turn it was: the mapper forgets the compaction when its run ends.
+    assert_eq!(
+        map(&mut mapper, &cancelled_turn),
+        calm(),
+        "a stopped turn after it is the calm stop mark again"
+    );
+    // A compaction that failed leaves the mapper ready for the next turn too.
+    map(&mut mapper, &compaction_started());
+    let failed = map(
+        &mut mapper,
+        &Event::RunFailed {
+            refusal: Refusal::of(
+                &"summary_empty: the model answered the summary request with no text — nothing was changed; send /compact again, or try another model",
+            ),
+        },
+    );
+    assert_eq!(
+        failed,
+        [refusal(
+            "summary_empty: the model answered the summary request with no text",
+            "nothing was changed; send /compact again, or try another model"
+        )],
+        "a failed summary is the core's own named refusal"
+    );
+    assert_eq!(
+        map(&mut mapper, &cancelled_turn),
+        calm(),
+        "and a turn stopped after the failure is not taken for a compaction"
+    );
+}
+
+#[test]
+fn a_full_context_names_compact_as_the_next_step_in_the_chat() {
+    let mut mapper = Mapper::new(None);
+    let rows = map(
+        &mut mapper,
+        &Event::RunFailed {
+            refusal: Refusal::of(
+                &"context_full: the engine refused the request as too long for its context: 9000 > 8192 — compact, or branch earlier",
+            ),
+        },
+    );
+    assert_eq!(
+        rows,
+        [refusal(
+            "context_full: the engine refused the request as too long for its context: 9000 > 8192",
+            "/compact, or branch earlier"
+        )],
+        "the chat has the command the core's words (which serve `tongs run` too) cannot name"
+    );
+}

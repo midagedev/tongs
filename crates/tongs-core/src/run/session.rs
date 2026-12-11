@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use super::compact;
 use super::error::{RunError, SessionError};
 use super::harness::{Limits, ToolSeat};
 use super::input::{RunEnd, UserInput};
@@ -17,6 +18,7 @@ use super::timer::Timer;
 use super::tools::SessionTools;
 use super::turn::{self, Ctx};
 use crate::clock::Clock;
+use crate::compaction;
 use crate::engine::{CancellationToken, Engine, EngineId};
 use crate::entry::{Entry, EntryBody, HeadEntry, HeadName, HeaderEntry, Kind};
 use crate::events::{Channel, Event, EventStream, Refusal, RunStart};
@@ -383,6 +385,75 @@ impl Session {
     /// As [`Session::prompt`]'s.
     pub async fn resume_run(&self, cancel: CancellationToken) -> Result<RunEnd, RunError> {
         self.run(RunStart::Resume, None, &cancel).await
+    }
+
+    /// Asks the session's engine for a summary of the conversation and, when it answers with one, appends one `header`
+    /// entry with `why: compaction` at the active path's end (design §8): from then on the request sends the system
+    /// text, the summary and the entries from the kept turn on, and the journal keeps every earlier entry. `limit` bounds
+    /// the summary's `max_tokens` when set (the smaller of it and the session's own).
+    ///
+    /// The kept turn is the last one, whole ([`crate::compaction::cut`]), so no call is parted from its result. The
+    /// request is a run of no model turn: [`Event::RunStarted`] with [`RunStart::Compaction`], a
+    /// [`crate::events::Wait::Summary`], [`Event::Compacted`], then [`Event::RunEnded`] with [`super::Stop::Compacted`].
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::Busy`] while another run is on; [`RunError::NothingToCompact`] and [`RunError::NotBetweenTurns`]
+    /// before anything is sent; [`RunError::SummaryFailed`], [`RunError::SummaryTooLong`],
+    /// [`RunError::SummaryCalled`], [`RunError::SummaryEmpty`] and [`RunError::SummaryCut`] when the summary request
+    /// gives no summary (nothing is written); [`RunError::Journal`] when the journal fails.
+    ///
+    /// # Cancel safety
+    ///
+    /// When `cancel` fires the run ends [`super::Stop::Cancelled`] and nothing is written. Dropped at an await, nothing is
+    /// written but what a write in flight leaves (whole, torn or absent); the session's next call repairs the journal
+    /// as it does after any dropped run.
+    pub async fn compact(
+        &self,
+        limit: Option<Tokens>,
+        cancel: CancellationToken,
+    ) -> Result<RunEnd, RunError> {
+        let session = self.inner.id;
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| RunError::Busy { session })?;
+        let seats = self.inner.seats.as_ref();
+        self.settle_interrupted(&mut state).await?;
+        let path = state.projection.path();
+        let Some(cut) = compaction::cut(path) else {
+            return Err(RunError::NothingToCompact { session });
+        };
+        // The compaction header goes where a prompt would: after an answer that made no call, which ended its turn.
+        if let Some(last) = path.last()
+            && !matches!(&last.body, EntryBody::Assistant(answer) if answer.answer.calls.is_empty())
+        {
+            return Err(RunError::NotBetweenTurns {
+                session,
+                last: last.kind(),
+            });
+        }
+        self.inner.events.send(Event::RunStarted {
+            how: RunStart::Compaction,
+            engine: state.engine.id().clone(),
+        });
+        let ctx = Ctx {
+            seats,
+            events: &self.inner.events,
+        };
+        let result = compact::drive(&mut state, &ctx, cut, limit, &cancel).await;
+        drop(state);
+        self.inner.events.send(match &result {
+            Ok(end) => Event::RunEnded {
+                stop: end.stop,
+                turns: end.turns,
+            },
+            Err(error) => Event::RunFailed {
+                refusal: Refusal::of(error),
+            },
+        });
+        result
     }
 
     /// Makes head `name` at entry `at` and makes it active (design §6.1): the next prompt or resume runs from `at`.

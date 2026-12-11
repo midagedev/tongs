@@ -171,6 +171,7 @@ pub(crate) fn wait_what(awaited: Awaited<'_>) -> String {
         }
         Awaited::Core(WaitKind::Tool { name }) => format!("tool {name}"),
         Awaited::Core(WaitKind::Retry { attempt }) => format!("retry, attempt {attempt}"),
+        Awaited::Core(WaitKind::Summary) => "summary".to_owned(),
         Awaited::Decision(Shown::OnCard) => "approval".to_owned(),
         Awaited::Decision(Shown::Here(what)) => format!("approval ({what})"),
     }
@@ -183,6 +184,7 @@ const fn wait_short(awaited: Awaited<'_>) -> &'static str {
         Awaited::Core(WaitKind::Engine { .. }) => "engine",
         Awaited::Core(WaitKind::Tool { .. }) => "tool",
         Awaited::Core(WaitKind::Retry { .. }) => "retry",
+        Awaited::Core(WaitKind::Summary) => "summary",
         Awaited::Decision(Shown::OnCard | Shown::Here(_)) => "approval",
     }
 }

@@ -27,6 +27,11 @@ tongs
     write the
     message in your
     editor (Ctrl-G)
+  /compact
+    summarize the
+    conversation so
+    far to free
+    context
   /model [NAME]
     the model and
     engine in use;

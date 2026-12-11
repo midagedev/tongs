@@ -279,6 +279,57 @@ pub(crate) fn fork_rows(from_turn: u32, note: ForkNote, width: u16, palette: Pal
     vec![rule.truncated(width), branch.truncated(width)]
 }
 
+/// The compaction rule, two rows: a faint rule with a mark where the earlier turns were folded, and under it what became
+/// of them. `──┴──────` then `  ╰─ compacted 9 turns · 1.2k summary · read 84k`. The counts are the engine's (the
+/// summary's tokens as it counted the answer, the prompt the summary request read); a count the engine did not report
+/// is left out, never made up. Both rows shrink in whole pieces, the reads first.
+pub(crate) fn compaction_rows(
+    turns: u32,
+    summary: Option<Tokens>,
+    read: Option<Tokens>,
+    width: u16,
+    palette: Palette,
+) -> Vec<Line> {
+    let span = usize::from(width.min(72));
+    let mut rule = Line::new();
+    if span >= 3 {
+        rule.push_text("──", palette.style(Role::Faint));
+        rule.push_text("┴", palette.style(Role::Accent).bold());
+        rule.push_text(&"─".repeat(span - 3), palette.style(Role::Faint));
+    } else {
+        rule.push_text("┴", palette.style(Role::Accent).bold());
+    }
+    let unit = if turns == 1 { "turn" } else { "turns" };
+    let words = format!("compacted {turns} {unit}");
+    let summary = summary.map(|tokens| format!("{} summary", format_tokens(tokens)));
+    let read = read.map(|tokens| format!("read {}", format_tokens(tokens)));
+    let forms = [
+        (words.clone(), summary.clone(), read),
+        (words.clone(), summary, None),
+        (words, None, None),
+        ("compacted".to_owned(), None, None),
+    ];
+    let lead = "  ╰─ ";
+    let size = |(words, summary, read): &(String, Option<String>, Option<String>)| {
+        display_width(lead)
+            + display_width(words)
+            + [summary, read]
+                .into_iter()
+                .flatten()
+                .map(|note| 3 + display_width(note))
+                .sum::<u16>()
+    };
+    let mut branch = Line::styled(lead, palette.style(Role::Accent).bold());
+    if let Some((words, summary, read)) = forms.iter().find(|form| size(form) <= width) {
+        branch.push_text(words, palette.style(Role::Accent).bold());
+        for note in [summary, read].into_iter().flatten() {
+            branch.push_text(" · ", palette.style(Role::Faint));
+            branch.push_text(note, palette.style(Role::Dim));
+        }
+    }
+    vec![rule.truncated(width), branch.truncated(width)]
+}
+
 /// The mark under an answer the turn did not finish: the words above it are what streamed, kept as they are. `cut`
 /// names what cut it short when it was not the person (`cut short after 3s · length limit · the answer above is
 /// partial`); calm either way, never an error's colour. `partial` is false when no answer text streamed, and the
@@ -653,6 +704,76 @@ mod tests {
 
     fn palette() -> Palette {
         Palette::new(Theme::Dark, Depth::TrueColor)
+    }
+
+    fn compaction_text(
+        turns: u32,
+        summary: Option<u64>,
+        read: Option<u64>,
+        width: u16,
+    ) -> Vec<String> {
+        compaction_rows(
+            turns,
+            summary.map(Tokens),
+            read.map(Tokens),
+            width,
+            palette(),
+        )
+        .iter()
+        .map(Line::plain)
+        .collect()
+    }
+
+    #[test]
+    fn the_compaction_rows_say_what_became_of_the_turns_and_shrink_in_whole_pieces() {
+        let rule = |width: usize| format!("──┴{}", "─".repeat(width - 3));
+        assert_eq!(
+            compaction_text(9, Some(1_200), Some(84_000), 100),
+            [
+                rule(72),
+                "  ╰─ compacted 9 turns · 1.2k summary · read 84k".to_owned()
+            ],
+            "the rule is at most 72 cells, whatever the width; the counts are the engine's"
+        );
+        assert_eq!(
+            compaction_text(1, Some(900), Some(84_000), 100)[1],
+            "  ╰─ compacted 1 turn · 900 summary · read 84k",
+            "one turn is not `1 turns`"
+        );
+        // A count the engine did not report is left out, never made up.
+        assert_eq!(
+            compaction_text(9, None, Some(84_000), 100)[1],
+            "  ╰─ compacted 9 turns · read 84k"
+        );
+        assert_eq!(
+            compaction_text(9, Some(1_200), None, 100)[1],
+            "  ╰─ compacted 9 turns · 1.2k summary"
+        );
+        assert_eq!(
+            compaction_text(9, None, None, 100)[1],
+            "  ╰─ compacted 9 turns"
+        );
+        // 48 cells hold the whole row; one less drops the read, then the summary, then the count, never half a piece.
+        let widths = |width| compaction_text(9, Some(1_200), Some(84_000), width)[1].clone();
+        assert_eq!(
+            widths(48),
+            "  ╰─ compacted 9 turns · 1.2k summary · read 84k"
+        );
+        assert_eq!(widths(47), "  ╰─ compacted 9 turns · 1.2k summary");
+        assert_eq!(widths(37), "  ╰─ compacted 9 turns · 1.2k summary");
+        assert_eq!(widths(36), "  ╰─ compacted 9 turns");
+        assert_eq!(widths(22), "  ╰─ compacted 9 turns");
+        assert_eq!(widths(21), "  ╰─ compacted");
+        assert_eq!(widths(14), "  ╰─ compacted");
+        assert_eq!(compaction_text(9, None, None, 20)[0], rule(20));
+        for width in 1..=100 {
+            for row in compaction_text(9, Some(1_200), Some(84_000), width) {
+                assert!(
+                    display_width(&row) <= width,
+                    "a row never passes its width ({width}): {row:?}"
+                );
+            }
+        }
     }
 
     #[test]

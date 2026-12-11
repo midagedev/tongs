@@ -159,6 +159,7 @@ impl Rig {
                     Action::Prompt { text, cancel } => prompts.push((text, cancel)),
                     Action::Refresh { .. } => refreshes += 1,
                     Action::Resume { .. }
+                    | Action::Compact { .. }
                     | Action::Branch { .. }
                     | Action::Switch { .. }
                     | Action::List { .. }
@@ -2927,6 +2928,7 @@ fn acts(actions: &[Action]) -> bool {
                 | Action::Branch { .. }
                 | Action::Prompt { .. }
                 | Action::Resume { .. }
+                | Action::Compact { .. }
         )
     })
 }
@@ -3286,6 +3288,7 @@ fn branched_at(actions: &[Action]) -> Option<EntryId> {
         Action::Bytes(_)
         | Action::Prompt { .. }
         | Action::Resume { .. }
+        | Action::Compact { .. }
         | Action::Switch { .. }
         | Action::Refresh { .. }
         | Action::List { .. }
@@ -4536,6 +4539,8 @@ fn one_row(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+mod compacting;
+
 /// The person's editor: Ctrl-G and `/edit` hand the terminal over and take it back, through the controller alone.
 mod editing {
     use super::*;
@@ -4561,6 +4566,7 @@ mod editing {
                 Action::Edit { given, erase, .. } => Some((given, erase)),
                 Action::Prompt { .. }
                 | Action::Resume { .. }
+                | Action::Compact { .. }
                 | Action::Branch { .. }
                 | Action::Switch { .. }
                 | Action::Refresh { .. }
@@ -5035,6 +5041,7 @@ mod held {
         actions.iter().find_map(|action| match action {
             Action::Prompt { cancel, .. } => Some(cancel),
             Action::Resume { .. }
+            | Action::Compact { .. }
             | Action::Branch { .. }
             | Action::Switch { .. }
             | Action::Refresh { .. }

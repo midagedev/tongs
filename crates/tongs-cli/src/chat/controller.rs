@@ -86,8 +86,10 @@ use tongs_core::engine::CancellationToken;
 use tongs_core::entry::HeadName;
 use tongs_core::events::{Event, Refusal};
 use tongs_core::ids::{EntryId, SessionId};
-use tongs_core::run::{RunEnd, RunError, SessionError};
+use tongs_core::outcome::Reused;
+use tongs_core::run::{RunEnd, RunError, SessionError, Stop as CoreStop};
 use tongs_core::tools::Decision;
+use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::{
     Config, Decision as UiDecision, Effect, Engine, Held, Key, KeyCode, Mono, MoveKind, Msg,
     NodeId, Notice, Notify, Pacer, SessionId as CardId, State, Stop, Tokens, Ui, UiEvent,
@@ -95,14 +97,15 @@ use tongs_tui::{
 };
 
 use self::job::{
-    Cancel, Draw, Edit, ForList, Hold, Job, Keyed, List, Move, Out, Owed, Question, Reads, Request,
-    Run, Shows, Start, Then, Waiting, Want,
+    By, Cancel, Doing, Draw, Edit, ForList, Hold, Job, Keyed, List, Move, Out, Owed, Question,
+    Reads, Request, Run, Shows, Start, Then, Waiting, Want,
 };
 use self::job::{Drafted, Place, Typed, drafted};
 pub(crate) use self::lending::Written;
 use self::lending::{Lending, Told};
 use super::Began;
 use super::approver::Ask;
+use super::context::Context;
 use super::editor::{CommandLine, Editor, Outcome, Passed, Word};
 use super::keys::{self, Facts, Picked, Route, TreeKey};
 use super::listing::Listing;
@@ -136,6 +139,14 @@ pub(crate) enum Action {
     Resume {
         /// The run's token.
         cancel: CancellationToken,
+    },
+    /// Ask the engine for a summary of the conversation and write the compaction (`Session::compact`); the token cancels
+    /// it.
+    Compact {
+        /// The run's token.
+        cancel: CancellationToken,
+        /// The most tokens the summary may take: an eighth of the window, when the window is known.
+        limit: Option<CoreTokens>,
     },
     /// Make head `name` at `at`, active (`Session::branch`).
     Branch {
@@ -204,7 +215,7 @@ impl Action {
     /// Whether this starts a run.
     const fn runs(&self) -> bool {
         match self {
-            Action::Prompt { .. } | Action::Resume { .. } => true,
+            Action::Prompt { .. } | Action::Resume { .. } | Action::Compact { .. } => true,
             Action::Branch { .. }
             | Action::Switch { .. }
             | Action::Refresh { .. }
@@ -247,6 +258,9 @@ enum Begin {
     Message(String),
     /// The active path's last request, sent again (a retry): the UI is told a turn started, as nothing was echoed.
     Again,
+    /// The compaction of the conversation, asked by the person or by the policy: the UI already shows its turn (the
+    /// caller told it), as for a message it echoed.
+    Compaction(By),
 }
 
 /// What becomes of an edit that waited for a tree read once it lands.
@@ -316,6 +330,22 @@ struct Here {
     /// How the MCP tools of the session stand: what its header lists when it was saved before, for `/mcp`; a session
     /// made now has every tool this process offers.
     tools: SessionTools,
+    /// The last request's prompt on the path on screen, as the engine counted it: the meter's figure and the policy's
+    /// input. `None` before a request reported one, and after a compaction until the next does.
+    prompt: Option<CoreTokens>,
+    /// Whether the chat compacts on its own in this session.
+    auto: Auto,
+}
+
+/// Whether the chat compacts on its own in the session on screen. One automatic compaction that fails or is stopped puts
+/// it out: the same request would fail again at the end of every turn, one summary request a turn. A compaction that
+/// worked, by hand or not, puts it back; so does another session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Auto {
+    /// A prompt at the share starts a compaction between turns.
+    On,
+    /// The last automatic compaction did not work: only `/compact` compacts until one has.
+    Stopped,
 }
 
 /// Whether a tree was read in the session on screen: before one is, the overlay has nothing to show.
@@ -341,6 +371,8 @@ impl Here {
             listed: Vec::new(),
             read: TreeRead::Not,
             tools: SessionTools::Made,
+            prompt: None,
+            auto: Auto::On,
         }
     }
 }
@@ -442,6 +474,8 @@ pub(crate) struct Controller {
     notices: Vec<Notice>,
     /// The MCP servers of this process, which `/mcp` reads as they stand when it is typed.
     servers: Arc<Servers>,
+    /// What the file says of the engine's context window and when to compact.
+    context: Context,
 }
 
 impl Controller {
@@ -465,6 +499,7 @@ impl Controller {
             notify: Notify::default(),
             notices: Vec::new(),
             servers: Arc::new(Servers::off(Off::NoMcp)),
+            context: Context::Unknown,
         }
     }
 
@@ -481,6 +516,12 @@ impl Controller {
     /// Tells the controller how the person wants to be called back to the window.
     pub(crate) fn notify(&mut self, notify: Notify) {
         self.notify = notify;
+    }
+
+    /// Tells the controller what the file says of the engine's context window: the meter's share, when the chat compacts
+    /// on its own, and how long a summary may be.
+    pub(crate) fn context(&mut self, context: Context) {
+        self.context = context;
     }
 
     /// Tells the UI which engines the config file names, once: `/model` lists them when there are several, says which
@@ -1084,6 +1125,19 @@ impl Controller {
             self.show(UiEvent::TurnStarted);
         }
         self.scratch = mapped;
+        // Each request's end is the last one's, until the next: its prompt is what the meter and the policy read.
+        if let Event::TurnEnded { usage, .. } = event {
+            self.measured(match usage.reused {
+                Reused::Reported { prompt, .. } => Some(prompt),
+                Reused::NotReported => None,
+            });
+        }
+        // What is sent now is the summary and the kept turn: no request has counted that yet. A compaction that worked puts
+        // the policy back, whoever started it.
+        if let Event::Compacted { .. } = event {
+            self.here.prompt = None;
+            self.here.auto = Auto::On;
+        }
         self.pacer.mark_dirty();
     }
 
@@ -1120,6 +1174,7 @@ impl Controller {
     /// holds the session (after the edit's branch, or the next message's run), and then what waited for it goes.
     fn run_done(&mut self, finish: Finish<Result<RunEnd, RunError>>) {
         let Run {
+            doing,
             start,
             cancel,
             question: _,
@@ -1137,6 +1192,12 @@ impl Controller {
             Out::Open(_) | Out::Ended(_) => return,
         };
         let stop = cancel.stop();
+        // How the core ended the run, when it did: a model turn that ended on its own answer is the only one the policy
+        // reads, and a compaction that did not end `Compacted` is one that did not work.
+        let ended = match &finish {
+            Finish::Returned(Ok(end)) => Some(end.stop),
+            Finish::Returned(Err(_)) | Finish::Dropped => None,
+        };
         // A quit waited for this end: the chat ends now, and what the rows below ask starts nothing.
         let leaving = match cancel {
             Cancel::Leaving(exit) => {
@@ -1161,13 +1222,23 @@ impl Controller {
                 });
             }
         }
+        // An automatic compaction that did not work (failed, stopped, or never finished) is not tried again on its own until
+        // one has: the same request would fail at the end of every turn.
+        if doing == Doing::Compaction(By::Policy) && ended != Some(CoreStop::Compacted) {
+            self.here.auto = Auto::Stopped;
+        }
+        let own_end = matches!(shows, Shows::Run);
         match (leaving, shows) {
             // The run's end: a UI whose turn its events ended already draws nothing.
             (true | false, Shows::Run) => self.show(UiEvent::TurnEnded { stop }),
             // The UI shows the next one's turn: the chat ends before it is sent, and the row says so.
-            (true, Shows::Prompt(_) | Shows::Edit(_)) => self.unsent_at_quit(),
+            (true, Shows::Prompt(_) | Shows::Edit(_) | Shows::Compaction) => self.unsent_at_quit(),
             (false, Shows::Prompt(text)) => self.begin(Begin::Message(text)),
             (false, Shows::Edit(edit)) => self.edit(edit),
+            (false, Shows::Compaction) => self.begin(Begin::Compaction(By::Person)),
+        }
+        if !leaving && own_end && doing == Doing::Turn && ended == Some(CoreStop::EndTurn) {
+            self.compact_when_due();
         }
         self.refresh(Request::plain(false));
         self.settle();
@@ -1472,11 +1543,23 @@ impl Controller {
                 title: refreshed.title,
             });
         }
-        if let Some(used) = refreshed.used {
-            self.show(UiEvent::Context { used, window: None });
-        }
+        self.measured(refreshed.used.map(|used| CoreTokens::new(used.0)));
         self.here.shown = refreshed.shown;
         self.here.tip = refreshed.tip;
+    }
+
+    /// The last request's prompt on the path on screen is `prompt`, as the engine counted it: the meter shows it (and its
+    /// share, where the file names the window), and the policy reads it. `None` is no count: the meter shows none (it
+    /// would be another path's or an older request's) and nothing is due.
+    fn measured(&mut self, prompt: Option<CoreTokens>) {
+        self.here.prompt = prompt;
+        self.show(match prompt {
+            Some(used) => UiEvent::Context {
+                used: Tokens(used.get()),
+                window: self.context.window().map(|window| Tokens(window.get())),
+            },
+            None => UiEvent::ContextUnknown,
+        });
     }
 
     /// Whether a move or an opening may start: no job is out and no tree read is out or owed.
@@ -1780,6 +1863,57 @@ impl Controller {
         }
     }
 
+    /// The person typed `/compact` with no turn on screen: the UI shows its turn running, and the engine is asked for the
+    /// summary, now or once the run whose turn ended on screen has returned. A move or an opening that is out holds what the
+    /// terminal sends, so only a turn ended by something else gets here, and the turn ends with a row that says nothing was
+    /// compacted.
+    fn compact(&mut self) {
+        match &mut self.out {
+            Out::Live(lanes) => match &mut lanes.job {
+                Job::Run(run) => {
+                    run.shows = Shows::Compaction;
+                    self.show(UiEvent::TurnStarted);
+                }
+                Job::Idle | Job::Edit(_) => {
+                    self.show(UiEvent::TurnStarted);
+                    self.begin(Begin::Compaction(By::Person));
+                }
+                Job::Move(_) | Job::Leaving(_) => self.compaction_not_started(),
+            },
+            Out::Open(_) => self.compaction_not_started(),
+            // The chat has ended: nothing more starts.
+            Out::Ended(_) => {}
+        }
+    }
+
+    /// Between turns, with nothing else out: a compaction starts on its own when the last request's prompt reached the share
+    /// the file names for the window, unless an automatic one has not worked since the last that did. The UI shows its turn
+    /// running, as for `/compact`. Never in a tool loop: the caller calls this only at a model turn's own end.
+    fn compact_when_due(&mut self) {
+        let due = self.here.auto == Auto::On
+            && self
+                .here
+                .prompt
+                .is_some_and(|prompt| self.context.due(prompt));
+        let idle = matches!(
+            &self.out,
+            Out::Live(lanes) if matches!((&lanes.job, &lanes.hold), (Job::Idle, Hold::Nothing))
+        );
+        if due && idle {
+            self.show(UiEvent::TurnStarted);
+            self.begin(Begin::Compaction(By::Policy));
+        }
+    }
+
+    /// `/compact` came while a move or an opening was out, which hold what the terminal sends: the turn the UI showed for it
+    /// ends with a row that says it was not started.
+    fn compaction_not_started(&mut self) {
+        self.show(UiEvent::Refusal {
+            reason: "compaction_not_started: a move or an opening was out".to_owned(),
+            next_step: "nothing was changed; send /compact again".to_owned(),
+        });
+    }
+
     /// An edit of `node`'s prompt to `edit.text`: a new head where the turn's messages began, and the text sent there.
     /// The UI drew the fork rule and the text and shows the turn running; with a run on, or a tree read out, it waits
     /// for it; with nowhere to branch the turn ends with a refusal row.
@@ -1942,6 +2076,7 @@ impl Controller {
                 }),
                 Effect::OpenTree => self.tree_asked(),
                 Effect::NewSession => self.ask_for(Want::New),
+                Effect::Compact => self.compact(),
                 Effect::Resume { session } => self.resume(session),
                 Effect::Copy { text } => self.write(copy_to_clipboard(&text)),
                 Effect::Bell => self.bell(),
@@ -1998,7 +2133,11 @@ impl Controller {
             Out::Open(_) | Out::Ended(_) => return,
         };
         let cancel = CancellationToken::new();
-        lanes.job = Job::Run(Run::new(cancel.clone()));
+        let doing = match &how {
+            Begin::Message(_) | Begin::Again => Doing::Turn,
+            Begin::Compaction(by) => Doing::Compaction(*by),
+        };
+        lanes.job = Job::Run(Run::new(cancel.clone(), doing));
         self.sent = self.current;
         let action = match how {
             Begin::Message(text) => Action::Prompt { text, cancel },
@@ -2006,6 +2145,10 @@ impl Controller {
                 self.show(UiEvent::TurnStarted);
                 Action::Resume { cancel }
             }
+            Begin::Compaction(_) => Action::Compact {
+                cancel,
+                limit: self.context.limit(),
+            },
         };
         self.actions.push(action);
     }
@@ -2021,7 +2164,7 @@ impl Controller {
         let stopped = match mem::take(&mut lanes.job) {
             Job::Run(mut run) => {
                 let stopped = match mem::replace(&mut run.shows, Shows::Run) {
-                    Shows::Prompt(_) | Shows::Edit(_) => true,
+                    Shows::Prompt(_) | Shows::Edit(_) | Shows::Compaction => true,
                     Shows::Run => {
                         run.cancel = run.cancel.fire();
                         false

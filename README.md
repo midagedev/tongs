@@ -82,10 +82,19 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   | `/tree` | the conversation's tree; Enter goes to a node (Ctrl-T) |
   | `/new` | a new session in this folder, here; this one stays saved |
   | `/edit` | write the message in your editor (Ctrl-G) |
+  | `/compact` | summarize the conversation so far to free context |
   | `/model [NAME]` | the model and engine in use; another one starts a new chat |
   | `/mcp` | the MCP servers of the config file and how each started |
   | `/quit` | leave the chat (Ctrl-D) |
 
+- **Compaction and the context meter.** The status line shows the prompt the server counted for the last request
+  (`44k ctx`; with the engine's `context` named in the config file, `44k/131k ctx (33%)`). `/compact` asks the engine
+  for a summary of the earlier turns and keeps the last turn whole: one new journal entry holds the summary, the
+  transcript keeps every row, and the next request is the system text, the summary and the turns after it. It
+  changes nothing when the summary cannot be had (the engine failed, the answer was empty, a tool call or cut short, or
+  you pressed `Esc`): a row says which. With `context` named, the chat also compacts by itself between turns once the
+  prompt is at `compact_at` percent of the window (75 when the file says nothing); see "The config file" below.
+  Details are in `docs/commands.md`.
 - **MCP tools.** The servers under `mcpServers` in your config file start with the chat, and the model can call the
   tools they list; every call asks first, like a command does. A server that cannot start is a named row in the
   transcript and the chat goes on without it; `/mcp` shows how each one started. Servers come only from your config
@@ -180,6 +189,13 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   writes `ESC ] 9 ; <text> BEL` with the fixed text `tongs: turn ended` or `tongs: approval needed`, for terminals
   that show it as a desktop notification; tongs does not detect the terminal. Another word is refused by key path.
   `tongs config` prints the value as `notify`.
+- **`context` and `compact_at`**, in an engine's entry, are for `tongs chat`. `context` is the server's context window in
+  tokens (a whole number from 1 to 1000000000); no engine reports it on the wire tongs reads, so it is never guessed. It
+  lets the status line show the share of the window the last prompt took, and it is what makes automatic compaction
+  possible. `compact_at` is the percent of that window (1 to 99) at which the chat compacts by itself between turns, or
+  `"off"`; with none written it is 75. A percent with no `context` is refused by key path, since it would be a share of
+  nothing. With no `context`, nothing compacts by itself; `/compact` and the server's own refusal (which names it) are
+  left. `tongs config` prints both as `context` and `compact_at`.
 - **No secret in the file.** `key_env` names the environment variable that holds the key. The file's keys are checked
   strictly: an unknown key, a wrong type, a repeated key or invalid JSON is refused by its key path (or line and
   column) with exit code 78, before the server is asked. That rule is the engine's key. An MCP server's `env` (below) is
@@ -197,7 +213,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 
 ## What does not exist yet
 
-Compaction, an ACP/RPC mode, the adapter that uses what a server offers beyond the OpenAI API (forked cache states,
+An ACP/RPC mode, the adapter that uses what a server offers beyond the OpenAI API (forked cache states,
 saved states), background jobs, Windows. Tool calls that change files are not undone when you switch branches: a
 branch is a branch of the conversation, not of the folder. The journal format is v1 and may still change before a
 release. There is no published crate or binary; build from source.

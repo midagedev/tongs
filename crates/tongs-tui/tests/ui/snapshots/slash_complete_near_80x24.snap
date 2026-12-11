@@ -24,7 +24,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ────────────────────────────────────────────────────────────────────────────────
 › /sesions
-  did you mean /sessions                  qwen3.8-27b q4 · 44k/131k ctx · parser
+  did you mean /sessions            qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
 --
 cursor (10, 22)
 
@@ -37,7 +37,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  3: [1..7) cold [8..11) cold [11..16) faint [30..33) faint [33..41) ash [41..44) faint [44..56) ash
 21: [0..80) faint
 22: [0..2) accent+bold
-23: [2..15) ash [42..56) ash [56..59) faint [62..63) faint [63..71) ash [71..74) faint [74..80) ash
+23: [2..15) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -48,4 +48,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  3: [1..7) cold [8..11) cold [11..16) faint [30..33) faint [33..41) ash [41..44) faint [44..56) ash
 21: [0..80) faint
 22: [0..2) accent+bold
-23: [2..15) ash [42..56) ash [56..59) faint [62..63) faint [63..71) ash [71..74) faint [74..80) ash
+23: [2..15) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash

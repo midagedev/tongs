@@ -17,8 +17,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::Value;
+use tongs_core::compaction;
 use tongs_core::engine::{Answer, CallId};
-use tongs_core::entry::{Class, Ended, Entry, EntryBody, HeadName, Origin, ToolResult};
+use tongs_core::entry::{Class, Ended, Entry, EntryBody, HeadName, Origin, ToolResult, Why};
 use tongs_core::events::Refusal;
 use tongs_core::ids::EntryId;
 use tongs_core::mcp::{ShownArguments, is_mcp_tool};
@@ -26,7 +27,7 @@ use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::tree::Tree;
 use tongs_tui::{Mono, MoveKind, Msg, SETTLE_MS, Stop, ToolOutcome, UiEvent};
 
-use super::map::{move_read_event, refusal_of, unreadable, usage_event};
+use super::map::{compacted_event, move_read_event, refusal_of, unreadable, usage_event};
 use crate::mcp::SessionTools;
 
 /// The transcript's messages, and the UI instant its last one was played at (the live clock starts after it).
@@ -315,8 +316,23 @@ impl Player<'_> {
                 ));
             }
             EntryBody::Tool(tool) => self.tool(&tool.call, &tool.result, at, *answer),
-            EntryBody::Header(_)
-            | EntryBody::Head(_)
+            // A compaction is drawn as it was live: the rule where it happened, with the counts its header kept. The
+            // turns it covered are read from the path, which the header does not count.
+            EntryBody::Header(header) => {
+                // The whole path to the header, not the part being replayed: a switch replays only what parts from the old
+                // path, and the covered turns start at the last compaction before this one.
+                if let Why::Compaction(compaction) = &header.why
+                    && let Some(turns) = self
+                        .tree
+                        .path_to(entry.id)
+                        .and_then(|full| compaction::covered(&full, full.len().checked_sub(1)?))
+                {
+                    self.at(at);
+                    self.close(Stop::Done);
+                    self.event(compacted_event(turns, &compaction.usage));
+                }
+            }
+            EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Policy(_) => {}

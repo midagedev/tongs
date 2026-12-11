@@ -24,6 +24,12 @@
 //!   the calls a stop answered `cancelled` or `not_run` without trying them. A call that does not run has no
 //!   [`Event::CallStarted`]; one the policy or an earlier "always" lets through asks nothing. A tool's text for the
 //!   model is in its `tool` entry; the event carries a bounded preview of it, or the error's text for a person.
+//! - **Compaction.** `Session::compact` is a run of no model turn (design §8): [`Event::RunStarted`] with
+//!   [`RunStart::Compaction`], a [`Wait::Summary`] (a [`Wait::Retry`] and a new `Summary` wait for each retry), and
+//!   then [`Event::Compacted`] when the compaction header is written, and [`Event::RunEnded`] with
+//!   [`crate::run::Stop::Compacted`]. A cancelled request ends `Cancelled` and every other failure ends
+//!   [`Event::RunFailed`]; neither writes an entry. The summary does not stream: no delta and no
+//!   [`Event::FirstToken`] is sent, so a surface shows the wait and the written summary, not a model's turn.
 //! - **Heads** (from M1). [`Event::Branched`] and [`Event::HeadSwitched`] come between runs, never inside one, once
 //!   the `head` entry is synced; each carries the price of the next request on the head now active. A head move
 //!   that wrote nothing (a switch to the active head) sends nothing.
@@ -191,6 +197,16 @@ pub enum Event {
         /// Its tool.
         tool: ToolName,
     },
+    /// A compaction header was written (design §8): the summary now stands for the history before the kept turn. It
+    /// comes before the run's [`Event::RunEnded`].
+    Compacted {
+        /// The compaction `header` entry.
+        entry: EntryId,
+        /// The turns the summary covers.
+        summarized: u32,
+        /// The summary request's counts, as the response reported them: its prompt is the size of the history it read.
+        usage: Usage,
+    },
     /// The run ended by its own rule or by its token.
     RunEnded {
         /// Why it stopped.
@@ -250,6 +266,8 @@ pub enum RunStart {
     Prompt,
     /// `resume_run`: the path's end was sent again.
     Resume,
+    /// `compact`: the history was asked for a summary (design §8); no model turn runs.
+    Compaction,
 }
 
 /// What a run waits for.
@@ -266,6 +284,8 @@ pub enum Wait {
         /// long); `None` without a rate, where the adapter's own timeout is the only limit.
         first_token_limit: Option<Millis>,
     },
+    /// The summary request of a compaction is sent; its answer has not come (design §8). The answer does not stream.
+    Summary,
     /// A refused attempt is sent again after `after` (design §6.3, `retry`).
     Retry {
         /// The retry, counted from 1.

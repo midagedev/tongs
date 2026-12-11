@@ -57,7 +57,9 @@ impl Incomplete {
                 | Stop::TurnLimit
                 | Stop::SlipLimit
                 | Stop::RepeatLimit
-                | Stop::Cancelled,
+                | Stop::Cancelled
+                // `tongs run` never compacts, so a run it plays does not end so; were it to, it is no answer.
+                | Stop::Compacted,
                 _,
             ) => Err(Self::Stopped(stop)),
         }

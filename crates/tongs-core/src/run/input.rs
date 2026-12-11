@@ -67,11 +67,13 @@ pub enum Stop {
     RepeatLimit,
     /// The run's token fired.
     Cancelled,
+    /// A compaction was written (design §8): the history before the kept turn is replaced by its summary.
+    Compacted,
 }
 
 impl Stop {
     /// The stop's name, as an event log and ACP's stop reasons spell it: `end_turn`, `length`, `turn_limit`,
-    /// `slip_limit`, `repeat_limit`, `cancelled`.
+    /// `slip_limit`, `repeat_limit`, `cancelled`, `compacted`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -81,6 +83,7 @@ impl Stop {
             Self::SlipLimit => "slip_limit",
             Self::RepeatLimit => "repeat_limit",
             Self::Cancelled => "cancelled",
+            Self::Compacted => "compacted",
         }
     }
 }
@@ -91,8 +94,9 @@ pub struct RunEnd {
     /// Why it stopped.
     pub stop: Stop,
     /// The model turns it began, each opened by an [`crate::events::Event::TurnStarted`]: answered, cut, or refused.
+    /// A compaction begins none: its summary request is not a turn.
     pub turns: u32,
-    /// The last entry it wrote (an `assistant`, `tool`, `partial` or `user` entry), or the path's last entry when it
-    /// wrote none. A host reads the final answer here.
+    /// The last entry it wrote (an `assistant`, `tool`, `partial` or `user` entry, or a compaction's `header`), or the
+    /// path's last entry when it wrote none. A host reads the final answer here.
     pub last: Arc<Entry>,
 }

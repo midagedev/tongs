@@ -54,6 +54,7 @@ use tongs_tui::{Config, Depth, Held, Keys, Mono, Motion, Notify, Theme};
 use self::grace::{Graced, with_grace};
 use self::tasks::Tasks;
 use super::approver::Ask;
+use super::context::Context;
 use super::controller::{Action, Controller, Opening, Wake};
 use super::editor::{self, CommandLine, Editing, Outcome, Spawn, Word};
 use super::listing::{Listing, listing};
@@ -151,6 +152,8 @@ pub(crate) struct Fixed {
     pub(crate) chosen: Option<String>,
     /// The flags that placed the chat, which the command `/model NAME` prints repeats.
     pub(crate) placement: Placement,
+    /// What the file says of the engine's context window and when to compact.
+    pub(crate) context: Context,
 }
 
 impl Fixed {
@@ -173,6 +176,7 @@ impl Fixed {
                 .as_ref()
                 .map(|engine| engine.name.to_string()),
             placement: placement.clone(),
+            context: Context::of(settings.context, settings.compact_at),
         }
     }
 }
@@ -259,6 +263,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         engines: _,
         chosen: _,
         placement: _,
+        context: _,
     } = &saved.fixed;
     let (project, root, tools) = (*project, root.clone(), tools.clone());
     // The file is read on the blocking pool: the loop's one thread does not wait on the disk.
@@ -501,6 +506,7 @@ fn controller_for(
     controller.editor(editing.editor.clone());
     controller.servers(Arc::clone(&saved.servers));
     controller.notify(look.notify);
+    controller.context(saved.fixed.context);
     controller.open(opening);
     controller
 }
@@ -675,6 +681,13 @@ fn act(
                 let session = session.clone();
                 tasks.spawn(async move {
                     let run = session.resume_run(cancel.clone());
+                    Done::Run(with_grace(run, cancel).await)
+                });
+            }
+            Action::Compact { cancel, limit } => {
+                let session = session.clone();
+                tasks.spawn(async move {
+                    let run = session.compact(limit, cancel.clone());
                     Done::Run(with_grace(run, cancel).await)
                 });
             }

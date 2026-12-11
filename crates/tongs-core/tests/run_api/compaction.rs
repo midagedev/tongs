@@ -1,0 +1,605 @@
+#![cfg(test)]
+//! Compaction (design §8) through the run API: one `header` entry with the summary, the request that follows it, a
+//! reopened session's request, each way the request can fail (nothing is written, and the next request is the one it
+//! would have been), the events of the run, and the branches that do not hold the compaction.
+
+use std::sync::Arc;
+
+use tongs_core::compaction::{INSTRUCTION, MARK, marked};
+use tongs_core::digest::PrefixDigest;
+use tongs_core::engine::CancellationToken;
+use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Why};
+use tongs_core::events::{Event, RunStart, Wait};
+use tongs_core::outcome::Reused;
+use tongs_core::run::{Limits, RunEnd, RunError, Session, SessionSpec, Stop, UserInput};
+use tongs_core::units::Tokens;
+
+use super::support::{End, Rig, Step, drain, http, kinds, rig, server_error, wait_for, within};
+
+fn typed(text: &str) -> UserInput {
+    UserInput::typed(text)
+}
+
+fn token() -> CancellationToken {
+    CancellationToken::new()
+}
+
+/// The summary the scripted engine answers a compaction with.
+const SUMMARY: &str = "The user asked about alpha, beta and gamma.";
+
+/// The first three turns every test starts from: a prompt each, answered, with counts.
+fn three_turns() -> Vec<Step> {
+    vec![
+        Step::reply(&["<a1> ok"]).usage(20, 0),
+        Step::reply(&["<a2> ok"]).usage(40, 20),
+        Step::reply(&["<a3> ok"]).usage(60, 40),
+    ]
+}
+
+/// A session with the three turns run.
+async fn after_three_turns(rig: &Rig) -> Session {
+    let session = rig
+        .harness
+        .new_session(SessionSpec::new().system("You are terse."))
+        .await
+        .unwrap();
+    for text in ["<q1> alpha", "<q2> beta", "<q3> gamma"] {
+        let end = session.prompt(typed(text), token()).await.unwrap();
+        assert_eq!(end.stop, Stop::EndTurn);
+    }
+    session
+}
+
+/// The summary step: the answer a compaction request gets.
+fn summary() -> Step {
+    Step::reply(&["The user asked about alpha, ", "beta and gamma."]).usage(900, 800)
+}
+
+/// The body of the last request the engine saw, as text.
+fn last_body(rig: &Rig) -> String {
+    let seen = rig.engine.seen();
+    String::from_utf8_lossy(&seen.last().expect("a request was sent").body).into_owned()
+}
+
+/// The kinds of the session's entries, as written.
+async fn written(rig: &Rig, session: &Session) -> Vec<&'static str> {
+    kinds(&rig.entries(session.id()).await)
+}
+
+/// The compaction header among `entries`, with the entry's id.
+fn header_of(entries: &[Arc<Entry>]) -> Option<&Arc<Entry>> {
+    entries.iter().rev().find(|entry| {
+        matches!(&entry.body, EntryBody::Header(header) if matches!(header.why, Why::Compaction(_)))
+    })
+}
+
+/// The events of one run, by short name, the grammar a surface draws a compaction from.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "a test names the events a compaction's grammar holds and shows the rest by their debug text"
+)]
+fn shape(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .map(|event| match event {
+            Event::RunStarted { how, .. } => match how {
+                RunStart::Prompt => "run_started prompt".to_owned(),
+                RunStart::Resume => "run_started resume".to_owned(),
+                RunStart::Compaction => "run_started compaction".to_owned(),
+            },
+            Event::Waiting { wait, .. } => match wait {
+                Wait::Summary => "waiting summary".to_owned(),
+                Wait::Retry { .. } => "waiting retry".to_owned(),
+                Wait::RequestSent { .. } => "waiting request_sent".to_owned(),
+                Wait::Approval { .. } => "waiting approval".to_owned(),
+                Wait::Tool { .. } => "waiting tool".to_owned(),
+            },
+            Event::Compacted { summarized, .. } => format!("compacted {summarized}"),
+            Event::RunEnded { stop, turns } => format!("run_ended {} {turns}", stop.name()),
+            Event::RunFailed { refusal } => {
+                format!("run_failed {}", refusal.name().unwrap_or("unnamed"))
+            }
+            Event::TurnStarted { .. } => "turn_started".to_owned(),
+            Event::FirstToken { .. } => "first_token".to_owned(),
+            Event::TextDelta { .. } => "text_delta".to_owned(),
+            Event::ThoughtDelta { .. } => "thought_delta".to_owned(),
+            Event::TurnEnded { .. } => "turn_ended".to_owned(),
+            other => format!("other {other:?}").chars().take(40).collect(),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_compaction_writes_one_header_and_the_next_request_sends_the_summary_and_the_kept_turn() {
+    let mut steps = three_turns();
+    steps.push(summary());
+    steps.push(Step::reply(&["<a4> ok"]).usage(80, 0));
+    let rig = rig().build(steps);
+    let session = after_three_turns(&rig).await;
+    let before = rig.entries(session.id()).await;
+
+    let end = session.compact(None, token()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::Compacted, 0));
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(
+        kinds(&entries),
+        [
+            "header",
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+            "header"
+        ],
+        "one entry is appended, and none before it is touched"
+    );
+    assert_eq!(&entries[..before.len()], &before[..]);
+    assert_eq!(end.last, entries[7]);
+    let EntryBody::Header(header) = &entries[7].body else {
+        panic!("the compaction is a header entry");
+    };
+    let Why::Compaction(compaction) = &header.why else {
+        panic!("with the compaction why: {:?}", header.why);
+    };
+    assert_eq!(compaction.summary, marked(SUMMARY));
+    assert_eq!(
+        compaction.tail_start, entries[5].id,
+        "the kept turn is the last one: its user entry is the first kept"
+    );
+    assert_eq!(compaction.instruction, INSTRUCTION);
+    assert_eq!(
+        compaction.usage.reused,
+        Reused::Reported {
+            prompt: Tokens::new(900),
+            cached: Tokens::new(800)
+        },
+        "the header keeps the summary request's own counts"
+    );
+    assert_eq!(entries[7].parent, Some(entries[6].id));
+    rig.path_is_whole(session.id()).await;
+
+    // The summary request: the projection (system, three turns: 7 messages) and the instruction as one more user message.
+    let seen = rig.engine.seen();
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[3].messages, 8);
+    assert!(
+        seen[3].last.contains("Summarize the conversation so far"),
+        "the request ends with the fixed instruction: {}",
+        seen[3].last
+    );
+    assert!(
+        seen[3].body.windows(5).any(|w| w == b"<q1> "),
+        "and holds the whole history it asks about"
+    );
+
+    // The next prompt: the system text, the summary merged with the kept turn's first message, the kept answer, and the
+    // new message; nothing of the first two turns.
+    session.prompt(typed("<q4> delta"), token()).await.unwrap();
+    let after = rig.engine.seen();
+    assert_eq!(after[4].messages, 4);
+    let body = last_body(&rig);
+    for kept in [
+        MARK.split('.').next().unwrap(),
+        SUMMARY,
+        "<q3> gamma",
+        "<a3> ok",
+        "<q4> delta",
+    ] {
+        assert!(body.contains(kept), "the request holds {kept:?}: {body}");
+    }
+    for gone in ["<q1>", "<a1>", "<q2>", "<a2>"] {
+        assert!(
+            !body.contains(gone),
+            "the request leaves {gone:?} out: {body}"
+        );
+    }
+    assert_eq!(
+        written(&rig, &session).await.len(),
+        10,
+        "the journal holds the new turn after the compaction, and everything before it"
+    );
+}
+
+#[tokio::test]
+async fn a_reopened_session_sends_the_request_the_live_one_would_send() {
+    async fn fourth_request(reopen: bool) -> (Vec<u8>, PrefixDigest) {
+        let mut steps = three_turns();
+        steps.push(summary());
+        steps.push(Step::reply(&["<a4> ok"]).usage(80, 0));
+        let rig = rig().build(steps);
+        let mut session = after_three_turns(&rig).await;
+        session.compact(None, token()).await.unwrap();
+        if reopen {
+            let id = session.id();
+            drop(session);
+            session = rig.harness.open_session(&id).await.unwrap();
+        }
+        session.prompt(typed("<q4> delta"), token()).await.unwrap();
+        let seen = rig.engine.seen();
+        let last = seen.last().unwrap();
+        (last.body.clone(), last.digest)
+    }
+    let live = fourth_request(false).await;
+    let reopened = fourth_request(true).await;
+    assert_eq!(
+        String::from_utf8_lossy(&live.0),
+        String::from_utf8_lossy(&reopened.0),
+        "the bytes of the request are the same, live and reopened"
+    );
+    assert_eq!(live.1, reopened.1, "and so is its prefix digest");
+}
+
+/// Three turns, then a compaction attempt answered by `step` under `act`, then the fourth prompt: what the attempt
+/// returned, the kinds of the entries after it, and the bytes of the fourth request. With no `step`, the attempt is left
+/// out: the control.
+async fn attempted(
+    step: Option<Step>,
+    act: impl AsyncFnOnce(&Session) -> Result<RunEnd, RunError>,
+) -> (Option<Result<RunEnd, RunError>>, Vec<&'static str>, String) {
+    let mut steps = three_turns();
+    let tried = step.is_some();
+    steps.extend(step);
+    steps.push(Step::reply(&["<a4> ok"]).usage(80, 0));
+    let rig = rig().build(steps);
+    let session = after_three_turns(&rig).await;
+    let result = if tried {
+        Some(act(&session).await)
+    } else {
+        None
+    };
+    let after_attempt = written(&rig, &session).await;
+    session.prompt(typed("<q4> delta"), token()).await.unwrap();
+    (result, after_attempt, last_body(&rig))
+}
+
+/// A compaction attempt that fails as `step` makes it fail: the error it returns, which names the failure; nothing is
+/// written; and the next request is byte for byte the one a session that never attempted one sends.
+async fn refused(step: Step) -> RunError {
+    let (_, control_kinds, control_body) =
+        attempted(None, async |_| panic!("the control attempts nothing")).await;
+    let (result, kinds_after, body) = attempted(Some(step), async |session| {
+        session.compact(None, token()).await
+    })
+    .await;
+    assert_eq!(
+        kinds_after, control_kinds,
+        "a failed compaction writes no entry, and no partial"
+    );
+    assert_eq!(
+        body, control_body,
+        "and the next request is the one the session would have sent"
+    );
+    result
+        .expect("the attempt was made")
+        .expect_err("the compaction did not work")
+}
+
+#[tokio::test]
+async fn a_summary_request_the_engine_fails_is_named_and_changes_nothing() {
+    let error = refused(Step::refuse(http(400, "invalid_request_error", None))).await;
+    assert!(
+        matches!(&error, RunError::SummaryFailed { said } if said.starts_with("http:")),
+        "{error:?}"
+    );
+    assert!(error.to_string().starts_with("summary_failed: "), "{error}");
+}
+
+#[tokio::test]
+async fn a_summary_request_too_long_for_the_context_is_named_and_changes_nothing() {
+    let error = refused(Step::refuse(http(400, "exceed_context_size_error", None))).await;
+    assert!(
+        matches!(&error, RunError::SummaryTooLong { said } if said == "refused"),
+        "{error:?}"
+    );
+    assert!(
+        error.to_string().starts_with("summary_too_long: "),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_summary_that_is_empty_is_named_and_changes_nothing() {
+    for pieces in [&[][..], &["  \n\t"][..]] {
+        let error = refused(Step::reply(pieces)).await;
+        assert!(matches!(error, RunError::SummaryEmpty), "{error:?}");
+        assert!(error.to_string().starts_with("summary_empty: "));
+    }
+}
+
+#[tokio::test]
+async fn a_summary_that_calls_a_tool_is_named_and_changes_nothing() {
+    let error =
+        refused(Step::reply(&["I will look"]).calls(&[("c1", "read"), ("c2", "grep")])).await;
+    assert!(
+        matches!(&error, RunError::SummaryCalled { tools } if tools == "read, grep"),
+        "the model's call is named by the tool it wrote: {error:?}"
+    );
+    assert!(error.to_string().starts_with("summary_called: "));
+}
+
+#[tokio::test]
+async fn a_summary_cut_at_the_length_limit_is_named_and_changes_nothing() {
+    let error = refused(Step::reply(&["The user asked about al"]).finish("length")).await;
+    assert!(matches!(error, RunError::SummaryCut), "{error:?}");
+    assert!(error.to_string().starts_with("summary_cut: "));
+}
+
+#[tokio::test]
+async fn a_stream_that_breaks_in_the_summary_is_named_and_changes_nothing() {
+    let error = refused(
+        Step::reply(&["The user"]).ending(End::Error(server_error("server_error", "boom"))),
+    )
+    .await;
+    assert!(
+        matches!(&error, RunError::SummaryFailed { said } if said.contains("boom")),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_compaction_the_person_stops_writes_nothing_and_the_session_is_as_before() {
+    let (_, control_kinds, control_body) =
+        attempted(None, async |_| panic!("the control attempts nothing")).await;
+    let (result, kinds_after, body) = attempted(Some(Step::hang(&["The user"])), async |session| {
+        let mut events = session.events();
+        drain(&mut events);
+        let cancel = token();
+        let run = tokio::spawn({
+            let (session, cancel) = (session.clone(), cancel.clone());
+            async move { session.compact(None, cancel).await }
+        });
+        wait_for(&mut events, |event| {
+            matches!(
+                event,
+                Event::Waiting {
+                    wait: Wait::Summary,
+                    ..
+                }
+            )
+        })
+        .await;
+        cancel.cancel();
+        let end = within(run).await.unwrap();
+        let rest = drain(&mut events);
+        assert_eq!(
+            shape(&rest),
+            ["run_ended cancelled 0"],
+            "the run ends cancelled, and nothing says a compaction happened"
+        );
+        end
+    })
+    .await;
+    let end = result.unwrap().unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::Cancelled, 0));
+    assert_eq!(kinds_after, control_kinds, "no entry, and no partial");
+    assert_eq!(body, control_body, "and the next request is unchanged");
+}
+
+#[tokio::test]
+async fn a_token_that_fired_before_the_run_sends_no_request() {
+    let rig = rig().build(three_turns());
+    let session = after_three_turns(&rig).await;
+    let cancel = token();
+    cancel.cancel();
+    let end = session.compact(None, cancel).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::Cancelled, 0));
+    assert_eq!(rig.engine.seen().len(), 3, "no summary request was sent");
+    assert_eq!(written(&rig, &session).await.len(), 7);
+}
+
+#[tokio::test]
+async fn a_session_with_fewer_than_two_turns_has_nothing_to_compact() {
+    let rig = rig().build(vec![Step::reply(&["<a1> ok"])]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    // No turn at all, then one: the kept turn would be all there is.
+    let first = session.compact(None, token()).await.unwrap_err();
+    assert!(
+        matches!(first, RunError::NothingToCompact { .. }),
+        "{first:?}"
+    );
+    session.prompt(typed("<q1>"), token()).await.unwrap();
+    let error = session.compact(None, token()).await.unwrap_err();
+    assert!(
+        matches!(error, RunError::NothingToCompact { .. }),
+        "{error:?}"
+    );
+    assert!(error.to_string().starts_with("nothing_to_compact: "));
+    assert_eq!(
+        written(&rig, &session).await,
+        ["header", "user", "assistant"]
+    );
+    assert_eq!(rig.engine.seen().len(), 1, "no summary request was sent");
+}
+
+#[tokio::test]
+async fn right_after_a_compaction_the_kept_turn_alone_is_nothing_to_compact() {
+    let mut steps = three_turns();
+    steps.push(summary());
+    let rig = rig().build(steps);
+    let session = after_three_turns(&rig).await;
+    session.compact(None, token()).await.unwrap();
+    let error = session.compact(None, token()).await.unwrap_err();
+    assert!(
+        matches!(error, RunError::NothingToCompact { .. }),
+        "{error:?}"
+    );
+    assert_eq!(rig.engine.seen().len(), 4);
+}
+
+#[tokio::test]
+async fn a_second_compaction_counts_the_turns_the_projection_sends_and_cuts_after_them() {
+    let mut steps = three_turns();
+    steps.push(summary());
+    steps.push(Step::reply(&["<a4> ok"]).usage(80, 0));
+    steps.push(Step::reply(&["<a5> ok"]).usage(90, 0));
+    steps.push(Step::reply(&["The second summary."]).usage(700, 0));
+    steps.push(Step::reply(&["<a6> ok"]).usage(50, 0));
+    let rig = rig().build(steps);
+    let session = after_three_turns(&rig).await;
+    let mut events = session.events();
+    session.compact(None, token()).await.unwrap();
+    session.prompt(typed("<q4> delta"), token()).await.unwrap();
+    session
+        .prompt(typed("<q5> epsilon"), token())
+        .await
+        .unwrap();
+    drain(&mut events);
+    session.compact(None, token()).await.unwrap();
+    let rest = drain(&mut events);
+    assert_eq!(
+        shape(&rest),
+        [
+            "run_started compaction",
+            "waiting summary",
+            "compacted 2",
+            "run_ended compacted 0"
+        ],
+        "q3 and q4 are summarized, q1 and q2 already were"
+    );
+    let entries = rig.entries(session.id()).await;
+    let EntryBody::Header(header) = &header_of(&entries).unwrap().body else {
+        panic!("a header");
+    };
+    let Why::Compaction(second) = &header.why else {
+        panic!("a compaction");
+    };
+    let q5 = entries
+        .iter()
+        .find(|entry| matches!(&entry.body, EntryBody::User(user) if user.text == "<q5> epsilon"))
+        .unwrap();
+    assert_eq!(second.tail_start, q5.id);
+    // The second summary request held the first summary, the kept turn and the two turns after it.
+    let seen = rig.engine.seen();
+    let request = String::from_utf8_lossy(&seen[6].body).into_owned();
+    assert!(request.contains(SUMMARY) && request.contains("<q3>") && request.contains("<q5>"));
+    assert!(!request.contains("<q1>") && !request.contains("<q2>"));
+    session.prompt(typed("<q6> zeta"), token()).await.unwrap();
+    let body = last_body(&rig);
+    assert!(body.contains("The second summary.") && body.contains("<q5> epsilon"));
+    assert!(
+        !body.contains(SUMMARY) && !body.contains("<q3>") && !body.contains("<q4>"),
+        "the first summary and the turns the second one covers are not sent: {body}"
+    );
+}
+
+#[tokio::test]
+async fn a_path_that_ends_in_a_tool_result_is_not_between_turns() {
+    let limits = Limits {
+        turns: 2,
+        slips: 10,
+        ..Limits::default()
+    };
+    let rig = rig().limits(limits).build(vec![
+        Step::reply(&["<a1> ok"]),
+        Step::reply(&[]).calls(&[("c1", "read")]),
+        Step::reply(&[]).calls(&[("c2", "read")]),
+    ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    session.prompt(typed("<q1>"), token()).await.unwrap();
+    let end = session.prompt(typed("<q2>"), token()).await.unwrap();
+    assert_eq!(end.stop, Stop::TurnLimit);
+    let before = written(&rig, &session).await;
+    let error = session.compact(None, token()).await.unwrap_err();
+    assert!(
+        matches!(&error, RunError::NotBetweenTurns { last, .. } if *last == Kind::Tool),
+        "{error:?}"
+    );
+    assert!(error.to_string().starts_with("not_between_turns: "));
+    assert_eq!(written(&rig, &session).await, before, "nothing was written");
+    assert_eq!(rig.engine.seen().len(), 3, "and no request was sent");
+}
+
+#[tokio::test]
+async fn a_compaction_while_a_turn_runs_is_busy() {
+    let rig = rig().build(vec![Step::hang(&["so far"])]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let mut events = session.events();
+    let cancel = token();
+    let run = tokio::spawn({
+        let (session, cancel) = (session.clone(), cancel.clone());
+        async move { session.prompt(typed("<q1>"), cancel).await }
+    });
+    wait_for(&mut events, |event| {
+        matches!(event, Event::TextDelta { .. })
+    })
+    .await;
+    let error = session.compact(None, token()).await.unwrap_err();
+    assert!(matches!(error, RunError::Busy { .. }), "{error:?}");
+    cancel.cancel();
+    within(run).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_compaction_run_is_events_of_its_own_with_no_model_turn_in_them() {
+    let mut steps = three_turns();
+    steps.push(summary());
+    let rig = rig().build(steps);
+    let session = after_three_turns(&rig).await;
+    let mut events = session.events();
+    drain(&mut events);
+    session.compact(None, token()).await.unwrap();
+    let rest = drain(&mut events);
+    assert_eq!(
+        shape(&rest),
+        [
+            "run_started compaction",
+            "waiting summary",
+            "compacted 2",
+            "run_ended compacted 0"
+        ],
+        "no turn_started, no first_token and no text: the summary does not stream"
+    );
+    let Some(Event::Compacted { entry, usage, .. }) =
+        rest.iter().find(|e| matches!(e, Event::Compacted { .. }))
+    else {
+        panic!("a compacted event");
+    };
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(*entry, entries[7].id, "the event names the header it wrote");
+    assert_eq!(
+        usage.reused,
+        Reused::Reported {
+            prompt: Tokens::new(900),
+            cached: Tokens::new(800)
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_branch_from_before_the_cut_sends_its_own_history_and_the_main_head_still_sends_the_summary()
+ {
+    let mut steps = three_turns();
+    steps.push(summary());
+    steps.push(Step::reply(&["<b1> ok"]));
+    steps.push(Step::reply(&["<a4> ok"]));
+    let rig = rig().build(steps);
+    let session = after_three_turns(&rig).await;
+    session.compact(None, token()).await.unwrap();
+    let entries = rig.entries(session.id()).await;
+    // The answer to the first turn: before the cut, and before the compaction header on the path.
+    let a1 = &entries[2];
+    assert_eq!(a1.kind(), Kind::Assistant);
+    session
+        .branch(a1.id, HeadName::new("early").unwrap())
+        .await
+        .unwrap();
+    session.prompt(typed("<qb> side"), token()).await.unwrap();
+    let body = last_body(&rig);
+    assert!(
+        body.contains("<q1> alpha") && body.contains("<a1> ok") && body.contains("<qb> side"),
+        "the branch sends its own history: {body}"
+    );
+    assert!(
+        !body.contains("Summary of the earlier conversation") && !body.contains("<q2>"),
+        "and neither the summary nor what came after its cut: {body}"
+    );
+    session.switch(&HeadName::main()).await.unwrap();
+    session.prompt(typed("<q4> delta"), token()).await.unwrap();
+    let body = last_body(&rig);
+    assert!(
+        body.contains(SUMMARY) && body.contains("<q3> gamma") && !body.contains("<q1>"),
+        "the head the compaction was made on still sends it: {body}"
+    );
+}

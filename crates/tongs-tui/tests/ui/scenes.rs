@@ -633,6 +633,10 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("slash_complete_one", slash_complete_one()),
         ("slash_complete_several", slash_complete_several()),
         ("slash_complete_near", slash_complete_near()),
+        ("compact_waiting", compact_waiting()),
+        ("compaction", compaction()),
+        ("compaction_stopped", compaction_stopped()),
+        ("meter_no_window", meter_no_window()),
     ]
 }
 
@@ -1345,4 +1349,93 @@ fn demo_stop(s: &mut Script) {
     // The stop is a beat the eye can read: "stopping…" holds a second before the core's answer.
     s.code(KeyCode::Esc).wait(1_000);
     s.ended(Stop::Cancelled).wait(2_000);
+}
+
+/// A conversation of turns that a session reopened or a run left with a context the engine counted: the status line holds
+/// the model, the count, the window and its share, and the title.
+fn counted_session(s: &mut Script) {
+    slash_session(s);
+    s.typed("and the docs?").enter().wait(160);
+    s.stream("Updated the docs to say so.", 40)
+        .usage(41_200, 312, UiVerdict::Met)
+        .ended(Stop::Done)
+        .wait(SETTLED_MS);
+}
+
+/// `/compact` sent, the engine asked for a summary: the turn runs, and the status words say what it waits for.
+pub(crate) fn compact_waiting() -> Vec<Msg> {
+    let mut s = Script::new();
+    counted_session(&mut s);
+    s.typed("/compact").enter().wait(160);
+    // The host starts the compaction's turn as it starts any: the UI shows it running, and then the wait for the summary.
+    s.ev(UiEvent::TurnStarted).wait(160);
+    let since = Mono(s.now());
+    s.ev(UiEvent::Wait {
+        kind: WaitKind::Summary,
+        since,
+    })
+    .wait(3_200);
+    s.msgs
+}
+
+/// The same, answered: one rule where the earlier turns were folded, what became of them, and a status line with no
+/// count (what it said described the history before) until the next request reports one.
+pub(crate) fn compaction() -> Vec<Msg> {
+    let mut s = Script::new();
+    counted_session(&mut s);
+    s.typed("/compact").enter().wait(160);
+    s.ev(UiEvent::TurnStarted).wait(160);
+    let since = Mono(s.now());
+    s.ev(UiEvent::Wait {
+        kind: WaitKind::Summary,
+        since,
+    })
+    .wait(3_200);
+    s.ev(UiEvent::Compacted {
+        turns: 9,
+        summary: Some(Tokens(1_200)),
+        read: Some(Tokens(41_200)),
+    });
+    s.ended(Stop::Done).wait(SETTLED_MS);
+    s.msgs
+}
+
+/// A compaction the person stopped with Esc: a row that says so and that nothing changed, and the status line as it was.
+pub(crate) fn compaction_stopped() -> Vec<Msg> {
+    let mut s = Script::new();
+    counted_session(&mut s);
+    s.typed("/compact").enter().wait(160);
+    s.ev(UiEvent::TurnStarted).wait(160);
+    let since = Mono(s.now());
+    s.ev(UiEvent::Wait {
+        kind: WaitKind::Summary,
+        since,
+    })
+    .wait(1_600);
+    s.key(Key::plain(KeyCode::Esc)).wait(160);
+    s.ev(UiEvent::Refusal {
+        reason: "compaction_stopped: the summary request was stopped".to_owned(),
+        next_step: "nothing was changed; /compact asks again".to_owned(),
+    })
+    .wait(SETTLED_MS);
+    s.msgs
+}
+
+/// A session whose engine entry names no window: the status line shows the count alone, and no share.
+pub(crate) fn meter_no_window() -> Vec<Msg> {
+    let mut s = Script::new();
+    opened(&mut s).wait(SETTLED_MS);
+    s.ev(UiEvent::Context {
+        used: Tokens(44_000),
+        window: None,
+    });
+    s.ev(UiEvent::SessionTitled {
+        title: "parser".to_owned(),
+    });
+    s.typed("and the docs?").enter().wait(160);
+    s.stream("Updated the docs to say so.", 40)
+        .usage(41_200, 312, UiVerdict::Met)
+        .ended(Stop::Done)
+        .wait(SETTLED_MS);
+    s.msgs
 }

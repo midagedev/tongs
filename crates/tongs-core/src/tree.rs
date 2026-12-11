@@ -30,6 +30,7 @@ use crate::entry::{Class, Entry, EntryBody, HeadName, Kind};
 use crate::ids::EntryId;
 use crate::projection::OpenCalls;
 
+pub(crate) use view::opens_turn;
 pub use view::{HeadView, Listed, Node, SessionCard, TreeView};
 
 /// An entry that breaks a rule of the tree. `line` counts entries from 1, which is the journal's line number.

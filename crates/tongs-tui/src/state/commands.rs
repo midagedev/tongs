@@ -146,6 +146,15 @@ impl State {
                     Answered::Used(vec![Effect::NewSession])
                 }
             }
+            // The host asks the engine for the summary, as it starts a turn: refused while one runs, by the rule `/new`
+            // has, so the line stays in the composer and is run when the turn has ended.
+            Command::Compact => {
+                if self.is_running() {
+                    self.refuse(&busy_refusal(Name::Compact))
+                } else {
+                    Answered::Used(vec![Effect::Compact])
+                }
+            }
             // The editor opens on an empty file: the line that ran the command leaves the composer, and the composer is lent
             // as it will be then, empty. Whether there is an editor, and how it ended, is the host's to say.
             Command::Edit => Answered::Used(vec![self.lend_empty()]),

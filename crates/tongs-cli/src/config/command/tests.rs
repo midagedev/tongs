@@ -77,6 +77,8 @@ reuse live-append:1
 exclusive true
 key_env -
 key_env_status -
+context -
+compact_at 75
 theme dark
 reduced_motion false
 reduced_motion_source -
@@ -224,6 +226,8 @@ reuse -
 exclusive false
 key_env -
 key_env_status -
+context -
+compact_at 75
 theme -
 reduced_motion false
 reduced_motion_source -
@@ -496,5 +500,33 @@ fn show_ends_with_the_project_file_line_of_the_current_directory_the_command_was
     assert_eq!(
         last(&folder),
         format!("project_file {} found", path.display())
+    );
+}
+
+#[test]
+fn the_window_and_the_share_are_shown_as_the_chosen_engine_gives_them() {
+    let text = r#"{
+  "default": "big",
+  "engines": {
+    "big": { "endpoint": "http://127.0.0.1:8080", "context": 131072, "compact_at": 60 },
+    "manual": { "endpoint": "http://127.0.0.1:8081", "compact_at": "off" }
+  }
+}"#;
+    let big = shown(text, &Flags::default(), &[]);
+    assert!(
+        big.contains("key_env_status -\ncontext 131072\ncompact_at 60\ntheme"),
+        "the window in tokens and the share in percent, after the key: {big}"
+    );
+    let manual = shown(
+        text,
+        &Flags {
+            engine: Some("manual"),
+            ..Flags::default()
+        },
+        &[],
+    );
+    assert!(
+        manual.contains("context -\ncompact_at off\n"),
+        "no window shown as the dash every unset setting has, and off as the word: {manual}"
     );
 }

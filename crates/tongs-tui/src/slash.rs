@@ -126,6 +126,9 @@ table! {
     Edit: "edit", Shape::NoArgument,
         "write the message in your editor (Ctrl-G)",
         "the editor opened on an empty file, once the terminal is handed over: what the file holds when the editor ends is the composer's text, and nothing is sent";
+    Compact: "compact", Shape::NoArgument,
+        "summarize the conversation so far to free context",
+        "the engine asked for a summary of the earlier turns, once no turn is running: one compaction entry replaces them in what is sent, and the transcript keeps every row";
     Model: "model", Shape::OptionalWord("NAME"),
         "the model and engine in use; another one starts a new chat",
         "nothing: it is answered from what the screen holds, and a name is refused with the command that starts a new chat on that engine";
@@ -179,6 +182,8 @@ pub(crate) enum Command {
     New,
     /// `/edit`.
     Edit,
+    /// `/compact`.
+    Compact,
     /// `/model` with the engine or model asked for, when one was.
     Model(Option<Word>),
     /// `/mcp`.
@@ -196,6 +201,7 @@ impl Command {
             Name::Tree => Command::Tree,
             Name::New => Command::New,
             Name::Edit => Command::Edit,
+            Name::Compact => Command::Compact,
             Name::Model => Command::Model(argument.map(|word| Word(word.to_owned()))),
             Name::Mcp => Command::Mcp,
             Name::Quit => Command::Quit,

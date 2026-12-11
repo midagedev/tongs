@@ -194,7 +194,9 @@ impl<'a> Printer<'a> {
             | Event::RepeatBlocked { .. }
             // Heads move between runs, and `tongs run` has no step that branches or switches; `--events` has them.
             | Event::Branched { .. }
-            | Event::HeadSwitched { .. } => {}
+            | Event::HeadSwitched { .. }
+            // A compaction is the chat's `/compact`: `tongs run` never starts one, so none comes.
+            | Event::Compacted { .. } => {}
         }
         Ok(())
     }

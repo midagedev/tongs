@@ -49,6 +49,9 @@ pub enum WaitKind {
         /// The attempt about to be made, counted from 2.
         attempt: u32,
     },
+    /// The engine is asked for a summary of the conversation (`/compact`, or the automatic one): the answer does not
+    /// stream, so this is the whole wait.
+    Summary,
 }
 
 /// How a turn's reuse compares with what the cache policy predicted (design §4.3), in the words the UI shows.
@@ -527,12 +530,27 @@ pub enum UiEvent {
         /// the row says nothing of one.
         quoted: Option<Tokens>,
     },
-    /// How much of the context window the conversation fills now, for the status line.
+    /// How much of the context window the last request filled, for the status line: its prompt as the engine counted
+    /// it, never an estimate.
     Context {
-        /// Tokens in use.
+        /// The last request's prompt tokens, as the engine reported them.
         used: Tokens,
-        /// The window, when the engine says.
+        /// The window, when the engine's config entry names it.
         window: Option<Tokens>,
+    },
+    /// No request on the path on screen has reported a count (a branch just reached holds none, an engine reports none):
+    /// the status line shows no context and no warmth, where it showed those of a path that is no longer on screen.
+    ContextUnknown,
+    /// The conversation was compacted (`/compact`, or the automatic one): the turns before the kept one now stand as a
+    /// summary. The transcript keeps every row it had and draws one rule here. What the status line said of the context
+    /// described the history before, so it goes until the next request reports.
+    Compacted {
+        /// The turns the summary covers.
+        turns: u32,
+        /// The summary's tokens, as the engine counted the answer; `None` when it reported none.
+        summary: Option<Tokens>,
+        /// The prompt the summary request read, as the engine counted it; `None` when it reported none.
+        read: Option<Tokens>,
     },
     /// The conversation forked from an earlier turn.
     Forked {
