@@ -185,6 +185,8 @@ fn command_lines(url: &str, dir: &Path, how: &Start<'_>) -> Res<Vec<String>> {
     if alone {
         lines.push(format!("env=TONGS_ENDPOINT={url}"));
         lines.push(format!("env=XDG_DATA_HOME={}", dir.join("data").display()));
+        // Where `XDG_DATA_HOME` is not read (macOS) the state folder comes from `HOME`: the test's own, never the person's.
+        lines.push(format!("env=HOME={}", dir.join("home").display()));
     } else if how.addressed && how.by_variable {
         lines.push(format!("env=TONGS_ENDPOINT={url}"));
     }
