@@ -5,9 +5,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tongs_core::engine::{CallId, CancellationToken};
-use tongs_core::entry::{Ended, Entry, EntryBody, HeadName};
-
-use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{Ended, Entry, EntryBody, HeadName, Why};
 use tongs_core::events::{Event, EventStream};
 use tongs_core::ids::SessionId;
