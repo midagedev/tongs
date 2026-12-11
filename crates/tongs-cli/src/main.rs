@@ -1,5 +1,6 @@
-//! The `tongs` command (design §11.2): `tongs chat`, a session talked to in this terminal, and `tongs run --endpoint URL
-//! --script FILE`, one outcome line a model turn.
+//! The `tongs` command (design §11.2): `tongs chat`, a session talked to in this terminal; `tongs run`, one outcome
+//! line a model turn for a script or one prompt; `tongs sessions`, the journals on disk; and `tongs config`, the config
+//! file and the settings it gives.
 //!
 //! The crate is a thin skin on `tongs-core`: [`args`] reads the command line from one table that also writes `--help`
 //! ([`help`]); [`script`] reads a script; [`app`] builds the harness and [`player`] runs the script on it, writing the

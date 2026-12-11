@@ -138,5 +138,6 @@ store is instantiated for 11 closures (an estimated 60–100 KB of duplicated ta
 ## Other harnesses
 
 The same day, on the same machine, the installed size of other agent CLIs was between 104 MB and 640 MB, and their
-`--version` start between 2 ms and 750 ms; tongs's was 0.59 ms. Those rows, with each tool's version, how it was
-installed and what was counted, are in `tools/bench/results/`.
+`--version` start between 2 ms and 750 ms; tongs's was 0.59 ms, for an unstripped default-profile build of an earlier
+commit (12.5 MB, before the release profile). Those rows, with each tool's version, how it was installed and what was
+counted, are in `tools/bench/results/`.

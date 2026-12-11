@@ -55,24 +55,27 @@ names each of them (see "A reopened session").
 named row before the first prompt, `mcp_start_failed: NAME: <the client's error>` (name and way out included, as the table
 below words it). The other servers serve as usual.
 
-**What a call does.** Every MCP call asks, unless the chat's mode or a rule of the config file decides it first (`docs/permissions.md`: mode `plan` and a deny rule refuse it before anyone is asked, an allow rule or mode `all` lets it through; `edits` is about files, so a call still asks), and the card shows the tool, the arguments as the model sent them, and the
-server (`in MCP server NAME`); `a` covers that one tool of that one server for the session, whatever arguments it is given
-later, and is kept in the journal's `policy` entries, so a reopened session keeps it. The card says so in the line
-`a always allows any call of TOOL on the MCP server NAME`, which a card narrower than the line cuts at its end, so at 40
-columns the tool is kept and the server is what is cut (`crates/tongs-tui/tests/ui/snapshots/approval_mcp_40x12.snap`).
-The arguments the card shows are
-the head of one compact line of at most 2,048 bytes, then `… N more bytes`: a call with longer arguments is approved on
-that head, and the server gets all of them. A card that has to cut its arguments keeps the line `a always allows …`, which
-says what `a` covers: an argument row gives way to it while the card has three rows between its head and its choices, and
-below that the card is as every card is, the body first. At one row (`? NAME SUMMARY [y/a/n]`) the choices win: a tool
-name too long for the row is cut in its middle and keeps `mcp__` and its end (`mcp__…search`), since the end is what tells
-two tools of a server apart; a built-in tool's name is cut at its end. Below 9 columns the `? ` goes, and the choices are
-cut only below their own width: seven columns for `[y/a/n]`, five for `[y/n]`
-(`the_one_row_card_keeps_the_tag_down_to_the_width_the_tag_itself_needs` in `crates/tongs-tui/src/approval.rs` pins both).
-After the call is allowed, its row in the transcript names the tool and shows the same arguments, cut to the width, in the
-chat that ran it and in a reopened session alike (both make the line with `ShownArguments`;
-`an_mcp_calls_row_in_a_reopened_session_shows_the_text_the_live_row_showed` pins that the text is equal). A control character or a bidirectional override in the arguments, a tool's name or a server's name is drawn as its visible
-symbol or U+FFFD, never as itself.
+**What a call does.** Every MCP call asks, unless the chat's mode or a rule of the config file decides it first
+(`docs/permissions.md`: mode `plan` and a deny rule refuse it before anyone is asked, an allow rule or mode `all` lets
+it through; `edits` is about files, so a call still asks), and the card shows the tool, the arguments as the model sent
+them, and the server (`in MCP server NAME`); `a` covers that one tool of that one server on the branch you are on,
+whatever arguments it is given later, and is kept in the journal's `policy` entries, so a reopened session keeps the
+grants of its active path. The card says so in the line `a always allows any call of TOOL on the MCP server NAME`, which
+a card narrower than the line cuts at its end, so at 40 columns the tool is kept and the server is what is cut
+(`crates/tongs-tui/tests/ui/snapshots/approval_mcp_40x12.snap`). The arguments the card shows are the head of one
+compact line of at most 2,048 bytes, then `… N more bytes`: a call with longer arguments is approved on that head, and
+the server gets all of them. A card that has to cut its arguments keeps the line `a always allows …`, which says what
+`a` covers: an argument row gives way to it while the card has three rows between its head and its choices, and below
+that the card is as every card is, the body first. At one row (`? NAME SUMMARY [y/a/n]`) the choices win: a tool name
+too long for the row is cut in its middle and keeps `mcp__` and its end (`mcp__…search`), since the end is what tells
+two tools of a server apart; a built-in tool's name is cut at its end. Below 9 columns the `? ` goes, and the choices
+are cut only below their own width: seven columns for `[y/a/n]`, five for `[y/n]`
+(`the_one_row_card_keeps_the_tag_down_to_the_width_the_tag_itself_needs` in `crates/tongs-tui/src/approval.rs` pins
+both). After the call is allowed, its row in the transcript names the tool and shows the same arguments, cut to the
+width, in the chat that ran it and in a reopened session alike (both make the line with `ShownArguments`;
+`an_mcp_calls_row_in_a_reopened_session_shows_the_text_the_live_row_showed` pins that the text is equal). A control
+character or a bidirectional override in the arguments, a tool's name or a server's name is drawn as its visible symbol
+or U+FFFD, never as itself.
 
 **`/mcp`.** One row for each server of the config file: its name, how it stands (`running`, `failed`, `cancelled`,
 `exited`; read when the command is typed, so a server that died says so), how many tools it offers, the tools skipped
@@ -158,9 +161,11 @@ The host builds a `ServerSpec` from its own config; tongs-core reads no file.
 | output cap | 30,000 bytes | A result over it keeps its head and tail and names the bytes left out. |
 
 `connect` spawns the server in its own process group, sends `initialize`, then `notifications/initialized`, then
-`tools/list` (following `nextCursor`). It asks for revision 2025-11-25 and accepts 2025-11-25, 2025-06-18, 2025-03-26
-and 2024-11-05; a server that answers another revision is refused by name (`mcp_version_refused`). The server's stderr
-is read to the end and only its last kilobyte is kept, for error messages; it never reaches the terminal.
+`tools/list` (following `nextCursor`) when the answer to `initialize` declares a `tools` capability; a server that
+declares none offers no tools and is not asked. It asks for revision 2025-11-25 and accepts 2025-11-25, 2025-06-18,
+2025-03-26 and 2024-11-05; a server that answers another revision is refused by name (`mcp_version_refused`). The
+server's stderr is read to the end and only its last kilobyte is kept, for error messages; it never reaches the
+terminal.
 
 Revision 2026-07-28 drops the handshake: every request carries its revision, and a server that speaks only that
 revision rejects `initialize` with a JSON-RPC error. tongs does not speak it yet. When the refusal shows it, the start

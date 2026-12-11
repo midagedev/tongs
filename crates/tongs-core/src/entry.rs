@@ -657,7 +657,7 @@ pub enum FactSource {
         /// The route, as requested (`/props`, `/cache`).
         route: String,
     },
-    /// `tongs probe` measured it.
+    /// A probe measured it (`tongs probe`, which is not built).
     Probed {
         /// How many requests the probe sent.
         requests: u32,

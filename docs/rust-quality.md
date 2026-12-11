@@ -7,8 +7,8 @@ this file is fixed. The rules adapt bloomery's `docs/rust-quality.md` (R1–R42,
 every bloomery rule to its fate.
 
 The repository starts at zero findings, so there is no ratchet number: every lint below is `deny` from the first commit,
-and CI runs clippy with `-D warnings`. Lint names are read from clippy's documentation [u]; M0 pins the toolchain, runs
-them, and removes here, with the date, any name the pinned clippy lacks.
+and CI runs clippy with `-D warnings`. Lint names are read from clippy's documentation [u]; the pinned toolchain runs
+them, and a name the pinned clippy lacks is removed here, with the date.
 
 ## 1. Safety and failure
 
@@ -20,7 +20,7 @@ them, and removes here, with the date, any name the pinned clippy lacks.
   is `get` plus a named error. Recovering a poisoned `std` mutex with `lock().unwrap_or_else(PoisonError::into_inner)`
   is not an unwrap. `catch_unwind` appears only in tests. `tongs-fake` is a library crate and keeps every rule here,
   though only tests use it (design §15.1); a helper in `tests/*.rs` follows `clippy.toml`'s note. The grep for
-  `assert!` is `tools/check-asserts.sh` (from M0), run in Verification and CI. Its one named exemption is a debug
+  `assert!` is `tools/check-asserts.sh`, run in Verification and CI. Its one named exemption is a debug
   build's test seam: a `panic!` marked `// check-asserts: debug seam — <reason>` on its line, inside an item under
   `#[cfg(debug_assertions)]`; the script refuses the marker anywhere else, and a release build has no such item.
 - **R3** Errors are enums with names a caller can match: each public function of `tongs-core` returns its module's
@@ -31,7 +31,8 @@ them, and removes here, with the date, any name the pinned clippy lacks.
   the entry id, the HTTP status and the engine's error object as the engine sent it. Its `Display` is
   `<name>: <what> — <next step>` (design §12).
 - **R4** No silent fallback. `Option` means absent by design; a failure is a `Result`. A refused fast path is a named
-  variant or event (`fast_path_refused`), never a `None` a caller reads as absent. `unwrap_or`, `unwrap_or_default` or
+  variant or event (`fast_path_refused` in the design; no fast path is built yet, so no such event is), never a `None`
+  a caller reads as absent. `unwrap_or`, `unwrap_or_default` or
   `.ok()` on a result from the engine or the disk needs a named event beside it or a one-line reason.
 - **R5** Floats compare and sort with `total_cmp`; `partial_cmp().unwrap()` is R2.
 - **R6** A check-then-unwrap is `if let`, `let`/`else` or `?`. `let x = e.unwrap() else { … }` is dead code. A check
@@ -144,10 +145,11 @@ pinned clippy has them). The output lints hold in every crate: the CLI's `main` 
 - **R34** `cargo fmt` before every commit, rustfmt defaults, no `rustfmt.toml`. The toolchain is a stable channel pinned
   in `rust-toolchain.toml`; no `#![feature]`, no `RUSTC_BOOTSTRAP`.
 - **R35** A new dependency names its licence (MIT, Apache-2.0, BSD, ISC, Zlib or Unicode) and a one-line reason in the
-  change; from M0, `cargo deny check licenses` runs in CI. A dependency that only saves a few lines is not added. The
-  list holds without exceptions: TLS is `rustls` with `ring` and `rustls-platform-verifier` (no `aws-lc-rs`, no
-  `webpki-roots`), the state directory is found without a directory crate (the common ones pull MPL-2.0 `option-ext`),
-  and `deny.toml`'s `[graph] targets` names the shipped targets (design §4.1, §11.2).
+  change; `cargo deny` runs in CI (`licenses`, `bans` and `sources` fail the run, `advisories` only warns). A
+  dependency that only saves a few lines is not added. The list holds without exceptions: TLS is `rustls` with `ring`
+  and `rustls-platform-verifier` (no `aws-lc-rs`, no `webpki-roots`), the state directory is found without a directory
+  crate (the common ones pull MPL-2.0 `option-ext`), and `deny.toml`'s `[graph] targets` names the shipped targets
+  (design §4.1, §11.2).
 
 ## 8. Changes and review
 

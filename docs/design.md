@@ -1,8 +1,11 @@
 # tongs — design
 
-Status: a design before any code (2026-12-09), revised after its review: each of the review's 43 findings is fixed
-here, changed with a reason, or declined with one. Decisions **D1–D14** are in §19, the choices once left open in §20.
-§3, §4, §6, §15 and, for `tongs run` and the events, §11.2 and §12 are the M0 contract: M0 is written from them alone.
+Status: the design the code was written from (2026-12-09, before any code, revised after its review). It is a design
+and not a manual: `README.md` says what the program does, and `docs/features.md` and `docs/ideas.md` say what is built
+and what is planned. Where this file and the program differ, the program is right. A section about something that is
+not built says so under its heading: §5 (the cache policy), §10 (jobs), §11.3 (ACP), the tasks of §15.3, the VM tests
+of §15.4, §17 (the kill check), and the parts of §11.2 and §16 that name `tongs probe`, `tongs acp` and jobs. Decisions
+**D1–D14** are in §19, the choices once left open in §20.
 
 **Marks.** [m: source] measured, with the file that records it; [d] derived here from marked inputs; [r: source]
 reported where the run record is not public or was not re-read; [u] read in code or docs, never run. Thresholds chosen
@@ -15,20 +18,22 @@ schema (@13c0c31) or of llama.cpp (master `a4e4ef8d00`) that the design review r
 
 ## 1. Goals and non-goals
 
-1. **A library a desktop app links.** `tongs-core` holds the journal, the loop, the engine contract, the cache policy,
-   the tools and the jobs; a Tauri 2 app links it and keeps its UI. `tongs-cli` (the `tongs` command) and the ACP agent
-   sit on the same core.
+1. **A library a desktop app links.** `tongs-core` holds the journal, the loop, the engine contract, the tools and an
+   MCP client (the cache policy and the jobs are designed, §5 and §10, and not built); a Tauri 2 app links it and keeps
+   its UI. `tongs-tui` and `tongs-cli` (the `tongs` command) sit on the same core; the ACP agent (§11.3) is not built.
 2. **Any OpenAI-compatible chat endpoint works.** `POST /v1/chat/completions` with streaming, `tools` and
    `stream_options.include_usage`; nothing more is required of a server.
 3. **A server that offers more makes the same user-visible action cheaper.** The action stays; its path changes. A
-   refused fast path falls back visibly, as a named event.
+   refused fast path falls back visibly, as a named event. Not built: no adapter uses a server's cache routes yet (§5,
+   §14).
 
-Not in v0 (a caller that asks gets a refusal by name): MCP as a server, and the MCP servers an ACP client hands over (§11.3; the MCP client of the config file's servers is built, `docs/mcp.md`); an OS sandbox (v0 has an
-approval hook and a work-folder limit, and where a command runs is a seat, §7.4); images and audio (bloomery refuses to
-save a state that holds an image, `docs/serving.md:991-992`, `:1014-1015`, and a resume needs the save); parallel
-branches from one prefix (§14, ask 7); pins of branch points, a two-request constrained step per call, pin methods for
-clients and a text-protocol tool-call parser (§20); the Responses and Messages APIs, sub-agents, plan mode,
-memory, skills, plugins, schedules; launching an engine (the host does that and hands tongs an endpoint).
+Not in v0 (a caller that asks gets a refusal by name): MCP as a server, and the MCP servers an ACP client hands over
+(§11.3; the MCP client of the config file's servers is built, `docs/mcp.md`); an OS sandbox (v0 has an approval hook and
+a work-folder limit, and where a command runs is a seat, §7.4); images and audio (bloomery refuses to save a state that
+holds an image, `docs/serving.md:991-992`, `:1014-1015`, and a resume needs the save); parallel branches from one prefix
+(§14, ask 7); pins of branch points, a two-request constrained step per call, pin methods for clients and a
+text-protocol tool-call parser (§20); the Responses and Messages APIs, sub-agents, memory, skills, plugins, schedules;
+launching an engine (the host does that and hands tongs an endpoint).
 
 ## 2. Vocabulary
 
@@ -71,12 +76,12 @@ are never on a path, so no branch reaches one.
 | `tool` | path | a call id and one of: output and exit status; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
 | `partial` | off-path | a cancelled or cut answer: the request digest, what arrived, why it ended |
 | `refused` | off-path | an answer tongs could not use (an unreadable call), with the engine's error as sent |
-| `job`, `item` | off-path | a job's spec and base digest; one item's key, text, answer, scores and outcome (M3) |
+| `job`, `item` | off-path | a job's spec and base digest; one item's key, text, answer, scores and outcome (M3; not built: a reserved kind no build writes) |
 | `head` | side | `name`, `to`: sets that head and makes it active |
 | `started` | side | `entry`, `call`: an effectful call is about to run (§6.2) |
 | `fact` | side | a copy of an engine fact the session used, with its source (§4.2) |
 | `policy` | side | the approval policy at session start; a granted "always" and its key; the permission mode in force when it changed (§7.3); the names, never the values, of the variables `shell` gets (§7.5) |
-| `cache` | side | a pin, unpin, eviction, spill, restore or refusal (M3) |
+| `cache` | side | a pin, unpin, eviction, spill, restore or refusal (M3; not built: a reserved kind no build writes) |
 
 **The folder.** The first header (the root, `why: start`) records the work folder the session was started in, as
 `"folder":"<absolute path>"` after `why`: the first root of the work folder the host granted, which is absolute with its
@@ -270,23 +275,25 @@ out the wasm32-only `webpki-root-certs` under the platform verifier; the licence
 
 ### 4.2 EngineId and facts (D3)
 
-The `OpenAi` adapter is the baseline for any server: the served model is the configured name, else the one id
-`GET /v1/models` lists (several, none configured: `ConfigError::ModelAmbiguous`); backend and fingerprint come from
-the engine profile, else `unknown`. A server profile reads more where the server declares it, never from the URL.
+The `OpenAi` adapter is the baseline for any server: the served model is the configured name, else the one id `GET
+/v1/models` lists (several, none configured: `ConfigError::ModelAmbiguous`); backend and fingerprint come from the
+engine profile, else `unknown`. A server profile reads more where the server declares it, never from the URL.
 **bloomery**: served model `/props` `model_alias`; fingerprint the SHA-256 of `engine.model` (format, arch, quant,
 bytes, files) and `chat_template` (`crates/serve/src/api.rs:2909-2932`, `:3037-3050`), never `engine.args` or
 `engine.server_pid`, which change each launch (`:2993-3017`); backend from the profile, since CUDA and Metal answer one
 `build_info` (`:2931`, ask 1). **llama-server**: served model and fingerprint from `/props` `model_path` and
 `chat_template` [u]. A fact is `Fact<T> { value, source }`, `source` one of `Declared(route)`, `Probed { requests,
-server_version }`, `Configured`, `Default`. M0 has configured facts only (`HarnessConfig::facts`, the CLI's `--reuse`);
-M1 adds a fact file per EngineId in the store, shared by `tongs probe` and every session; a session journals a `fact`
-copy of each fact it uses, and a fact probed under another server version is probed again. The fact files are
-`<root>/facts/<SHA-256 of the id>.json`, each written under a temporary name of its own (the writer's pid and token, and a
-counter the file system settles with `create_new`, so two overlapping writes of one engine never share one), synced and
-renamed over it. A write that fails removes its temporary file. One that dies leaves it, and the next write that ends with
-none in flight deletes it: every write holds a shared lock on `<root>/facts.lock` for its temporary file's life, and the
-sweep deletes only under the exclusive one, which the operating system takes back from a dead process, so staleness needs
-no clock and no pid. Facts belong to an engine and not to a session, so a session's lock decides nothing about them.
+server_version }`, `Configured`, `Default`. The facts built are configured ones (`HarnessConfig::facts`, the CLI's
+`--reuse` and `--exclusive`). The store can keep a fact file per EngineId, shared by every session, and a session reads
+it; no command writes one, because `tongs probe`, which would, is not built (`docs/ideas.md`). A session journals a
+`fact` copy of each fact it uses, and a fact probed under another server version is to be probed again. The fact files
+are `<root>/facts/<SHA-256 of the id>.json`, each written under a temporary name of its own (the writer's pid and token,
+and a counter the file system settles with `create_new`, so two overlapping writes of one engine never share one),
+synced and renamed over it. A write that fails removes its temporary file. One that dies leaves it, and the next write
+that ends with none in flight deletes it: every write holds a shared lock on `<root>/facts.lock` for its temporary
+file's life, and the sweep deletes only under the exclusive one, which the operating system takes back from a dead
+process, so staleness needs no clock and no pid. Facts belong to an engine and not to a session, so a session's lock
+decides nothing about them.
 
 | capability | values | declared by bloomery today? |
 |---|---|---|
@@ -352,10 +359,14 @@ whole run (`desktop: docs/architecture.md:207-209` [u]).
 **The verdict.** With no counts it is `NotReported`; with no `reuse` fact or no qualifying request (step 2),
 `NoFloor`. Otherwise cached ≥ floor is `Met`. Below it: `Displaced` when the engine named a cause (`cache_refused`,
 `crates/serve/src/genloop.rs:254-257`); else `Unknown` under `Tenancy::Shared`; else `Missed`, which the host shows
-with both numbers and a `fact` entry marks suspect until the next `tongs probe`; tongs never retries it away. M0's live
+with both numbers and (designed, not built: it needs `tongs probe`) a `fact` entry marks suspect until the next probe;
+tongs never retries it away. M0's live
 runs have no `reuse` fact, so every line is `no_floor`: tongs predicts nothing it cannot back.
 
 ## 5. Cache policy (M3; D4)
+
+Not built. `Engine::states()`, the pins and the `cache` entries below are the design: `crates/tongs-core/src/cache.rs`
+is an empty module and no adapter calls a cache route.
 
 ### 5.1 Inputs and arithmetic
 
@@ -435,9 +446,9 @@ impl Session {
     pub async fn branch(&self, at: EntryId, name: HeadName) -> Result<(), SessionError>;               // M1
     pub async fn switch(&self, head: &HeadName) -> Result<(), SessionError>;                           // M1
     pub async fn compact(&self, cancel: CancellationToken) -> Result<CompactionReport, RunError>;      // M2b
-    pub async fn run_job(&self, job: JobSpec, cancel: CancellationToken) -> Result<JobReport, JobError>; // M3
+    pub async fn run_job(&self, job: JobSpec, cancel: CancellationToken) -> Result<JobReport, JobError>; // not built
     pub fn tree(&self) -> TreeView;                                                                    // M1
-    pub async fn cache_view(&self) -> Result<CacheView, EngineError>;                                  // M3
+    pub async fn cache_view(&self) -> Result<CacheView, EngineError>;                                  // M3, not built
 }
 ```
 
@@ -506,15 +517,15 @@ rule [d]. Rewinding is a user action: a branch from before the call.
 ### 7.1 The v0 set and the host interface
 
 Built in, all under the work-folder limit: `read` (a file or a range of its lines), `list`, `grep`, `write`, `edit` (an
-exact replacement; 0 or 2+ matches is an error by name), `move` (the mover jobs use) and `shell` (§7.5). The CLI
-registers `fetch` (one HTTP GET, as text) as a host tool, which proves the host interface; web, desktop and app tools
-stay in the app (§13). Plan, then approve, then run: the desktop app's `ToolFamily` shape
-(`desktop: crates/bot/src/tool.rs:142`). A `Tool` has `spec(&self) -> &ToolSpec` (name, description, JSON schema;
-bytes fixed within a session), `plan(&self, args: &str, cx: &ToolCx) -> Result<Plan, ToolError>` (reads the server's
-string; no side effect) and `run(&self, plan, cx, cancel) -> BoxFuture<'_, Result<ToolOutput, ToolError>>`. **Cancel
-safety** of `run`: on `cancel` the tool stops at its next safe point and returns `ToolError::Cancelled`; dropped,
-nothing it started outlives the drop (a child process group dies with its guard). A plan's effects are `Effect::{
-Read(WorkPath), Write(WorkPath), Move { from, to }, Network { host }, Process { command, cwd }, Host { class }}`.
+exact replacement; 0 or 2+ matches is an error by name), `move` and `shell` (§7.5). The CLI registers no host tool (a
+`fetch` tool was planned and is not built); web, desktop and app tools stay in the app (§13). Plan, then approve, then
+run: the desktop app's `ToolFamily` shape (`desktop: crates/bot/src/tool.rs:142`). A `Tool` has `spec(&self) ->
+&ToolSpec` (name, description, JSON schema; bytes fixed within a session), `plan(&self, args: &str, cx: &ToolCx) ->
+Result<Plan, ToolError>` (reads the server's string; no side effect) and `run(&self, plan, cx, cancel) -> BoxFuture<'_,
+Result<ToolOutput, ToolError>>`. **Cancel safety** of `run`: on `cancel` the tool stops at its next safe point and
+returns `ToolError::Cancelled`; dropped, nothing it started outlives the drop (a child process group dies with its
+guard). A plan's effects are `Effect::{ Read(WorkPath), Write(WorkPath), Move { from, to }, Network { host }, Process {
+command, cwd }, Host { class }}`.
 
 ### 7.2 Plans and schemas
 
@@ -570,18 +581,18 @@ received. Each clause has a test, on fixed commands in a temporary directory:
 - **Approval belongs to the host**: the default asks for every command, showing its exact text; an allow-all approver
   is recorded in the session's first `policy` entry. (The chat's `--allow-all` is not that approver: it only permits the
   mode `all`, §7.3.)
-- **`sh -c <command>`** (`cmd /C` on Windows), `cwd` under a granted root (default: the first), stdin closed, and an
-  environment of exactly the variables the session's config lists, the child's own cleared first. The CLI lists `PATH`,
-  `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` (on Windows `PATH`, `PATHEXT`, `SYSTEMROOT`, `COMSPEC`, `TEMP`,
-  `TMP`, `USERPROFILE`) where set, and one more per `--pass-env NAME`; never its whole environment, so an API key or
-  `SSH_AUTH_SOCK` reaches a command only by name.
+- **`sh -c <command>`** (Unix only: elsewhere the executor refuses by name, `Unsupported`), `cwd` under a granted root
+  (default: the first), stdin closed, and an environment of exactly the variables the session's config lists, the
+  child's own cleared first. The CLI lists `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` where set, and
+  nothing else (no flag adds one); never its whole environment, so an API key or `SSH_AUTH_SOCK` does not reach a
+  command.
 - **A timeout always exists** (the host's default; the model may ask for less, never more). At the timeout or on cancel
-  the whole process group ends (a job object on Windows): terminate, then kill after a grace period. The result names
+  the whole process group ends: terminate, then kill after a grace period. The result names
   which happened (`timed_out`, `cancelled`); neither is reported as an exit code.
 - **The output enters the prefix, so it is bounded and deterministic**: stdout and stderr in arrival order under a byte
   cap (the host's; a default pinned in code); past it the result keeps the head and the tail and names the bytes
   dropped; invalid UTF-8 is replaced, and the result says so; the exit code is always in it.
-- **No model-chosen command runs outside the VM guest in a test** (§15.4).
+- **No model-chosen command runs on a developer's machine in a test** (§15.4): held by review; no code checks it.
 
 ### 7.6 Tools and the prefix (D6)
 
@@ -642,6 +653,9 @@ model's protocol is chosen by its measured agreement on T2, not by default.
 
 ## 10. Jobs (M3; D7)
 
+Not built. `JobSpec`, the `job` and `item` entries and `tongs job` below are the design; `crates/tongs-core/src/jobs.rs`
+is an empty module.
+
 - **`JobSpec { base, items, schema, scores, concurrency }`.** The base is built for the job: its own system text and
   one user message holding the task, the labels and "the items follow", ending on a user message as bloomery's bulk
   recipe asks (`docs/serving.md:685-688`, `:790-792`). A messages fork appends a *user* message to check that the
@@ -667,15 +681,17 @@ no global state, reads no environment variable and takes every path from the hos
 
 ### 11.2 The CLI (tongs-cli)
 
-| command | does | from |
+| command | does | built |
 |---|---|---|
-| `tongs run --endpoint URL [--model M] [--reuse MODEL] [--exclusive] (--script FILE \| -p TEXT)` | one session; one line a model turn, no tools | M0 |
-| `tongs run --endpoint URL [--mode ask\|edits\|plan\|all] [--max-turns N] [--timeout S] [--json \| --quiet] [-c] PROMPT` | one task with the chat's tools and nobody to ask; the session is the chat's | M1 |
-| `tongs probe --endpoint URL [--model M] [--reuse]` | the EngineId and each fact with its source; `--reuse` sends a base, its exact repeat and extensions that diverge at set depths, counted with `render_probe` where served | M1 |
-| `tongs chat [--session ID]`; `tongs sessions (list \| show ID \| tree ID)` | a chat with slash commands (built: `/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/quit`, in `docs/commands.md`; named here and not built: `/branch`, `/switch`); journals read without their lock | M1 |
-| `tongs job classify --labels A,B,X --items DIR`; `tongs acp` | a job (§10); the ACP agent on stdio | M3; M2b |
+| `tongs run --endpoint URL [--model M] [--reuse SPEC] [--exclusive] (--script FILE \| -p TEXT)` | one session; one line a model turn, no tools | yes (M0) |
+| `tongs run --endpoint URL [--mode ask\|edits\|plan\|all] [--max-turns N] [--timeout S] [--json \| --quiet] [-c] PROMPT` | one task with the chat's tools and nobody to ask; the session is the chat's | yes (M1) |
+| `tongs probe --endpoint URL [--model M] [--reuse]` | the EngineId and each fact with its source; `--reuse` sends a base, its exact repeat and extensions that diverge at set depths, counted with `render_probe` where served | no (M1) |
+| `tongs chat [--session ID]`; `tongs sessions [list]` | a chat with slash commands (built: `/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/quit`, in `docs/commands.md`; named here and not built: `/branch`, `/switch`); journals read without their lock | yes (M1) |
+| `tongs sessions show ID`, `tongs sessions tree ID` | one session's entries, its tree | no |
+| `tongs config [--init]` | the config file and the settings it gives (`docs/commands.md`, `README.md`) | yes (added after the first design) |
+| `tongs job classify --labels A,B,X --items DIR`; `tongs acp` | a job (§10); the ACP agent on stdio | no (M3; M2b) |
 
-- **The line** of `tongs run`, one a model turn: `turn prompt cached reread floor verdict end`, space-separated; `-` for
+- **The line** of `tongs run --script` and `-p`, one a model turn: `turn prompt cached reread floor verdict end`, space-separated; `-` for
   a count not reported; the verdict as `met`, `missed`, `displaced`, `unknown`, `no_floor` or `not_reported`; `end` the
   finish reason as sent, or `cancelled`, `cut`, `error:<type>`. A live run with no `reuse` fact prints `-` `no_floor`.
   `--reuse` takes `live-append:SLACK`, `message-starts`, `doubling:FIRST`, `whole` or `granular:MIN:STEP`; the echo
@@ -728,6 +744,8 @@ no global state, reads no environment variable and takes every path from the hos
 
 ### 11.3 ACP (M2b)
 
+Not built. There is no `tongs acp` and the `agent-client-protocol` crate is not a dependency; the table is the design.
+
 Through the `agent-client-protocol` crate (Apache-2.0); names read from its schema's `src/v1/{agent,client}.rs`
 @13c0c31. M2b pins the crate and checks this table against it.
 
@@ -772,10 +790,11 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   backgrounds, default colours plus ANSI-16 with accents in RGB, light or dark read from the terminal; resize re-emits
   from state after a debounce; bracketed paste; OSC 52 copy and OSC 8 links; input normalised to NFC and the real
   cursor kept at the caret, so Korean and other composed input lands where it is typed.
-- **Stack** (each MIT or Apache-2.0): `ratatui` with `crossterm`, `ratatui-textarea`, `pulldown-cmark` with our own
-  renderer, `syntect` (`regex-fancy`), the `unicode-*` crates; tests on `TestBackend` with `insta` snapshots at several
-  sizes in dark and light, and a `vt100` backend for the inline bytes. Not taken: a termwiz backend (a WTFPL
-  dependency), image rendering, a sidebar of lists, a plugin system, a vim mode.
+- **Stack** (each MIT or Apache-2.0): `pulldown-cmark` with our own renderer and the `unicode-*` crates in `tongs-tui`,
+  which draws its own bytes; `crossterm` in `tongs-cli` for raw mode and input events only; tests with `insta`
+  snapshots at several sizes in dark and light and a `vt100` emulator for the inline bytes. Not taken: `ratatui` and
+  `syntect` (the first design named them), a termwiz backend (a WTFPL dependency), image rendering, a sidebar of
+  lists, a plugin system, a vim mode.
 - **Acceptance.** Snapshots of every screen from 80×24 down to 20×3; a replayed log renders byte-identical; a frame
   under 1 ms on the 100k-token transcript [design value]; a hand check of Korean input on four terminals, recorded.
 
@@ -805,19 +824,21 @@ crush (FSL-1.1-MIT) is a reference for feel only: no code is taken from it.
   [design value], `call_finished`; `break { why, reread_estimate }` before a compaction; `restoring { tokens }` (M3).
 - **Every refusal has a name and a next step**: an error's `Display` is `<name>: <what> — <next step>`, printed by the
   CLI as is and sent by ACP as the error's message. `locked`: close the session in the other client, which
-  the refusal names by its process when the lock file does (`open in another client (process N)`; `tongs sessions
-  show` reads it meanwhile). `held_here`: the lock file names this process's own token (§3.5), so the holder is this
+  the refusal names by its process when the lock file does (`open in another client (process N)`; `tongs sessions`
+  reads it meanwhile). `held_here`: the lock file names this process's own token (§3.5), so the holder is this
   process (a command it is starting keeps a copy of the descriptor from its `fork` to its `exec`, which cannot be
   avoided with `flock`; or another handle of the session is still open in it): try again, or close the other handle.
   `busy`: wait for `run_ended`, or cancel.
   `nothing_to_resume`: send a prompt.
   `context_full`: compact, or branch earlier. `not_a_branch_point`: §6.1's kinds. `outside_work_folder`,
-  `not_granted`: grant the folder. `unreadable`: try another model. `live_gate_closed`, `vm_guest_only`: §15.4.
+  `not_granted`: grant the folder. `unreadable`: try another model. `live_gate_closed`: §15.4.
   `no_state_dir`: pass `--state-dir`.
 - **The events**, one enum: the waits above; `run_started`, `text_delta`, `thought_delta`, `turn_ended { usage, floor,
-  verdict }`, `run_ended { stop }`, `run_failed { error }`; `call_planned`, `slip`, `repeat_blocked`;
-  `fast_path_refused { action, name, fallback }`; `pinned`, `pin_refused`, `evicted`, `spilled`, `restored`, `budget`;
-  `job_progress`, `item_done`; `journal_repaired { bytes }`, `lagged { dropped }`.
+  verdict }`, `run_ended { stop }`, `run_failed { error }`; `call_planned`, `slip`, `repeat_blocked`; `fast_path_refused
+  { action, name, fallback }`; `pinned`, `pin_refused`, `evicted`, `spilled`, `restored`, `budget`; `job_progress`,
+  `item_done`; `journal_repaired { bytes }`, `lagged { dropped }`. Not built: `restoring`, `fast_path_refused`,
+  `pinned`, `pin_refused`, `evicted`, `spilled`, `restored`, `budget`, `job_progress` and `item_done`. `tongs run
+  --help` prints the kinds that are, with their fields.
 
 ## 13. What moves out of the desktop app
 
@@ -899,8 +920,9 @@ three variants of the `resume` line: a `LiveAppend { slack: 1 }` fact against a 
 `--exclusive` and `unknown` without; `displace()` before it makes it `unknown`; with no fact every line with counts is
 `no_floor`.
 
-**Fourteen tasks**, each a script and its check under `tests/tasks/`; `TONGS_LIVE=1 TONGS_ENDPOINT=URL cargo test -p
-tongs-cli --test tasks -- --ignored T4` runs one. A task where the model's calls reach `shell` runs only in the VM lane.
+**Fourteen tasks** (designed, not built: there is no `tests/tasks/` and no `--test tasks`), each a script and its
+check; `TONGS_LIVE=1 TONGS_ENDPOINT=URL cargo test -p tongs-cli --test tasks -- --ignored T4` would run one. A task
+where the model's calls reach `shell` would run only in the VM lane.
 
 | # | task | check | from |
 |---|---|---|---|
@@ -919,14 +941,13 @@ tongs-cli --test tasks -- --ignored T4` runs one. A task where the model's calls
 ### 15.4 The gates
 
 The default suite (`cargo test --workspace`, CI) runs on the fake only; `shell` runs fixed commands in a temporary
-directory. **Live tests** (`tongs-cli/tests/live.rs`, `tests/tasks.rs`) are `#[ignore]` and each first checks
-`TONGS_LIVE=1` and `TONGS_ENDPOINT`, failing by name (`live_gate_closed`) without them. **VM tests**
-(`tongs-cli/tests/vm.rs`) hold every test in which a model chooses commands; each is `#[ignore]` and first checks
-`TONGS_VM_GUEST=1`, which only the lane's guest sets, failing by name (`vm_guest_only`) before any engine call or
-command. One rule closes the rest: the test harness refuses (`vm_guest_only`) to start a session that lists `shell` on
-an engine other than the fake unless `TONGS_VM_GUEST=1`, so a task that reaches `shell` (in `vm.rs` by convention)
-cannot run on a host whatever its target. So `cargo test --workspace -- --ignored` on a host runs no model-chosen
-command, and the documented commands name their target (`--test live`, `--test vm`).
+directory. **Live tests** (`tongs-cli/tests/live.rs`) are `#[ignore]` and each first checks `TONGS_LIVE=1` and
+`TONGS_ENDPOINT`, failing by name (`live_gate_closed`) without them. **VM tests** are designed and not built:
+`tongs-cli/tests/vm.rs` and `tests/tasks.rs` do not exist, and no code reads `TONGS_VM_GUEST` or fails with
+`vm_guest_only`. The design: every test in which a model chooses commands lives in `vm.rs`, is `#[ignore]` and first
+checks `TONGS_VM_GUEST=1`, which only the lane's guest sets; and the test harness refuses to start a session that lists
+`shell` on an engine other than the fake outside the guest. Until then the rule is held by review (`AGENTS.md`): no test
+lets a model choose a command.
 
 ### 15.5 The VM lane
 
@@ -934,15 +955,15 @@ Model-chosen commands are verified in a disposable Linux guest, never on a devel
 on a Linux host with KVM and drives a qemu guest; `tools/vm/remote.sh` runs it on such a host over ssh. The guest mounts
 nothing from the host and holds no credential, agent or host environment; an egress rule loaded in the guest keeps its
 network closed, open to loopback and the model endpoint only, or (for a first build's crate fetch) open. The runner
-copies the tree in, builds and tests there with `TONGS_VM_GUEST=1` (`cargo test -p tongs-cli --test vm -- --ignored`:
-the tasks that need `shell`, with the allow-all approver), copies the journals out and resets the guest. A red in the
-lane is a red; it is opt-in, not in CI.
+copies the tree in, builds and tests there with `TONGS_VM_GUEST=1` (`cargo test --workspace --offline`, with the
+arguments given after `--`; the VM tests of §15.4 are not built, so today it runs the workspace's own suite in the
+guest), copies the journals out and resets the guest. A red in the lane is a red; it is opt-in, not in CI.
 
 ## 16. Milestones
 
 | M | delivers | acceptance |
 |---|---|---|
-| M0 | the wire function and profile; the linear journal (append, sync, repair, lock); the `OpenAi` adapter; floors and verdicts from configured facts; cancellation by token and by drop; `resume_run`; the prefix test with goldens; `tongs run` | `cargo test --workspace`, holding `-p tongs-cli --test prefix` and `--test m0`, `-p tongs-core --test cancel` and `--test overhead`; `TONGS_LIVE=1 TONGS_ENDPOINT=<bloomery> cargo test -p tongs-cli --test live -- --ignored m0`, and the same on `llama-server`: one line a model turn, `no_floor` without a fact |
+| M0 | the wire function and profile; the linear journal (append, sync, repair, lock); the `OpenAi` adapter; floors and verdicts from configured facts; cancellation by token and by drop; `resume_run`; the prefix test with goldens; `tongs run` | `cargo test --workspace`, holding `-p tongs-cli --test prefix` and `--test m0`, and `-p tongs-core --test overhead`; `TONGS_LIVE=1 TONGS_ENDPOINT=<bloomery> cargo test -p tongs-cli --test live -- --ignored m0`, and the same on `llama-server`: one line a model turn, `no_floor` without a fact |
 | M1 | tree, heads, branch and switch, `view_session`; the fact store; `tongs probe --reuse`; `tongs chat`; `tongs sessions` | `cargo test --workspace`; `tongs probe --reuse` on both endpoints, then the live m0 test with the probed facts: every line `met` or `unknown` |
 | M1b | `tongs-tui`: the inline chat, the reuse meter, the fork rule, the tree overlay with prices, the resume card | `cargo test -p tongs-tui` (snapshots, replay); the recorded hand check |
 | M2a | the loop with tools, `shell` tested on fixed commands; approval; the work folder; retries and the unreadable-call retry | `cargo test --workspace`; the tasks command with `T4` on both endpoints |
@@ -950,7 +971,13 @@ lane is a red; it is opt-in, not in CI.
 | M3 | the `Bloomery` adapter (pins, budget, spill, restore, files, sweep); jobs with scores; the kill check | the tasks command with `T1 T2 T3 T5 T13 T14` on bloomery; `cargo test -p tongs-cli --test kill -- --ignored` (§17) |
 | M4 | the desktop app links tongs-core; its web, desktop and app tools are host tools | in the app's repository, its tasks test with `T6 T7 T8 T10 T11` (the same scripts through its host tools) |
 
+Built: M0, M1 without `tongs probe`, M1b, M2a and the compaction of M2b, and an MCP client that no milestone named. Not
+built: `tongs probe`, `tongs acp`, the VM lane's model-chosen tests, M3 and M4. An acceptance cell that names `--test
+acp`, `--test vm`, `--test tasks` or `--test kill` names a test that does not exist.
+
 ## 17. Kill condition
+
+Not run: the check belongs to M3, which is not built, and `--test kill` does not exist.
 
 At M3, on one bloomery endpoint and model, tongs runs against pi in RPC mode (its OpenAI-completions provider, no
 extension) on T1, T2, T4, T5 and T12. tongs stops, and the desktop app embeds pi as a sidecar with an extension for
@@ -990,7 +1017,6 @@ merge (§3.4). **D13** An effectful call is journaled as started before it runs 
 - **No text-protocol tool-call parser in v0**: native calls and the constrained retry cover the reference engines; a
   parser per model format is a prefix risk with no engine to test it on.
 - **The kill thresholds stay**, with T5 out of the pass count: pi cannot pass a task that needs a spill.
-- **README goal 3 is settled**: it names branch back, resume and classify since 8ed469a.
 - **JSONL, one journal a session** (D10): SQLite adds a second format and migrations for no query v0 needs.
 - **Public enums stay exhaustive until 1.0** (R14): a new variant must break every match, so it is handled.
 - **tokio is the only runtime**: Tauri 2 and the ACP crate run on it [u]; a second runtime doubles the cancel surface.

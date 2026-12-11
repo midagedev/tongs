@@ -1,6 +1,6 @@
-//! The fact file (design §4.2, M1): one engine's facts as a store keeps them, shared by `tongs probe` and every
-//! session on that engine. One JSON object with its own version, the [`EngineId`] it is about, and each fact with its
-//! source:
+//! The fact file (design §4.2, M1): one engine's facts as a store keeps them, shared by every session on that
+//! engine (and by `tongs probe`, which is not built). One JSON object with its own version, the [`EngineId`] it is
+//! about, and each fact with its source:
 //!
 //! ```json
 //! {"v":1,"engine":{…},"reuse":{"value":"live-append:1","source":"configured"},

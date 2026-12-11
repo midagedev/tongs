@@ -348,8 +348,8 @@ pub(crate) fn chat(version: &str) -> String {
         &mut out,
         "terminal: colours follow the environment. NO_COLOR set and not empty means none: bold and underline mark what must be noticed, and every state is also in its words. Else COLORTERM=truecolor or 24bit gives 24-bit colour, a TERM that names 256color gives 256, else 16. TERM unset, empty or `dumb` names a terminal that cannot move the cursor the live region is drawn with: the chat is refused as dumb_terminal (exit 78), and `tongs run -p` is the way there. Shift-Enter adds a line only where the terminal speaks the kitty keyboard protocol, which the chat asks once when it starts (the standard query, then the device attributes query every terminal answers; a terminal that answers neither is taken as not speaking it); Alt-Enter and Ctrl-J work everywhere.",
     );
-    out.push_str("keys (an open tree or session list takes its keys first, then an open prompt, whose keys count from\n");
-    out.push_str("0.4 s after it shows, then a running turn its stop and queue, then the composer the rest):\n");
+    out.push_str("keys (an open tree or session list takes its keys first, then an open prompt, whose y, a, n and Enter count from\n");
+    out.push_str("0.4 s after it shows and whose Esc counts at once, then a running turn its stop and queue, then the composer the rest):\n");
     let rows: Vec<(String, String)> = KEYS
         .iter()
         .map(|(keys, what)| ((*keys).to_owned(), (*what).to_owned()))
@@ -357,8 +357,8 @@ pub(crate) fn chat(version: &str) -> String {
     columns(&mut out, "  ", &rows);
     out.push_str("\ntools: read, list, grep, write, edit, move and shell, inside the work folder only. Reading asks nothing;\n");
     out.push_str("every other effect asks, showing the exact command or path, unless the mode or a rule below says otherwise. `a` (always) is kept in the session's journal\n");
-    out.push_str("and covers the exact same command, or the same tool writing in the same folder. The work folder is a limit\n");
-    out.push_str("on paths, not a sandbox: a command you allow runs as you.\n\n");
+    out.push_str("and covers, on the branch you are on, the exact same command, that tool writing anywhere in the work folder, or that one tool of an MCP\n");
+    out.push_str("server. The work folder is a limit on paths, not a sandbox: a command you allow runs as you.\n\n");
     paragraph(
         &mut out,
         "modes: four, shown at the right end of the status line in words (`mode ask`; on a narrow line just `ask`, and where an approval's question needs the line, the question). ask (the default) asks for every effect but reading. edits lets a file write or move inside the work folder run without asking; a command and an MCP call still ask. plan runs nothing that changes anything: such a call is answered to the model as plan_mode and you are not asked; reads still run. all asks about nothing, and only a chat started with --allow-all can be put in it (/mode all); a new chat never starts in it, and a session left in all and reopened with --allow-all is in all again (the chat says so). Shift-Tab goes ask, edits, plan, ask and never enters all; /mode NAME sets any; /mode lists them. A switch applies from the next call: an approval already on screen stays a question. A switch is written to the session's journal at once, or when the run or move that holds the session ends, and a chat quit meanwhile writes it first (a row says so by name when it cannot: mode_not_recorded). The session a chat starts with (--session, -c) is put back in the mode it was left in (a row says so when it is not ask), except that `all` comes back as ask unless the chat was started with --allow-all again (the chat says so); a session opened inside the running chat (Ctrl-O, /new) keeps the mode the chat is in. A write or a move into .git, the tongs config file or the tongs state directory asks in every mode but all, and so does a move of a folder that holds the config file or the state directory.",
@@ -369,7 +369,7 @@ pub(crate) fn chat(version: &str) -> String {
     );
     paragraph(
         &mut out,
-        "MCP tools: the servers under `mcpServers` of the config file start with the chat, all at once, before its first session; the model sees each tool as mcp__NAME__TOOL, and every call asks first (`a` covers that one tool of that one server). A server that cannot start is a named row (mcp_start_failed) and the chat goes on without it; /mcp shows how each one started. Ctrl-C while they start cancels the ones still starting. --no-mcp starts none and says nothing; --no-tools starts none either. Servers come only from the config file, never from the work folder.",
+        "MCP tools: the servers under `mcpServers` of the config file start with the chat, all at once, before its first session; the model sees each tool as mcp__NAME__TOOL, and every call asks first, unless the mode or a rule decides it (`a` covers that one tool of that one server). A server that cannot start is a named row (mcp_start_failed) and the chat goes on without it; /mcp shows how each one started. Ctrl-C while they start cancels the ones still starting. --no-mcp starts none and says nothing; --no-tools starts none either. Servers come only from the config file, never from the work folder.",
     );
     out.push_str("state directory: as for tongs run (tongs run --help). The session's id is printed when the chat ends.\n\n");
     config_file(&mut out);

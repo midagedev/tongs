@@ -1,9 +1,10 @@
 # AGENTS.md — tongs
 
-An agent harness in Rust: a library a desktop app links (`tongs-core`), the `tongs` command (`tongs-cli`) and an ACP
-agent on the same core. It works with any OpenAI-compatible chat endpoint and takes cheaper paths on a server that
-offers more (bloomery first). This file is the working contract for everyone who changes the code, people and their
-agents alike. The design is `docs/design.md`; the code-shape rules are `docs/rust-quality.md` (R1–R42).
+An agent harness in Rust: a library a desktop app links (`tongs-core`), the terminal UI (`tongs-tui`) and the `tongs`
+command (`tongs-cli`) over both. It works with any OpenAI-compatible chat endpoint. This file is the working contract
+for everyone who changes the code, people and their agents alike. What the program does is in `README.md`; the design
+is `docs/design.md` (part of it is not built: `docs/features.md` says which); the code-shape rules are
+`docs/rust-quality.md` (R1–R42).
 
 ## Never
 
@@ -17,12 +18,12 @@ agents alike. The design is `docs/design.md`; the code-shape rules are `docs/rus
   re-records the goldens under `tests/golden/` in the same change (R22, design §3.4, §15.2).
 - **Never let the default test suite reach an engine or the network.** It runs on the fake server. Live tests are
   `#[ignore]` and refuse by name (`live_gate_closed`) without `TONGS_LIVE=1` and `TONGS_ENDPOINT` (design §15.4).
-- **Never run a model-chosen command on your own machine in a test.** Those tests live in `tongs-cli`'s `vm` target, are
-  `#[ignore]`, and refuse by name (`vm_guest_only`) without `TONGS_VM_GUEST=1`, which only the VM lane's guest sets;
-  the test harness refuses a session that lists `shell` on a real engine outside the guest (design §15.4, §15.5).
-  The default suite runs `shell` on fixed commands in a temporary directory.
-- **Never hand `shell` the whole environment.** It gets the variables the session lists and those named by
-  `--pass-env`, never an API key by default (design §7.5).
+- **Never run a model-chosen command on your own machine in a test.** The default suite runs `shell` on fixed commands
+  in a temporary directory. A test that lets a model choose the command belongs in the VM lane (`tools/vm/`, design
+  §15.5), whose guest sets `TONGS_VM_GUEST=1`. No such test exists yet, and nothing in the code refuses a run outside
+  the guest, so the rule is held by review.
+- **Never hand `shell` the whole environment.** It gets a short fixed list of variables (`SECURITY.md` has it), never
+  an API key (design §7.5).
 - **Never write a number you did not measure.** Mark it [m: source], [d], [r: source] or [u], as `docs/design.md` does.
 - **Never add global state.** No mutable statics, no `thread_local!`, no environment reads in `tongs-core` (R18).
 - **Never add a dependency without its licence and a one-line reason** in the change (MIT, Apache-2.0, BSD, ISC, Zlib or
@@ -37,39 +38,41 @@ Every change, before it is pushed (seconds to a few minutes):
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo test --workspace
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-    tools/check-asserts.sh                     # from M0: no `assert!` outside tests (R2)
+    tools/check-asserts.sh                     # no `assert!` outside tests (R2)
 
-CI runs the same on every pull request, and `cargo deny check licenses` from M0 (R35). Then a review round on the
+CI runs the same on every pull request, and `cargo deny` (R35). Then a review round on the
 diff, by another agent or person, reported as `path:line — R-number — one line — size` (R39); a change is not merged
 with an open finding that has no disposition.
 
 Opt-in, never in CI: `TONGS_LIVE=1 TONGS_ENDPOINT=http://host:port cargo test -p tongs-cli --test live -- --ignored`
-runs the live scripts on a real server. A change to an adapter or to the cache policy runs them on bloomery and on
-`llama-server` and pastes the lines (`turn prompt cached reread floor verdict end`, design §11.2) into its description.
-Model-chosen commands run only through the VM lane: `tools/vm/remote.sh test -- --test vm -- --ignored`.
+runs the live scripts on a real server. A change to the engine adapter or to the reuse verdicts runs them on bloomery
+and on `llama-server` and pastes the lines (`turn prompt cached reread floor verdict end`) into its description;
+`tools/live/` starts those servers. The VM lane (`tools/vm/README.md`) is the other opt-in check: it runs the whole
+workspace's tests in a disposable guest.
 
 ## Commands
 
     cargo build --workspace                    # build
     cargo test -p tongs-core                   # one crate
-    cargo test -p tongs-cli --test prefix      # the prefix test: in-run checks and goldens (from M0)
-    tongs run --endpoint URL --script FILE     # one session, one line a model turn (from M0)
-    tongs probe --endpoint URL [--reuse]       # the EngineId and each fact with its source (from M1)
-    tongs chat | tongs sessions | tongs acp    # line chat, journals, the ACP agent on stdio (M1, M1, M2b)
+    cargo test -p tongs-cli --test prefix      # the prefix test: in-run checks and goldens
+    tongs run --endpoint URL --script FILE     # one session, one line a model turn
+    tongs chat | tongs sessions | tongs config # the chat, the journals, the config file (`tongs --help` has all)
 
 ## Layout
 
-The three crates exist as a frame (lints, CI, the fake server); M0 fills `tongs-core`.
-
-    crates/tongs-core/   journal and tree, wire function, engine contract and adapters, outcomes, cache policy,
-                         loop, tools, approval and work folder, compaction, jobs, events
-    crates/tongs-cli/    the `tongs` command and `tongs acp` (the ACP agent)
+    crates/tongs-core/   journal and tree, wire function, engine contract and adapter, outcomes and reuse verdicts,
+                         run loop, tools, approval and work folder, compaction, MCP client, events
+    crates/tongs-tui/    the terminal UI as a pure crate: events in, frames out (composer, transcript, cards, meter)
+    crates/tongs-cli/    the `tongs` command: argument parser, help, config file, the chat's controller and terminal
     crates/tongs-fake/   the fake OpenAI-compatible server with a real prefix model; used only by tests, not
                          published, and under every library rule (R2, R16)
     tests/scripts/       session scripts for `tongs run` and the live tests (`m0.txt`, design §15.3)
     tests/golden/        the request bodies each script sends on the fake, compared byte for byte (design §15.2)
-    tools/               `check-asserts.sh` (from M0); `vm/`, the VM lane (design §15.5)
-    docs/                design.md, rust-quality.md
+    tests/mcp/           the stand-in MCP server and the numbers its tests read
+    tests/shapes/        real servers' response shapes, captured by `tools/live/capture.sh`
+    tools/               `check-asserts.sh`; `live/`, real servers for the live tests; `vm/`, the VM lane; `bench/`,
+                         the size and speed measurements; `release/`, the release archive scripts
+    docs/                what the program does, how it is built and what is planned, one file each
 
 ## Conventions
 

@@ -8,7 +8,8 @@
 //! and a lock file holds that name, so a refused lock says whether the holder is this process (design §3.5).
 //!
 //! Both also keep engines' facts ([`FactStore`], design §4.2, M1): one fact file per [`EngineId`], shared by every
-//! session and by `tongs probe`. `DirStore` keeps them under the root's `facts` directory, which no session id names.
+//! session. No command writes one today (`tongs probe`, which would, is not built). `DirStore` keeps them under the
+//! root's `facts` directory, which no session id names.
 //!
 //! # Writes and drops
 //!

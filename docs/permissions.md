@@ -1,8 +1,9 @@
 # Permission modes and rules
 
-`tongs chat` decides each tool call in one place, `ApprovalGate::judge_under` in `tongs-core`, and the order is written
-there once. This page says what that order does for you: the four modes, the keys and commands that switch them, what
-the journal keeps, and the allow and deny rules of the config file.
+`tongs chat` and `tongs run PROMPT` decide each tool call in one place, `ApprovalGate::judge_under` in `tongs-core`, and
+the order is written there once. This page says what that order does for you: the four modes, the keys and commands that
+switch them, what the journal keeps, the allow and deny rules of the config file, and what a run with nobody to ask does
+instead of asking.
 
 A mode or a rule is not a sandbox. A rule matches the text of a call; a command you allow runs as you, with whatever
 reach you have. The work folder is a limit on paths, not a jail (`docs/design.md` §7.4). Two things follow in the
@@ -179,10 +180,13 @@ Stated once, in the doc comment of `ApprovalGate::judge_under`; the first step t
 3. **A protected path:** a write or a move whose target (a move: its source or its target) is a protected path asks,
    in `edits`, `ask` and under an allow rule alike. Only mode `all` skips this. The card says why: `protected: .git`,
    `protected: tongs config` or `protected: tongs state`.
-4. **An earlier rejection:** a "reject always" the host recorded this session refuses the call. It outranks an allow rule.
+4. **An earlier rejection:** a "reject always" the host recorded in this gate refuses the call. It outranks an allow
+   rule. It is held in the gate's memory only: it is not written to the journal, and a gate that is built again (a
+   reopened session, a move to another branch) does not have it.
 5. **An allow rule matches:** the call runs.
 6. **The mode:** a call whose effects none asks under the mode runs.
-7. **An earlier "always"** you gave this session covers the call.
+7. **An earlier "always"** you gave on this branch covers the call (a grant is a `policy` entry of the journal, and a
+   gate holds those on the active path).
 8. **You are asked.**
 
 A refused call is the model's next input, not the end of the turn. The call's event records why it ran
@@ -251,12 +255,12 @@ tongs's own place or from git's, and a name shared by every project would ask on
 `edits` on a project where such a file matters, read the changes to it before you run its commands.
 
 The comparison is on the resolved path, symlinks followed: a link `x -> .git` and a write to `x/config` is a write to
-`.git/config`. The protected places are resolved once when the chat starts. On a Windows-style volume the names
-`.git.` and `.git ` (a trailing dot or space) and `.git::$INDEX_ALLOCATION` (a stream) are refused as `bad path` before
-the comparison, since Windows would read them as `.git`; the short name `GIT~1`, and `GIT~2` and up, is `.git`. That
-last rule is derived from how NTFS numbers short names and was never run on Windows. A request for a protected path offers no
-"always": a grant for a write is for the whole folder, so pressing `a` there would allow every write. A work folder
-that is your home folder or the root of a volume gets a row when the chat starts (`work_folder_is_home`,
+`.git/config`. The protected places are resolved once when the chat starts. On a Windows-style volume the names `.git.`
+and `.git ` (a trailing dot or space) and `.git::$INDEX_ALLOCATION` (a stream) are refused as `bad_path` before the
+comparison, since Windows would read them as `.git`; the short name `GIT~1`, and `GIT~2` and up, is `.git`. That last
+rule is derived from how NTFS numbers short names and was never run on Windows. A request for a protected path offers no
+"always": a grant for a write is for the whole folder, so pressing `a` there would allow every write. A work folder that
+is your home folder or the root of a volume gets a row when the chat starts (`work_folder_is_home`,
 `work_folder_is_root`): in `edits` every file there is written without asking. These are limits on what a tool's path
-says, not a sandbox: a command you allow can write anywhere you can, a hard link or a bind mount is not seen, and a
-file replaced between the check and the write can slip through (`docs/design.md` §7.4).
+says, not a sandbox: a command you allow can write anywhere you can, a hard link or a bind mount is not seen, and a file
+replaced between the check and the write can slip through (`docs/design.md` §7.4).

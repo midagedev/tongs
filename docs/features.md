@@ -18,10 +18,10 @@ Size: S is a day or less, M a few days, L a project.
 | One-shot headless prompt | run one prompt, print, exit | 7 | yes (`tongs run -p` with no tools; `tongs run PROMPT` with the chat's tools, permission modes that refuse by name where the chat would ask, `--max-turns`, `--timeout`, documented exit codes) | - |
 | Login and provider keys | sign in or set a key per provider | 7 | partial | M |
 | Themes | colour theme choice | 7 | partial | S |
-| Notifications | alert when a turn ends or needs approval | 7 | yes (a bell or an OSC 9 notification, only while the window is out of focus and the terminal reports focus: none does not ring, and tmux needs `focus-events on` and drops OSC 9, so `bell` there; `notify` in the config file, `off` silences it) | - |
+| Notifications | alert when a turn ends or needs approval | 7 | yes (a bell or an OSC 9 notification, only while the window is out of focus and the terminal reports focus (a terminal that reports none never rings), and tmux needs `focus-events on` and drops OSC 9, so `bell` there; `notify` in the config file, `off` silences it) | - |
 | Logs and debug | a debug log or flag to find what went wrong | 7 | partial | S |
 | Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/quit`, one typed table; no commands from files or skills) | M |
-| MCP client | use tools from MCP servers | 6 | yes (`tongs chat` and `tongs run PROMPT`: stdio servers listed under `mcpServers` in the config file, started with the chat, each call approved; Streamable HTTP, OAuth, resources, prompts and sampling are not supported; `docs/mcp.md`) | - |
+| MCP client | use tools from MCP servers | 6 | yes (`tongs chat` and `tongs run PROMPT`: stdio servers listed under `mcpServers` in the config file, started with the chat or the run, each call asks unless the mode or a rule decides it first, and a `tongs run PROMPT` refuses a call that would ask, by name; Streamable HTTP, OAuth, resources, prompts and sampling are not supported; `docs/mcp.md`) | - |
 | Clear or new conversation | start empty context in place | 6 | yes (`/new`: a session in this folder, here; the one open stays saved) | - |
 | Continue the last session | one flag resumes the most recent | 6 | yes (`tongs chat -c`, the last one of this folder) | - |
 | Approval before effect | prompt before a write or a command | 6 | yes | - |
@@ -29,14 +29,14 @@ Size: S is a day or less, M a few days, L a project.
 | Hooks | run a script at a lifecycle point | 6 | no | M |
 | Plugins or extensions | add tools, commands, providers by package | 6 | no | L |
 | Token usage display | tokens used in the session | 6 | partial | S |
-| Permission modes | plan, auto-edit, yolo style switch | 5 | yes (chat only: `ask`, `edits`, `plan`, `all`; Shift-Tab and `/mode`; recorded in the journal at the switch; `all` needs `--allow-all`; writes and moves into `.git`, the config file and the state directory, and a move of a folder holding the config file or the state directory, ask in every mode but `all`; `docs/permissions.md`) | - |
-| Allow and deny rules in config | persistent per-tool or per-command rules | 5 | yes (chat only: `permissions.allow` and `permissions.deny`, by tool name, `mcp__server__*` or `shell(program args *)`; no regex; `docs/permissions.md`) | - |
+| Permission modes | plan, auto-edit, yolo style switch | 5 | yes (`ask`, `edits`, `plan`, `all`; in the chat Shift-Tab and `/mode` switch it, recorded in the journal at the switch, and `all` needs `--allow-all`; `tongs run PROMPT` takes `--mode` and refuses what would ask, by name; writes and moves into `.git`, the config file and the state directory, and a move of a folder holding the config file or the state directory, ask in every mode but `all`; `docs/permissions.md`) | - |
+| Allow and deny rules in config | persistent per-tool or per-command rules | 5 | yes (`tongs chat` and `tongs run PROMPT`: `permissions.allow` and `permissions.deny`, by tool name, `mcp__server__*` or `shell(program args *)`; no regex; `docs/permissions.md`) | - |
 | `@` file mention | complete a work-folder path by typing `@`; no content is attached | 5 | yes | - |
 | Multi-line input | newline without sending | 5 | yes | - |
 | Prompt history | recall earlier prompts across chats of a folder, search with Ctrl-R | 5 | yes | - |
 | Message queueing | type while a turn runs | 5 | yes | - |
 | Shell passthrough | `!cmd` runs a command without the model | 5 | yes (`!cmd`: the shell tool's owner with the chat's own environment, no approval, journaled and read by the next request with its output enclosed as data; Esc ends its process group; refused with `--no-tools`) | - |
-| Plan mode | read-only planning before edits | 5 | yes (chat only: the mode `plan` refuses every call that does more than read and tells the model; `docs/permissions.md`) | - |
+| Plan mode | read-only planning before edits | 5 | yes (`tongs chat` and `tongs run PROMPT --mode plan`: the mode `plan` refuses every call that does more than read and tells the model; `docs/permissions.md`) | - |
 | Sub-agents | delegate to a child agent | 5 | no | L |
 | Background commands | long process keeps running while the agent works | 5 | no | L |
 | Custom commands or prompt templates | user-defined `/name` from a file | 5 | no | M |
@@ -63,7 +63,7 @@ Size: S is a day or less, M a few days, L a project.
 | OS sandbox | the OS limits what a command can touch | 3 | no | L |
 | Vim mode | vi keys in the composer | 3 | no | M |
 | Todo or task list | visible list of steps | 3 | no | M |
-| Stdin pipe | piped input becomes the prompt or its context | 3 | yes (after the `-p` text) | - |
+| Stdin pipe | piped input becomes the prompt or its context | 3 | yes (after the `-p` text; `tongs run -` takes the whole prompt from it) | - |
 | Structured final output | final answer must match a JSON schema | 2 | no | S |
 | ACP | Agent Client Protocol server mode | 2 | no | L |
 | Shell completions | bash, zsh, fish script | 2 | no | S |

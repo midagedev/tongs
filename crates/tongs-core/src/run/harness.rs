@@ -689,8 +689,8 @@ impl Harness {
         Ok(())
     }
 
-    /// Replaces `engine`'s stored facts with `facts` (what `tongs probe` measured). Sessions opened after read them;
-    /// one open now keeps the facts it read.
+    /// Replaces `engine`'s stored facts with `facts` (what a probe measured: no command probes yet). Sessions opened
+    /// after read them; one open now keeps the facts it read.
     ///
     /// # Errors
     ///

@@ -12,16 +12,17 @@
 //!    the chat shows why again instead of an empty overlay over that row.
 //!
 //! Every other key goes to the UI, whose rule is: an open overlay first (the tree: arrows move, Enter goes to the
-//! node, `e` edits its turn's message; the session list: arrows move, Enter resumes the session; Esc closes), then an open prompt (`y` allows once, `a` always, `n` or Esc
-//! rejects, after a short arming), then the running turn (Esc or Ctrl-C stops it, Enter queues the composer's text,
-//! which is sent when the turn ends), then the composer.
+//! node, `e` edits its turn's message; the session list: arrows move, Enter resumes the session; Esc closes), then an
+//! open prompt (`y` allows once, `a` always, `n` rejects and Enter takes the selection, each after a short arming; Esc
+//! rejects at once), then the running turn (Esc or Ctrl-C stops it, Enter queues the composer's text, which is sent
+//! when the turn ends), then the composer.
 //!
 //! The rule is a pure function of the key and two facts, so it is tested here without a terminal.
 
 use tongs_tui::{Key, KeyCode, Keys, NodeId};
 
 /// The keys `tongs chat --help` lists.
-pub(crate) const KEYS: [(&str, &str); 16] = [
+pub(crate) const KEYS: [(&str, &str); 18] = [
     (
         "Ctrl-T",
         "the tree: arrows move, Enter goes there, Esc closes",
@@ -42,9 +43,12 @@ pub(crate) const KEYS: [(&str, &str); 16] = [
     ("y", "an approval: allow this call once"),
     (
         "a",
-        "an approval: allow it always (the exact command, or the tool in this folder)",
+        "an approval: allow it always, on this branch: the exact command, that tool writing in the work folder, or that MCP tool (not offered for a protected path)",
     ),
-    ("n, Esc", "an approval: reject it; the model is told"),
+    (
+        "n",
+        "an approval: reject it; the model is told (Esc does the same, at once)",
+    ),
     (
         "Esc, Ctrl-C",
         "stop the running turn; the answer so far is kept and marked",
@@ -71,10 +75,21 @@ pub(crate) const KEYS: [(&str, &str); 16] = [
         Keys::Legacy.newline().help,
         "a new line in the composer (Shift-Enter too, in a terminal that speaks the kitty keyboard protocol)",
     ),
-    ("Ctrl-Y", "copy the last answer (OSC 52)"),
     (
-        "Ctrl-C twice, Ctrl-D",
-        "quit, after stopping a running turn",
+        "Tab",
+        "after `/` and a few letters: write out the command that matches (`/help` lists them)",
+    ),
+    (
+        "Ctrl-G",
+        "write the message in your editor ($VISUAL, else $EDITOR), as /edit does; nothing is sent",
+    ),
+    (
+        "Ctrl-Y",
+        "copy the running turn's answer so far, or the last turn's, as an OSC 52 sequence; the bell when there is none",
+    ),
+    (
+        "Ctrl-D, Ctrl-C",
+        "quit from an empty composer, stopping a running turn first; Ctrl-C quits only when no turn runs, and clears text; a second Ctrl-C while a stop lands quits",
     ),
 ];
 

@@ -6,6 +6,8 @@ use tongs_core::facts::ReuseModel;
 
 use super::{REUSE_FORMS, WIDTH, chat, config, paragraph, run, top};
 
+mod docs;
+
 /// What `tongs run --help` must name, written out by hand.
 const FLAGS: [&str; 14] = [
     "--endpoint URL",

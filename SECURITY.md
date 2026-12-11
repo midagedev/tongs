@@ -3,8 +3,8 @@
 ## Reporting a vulnerability
 
 Use GitHub's private vulnerability reporting: the repository's **Security** tab, then **Report a vulnerability**. Please
-do not open a public issue for a vulnerability. If the Security tab does not offer a report form, open an issue that says
-only that you have a security report, with no details, and a maintainer will tell you where to send it.
+do not open a public issue for a vulnerability. If the Security tab does not offer a report form, open an issue that
+says only that you have a security report, with no details, and a maintainer will tell you where to send it.
 
 Include the version (`tongs --version`), the platform, and the steps that show the problem. Fixes go into the latest
 release; earlier 0.x releases are not patched.
@@ -17,36 +17,46 @@ point it at a folder or a model you do not trust.
 - **`shell` runs as you.** A command is `sh -c` under your user, with no restriction on files or network: it can read
   and send whatever you can. It starts with a cleared environment that holds only `PATH`, `HOME`, `LANG`, `LC_ALL`,
   `TERM`, `TMPDIR` and `USER` where they are set, so an API key in your environment is not passed to it. Its standard
-  input is closed and it runs in its own process group. Every command asks before it runs.
-- **The work folder is a path check, not a boundary.** A path the model names is resolved, symlinks followed, and must lie
-  under the work folder. A change between the check and the use can slip through (`docs/design.md`, section 7), and it
-  does not bind a process a `shell` command starts. `--work` defaults to the current folder: started from your home folder, the
-  model can read everything under it.
+  input is closed and it runs in its own process group. In the mode `ask` (the default) every command asks before it
+  runs; the modes `all` and an `allow` rule of your config file let one run without asking (`docs/permissions.md`).
+  There is no `shell` on Windows, and no Windows build.
+- **The work folder is a path check, not a boundary.** A path the model names is resolved, symlinks followed, and must
+  lie under the work folder. A change between the check and the use can slip through (`docs/design.md`, section 7), and
+  it does not bind a process a `shell` command starts. `--work` defaults to the current folder: started from your home
+  folder, the model can read everything under it.
 - **`read`, `list` and `grep` inside the work folder do not ask.** A file such as `.env` is not excluded. With a hosted
   engine, whatever the model reads is sent to that engine.
 - **The whole request goes to the engine you configured**, `AGENTS.md` and every file the model read included. With a
   hosted API that is a third party.
 - **MCP servers are programs from your config file.** tongs starts the servers listed under `mcpServers` and nothing it
-  finds in a work folder. A server gets the variables `shell` gets and its own `env`, and its process group is ended with
-  the chat, but nothing confines it, and a program it starts can write to the terminal directly (`docs/mcp.md`).
-- **Approvals are yours to read.** A write, a move, a command and an MCP call ask before they run, showing the exact
-  command or path. Answering `a` (always) is kept in the session's journal and covers the exact same command, the same
-  tool writing in the same folder, or that one tool of that one MCP server.
+  finds in a work folder. A server gets the variables `shell` gets and its own `env`, and its process group is ended
+  with the chat or the run, but nothing confines it, and a program it starts can write to the terminal directly
+  (`docs/mcp.md`).
+- **Approvals are yours to read.** In the mode `ask` (the default) a write, a move, a command and an MCP call ask before
+  they run, showing the exact command or path. The mode `edits` lets writes and moves inside the work folder run, the
+  mode `all` lets every call run, and an `allow` rule lets the calls it matches run; the mode `plan` refuses what
+  changes anything without asking. Answering `a` (always) is kept in the session's journal, for the branch you are on,
+  and covers the exact same command, the same tool writing anywhere in the work folder, or that one tool of that one
+  MCP server. A path that is protected (`.git`, the config file, the state directory) offers no `a`. `tongs run PROMPT`
+  has nobody to ask: a call that would ask is refused by name, and with `--mode all` every call runs and no one reads it
+  first.
 
 ## What tongs keeps, and where
 
-- **Journals are plain text.** `<state>/sessions/<id>/journal.jsonl` holds every message, every file the model read and the
-  output of every command, including a secret that was in one of them. A new session directory is 0700 and its journal and
-  lock file 0600, and so are the state directory and `sessions/` when tongs makes them. A directory or file that already
-  exists keeps its mode, so sessions made by an earlier build stay as they were (`chmod -R go-rwx` on the state
-  directory closes them). The state directory is `--state-dir`, else `$XDG_DATA_HOME/tongs` or `~/.local/share/tongs` on
-  Linux and `~/Library/Application Support/tongs` on macOS.
-- **Prompt history** is plain text too: every prompt you send is kept in `<state>/history/<key>.jsonl` for the folder
-  (`history` in the config file turns it off). The directory is made 0700 and the files 0600.
-- **API keys** are read from the environment variable that `key_env` names. The config file holds that name, not the key,
-  and the `Authorization` header's value is redacted wherever it would be printed.
+- **Journals are plain text.** `<state>/sessions/<id>/journal.jsonl` holds every message, every file the model read and
+  the output of every command, including a secret that was in one of them. A new session directory is 0700 and its
+  journal and lock file 0600, and so are the state directory and `sessions/` when tongs makes them. A directory or file
+  that already exists keeps its mode, so sessions made by an earlier build stay as they were (`chmod -R go-rwx` on the
+  state directory closes them). The state directory is `--state-dir`, else `$XDG_DATA_HOME/tongs` or
+  `~/.local/share/tongs` on Linux and `~/Library/Application Support/tongs` on macOS.
+- **Prompt history** is plain text too: every prompt you send is kept in `<state>/sessions/history/<key>.jsonl` for the
+  folder (`history` in the config file turns it off), with a `.1` file and a `.lock` file beside it. The directory is
+  made 0700 and the files 0600.
+- **API keys** are read from the environment variable that `key_env` names. The config file holds that name, not the
+  key, and the `Authorization` header's value is redacted wherever it would be printed.
 - **`--events`** writes the session's events to standard error as JSON lines, with tool arguments, command text and the
-  model's text; do not send that stream anywhere you would not send the conversation.
+  model's text, and `tongs run PROMPT --json` writes them to standard output; do not send that stream anywhere you would
+  not send the conversation.
 - **MCP `env` values** are plain text in the config file you write.
 
 ## The release

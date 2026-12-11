@@ -234,13 +234,14 @@ composer with the caret at its end, and **nothing is sent**: Enter sends, and a 
      the terminal's cooked attributes, as the shell gave them when the chat started, are kept.
   3. The editor starts on the file.
 
-  The return, in this order: the editor ended; the kept attributes are set again; **when a signal ended the editor** the
-  terminal is scrubbed (the alternate screen left first, the mouse and application-cursor modes off, then the modes a
-  give-back undoes), because such an editor may have left any of them on (a kitty keyboard level the editor pushed
-  stays: the chat cannot know it); raw mode on; what the terminal had not delivered yet is flushed; the modes are set
-  again as at the start (bracketed paste, focus reports, the keyboard level); and only then is the input thread
-  resumed, so every key it reads is the chat's. Raw mode's own memory of the attributes to restore is the one taken when
-  the chat started, so an editor that was killed in raw mode cannot become what the chat ends on.
+  The return, in this order: the editor ended; the kept attributes are set again; **when a signal ended the editor, or
+  the system does not say how it ended** the terminal is scrubbed (the alternate screen left first, the mouse and
+  application-cursor modes off, then the modes a give-back undoes), because such an editor may have left any of them on
+  (a kitty keyboard level the editor pushed stays: the chat cannot know it); raw mode on; what the terminal had not
+  delivered yet is flushed; the modes are set again as at the start (bracketed paste, focus reports, the keyboard
+  level); and only then is the input thread resumed, so every key it reads is the chat's. Raw mode's own memory of the
+  attributes to restore is the one taken when the chat started, so an editor that was killed in raw mode cannot become
+  what the chat ends on.
 
   A panic or an error that ends the chat while the editor is out ends the editor with it (the chat's own end kills an
   editor still running) and gives the terminal back once: the chat's modes are undone already and are not undone
@@ -272,7 +273,7 @@ composer with the caret at its end, and **nothing is sent**: Enter sends, and a 
   otherwise: a turn that ended while you were in the editor rings nothing, and a window you leave later rings as before.
   A terminal that reports no focus never rings (the README says so); in tmux, focus reports need `set -g focus-events
   on`, and an OSC 9 notification does not arrive: tmux drops it silently, with `allow-passthrough` on too (it passes
-  only a sequence wrapped for it, and the chat writes the plain one), so `notify = "bell"` is the setting there.
+  only a sequence wrapped for it, and the chat writes the plain one), so `"notify": "bell"` is the setting there.
 - **The file.** A private file of the chat's own: a `tmp` folder under its state directory (mode 0700), a file in it
   named `tongs-TOKEN-N.md` (mode 0600, never a name that exists; `TOKEN` is 32 hex digits that name this chat), and
   beside it `tongs-TOKEN-N.lock`, a file of its own that the chat locks while the session lives (the text file cannot
@@ -332,8 +333,8 @@ A command line whose word is in the table is a command. One whose word is not (`
 refused by name, with the nearest command within two edits (`did you mean /sessions?`), and never sent to the model. Names
 are exact: `/Help` is unknown.
 
-A command that takes no argument and is given one, or `/model` given two words, is **malformed**: refused by name with its
-usage, never run with the extra ignored.
+A command that takes no argument and is given one, or `/model` or `/mode` given two words, is **malformed**: refused by
+name with its usage, never run with the extra ignored.
 
 **A refused line stays in the composer.** An unknown or malformed line, `/new`, `/compact` or `/sessions` while a turn runs, and
 `/model NAME` (while a turn runs, or for a word that is no engine) are refused in the transcript, and the line is not taken: the composer holds it exactly as typed, the caret
@@ -397,14 +398,15 @@ A line whose first character is `!` (nothing before it, not even a space) is not
   edit ended by something other than you, or the line recalled from the history) it gets that one leading space, so
   Enter sends it again as a message and never runs it.
 - **On screen.** The command is echoed as `! COMMAND` (not as a `›` prompt: it is not a message), then its output
-  indented by two (neutralised like a tool's output: control bytes and escape sequences are shown as nothing, a line is
-  cut at the width), then one ending row: `✓ exit 0`, `✗ exit N`, `✗ killed by signal N`, `! timed out after T` or
-  `◌ cancelled`, with the time when it took a second or more. At most 16 output rows are drawn, the first 8 and the last
-  7 with `… N rows not shown · the model reads B bytes` between (`B` is the length of the output the core kept, which is
-  all the model reads, up to the 30,000-byte bound; a screen too narrow for the bytes keeps `… N rows not shown`). While
-  it runs the live row reads `! COMMAND (3s)` and the status says `esc stop`. A draft that Enter would run (a `!` with a
-  command after it, on one line) shows `shell line · runs as a command, not sent to the model` in the hint row; `!` alone
-  and a draft of several lines show none, as Enter refuses them.
+  indented by two (neutralised like a tool's output: a control byte is shown as a visible symbol, `␛` for Esc, so an
+  escape sequence is text and runs nothing, and a line is cut at the width), then one ending row: `✓ exit 0`, `✗ exit
+  N`, `✗ killed by signal N`, `! timed out after T` or `◌ cancelled`, with the time when it took a second or more. At
+  most 16 output rows are drawn, the first 8 and the last 7 with `… N rows not shown · the model reads B bytes` between
+  (`B` is the length of the output the core kept, which is all the model reads, up to the 30,000-byte bound; a screen
+  too narrow for the bytes keeps `… N rows not shown`). While it runs the live row reads `! COMMAND (3s)` and the status
+  says `esc stop`. A draft that Enter would run (a `!` with a command after it, on one line) shows `shell line · runs as
+  a command, not sent to the model` in the hint row; `!` alone and a draft of several lines show none, as Enter refuses
+  them.
 - **Journal and the model.** The command is a `command` entry (command, how it ended, the bounded output), written
   synced after it ends, also when it was cancelled (with what it printed until then). It is no tool call and never an
   orphan `tool` message: the next request carries it inside the user message that opens the next turn, as one note
@@ -596,11 +598,16 @@ held keys leaves them out, as it leaves out Ctrl-G.
   line, and each later Enter is a new line where text follows it and nothing where none does, so `/quit`, Enter,
   `hello`, Enter leaves the two lines in the composer and never sends `/quit` and `hello` as one message. What was held
   before the command (`hello`, Enter, `/quit`, Enter) is sent as it always was, and only the command stays.
-- **An Esc or Ctrl-C held back is a stop, replayed against the screen as it stands when it is replayed, in order.** It
-  stops the turn that runs by then, whether one started before the held keys or an earlier held message started it
-  (`hello`, Enter, Esc stops the turn `hello` started, with or without a kept-back `/quit` between them). When no
-  turn runs by then it is dropped: it clears no draft and quits nothing. Ctrl-D and Ctrl-O held back are dropped, and a
-  held `Ctrl-G` is dropped (see "The editor").
+- **In a draft, an Esc or Ctrl-C held back is a stop, replayed against the screen as it stands when it is replayed, in
+  order.** The keys that follow a kept-back command's Enter are a draft, and so are all the held keys when what they
+  waited for does not happen. A held Esc or Ctrl-C stops the turn that runs by then, whether one started before the held
+  keys or an earlier held message started it (`hello`, Enter, Esc stops the turn `hello` started, with or without a
+  kept-back `/quit` between them). When no turn runs by then it is dropped: it clears no draft and quits nothing.
+  Ctrl-D and Ctrl-O held back are dropped there, and a held `Ctrl-G` is dropped (see "The editor").
+- **Outside a draft a held key is replayed as typed**, in order, on the screen that has opened: a held Ctrl-C behind
+  text clears the text. A quit key typed behind held text waits with it and is judged on the screen it lands on (a
+  Ctrl-D that finds the composer empty ends the chat before the held message is run, and the screen marks that message
+  `not_sent`); a quit key before any held text ends the chat as it comes.
 - **A held Enter that goes nowhere rings the bell once.** An Enter that would run a command stays in the composer and is
   not replayed; when no text follows it there is nothing to start a new line with, so the bell says it was not lost
   silently. One bell covers all the keys dropped from one hold, however many there are.

@@ -24,10 +24,83 @@ $ tongs chat --endpoint http://127.0.0.1:8080
 ███████████████████░  95% warm · 2.1k reused · 105 re-read · last of 5 requests
 ```
 
+## Install
+
+A release is four archives and a checksum file. tongs is not published to crates.io (the name `tongs` there belongs to
+another project), so the archives are how you get it without building it.
+
+| archive for | needs |
+|---|---|
+| `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | glibc 2.28 or newer |
+| `aarch64-apple-darwin`, `x86_64-apple-darwin` | macOS 11 or newer |
+
+```
+$ sha256sum tongs-VERSION-TARGET.tar.gz        # compare it with its line in SHA256SUMS (macOS: shasum -a 256)
+$ tar -xzf tongs-VERSION-TARGET.tar.gz
+$ cp tongs-VERSION-TARGET/tongs ~/.local/bin/  # or any other folder on your PATH
+$ tongs --version
+```
+
+`--version` prints `tongs VERSION (COMMIT TARGET)`, and `tongs VERSION` alone for a build that cannot name its commit.
+The archive holds the `tongs` binary, `LICENSE`, `README.md` and `THIRD-PARTY-LICENSES`. The binaries are not signed or
+notarized (`SECURITY.md`). There is no Windows build: the `shell` tool and MCP servers are not supported there. To
+build from source, see "Build" below.
+
+## First run
+
+tongs does not start a server. It talks to one that is running and speaks the OpenAI chat protocol
+(`/v1/chat/completions`); the next section says how to attach to the two it was checked on.
+
+```
+$ tongs run --endpoint http://127.0.0.1:8080 -p "say hello"   # the answer on stdout, a line of counts on stderr
+$ tongs chat --endpoint http://127.0.0.1:8080                 # the chat
+$ tongs config --init                                         # writes a starter config file; `tongs config` shows it
+```
+
+- The `tongs run -p` line is the check that the address is right: it needs no terminal and no config file. Its stderr
+  line has the columns `turn prompt cached reread floor verdict end`; `tongs run --help` explains each.
+- `tongs chat` needs a terminal. With `TERM` unset, empty or `dumb` it is refused as `dumb_terminal` (exit 78).
+- `tongs config --init` writes a file with one engine for a server on this machine and one for a hosted API (its
+  address and model name are placeholders to replace), and never over a file that is there. Then `tongs chat` uses the
+  file's default engine, and `tongs chat --engine hosted` the other. See "The config file".
+- A new chat starts in the mode `ask`: every write and every command asks first (`docs/permissions.md`).
+
+## Attaching to a server
+
+The server's address is `--endpoint`, `$TONGS_ENDPOINT`, or the `endpoint` of an engine in the config file. tongs adds
+`/v1/chat/completions` to it. Start the server as its own documentation says; tongs does not start or stop one.
+
+- **`llama-server` and `bloomery-serve`.** Both were checked with tongs: `llama-server` at build `d317870` and
+  `bloomery-serve` 0.4.6. On both, `--reuse live-append:1 --exclusive` gave the verdict `met` for the requests that
+  continue the one before. Give the same two words in an engine of the config file:
+
+  ```
+  "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true }
+  ```
+
+  `live-append:1` says the server keeps the last sequence it read and reads at least one token of it again.
+  `--exclusive` says tongs is the only client of the server: with other clients a request below its floor is `unknown`
+  and not `missed`. Set it only when it is true.
+- **Without `--reuse`** every verdict with counts is `no_floor`: `tongs run` still prints `cached` and `reread` as the
+  server reported them, and judges nothing. The other forms of `--reuse` are listed by `tongs run --help`.
+- **`llama-server --no-reasoning-preserve`.** In the same check, a `llama-server` started with that option gave
+  `missed` for some requests. The verdict was honest: the server reused less than the floor. Start it without the
+  option.
+- **The context window** is not read from the server: tongs reads from `/props` only what names the engine, its model
+  and its chat template, and the window is not one of them. Name it as `context` in the engine's entry and the status
+  line shows how full the context is and the chat can compact by itself.
+- **A server that serves several models** is refused as `model_ambiguous` until you pass `--model NAME` (or `model` in
+  the engine's entry).
+- **A hosted API** is an engine with the API's base address (the one that ends in its version, as `/v1`), a `model`,
+  and `key_env`, the name of the environment variable that holds the key: the key is never a flag and never in the
+  file. `https` is supported. tongs does not use `HTTP_PROXY` or `HTTPS_PROXY`, and it sends the whole request,
+  `AGENTS.md` and the files the model read included, to the engine you configured (`SECURITY.md`).
+
 ## What works today
 
-- **`tongs chat`**: a terminal chat with tools in the work folder (`read`, `list`, `grep`, `edit`, `write`, `mv`, `shell`) against any
-  OpenAI-compatible `/v1/chat/completions` server. It draws inline, so the conversation stays in your scrollback.
+- **`tongs chat`**: a terminal chat with tools in the work folder (`read`, `list`, `grep`, `edit`, `write`, `move`,
+  `shell`) against any OpenAI-compatible `/v1/chat/completions` server. It draws inline, so the conversation stays in
+  your scrollback.
 - **The terminal is yours again when the chat ends.** The chat takes it in one place and gives it back at the end, on
   a signal, and on a panic (before the panic's message prints, so it is readable). A `kill -9`, an abort or a stop
   sent from outside gives no program the chance to undo what it set, and leaves the terminal in the chat's modes
@@ -46,21 +119,23 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   judged by when each key was typed, so type-ahead never answers a card you had not seen. Keys typed while a
   session opens or a move is drawn wait and are played on it when it is there; an Enter that would run a command is
   kept back, and when the opening fails they all come back as a draft, with nothing sent.
-- **Your own editor.** `Ctrl-G` (or `/edit`, on an empty file) hands the terminal to the editor named by `$VISUAL`, then
-  `$EDITOR`, on a private file holding the composer's text, and puts back what you saved: nothing is sent, Enter
+- **Your own editor.** `Ctrl-G` (or `/edit`, on an empty file) hands the terminal to the editor named by `$VISUAL`,
+  then `$EDITOR`, on a private file holding the composer's text, and puts back what you saved: nothing is sent, Enter
   sends. With neither variable set the key says so by name and guesses no editor. An editor that fails, saves an empty
   or oversized file or ends on a signal leaves the composer as it was, with a row that says why. It opens only where
   the composer takes keys: not on an approval card, in the tree or the session list, or while a session opens. The
   rules are in `docs/commands.md`.
 - **A file by `@`.** Type `@` at the start of a word and a few letters of a path: the row under the composer offers the
-  files of the work folder (`.gitignore` honoured, `.git` and symbolic links left out), Tab writes the path in the
-  text (Enter still sends what you typed), `Ctrl-N` and `Ctrl-P` pick another match, Esc closes the row. The path is
-  plain text: what you send is the composer's text, a name that draws nothing is never offered, and tongs attaches no
-  file content (the model reads the file with its own tool).
+  files of the work folder (`.gitignore` honoured, `.git` and symbolic links left out; a large tree is read only as far
+  as a fixed bound, and the row says when the list is cut), Tab writes the path in the text (Enter still sends what you
+  typed), `Ctrl-N` and `Ctrl-P` pick another match, Esc closes the row. The path is plain text: what you send is the
+  composer's text, a name that draws nothing is never offered, and tongs attaches no file content (the model reads the
+  file with its own tool).
 - **Earlier prompts.** Up and Down at the first and last line recall earlier prompts, including those of earlier chats
   in the same folder; `Ctrl-R` searches them (Enter takes one, Esc puts back what you typed). The prompts are kept in
-  plain text in a history file of the folder under the state directory (readable by you alone on Unix), up to 4096
-  bytes each; `"history": "off"` in the config file reads and writes no file.
+  plain text in a history file of the folder under the state directory (readable by you alone on Unix). A prompt of
+  more than 4096 bytes is sent and not kept, and the newest 1000 are read back. `"history": "off"` in the config file
+  reads and writes no file.
 - **A call back when you are away.** In a terminal that reports focus, a turn that ends, and an approval card that
   shows (once while you are away, not again for the next card of the turn), ring the bell when the window is out of
   focus; `notify` in the config file picks `bell` (the default), `osc9` (a desktop notification, with fixed text) or
@@ -69,11 +144,14 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   arrive at all (tmux drops it without a word): use `bell` there. Focus reports are off while your editor has
   the terminal.
 - **Approval before effect.** A write shows the diff it would make and a command shows itself; `y` allows once, `a`
-  allows that kind for the branch, `n` rejects. Nothing is written or run before the answer, unless the mode (`edits`,
-  `all`) or an allow rule of your config lets that call through (`docs/permissions.md`).
+  allows the same again without asking, for the branch you are on (that exact command; that tool writing in the work
+  folder; that one tool of that MCP server), `n` rejects. Nothing is written or run before the answer, unless the mode
+  (`edits`, `all`) or an allow rule of your config lets that call through (`docs/permissions.md`).
 - **The reuse meter.** After every run: how many prompt tokens the server reused and how many it read again, as the
-  server reported them. With a stated reuse rule (`--reuse`), each request also gets a verdict: `met`, `missed`,
-  `displaced`, `unknown`.
+  server reported them. Each request also gets a verdict, which `tongs run` prints by name: `met`, `missed`,
+  `displaced` or `unknown` when a stated reuse rule (`--reuse`) backs a floor; `no_floor` when none does, and
+  `not_reported` when the server sent no counts. The chat's meter shows a request that fell below its floor with the
+  cause.
 - **The conversation is a tree.** `Ctrl-T` opens it. Edit an earlier message and the conversation branches there;
   `r` asks for an answer again; `Enter` switches to another branch. Each place shows the most the next request would
   read again ("re-read up to 889"), and the meter of the next run shows what it really was.
@@ -103,19 +181,20 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   for a summary of the earlier turns and keeps the last turn whole, answered or not: one new journal entry holds the
   summary, the transcript keeps every row, and the next request is the system text, the summary and the turns after it.
   After the server refused a request as too long (`context_full`) it summarizes the turns before the one that did not
-  fit and leaves that one unfinished; a row says so, and the next message goes on from it. It
-  changes nothing when the summary cannot be had (the engine failed, the answer was empty, a tool call or cut short, or
-  you pressed `Esc`), or when nothing stands before the last turn: a row says which. With `context` named, the chat also compacts by itself between turns once the
-  prompt is at `compact_at` percent of the window (75 when the file says nothing); see "The config file" below.
-  Details are in `docs/commands.md`.
+  fit and leaves that one unfinished; a row says so, and the next message goes on from it. It changes nothing when the
+  summary cannot be had (the engine failed, the answer was empty, a tool call or cut short, or you pressed `Esc`), or
+  when nothing stands before the last turn: a row says which. With `context` named, the chat also compacts by itself
+  between turns once the prompt is at `compact_at` percent of the window (75 when the file says nothing); see "The
+  config file" below. Details are in `docs/commands.md`.
 - **Permission modes.** The status line says how much the chat may do without asking: `ask` (the default), `edits`
-  (file writes inside the work folder run), `plan` (no call of the model's that changes anything runs; it is told and
-  you are not asked) or `all`. Your own `!` lines and `/model NAME` are not the model's calls: they run in every mode.
-  Shift-Tab goes `ask`, `edits`, `plan`, `ask`; `/mode NAME` sets any. `all` needs `tongs chat --allow-all` and is
-  never entered by a key. A switch is written to the session at once, so a reopened one is in it (a session left in
-  `all` is in `all` again only if the chat is started with the flag; otherwise `ask`). A write or a move into `.git`,
-  the config file or the state directory (or a move of a folder that holds the config file or the state directory) asks
-  in every mode but `all`. See `docs/permissions.md`.
+  (file writes and moves inside the work folder run), `plan` (no call of the model's that changes anything runs; it is
+  told and you are not asked) or `all`. Your own `!` lines and `/model NAME` are not the model's calls: they run in
+  every mode. Shift-Tab goes `ask`, `edits`, `plan`, `ask`; `/mode NAME` sets any. `all` needs `tongs chat
+  --allow-all` and is never entered by a key. A switch is written to the session at once, or when the run or move that
+  holds the session ends, so a reopened one is in it (a session left in `all` is in `all` again only if the chat is
+  started with the flag; otherwise `ask`). A write or a move into `.git`, the config file or the state directory (or a
+  move of a folder that holds the config file or the state directory) asks in every mode but `all`. `tongs run PROMPT`
+  takes its mode from `--mode` and refuses what would ask (see "Scripts and CI" below). See `docs/permissions.md`.
 - **Shell lines.** A line that starts with `!` runs as a command in the work folder, with no approval and no model turn;
   the model reads what it printed with your next message (so `!env` shows your environment to the model too). `Esc`
   stops it. A space before the `!` sends the line as a message. It runs in every permission mode, `plan` included: the
@@ -123,10 +202,16 @@ $ tongs chat --endpoint http://127.0.0.1:8080
 - **MCP tools.** The servers under `mcpServers` in your config file start with the chat, and the model can call the
   tools they list; every call asks first, like a command does. A server that cannot start is a named row in the
   transcript and the chat goes on without it; `/mcp` shows how each one started. Servers come only from your config
-  file, never from a folder you open. `--no-mcp` starts none. See `docs/mcp.md` and "The config file" below.
+  file, never from a folder you open. `--no-mcp` starts none. `tongs run PROMPT` starts them too. See `docs/mcp.md` and
+  "The config file" below.
 - **A project file.** A new session reads `AGENTS.md` from the work folder and makes it the system text; see "The
   first hour" below.
-- **Stop anywhere.** `Esc` stops a run; the partial answer stays in the journal and the next message goes on from it.
+- **Stop anywhere.** `Esc` stops a run. What had arrived of the answer stays in the journal but is not sent again: the
+  next request carries the message you stopped and your next one as a single user message. A tool call that was
+  running is ended and the model is told it was cancelled. On an approval card `Esc` rejects that one call and the run
+  goes on; `Ctrl-C` stops the run. Ctrl-D quits on an empty composer, and so does Ctrl-C on an idle one (with text in
+  it, Ctrl-C clears it). Ctrl-Y copies the answer so far, or the last one, as an OSC 52 sequence; it rings the bell
+  when there is none.
 - **`tongs run`**: `tongs run "PROMPT"` runs one task with the chat's tools and nobody to ask, for scripts and CI (see
   "Scripts and CI" below). `tongs run --script FILE` runs a script, one line of counts and a verdict per model turn, for
   checking a server's cache behaviour, and `tongs run -p "TEXT"` runs one prompt with no tools.
@@ -137,8 +222,8 @@ Checked against llama.cpp's `llama-server` and [bloomery](https://github.com/mid
 ## Scripts and CI
 
 `tongs run "PROMPT"` (or `-` for a prompt on standard input) runs one task with the same tools, config, MCP servers,
-journal and sessions as the chat, and nobody to ask. The session it writes opens in `tongs chat -c`, and `tongs run -c
-"PROMPT"` goes on in it.
+journal and sessions as the chat, and nobody to ask. The session it writes opens in `tongs chat -c`, and
+`tongs run -c "PROMPT"` goes on in it.
 
 ```
 $ tongs run --endpoint http://127.0.0.1:8080 --mode edits "fix the failing test in src/lib.rs"
@@ -146,30 +231,35 @@ $ tongs run --endpoint http://127.0.0.1:8080 --mode edits "fix the failing test 
 ✓ edit src/lib.rs  N ms
 ⊘ shell cargo test  needs approval
 <the model's final text>
-stop end_turn · turns 4 · tool calls 3 · refusals 1 (needs_approval 1) · tokens prompt P, cached C, completion K · cache met 3 · session ID
+stop end_turn · turns T · tool calls 3 · refusals 1 (needs_approval 1) · tokens prompt P, cached C, completion K · cache no_floor T · session ID
 $ echo $?
 80
 ```
 
-Each row is a mark, the tool, its argument, the outcome and the time; the last line is the totals (P, C and K are token
-counts, `-` where the server reported none).
+Each row is the chat's own row without colour: a mark (`✓` done, `✗` a command that exited with a code, `⊘` a call that
+was refused), the tool, its argument, then the time, or for a call that did not run the reason and no time. The last
+line is the totals (N is milliseconds, T the model turns taken, P, C and K token counts, `-` where the server reported
+none; with no `--reuse` every verdict is `no_floor`).
 
 - **Nobody to ask.** A call that would ask in the chat is not run and not waited for: the model reads
   `needs_approval: … — run with --mode edits, --mode all, or an allow rule for <rule>` as its result, the run goes on,
   and the summary counts it. `--mode ask` (the default) asks for everything but reading, `edits` lets file writes and
   moves inside the work folder run, `plan` runs nothing that changes anything, `all` runs everything; a write into
   `.git`, the config file or the state directory is refused in every mode but `all`. The config file's allow and deny
-  rules judge first, as in the chat (`docs/permissions.md`).
-- **Output.** Stdout is the final text and nothing else; stderr is one row a tool call and a last line of totals.
-  `--json` makes stdout one JSON object a line, the events of the run and a last `result` object (`tongs run --help`
-  lists its keys); `--quiet` prints the final text alone. Both together are refused.
-- **Bounds.** `--max-turns N` (default 24, the harness's own limit) and `--timeout SECONDS` for the whole run; the
-  repeat and slip guards stop a model that loops. SIGINT and SIGTERM cancel the request and any running tool (its whole
-  process group), write what happened to the journal and exit with their own code. No MCP server or tool process is
-  left behind.
-- **Exit codes.** 0 when the answer is whole and no call was refused; 80 (`refused`) when it is whole and a call was
-  refused, so a script can tell work it did not do; 79 (`incomplete`) at a bound or an answer that is cut or empty; 81
-  (`timed_out`); 130, 143, 129 and 131 for the signals; the rest as `tongs run --help` lists them.
+  rules apply as in the chat (`docs/permissions.md` has the order).
+- **Output.** Stdout is the final text and nothing else. Stderr is one row a tool call, a row for an MCP server that
+  did not start or whose tools were left out, the named line of a failure, a timeout or an answer that is not whole
+  (`tongs: …`), and a last line of totals. `--json` makes stdout one JSON object a line, the events of the run and a
+  last `result` object (`tongs run --help` lists its keys); `--quiet` prints the final text alone, and only the named
+  line still reaches stderr. Both together are refused.
+- **Bounds.** `--max-turns N` (default 24, the harness's own limit) and `--timeout SECONDS`, counted from the first
+  request; the repeat and slip guards stop a model that loops. A signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT) or the
+  timeout cancels the request and any running tool (its whole process group), writes what happened to the journal and
+  exits with its own code. No MCP server or tool process is left behind.
+- **Exit codes.** Exit 0 when the answer is whole and no call was refused; exit 80 (`refused`) when it is whole and a
+  call was refused, so a script can tell work it did not do; exit 79 (`incomplete`) at a bound or an answer that is cut
+  or empty; exit 81 (`timed_out`); for a signal that stopped the run, 130 (SIGINT), 143 (SIGTERM), 129 (SIGHUP) or 131
+  (SIGQUIT); the rest as `tongs run --help` lists them.
 
 ## The first hour
 
@@ -180,31 +270,126 @@ $ git diff | tongs run --endpoint http://127.0.0.1:8080 -p "review this diff"
 $ tongs config                                       # its last line says whether AGENTS.md is found here
 ```
 
-- **`AGENTS.md`.** When `tongs chat` or `tongs run -p` starts a new session it reads `AGENTS.md` from the work folder's
-  root (`--work` for the chat, the current folder for `run -p`) and makes its text the session's system text, as it is.
-  It is read once: a reopened session (`--session`, `-c`) keeps the system text its journal holds, even if the file has
-  changed. Only that one name is read: no `CLAUDE.md`, no file in a parent folder, no file in your home folder. The
-  name may be a link, which is read through. A link to nothing, a name that is not a file, a file over 32768 bytes and
-  one that is not UTF-8 are refused by name (exit 78), never cut; no file is no refusal. `--no-project-file` leaves it
-  unread. A script run (`tongs run --script`) never reads it, because a script measures and what it sends must not
-  depend on the folder it is run from; a script that wants a system text writes a `system` line.
-- **`tongs run -p TEXT`** (`--prompt`) runs one user turn. `--script` is then not needed, and giving both is a usage
-  error. The answer's text goes to stdout and the outcome line to stderr, so `tongs run -p "..." > answer.txt` holds the
-  answer alone. When standard input is not a terminal, it is read to its end (up to 1 MiB; more is refused by name) and
-  put after the text with a blank line between. Standard input alone, with neither flag, is an error that names both.
-  A script run never reads standard input. The exit code is 0 only when the model ended its turn by itself with an
-  answer: an answer cut by the length limit, an empty one, or one that ended on another finish reason is exit 79
-  (`incomplete`), with what arrived on stdout and the reason on stderr.
-- **`tongs chat -c`** (`--continue`) reopens the session of this folder used last: of the sessions started in the
-  folder the chat works in (`--work`, or the current directory), the one whose journal was written last (the newest
+- **`AGENTS.md`.** When `tongs chat`, `tongs run PROMPT` or `tongs run -p` starts a new session it reads `AGENTS.md`
+  from the work folder's root (`--work` for the chat and a PROMPT, the current folder for `run -p`) and makes its text
+  the session's system text, as it is. It is read once: a reopened session (`--session`, `-c`) keeps the system text its
+  journal holds, even if the file has changed. Only that one name is read: no `CLAUDE.md`, no file in a parent folder,
+  no file in your home folder. The name may be a link, which is read through. A link to nothing, a name that is not a
+  file, a file over 32768 bytes and one that is not UTF-8 are refused by name (exit 78), never cut; no file is no
+  refusal. `--no-project-file` leaves it unread. A script run (`tongs run --script`) never reads it, because a script
+  measures and what it sends must not depend on the folder it is run from; a script that wants a system text writes a
+  `system` line.
+- **`tongs run -p TEXT`** (`--prompt`) runs one user turn with no tools (`tongs run PROMPT` has them). `--script` is
+  then not needed, and giving both is a usage error. The answer's text goes to stdout and the outcome line to stderr, so
+  `tongs run -p "..." > answer.txt` holds the answer alone. When standard input is not a terminal, it is read to its end
+  (up to 1 MiB; more is refused by name) and put after the text with a blank line between. Standard input alone, with
+  none of `--script`, `-p` or a PROMPT, is an error that names all three. A script run never reads standard input. The
+  exit code is 0 only when the model ended its turn by itself with an answer: an answer cut by the length limit, an
+  empty one, or one that ended on another finish reason is exit 79 (`incomplete`), with what arrived on stdout and the
+  reason on stderr.
+- **`tongs chat -c`** (`--continue`) reopens the session of this folder used last: of the sessions started in the folder
+  the chat works in (`--work`, or the current directory), the one whose journal was written last (the newest
   `LAST-ACTIVITY` of `tongs sessions`). A one-shot `tongs run -p` session counts, as one started in the current
-  directory. With none to go on from it says so, how many sessions were started in other folders or record no folder,
-  and exits 64. It cannot be combined with `--session`, `--new` or `--here`.
+  directory, and so does a `tongs run PROMPT` session, started in its `--work` folder. With none to go on from it says
+  so, how many sessions were started in other folders or record no folder, and exits 64. It cannot be combined with
+  `--session`, `--new` or `--here`.
 - **`tongs chat --session ID`** opens a session in the folder it was started in. From another folder it is refused
   by name (`session_in_another_folder`, exit 64) before the terminal is taken, naming both folders: run it from its
   folder (or pass `--work FOLDER`), or pass `--here` to open it in this folder on purpose, with this folder's tools.
   A session written before folders were recorded is refused the same way (`session_folder_not_recorded`) and opens
   with `--here`. `--here` does not change the folder a journal records.
+
+## Commands and flags
+
+`tongs --help` and the help of each command (`tongs run --help`) print the same words and more: the exit codes, the
+script format, the event names and the places the config file and the state directory can be. A word that is not a flag
+is refused by name, a flag the command does not have is refused by name, and a value may follow a flag as the next
+argument or after `=`.
+
+| command | what it does |
+|---|---|
+| `tongs chat` | a terminal chat with tools in a work folder |
+| `tongs run` | one task with the chat's tools and nobody to ask (`PROMPT`); or a script, or one prompt with no tools, with an outcome line per model turn (`--script`, `-p`) |
+| `tongs sessions` | the sessions in the state directory, one line each (`tongs sessions list` is the same) |
+| `tongs config` | the config file and the settings it gives; `--init` writes a starter file |
+| `tongs --help` | the help text (`-h` and `tongs help` print it too) |
+| `tongs --version` | the version (`-V`) |
+
+`tongs` with no command prints one line to standard error, `no_command`, and exits 64. Every exit code has a name,
+listed in each `--help`; the ones that matter in a pipeline are 0 (done), 64 (a usage error), 78 (a config or setup
+error), 79 (`tongs run` ended without a whole answer, or at its own bound), 80 (`tongs run PROMPT` has a whole answer
+but a call was refused) and 81 (its `--timeout` ran out).
+
+### `tongs chat`
+
+| flag | what it does |
+|---|---|
+| `--endpoint URL` | the server's address; else the engine's, else `$TONGS_ENDPOINT` |
+| `--engine NAME` | an entry of `engines` in the config file; with it `$TONGS_ENDPOINT` is not read |
+| `--config FILE` | the config file to read |
+| `--session ID` | reopen this session, in the folder it was started in |
+| `--here` | with `--session`: open a session of another folder in this one, on purpose |
+| `--new` | a new session (the default) |
+| `-c, --continue` | reopen the session of this folder used last |
+| `--work DIR` | the folder the tools may read and change; default the current directory |
+| `--no-tools` | no tools: the model only talks, and no MCP server starts |
+| `--no-mcp` | start none of the config file's MCP servers |
+| `--allow-all` | let `/mode all` be chosen in this chat |
+| `--no-project-file` | do not read `AGENTS.md` into a new session |
+| `--theme NAME` | `dark` or `light` |
+| `--reduced-motion` | nothing moves on screen |
+| `--model NAME` | the model to ask for; default the one the server serves |
+| `--reuse SPEC` | the server's reuse rule, which backs each request's floor and verdict |
+| `--exclusive` | tongs is the server's only client |
+| `--state-dir DIR` | where the journals are kept |
+| `--key-env NAME` | the environment variable that holds the bearer key |
+| `-h, --help` | the help text |
+
+### `tongs run`
+
+| flag | what it does |
+|---|---|
+| `--endpoint URL` | the server's address; else the engine's, else `$TONGS_ENDPOINT` |
+| `--script FILE` | the script of directives to run; not with `-p` or a PROMPT |
+| `-p, --prompt TEXT` | run one user turn with no tools: the answer on stdout, the outcome line on stderr |
+| `--engine NAME` | an entry of `engines` in the config file; with it `$TONGS_ENDPOINT` is not read |
+| `--config FILE` | the config file to read |
+| `--model NAME` | the model to ask for; default the one the server serves |
+| `--reuse SPEC` | the server's reuse rule, which backs each request's floor and verdict |
+| `--exclusive` | tongs is the server's only client |
+| `--state-dir DIR` | where the journal is kept |
+| `--key-env NAME` | the environment variable that holds the bearer key |
+| `--show` | also print the answer's text to stdout (with `-p` it is always on); not with a PROMPT |
+| `--events` | also print every event as a JSON line to stderr; not with a PROMPT |
+| `--no-project-file` | with `-p` or a PROMPT: do not read `AGENTS.md` |
+| `--mode MODE` | with a PROMPT: `ask` (the default), `edits`, `plan` or `all`; a call that would ask is refused by name |
+| `--max-turns N` | with a PROMPT: the most model turns before it stops (exit 79); default 24 |
+| `--timeout SECONDS` | with a PROMPT: stop the run after this long, counted from the first request (exit 81); default none |
+| `--json` | with a PROMPT: every event as a JSON line on stdout and a last `result`; not with `--quiet` |
+| `--quiet` | with a PROMPT: the final text alone, no rows and no summary line |
+| `--work DIR` | with a PROMPT: the folder the tools may read and change; default the current directory |
+| `--session ID` | with a PROMPT: go on in this session, in the folder it was started in |
+| `--here` | with `--session`: open a session of another folder in this one, on purpose |
+| `-c, --continue` | with a PROMPT: go on in the session of this folder used last |
+| `--no-tools` | with a PROMPT: no tools, so the model only talks and no MCP server starts; not with `--mode` |
+| `--no-mcp` | with a PROMPT: start none of the config file's MCP servers |
+| `-h, --help` | the help text |
+
+### `tongs sessions`
+
+| flag | what it does |
+|---|---|
+| `--state-dir DIR` | where the journals are kept |
+| `-h, --help` | the help text |
+
+### `tongs config`
+
+| flag | what it does |
+|---|---|
+| `--config FILE` | the config file to read, or with `--init` to write |
+| `--engine NAME` | show the settings of this engine instead of the file's `default` |
+| `--init` | write a starter config file where the config goes, only if there is none |
+| `-h, --help` | the help text |
 
 ## The config file
 
@@ -215,7 +400,7 @@ $ tongs config                                       # its last line says whethe
 {
   "default": "local",
   "engines": {
-    "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1" },
+    "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true },
     "hosted": { "endpoint": "https://api.example.com/v1", "model": "MODEL-NAME", "key_env": "EXAMPLE_API_KEY" }
   },
   "mcpServers": {
@@ -236,68 +421,138 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 ```
 
 - **Where it is.** `--config FILE`, then `$TONGS_CONFIG`, then `$XDG_CONFIG_HOME/tongs/config.json`, then
-  `$HOME/.config/tongs/config.json` (on macOS too). On Windows it is `%APPDATA%\tongs\config.json`. A file named by
-  `--config` or `$TONGS_CONFIG` must exist; a missing file at the platform's place is simply no config. The first two
-  are taken as typed, so a relative path is read against the folder tongs was started in (not `--work`).
+  `$HOME/.config/tongs/config.json` (on macOS too). A file named by `--config` or `$TONGS_CONFIG` must exist; a missing
+  file at the platform's place is simply no config. The first two are taken as typed, so a relative path is read
+  against the folder tongs was started in (not `--work`). `tongs config` prints the place as `config_path`.
 - **What wins.** A flag wins over the chosen engine's field. `--engine` names the engine; with none, `default` applies,
   unless the server's address was given by hand with `--endpoint` or `$TONGS_ENDPOINT`: then no engine is chosen, so
   the default engine's model and key never ride along to an address it did not name. With `--engine NAME`,
   `$TONGS_ENDPOINT` is not read at all: the engine's key goes to the engine's own address, or to one you typed as
   `--endpoint`, never to one that was only exported. `tongs config` prints `tongs_endpoint ignored (an engine is
-  named)` when that happens. The one other variable is `$TONGS_REDUCED_MOTION`: `1`, `true`, `on` or `yes` turns reduced
-  motion on, `0`, `false`, `off` or `no` turns it off (any case), empty is as unset, and any other value is refused by
-  name (exit code 78). The flag wins over it and it wins over the file, whichever engine is named; `tongs config`
-  shows what set it as `reduced_motion_source`.
-- **`history`** is `on` (the default) or `off`: whether `tongs chat` keeps the prompts you send, in plain text, in a history
-  file of the folder under the state directory and reads them back in the next chat of the folder. Another word is refused
-  by key path. `tongs config` prints the value as `history`.
+  named)` when that happens. The one other variable is `$TONGS_REDUCED_MOTION`: `1`, `true`, `on` or `yes` turns
+  reduced motion on, `0`, `false`, `off` or `no` turns it off (any case), empty is as unset, and any other value is
+  refused by name (exit code 78). The flag wins over it and it wins over the file, whichever engine is named;
+  `tongs config` shows what set it as `reduced_motion_source`.
+- **The keys are checked strictly.** An unknown key, a wrong type, a repeated key or invalid JSON is refused by its key
+  path (or line and column) with exit code 78, before the server is asked. The file's shape is checked then, and its
+  values when a command uses them.
+
+### Keys of the file
+
+| key | what it is |
+|---|---|
+| `default` | the engine used when `--engine` is not given: a name under `engines` |
+| `engines` | named engines, each with the keys of an engine below |
+| `mcpServers` | named MCP servers, each with the keys of an MCP server below (`tongs chat` and `tongs run PROMPT`) |
+| `permissions` | the `allow` and `deny` lists of rules (`tongs chat` and `tongs run PROMPT`) |
+| `theme` | `dark` or `light`, for `tongs chat` |
+| `reduced_motion` | `true` turns `--reduced-motion` on, for `tongs chat` |
+| `notify` | `bell` (the default), `osc9` or `off`: how the chat calls you back to a window you left |
+| `history` | `on` (the default) or `off`: whether the chat keeps the prompts you send |
+
+### Keys of an engine
+
+| key | what it is |
+|---|---|
+| `endpoint` | the server's address, as `--endpoint` |
+| `model` | the model to ask for, as `--model` |
+| `reuse` | the reuse rule, as `--reuse` |
+| `exclusive` | `true` when tongs is the server's only client, as `--exclusive` |
+| `key_env` | the name of the variable that holds the bearer key, as `--key-env`; never the key |
+| `context` | the server's context window in tokens (1 to 1000000000), for `tongs chat` and `tongs run PROMPT` |
+| `compact_at` | percent of `context` (1 to 99) or `"off"`: when the chat compacts by itself, and a `tongs run PROMPT` after its answer; 75 if absent |
+
+### Keys of an MCP server
+
+| key | what it is |
+|---|---|
+| `command` | the program to start (required) |
+| `args` | an array of strings passed to it |
+| `env` | an object of variable names and the values it is started with |
+
+### Keys of permissions
+
+| key | what it is |
+|---|---|
+| `allow` | an array of rules: a call one of them matches runs without asking |
+| `deny` | an array of rules: a call one of them matches is refused |
+
+- **`history`** is `on` (the default) or `off`: whether `tongs chat` keeps the prompts you send, in plain text, in a
+  history file of the folder under the state directory and reads them back in the next chat of the folder. Another word
+  is refused by key path. `tongs config` prints the value as `history`.
 - **`notify`** is `bell` (the default), `osc9` or `off`: how `tongs chat` calls you back to a window you left. `osc9`
   writes `ESC ] 9 ; <text> BEL` with the fixed text `tongs: turn ended` or `tongs: approval needed`, for terminals
   that show it as a desktop notification; tongs does not detect the terminal. Another word is refused by key path.
   `tongs config` prints the value as `notify`.
-- **`context` and `compact_at`**, in an engine's entry, are for `tongs chat`. `context` is the server's context window in
-  tokens (a whole number from 1 to 1000000000); no engine reports it on the wire tongs reads, so it is never guessed. It
-  lets the status line show the share of the window the last prompt took, and it is what makes automatic compaction
-  possible. `compact_at` is the percent of that window (1 to 99) at which the chat compacts by itself between turns, or
-  `"off"`; with none written it is 75. A percent with no `context` is refused by key path, since it would be a share of
-  nothing. With no `context`, nothing compacts by itself; `/compact` and the server's own refusal (which names it) are
-  left. `tongs config` prints both as `context` and `compact_at`.
-- **No secret in the file.** `key_env` names the environment variable that holds the key. The file's keys are checked
-  strictly: an unknown key, a wrong type, a repeated key or invalid JSON is refused by its key path (or line and
-  column) with exit code 78, before the server is asked. That rule is the engine's key. An MCP server's `env` (below) is
-  written in the file as values: tongs has no form yet that takes a server's variable from your environment by name, so a
-  secret a server needs is in the file in plain text if you put it there, which is your choice until there is one.
-  `tongs config` prints the names of a server's variables, never their values.
-- **`permissions`** has two lists of rules, `allow` and `deny`: `"read"`, `"shell(git status)"`, `"shell(cargo test *)"`,
-  `"mcp__files__*"`. A deny rule refuses the call and the model is told which rule; an allow rule lets it run without
-  asking, but a shell command with an operator (`;` `&` `|` `` ` `` `$` and the like) never matches one. Plan mode and
-  deny rules come before allow rules. A rule that does not parse stops the chat before it starts, naming the rule and
-  its column. Rules match text and are not a sandbox. The grammar and the order are in `docs/permissions.md`.
+- **`context` and `compact_at`**, in an engine's entry, are for `tongs chat` and `tongs run PROMPT`. `context` is the
+  server's context window in tokens. tongs does not read it from the server, so it is never guessed. It lets the status
+  line show the share of the window the last prompt took, and it is what makes automatic compaction possible.
+  `compact_at` is the percent of that window at which the chat compacts by itself between turns, or `"off"`; with none
+  written it is 75. A `tongs run PROMPT` does the same once, after a whole answer, before it exits (`docs/commands.md`).
+  A percent with no `context` is refused by key path, since it would be a share of nothing. With no `context`, nothing
+  compacts by itself; `/compact` and the server's own refusal (which names it) are left. `tongs config` prints both as
+  `context` and `compact_at`.
+- **No secret in the file.** `key_env` names the environment variable that holds the key. An MCP server's `env` is
+  written in the file as values: tongs has no form yet that takes a server's variable from your environment by name,
+  so a secret a server needs is in the file in plain text if you put it there, which is your choice until there is
+  one. `tongs config` prints the names of a server's variables, never their values.
+- **`permissions`** has two lists of rules, `allow` and `deny`: `"read"`, `"shell(git status)"`,
+  `"shell(cargo test *)"`, `"mcp__files__*"`. A deny rule refuses the call and the model is told which rule; an allow
+  rule lets it run without asking, but a shell command with an operator (`;` `&` `|` `` ` `` `$` and the like) never
+  matches one. Plan mode and deny rules come before allow rules. A rule that does not parse stops the chat before it
+  starts, naming the rule and its column. Rules match text and are not a sandbox. The grammar and the order are in
+  `docs/permissions.md`.
 - **`mcpServers`** lists MCP servers that speak stdio: a name, the `command` and its `args` (run without a shell), and
-  the `env` that is set for that server (written as values, see above) beside the variables a `shell` command gets. `tongs chat` starts
-  them all at once before the first session, in the folder the chat works in (`--work`, else the current one), so a
-  path a server takes as `.` is that folder. The model sees each tool as `mcp__NAME__TOOL`, and every call asks unless the mode or a rule of the config file decides it first (`docs/permissions.md`).
-  A server's name is 1 to 32 of `a-z`, `0-9` and `_` (it becomes part of a tool name, so no `-`). `--no-mcp` starts
-  none and says nothing; `--no-tools` starts none either. A server that fails to start is named (`mcp_start_failed`)
-  and the chat goes on without it. `tongs chat` and `tongs run PROMPT` start them; `tongs run -p` and `--script` have no
-  tools. Details, including how the servers are ended, are in `docs/mcp.md`.
+  the `env` that is set for that server beside the variables a `shell` command gets. `tongs chat` starts them all at
+  once before the first session, and `tongs run PROMPT` before its session, in the folder the tools work in (`--work`,
+  else the current one), so a path a server takes as `.` is that folder. The model sees each tool as `mcp__NAME__TOOL`,
+  and every call asks unless the mode or a rule of the config file decides it first (`docs/permissions.md`). A
+  `tongs run PROMPT` has nobody to ask, so it refuses a call that would ask, by name. A server's name is 1 to 32 of
+  `a-z`, `0-9` and `_` (it becomes part of a tool name, so no `-`). `--no-mcp` starts none and says nothing;
+  `--no-tools` starts none either. A server that fails to start is named (`mcp_start_failed`) and the chat or the run
+  goes on without it. `tongs run -p` and `tongs run --script` have no tools, so they start no server. Details,
+  including how the servers are ended, are in `docs/mcp.md`.
+
+## Sessions on disk
+
+Everything tongs keeps is under one state directory: `--state-dir DIR`, else `$XDG_DATA_HOME/tongs`, else
+`$HOME/.local/share/tongs` on Linux, and `$HOME/Library/Application Support/tongs` on macOS (a variable that is unset,
+empty or not an absolute path is skipped).
+
+```
+STATE/sessions/ID/journal.jsonl   the session: one JSON object a line, only ever appended to
+STATE/sessions/ID/lock            held while a chat or a run has the session open
+STATE/sessions/history/           the prompt history, a file for each work folder
+STATE/tmp/                        the files of your editor while Ctrl-G or /edit has it
+```
+
+- The journal is the truth: every request is made from it, a branch is a path in it, and `tongs chat --session ID`
+  reads it back. Its first line records the folder the session was started in. A journal line carries its format
+  version `v`; this build reads v1 and refuses another by name (`unknown_version`).
+- A session is open in one chat or run at a time. A second one is refused as `locked`. `tongs sessions` reads the
+  journals without taking their locks, so it works beside an open chat.
+- `tongs sessions` prints one line for each session, in the order they were made: `ID LAST-ACTIVITY (UTC) TURNS HEADS
+  LAST-VERDICT FOLDER TITLE`. A journal that cannot be read is listed with the reason.
+- The journals hold every message, every file the model read and the output of every command, as plain text; so does
+  the history. `SECURITY.md` says who can read them and what that means.
 
 ## What does not exist yet
 
-An ACP/RPC mode, the adapter that uses what a server offers beyond the OpenAI API (forked cache states,
-saved states), background jobs, Windows. Tool calls that change files are not undone when you switch branches: a
-branch is a branch of the conversation, not of the folder. The journal format is v1 and may still change before a
-release. There is no published crate or binary; build from source.
+An ACP or RPC mode, the adapter that uses what a server offers beyond the OpenAI API (forked and saved cache
+states), background jobs, Windows. Tool calls that change files are not undone when you switch branches: a branch is a
+branch of the conversation, not of the folder. The journal format is v1, and before 1.0 a minor version may change it
+(`CHANGELOG.md`). `docs/ideas.md` holds what is planned and not built.
 
 ## Build
 
 ```
-cargo build --release -p tongs-cli
+cargo build --release --locked -p tongs-cli
 ./target/release/tongs chat --endpoint http://127.0.0.1:8080
 ./target/release/tongs chat --help
 ```
 
-Rust's stable toolchain is pinned in `rust-toolchain.toml`. macOS and Linux are tested in CI.
+Rust 1.93 or newer is needed, and `rust-toolchain.toml` pins 1.93.1, which rustup installs by itself. The tests run in
+CI on Linux (x86_64 and aarch64) and on macOS (arm64).
 
 ## The shape
 
@@ -308,7 +563,7 @@ Rust's stable toolchain is pinned in `rust-toolchain.toml`. macOS and Linux are 
 
 The design is in `docs/design.md`. The working contract is `AGENTS.md`; the code-shape rules are
 `docs/rust-quality.md`. What the binary's bytes are, and what was and was not cut to make it smaller, is in
-`docs/size.md`.
+`docs/size.md`. What tongs does not protect you from, and what it keeps on disk, is in `SECURITY.md`.
 
 Written with AI help (Claude), reviewed and directed by the maintainer.
 
