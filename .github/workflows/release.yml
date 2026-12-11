@@ -1,0 +1,177 @@
+# Builds the release archives of `tongs` and, for a `v*` tag, makes a DRAFT GitHub release of them. The workflow never
+# publishes: the maintainer reads the draft and publishes it. A manual run (workflow_dispatch) builds the same archives
+# and keeps them as artifacts of the run, and publishes nothing.
+#
+# Targets and why they are built the way they are:
+#   x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu: on a native runner of each CPU (ubuntu-24.04, ubuntu-24.04-arm),
+#     inside the manylinux_2_28 container, a glibc 2.28 userland. The binary then needs no glibc symbol newer than 2.28
+#     (checked in `tools/release/package.sh`) and its smoke run happens in that userland, so the floor is run, not only
+#     computed. The other way to the same floor is cross-compiling with cargo-zigbuild; it was not taken because it puts a
+#     second compiler and linker in the chain and never runs the binary on the old glibc.
+#   aarch64-apple-darwin, x86_64-apple-darwin: on macos-latest (arm64). The Intel binary is cross-built and its smoke run
+#     goes through Rosetta.
+# No Windows asset: the `shell` tool and MCP servers are not supported there.
+#
+# Every action is pinned by commit, the release it is, in the comment. JavaScript actions run on the runner, never in
+# the old-glibc container, which only compiles and tests.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # What version this run builds; on a tag, whether the tag may build it.
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        run: tools/release/plan.sh
+
+  # Every dependency check of deny.toml, advisories included: a release does not go out over a known advisory.
+  deny:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+
+  # THIRD-PARTY-LICENSES in the tree is what the generator makes now; the archives carry that file.
+  notices:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Install the pinned cargo-about
+        run: tools/third-party-licenses.sh --install
+      - run: tools/third-party-licenses.sh --check
+
+  linux:
+    needs: [plan, deny, notices]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            # quay.io/pypa/manylinux_2_28_x86_64, tag 2026.12.09-1
+            image: quay.io/pypa/manylinux_2_28_x86_64@sha256:0f9ea13290d1f6b5c77cffbade29e127b0b1905a240afa4d79a18f5276c1a08d
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            # quay.io/pypa/manylinux_2_28_aarch64, tag 2026.12.09-1
+            image: quay.io/pypa/manylinux_2_28_aarch64@sha256:dfe4867a17a887bb249f5a293a001e063c4a2a28b063b1a3a6d72f479cada460
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, pack and smoke-test in a glibc 2.28 userland
+        env:
+          TONGS_BUILD_SHA: ${{ github.sha }}
+          TONGS_EXPECT_VERSION: ${{ needs.plan.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm \
+            --env TONGS_BUILD_SHA --env TONGS_EXPECT_VERSION \
+            --volume "$PWD:/tongs-build" --workdir /tongs-build \
+            "$IMAGE" \
+            bash tools/release/in-container.sh "$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tongs-${{ matrix.target }}
+          path: dist/tongs-*.tar.gz
+          if-no-files-found: error
+
+  macos:
+    needs: [plan, deny, notices]
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      # What the binary asks of macOS, set for both CPUs: without it the SDK of the runner decides.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Rosetta, to run the Intel binary on this arm64 runner
+        if: matrix.target == 'x86_64-apple-darwin'
+        # Already there on most images; a failure here is not stopped, because the smoke run below fails by name when the
+        # binary cannot run.
+        run: softwareupdate --install-rosetta --agree-to-license || true
+
+      - name: Build, pack and smoke-test
+        env:
+          TONGS_BUILD_SHA: ${{ github.sha }}
+          TONGS_EXPECT_VERSION: ${{ needs.plan.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: tools/release/package.sh "$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tongs-${{ matrix.target }}
+          path: dist/tongs-*.tar.gz
+          if-no-files-found: error
+
+  # A tag only: the draft release. Nothing here publishes it.
+  draft:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [plan, linux, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tongs-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums, notes and the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          count="$(find dist -name 'tongs-*.tar.gz' | wc -l | tr -d ' ')"
+          [ "$count" = "4" ] || { echo "draft: wanted 4 archives, found $count" >&2; exit 1; }
+          (cd dist && sha256sum tongs-*.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          tools/release/changelog-section.sh "$VERSION" > notes.md
+          gh release create "$TAG" dist/tongs-*.tar.gz dist/SHA256SUMS \
+            --draft --verify-tag --title "tongs $VERSION" --notes-file notes.md

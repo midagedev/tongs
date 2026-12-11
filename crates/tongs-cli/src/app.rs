@@ -42,6 +42,24 @@ use crate::{chat, eventlog, help, sessions};
 /// The version line and the version in the help texts.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The commit and the target triple this binary was built from, as `build.rs` named them; `None` when it could not name
+/// the commit (a source tarball, no `git`, no `TONGS_BUILD_SHA`).
+const BUILD: Option<(&str, &str)> = match (
+    option_env!("TONGS_BUILD_COMMIT"),
+    option_env!("TONGS_BUILD_TARGET"),
+) {
+    (Some(commit), Some(target)) => Some((commit, target)),
+    _ => None,
+};
+
+/// The `--version` line: `tongs 0.1.0 (<commit> <target>)` for a build that names its commit, else `tongs 0.1.0`.
+fn version_line(version: &str, build: Option<(&str, &str)>) -> String {
+    match build {
+        Some((commit, target)) => format!("tongs {version} ({commit} {target})\n"),
+        None => format!("tongs {version}\n"),
+    }
+}
+
 /// The subdirectory of the state directory that holds the sessions' journals.
 pub(crate) const SESSIONS: &str = "sessions";
 
@@ -117,7 +135,7 @@ fn command(
     err: &mut dyn Write,
 ) -> Result<Exit, Failure> {
     let text = match args::parse(arguments).map_err(Failure::Args)? {
-        Command::Version => format!("tongs {VERSION}\n"),
+        Command::Version => version_line(VERSION, BUILD),
         Command::Help(Topic::Top) => help::top(VERSION),
         Command::Help(Topic::Run) => help::run(VERSION),
         Command::Help(Topic::Chat) => help::chat(VERSION),

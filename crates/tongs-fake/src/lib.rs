@@ -123,6 +123,12 @@
 //! for [`Reply::stall`], which stays open; for [`Reply::Answer`] the whole answer was held, and `client_left_at` stays
 //! `None`. A test that cancels a stream uses a stall and asserts `deltas_sent`.
 //!
+//! # A port nobody listens on
+//!
+//! [`DeadPort`] is a loopback port that refuses connections for as long as the test holds it, for a test of a client
+//! that meets a dead endpoint. It is a bound socket that never listens, so no other test's server can take the port
+//! between the pick and the connect, which a port picked by binding a listener and dropping it cannot promise.
+//!
 //! # Not modelled yet
 //!
 //! - **M2a** (design §15.1): a slow first token and malformed tool calls.
@@ -145,6 +151,7 @@ mod answer;
 mod api_error;
 mod body;
 mod config;
+mod dead_port;
 mod delivery;
 mod dialect;
 mod error;
@@ -161,6 +168,7 @@ mod wire;
 
 pub use answer::{Answer, Finish, ToolCallReply};
 pub use config::{CountsMode, Echo, PastReasoning, Profile};
+pub use dead_port::DeadPort;
 pub use error::FakeError;
 pub use hyper::StatusCode;
 pub use record::RecordedRequest;

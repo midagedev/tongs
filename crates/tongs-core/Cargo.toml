@@ -1,10 +1,13 @@
 [package]
 name = "tongs-core"
-description = "The tongs agent harness as a library: journal, loop, engine contract, cache policy, tools and jobs."
+description = "The tongs agent harness as a library: journal, run loop, OpenAI-compatible engine client, tools, MCP client and compaction."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
 
 # Dependencies of the OpenAI wire client (`engine::openai`). Each names its licence and the one reason it is here (R35).
 # The workspace-declared ones take `workspace = true`; the new ones are direct versions until the root table hoists them.

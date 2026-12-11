@@ -1,14 +1,21 @@
-# cargo-deny policy (R35). CI runs `cargo deny check licenses`; `just deny` runs the same.
+# cargo-deny policy (R35): licences, advisories, bans and sources. `just deny` runs `cargo deny check`, all four; CI runs
+# the licence, ban and source checks on every change, and the advisory check beside them as a leg that may fail without
+# failing the run (an advisory is published on its own day, whatever a change touches); the release workflow runs every
+# check and stops on any.
 
 [graph]
-# The tree as `cargo clippy --all-features` builds it, for the targets tongs ships to: macOS on both CPUs, Linux on
-# both, Windows on x86-64. A crate only another target pulls in (WASI, other Windows toolchains) is not checked.
+# The tree as `cargo clippy --all-features` builds it, for the targets tongs ships to or builds for: macOS on both CPUs,
+# Linux on both (glibc, the release archives; musl, which a user building from source on Alpine gets), Windows on
+# x86-64 (builds and tests, ships nothing). A crate only another target pulls in (WASI, other Windows toolchains) is not
+# checked.
 all-features = true
 targets = [
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
     "x86_64-pc-windows-msvc",
 ]
 
@@ -29,3 +36,26 @@ allow = [
 # The allow list is the policy, not a census of the tree: an entry nothing uses is not a warning.
 unused-allowed-license = "allow"
 confidence-threshold = 0.93
+
+[advisories]
+# A vulnerable, unmaintained, unsound or notice-carrying crate is an error, and so is a yanked version. The database is
+# RustSec's, fetched when the check runs. An advisory that does not apply is ignored here by its id, with the reason and
+# the date, never by turning the check down.
+yanked = "deny"
+ignore = []
+
+[bans]
+# Two versions of one crate are a cost in build time and binary size: a warning to read, not a failure (a dependency
+# that lags its own dependencies is not ours to fix). A dependency written `*` is a failure; a path dependency of this
+# workspace is not a wildcard.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+# crates.io only: no git dependency, no other registry.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

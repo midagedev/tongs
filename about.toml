@@ -1,0 +1,30 @@
+# The generator config of THIRD-PARTY-LICENSES (`tools/third-party-licenses.sh`, `just notices`): the licence text of every
+# dependency a release binary is built from, for the targets the release ships. cargo-about reads each crate's own licence
+# files from the packaged source; the template is about.hbs.
+
+# AGENTS.md "licences": MIT, Apache-2.0, BSD, ISC, Zlib or Unicode, the same list as deny.toml's. A crate under any other
+# licence stops the generator, by crate name.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+]
+
+# The release archives only: the dependency graph of these targets, normal dependencies only. A test or build dependency
+# is not in the binary.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+
+# ring's licence is a bespoke mix (ISC, OpenSSL, MIT) that its LICENSE file spells out; this reads it as the licences it
+# names.
+workarounds = ["ring"]

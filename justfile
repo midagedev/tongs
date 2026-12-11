@@ -17,10 +17,27 @@ check:
 budgets:
     cargo test --workspace -- --ignored --nocapture --test-threads=1 inside_the_budget
 
-# licences of the dependency tree against deny.toml (needs cargo-deny; a release binary works, `cargo install` needs a
-# rustc newer than the pin)
+# Needs cargo-deny; a release binary works, `cargo install` needs a rustc newer than the pin. The advisory check fetches
+# RustSec's database.
+# the dependency policy of deny.toml: licences, advisories, bans and sources
 deny:
-    cargo deny check licenses
+    cargo deny check
+
+# Needs cargo-about (`tools/third-party-licenses.sh --install`). Commit the file with any change to the dependency tree.
+# regenerate THIRD-PARTY-LICENSES from Cargo.lock
+notices:
+    tools/third-party-licenses.sh
+
+# CI and the release workflow run this.
+# fail if THIRD-PARTY-LICENSES is not what `just notices` makes now
+notices-check:
+    tools/third-party-licenses.sh --check
+
+# The release workflow does the same on every target; the archive lands in dist/ (see tools/release/package.sh). On Linux
+# the glibc floor holds only in an old-glibc userland: tools/release/in-container.sh.
+# build, pack and smoke-test the release archive of one target triple
+package TARGET:
+    tools/release/package.sh {{TARGET}}
 
 # format the tree
 fmt:

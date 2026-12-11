@@ -136,10 +136,51 @@ fn sync_dir(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Makes session `id` under `root`: the temporary directory, the journal (synced), the lock file, then the rename.
+/// Makes `path` a directory only its owner may enter (mode 0700), where the platform has such modes, and the directories
+/// above it that are not there when `recursive` is set. What a person's journals sit in is theirs to read alone: the
+/// journal holds every message, the files a tool read and the output of every command. A directory that is already
+/// there is left as it is, its mode included: a person who made it wider meant it, and tongs does not change it.
+#[cfg(unix)]
+fn private_dir(path: &Path, recursive: bool) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    fs::DirBuilder::new()
+        .recursive(recursive)
+        .mode(0o700)
+        .create(path)
+}
+
+#[cfg(not(unix))]
+fn private_dir(path: &Path, recursive: bool) -> io::Result<()> {
+    if recursive {
+        fs::create_dir_all(path)
+    } else {
+        fs::create_dir(path)
+    }
+}
+
+/// Makes the new file `path`, readable and writable by its owner alone (mode 0600) where the platform has such modes,
+/// and refuses a path that is already there. A file that exists is never opened by this, so its mode is left as it is.
+#[cfg(unix)]
+fn create_private(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn create_private(path: &Path) -> io::Result<File> {
+    File::create_new(path)
+}
+
+/// Makes session `id` under `root`: the temporary directory, the journal (synced), the lock file, then the rename. The
+/// root, when it is not there, is made with the directories above it as the owner's alone ([`private_dir`]), the session
+/// directory is 0700 and the journal and the lock file 0600 ([`create_private`]); a root that exists keeps its mode.
 fn create_session(root: &Path, id: SessionId, lines: &[u8]) -> Result<(), StoreError> {
     let at = |path: &Path| io_error(StoreOp::Create, path, id);
-    fs::create_dir_all(root).map_err(at(root))?;
+    private_dir(root, true).map_err(at(root))?;
     let target = root.join(id.to_string());
     if fs::symlink_metadata(&target).is_ok() {
         return Err(StoreError::Exists { session: id });
@@ -149,13 +190,13 @@ fn create_session(root: &Path, id: SessionId, lines: &[u8]) -> Result<(), StoreE
         // Only a `create` of this same id makes this name; one that crashed left it, and it holds no session.
         fs::remove_dir_all(&temporary).map_err(at(&temporary))?;
     }
-    fs::create_dir(&temporary).map_err(at(&temporary))?;
+    private_dir(&temporary, false).map_err(at(&temporary))?;
     let journal = temporary.join(JOURNAL);
-    let mut file = File::create_new(&journal).map_err(at(&journal))?;
+    let mut file = create_private(&journal).map_err(at(&journal))?;
     file.write_all(lines).map_err(at(&journal))?;
     file.sync_all().map_err(at(&journal))?;
     let lock = temporary.join(LOCK);
-    File::create_new(&lock).map_err(at(&lock))?;
+    create_private(&lock).map_err(at(&lock))?;
     sync_dir(&temporary).map_err(at(&temporary))?;
     fs::rename(&temporary, &target).map_err(at(&target))?;
     sync_dir(root).map_err(at(root))
@@ -454,7 +495,8 @@ fn create_temporary(
 fn replace_file(root: &Path, path: &Path, bytes: &[u8], holder: Holder) -> Result<(), StoreError> {
     let at = |path: &Path| facts_error(StoreOp::WriteFacts, path);
     let dir = path.parent().unwrap_or(path);
-    fs::create_dir_all(dir).map_err(at(dir))?;
+    // The fact directory may be the first thing a fresh state directory gets, so it makes the root as `create` does.
+    private_dir(dir, true).map_err(at(dir))?;
     let writing = Writing::begin(root).map_err(at(&root.join(FACTS_LOCK)))?;
     let name = path
         .file_name()

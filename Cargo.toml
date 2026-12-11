@@ -3,11 +3,14 @@ resolver = "3"
 members = ["crates/tongs-core", "crates/tongs-cli", "crates/tongs-fake", "crates/tongs-tui"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 # Equal to rust-toolchain.toml: one stable release, bumped on purpose (R34).
 rust-version = "1.93"
 license = "MIT"
+repository = "https://github.com/midagedev/tongs"
+homepage = "https://github.com/midagedev/tongs"
+readme = "README.md"
 
 # Every dependency is declared here once, with its licence and the one reason it is here (R35). A crate lists the
 # features it needs; the default features stay off so a feature is a visible decision.
@@ -35,11 +38,31 @@ serde = { version = "1", default-features = false }
 # serde_json: MIT OR Apache-2.0. The JSON the fake reads and writes; its sorted-key `Value` is the canonical render the
 # fake's prefix model counts.
 serde_json = { version = "1", default-features = false }
+# socket2: MIT OR Apache-2.0. `tongs-fake`'s `DeadPort`: a TCP socket that is bound and never listens, which std cannot make
+# (its `TcpListener` binds and listens in one call), so "a port nobody listens on" holds while a test keeps it. Already in
+# the tree under tokio and hyper-util.
+socket2 = { version = "0.6", default-features = false }
 # thiserror: MIT OR Apache-2.0. Derives `Display` and `Error` for tongs-core's error enums (R3 allows it), so each
 # variant's `<name>: <what> — <next step>` text sits on the variant it describes.
 thiserror = { version = "2", default-features = false }
 # tokio: MIT. The async runtime and TCP listener (AGENTS.md: async is tokio).
 tokio = { version = "1", default-features = false }
+
+# What `release.yml` ships (`cargo build --release --locked`). `panic` stays `unwind` on purpose: a dropped guard ends an
+# MCP server's process group and gives the terminal back when a task panics (docs/mcp.md, README), and `abort` would
+# skip both. `overflow-checks` keeps arithmetic that wraps a named panic instead of a wrong number (AGENTS.md: no silent
+# failure). PIN(2026-12-11): measured on a 20-core aarch64 Linux host against the default release profile, 30 rounds of
+# the budget tests with the builds interleaved: the binary is 7.2 MB, not 12.5 MB; `--version` starts in the same time
+# within the noise (about 0.7 ms); the loop budgets are the same within it. Overflow checks, 100 paired rounds against
+# the same profile without them: +1.2 % to +2.8 % on the session-tree budgets (the largest, `switch`, +2.8 %), no
+# difference on the loop budgets; the largest cost in time is 0.3 ms on a 7.2 ms operation with a 5 s bound, so the
+# checks stay on. A cost over +3 % on a budget test, measured this way, is the reason to turn them off.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"
+overflow-checks = true
 
 [workspace.lints.rust]
 # R1: no unsafe anywhere; every crate root also says `#![forbid(unsafe_code)]`.

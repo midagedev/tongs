@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use tongs_fake::{
-    Answer, CountsMode, ErrorCode, ErrorObject, FakeServer, Profile, Reply, StatusCode,
+    Answer, CountsMode, DeadPort, ErrorCode, ErrorObject, FakeServer, Profile, Reply, StatusCode,
     ToolCallReply,
 };
 
@@ -502,11 +502,9 @@ async fn a_stream_that_stalls_after_its_pieces_can_be_dropped_and_keeps_what_arr
 
 #[tokio::test]
 async fn nothing_listening_is_a_connect_error() -> Res<()> {
-    let port = {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-        listener.local_addr()?.port()
-    };
-    let error = transport(&format!("http://127.0.0.1:{port}"))?
+    // Held until the end of the test: a port nobody listens on that no other test can take.
+    let dead = DeadPort::bind()?;
+    let error = transport(&dead.url())?
         .chat(ask("hi"))
         .await
         .expect_err("nothing answers");

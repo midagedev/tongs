@@ -7,9 +7,8 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::net::TcpListener;
 
-use tongs_fake::{FakeServer, Reply, StatusCode};
+use tongs_fake::{DeadPort, FakeServer, Reply, StatusCode};
 
 use common::{DEADLINE, Ran, Res, Tmp, tongs, tongs_with};
 
@@ -63,21 +62,100 @@ fn refusal(ran: &Ran, code: i32, name: &str) -> String {
     ran.stderr.clone()
 }
 
-/// A loopback port nothing listens on: bound, then released.
-fn dead_port() -> Res<u16> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    Ok(listener.local_addr()?.port())
-}
-
 #[tokio::test]
 async fn version_prints_the_crate_version_and_exits_zero() -> Res<()> {
     let ran = run(&["--version"]).await?;
     assert_eq!(ran.code, Some(0));
-    assert_eq!(
-        ran.stdout,
-        concat!("tongs ", env!("CARGO_PKG_VERSION"), "\n")
-    );
     assert_eq!(ran.stderr, "");
+    let version = env!("CARGO_PKG_VERSION");
+    let line = ran
+        .stdout
+        .strip_suffix('\n')
+        .ok_or("the version is one line that ends in a newline")?;
+    let rest = line
+        .strip_prefix(&format!("tongs {version}"))
+        .ok_or_else(|| format!("the line starts `tongs {version}`: {line:?}"))?;
+    // A build that names its commit adds ` (<commit> <target>)` and nothing else; one that cannot is the bare version.
+    if !rest.is_empty() {
+        let (commit, target) = rest
+            .strip_prefix(" (")
+            .and_then(|text| text.strip_suffix(')'))
+            .and_then(|text| text.split_once(' '))
+            .ok_or_else(|| {
+                format!("` (<commit> <target>)` or nothing after the version: {rest:?}")
+            })?;
+        assert!(
+            (7..=9).contains(&commit.len())
+                && commit
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+            "the commit is 7 to 9 lowercase hex digits: {commit:?}"
+        );
+        assert!(
+            target.split('-').count() >= 3
+                && target
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'),
+            "the target is a triple: {target:?}"
+        );
+    }
+    // The line is what `build.rs` named for this very build.
+    let expected = match (
+        option_env!("TONGS_BUILD_COMMIT"),
+        option_env!("TONGS_BUILD_TARGET"),
+    ) {
+        (Some(commit), Some(target)) => format!(" ({commit} {target})"),
+        _ => String::new(),
+    };
+    assert_eq!(rest, expected, "the line names the build the binary is");
+    Ok(())
+}
+
+/// What a run leaves on disk is the owner's alone (mode bits, not access: the machine may be root): the state directory
+/// and its `sessions/` directory 0700 when the command makes them, each session directory 0700, its journal and lock 0600.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_sessions_a_run_leaves_are_the_owners_alone() -> Res<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |path: &std::path::Path| -> Res<u32> {
+        Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
+    };
+    let server = FakeServer::start([Reply::text("ok")]).await?;
+    let tmp = Tmp::new()?;
+    let script = write(&tmp, "s.txt", "user hi\n")?;
+    let state = tmp.path().join("state");
+    let url = server.url();
+    let args: Vec<&OsStr> = vec![
+        OsStr::new("run"),
+        OsStr::new("--endpoint"),
+        OsStr::new(&url),
+        OsStr::new("--script"),
+        script.as_os_str(),
+        OsStr::new("--state-dir"),
+        state.as_os_str(),
+    ];
+    let ran = tongs(DEADLINE, &args, &[]).await?;
+    server.shutdown().await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+
+    let sessions = state.join("sessions");
+    assert_eq!(mode(&state)?, 0o700, "the state directory the run made");
+    assert_eq!(
+        mode(&sessions)?,
+        0o700,
+        "the sessions directory the run made"
+    );
+    let mut found = 0;
+    for entry in std::fs::read_dir(&sessions)? {
+        let path = entry?.path();
+        if path.join("journal.jsonl").exists() {
+            found += 1;
+            assert_eq!(mode(&path)?, 0o700, "the session directory");
+            assert_eq!(mode(&path.join("journal.jsonl"))?, 0o600, "the journal");
+            assert_eq!(mode(&path.join("lock"))?, 0o600, "the lock file");
+        }
+    }
+    assert_eq!(found, 1, "the run left one session");
     Ok(())
 }
 
@@ -184,7 +262,9 @@ async fn chat_refuses_by_name_before_it_takes_the_terminal() -> Res<()> {
         words
     };
     refusal(&run(&chat(&[])).await?, 64, "no_endpoint");
-    let endpoint = format!("http://127.0.0.1:{}", dead_port()?);
+    // Held until the end of the test: a port nobody listens on that no other test can take.
+    let dead = DeadPort::bind()?;
+    let endpoint = dead.url();
     let with = |more: &[&'static str]| {
         let mut words = chat(&["--endpoint"]);
         words.push(endpoint.as_str());
@@ -286,8 +366,8 @@ async fn a_url_that_is_not_a_url_is_refused_before_any_connection() -> Res<()> {
 
 #[tokio::test]
 async fn a_port_nobody_listens_on_says_the_server_is_not_there() -> Res<()> {
-    let port = dead_port()?;
-    let url = format!("http://127.0.0.1:{port}");
+    let dead = DeadPort::bind()?;
+    let url = dead.url();
     let text = refusal(&run_script(&url, "user hi\n", &[]).await?, 69, "connect");
     assert!(
         text.contains(&url) && text.contains("check that the server is running"),
@@ -299,8 +379,8 @@ async fn a_port_nobody_listens_on_says_the_server_is_not_there() -> Res<()> {
 #[tokio::test]
 async fn the_repositorys_m0_script_is_a_script_the_binary_accepts() -> Res<()> {
     // The script is read whole before the server is asked, so a refusal that is `connect` means the script parsed.
-    let port = dead_port()?;
-    let url = format!("http://127.0.0.1:{port}");
+    let dead = DeadPort::bind()?;
+    let url = dead.url();
     let state = Tmp::new()?;
     let script = common::script("m0.txt");
     let ran = tongs(

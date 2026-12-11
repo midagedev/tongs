@@ -15,7 +15,7 @@ use tongs_core::store::Holder;
 use self::dir::TempDir;
 use super::input::{Input, STDIN_LIMIT};
 use super::project::NAME;
-use super::{Here, Process, VERSION, execute, execute_with};
+use super::{BUILD, Here, Process, VERSION, execute, execute_with, version_line};
 use crate::exit::Exit;
 use crate::state_dir::Os;
 
@@ -115,7 +115,21 @@ fn version_prints_one_line_and_exits_zero() {
     let ran = run("--version");
     assert_eq!(
         (ran.exit, ran.out.as_str(), ran.err.as_str()),
-        (Exit::Ok, format!("tongs {VERSION}\n").as_str(), "")
+        (Exit::Ok, version_line(VERSION, BUILD).as_str(), "")
+    );
+}
+
+#[test]
+fn the_version_line_names_the_commit_and_the_target_only_together() {
+    assert_eq!(
+        version_line("0.1.0", Some(("0123abcde", "aarch64-unknown-linux-gnu"))),
+        "tongs 0.1.0 (0123abcde aarch64-unknown-linux-gnu)\n",
+        "a build that names its commit says which commit and which target"
+    );
+    assert_eq!(
+        version_line("0.1.0", None),
+        "tongs 0.1.0\n",
+        "a build that cannot name its commit is the bare version, never a placeholder"
     );
 }
 

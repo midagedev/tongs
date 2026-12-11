@@ -615,9 +615,9 @@ async fn an_endpoint_that_is_not_an_openai_server_is_named_as_that() -> Res<()> 
 
 #[tokio::test]
 async fn a_port_nothing_listens_on_is_unreachable_with_the_url_and_a_next_step() -> Res<()> {
-    let free = std::net::TcpListener::bind(("127.0.0.1", 0))?;
-    let url = format!("http://{}", free.local_addr()?);
-    drop(free);
+    // Held until the end of the test: a port nobody listens on that no other test can take.
+    let dead = tongs_fake::DeadPort::bind()?;
+    let url = dead.url();
     let failed = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&url)?)).await;
     let error = failed.err().ok_or("connect succeeded")?;
     assert!(

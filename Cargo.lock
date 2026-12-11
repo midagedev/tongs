@@ -1336,7 +1336,7 @@ dependencies = [
 
 [[package]]
 name = "tongs-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "crossterm",
  "rustix",
@@ -1352,7 +1352,7 @@ dependencies = [
 
 [[package]]
 name = "tongs-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -1379,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "tongs-fake"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -1387,12 +1387,13 @@ dependencies = [
  "hyper-util",
  "serde",
  "serde_json",
+ "socket2",
  "tokio",
 ]
 
 [[package]]
 name = "tongs-tui"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "crossterm",
  "insta",

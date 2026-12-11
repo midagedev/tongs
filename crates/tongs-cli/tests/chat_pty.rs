@@ -934,10 +934,9 @@ fn a_signal_ends_the_chat_with_its_exit_and_gives_the_terminal_back() -> Res<()>
 #[test]
 fn a_dead_endpoint_is_refused_by_name_before_the_terminal_is_taken() -> Res<()> {
     let dir = Tmp::new("dead")?;
-    let port = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
-    let url = format!("http://127.0.0.1:{port}");
+    // Held until the end of the test: a port nobody listens on that no other test can take.
+    let dead = tongs_fake::DeadPort::bind()?;
+    let url = dead.url();
     let mut chat = Chat::start(&url, &dir.0)?;
     let code = chat.exit()?;
     let text = chat.text();
