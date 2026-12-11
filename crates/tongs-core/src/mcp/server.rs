@@ -125,6 +125,14 @@ impl McpServer {
     /// killed, each step after the spec's grace (two seconds unless the spec says otherwise). From the start every call
     /// to its tools fails with [`McpError::Closed`](super::McpError::Closed).
     ///
+    /// # What is over when it returns
+    ///
+    /// A server that ended at the input's close or at the SIGTERM was waited for: it is gone, not a zombie. One that had to
+    /// be killed was sent SIGKILL, which is not waited for. A process of the group that kept the server's output open is
+    /// waited for as the end of that output, which closes as the process exits. None of the server's descendants is this
+    /// host's child, so none is reaped here: init reaps them, and for a moment after this returns one may be finishing its
+    /// exit or waiting for init. A caller that looks for one waits for it to be gone, bounded, and does not look once.
+    ///
     /// # Cancel safety
     ///
     /// No token: a shutdown is short and bounded, by at most three graces: the close notice's room in the writer's queue

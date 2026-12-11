@@ -248,6 +248,13 @@ for one grace; the server is then waited for one grace after its input is closed
 Normally the first of the three passes at once, so the shutdown of a server that ignores its input and a term is two
 graces.
 
+What is over when `shutdown` returns: a server that ended at the input's close or at the SIGTERM was waited for (it is
+gone, not a zombie); one that had to be killed was sent SIGKILL, which is not waited for. A process of the group that kept
+the server's output open is waited for as the end of that output, which closes as the process exits. None of the server's
+descendants is the host's child, so none is reaped by the host: init reaps them, and for a moment after the shutdown (and
+after `tongs run`) one may be finishing its exit or waiting for init. Code that looks for such a process waits for it to
+be gone, bounded, and does not look once; the shutdown's tests do (`gone` in `crates/tongs-cli/tests/headless.rs`).
+
 ## Limits
 
 A server chooses every byte it sends, so each size and count has a bound, written once as a pinned constant. Text a

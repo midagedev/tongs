@@ -1039,14 +1039,22 @@ fn mcp_config(dir: &Path) -> Res<String> {
     Ok(path.display().to_string())
 }
 
-/// Fails unless the process whose pid `file` holds is gone at this very moment: the run waited for it, so nothing is left
-/// to be reaped by init a moment after the run is over.
-fn gone_now(file: &Path) -> Res<()> {
+/// Fails unless the process whose pid `file` holds is gone at this very moment. Only for the server itself, the run's own
+/// child: the run waited for it, so nothing is left for anyone to reap after the run is over.
+///
+/// Not for a process the server started. That one is init's child, never the run's: what the run's shutdown sees of it is
+/// the end of the output it shares with the server, which it closes as it exits, a moment before the kernel has finished
+/// the process and init has reaped it. A look at that very moment finds it still there now and then under load (a process
+/// with no file left that is finishing its exit, or one that init has not reaped yet), so its end is waited for with
+/// [`gone`], which is bounded. (Re-pinned 2026-12-11, tongs142: both checks were this one, and the helper's failed
+/// now and then under load; a helper the run did not end is still running when `gone`'s bound passes, since the fake's
+/// helper sleeps longer than the bound.)
+fn reaped_by_the_run(file: &Path) -> Res<()> {
     let pid = pid_in(file)?;
     match test_kill_process(pid) {
         Err(_) => Ok(()),
         Ok(()) => Err(format!(
-            "the process in {} ({pid:?}) outlived the run",
+            "the process in {} ({pid:?}) outlived the run, though the run waited for it",
             file.display()
         )
         .into()),
@@ -1097,13 +1105,14 @@ async fn an_mcp_tool_call_works_and_the_server_is_ended_gracefully_when_the_run_
         "its row: {}",
         ran.stderr
     );
-    // Both are gone when the run is over, not a moment after: the run waited for the server, and its helper went with it.
+    // The server is gone when the run is over, not a moment after: the run waited for it. Its helper went with it: the run
+    // ended the group, and the helper is not left running (it is init's child, so it is waited for until it is gone).
     assert!(
         rig.tmp.path().join("fake.log.eof").exists(),
         "the server was asked to end by the end of its input, not killed"
     );
-    gone_now(&rig.tmp.path().join("fake.log.pid"))?;
-    gone_now(&rig.tmp.path().join("fake.log.child"))?;
+    reaped_by_the_run(&rig.tmp.path().join("fake.log.pid"))?;
+    gone(&rig.tmp.path().join("fake.log.child"))?;
     // The same call under ask is refused by name, with the rule that would allow it.
     let server = fake(vec![
         call("c1", "mcp__fake__echo", &json!({})),
@@ -1148,8 +1157,8 @@ async fn sigterm_while_an_mcp_call_is_waiting_leaves_no_server_behind() -> Res<(
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    gone_now(&pid)?;
-    gone_now(&rig.tmp.path().join("fake.log.child"))?;
+    reaped_by_the_run(&pid)?;
+    gone(&rig.tmp.path().join("fake.log.child"))?;
     Ok(())
 }
 
