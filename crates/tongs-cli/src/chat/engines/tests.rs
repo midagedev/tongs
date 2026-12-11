@@ -372,7 +372,11 @@ impl Chats {
             .expect("the journal")
     }
 
-    /// A session moved to the second engine in a chat that is over: the id of it.
+    /// A session moved to the second engine in a chat that is over: the id of it, stored in the directory as a journal no
+    /// `Session` has ever locked. A session made through a `Session` and dropped stays locked until every copy of its
+    /// lock's descriptor is closed, and a process another test of this binary forks holds a copy from its fork to its
+    /// exec, so the second chat's open of that one at once could be refused as locked, whatever the load
+    /// (`chat::tests::journals::stored`, 2026-12-11).
     async fn left_on_second(&self) -> SessionId {
         let harness = self.harness(1).await;
         let session = harness
@@ -396,7 +400,12 @@ impl Chats {
         )
         .await;
         assert!(matches!(moved, Connected::Moved(_)), "{moved:?}");
-        session.id()
+        let stored = SessionId::from_bytes([0x5e; 16]);
+        DirStore::new(self.dir.path(), Holder::fixed(9))
+            .create(&stored, &self.bytes(session.id()).await)
+            .await
+            .expect("the journal stored under an id nothing has locked");
+        stored
     }
 }
 

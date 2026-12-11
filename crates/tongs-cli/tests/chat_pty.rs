@@ -429,6 +429,33 @@ impl Chat {
         Ok(Instant::now())
     }
 
+    /// Types the shell or slash line `line` and presses Enter once the composer shows it, as a person does. What the chat
+    /// holds back for a job that is out (a mode's record, which draws nothing, a move, an opening) is not drawn until the
+    /// job ends, and a command is run only by an Enter pressed on the screen the person saw: an Enter that waited with the
+    /// line is not handed on and the line stays in the composer as a draft. A line and its Enter sent in one write can
+    /// be that Enter, so the test waits for the screen that shows the line.
+    fn command(&mut self, line: &str) -> Res<Instant> {
+        self.keys(line.as_bytes())?;
+        let drawn = format!("› {line}");
+        let until = Instant::now() + STEP;
+        while !self.screen().contains(&drawn) {
+            if !self.pump(until) && Instant::now() >= until {
+                return Err(format!("the composer never showed {line:?}:\n{}", self.text()).into());
+            }
+        }
+        self.keys(b"\r")
+    }
+
+    /// Waits until the turn whose message is the last of `path` is over. Its text reaches the screen before the turn ends,
+    /// and `/model` is refused while a turn runs, so a test that types the command next waits for the rule's breadcrumb:
+    /// it names the turn once the turn has ended and the tree was read after it. (A turn under a second has no
+    /// `done in`.)
+    fn until_turn_over(&mut self, path: &str) -> Res<Instant> {
+        self.until(&format!("the turn over, the rule at {path:?}"), |text| {
+            crumb(text, path)
+        })
+    }
+
     /// Closes the terminal the chat is on, as a window closed under it: what the chat writes after this fails. The reader
     /// holds copies of the master, so it is woken and joined first; what it had read stays for [`Chat::pump`]. This
     /// signals nothing (the chat is not in the terminal's session, so the kernel does not send it a SIGHUP, as it does not
@@ -4953,6 +4980,7 @@ fn model_moves_the_chat_to_another_engine_and_a_failed_move_keeps_the_old_one() 
     let mut chat = pair.chat(&[])?;
     chat.keys(b"hello\r")?;
     chat.expect("One says.")?;
+    chat.until_turn_over("start › hello")?;
     assert_eq!(
         models_asked(&pair.one),
         ["m-one"],
@@ -4968,6 +4996,7 @@ fn model_moves_the_chat_to_another_engine_and_a_failed_move_keeps_the_old_one() 
     })?;
     chat.keys(b"still here?\r")?;
     chat.expect("One again.")?;
+    chat.until_turn_over("start › hello › still here?")?;
     assert_eq!(
         (models_asked(&pair.one), models_asked(&pair.two)),
         (vec!["m-one".to_owned(), "m-one".to_owned()], Vec::new()),
@@ -5269,6 +5298,7 @@ fn a_compaction_asked_first_in_a_session_left_on_another_engine_records_the_engi
     let mut chat = pair.chat(&[])?;
     chat.keys(b"hello\r")?;
     chat.expect("One says.")?;
+    chat.until_turn_over("start › hello")?;
     chat.keys(b"/model second\r")?;
     chat.until("the move drawn", |text| {
         one_line(text).contains("now on second")
@@ -6081,7 +6111,9 @@ fn a_shell_line_and_a_move_work_in_plan_mode_which_still_refuses_the_models_writ
             mode_on_rule(text, word)
         })?;
     }
-    chat.keys(b"!echo person > person.txt\r")?;
+    // The second switch's record draws nothing and holds what the chat is sent until it lands: the line waits for it unseen,
+    // so Enter is pressed once the composer shows the line.
+    chat.command("!echo person > person.txt")?;
     chat.expect("\u{2713} exit 0")?;
     assert!(
         pair.dir.0.join("work").join("person.txt").exists(),

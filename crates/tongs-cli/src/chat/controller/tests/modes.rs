@@ -292,6 +292,46 @@ fn a_switch_is_asked_of_the_journal_at_once_and_what_is_typed_meanwhile_waits_fo
     );
 }
 
+/// Whether `actions` start the shell line `line`.
+fn runs(actions: &[Action], line: &str) -> bool {
+    actions
+        .iter()
+        .any(|action| matches!(action, Action::Shell { command, .. } if command == line))
+}
+
+#[test]
+fn a_command_typed_behind_a_record_that_is_out_is_a_draft_and_runs_from_an_enter_pressed_on_the_screen_that_shows_it()
+ {
+    // The record draws nothing, so a person (or a test) cannot see when it lands: a command sent behind it is held, and
+    // a command is run only by an Enter pressed on the screen the person saw, so the held Enter runs nothing and the line
+    // stays in the composer. (The pty tests press Enter once the composer shows the line: `Chat::command`.)
+    let (mut rig, _seat) = opened(AllPermit::Withheld, Recorded::Never);
+    rig.key(shift_tab());
+    drop(rig.chat.actions());
+    command(&mut rig, "!echo person > person.txt");
+    assert!(
+        !rig.draw().contains("echo person"),
+        "the line waits for the record, undrawn"
+    );
+    rig.chat.move_done(Ok(()));
+    let actions = rig.chat.actions();
+    assert!(
+        !runs(&actions, "echo person > person.txt"),
+        "the Enter that waited behind the record runs nothing: {actions:?}"
+    );
+    let text = rig.draw();
+    assert!(
+        text.contains("!echo person > person.txt"),
+        "the line is the composer's when the record lands:\n{text}"
+    );
+    rig.key(Key::plain(KeyCode::Enter));
+    let actions = rig.chat.actions();
+    assert!(
+        runs(&actions, "echo person > person.txt"),
+        "an Enter pressed on the screen that shows the line runs it: {actions:?}"
+    );
+}
+
 #[test]
 fn a_switch_made_while_a_run_holds_the_session_is_recorded_when_the_run_ends_and_not_before() {
     let (mut rig, seat) = opened(AllPermit::Withheld, Recorded::Never);
