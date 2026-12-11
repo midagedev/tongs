@@ -12,7 +12,7 @@
 //! ```
 
 use crate::buffer::Buffer;
-use crate::event::{LeftOut, SessionCard, SessionId, Tokens};
+use crate::event::{Held, LeftOut, SessionCard, SessionId, Tokens};
 use crate::meter::{at_most, format_tokens};
 use crate::style::{Palette, Role, Style};
 use crate::text::{Line, first_fitting};
@@ -148,10 +148,16 @@ impl SessionsModel {
             line.push_text("price unknown", palette.style(Role::Dim));
             return line;
         };
-        if reread.0 == 0 {
+        if card.price.held() == Held::Warm {
             let mut line = Line::styled("● ", palette.style(Role::Accent));
             line.push_text("warm", palette.style(Role::Accent).bold());
-            line.push_text(" · resumes at once", palette.style(Role::Dim));
+            // Nothing to re-read resumes at once; an engine that keeps the session and re-reads a tail says what it reads.
+            let rest = if reread.0 == 0 {
+                " · resumes at once".to_owned()
+            } else {
+                format!(" · re-reads {}", at_most(reread))
+            };
+            line.push_text(&rest, palette.style(Role::Dim));
             line
         } else {
             let secs = card
@@ -263,13 +269,21 @@ impl SessionsModel {
         if footer > 0
             && let Some(card) = self.sessions.get(self.selected)
         {
-            let (long, short, role) = match card.price.reread {
-                Some(Tokens(0)) => (
+            let (long, short, role) = match (card.price.reread, card.price.held()) {
+                (Some(Tokens(0)), _) => (
                     "the engine still holds it".to_owned(),
                     "warm".to_owned(),
                     Role::Accent,
                 ),
-                Some(reread) => {
+                (Some(reread), Held::Warm) => {
+                    let tokens = at_most(reread);
+                    (
+                        format!("the engine keeps it and re-reads {tokens} tokens"),
+                        format!("warm, re-reads {tokens}"),
+                        Role::Accent,
+                    )
+                }
+                (Some(reread), Held::Cold | Held::Empty | Held::Unknown) => {
                     let tokens = at_most(reread);
                     (
                         format!("the engine re-reads {tokens} tokens first"),
@@ -277,7 +291,7 @@ impl SessionsModel {
                         Role::Cold,
                     )
                 }
-                None => ("price unknown".to_owned(), "price ?".to_owned(), Role::Dim),
+                (None, _) => ("price unknown".to_owned(), "price ?".to_owned(), Role::Dim),
             };
             let title = clean(&card.title);
             let form = |title: Option<&str>, price: &str| {
@@ -325,6 +339,7 @@ mod tests {
             tokens: Some(Tokens(41_200)),
             price: Price {
                 reread: Some(Tokens(reread)),
+                kept: None,
                 seconds: (reread > 0).then_some(8),
             },
         }
@@ -455,12 +470,112 @@ mod tests {
     }
 
     #[test]
+    fn a_session_the_engine_keeps_is_warm_with_its_tail_named_and_one_that_it_does_not_is_cold() {
+        // 2026-12-11 (tongs130, T5): a live-append:1 server keeps the session and re-reads a tail of tens of tokens; the
+        // list said cold, as it did of a session the engine had lost.
+        let kept = SessionCard {
+            price: Price {
+                reread: Some(Tokens(22)),
+                kept: Some(Tokens(2_200)),
+                seconds: None,
+            },
+            ..card(1, "a session", 120, 0)
+        };
+        let lost = SessionCard {
+            price: Price {
+                reread: Some(Tokens(2_222)),
+                kept: Some(Tokens(0)),
+                seconds: Some(3),
+            },
+            ..card(2, "another", 240, 0)
+        };
+        let rows = screen(&SessionsModel::new(vec![kept, lost]), 90, 12);
+        assert!(
+            rows[3].ends_with("● warm · re-reads up to 22"),
+            "kept: warm, and the tail it reads: {:?}",
+            rows[3]
+        );
+        assert!(
+            rows[6].ends_with("○ cold · re-reads up to 2.2k ≈ 3 s"),
+            "not kept: cold, as before: {:?}",
+            rows[6]
+        );
+        let footer = rows.last().cloned().unwrap_or_default();
+        assert!(
+            footer.contains("the engine keeps it and re-reads up to 22 tokens"),
+            "the footer of the selected one says it too: {footer:?}"
+        );
+    }
+
+    #[test]
+    fn a_price_is_warm_while_the_engine_keeps_at_least_what_it_may_read_again() {
+        // 2026-12-11 (tongs130, T5): one function gives the word, for the list, the tree, the opening picture and the
+        // resume card. The boundary both ways, the report's case, and the two readings it replaces.
+        let held = |reread: Option<u64>, kept: Option<u64>| {
+            Price {
+                reread: reread.map(Tokens),
+                kept: kept.map(Tokens),
+                seconds: None,
+            }
+            .held()
+        };
+        assert_eq!(
+            held(Some(22), Some(22)),
+            Held::Warm,
+            "as much kept as may be read again is warm"
+        );
+        assert_eq!(
+            held(Some(22), Some(21)),
+            Held::Cold,
+            "one token less kept than may be read again is cold"
+        );
+        assert_eq!(
+            held(Some(0), Some(0)),
+            Held::Warm,
+            "nothing to read again is warm with nothing kept"
+        );
+        assert_eq!(
+            held(Some(0), None),
+            Held::Warm,
+            "nothing to read again is warm with no kept count"
+        );
+        // The report's reopen on a live-append:1 server: 2.2k kept, up to 22 read again.
+        assert_eq!(
+            held(Some(22), Some(2_200)),
+            Held::Warm,
+            "a tail read again against a long kept prefix is warm"
+        );
+        // Not "some kept": a few hundred of thousands read again is not warm whatever the word's old rule said.
+        assert_eq!(
+            held(Some(14_000), Some(300)),
+            Held::Cold,
+            "a little kept under a lot read again is cold"
+        );
+        assert_eq!(
+            held(Some(14_000), None),
+            Held::Cold,
+            "no kept count and something to read again: cold, never a guess"
+        );
+        assert_eq!(
+            held(Some(14_000), Some(0)),
+            Held::Cold,
+            "nothing kept: cold"
+        );
+        assert_eq!(
+            held(None, Some(2_200)),
+            Held::Unknown,
+            "no re-read count: unknown, whatever is kept"
+        );
+    }
+
+    #[test]
     fn the_opening_picture_reads_a_price_as_the_list_does() {
         use crate::event::Held;
         for (price, held, said) in [
             (
                 Price {
                     reread: Some(Tokens(0)),
+                    kept: None,
                     seconds: None,
                 },
                 Held::Warm,
@@ -469,6 +584,7 @@ mod tests {
             (
                 Price {
                     reread: Some(Tokens(18_000)),
+                    kept: None,
                     seconds: Some(8),
                 },
                 Held::Cold,
@@ -477,6 +593,7 @@ mod tests {
             (
                 Price {
                     reread: None,
+                    kept: None,
                     seconds: None,
                 },
                 Held::Unknown,

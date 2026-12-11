@@ -65,6 +65,10 @@ pub(crate) const LINES: &[(&str, &str)] = &[
         "compact_at",
         "the percent of that window at which tongs chat compacts on its own between turns, or off (the file's `compact_at`; 75 when it says nothing); it compacts on its own only with a `context`",
     ),
+    (
+        "reasoning",
+        "send or drop: whether a new session on the chosen engine sends a model's reasoning back with its answer (the file's `reasoning`; send when it says nothing)",
+    ),
     ("theme", "dark or light, for tongs chat"),
     ("reduced_motion", "true or false, for tongs chat"),
     (
@@ -192,6 +196,7 @@ fn window_lines(out: &mut String, resolved: &Resolved) {
         resolved.context.map(|tokens| tokens.to_string()).as_deref(),
     );
     line(out, "compact_at", &resolved.compact_at.words());
+    line(out, "reasoning", resolved.reasoning.word());
 }
 
 /// The lines of the `permissions` rules: each list's count, then each rule as written, one line each.

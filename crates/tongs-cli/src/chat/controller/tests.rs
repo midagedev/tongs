@@ -13,6 +13,7 @@ use tongs_core::ids::EntryId;
 use tongs_core::run::{Price, RunError, SessionError, Stop};
 use tongs_core::tools::{Decision, Recorded};
 use tongs_core::units::Tokens as CoreTokens;
+use tongs_core::wire::ReasoningRule;
 use tongs_tui::{
     Config, Depth, Held, Key, KeyCode, Keys, LeftOut, Mods, Mono, Motion, Msg, NodeId,
     Price as TreePrice, SessionCard, SessionId as CardId, Stop as UiStop, Theme, Tokens, TreeNode,
@@ -670,6 +671,7 @@ fn node(id: u64, parent: Option<u64>, label: &str, turn: u32) -> TreeNode {
         tokens: Some(Tokens(100 * id)),
         price: TreePrice {
             reread: Some(Tokens(40)),
+            kept: None,
             seconds: None,
         },
         prompt: (turn > 0).then(|| label.to_owned()),
@@ -1479,6 +1481,7 @@ impl Rig {
         for card in &mut listing.cards {
             card.price = TreePrice {
                 reread: reread.map(Tokens),
+                kept: None,
                 seconds: None,
             };
         }
@@ -5727,6 +5730,8 @@ mod model_switch {
             },
             served_by: "api.z.ai".to_owned(),
             context: Context::Unknown,
+            reasoning: ReasoningRule::Send,
+            note: None,
         })
     }
 
@@ -5776,6 +5781,35 @@ mod model_switch {
         assert!(text.contains("already on zai"), "{text}");
         // And what follows is an ordinary prompt.
         drop(rig.send("and now?"));
+    }
+
+    /// The row a move says about the window it found is a note beside the turn, not a refusal that ends it: the line the
+    /// person typed while the engine connected goes out when the move ends, as after a move that said nothing.
+    #[test]
+    fn the_row_a_move_says_about_the_servers_window_ends_no_turn_and_the_queued_line_goes() {
+        let note = "context: 8192 is the server's window, declared at /props; the config file names none — write `context` in the engine's entry to name another";
+        for note in [None, Some(note)] {
+            let (mut rig, _cancel) = connecting();
+            rig.typed("and then this");
+            rig.key(Key::plain(KeyCode::Enter));
+            let Connected::Moved(mut moved) = moved() else {
+                panic!("moved() is a move");
+            };
+            moved.note = note.map(str::to_owned);
+            rig.chat
+                .connected(Finish::Returned(Connected::Moved(moved)));
+            let text = rig.draw();
+            assert!(text.contains("now on zai"), "{note:?}: {text}");
+            if note.is_some() {
+                assert!(text.contains("declared at /props"), "{text}");
+            }
+            let sent: Vec<String> = rig.prompts().into_iter().map(|(text, _)| text).collect();
+            assert_eq!(
+                sent,
+                ["and then this"],
+                "{note:?}: the line queued behind the move is sent, not handed back to the composer"
+            );
+        }
     }
 
     #[test]

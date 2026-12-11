@@ -76,6 +76,47 @@ fn the_starter_is_valid_input_to_the_parser_and_has_a_default_that_is_an_engine(
 }
 
 #[test]
+fn the_starter_gives_the_local_engine_a_floor_and_says_in_one_line_each_what_reuse_exclusive_and_context_want()
+ {
+    let file =
+        File::parse(STARTER, Path::new("starter.json")).unwrap_or_else(|error| panic!("{error}"));
+    let local = file
+        .engines
+        .get("local")
+        .unwrap_or_else(|| panic!("the starter has a local engine"));
+    assert_eq!(
+        local.reuse.as_deref(),
+        Some("live-append:1"),
+        "the form both servers were measured to meet"
+    );
+    assert!(
+        local.exclusive,
+        "tongs is the only client of a local server"
+    );
+    assert_eq!(
+        local.context, None,
+        "left out: the chat reads the window from the server"
+    );
+    for key in ["context", "reuse", "exclusive"] {
+        let lines: Vec<&str> = STARTER
+            .lines()
+            .filter(|line| line.trim_start().starts_with(&format!("// {key}:")))
+            .collect();
+        assert_eq!(lines.len(), 1, "one comment line for `{key}`: {lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("llama-server") && line.contains("bloomery-serve")),
+            "the line names both servers: {lines:?}"
+        );
+    }
+    assert!(
+        STARTER.contains("// \"context\": 16384,"),
+        "the window's key is shown as a comment to uncomment"
+    );
+}
+
+#[test]
 fn a_file_the_platform_names_that_is_not_there_is_no_config() {
     let dir = Dir::new();
     let home = dir.0.to_string_lossy().into_owned();

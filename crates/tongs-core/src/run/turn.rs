@@ -20,13 +20,14 @@ use super::session::{Seats, State};
 use super::timer::Timer;
 use crate::BoxFuture;
 use crate::clock::Clock;
+use crate::compaction::Relief;
 use crate::engine::{
     Answer, Call, CallId, CancellationToken, Completion, Delta, EngineError, ServerError, Sink,
     ToolName,
 };
 use crate::entry::{
-    AssistantEntry, Ended, Entry, EntryBody, Origin, PartialEntry, PolicyEntry, PolicyEvent,
-    RefusedEntry, Sent, UserEntry,
+    AssistantEntry, Class, CutEntry, Ended, Entry, EntryBody, Origin, PartialEntry, PolicyEntry,
+    PolicyEvent, RefusedEntry, Sent, UserEntry,
 };
 use crate::events::{Channel, Event, Refusal, TurnEnd, Wait};
 use crate::facts::EngineFacts;
@@ -244,6 +245,7 @@ impl Run<'_, '_> {
         let mut last = self.tip_entry()?;
         self.policy_start().await?;
         if let Some(input) = input {
+            self.carry_cut().await?;
             for part in input.into_parts() {
                 last = self.append_path(EntryBody::User(part)).await?;
             }
@@ -301,7 +303,10 @@ impl Run<'_, '_> {
                     ask = next;
                     continue;
                 }
-                Sending::ContextFull(error) => return Err(RunError::ContextFull { error }),
+                Sending::ContextFull(error) => {
+                    let relief = Relief::of(self.state.projection.path());
+                    return Err(RunError::ContextFull { error, relief });
+                }
                 Sending::Cancelled => break Stop::Cancelled,
             };
             ask = ask.after_readable();
@@ -342,6 +347,37 @@ impl Run<'_, '_> {
     ) -> Result<RunEnd, RunError> {
         let synced = self.state.journal.sync().await;
         closing(ended, synced)
+    }
+
+    /// Carries the answer the person stopped into the next request: when the journal's last entry that is not a side
+    /// entry is the `partial` of an answer cancelled with text, and that `partial` hangs off the path's tip, writes the
+    /// `cut` entry on the path (design §3.1, §3.4) before the prompt's own entries. Nothing else carries one: a path that
+    /// has moved on (a command, a compaction, another run), a head moved elsewhere, an answer that ended any other way,
+    /// and an answer with no text are each a `partial` that stays off the path, as it always was.
+    async fn carry_cut(&mut self) -> Result<(), JournalError> {
+        let tip = self.tip();
+        let carried = self
+            .state
+            .journal
+            .tree()
+            .entries()
+            .iter()
+            .rev()
+            .find(|entry| entry.kind().class() != Class::Side)
+            .filter(|entry| entry.parent == Some(tip))
+            .and_then(|entry| {
+                if let EntryBody::Partial(partial) = &entry.body
+                    && partial.ended == Ended::Cancelled
+                {
+                    CutEntry::carrying(entry.id, &partial.answer)
+                } else {
+                    None
+                }
+            });
+        if let Some(cut) = carried {
+            self.append_path(EntryBody::Cut(cut)).await?;
+        }
+        Ok(())
     }
 
     /// The active path's last entry.

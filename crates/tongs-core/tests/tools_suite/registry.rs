@@ -6,8 +6,8 @@ use std::sync::Arc;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
-    BoxFuture, Effect, Plan, Registry, SchemaSubset, Tool, ToolCx, ToolError, ToolOutput, ToolSpec,
-    Toolbox,
+    BoxFuture, Effect, Near, Plan, Registry, SchemaSubset, Tool, ToolCx, ToolError, ToolOutput,
+    ToolSpec, Toolbox,
 };
 
 use crate::support::{TempDir, cx_over, toolbox};
@@ -373,6 +373,7 @@ fn every_error_text_for_the_model_is_one_sentence_led_by_its_name() {
         },
         ToolError::NoMatch {
             path: "a".to_owned(),
+            near: Near::Nowhere { first: 'x' },
         },
         ToolError::AmbiguousMatch {
             path: "a".to_owned(),

@@ -89,6 +89,7 @@ fn answer_of(entry: &Entry) -> Option<&Answer> {
         EntryBody::Header(_)
         | EntryBody::User(_)
         | EntryBody::Command(_)
+        | EntryBody::Cut(_)
         | EntryBody::Tool(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)

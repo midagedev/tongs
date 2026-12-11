@@ -1,7 +1,13 @@
 //! JSON text read into a [`Value`], refusing what `serde_json` would take silently: a key given twice in one object.
 //! Its `Value` keeps the last of two equal keys, so a pasted-in second `"files"` server would replace the first and
 //! nothing would say so.
+//!
+//! A line whose first characters, after spaces and tabs, are `//` is a comment: the file `tongs config --init` writes
+//! explains its keys that way. It is the one extension to JSON, and it is exact: a JSON string cannot span lines, so
+//! such a line is never part of a value, and emptying it leaves every other line, and so every line and column a refusal
+//! names, where it was.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
@@ -14,7 +20,28 @@ use serde_json::{Map, Number, Value};
 /// The `serde_json` error of text that is not one JSON value, or of an object that names a key twice; both say the
 /// line and column.
 pub(super) fn parse(text: &str) -> Result<Value, serde_json::Error> {
-    serde_json::from_str::<Unique>(text).map(|Unique(value)| value)
+    serde_json::from_str::<Unique>(&without_comments(text)).map(|Unique(value)| value)
+}
+
+/// `text` with each comment line emptied (its line end kept); borrowed when it has none.
+fn without_comments(text: &str) -> Cow<'_, str> {
+    let is_comment = |line: &str| line.trim_start_matches([' ', '\t']).starts_with("//");
+    if !text.split_inclusive('\n').any(is_comment) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        text.split_inclusive('\n')
+            .map(|line| {
+                if is_comment(line) {
+                    // Only the line end stays: `\r\n` or `\n`, or nothing for a last line without one.
+                    line.get(line.trim_end_matches(['\r', '\n']).len()..)
+                        .unwrap_or("")
+                } else {
+                    line
+                }
+            })
+            .collect(),
+    )
 }
 
 /// A [`Value`] read by [`Reader`].

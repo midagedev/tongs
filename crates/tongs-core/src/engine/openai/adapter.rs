@@ -28,6 +28,7 @@ use crate::BoxFuture;
 use crate::engine::{
     CancellationToken, Completion, Engine, EngineError, EngineId, ModelName, Sink,
 };
+use crate::units::Tokens;
 use crate::wire::ChatRequest;
 
 /// Where the server is and how to ask it: everything [`OpenAi::connect`] needs, and nothing it reads from the
@@ -210,6 +211,8 @@ pub struct OpenAi {
     id: EngineId,
     /// The wire client, with its connection pool.
     transport: Transport,
+    /// The context window the server declared at `/props`, in tokens.
+    context: Option<Tokens>,
 }
 
 impl OpenAi {
@@ -240,7 +243,20 @@ impl OpenAi {
             .map_err(|failure| ConnectError::of_models(&endpoint, failure))?;
         let props = Self::props(&transport, &endpoint).await?;
         let id = identify(model.as_ref(), &listed, props.as_ref())?;
-        Ok(Self { id, transport })
+        let context = props.as_ref().and_then(Props::context);
+        Ok(Self {
+            id,
+            transport,
+            context,
+        })
+    }
+
+    /// The context window in tokens the server declared when this attached (`default_generation_settings.n_ctx` of its
+    /// `/props`, which llama-server and bloomery both answer), or `None` when it declared none. It is what the server
+    /// ran with then: a server restarted with another `-c` is another window, read at the next attach.
+    #[must_use]
+    pub const fn context_window(&self) -> Option<Tokens> {
+        self.context
     }
 
     /// What the server declares at `/props`, or `None` for a server that does not answer it as a document.
@@ -272,6 +288,7 @@ impl OpenAi {
         Self {
             id: self.id.clone(),
             transport: self.transport.with_first_byte(limit),
+            context: self.context,
         }
     }
 }

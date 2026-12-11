@@ -73,16 +73,47 @@ pub enum UiVerdict {
     Unknown,
 }
 
-/// What it costs to move to a node: tokens the engine would re-read, and seconds once the engine's rate is a fact.
-/// A price is an upper bound: the engine re-reads at most this many and may keep more than the core can prove, so the
-/// UI writes it `up to 14k`; zero is exact ("warm"). `reread` is `None` when the core has no reuse fact for the node (the
-/// root, or an engine that does not report): the UI shows `?` and "price unknown", never a number it made up.
+/// What it costs to move to a node: tokens the engine would re-read, what it keeps, and seconds once the engine's rate
+/// is a fact. A price is an upper bound: the engine re-reads at most this many and may keep more than the core can prove,
+/// so the UI writes it `up to 14k`. `reread` is `None` when the core has no reuse fact for the node (the root, or an
+/// engine that does not report): the UI shows `?` and "price unknown", never a number it made up.
+///
+/// Whether the engine is warm is one question with one answer, [`Price::held`]: warm while it keeps at least as many of
+/// the session's tokens as it may read again. Neither "nothing to re-read" (a server with a live-append slack re-reads at
+/// least the slack, so that called every such engine cold with the whole session in its slot) nor "some kept" (that
+/// called one warm which kept a few hundred of thousands) is the rule.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Price {
     /// Tokens to re-read, at most; zero where the engine still holds the state; `None` when unknown.
     pub reread: Option<Tokens>,
+    /// Tokens the engine keeps of the session (the floor the reuse fact guarantees, zero where it backs none); `None`
+    /// where the host does not say, which a price read from before the field existed does not.
+    #[serde(default)]
+    pub kept: Option<Tokens>,
     /// The same in seconds; `None` until the engine's rate is known.
     pub seconds: Option<u32>,
+}
+
+impl Price {
+    /// Whether the engine holds the session the price is of: [`Held::Warm`] while `kept` is not below `reread` or there is
+    /// nothing to re-read, [`Held::Cold`] when it may read again more than the kept count says it keeps, and
+    /// [`Held::Unknown`] with no re-read count, never a guess. With something to re-read and no kept count (a price from
+    /// before the field existed) nothing says warm, so it is cold. The session list, the tree, the opening picture and the
+    /// resume card all read it here.
+    ///
+    /// The comparison is a design value (2026-12-11, round tongs130), not the reuse fact's own rule (a verdict is `met`
+    /// when the re-read is within the slack): the word has to agree with what a person feels, and most of the prompt is
+    /// not read again when nearly all of it is kept.
+    #[must_use]
+    pub fn held(self) -> Held {
+        match (self.reread, self.kept) {
+            (None, _) => Held::Unknown,
+            // Nothing to read again is warm whatever the kept count says (and none says less).
+            (Some(Tokens(0)), _) => Held::Warm,
+            (Some(reread), Some(kept)) if kept >= reread => Held::Warm,
+            (Some(_), _) => Held::Cold,
+        }
+    }
 }
 
 /// What the opening picture says of the engine's state: the one fact about it that the picture states, once, before
@@ -102,15 +133,10 @@ pub enum Held {
 }
 
 impl Held {
-    /// What the price of a reopened session's next request says, as the session list reads it: zero to re-read is warm,
-    /// any other count is cold, and no count (`reread` is `None`) is no fact: unknown, never a guess.
+    /// What the price of a reopened session's next request says, as the session list reads it ([`Price::held`]).
     #[must_use]
     pub fn of(price: Price) -> Held {
-        match price.reread {
-            Some(Tokens(0)) => Held::Warm,
-            Some(Tokens(_)) => Held::Cold,
-            None => Held::Unknown,
-        }
+        price.held()
     }
 }
 
@@ -724,8 +750,8 @@ pub enum UiEvent {
     Resumed {
         /// How many turns it holds.
         turns: u32,
-        /// Tokens the engine still holds warm, at least (written plain: never more than it holds); zero when cold;
-        /// `None` when unknown.
+        /// Tokens the engine keeps of the session, at least (the floor the reuse fact guarantees; zero where it backs
+        /// none). With `will_reread` it is the card's word ([`Price::held`]); `None` when unknown.
         warm: Option<Tokens>,
         /// Tokens the engine will have to re-read before it answers, at most; `None` when unknown.
         will_reread: Option<Tokens>,

@@ -230,6 +230,7 @@ impl Editing {
             price: parent.map_or(
                 Price {
                     reread: Some(Tokens(0)),
+                    kept: None,
                     seconds: None,
                 },
                 |parent| parent.price,

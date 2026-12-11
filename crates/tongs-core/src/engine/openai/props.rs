@@ -9,15 +9,19 @@
 //! | the served model's name | `model_alias` | `model_alias` (the model's path) |
 //! | what the model is | `engine.model`: `format`, `arch`, `quant`, `bytes`, `files` | `model_path` |
 //! | what the template is | `chat_template` | `chat_template` |
+//! | the context window | `default_generation_settings.n_ctx` | `default_generation_settings.n_ctx` |
 //!
 //! A field that is absent, or not of the type read, is a field the server did not declare: this reads no more than
-//! the server says and never guesses the rest. `engine.args`, `engine.server_pid` and every other field are never read,
+//! the server says and never guesses the rest. The window is no part of the identity: it changes with a launch's `-c` and
+//! is read for the chat to size its meter and its compaction ([`Props::context`]). `engine.args`, `engine.server_pid` and every other field are never read,
 //! since they change on each launch of the same model (design §4.2).
 
 use std::fmt;
 
 use ring::digest::{Context, SHA256};
 use serde_json::Value;
+
+use crate::units::Tokens;
 
 /// Bytes of a SHA-256 digest; the fingerprint is all of them, as 64 hex digits (design §4.2).
 const SHA256_BYTES: usize = 32;
@@ -34,6 +38,8 @@ pub(crate) struct Props {
     model: Vec<(&'static str, String)>,
     /// The chat template's text.
     chat_template: Option<String>,
+    /// The context window in tokens the server runs with.
+    context: Option<Tokens>,
 }
 
 /// A `/props` body that is not a document this reads.
@@ -86,6 +92,13 @@ impl Props {
             model_alias: text(top.get("model_alias")),
             model,
             chat_template: text(top.get("chat_template")),
+            // A window that is not a positive whole number is one the server did not declare.
+            context: top
+                .get("default_generation_settings")
+                .and_then(|settings| settings.get("n_ctx"))
+                .and_then(Value::as_u64)
+                .filter(|window| *window > 0)
+                .map(Tokens::new),
         })
     }
 
@@ -97,6 +110,11 @@ impl Props {
     /// The name the server serves its model under.
     pub(crate) fn model_alias(&self) -> Option<&str> {
         self.model_alias.as_deref()
+    }
+
+    /// The context window in tokens, when the server declares one.
+    pub(crate) const fn context(&self) -> Option<Tokens> {
+        self.context
     }
 
     /// The SHA-256 of what the server declares about its model and template, as hex, or `None` when it declares

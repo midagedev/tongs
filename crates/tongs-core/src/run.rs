@@ -41,7 +41,7 @@
 //! |---|---|---|---|
 //! | Ready: the input's append | — | the line is whole, torn or absent | a torn line is cut |
 //! | Rendering | the run ends `cancelled`; nothing was sent | (no await: cannot be dropped inside) | nothing |
-//! | Waiting, Streaming | a `partial` entry, synced; the run ends `cancelled` | the connection closes; nothing written | nothing; `resume_run` sends the list again |
+//! | Waiting, Streaming | a `partial` entry, synced; the run ends `cancelled` | the connection closes; nothing written | nothing; `resume_run` sends the list again; the next `prompt` writes a `cut` entry first |
 //! | a retry's wait | the run ends `cancelled`; nothing more is sent | nothing written | nothing |
 //! | Deciding | the answer's entry is written; its calls get `tool: cancelled`, synced | the answer's line is whole, torn or absent | a torn line is cut; its calls get `not_run` |
 //! | Approving | the request is withdrawn from the host; the call and the turn's later calls get `cancelled`, synced; the run ends `cancelled` | the host's request is dropped; the call has no entry | its calls get `not_run` |

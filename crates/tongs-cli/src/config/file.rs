@@ -26,6 +26,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use tongs_core::tools::{BUILTIN, Rules};
+use tongs_core::wire::ReasoningRule;
 use tongs_tui::Notify;
 
 use super::error::Error;
@@ -113,10 +114,13 @@ pub(crate) const ENGINE: Shape = Shape {
     keys: &[
         ("endpoint", "the server's address, as --endpoint"),
         ("model", "the model to ask for, as --model"),
-        ("reuse", "the reuse fact, as --reuse"),
+        (
+            "reuse",
+            "the reuse fact, as --reuse; llama-server and bloomery-serve both want live-append:1",
+        ),
         (
             "exclusive",
-            "true when tongs is the server's only client, as --exclusive",
+            "true when tongs is the server's only client, as --exclusive; llama-server and bloomery-serve both want it, or a request below its floor is unknown and not missed",
         ),
         (
             "key_env",
@@ -124,11 +128,15 @@ pub(crate) const ENGINE: Shape = Shape {
         ),
         (
             "context",
-            "the server's context window in tokens (a whole number from 1 to 1000000000), for tongs chat and tongs run PROMPT: tongs chat shows how full the context is and lets either compact on its own; with none named, it shows the count alone and never compacts on its own",
+            "the server's context window in tokens (a whole number from 1 to 1000000000), for tongs chat and tongs run PROMPT: tongs chat shows how full the context is and lets either compact on its own; with none written, tongs chat reads it from the server's /props (llama-server and bloomery-serve both report it) and says where the number came from, while a tongs run PROMPT compacts by itself only with a window written here; a window written here that differs from the server's is shown by name, and this one is used; with neither, the chat shows the count alone and nothing compacts on its own",
         ),
         (
             "compact_at",
             "the share of `context` (a whole number from 1 to 99, in percent) at which tongs chat compacts on its own between turns, and tongs run PROMPT after a whole answer, or \"off\"; 75 when it says nothing; needs `context`",
+        ),
+        (
+            "reasoning",
+            "send (the default) or drop: whether a model's reasoning text goes back to the server with the answer it came in, for sessions started on this engine; drop is for a server that refuses the field (a session keeps the rule it started with)",
         ),
     ],
 };
@@ -233,6 +241,9 @@ pub(crate) struct Engine {
     pub(crate) context: Option<u64>,
     /// When the chat compacts on its own, as the file says it; `None` when the file says nothing.
     pub(crate) compact_at: Option<CompactAt>,
+    /// Whether reasoning goes back to the server, as the file says it; `None` when the file says nothing, which is
+    /// `send`.
+    pub(crate) reasoning: Option<ReasoningRule>,
 }
 
 /// The largest context window the file may name, in tokens: a typo's guard (a count with an extra digit), not a claim
@@ -597,7 +608,17 @@ impl Reader<'_> {
             key_env: self.optional_text(map, "key_env", key)?,
             context,
             compact_at,
+            reasoning: map
+                .get("reasoning")
+                .map(|value| self.reasoning(value, &key.child("reasoning")))
+                .transpose()?,
         })
+    }
+
+    /// Whether reasoning goes back: the word `send` or `drop`.
+    fn reasoning(&self, value: &Value, key: &Key) -> Result<ReasoningRule, Error> {
+        let word = self.text(value, key)?;
+        ReasoningRule::from_word(&word).ok_or_else(|| self.bad(key, "is not send or drop"))
     }
 
     /// A context window: a whole number of tokens from 1 to [`CONTEXT_MAX`].

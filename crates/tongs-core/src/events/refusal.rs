@@ -4,12 +4,18 @@
 use std::fmt;
 use std::sync::Arc;
 
+use crate::compaction::Relief;
+use crate::run::RunError;
+
 /// An error's text, `<name>: <what> — <next step>`, kept as written: the CLI prints it as is and ACP sends it as the
 /// error's message. It is plain text, so an event that carries it can be cloned, stored and replayed.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Refusal {
     /// The error's `Display`.
     text: Arc<str>,
+    /// What the path allows after a refusal as too long, when this is one: the typed state a surface words its own next
+    /// step from, never read back out of the text.
+    relief: Option<Relief>,
 }
 
 /// The separator before a refusal's next step.
@@ -21,7 +27,23 @@ impl Refusal {
     pub fn of(error: &dyn fmt::Display) -> Self {
         Self {
             text: Arc::from(error.to_string()),
+            relief: None,
         }
+    }
+
+    /// The refusal a run's failure writes: its text, and its [`Relief`] when it is a refusal as too long.
+    #[must_use]
+    pub fn of_run(error: &RunError) -> Self {
+        Self {
+            relief: error.relief(),
+            ..Self::of(error)
+        }
+    }
+
+    /// What the path allows after this refusal, when it is one as too long.
+    #[must_use]
+    pub const fn relief(&self) -> Option<Relief> {
+        self.relief
     }
 
     /// The whole text.

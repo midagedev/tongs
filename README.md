@@ -89,9 +89,9 @@ The server's address is `--endpoint`, `$TONGS_ENDPOINT`, or the `endpoint` of an
 - **`llama-server --no-reasoning-preserve`.** In the same check, a `llama-server` started with that option gave
   `missed` for some requests. The verdict was honest: the server reused less than the floor. Start it without the
   option.
-- **The context window** is not read from the server: tongs reads from `/props` only what names the engine, its model
-  and its chat template, and the window is not one of them. Name it as `context` in the engine's entry and the status
-  line shows how full the context is and the chat can compact by itself.
+- **The context window** is read from the server's `/props` (both declare it): with no `context` in the engine's entry
+  the chat uses the server's number, and with one it uses yours and names a difference. With the window known, the
+  status line shows how full the context is and the chat can compact by itself. "The config file" below has the rule.
 - **A server that serves several models** is refused as `model_ambiguous` until you pass `--model NAME` (or `model` in
   the engine's entry).
 - **A hosted API** is an engine with the API's base address (the one that ends in its version, as `/v1`), a `model`,
@@ -115,9 +115,11 @@ The server's address is `--endpoint`, `$TONGS_ENDPOINT`, or the `endpoint` of an
 - **One sign for whose turn it is.** The mark at the left of the status line is an ember: it breathes while the
   model works, holds still at its brightest when the chat waits for you (an approval, a question), and cools through
   four frames when a turn ends well, then says how long the turn took (`done in 9s`; nothing under a second). The
-  opening shows what the server still holds of a reopened session in the pose of Gleed: eyes shut when it holds it, eyes
-  narrowed when it will read it again, no ember colour when it cannot be known (a new session has Gleed idle, eyes open).
-  `TONGS_REDUCED_MOTION=1` keeps every sign and drops the movement; a counter on screen turns on the second.
+  opening shows what the server still holds of a reopened session in the pose of Gleed: eyes shut when the engine keeps
+  at least as much of it as it may read again (the session list and the resume card say `warm`; the card shows both
+  numbers), eyes narrowed when it may read again more than it keeps, no ember colour when it cannot be known (a new
+  session has Gleed idle, eyes open). `TONGS_REDUCED_MOTION=1` keeps every sign and drops the movement; a counter on
+  screen turns on the second.
 - **Keys typed too early do nothing.** An approval card takes `y`, `a`, `n` and Enter only 400 ms after it showed,
   judged by when each key was typed, so type-ahead never answers a card you had not seen. Keys typed while a
   session opens or a move is drawn wait and are played on it when it is there; an Enter that would run a command is
@@ -180,15 +182,16 @@ The server's address is `--endpoint`, `$TONGS_ENDPOINT`, or the `endpoint` of an
   | `/quit` | leave the chat (Ctrl-D) |
 
 - **Compaction and the context meter.** The status line shows the prompt the server counted for the last request
-  (`44k ctx`; with the engine's `context` named in the config file, `44k/131k ctx (33%)`). `/compact` asks the engine
+  (`44k ctx`; with the engine's window known, `44k/131k ctx (33%)`). `/compact` asks the engine
   for a summary of the earlier turns and keeps the last turn whole, answered or not: one new journal entry holds the
   summary, the transcript keeps every row, and the next request is the system text, the summary and the turns after it.
   After the server refused a request as too long (`context_full`) it summarizes the turns before the one that did not
   fit and leaves that one unfinished; a row says so, and the next message goes on from it. It changes nothing when the
   summary cannot be had (the engine failed, the answer was empty, a tool call or cut short, or you pressed `Esc`), or
-  when nothing stands before the last turn: a row says which. With `context` named, the chat also compacts by itself
-  between turns once the prompt is at `compact_at` percent of the window (75 when the file says nothing); see "The
-  config file" below. Details are in `docs/commands.md`.
+  when nothing stands before the turn that did not fit: a row says which. With the window known (`context` in the
+  file, else what the server declares at `/props`), the chat also compacts by itself between turns once the prompt is
+  at `compact_at` percent of the window (75 when the file says nothing); see "The config file" below. Details are in
+  `docs/commands.md`.
 - **Permission modes.** The status line says how much the chat may do without asking: `ask` (the default), `edits`
   (file writes and moves inside the work folder run), `plan` (no call of the model's that changes anything runs; it is
   told and you are not asked) or `all`. Your own `!` lines and `/model NAME` are not the model's calls: they run in
@@ -209,12 +212,13 @@ The server's address is `--endpoint`, `$TONGS_ENDPOINT`, or the `endpoint` of an
   "The config file" below.
 - **A project file.** A new session reads `AGENTS.md` from the work folder and makes it the system text; see "The
   first hour" below.
-- **Stop anywhere.** `Esc` stops a run. What had arrived of the answer stays in the journal but is not sent again: the
-  next request carries the message you stopped and your next one as a single user message. A tool call that was
-  running is ended and the model is told it was cancelled. On an approval card `Esc` rejects that one call and the run
-  goes on; `Ctrl-C` stops the run. Ctrl-D quits on an empty composer, and so does Ctrl-C on an idle one (with text in
-  it, Ctrl-C clears it). Ctrl-Y copies the answer so far, or the last one, as an OSC 52 sequence; it rings the bell
-  when there is none.
+- **Stop anywhere.** `Esc` stops a run. The text that had arrived stays in the journal, and your next message carries it:
+  the model reads the answer as far as it got, a line saying you stopped it, and your message. `r` on the node in
+  `/tree` sends the stopped request again instead. A tool call the stopped answer had begun is not carried; the model is
+  told it did not run. A tool call that was running is ended and the model is told it was cancelled. On an approval
+  card `Esc` rejects that one call and the run goes on; `Ctrl-C` stops the run. Ctrl-D quits on an empty composer, and
+  so does Ctrl-C on an idle one (with text in it, Ctrl-C clears it). Ctrl-Y copies the answer so far, or the last one,
+  as an OSC 52 sequence; it rings the bell when there is none.
 - **`tongs run`**: `tongs run "PROMPT"` runs one task with the chat's tools and nobody to ask, for scripts and CI (see
   "Scripts and CI" below). `tongs run --script FILE` runs a script, one line of counts and a verdict per model turn, for
   checking a server's cache behaviour, and `tongs run -p "TEXT"` runs one prompt with no tools.
@@ -411,7 +415,8 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 
 ## The config file
 
-`tongs` reads one JSON file, so a server you use every day is a name and not four flags. No file means the flags and
+`tongs` reads one JSON file, so a server you use every day is a name and not four flags. A line that starts with `//` is
+a comment (the starter file explains its keys that way; no other form of comment is read). No file means the flags and
 `$TONGS_ENDPOINT` are all there is, as before.
 
 ```
@@ -431,7 +436,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 ```
 
 ```
-$ tongs config --init              # writes a starter file where none exists, never over one that is there
+$ tongs config --init              # writes a starter file with comments where none exists, never over one that is there
 $ tongs chat                       # the default engine
 $ tongs chat --engine hosted       # another one
 $ tongs run --engine hosted --script s.txt --model other   # a flag beats the engine's field
@@ -479,6 +484,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `key_env` | the name of the variable that holds the bearer key, as `--key-env`; never the key |
 | `context` | the server's context window in tokens (1 to 1000000000), for `tongs chat` and `tongs run PROMPT` |
 | `compact_at` | percent of `context` (1 to 99) or `"off"`: when the chat compacts by itself, and a `tongs run PROMPT` after its answer; 75 if absent |
+| `reasoning` | `send` (the default) or `drop`: whether the model's reasoning text goes back to the server, for sessions started on this engine |
 
 ### Keys of an MCP server
 
@@ -503,13 +509,25 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   that show it as a desktop notification; tongs does not detect the terminal. Another word is refused by key path.
   `tongs config` prints the value as `notify`.
 - **`context` and `compact_at`**, in an engine's entry, are for `tongs chat` and `tongs run PROMPT`. `context` is the
-  server's context window in tokens. tongs does not read it from the server, so it is never guessed. It lets the status
-  line show the share of the window the last prompt took, and it is what makes automatic compaction possible.
-  `compact_at` is the percent of that window at which the chat compacts by itself between turns, or `"off"`; with none
-  written it is 75. A `tongs run PROMPT` does the same once, after a whole answer, before it exits (`docs/commands.md`).
-  A percent with no `context` is refused by key path, since it would be a share of nothing. With no `context`, nothing
-  compacts by itself; `/compact` and the server's own refusal (which names it) are left. `tongs config` prints both as
-  `context` and `compact_at`.
+  server's context window in tokens (1 to 1000000000). With none written, the chat reads it from the server's `/props`
+  (`llama-server` and `bloomery-serve` both declare it there) and says so at the start, as a row that names the number
+  and where it came from (and again after a `/model` switch); a server that declares none leaves the window unknown, and
+  it is never guessed. A `context` in the file is your own word and wins: when the server declares another number the
+  chat names both, uses the file's, and says how to settle it. The window lets the status line show the share of the
+  window the last prompt took, and it is what makes automatic compaction possible. `compact_at` is the percent of that
+  window (1 to 99) at which the chat compacts by itself between turns, or `"off"`; with none written it is 75. A
+  `tongs run PROMPT` does the same once, after a whole answer, before it exits (`docs/commands.md`), and knows only a
+  `context` written in the file: a run does not read the server's. A percent with no `context` in the file is refused
+  by key path, since it would be a share of nothing the file names. With no window known at all, nothing compacts by
+  itself; `/compact` and the server's own refusal (which names what can succeed) are left. `tongs config` prints both
+  as `context` and `compact_at` (what the file says: the server's number is read only by a chat, when it connects).
+- **`reuse` and `exclusive`**, in an engine's entry, are the flags of the same names written once. `llama-server` and
+  `bloomery-serve` both gave a verdict of `met` with `"reuse": "live-append:1"` and `"exclusive": true` (with tongs as
+  their only client); a server that is shared reads `exclusive` off. With no `reuse`, a request that reports counts gets
+  `no_floor`. `tongs config --init` writes both on its `local` engine.
+- **`reasoning`**, in an engine's entry, is `send` (the default) or `drop`: whether a model's reasoning text goes back to
+  the server with the answer it came in, for sessions started on that engine. `drop` is for a server that refuses the
+  field; a session keeps the rule it started with. Another word is refused by key path.
 - **No secret in the file.** `key_env` names the environment variable that holds the key. An MCP server's `env` is
   written in the file as values: tongs has no form yet that takes a server's variable from your environment by name,
   so a secret a server needs is in the file in plain text if you put it there, which is your choice until there is

@@ -123,7 +123,7 @@ use super::keys::{self, Facts, Picked, Route, TreeKey};
 use super::listing::Listing;
 use super::map::{
     Chat, Mapper, Now, Running, core_mode, mode_not_recorded, mode_refused, mode_reopened,
-    move_read_event, refusal_of, ui_mode,
+    move_read_event, note_of, refusal_of, ui_mode,
 };
 use super::restore::{Replay, shell_ran_event};
 use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
@@ -2641,6 +2641,11 @@ impl Controller {
                     model: moved.engine.served_model.as_str().to_owned(),
                     engine: moved.served_by,
                 });
+                // A note beside the turn: a refusal here would end the move's turn, and the line queued behind it would
+                // go back to the composer.
+                if let Some(note) = &moved.note {
+                    self.show(note_of(&Refusal::of(note), "the chat goes on"));
+                }
                 self.show(UiEvent::TurnEnded { stop: Stop::Done });
             }
             Finish::Returned(Connected::Stopped) => self.show(UiEvent::TurnEnded {

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::{NotProps, Props};
 use crate::engine::openai::tests::shapes::read;
+use crate::units::Tokens;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -210,4 +211,41 @@ fn the_refusal_says_what_the_body_was() {
         matches!(&refused, Err(text) if text.starts_with("the /props body is not a JSON object (")),
         "{refused:?}"
     );
+}
+
+#[test]
+fn both_servers_declare_their_context_window_at_the_same_place() -> Res<()> {
+    for set in ["bloomery", "bloomery-inkling2", "llama"] {
+        let props = Props::parse(&read(set, "03-props.body")?)?;
+        assert_eq!(
+            props.context().map(Tokens::get),
+            Some(16_384),
+            "{set}: default_generation_settings.n_ctx of the capture"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_window_that_is_not_a_positive_whole_number_is_none_declared() -> Res<()> {
+    let window = |value: Value| -> Res<Option<u64>> {
+        let document = json!({"default_generation_settings": {"n_ctx": value}});
+        Ok(Props::parse(&bytes(&document))?.context().map(Tokens::get))
+    };
+    assert_eq!(window(json!(4096))?, Some(4096));
+    for (what, value) in [
+        ("zero", json!(0)),
+        ("negative", json!(-1)),
+        ("a fraction", json!(1.5)),
+        ("text", json!("4096")),
+        ("null", Value::Null),
+    ] {
+        assert_eq!(window(value)?, None, "{what}");
+    }
+    assert_eq!(
+        Props::parse(&bytes(&json!({"model_alias": "m"})))?.context(),
+        None,
+        "no settings at all"
+    );
+    Ok(())
 }

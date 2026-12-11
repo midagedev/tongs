@@ -307,6 +307,8 @@ fn one_transition_moves_the_chat_and_every_reading_of_where_it_is_follows() {
         engine: engine_of("m-two"),
         served_by: "host".to_owned(),
         context: Context::Unknown,
+        reasoning: ReasoningRule::Send,
+        note: None,
     });
     assert_eq!(
         (

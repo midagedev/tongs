@@ -11,13 +11,24 @@ use super::path::{self, Place};
 use crate::app::Env;
 use crate::state_dir::Os;
 
-/// What `tongs config --init` writes: one engine for a server on this machine, and one for a hosted API that reads its
-/// key from a variable, to show the fields. It is valid input to [`File::parse`] (a test holds it to that).
+/// What `tongs config --init` writes: one engine for a server on this machine, with the keys that give it a floor and a
+/// meter and a comment line on what each wants of which server, and one for a hosted API that reads its key from a
+/// variable, to show the fields. It is valid input to [`File::parse`] (a test holds it to that); a line that starts with
+/// `//` is a comment there.
+///
+/// The `local` engine's two values are the ones both servers were measured to give a verdict of `met` with, on
+/// llama-server and on bloomery-serve (`--reuse live-append:1 --exclusive`).
 pub(crate) const STARTER: &str = r#"{
   "default": "local",
   "engines": {
     "local": {
-      "endpoint": "http://127.0.0.1:8080"
+      "endpoint": "http://127.0.0.1:8080",
+      // context: tokens; llama-server and bloomery-serve both report it on /props, so leave it out to read it from the server, or write it to name another.
+      // "context": 16384,
+      // reuse: llama-server and bloomery-serve both want live-append:1; another server wants the form its documentation says (tongs config --help lists them).
+      "reuse": "live-append:1",
+      // exclusive: llama-server and bloomery-serve both want true when tongs is their only client, or a request below its floor is unknown and not missed; remove it if others share the server.
+      "exclusive": true
     },
     "hosted": {
       "endpoint": "https://api.example.com/v1",

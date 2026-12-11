@@ -272,6 +272,11 @@ async fn each_captured_server_is_identified_by_what_it_declares_and_a_turn_asks_
         assert_eq!(id.backend, backend, "{set}: backend");
         assert_eq!(id.fingerprint.len(), 64, "{set}: a SHA-256 in hex");
         assert_eq!(
+            engine.context_window().map(Tokens::get),
+            Some(16_384),
+            "{set}: the window the server declared, read with the same two routes"
+        );
+        assert_eq!(
             harness.lines(),
             ["GET /v1/models HTTP/1.1", "GET /props HTTP/1.1"],
             "{set}: connect reads the two routes once"
@@ -315,6 +320,11 @@ async fn a_server_without_a_usable_props_is_the_baseline_engine() -> Res<()> {
         assert_eq!(id.served_model.as_str(), "only-model", "{what}");
         assert_eq!(id.backend, "unknown", "{what}");
         assert_eq!(id.fingerprint, "unknown", "{what}");
+        assert_eq!(
+            engine.context_window(),
+            None,
+            "{what}: a server with no props declares no window, and none is guessed"
+        );
     }
     Ok(())
 }

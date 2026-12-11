@@ -218,11 +218,14 @@ fn a_price_with_no_floor_is_the_whole_prompt_at_most_and_one_not_known_is_unknow
             prompt: CoreTokens::new(40),
             time: None,
         }),
+        // 2026-12-11 (tongs130, T5): the price also says what the engine keeps, and with no floor that is nothing (the same
+        // zero `kept` gives the resume card).
         Price {
             reread: Some(tongs_tui::Tokens(40)),
+            kept: Some(tongs_tui::Tokens(0)),
             seconds: None,
         },
-        "no floor: the whole prompt, at most"
+        "no floor: the whole prompt, at most, and nothing kept"
     );
     assert_eq!(
         super::ui_price(&CorePrice::NotReported),
@@ -378,7 +381,7 @@ fn a_price_once_the_engine_holds_another_session_s_request_is_the_whole_prompt_w
 }
 
 #[test]
-fn the_tongs_hold_warm_only_where_nothing_is_left_to_read_and_nothing_known_is_unknown() {
+fn the_tongs_hold_warm_where_the_engine_keeps_the_session_and_nothing_known_is_unknown() {
     use tongs_core::run::Price as CorePrice;
     use tongs_core::units::Tokens as CoreTokens;
     let floor = |floor, reread| CorePrice::Floor {
@@ -388,8 +391,10 @@ fn the_tongs_hold_warm_only_where_nothing_is_left_to_read_and_nothing_known_is_u
         time: None,
     };
     // Written before the run: the floor covering the whole prompt leaves nothing to read (warm) while the engine still
-    // holds the session; once it holds another's request the floor is gone and all of the prompt is read (cold); a
-    // tail above the floor is a read (cold); no count is no fact (unknown), whoever holds the engine.
+    // holds the session; once it holds another's request the floor is gone and all of the prompt is read (cold); no count
+    // is no fact (unknown), whoever holds the engine.
+    // RE-PIN 2026-12-11 (tongs130, T5): a tail above the floor is warm too, with the tail named by the card: the engine
+    // keeps 26 of the 36 tokens, and "cold" was said only of nothing kept. FAIL-first: this row read Cold before the fix.
     for (what, price, engine_holds, expected) in [
         ("whole prompt cached", Some(floor(36, 0)), true, Held::Warm),
         (
@@ -398,7 +403,8 @@ fn the_tongs_hold_warm_only_where_nothing_is_left_to_read_and_nothing_known_is_u
             false,
             Held::Cold,
         ),
-        ("a tail to read", Some(floor(26, 10)), true, Held::Cold),
+        ("a tail to read", Some(floor(26, 10)), true, Held::Warm),
+        ("a tail, nothing kept", Some(floor(0, 36)), true, Held::Cold),
         (
             "not reported",
             Some(CorePrice::NotReported),
@@ -420,10 +426,14 @@ fn the_tongs_hold_warm_only_where_nothing_is_left_to_read_and_nothing_known_is_u
 #[tokio::test(flavor = "multi_thread")]
 async fn the_opening_picture_holds_what_the_resume_card_says_of_the_engine() {
     // Measured on the slot fake at the start of this round: the tip of a two-turn session re-reads its answer, so with
-    // the reuse fact the card's price is a count above zero (cold); with no reuse fact the core reports no count
-    // (unknown). Another session's request in the engine takes the floor away: still cold, still unknown.
+    // the reuse fact the card's price is a count above zero; with no reuse fact the core reports no count (unknown).
+    // Another session's request in the engine takes the floor away: cold, and still unknown.
+    // RE-PIN 2026-12-11 (tongs130, T5): the held tail is warm, not cold. The engine keeps the session (the floor is above
+    // zero) and re-reads a tail the slack and the answer's own tokens make non-zero; "warm" was only ever true of zero,
+    // which a live-append:SLACK server (SLACK 1 or more) never gives. Derived: the floor is min(cached, prompt - slack),
+    // above zero whenever the last request cached anything. FAIL-first: the first row read Cold before the fix.
     for (name, reuse, engine_holds, expected) in [
-        ("held-tail", Some("live-append:1"), true, Held::Cold),
+        ("held-tail", Some("live-append:1"), true, Held::Warm),
         (
             "held-tail-elsewhere",
             Some("live-append:1"),
@@ -444,6 +454,7 @@ async fn the_opening_picture_holds_what_the_resume_card_says_of_the_engine() {
             }
         }
         let UiEvent::Resumed {
+            warm,
             will_reread,
             seconds,
             ..
@@ -454,6 +465,7 @@ async fn the_opening_picture_holds_what_the_resume_card_says_of_the_engine() {
         assert_eq!(
             Held::of(Price {
                 reread: will_reread,
+                kept: warm,
                 seconds
             }),
             expected,
@@ -501,6 +513,7 @@ async fn a_reopened_session_of_no_turns_has_a_picture_and_a_card_that_read_one_p
         }
         let UiEvent::Resumed {
             turns,
+            warm,
             will_reread,
             seconds,
             ..
@@ -513,6 +526,7 @@ async fn a_reopened_session_of_no_turns_has_a_picture_and_a_card_that_read_one_p
             reopened_held(&session, engine_holds).unwrap(),
             Held::of(Price {
                 reread: will_reread,
+                kept: warm,
                 seconds
             }),
             "{name}: the picture holds what the card's price says, with no turns as with two"

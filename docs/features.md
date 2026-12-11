@@ -12,7 +12,7 @@ Size: S is a day or less, M a few days, L a project.
 | Config file | user and project settings file | 7 | partial (a user file; no project file) | M |
 | Project instruction file | repo file the agent reads first (AGENTS.md, CLAUDE.md, GEMINI.md, CONVENTIONS.md) | 7 | yes (AGENTS.md only, a new session's system text) | - |
 | Switch model mid-session | change model without leaving the chat | 7 | yes (`/model NAME` moves the session to another engine of the config file between turns; a reopened session continues on it) | - |
-| Compaction | summarize old history to free context | 7 | yes (`/compact`, also after `context_full`, where it keeps the unfinished last turn whole; and by itself between turns when the engine's `context` is named in the config file; the status line shows the last prompt's count; `tongs run PROMPT` compacts by the same policy after a whole answer; not in `tongs run -p` or `--script`) | - |
+| Compaction | summarize old history to free context | 7 | yes (`/compact`, also after `context_full`, where it keeps the unfinished last turn whole; and by itself between turns when the engine's context window is known (`context` in the config file, else what the server declares at `/props`); the status line shows the last prompt's count; `tongs run PROMPT` compacts by the same policy after a whole answer, with a `context` in the config file; not in `tongs run -p` or `--script`) | - |
 | Resume a session | reopen an earlier session | 7 | yes (a session belongs to the folder it was started in; `--here` opens another's) | - |
 | External editor for the prompt | open `$EDITOR` for a long prompt | 7 | yes (`Ctrl-G` or `/edit`: `$VISUAL`, then `$EDITOR`; the saved text comes back to the composer and is sent only by Enter) | - |
 | One-shot headless prompt | run one prompt, print, exit | 7 | yes (`tongs run -p` with no tools; `tongs run PROMPT` with the chat's tools, permission modes that refuse by name where the chat would ask, `--max-turns`, `--timeout`, documented exit codes; `-c` and `--session` go on on the engine the journal says the session last ran on; a run cut short says what it changed in the work folder) | - |
@@ -51,7 +51,7 @@ Size: S is a day or less, M a few days, L a project.
 | Export a session | write the session out | 4 | partial | S |
 | Branch or fork a session | continue from an earlier turn | 4 | yes | - |
 | Undo or rewind file edits | restore files to an earlier turn | 4 | no | L |
-| Context meter | share of the window used | 4 | yes (the status line shows the last request's prompt as the engine counted it, and with the engine's `context` named in the config file the window and the share: `44k/131k ctx (33%)`) | - |
+| Context meter | share of the window used | 4 | yes (the status line shows the last request's prompt as the engine counted it, and with the engine's window known (`context` in the config file, else what the server declares at `/props`) the window and the share: `44k/131k ctx (33%)`) | - |
 | LSP or lint feedback | diagnostics or test output back to the agent | 4 | no | L |
 | Prompt-cache care | keep the cache warm or use it | 4 | partial | M |
 | Embed, RPC or SDK | drive the agent from another program | 4 | partial | L |

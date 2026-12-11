@@ -14,6 +14,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use tongs_core::tools::Rules;
+use tongs_core::wire::ReasoningRule;
 use tongs_tui::Notify;
 
 use super::error::Error;
@@ -193,6 +194,9 @@ pub(crate) struct Resolved {
     /// When the chat compacts on its own, from the chosen engine's file entry; [`CompactAt::DEFAULT`] where it says nothing
     /// (and with no window named, nothing compacts on its own whatever this says).
     pub(crate) compact_at: CompactAt,
+    /// Whether a new session started on the chosen engine sends reasoning back, from the engine's file entry; `send` where
+    /// it says nothing. No flag or variable sets it.
+    pub(crate) reasoning: ReasoningRule,
     /// Whether the chat keeps the prompts sent: the file's `history`, else on. No flag or variable sets it.
     pub(crate) history: History,
     /// The servers the file lists, for the harness's MCP client; nothing on the command line changes them.
@@ -401,6 +405,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut notify = Notify::default();
     let mut context = None;
     let mut compact_at = CompactAt::DEFAULT;
+    let mut reasoning = ReasoningRule::default();
     let mut history = History::default();
     if let Some((place, file)) = loaded.found() {
         notify = file.notify.unwrap_or_default();
@@ -408,6 +413,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         if let Some((picked, listed)) = chosen {
             context = listed.context;
             compact_at = listed.compact_at.unwrap_or(CompactAt::DEFAULT);
+            reasoning = listed.reasoning.unwrap_or_default();
             layer = layer.over(Layer::of_engine(&picked.name, listed, &place.path));
             engine = Some(picked);
         }
@@ -440,6 +446,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         notify,
         context,
         compact_at,
+        reasoning,
         history,
         mcp_servers,
         rules,

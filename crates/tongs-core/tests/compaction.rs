@@ -109,6 +109,7 @@ fn system_of(path: &[Arc<Entry>]) -> String {
             EntryBody::Header(header) => Some(header.system.clone()),
             EntryBody::User(_)
             | EntryBody::Command(_)
+            | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
             | EntryBody::Partial(_)
@@ -205,6 +206,7 @@ fn floor(path: &[Arc<Entry>]) -> usize {
             },
             EntryBody::User(_)
             | EntryBody::Command(_)
+            | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
             | EntryBody::Partial(_)
@@ -228,6 +230,7 @@ fn starts(path: &[Arc<Entry>], from: usize) -> Vec<usize> {
             }
             EntryBody::Header(_)
             | EntryBody::Command(_)
+            | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
             | EntryBody::Partial(_)
@@ -310,20 +313,37 @@ proptest! {
     // No failure file: a failing case shrinks and prints; the tree stays as checked out.
     #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
 
+    // RE-PIN 2026-12-11 (tongs130, T2): the cut falls before the last turn, or before the earlier turn that holds the first
+    // result after the last answer: a result no answered request held is not put in the summary request. Derived: the
+    // engine refused a tool loop as too long, and the message sent after it was a turn of its own, so the old cut left the
+    // refused loop in the summary request (`summary_too_long` with `/compact` advised). FAIL-first: with the old cut, the
+    // case "a loop whose result is unread, then a message" shrank to `cut` summarizing three turns, not two (see
+    // `a_message_sent_after_a_refused_tool_loop_is_refused_too_and_the_compaction_still_works` in `tests/run_api`).
     #[test]
-    fn the_cut_falls_before_the_last_turn_at_or_after_the_floor(parts in history()) {
+    fn the_cut_falls_before_the_last_turn_or_the_turn_holding_an_unread_result_at_or_after_the_floor(parts in history()) {
         let (path, _) = build(&parts);
         let from = floor(&path);
         let turns = starts(&path, from);
         let kept = kept_by_rule(&path);
+        // The oracle: the first tool result after the last answer at or after the floor, and the turn it is in.
+        let unread = path
+            .iter()
+            .rposition(|e| matches!(e.body, EntryBody::Assistant(_)))
+            .filter(|&answer| answer >= from)
+            .and_then(|answer| (answer + 1..path.len()).find(|&at| matches!(path[at].body, EntryBody::Tool(_))));
+        let last_turn = turns.len().saturating_sub(1);
+        let kept_turn = unread.map_or(last_turn, |unread| {
+            turns.iter().rposition(|&start| start <= unread).unwrap_or(0).min(last_turn)
+        });
         match cut(&path) {
             Err(why) => {
                 prop_assert!(
-                    turns.len() < 2,
-                    "no cut, yet {} turns start at or after the floor {from}", turns.len()
+                    turns.is_empty() || kept_turn == 0,
+                    "no cut, yet {} turns start at or after the floor {from} and the kept one is the {}th", turns.len(), kept_turn
                 );
-                // One unfinished turn alone is its own case; no turn, or one that has its answer, is a short history.
-                let alone_unfinished = turns.len() == 1 && kept == Some(Kept::Unfinished);
+                // An unfinished turn with nothing before it is its own case; no turn, or one that has its answer, is a
+                // short history.
+                let alone_unfinished = !turns.is_empty() && kept == Some(Kept::Unfinished);
                 prop_assert_eq!(
                     why,
                     if alone_unfinished { NoCut::AloneUnfinished } else { NoCut::Short },
@@ -331,13 +351,12 @@ proptest! {
                 );
             }
             Ok(found) => {
-                let (&last, earlier) = turns.split_last().expect("a cut needs turns");
-                prop_assert!(!earlier.is_empty(), "a cut keeps the last turn and summarizes one earlier at least");
-                prop_assert_eq!(found.tail_start, path[last].id, "the kept turn is the last one");
-                prop_assert_eq!(found.summarized as usize, earlier.len(), "the turns before it, from the floor");
+                prop_assert!(kept_turn > 0, "a cut keeps the kept turn and summarizes one earlier at least");
+                prop_assert_eq!(found.tail_start, path[turns[kept_turn]].id, "the kept turn is the last, or the one with the unread result");
+                prop_assert_eq!(found.summarized as usize, kept_turn, "the turns before it, from the floor");
                 prop_assert_eq!(Some(found.kept), kept, "the kept turn is finished when its last entry is an answer without calls");
-                let kept = &path[last];
-                prop_assert_eq!(kept.kind(), Kind::User, "the cut falls before a user entry");
+                let at = &path[turns[kept_turn]];
+                prop_assert_eq!(at.kind(), Kind::User, "the cut falls before a user entry");
             }
         }
     }

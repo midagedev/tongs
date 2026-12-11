@@ -19,6 +19,32 @@ use crate::workfolder::WorkFolderError;
 // PIN(2026-12-09): design value; enough for a model to pick one place to widen, few enough to stay one line.
 pub(crate) const AMBIGUOUS_LINES_SHOWN: usize = 5;
 
+/// How many characters of each side of the first difference an edit's `no_match` shows.
+// PIN(2026-12-11): design value; enough to see a missing comma, a carriage return or an indent, short enough that a
+// model that repeats the call does not repeat a page of text back.
+pub(crate) const MISMATCH_SHOWN: usize = 24;
+
+/// Where an edit's `old_text` first stops being the file's text: what a model that got it wrong needs to change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Near {
+    /// Not even the first character of `old_text` is in the file.
+    Nowhere {
+        /// That character.
+        first: char,
+    },
+    /// The longest prefix of `old_text` that occurs in the file, at its first occurrence.
+    Prefix {
+        /// How many characters of `old_text` occur there.
+        chars: usize,
+        /// The 1-based line the prefix starts on.
+        line: usize,
+        /// What `old_text` has next, as many characters as `MISMATCH_SHOWN` allows.
+        wanted: String,
+        /// What the file has there, as many characters as `MISMATCH_SHOWN` allows; empty at the end of the file.
+        found: String,
+    },
+}
+
 /// A refusal or failure of a tool call.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum ToolError {
@@ -150,6 +176,8 @@ pub enum ToolError {
     NoMatch {
         /// The path as shown to the model.
         path: String,
+        /// Where the text first differs from the file.
+        near: Near,
     },
     /// An edit's old text is in more than one place.
     #[error(
@@ -306,9 +334,34 @@ impl ToolError {
             Self::ContentTooLarge { bytes, limit } => format!(
                 "{name}: the content has {bytes} and the limit is {limit}; write less, or split it across files."
             ),
-            Self::NoMatch { path } => format!(
-                "{name}: old_text is not in {path}; read the file again and copy old_text exactly, with its spaces and line breaks."
-            ),
+            Self::NoMatch { path, near } => {
+                let at = match near {
+                    Near::Nowhere { first } => {
+                        format!(
+                            "its first character {:?} is not in the file at all",
+                            first.to_string()
+                        )
+                    }
+                    Near::Prefix {
+                        chars,
+                        line,
+                        wanted,
+                        found,
+                    } => {
+                        let file = if found.is_empty() {
+                            "where the file ends".to_owned()
+                        } else {
+                            format!("where the file has {found:?}")
+                        };
+                        format!(
+                            "its first {chars} characters occur at line {line}, then old_text has {wanted:?} {file}"
+                        )
+                    }
+                };
+                format!(
+                    "{name}: old_text is not in {path}; {at}; read the file again and copy old_text exactly, with its spaces and line breaks."
+                )
+            }
             Self::AmbiguousMatch { path, count, lines } => {
                 let at = lines
                     .iter()

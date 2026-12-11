@@ -547,7 +547,9 @@ pub(crate) fn move_read_row(read: MoveRead, width: u16, palette: Palette) -> Lin
     .unwrap_or_else(|| build(None, None).truncated(width))
 }
 
-/// The card shown when a session is opened again: what was restored and whether the engine is warm.
+/// The card shown when a session is opened again: what was restored, what the engine keeps, what it reads again, and
+/// from the two whether it is warm ([`Price::held`], the one rule; the session list and the opening picture read it too).
+/// Both numbers are said whatever the word, so the word never stands for a number it does not show.
 pub(crate) fn resume_card(
     turns: u32,
     warm: Option<Tokens>,
@@ -564,50 +566,41 @@ pub(crate) fn resume_card(
         ),
         palette.style(Role::Text),
     );
-    let (Some(warm), Some(will_reread)) = (warm, will_reread) else {
+    let (Some(kept), Some(will_reread)) = (warm, will_reread) else {
         // No reuse fact: say so, and no number.
         let mut line = Line::styled("  ", palette.style(Role::Text));
         line.push_text("engine state unknown", palette.style(Role::Dim));
         return vec![head.truncated(width), line.truncated(width)];
     };
+    let price = Price {
+        reread: Some(will_reread),
+        kept: Some(kept),
+        seconds,
+    };
+    let (state, role, short) = match price.held() {
+        Held::Warm => ("engine warm", Role::Accent, "warm"),
+        // The re-read count is known here, so the price is never unknown, and a session with turns is never empty: the
+        // other word is cold.
+        Held::Cold | Held::Empty | Held::Unknown => ("engine cold", Role::Cold, "cold"),
+    };
+    let kept = format_tokens(kept);
     let reread = at_most(will_reread);
     let secs = seconds.map_or(String::new(), |s| format!(" (≈ {s} s)"));
-    let (state, role, forms): (&str, Role, Vec<String>) = if warm.0 > 0 && will_reread.0 == 0 {
-        (
-            "engine warm",
-            Role::Accent,
-            // Nothing to re-read is exact, so what is kept is the whole prompt: no bound to say.
-            vec![
-                format!(" · {} tokens kept", format_tokens(warm)),
-                format!(" · {} kept", format_tokens(warm)),
-            ],
-        )
-    } else {
-        let kept_part = if warm.0 > 0 {
-            format!(" · {} kept", format_tokens(warm))
-        } else {
-            String::new()
-        };
-        (
-            "engine cold",
-            Role::Cold,
-            vec![
-                format!(" · will re-read {reread} tokens{secs}{kept_part}"),
-                format!(" · will re-read {reread} tokens{secs}"),
-                format!(" · re-read {reread}{secs}"),
-                format!(" · re-read {reread}"),
-            ],
-        )
-    };
-    let mut line = Line::styled("  ", palette.style(Role::Text));
-    let short = if role == Role::Accent { "warm" } else { "cold" };
+    // Longest first: the seconds go, then `engine` and `tokens`, and each form keeps both numbers.
+    let forms = [
+        format!(" · {kept} tokens kept · re-read {reread}{secs}"),
+        format!(" · {kept} tokens kept · re-read {reread}"),
+        format!(" · {kept} kept · re-read {reread}"),
+    ];
     let fits = |label: &str, form: &str| display_width(label) + display_width(form) + 2 <= width;
     let (label, form) = forms
         .iter()
         .map(|form| (state, form.as_str()))
         .chain(forms.iter().map(|form| (short, form.as_str())))
         .find(|(label, form)| fits(label, form))
+        // Where both numbers do not fit, the word alone: one number without the other says less than the word.
         .unwrap_or((short, ""));
+    let mut line = Line::styled("  ", palette.style(Role::Text));
     line.push_text(label, palette.style(role));
     line.push_text(form, palette.style(Role::Dim));
     vec![head.truncated(width), line.truncated(width)]
@@ -1460,6 +1453,7 @@ mod tests {
     fn a_switch_says_where_and_what_it_costs_in_whole_pieces() {
         let cold = Price {
             reread: Some(Tokens(14_000)),
+            kept: None,
             seconds: Some(7),
         };
         let at = |width| switched_line(4, "fix parser", cold, width, palette()).plain();
@@ -1476,6 +1470,7 @@ mod tests {
         assert_eq!(at(10).chars().last(), Some('…'), "cut, and says so");
         let warm = Price {
             reread: Some(Tokens(0)),
+            kept: None,
             seconds: None,
         };
         assert_eq!(
@@ -1526,40 +1521,83 @@ mod tests {
 
     #[test]
     fn resume_card_says_warm_or_cold() {
-        let warm: Vec<String> = resume_card(
-            12,
-            Some(Tokens(8_800)),
-            Some(Tokens(0)),
-            None,
-            60,
-            palette(),
-        )
-        .iter()
-        .map(Line::plain)
-        .collect();
+        // 2026-12-11 (tongs130, T5): the card says both numbers whatever the word, and the word is `Price::held`'s (warm
+        // while the engine keeps at least what it may read again). On main the word asked only whether anything was left to
+        // re-read, so a live-append:1 server (which re-reads its slack, always 1 or more) read cold with the whole session
+        // in its slot.
+        let card =
+            |turns: u32, kept: u64, reread: u64, seconds: Option<u32>, width: u16| -> Vec<String> {
+                resume_card(
+                    turns,
+                    Some(Tokens(kept)),
+                    Some(Tokens(reread)),
+                    seconds,
+                    width,
+                    palette(),
+                )
+                .iter()
+                .map(Line::plain)
+                .collect()
+            };
+        let warm = card(12, 8_800, 0, None, 60);
         assert_eq!(
             warm,
-            ["↺ resumed · 12 turns", "  engine warm · 8.8k tokens kept"],
-            "a warm engine keeps its tokens"
+            [
+                "↺ resumed · 12 turns",
+                "  engine warm · 8.8k tokens kept · re-read up to 0"
+            ],
+            "a warm engine says what it keeps and that nothing is read again"
         );
-        let cold: Vec<String> = resume_card(
-            1,
-            Some(Tokens(0)),
-            Some(Tokens(14_000)),
-            Some(6),
-            60,
-            palette(),
-        )
-        .iter()
-        .map(Line::plain)
-        .collect();
+        let cold = card(1, 0, 14_000, Some(6), 60);
         assert_eq!(
             cold,
             [
                 "↺ resumed · 1 turn",
-                "  engine cold · will re-read up to 14k tokens (≈ 6 s)"
+                "  engine cold · 0 tokens kept · re-read up to 14k (≈ 6 s)"
             ],
-            "a cold engine says what it will re-read and how long"
+            "a cold engine says what it keeps, what it reads again and how long"
+        );
+        // The report's reopen on a live-append:1 server kept 2.2k tokens and would re-read up to 22 (the answer's own
+        // tokens and the slack); the card said cold.
+        let slack = card(4, 2_200, 22, None, 60);
+        assert_eq!(
+            slack,
+            [
+                "↺ resumed · 4 turns",
+                "  engine warm · 2.2k tokens kept · re-read up to 22"
+            ],
+            "a tail read again against a long kept prefix is warm"
+        );
+        // The boundary both ways: as much kept as may be read again is warm, one token less is cold.
+        assert_eq!(
+            card(4, 22, 22, None, 60).get(1).map(String::as_str),
+            Some("  engine warm · 22 tokens kept · re-read up to 22"),
+            "kept equals the re-read bound: warm"
+        );
+        assert_eq!(
+            card(4, 21, 22, None, 60).get(1).map(String::as_str),
+            Some("  engine cold · 21 tokens kept · re-read up to 22"),
+            "kept one under the re-read bound: cold"
+        );
+        // Not "some kept": a few hundred of thousands read again is cold whatever the word once said.
+        assert_eq!(
+            card(4, 300, 14_000, None, 60).get(1).map(String::as_str),
+            Some("  engine cold · 300 tokens kept · re-read up to 14k"),
+            "a little kept under a lot read again is cold"
+        );
+        // Narrow, the words go before either number does.
+        let narrow = card(4, 2_200, 22, Some(1), 40);
+        assert_eq!(
+            narrow.get(1).map(String::as_str),
+            Some("  warm · 2.2k kept · re-read up to 22"),
+            "at 40 cells both numbers stay and the word is the short one: {narrow:?}"
+        );
+        // Under that neither number fits beside the other, and the card says the word alone rather than one of them.
+        let tighter = card(4, 2_200, 22, Some(1), 34);
+        assert_eq!(
+            tighter.get(1).map(String::as_str),
+            Some("  warm"),
+            "where both numbers do not fit the word is said alone, never one number without the other: {tighter:?}"
         );
         let unknown: Vec<String> = resume_card(3, None, None, None, 60, palette())
             .iter()

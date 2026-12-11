@@ -499,11 +499,90 @@ async fn grep_stops_at_its_match_limit_and_cuts_long_lines() {
     let text = call(&toolbox, "grep", &json!({"pattern": "hit"}))
         .await
         .expect("searches");
+    // RE-PIN 2026-12-11 (tongs130): the footer used to say `stopped after 4 matches`; it now says how many lines match in
+    // all. Derivation: `many.txt` holds 10 lines with `hit` and `long.txt` one, so 11 match and the list shows 4. The
+    // four listed lines are as they were.
     assert_eq!(
         text,
-        "4 matches in 2 files for \"hit\" in .\nlong.txt:1: hit zzzzzz…\nmany.txt:1: hit\nmany.txt:2: hit\nmany.txt:3: hit\n[stopped after 4 matches; narrow the pattern or the path to see the rest]",
-        "four matches, a long line cut with an ellipsis, and the stop named"
+        "4 matches in 2 files for \"hit\" in .\nlong.txt:1: hit zzzzzz…\nmany.txt:1: hit\nmany.txt:2: hit\nmany.txt:3: hit\n[4 of 11 matches shown; narrow the pattern or the path to see the rest]",
+        "four matches, a long line cut with an ellipsis, and the total named"
     );
+}
+
+#[tokio::test]
+async fn grep_says_how_many_matches_the_list_left_out() {
+    let dir = TempDir::new("grep_total");
+    dir.file("many.txt", &"hit\n".repeat(10));
+    dir.file("long.txt", "hit 1\n");
+    dir.file("more.txt", "no\nhit 3\nhit 4\n");
+    let counted = limited(
+        &dir,
+        FileLimits {
+            grep_matches: 4,
+            ..FileLimits::default()
+        },
+    );
+    let text = call(&counted, "grep", &json!({"pattern": "hit"}))
+        .await
+        .expect("searches");
+    assert!(
+        text.ends_with("[4 of 13 matches shown; narrow the pattern or the path to see the rest]"),
+        "the list is cut at 4 and the footer counts the 13 lines that match, 10 + 1 + 2: {text}"
+    );
+    let fits = call(&counted, "grep", &json!({"pattern": "hit 3"}))
+        .await
+        .expect("searches");
+    assert!(
+        !fits.contains("matches shown") && !fits.contains("stopped"),
+        "a list that fits says nothing of a cut: {fits}"
+    );
+}
+
+#[tokio::test]
+async fn grep_counting_stops_at_its_bound_and_names_it() {
+    let dir = TempDir::new("grep_bound");
+    dir.file("many.txt", &"hit\n".repeat(10));
+    dir.file("long.txt", "hit 1\n");
+    let bounded = limited(
+        &dir,
+        FileLimits {
+            grep_matches: 4,
+            grep_count: 6,
+            ..FileLimits::default()
+        },
+    );
+    let text = call(&bounded, "grep", &json!({"pattern": "hit"}))
+        .await
+        .expect("searches");
+    assert!(
+        text.ends_with(
+            "[4 of at least 6 matches shown (counting stops at 6); narrow the pattern or the path to see the rest]"
+        ),
+        "counting stops at its bound and the footer names it: {text}"
+    );
+}
+
+#[tokio::test]
+async fn grep_keeps_the_regex_features_a_size_cut_would_switch_off() {
+    // docs/size.md measured that building regex without its Unicode tables makes `\w`, `\d`, `\b`, `(?i)` and `\p{..}`
+    // fail to compile; nothing else in the suite would notice, so these four patterns stand for them.
+    let dir = TempDir::new("grep_features");
+    dir.file("t.txt", "alpha_1 beta\n12 34\nFooBar\n한글 text\nplain\n");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    for (pattern, line) in [
+        (r"^\w+_\d\b", "t.txt:1: alpha_1 beta"),
+        (r"^\d+\s\d+$", "t.txt:2: 12 34"),
+        ("(?i)^foobar$", "t.txt:3: FooBar"),
+        (r"\p{Hangul}+ t", "t.txt:4: 한글 text"),
+    ] {
+        let text = call(&toolbox, "grep", &json!({"pattern": pattern}))
+            .await
+            .unwrap_or_else(|error| panic!("{pattern} does not compile: {error:?}"));
+        assert!(
+            text.starts_with(&format!("1 match in 1 file for {pattern:?} in .\n{line}")),
+            "{pattern} finds its line: {text}"
+        );
+    }
 }
 
 // ---- write ----------------------------------------------------------------------------------------------------
@@ -822,6 +901,62 @@ async fn edit_with_no_match_or_many_is_an_error_that_says_what_to_do() {
         fs::read_to_string(dir.join("a.txt")).expect("read"),
         "dup\nx\ndup\nx\ndup\n",
         "no failed edit changed the file"
+    );
+}
+
+#[tokio::test]
+async fn edit_no_match_says_where_old_text_first_differs_from_the_file() {
+    let dir = TempDir::new("edit_near");
+    dir.file(
+        "api.rs",
+        "let rows = vec![\n    format!(\"{id}:{name}\"),\n];\n",
+    );
+    dir.file("crlf.txt", "one\r\ntwo\r\n");
+    dir.file("short.txt", "head");
+    dir.file("long.txt", "head y\n");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let edit = |path: &'static str, old: String| {
+        let toolbox = &toolbox;
+        async move {
+            error_text(
+                call(
+                    toolbox,
+                    "edit",
+                    &json!({"path": path, "old_text": old, "new_text": "x"}),
+                )
+                .await,
+            )
+        }
+    };
+    assert_eq!(
+        edit("api.rs", "format!(\"{id}:{name}\")\n]".to_owned()).await,
+        "no_match: old_text is not in api.rs; its first 22 characters occur at line 2, then old_text has \"\\n]\" where the file has \",\\n];\\n\"; read the file again and copy old_text exactly, with its spaces and line breaks.",
+        "the longest prefix that occurs (the 22 characters of the format! call, closing parenthesis included), its line, and the first characters that differ, each side as the model would write it"
+    );
+    assert_eq!(
+        edit("crlf.txt", "one\ntwo".to_owned()).await,
+        "no_match: old_text is not in crlf.txt; its first 3 characters occur at line 1, then old_text has \"\\ntwo\" where the file has \"\\r\\ntwo\\r\\n\"; read the file again and copy old_text exactly, with its spaces and line breaks.",
+        "a CRLF file shows the carriage return the model left out"
+    );
+    assert_eq!(
+        edit("short.txt", "head tail".to_owned()).await,
+        "no_match: old_text is not in short.txt; its first 4 characters occur at line 1, then old_text has \" tail\" where the file ends; read the file again and copy old_text exactly, with its spaces and line breaks.",
+        "a file that ends where old_text goes on says so"
+    );
+    assert_eq!(
+        edit("long.txt", "zebra".to_owned()).await,
+        "no_match: old_text is not in long.txt; its first character \"z\" is not in the file at all; read the file again and copy old_text exactly, with its spaces and line breaks.",
+        "a first character the file does not hold is named"
+    );
+    let bounded = edit("long.txt", format!("head {}", "q".repeat(500))).await;
+    assert!(
+        bounded.len() < 400,
+        "the hint is bounded however long old_text is: {} bytes",
+        bounded.len()
+    );
+    assert!(
+        bounded.contains("its first 5 characters occur at line 1"),
+        "{bounded}"
     );
 }
 

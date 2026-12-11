@@ -2,7 +2,7 @@
 source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 ↺ resumed · 2 turns
-  engine warm · 9.2k tokens kept
+  warm · 9.2k kept · re-read up to 0
 
 › why does the parser test fail?
 

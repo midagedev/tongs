@@ -209,7 +209,7 @@ pub enum EngineError {
     },
     /// An `error` event after the stream began; no `[DONE]` follows it.
     #[error(
-        "stream_error: the server sent an error after the answer began{}: {} — resume the run to send the request again",
+        "stream_error: the server sent an error after the answer began{}: {} — send the request again with `resume_run` (a `resume` line in a script)",
         kind_suffix(error),
         error.message
     )]
@@ -221,7 +221,7 @@ pub enum EngineError {
     },
     /// The body ended with neither a finish nor `[DONE]`.
     #[error(
-        "stream_cut: the answer ended with neither a finish nor [DONE] — resume the run to send the request again"
+        "stream_cut: the answer ended with neither a finish nor [DONE] — send the request again with `resume_run` (a `resume` line in a script)"
     )]
     StreamCut {
         /// What arrived.
@@ -229,14 +229,16 @@ pub enum EngineError {
     },
     /// No first token within the limit.
     #[error(
-        "first_token_timeout: no first token within {waited} — the server may be loading or busy; resume the run"
+        "first_token_timeout: no first token within {waited} — the server may be loading or busy; send the request again with `resume_run` (a `resume` line in a script)"
     )]
     FirstTokenTimeout {
         /// How long the adapter waited.
         waited: Millis,
     },
     /// The run's token fired.
-    #[error("cancelled: the run's token fired — what arrived is kept; resume the run to ask again")]
+    #[error(
+        "cancelled: the run's token fired — what arrived is kept; `resume_run` (a `resume` line in a script) asks again"
+    )]
     Cancelled {
         /// What arrived.
         partial: Box<Answer>,

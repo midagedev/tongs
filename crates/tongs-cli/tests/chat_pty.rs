@@ -25,7 +25,7 @@ use rustix::io::{Errno, FdFlags, fcntl_setfd};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
-use tongs_fake::{FakeServer, Profile, RecordedRequest, Reply, ToolCallReply};
+use tongs_fake::{Answer, FakeServer, Profile, RecordedRequest, Reply, ToolCallReply};
 
 /// How a test reads the numbers the fake MCP server writes to files: waited for until they hold a whole number.
 #[path = "../../../tests/mcp/numbers.rs"]
@@ -1181,6 +1181,93 @@ fn an_engine_of_the_config_file_gives_the_chat_its_model_without_a_flag() -> Res
     Ok(())
 }
 
+/// What the chat's second request sends back of the first answer's reasoning: its `reasoning_content`, `None` when the
+/// assistant message has none. The engine's entry in the config file ends with `extra`.
+fn reasoning_sent_back(extra: &str) -> Res<Option<String>> {
+    let dir = Tmp::new("reasoning")?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let server = runtime.block_on(
+        FakeServer::builder(Profile::Slot)
+            .models(["cfg-model"])
+            .replies([
+                Reply::Answer(Answer::text("First.").with_reasoning("weighing it")),
+                Reply::Answer(Answer::text("Second.").with_reasoning("weighing it again")),
+            ])
+            .start(),
+    )?;
+    let config = dir.0.join("c.json");
+    fs::write(
+        &config,
+        format!(r#"{{"engines": {{"mine": {{"model": "cfg-model"{extra}}}}}}}"#),
+    )?;
+    let config = config.display().to_string();
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools", "--config", &config, "--engine", "mine"],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.turn_over()?;
+    chat.keys(b"two\r")?;
+    chat.expect("Second.")?;
+    chat.turn_over()?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let chats: Vec<RecordedRequest> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .collect();
+    let [_, second] = chats.as_slice() else {
+        return Err(format!("two chat requests, not {}", chats.len()).into());
+    };
+    let body: serde_json::Value = serde_json::from_str(&second.body)?;
+    let assistant = body
+        .get("messages")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|messages| {
+            messages
+                .iter()
+                .find(|message| json_str(message, "role") == Some("assistant"))
+        })
+        .ok_or("the second request lists the first answer")?;
+    Ok(json_str(assistant, "reasoning_content").map(str::to_owned))
+}
+
+/// The string a JSON object holds at `key`, when it holds a string there.
+fn json_str<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(serde_json::Value::as_str)
+}
+
+#[test]
+fn a_new_session_on_an_engine_whose_entry_says_drop_sends_no_reasoning_back() -> Res<()> {
+    // 2026-12-11 (tongs130, T7): the engine key decides the wire profile a chat's new session starts with.
+    assert_eq!(
+        reasoning_sent_back("")?.as_deref(),
+        Some("weighing it"),
+        "an entry that says nothing sends the reasoning back, as before"
+    );
+    assert_eq!(
+        reasoning_sent_back(r#", "reasoning": "send""#)?.as_deref(),
+        Some("weighing it"),
+        "`send` is the default, written out"
+    );
+    assert_eq!(
+        reasoning_sent_back(r#", "reasoning": "drop""#)?,
+        None,
+        "`drop` leaves the field out of the request, for a server that refuses it"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_message_edited_from_the_tree_forks_and_a_switch_brings_the_other_path_back() -> Res<()> {
     let dir = Tmp::new("fork")?;
@@ -1680,14 +1767,23 @@ fn ctrl_o_lists_the_other_sessions_and_enter_resumes_one_in_the_chat_s_place() -
         text.contains("› one") && text.contains("First.")
     })?;
     let text = chat.text();
-    let card = text
-        .lines()
-        .find(|line| line.contains("will re-read"))
+    // The card's price is the row under its head. 2026-12-11 (tongs130, T5): the row was found by `will re-read`, words
+    // the card no longer says (it reads `engine cold · 0 tokens kept · re-read up to N`); FAIL-first: with the new card
+    // and the old finder this test answered `the resume card's price`.
+    let lines: Vec<&str> = text.lines().collect();
+    let card = lines
+        .iter()
+        .position(|line| line.contains("resumed · 1 turn"))
+        .and_then(|at| lines.get(at + 1).copied())
         .ok_or("the resume card's price")?;
     assert_eq!(
         bound(card),
         bound(&gone),
         "the card after Enter says what the list said: {card:?} against {gone:?}"
+    );
+    assert!(
+        card.contains("engine cold · 0 tokens kept · re-read up to "),
+        "the card says both numbers, and the word the list gave: {card:?}"
     );
     // The next message goes to it.
     chat.keys(b"three\r")?;

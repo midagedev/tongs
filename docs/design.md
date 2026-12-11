@@ -72,9 +72,10 @@ are never on a path, so no branch reaches one.
 | `user` | path | text parts; `origin`: typed, attachment, note |
 | `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; floor and verdict |
 | `command` | path | a command a person ran themselves with `!` in the chat: the line, how it ended (`exited` with a code, `signaled`, `timed_out`, `cancelled`) and the output as the `shell` tool bounded it; the next request carries it as a user-side note before the prompt, the output enclosed between two lines the note owns (it is no call and no `tool` entry) |
+| `cut` | path | an answer the person stopped with `Esc`, carried into their next message: the text and reasoning that arrived exactly as they arrived, no calls, `partial`, the entry of the `partial` it repeats, and `calls`, how many tool calls the stopped answer had begun. Written by the next `prompt`, before its `user` entry, only when the journal's last entry that is not a side entry is that `partial` (cancelled, with non-blank text, hanging off the path's tip); the next request carries it as an assistant message and a user-side note of the person's own (§3.4). It is a copy, so the `partial` stays where it was and `resume_run` still repeats the stopped request |
 | `engine` | side | the engine the session runs on from here: its name in the config file (or `addressed` for a chat started with an address alone) and its `EngineId`; written by `/model NAME` and before the first request a chat sends in a session whose last entry says another engine; the last one in journal order is where the session was left, and the requests after it go to that engine (the header's wire profile is not changed) |
 | `tool` | path | a call id and one of: output and exit status; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
-| `partial` | off-path | a cancelled or cut answer: the request digest, what arrived, why it ended |
+| `partial` | off-path | a cancelled or cut answer: the request digest, what arrived, why it ended; the next `prompt` copies a cancelled one that has text into a `cut` entry (above) |
 | `refused` | off-path | an answer tongs could not use (an unreadable call), with the engine's error as sent |
 | `job`, `item` | off-path | a job's spec and base digest; one item's key, text, answer, scores and outcome (M3; not built: a reserved kind no build writes) |
 | `head` | side | `name`, `to`: sets that head and makes it active |
@@ -147,6 +148,18 @@ journal keeps it.
   user message whose `content` is their texts joined by a blank line, in path order, up to the next assistant or `tool`
   entry: several commands in a row and the prompt after them are one message. A template that wants roles to alternate
   gets them (`bloomery: crates/serve/src/fork.rs:595-597`).
+- **A stopped answer is carried** (the `cut` entry, §3.1). It projects as an assistant message with the text and the
+  reasoning as they arrived (the reasoning under the same rule as a whole answer's), no `tool_calls`, and a user-side
+  note that joins the next prompt like a command's note: "I stopped your last answer before you had finished it; it ends
+  where I stopped it.", followed, when the stopped answer had begun a call, by "A tool call you had begun was cut off and
+  did not run." Calls are not carried because the arguments of a call cut in the middle need not be JSON, and a call on
+  the wire needs a `tool` result, which a call that never ran does not have; the note tells the model what it cannot
+  see, so it does not take the missing call for a decision. An answer with no text (stopped while waiting, thinking or
+  naming a call) is not carried; its `partial` stays off the path and the prompt merges with the stopped one as it did
+  before. The request after a `cut` lists the stopped request's list, the stopped answer and the new user message, in that
+  order, byte for byte the same on every request after it and in a reopened session. No wire byte a request wrote before
+  changes (no `user`, `assistant` or `tool` entry projects differently), so the wire version stays 1; the `command` kind
+  was added the same way (`390fa4e`).
 - **Message bytes**: compact JSON, keys in this order: `role`; `content` (a string, `null` for an assistant turn of
   calls with no text); `reasoning_content` (when non-empty); `tool_calls` (when non-empty: `id`, `type`, `function`
   {`name`, `arguments`}); `tool_call_id`. A message's bytes are made once, when the entry that closes it is written,
@@ -329,7 +342,9 @@ pub enum Verdict { Met { floor: Tokens, cached: Tokens }, Missed { floor: Tokens
 
 **The series rule.** Within a series each request's list extends the previous request's list plus its answer, the
 answer as the server sent it (text, reasoning and every argument string byte-equal); after an off-path answer
-(`partial`, `refused`) the next list repeats or extends the previous one. One named exception: where the previous list
+(`partial`, `refused`) the next list repeats the previous one (`resume_run`) or extends it: after a stopped answer the
+next `prompt` extends it with the text that arrived, as an assistant message, and the person's note (§3.4, the `cut`
+entry); after any other off-path answer it extends it with the new user text alone. One named exception: where the previous list
 ended in a user message and user content follows with no answer between, the merged last message extends the earlier
 one (§3.4). A break starts a new series: a `header` whose `why` is `compaction`, `tools`, `system`, `settings` or
 `wire`. Nothing else may change a sent prefix. Moving to another engine is not a break (the bytes stay); floors use
@@ -484,7 +499,7 @@ row both ways and reads what the next open sees (R17).
 | state | the token fires | the future is dropped | the next open or call adds |
 |---|---|---|---|
 | Rendering | the run ends `Cancelled`; nothing was sent | nothing written | nothing |
-| Waiting, Streaming | `Cancelled { partial }`: a `partial` entry, synced; the head stays | the connection closes; nothing written | nothing; `resume_run` sends the list again (an exact repeat, §4.3) |
+| Waiting, Streaming | `Cancelled { partial }`: a `partial` entry, synced; the head stays | the connection closes; nothing written | nothing; `resume_run` sends the list again (an exact repeat, §4.3); the next `prompt` first writes a `cut` entry that carries the text that arrived (§3.1) |
 | Deciding | the answer's entry is written; its calls get `tool: cancelled`; synced | the answer's line may be whole, torn or absent | a torn line is cut; its calls get `not_run` |
 | Approving | the call and every later one of its turn get `tool: cancelled` | the approval is withdrawn; a late answer is ignored | `not_run` for each unanswered call |
 | Running | the tool gets the token; its result or `cancelled` is its `tool` entry; later calls `cancelled` | the tool's future is dropped; a child process group dies with its guard's `Drop` | `interrupted` for the started call; `not_run` for later ones |
@@ -619,13 +634,20 @@ What is built (`Session::compact`, `/compact` in `tongs chat`): a run with no mo
 `summary_called`, `summary_empty`, `summary_cut`; `nothing_to_compact` is refused before the run begins (no event). The cut
 is before the last turn start at or after the previous compaction's `tail_start` (a turn starts at a `user` entry that is
 not a note and does not follow another `user` entry), so a call and its result are never split. The last turn is kept
-whole whether or not it has its answer: a path that ends in a `user` entry or in `tool` results (what a refused or stopped
-run leaves, and what `context_full` leaves) keeps that turn, and `compacted.kept` says `unfinished` (`answered` otherwise);
+whole whether or not it has its answer: a path that ends in a `user` entry, a `cut` entry or `tool` results (what a refused
+or stopped run leaves, and what `context_full` leaves) keeps that turn, and `compacted.kept` says `unfinished` (`answered`
+otherwise); the kept turn also starts at the turn that holds the first `tool` result no answer has read (one after the last
+`assistant` entry), so a refused tool loop is kept whole and the next message, which opens a turn of its own, cannot move
+the loop into the summary request (2026-12-11, round tongs130: before, that message made `/compact` fail with
+`summary_too_long` while the chat still advised it);
 the run is still resumable after it (`resume_run` reads the last entry that is not a header). The summary request is the
 projection of the entries before the kept turn plus the instruction, so it is a prefix of what the engine last read (under
 the header in force at the cut) and a kept turn too large for the window does not make it too long. Fewer than two turn
 starts there is `nothing_to_compact`, and so is one turn that has no answer yet (its text differs: that turn alone does not
-fit however it is cut, and its next step is a branch from an earlier turn, `/new` or a larger context). A run that was on
+fit however it is cut, and its next step is a branch from an earlier turn, `/new` or a larger context). The same split
+is what a refusal as too long names as its next step, typed (`Relief`, from `compaction::cut`, carried by
+`RunError::ContextFull` and `Refusal::relief`): `/compact` where a cut exists, the three above where it does not; no
+words are chosen from the refusal's text. A run that was on
 when the call came is settled first (its calls that have no result are answered `interrupted`, or `not_run` when they never started), so no path state is
 refused for where it ends. The stored summary is `compaction::MARK` (a line saying it is a record of what was said
 and done, not a request), the model's text, and `compaction::END` (a line saying where it ends), so the projection's one
@@ -793,7 +815,9 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
 - **What only tongs shows.** A reuse meter on every turn (reused against re-read tokens, with the verdict's name as
   the cause); a branch as a visible fork rule in the transcript; the tree as a breadcrumb at every width and an overlay
   where each node carries the price of switching to it (tokens to re-read; seconds once the engine's rate is a fact);
-  a resume card that says what was restored and whether the engine is warm or will re-read.
+  a resume card that says what was restored, what the engine keeps and what it will re-read, and from the two whether it
+  is warm (warm while it keeps at least as much as it may read again: a design value, so the word agrees with what a
+  person waits through; the session list and the opening's billet read the same rule).
 - **One grammar for waits and refusals.** Every wait names what is waited for and how long so far; every refusal names
   its reason and the next step (§12). One clock drives all motion, with a reduced-motion setting.
 - **Terminal manners.** Diff-only output inside one synchronized update a frame, capped near 60 a second; no painted

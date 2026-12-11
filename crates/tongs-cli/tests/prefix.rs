@@ -125,7 +125,8 @@ async fn sent() -> Res<Sent> {
 enum Answer {
     /// The whole answer, with its text.
     Complete(String),
-    /// A stream that ended before `[DONE]`: a cancelled or cut one, which the next request does not carry.
+    /// A stream that ended before `[DONE]`: a cancelled or cut one. The script cancels one; the request after it repeats
+    /// its list (the resume), and a message typed instead would carry the text that arrived (`tests/run_api/carry.rs`).
     Partial,
 }
 

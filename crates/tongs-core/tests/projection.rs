@@ -23,8 +23,8 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use tongs_core::engine::{Answer, CallId, ModelName};
 use tongs_core::entry::{
-    AssistantEntry, CommandEnd, CommandEntry, Compaction, Entry, EntryBody, Folder, HeaderEntry,
-    Origin, UserEntry, Why,
+    AssistantEntry, CommandEnd, CommandEntry, Compaction, CutEntry, Entry, EntryBody, Folder,
+    HeaderEntry, Origin, UserEntry, Why,
 };
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage};
@@ -41,6 +41,12 @@ enum Step {
     User(String),
     /// A person's own command, with its output: a user-side note that merges into the open user run.
     Command(String),
+    /// A stopped answer carried: an assistant message and the person's note, which joins the user run after it.
+    Cut {
+        text: String,
+        reasoning: String,
+        calls: u32,
+    },
     /// An assistant entry with `calls` calls, then a tool entry for each.
     Answer {
         text: String,
@@ -63,6 +69,7 @@ fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
         4 => text().prop_map(Step::User),
         2 => text().prop_map(Step::Command),
+        2 => (text(), text(), 0..3u32).prop_map(|(text, reasoning, calls)| Step::Cut { text, reasoning, calls }),
         4 => (text(), text(), 0..3usize).prop_map(|(text, reasoning, calls)| Step::Answer { text, reasoning, calls }),
         1 => (0..4u8).prop_map(Step::Break),
         1 => (1..4usize).prop_map(Step::Compact),
@@ -76,6 +83,20 @@ enum Change {
     Moves,
     /// A wire break: bytes change only where reasoning was sent.
     Wire,
+}
+
+/// A carried stopped answer of `text` (made non-blank, as a stopped answer is carried only with text in it) and
+/// `reasoning`, which had begun `calls` calls, repeating the `partial` entry `partial`.
+fn cut(partial: EntryId, text: &str, reasoning: &str, calls: u32) -> EntryBody {
+    EntryBody::Cut(CutEntry {
+        partial,
+        answer: Answer {
+            text: format!("x{text}"),
+            reasoning: reasoning.to_owned(),
+            ..Answer::default()
+        },
+        calls,
+    })
 }
 
 /// Builds the path a script makes: each entry with what, if anything, its header changes.
@@ -112,6 +133,16 @@ fn build(steps: &[Step]) -> Vec<(Entry, Option<Change>)> {
                     output: output.clone(),
                 }));
                 path.push((entry, None));
+            }
+            Step::Cut {
+                text,
+                reasoning,
+                calls,
+            } => {
+                let partial = path
+                    .last()
+                    .map_or_else(|| EntryId::from_bytes([0; 16]), |(e, _)| e.id);
+                path.push((p.path(cut(partial, text, reasoning, *calls)), None));
             }
             Step::Answer {
                 text,
@@ -391,6 +422,60 @@ fn a_compaction_sends_its_summary_merged_with_the_kept_tail() {
             r#"{"role":"user","content":"q3\n\nq4"}"#,
         ],
         "the summary and the tail's first user entry are one message; q1 and a1 are left out; q3 and q4 merge"
+    );
+}
+
+/// The bytes a stopped answer and its note come to, written out: the assistant message with the text and the reasoning as
+/// they arrived and no call, then one user message that opens with the note and holds the next prompt after a blank line.
+#[test]
+fn a_cut_answer_is_an_assistant_message_and_its_note_opens_the_next_user_message() {
+    const NOTE: &str =
+        "I stopped your last answer before you had finished it; it ends where I stopped it.";
+    const CALL: &str = "A tool call you had begun was cut off and did not run.";
+    let carried = |calls| {
+        EntryBody::Cut(CutEntry {
+            partial: EntryId::from_bytes([7; 16]),
+            answer: Answer {
+                text: "The sea".into(),
+                reasoning: "hmm".into(),
+                ..Answer::default()
+            },
+            calls,
+        })
+    };
+    let sent = |projection: &Projection| -> Vec<String> {
+        projection
+            .request(fields())
+            .unwrap()
+            .messages()
+            .iter()
+            .map(|message| String::from_utf8(message.as_bytes().to_vec()).unwrap())
+            .collect()
+    };
+    let mut p = PathBuilder::new();
+    let mut projection = Projection::new(vec![Arc::new(p.path(header("S")))]).unwrap();
+    projection.push(Arc::new(p.path(user("q")))).unwrap();
+    projection.push(Arc::new(p.path(carried(0)))).unwrap();
+    projection.push(Arc::new(p.path(user("Go on.")))).unwrap();
+    assert_eq!(
+        sent(&projection),
+        [
+            r#"{"role":"system","content":"S"}"#.to_owned(),
+            r#"{"role":"user","content":"q"}"#.to_owned(),
+            r#"{"role":"assistant","content":"The sea","reasoning_content":"hmm"}"#.to_owned(),
+            format!(r#"{{"role":"user","content":"{NOTE}\n\nGo on."}}"#),
+        ]
+    );
+
+    // With a begun call: the second sentence, in the same message; no call on the wire.
+    let mut p = PathBuilder::new();
+    let mut projection = Projection::new(vec![Arc::new(p.path(header("S")))]).unwrap();
+    projection.push(Arc::new(p.path(user("q")))).unwrap();
+    projection.push(Arc::new(p.path(carried(2)))).unwrap();
+    projection.push(Arc::new(p.path(user("Go on.")))).unwrap();
+    assert_eq!(
+        sent(&projection)[3],
+        format!(r#"{{"role":"user","content":"{NOTE} {CALL}\n\nGo on."}}"#)
     );
 }
 

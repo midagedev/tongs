@@ -353,6 +353,7 @@ impl Session {
                 EntryBody::Header(_)
                 | EntryBody::User(_)
                 | EntryBody::Command(_)
+                | EntryBody::Cut(_)
                 | EntryBody::Tool(_)
                 | EntryBody::Head(_)
                 | EntryBody::Started(_)
@@ -411,6 +412,10 @@ impl Session {
     /// [`RunError::Journal`] when the run fails, after journaling what it wrote and answering every call of the last
     /// answer.
     ///
+    /// A prompt that follows an answer the person stopped with text in it first writes a `cut` entry (design §3.1) that
+    /// carries what arrived: the request after it lists that text as an assistant message and a note that it was stopped,
+    /// joined to the prompt's text. Nothing else carries one ([`crate::entry::CutEntry::carrying`]).
+    ///
     /// # Cancel safety
     ///
     /// When `cancel` fires, the run ends [`super::Stop::Cancelled`] with what is journaled per state (the module's
@@ -419,7 +424,9 @@ impl Session {
     /// while a tool runs, its process group ended and the calls `cancelled`. Dropped at any await, nothing more is
     /// written than what had been, a write in flight lands whole, torn or not at all, a host's request is dropped and a
     /// running command's process group is ended; the session's next call (or the next open) repairs the journal before
-    /// it runs, a call with a `started` entry settled `interrupted` and never run again.
+    /// it runs, a call with a `started` entry settled `interrupted` and never run again. Dropped between a `cut` entry
+    /// and the prompt's own entry, the journal ends in the `cut`: the next prompt does not write a second one, and the
+    /// request it sends carries that cut.
     pub async fn prompt(
         &self,
         input: UserInput,
@@ -503,7 +510,7 @@ impl Session {
                 turns: end.turns,
             },
             Err(error) => Event::RunFailed {
-                refusal: Refusal::of(error),
+                refusal: Refusal::of_run(error),
             },
         });
         result
@@ -816,7 +823,7 @@ impl Session {
                 turns: end.turns,
             },
             Err(error) => Event::RunFailed {
-                refusal: Refusal::of(error),
+                refusal: Refusal::of_run(error),
             },
         });
         result
@@ -875,6 +882,7 @@ impl Kind {
             Self::User | Self::Tool => true,
             Self::Header
             | Self::Command
+            | Self::Cut
             | Self::Assistant
             | Self::Partial
             | Self::Refused

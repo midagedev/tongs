@@ -177,3 +177,80 @@ fn a_policy_is_stopped_and_armed_again_and_off_is_neither() {
     assert_eq!(Context::Unknown.stopped(), Context::Unknown);
     assert_eq!(Context::Unknown.armed(), Context::Unknown);
 }
+
+#[test]
+fn the_window_comes_from_the_file_or_the_server_and_a_difference_is_named_and_not_settled_in_silence()
+ {
+    let tokens = Tokens::new;
+    assert_eq!(Window::settle(None, None), Window::Unnamed);
+    assert_eq!(
+        Window::settle(None, Some(tokens(16_384))),
+        Window::Server(tokens(16_384)),
+        "the file names none: the server's window is used"
+    );
+    assert_eq!(
+        Window::settle(Some(8_192), None),
+        Window::File(tokens(8_192)),
+        "a server that declares none contradicts nothing"
+    );
+    assert_eq!(
+        Window::settle(Some(16_384), Some(tokens(16_384))),
+        Window::File(tokens(16_384)),
+        "the same number twice is the file's"
+    );
+    let differ = Window::settle(Some(8_192), Some(tokens(16_384)));
+    assert_eq!(
+        differ,
+        Window::Differ {
+            file: tokens(8_192),
+            server: tokens(16_384)
+        }
+    );
+    assert_eq!(differ.tokens(), Some(8_192), "the file's is in force");
+    assert_eq!(
+        Window::settle(Some(0), Some(tokens(0))),
+        Window::Unnamed,
+        "a window of zero is none, from either"
+    );
+    assert_eq!(Window::settle(None, None).tokens(), None);
+}
+
+#[test]
+fn the_row_says_where_the_window_came_from_only_when_the_file_did_not_say_it_alone() {
+    let tokens = Tokens::new;
+    assert_eq!(Window::Unnamed.note(), None);
+    assert_eq!(
+        Window::File(tokens(8_192)).note(),
+        None,
+        "the person wrote it"
+    );
+    assert_eq!(
+        Window::Server(tokens(16_384)).note().as_deref(),
+        Some(
+            "context: 16384 tokens is the server's window, declared at /props; the config file names none — write `context` in the engine's entry to name another"
+        )
+    );
+    assert_eq!(
+        Window::Differ {
+            file: tokens(8_192),
+            server: tokens(16_384)
+        }
+        .note()
+        .as_deref(),
+        Some(
+            "context: the config file names 8192 tokens and the server declares 16384 tokens at /props — the chat uses the file's 8192 tokens; fix `context` in the engine's entry, or remove it to use the server's"
+        ),
+        "both numbers, and which is used"
+    );
+}
+
+#[test]
+fn a_server_window_arms_the_default_share_as_a_file_window_does() {
+    let window = Window::settle(None, Some(Tokens::new(16_384)));
+    let context = Context::of(window.tokens(), CompactAt::DEFAULT);
+    assert!(
+        context.due(Tokens::new(12_288)),
+        "75 percent of the server's 16384 is due"
+    );
+    assert!(!context.due(Tokens::new(12_287)));
+}

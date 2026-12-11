@@ -442,10 +442,15 @@ fn a_key_given_twice_is_refused_where_json_would_keep_the_last() {
 #[test]
 fn text_that_is_not_json_says_the_file_the_line_and_the_column() {
     let text = refused("{\n  \"theme\": dark\n}").to_string();
+    // RE-PIN 2026-12-11 (tongs130, T6): the next step used to end "(JSON has no comments and no trailing commas)". A line
+    // that starts with `//` is a comment now (the starter file explains its keys that way), so the parenthetical says
+    // which comment is read and that nothing else is. FAIL-first: against the old advice this ending was not there.
     assert!(
         text.starts_with("config_bad_json: c.json is not valid JSON: ")
             && text.contains("line 2 column")
-            && text.ends_with("(JSON has no comments and no trailing commas)"),
+            && text.ends_with(
+                "(a comment is a whole line that starts with `//`; there are no trailing commas)"
+            ),
         "{text}"
     );
 }
@@ -530,6 +535,50 @@ fn an_engine_names_its_context_window_and_when_to_compact() {
         CompactAt::default(),
         share(75),
         "the default share, derived in `chat::context`"
+    );
+}
+
+#[test]
+fn an_engine_names_whether_reasoning_goes_back_and_a_word_that_is_neither_is_refused() {
+    use tongs_core::wire::ReasoningRule;
+    let engine = |text: &str| {
+        parse(text)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .engines
+            .get("a")
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        engine(r#"{"engines": {"a": {"reasoning": "drop"}}}"#).reasoning,
+        Some(ReasoningRule::Drop),
+        "drop, as written"
+    );
+    assert_eq!(
+        engine(r#"{"engines": {"a": {"reasoning": "send"}}}"#).reasoning,
+        Some(ReasoningRule::Send),
+        "send, as written"
+    );
+    assert_eq!(
+        engine(r#"{"engines": {"a": {"endpoint": "http://h"}}}"#).reasoning,
+        None,
+        "a file that says nothing leaves the rule to its default"
+    );
+    for text in [
+        r#"{"engines": {"a": {"reasoning": "Drop"}}}"#,
+        r#"{"engines": {"a": {"reasoning": "off"}}}"#,
+        r#"{"engines": {"a": {"reasoning": true}}}"#,
+    ] {
+        let error = refused(text).to_string();
+        assert!(
+            error.contains("`engines.a.reasoning`"),
+            "the refusal names the key, as the flag-less setting a person wrote: {error}"
+        );
+    }
+    let error = refused(r#"{"engines": {"a": {"reasoning": "keep"}}}"#).to_string();
+    assert!(
+        error.contains("`engines.a.reasoning` is not send or drop"),
+        "the same words as a value of any other key: {error}"
     );
 }
 

@@ -59,15 +59,19 @@ async fn a_prompt_after_a_cancelled_turn_reads_the_cancelled_list_again() {
         prompt(&session, "Name a colour.").await;
         cancel_after(&session, "Describe the sea.", 1).await;
         let session = maybe_reopen(&rig, session, reopen).await;
-        // [u1] qualifies: a prefix of N and of the cancelled list [u1, a1, u2]; the cancelled list is not a prefix of
-        // N, whose last message merges u2 and u3.
+        // [u1] qualifies: a prefix of N and of the cancelled list [u1, a1, u2]. The cancelled list is now a prefix of N
+        // too, but its request reported no counts, so it gives no estimate: the floor is still [u1]'s 30.
         assert_eq!(
             prompt(&session, "Shorter.").await,
             met(30, 30),
             "reopen {reopen}"
         );
         let seen = rig.engine.seen();
-        assert_eq!((seen[1].messages, seen[2].messages), (3, 3));
+        // RE-PIN 2026-12-11 (tongs130, T3): N's list was 3 messages, [u1, a1, u2 merged with u3]; the next message after
+        // a stopped answer now carries what arrived, so it is [u1, a1, u2, the cut answer "The ", u3 with the note] = 5,
+        // and the stopped list is its prefix. FAIL-first: the old pin read `left: (3, 5) right: (3, 3)` against the
+        // carrying code. The verdict above did not move.
+        assert_eq!((seen[1].messages, seen[2].messages), (3, 5));
         assert_ne!(seen[1].digest, seen[2].digest);
     }
 }

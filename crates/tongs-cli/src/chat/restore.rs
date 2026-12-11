@@ -124,9 +124,11 @@ fn firsts(tree: &Tree) -> HashMap<EntryId, MoveKind> {
                     firsts.insert(entry.id, what);
                 }
             }
+            // A `cut` carries a request already recorded by its `partial` entry: it is no request of its own.
             EntryBody::Header(_)
             | EntryBody::User(_)
             | EntryBody::Command(_)
+            | EntryBody::Cut(_)
             | EntryBody::Tool(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
@@ -312,6 +314,13 @@ impl Player<'_> {
                     None => self.close(Stop::Cancelled),
                 }
             }
+            // A cut answer is drawn as the cancelled one it repeats was, at the same place: it hangs off the same entry.
+            // The `partial` it carries is not drawn where a `cut` on the replayed path carries it ([`replay_entries`]).
+            EntryBody::Cut(cut) => {
+                self.at(at);
+                self.answer(&cut.answer, &UNREPORTED, &Verdict::NotReported);
+                self.close(Stop::Cancelled);
+            }
             EntryBody::Refused(refused) => {
                 self.at(at);
                 self.run();
@@ -435,14 +444,25 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
         last: None,
         open: false,
     };
+    // The `partial` entries a `cut` of this path carries: the cut draws them, at the same place.
+    let carried: HashSet<EntryId> = path
+        .iter()
+        .filter_map(|entry| {
+            if let EntryBody::Cut(cut) = &entry.body {
+                Some(cut.partial)
+            } else {
+                None
+            }
+        })
+        .collect();
     let mut answer = None;
     for entry in path {
         player.entry(entry, &mut answer);
-        for off in tree
-            .entries()
-            .iter()
-            .filter(|off| off.parent == Some(entry.id) && off.kind().class() == Class::OffPath)
-        {
+        for off in tree.entries().iter().filter(|off| {
+            off.parent == Some(entry.id)
+                && off.kind().class() == Class::OffPath
+                && !carried.contains(&off.id)
+        }) {
             player.entry(off, &mut answer);
         }
     }

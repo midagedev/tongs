@@ -1,9 +1,11 @@
 //! What the chat knows of the engine's context window, and what follows from it: the share the meter shows, when a
 //! compaction is due on its own, and how long a summary may be (design §8).
 //!
-//! The window is a fact the file's engine entry names (`context`); no engine reports it on the wire the harness reads, so
-//! it is never guessed. [`Context::Unknown`] is that fact missing: the meter shows the count alone, nothing compacts on
-//! its own, and only `/compact` and the engine's own refusal (which names `/compact`) are left.
+//! The window is a fact: the file's engine entry names it (`context`), or the server declares it at `/props`
+//! (llama-server and bloomery-serve both do), and the file's is the person's own word. It is never guessed: [`Window`]
+//! says which of the two the number came from, and names a difference between them. [`Context::Unknown`] is that fact
+//! missing from both: the meter shows the count alone, nothing compacts on its own, and only `/compact` and the engine's
+//! own refusal (which names what can succeed) are left.
 //!
 //! # The policy
 //!
@@ -38,13 +40,84 @@ use crate::config::{CompactAt, Percent};
 // summary is cut (`summary_cut`).
 const SUMMARY_SHARE: u64 = 8;
 
+/// Where the engine's context window comes from: what the file says and what the server declares, settled by one rule.
+///
+/// ```text
+///   file    server
+///   none    none      Unnamed            no window: the count alone
+///   none    n         Server(n)          the server's, said once at the start
+///   n       none      File(n)            the file's: a server that says nothing contradicts nothing
+///   n       n         File(n)            the same number twice
+///   n       m         Differ{n, m}       the file's n is used, and the chat names both
+/// ```
+///
+/// The file wins a difference because it is the person's word (a smaller window than the server's is a way to compact
+/// early), and the difference is shown, never settled in silence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Window {
+    /// Neither names a window.
+    Unnamed,
+    /// The file names one and the server declares none or the same.
+    File(Tokens),
+    /// The file names none and the server declares one.
+    Server(Tokens),
+    /// Both name one, and they differ.
+    Differ {
+        /// The file's, which is used.
+        file: Tokens,
+        /// The server's.
+        server: Tokens,
+    },
+}
+
+impl Window {
+    /// The window the file's `context` (if any) and the server's `/props` (if it declared one) come to. A window of zero
+    /// is none.
+    pub(crate) fn settle(file: Option<u64>, server: Option<Tokens>) -> Self {
+        let file = file.filter(|window| *window > 0).map(Tokens::new);
+        let server = server.filter(|window| window.get() > 0);
+        match (file, server) {
+            (None, None) => Self::Unnamed,
+            (None, Some(server)) => Self::Server(server),
+            (Some(file), None) => Self::File(file),
+            (Some(file), Some(server)) if file == server => Self::File(file),
+            (Some(file), Some(server)) => Self::Differ { file, server },
+        }
+    }
+
+    /// The window in force, in tokens.
+    pub(crate) const fn tokens(self) -> Option<u64> {
+        match self {
+            Self::Unnamed => None,
+            Self::File(window) | Self::Server(window) | Self::Differ { file: window, .. } => {
+                Some(window.get())
+            }
+        }
+    }
+
+    /// The row the chat says about where the window came from, when the person did not write it alone: the server's
+    /// number, or a difference between the two. `None` for a window the file names (the server agrees or says nothing)
+    /// and for none at all.
+    pub(crate) fn note(self) -> Option<String> {
+        match self {
+            Self::Unnamed | Self::File(_) => None,
+            Self::Server(server) => Some(format!(
+                "context: {server} is the server's window, declared at /props; the config file names none — write `context` in the engine's entry to name another"
+            )),
+            Self::Differ { file, server } => Some(format!(
+                "context: the config file names {file} and the server declares {server} at /props — the chat uses the file's {file}; fix `context` in the engine's entry, or remove it to use the server's"
+            )),
+        }
+    }
+}
+
 /// What the chat knows of the engine's context window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Context {
-    /// The file names no window for the engine: no share, no compaction of its own, no bound on the summary's length
-    /// but the session's own.
+    /// Neither the file nor the server names a window for the engine: no share, no compaction of its own, no bound on
+    /// the summary's length but the session's own.
     Unknown,
-    /// The file names the window, and says whether the chat compacts on its own.
+    /// A window is named (see [`Window`]), and the file says whether the chat compacts on its own.
     Known {
         /// The window in tokens.
         window: Tokens,

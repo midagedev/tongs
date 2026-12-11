@@ -52,6 +52,7 @@ use tongs_core::run::{
 };
 use tongs_core::store::{Appended, DirStore, HistoryKey, Recalled, Store as _, StoreError};
 use tongs_core::tools::{ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_files};
+use tongs_core::wire::ReasoningRule;
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{Config, Depth, HISTORY_LIMIT, Held, Keys, Mono, Motion, Notify, Theme};
 
@@ -59,7 +60,7 @@ use self::grace::{Graced, with_grace};
 pub(crate) use self::tasks::Flushed;
 use self::tasks::Tasks;
 use super::approver::Ask;
-use super::context::Context;
+use super::context::{Context, Window};
 use super::controller::{Action, Controller, Finish, Opening, Wake};
 use super::editor::{self, CommandLine, Editing, Outcome, Spawn, Word};
 use super::engines::{self, Connected, Engines, Placed};
@@ -160,6 +161,8 @@ pub(crate) struct Fixed {
     pub(crate) engines: Vec<String>,
     /// What the file says of the engine's context window and when to compact.
     pub(crate) context: Context,
+    /// Whether a new session sends reasoning back: the rule of the engine the chat is on, which a move brings with it.
+    pub(crate) reasoning: ReasoningRule,
     /// Whether the prompts sent are kept in the project's history file.
     pub(crate) history: History,
 }
@@ -170,6 +173,7 @@ impl Fixed {
     pub(super) fn of(
         args: &ChatArgs,
         settings: &Resolved,
+        window: Window,
         root: String,
         names: Vec<String>,
     ) -> Self {
@@ -178,7 +182,8 @@ impl Fixed {
             root,
             tools: names,
             engines: settings.engines.clone(),
-            context: Context::of(settings.context, settings.compact_at),
+            context: Context::of(window.tokens(), settings.compact_at),
+            reasoning: settings.reasoning,
             history: settings.history,
         }
     }
@@ -196,6 +201,7 @@ impl Saved {
     fn moved_by(&mut self, finish: Finish<Connected>) -> Finish<Connected> {
         if let Finish::Returned(Connected::Moved(moved)) = &finish {
             self.placed.moved_to(moved);
+            self.fixed.reasoning = moved.reasoning;
         }
         finish
     }
@@ -281,9 +287,10 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         tools,
         engines: _,
         context: _,
+        reasoning,
         history: _,
     } = &saved.fixed;
-    let (project, root, tools) = (*project, root.clone(), tools.clone());
+    let (project, root, tools, reasoning) = (*project, root.clone(), tools.clone(), *reasoning);
     // The file is read on the blocking pool: the loop's one thread does not wait on the disk.
     let read = tokio::task::spawn_blocking(move || Project::read(project, Path::new(&root)))
         .await
@@ -294,7 +301,13 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         })?;
     let project = read.map_err(|error| Refusal::of(&error.says(project::Asker::OpenChat)))?;
     let (session, replay, _) = Start::New(project, saved.work.clone())
-        .begin(&saved.harness, &saved.servers, saved.placed.engine(), tools)
+        .begin(
+            &saved.harness,
+            &saved.servers,
+            saved.placed.engine(),
+            tools,
+            reasoning,
+        )
         .await
         .map_err(|failure| Refusal::of(&failure))?;
     Ok((session, replay))

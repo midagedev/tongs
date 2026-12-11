@@ -135,6 +135,7 @@ impl OpenCalls {
             EntryBody::Header(_)
             | EntryBody::User(_)
             | EntryBody::Command(_)
+            | EntryBody::Cut(_)
             | EntryBody::Assistant(_) => {
                 if !self.waiting.is_empty() {
                     return Err(ProjectionError::UnansweredCalls {
@@ -332,6 +333,13 @@ impl Projection {
                 self.close_open();
                 self.close(WireMessage::tool(&tool.call, &tool.result));
             }
+            // A cut answer is an assistant message with what arrived of it, as an answer's is, and the person's note that
+            // they stopped it, which opens the next user run and joins its text (design §3.4).
+            EntryBody::Cut(cut) => {
+                self.close_open();
+                self.close(WireMessage::assistant(&cut.answer, self.profile.reasoning));
+                self.open.push(Arc::clone(entry));
+            }
             // `observe` refused every other kind but a header, which adds no message.
             EntryBody::Header(_)
             | EntryBody::Partial(_)
@@ -365,6 +373,7 @@ impl Projection {
                     Why::Compaction(compaction) => Some(Cow::Borrowed(compaction.summary.as_str())),
                     Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
                 },
+                EntryBody::Cut(cut) => Some(Cow::Owned(cut.note())),
                 EntryBody::Assistant(_)
                 | EntryBody::Tool(_)
                 | EntryBody::Partial(_)

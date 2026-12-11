@@ -227,6 +227,7 @@ const fn floor(kind: Kind) -> Durability {
         | Kind::User
         | Kind::Assistant
         | Kind::Tool
+        | Kind::Cut
         | Kind::Partial
         | Kind::Refused
         | Kind::Fact => Durability::Written,

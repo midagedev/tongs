@@ -35,7 +35,9 @@ impl Tally {
                 rule: header.wire.reasoning,
                 ..self
             },
-            EntryBody::User(_) | EntryBody::Command(_) => Self {
+            // A cut answer closes with a user-side note (the person's, that they stopped it), which is the path's last
+            // user message until the next text joins it: the assistant message before it is not after a user message.
+            EntryBody::User(_) | EntryBody::Command(_) | EntryBody::Cut(_) => Self {
                 users: self.users.saturating_add(1),
                 reasoning_after_user: false,
                 rule: self.rule,
@@ -161,9 +163,11 @@ impl Requests {
                 EntryBody::Refused(refused) => {
                     requests.record_sent(&refused.request, None, before, entry, None);
                 }
+                // A cut answer's request is its `partial` entry's, recorded there: the `cut` adds no request.
                 EntryBody::Header(_)
                 | EntryBody::User(_)
                 | EntryBody::Command(_)
+                | EntryBody::Cut(_)
                 | EntryBody::Tool(_)
                 | EntryBody::Head(_)
                 | EntryBody::Started(_)

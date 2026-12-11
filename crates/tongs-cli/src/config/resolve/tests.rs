@@ -876,6 +876,44 @@ fn the_window_and_the_share_come_from_the_chosen_engine_alone() {
 }
 
 #[test]
+fn reasoning_is_the_chosen_engines_word_or_send_and_no_flag_sets_it() {
+    use tongs_core::wire::ReasoningRule;
+    const FILE: &str = r#"{
+  "default": "strict",
+  "engines": {
+    "strict": { "endpoint": "http://127.0.0.1:8080", "reasoning": "drop" },
+    "plain": { "endpoint": "http://127.0.0.1:8081" }
+  }
+}"#;
+    let reasoning = |flags: &Flags<'_>| {
+        resolve(&loaded(FILE), flags, &env(&[]))
+            .unwrap_or_else(|error| panic!("{error}"))
+            .reasoning
+    };
+    assert_eq!(
+        reasoning(&Flags::default()),
+        ReasoningRule::Drop,
+        "the default engine's word"
+    );
+    assert_eq!(
+        reasoning(&Flags {
+            engine: Some("plain"),
+            ..Flags::default()
+        }),
+        ReasoningRule::Send,
+        "an engine that says nothing sends: the first engine's drop is not borrowed"
+    );
+    assert_eq!(
+        reasoning(&Flags {
+            endpoint: Some("http://127.0.0.1:9"),
+            ..Flags::default()
+        }),
+        ReasoningRule::Send,
+        "an address given by hand names no engine"
+    );
+}
+
+#[test]
 fn history_is_the_files_word_or_on_and_no_flag_or_variable_sets_it() {
     use crate::config::History;
     let history = |text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]| {

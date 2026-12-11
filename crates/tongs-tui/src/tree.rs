@@ -585,6 +585,7 @@ mod tests {
             tokens: Some(Tokens(u64::from(turn) * 1_000)),
             price: Price {
                 reread: Some(Tokens(reread)),
+                kept: None,
                 seconds: None,
             },
             prompt: Some(format!("{label}, please")),

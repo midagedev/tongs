@@ -71,6 +71,11 @@ const DEFAULT_SHELL_TIMEOUT: Millis = Millis::new(120_000);
 const MAX_SHELL_TIMEOUT: Millis = Millis::new(600_000);
 const DEFAULT_SHELL_OUTPUT: Bytes = Bytes::new(30_000);
 
+/// How many matches `grep` counts once its list is full.
+// PIN(2026-12-11): design value. Counting a line costs one regex match, which the search pays anyway for a line that does
+// not match; the bound only ends a walk early for a pattern that matches nearly every line of a large tree.
+const GREP_COUNT: usize = 10_000;
+
 /// The limits of the file tools: every output that enters the model's context is bounded (design §7.5).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileLimits {
@@ -84,8 +89,11 @@ pub struct FileLimits {
     pub write_bytes: Bytes,
     /// The most entries `list` returns.
     pub list_entries: usize,
-    /// The most matches `grep` returns.
+    /// The most matches `grep` lists.
     pub grep_matches: usize,
+    /// The most matches `grep` counts in all once its list is full: the footer says "at least" this many and names the
+    /// bound when counting stops there. A value not above `grep_matches` stops counting at the first match past the list.
+    pub grep_count: usize,
     /// The most bytes of a matching line `grep` shows.
     pub grep_line_bytes: Bytes,
     /// The largest file `grep` opens; a larger one is counted and skipped.
@@ -101,6 +109,7 @@ impl Default for FileLimits {
             write_bytes: Bytes::new(1024 * 1024),
             list_entries: 200,
             grep_matches: 100,
+            grep_count: GREP_COUNT,
             grep_line_bytes: Bytes::new(300),
             grep_file_bytes: Bytes::new(4 * 1024 * 1024),
         }

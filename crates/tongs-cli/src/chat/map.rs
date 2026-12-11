@@ -33,7 +33,7 @@
 use std::fmt;
 use std::path::Path;
 
-use tongs_core::compaction::Kept;
+use tongs_core::compaction::{Kept, Relief};
 use tongs_core::engine::{CallId, ServerError};
 use tongs_core::events::{CallOutcome, Event, Refusal, TurnEnd, Wait};
 use tongs_core::mcp::{ShowingArguments, ShownArguments, is_mcp_tool};
@@ -564,30 +564,51 @@ pub(crate) fn unreadable(error: &ServerError, next_step: &str) -> UiEvent {
 }
 
 /// A refusal row from an error's text `<name>: <what> — <next step>`.
+///
+/// The chat has commands the core's words (they serve `tongs run` and hosts too) cannot name, so two kinds of refusal get
+/// the chat's own next step, each chosen by a typed fact and never by reading the text: a refusal as too long by its
+/// [`Relief`] (what the path allows, so the advice always names a way that can succeed), and a request that did not
+/// finish by its name, which is one of a fixed few ([`UNFINISHED`]).
 pub(crate) fn refusal_of(refusal: &Refusal) -> UiEvent {
     UiEvent::Refusal {
         reason: match refusal.name() {
             Some(name) => format!("{name}: {}", refusal.what()),
             None => refusal.what().to_owned(),
         },
-        next_step: match (refusal.name(), refusal.next_step()) {
-            // The chat has `/compact` and `/new`, which the core's words (they serve `tongs run` too) do not name. `/compact`
-            // summarizes the turns before the last one (design §8), so it is named for what it does: with no turn before it
-            // (this one alone does not fit) it says so, and the ways out are the others.
-            (Some(CONTEXT_FULL), _) => CONTEXT_FULL_NEXT.to_owned(),
-            (_, Some(next)) => next.to_owned(),
-            (_, None) => "the journal holds what happened".to_owned(),
+        next_step: match (refusal.relief(), refusal.name(), refusal.next_step()) {
+            (Some(Relief::Compact), _, _) => COMPACT_NEXT.to_owned(),
+            (Some(Relief::Alone), _, _) => ALONE_NEXT.to_owned(),
+            (None, Some(name), _) if UNFINISHED.contains(&name) => ASK_AGAIN_NEXT.to_owned(),
+            (None, _, Some(next)) => next.to_owned(),
+            (None, _, None) => "the journal holds what happened".to_owned(),
         },
     }
 }
 
-/// The name of the core's refusal of a request longer than the engine's context.
-const CONTEXT_FULL: &str = "context_full";
+/// What the chat says after a refusal as too long when a compaction has turns to summarize: `/compact` for what it does
+/// (the turns before this one), with the others beside it.
+const COMPACT_NEXT: &str =
+    "/compact summarizes the turns before this one; or branch earlier (/tree), or start /new";
 
-/// What the chat says to do about it: `/compact` for what it does, not as the one way out, since a turn that does not fit
-/// alone has nothing before it to summarize.
-const CONTEXT_FULL_NEXT: &str =
-    "/compact summarizes the turns before this one; or branch earlier, or start /new";
+/// What the chat says when a compaction has nothing to summarize: `/compact` is not among the ways, since it would be
+/// refused by name.
+const ALONE_NEXT: &str = "this turn does not fit with anything before it: branch earlier (/tree), start /new, or serve the model with a larger context";
+
+/// The names of the core's refusals of a request that did not finish: the stream broke, no first token came, or the run
+/// was cancelled.
+const UNFINISHED: [&str; 4] = [
+    "stream_error",
+    "stream_cut",
+    "first_token_timeout",
+    "cancelled",
+];
+
+/// What the chat says to ask again after one of them: the core's words name `resume_run` and a script's `resume`, which
+/// the chat has neither of. A message sent goes with the one that was not answered: sent as one message with it after a
+/// stream that broke or waited too long, and after a stop with `Esc` that left text, listed after that text with the line
+/// that it was stopped (design §3.4, the `cut` entry).
+const ASK_AGAIN_NEXT: &str =
+    "send a message to ask again (the unanswered one goes with it), or start /new";
 
 /// A row of the refusal grammar that is not a turn's, from an error's text `<name>: <what> — <next step>`; `otherwise`
 /// is what the person can do when the text names no step.

@@ -525,6 +525,7 @@ fn big_tree(count: u64) -> TreeSnapshot {
             tokens: Some(Tokens(id * 1_300)),
             price: Price {
                 reread: Some(Tokens(if id % 3 == 0 { id * 400 } else { 0 })),
+                kept: None,
                 seconds: (id % 3 == 0).then_some(3),
             },
             prompt: Some(format!("prompt {id}")),

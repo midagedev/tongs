@@ -96,17 +96,22 @@ fn a_panic_is_not_a_given_back_refusal_and_a_refusal_is_one_only_by_its_own_type
 async fn a_saved_session_opens_only_as_an_admitted_one_with_its_replay_and_the_held_the_caller_decided()
  {
     use tongs_core::engine::CancellationToken;
-    use tongs_core::run::{SessionSpec, UserInput};
+    use tongs_core::run::{Price, SessionSpec, UserInput};
     use tongs_core::store::Store as _;
     use tongs_fake::{FakeServer, Profile, Reply};
 
     use crate::chat::tests::journals::{Dir, harness, stored};
 
-    // Written before the run: with the reuse fact `live-append:1` the tip of a one-turn session re-reads its answer, so the
-    // picture is cold whether or not the engine still holds the session (a count above zero is cold under both); with
-    // no reuse fact the core reports no count, and the picture is unknown under both. What the decision
-    // (`engine_holds`) changes is the warm price only, which this journal never has: it is pinned where it is made,
-    // by the controller's test of the opening action and `held_by_price`'s table. So each row is one reuse fact.
+    // Written before the run: with no reuse fact the core reports no count, and the picture is unknown under both. What
+    // the decision (`engine_holds`) changes is pinned where it is made, by the controller's test of the opening action
+    // and `held_by_price`'s table. So each row is one reuse fact.
+    // RE-PIN 2026-12-11 (tongs130, T5): with the reuse fact `live-append:1` the tip of a one-turn session is priced
+    // `floor 8, reread 10` on the slot fake (the next prompt is 18 tokens: no system text, no tools), and the picture is
+    // cold by the word's rule, `kept >= reread` (8 is under 10): more than half of this prompt is read again. On main it
+    // was cold for another reason (any count above zero was); under `kept > 0`, tried first in this round, it read Warm.
+    // FAIL-first: that Warm pin read `left: Cold` against the rule. The numbers are asserted below, so a move of the
+    // fake's counts moves this pin by a failure and not by chance. This call passes `engine_holds` true; the table pins
+    // false.
     //
     // The session under test is never locked before the open under test (`journals::stored`): the journal is written
     // by one harness in one directory, whose session is not reopened, and stored whole in a second directory that no
@@ -145,6 +150,18 @@ async fn a_saved_session_opens_only_as_an_admitted_one_with_its_replay_and_the_h
             "{name}: the transcript it replays holds the turn"
         );
         assert_eq!(held, expected, "{name}: the opening's picture");
+        if reuse.is_some() {
+            let tree = opened.tree().unwrap();
+            let tip = tree.tree().head(tree.active()).unwrap();
+            match opened.price(tip).unwrap() {
+                Some(Price::Floor { floor, reread, .. }) => assert_eq!(
+                    (floor.get(), reread.get()),
+                    (8, 10),
+                    "{name}: what the engine keeps and what it may read again"
+                ),
+                other => panic!("{name}: a floor was expected, not {other:?}"),
+            }
+        }
     }
 }
 

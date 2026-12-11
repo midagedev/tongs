@@ -40,7 +40,9 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 - Resume a session of the folder (`--session ID`, or `tongs chat -c` for the last one), start a new one in place (`/new`)
   and branch from an earlier turn.
 - Compaction: `/compact` summarizes old turns, it runs after `context_full`, and it runs by itself between turns when the
-  config file names the engine's `context`. The unfinished last turn is kept whole.
+  engine's context window is known (`context` in the config file, else the server's `/props`). The unfinished last turn
+  is kept whole, a refused tool loop with it, and a refusal names `/compact` only where it can succeed.
+- `Esc` stops a run and your next message carries the text that had arrived, with a line saying you stopped it.
 - `AGENTS.md` of the work folder is the session's system text.
 
 ### Tools and approval

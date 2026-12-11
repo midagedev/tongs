@@ -155,7 +155,7 @@ impl fmt::Display for Error {
             ),
             Self::Json { path, error } => write!(
                 f,
-                "config_bad_json: {} is not valid JSON: {error} — fix it there (JSON has no comments and no trailing commas)",
+                "config_bad_json: {} is not valid JSON: {error} — fix it there (a comment is a whole line that starts with `//`; there are no trailing commas)",
                 path.display()
             ),
             Self::UnknownKey { path, key, shape } => write!(

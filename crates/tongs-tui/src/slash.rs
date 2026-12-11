@@ -322,6 +322,13 @@ fn shaped(text: &str) -> Option<(&str, &str)> {
     (letters && (!word.is_empty() || rest.is_empty())).then_some((word, rest))
 }
 
+/// The words of the slash commands, in the order `/help` lists them: the table a text that names a command is checked
+/// against.
+#[must_use]
+pub fn words() -> Vec<&'static str> {
+    Name::ALL.iter().map(|name| name.word()).collect()
+}
+
 /// What `text`, as the composer holds it, is, by the module's line rule.
 #[must_use]
 pub(crate) fn classify(text: &str) -> Line {

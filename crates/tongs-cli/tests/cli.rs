@@ -8,7 +8,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 
-use tongs_fake::{DeadPort, FakeServer, Reply, StatusCode};
+use tongs_fake::{Answer, DeadPort, FakeServer, Reply, StatusCode};
 
 use common::{DEADLINE, Ran, Res, Tmp, tongs, tongs_with};
 
@@ -789,6 +789,66 @@ async fn the_default_engine_of_the_config_file_serves_a_run_with_no_flags() -> R
     Ok(())
 }
 
+/// What the second request of two prompts, whose first answer carried reasoning, sent back of that answer: its
+/// `reasoning_content`, `None` when the assistant message has none.
+async fn reasoning_sent_back(engine_extra: &str) -> Res<Option<String>> {
+    let replies = (0..2).map(|_| Reply::Answer(Answer::text("ok").with_reasoning("hmm")));
+    let server = FakeServer::builder(tongs_fake::Profile::Slot)
+        .models(MODELS)
+        .replies(replies)
+        .start()
+        .await?;
+    let config = format!(
+        r#"{{"default": "first", "engines": {{"first": {{"endpoint": "{}", "model": "cfg-model"{engine_extra}}}}}}}"#,
+        server.url()
+    );
+    let setup = Setup::new(&config)?;
+    write(&setup.tmp, "s.txt", "user one\nuser two\n")?;
+    let ran = setup.run(&["--config", &setup.path("c.json")], &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    let chats: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .collect();
+    let [_, second] = chats.as_slice() else {
+        return Err(format!("two chat requests, not {}", chats.len()).into());
+    };
+    let body: serde_json::Value = serde_json::from_str(&second.body)?;
+    let assistant = body["messages"]
+        .as_array()
+        .and_then(|messages| {
+            messages
+                .iter()
+                .find(|message| message["role"] == "assistant")
+        })
+        .ok_or("the second request lists the first answer")?;
+    let sent = assistant["reasoning_content"].as_str().map(str::to_owned);
+    server.shutdown().await?;
+    Ok(sent)
+}
+
+#[tokio::test]
+async fn an_engines_reasoning_word_decides_whether_a_run_sends_reasoning_back() -> Res<()> {
+    assert_eq!(
+        reasoning_sent_back("").await?.as_deref(),
+        Some("hmm"),
+        "with no word, reasoning goes back as received"
+    );
+    assert_eq!(
+        reasoning_sent_back(r#", "reasoning": "send""#)
+            .await?
+            .as_deref(),
+        Some("hmm")
+    );
+    assert_eq!(
+        reasoning_sent_back(r#", "reasoning": "drop""#).await?,
+        None,
+        "`drop` leaves the field out of the request, for a server that refuses it"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn engine_names_another_entry_and_a_flag_overrides_the_field_it_names() -> Res<()> {
     let server = serving(2).await?;
@@ -1164,6 +1224,7 @@ key_env -
 key_env_status -
 context -
 compact_at 75
+reasoning send
 theme dark
 reduced_motion false
 reduced_motion_source -

@@ -39,7 +39,9 @@ fails by name when one of them disagrees with it.
     A new session (`/new`) and a session opened from the list run on that engine too, and the journal of each says so
     before its first request (see "The journal says where a session last ran").
   - **Which settings.** Each engine of the file is resolved once, as the chat starts, from what the file gives it and
-    the environment, its `context` and `compact_at` with the rest: after a switch the meter's share and the compaction the
+    the environment, its `context` and `compact_at` with the rest (the window the server declares at `/props` is read as the chat
+    connects, and the file's `context` wins over it; a row at the start and a note after a switch say where the window came
+    from when it is the server's or the two differ): after a switch the meter's share and the compaction the
     chat starts by itself read the new engine's window, and the policy starts armed (one that was stopped on the old
     engine does not carry over). `--model`, `--reuse`, `--exclusive`, `--key-env` and `--endpoint` on the command line belong to the
     engine the chat started on and to it alone: a switch to another engine does not apply them, and a switch back to the
@@ -149,8 +151,8 @@ fails by name when one of them disagrees with it.
     name (`switch_not_started`), the chat stays on its engine, and nothing connects.
   - **History across models.** What an engine wrote is sent to the next as the plain messages it is. Whether reasoning goes
     back is the session's wire profile's rule (`reasoning`: `send` or `drop`), fixed in the session's header, and a
-    switch changes no rule. The chat starts every session under `send` (it has no flag or config field for `drop`), so a
-    model's reasoning text goes to the next engine as `reasoning_content`; an engine that refuses that field refuses the
+    switch changes no rule. A new session takes the rule from the engine's `reasoning` key in the config file (`send` when
+    it has none), so under `send` a model's reasoning text goes to the next engine as `reasoning_content`; an engine that refuses that field refuses the
     request, the failure is drawn as any request's, and `/model` back to the earlier engine goes on. No row warns of this
     before the request, and the journal has no `wire` break for a switch: a follow-up would make the first request after
     a switch to another engine a new series under a profile that fits it (`Why::Wire`); it is not built. The cached
@@ -202,7 +204,11 @@ and owned there, and the chat adds nothing to it.
   merges any two in a row), after a tool loop's results it follows them, and the call and its result go on as they were.
   A reopened session draws the same rows. With nothing before that turn (it is the only one) there is nothing to compact:
   the row is `nothing_to_compact`, and its next step names the ways out, which are a branch from an earlier turn, `/new`,
-  or a server with a larger `context`; it does not send you back to `/compact`.
+  or a server with a larger `context`; it does not send you back to `/compact`. The same holds after a refused tool loop
+  once a message follows it: the next message opens a turn of its own, and the kept turn still starts where the loop's
+  first unread tool result is, so the compaction summarizes what stands before the loop and never the loop itself. What
+  the refusal names as the next step is decided by that rule (`/compact` where it has turns to summarize, the ways out
+  above where it has none), never by the words of the engine's error.
 - **What the transcript shows.** Every earlier row stays. Where it happened there is one rule and one row under it:
   `compacted 9 turns · 1.2k summary · read 84k` (the turns covered; the tokens the engine counted for the summary; the
   prompt the summary request read). A count the engine did not report is left out; on a narrow screen the row drops its
@@ -227,11 +233,11 @@ and owned there, and the chat adds nothing to it.
   row say that `/compact` summarizes the turns before the one that did not fit, and name a branch from an earlier turn
   and `/new` as the other ways out.
 - **The meter.** The status line shows the prompt of the last request as the engine counted it, and the model's name
-  stays when the line is narrow (the count goes first). With the engine's `context` named in the config file it also shows
+  stays when the line is narrow (the count goes first). With the engine's window known (`context` in the config file, else the server's `/props`) it also shows
   the window and the share (`44k/131k ctx (33%)`, the share rounded down); with none, the count alone. Nothing is
   shown before a request reports a count, after a compaction until the next request does, and on a branch no request has counted
   (the count of the branch left is never kept for it).
-- **By itself.** With `context` named for the chosen engine, the chat starts a compaction when a model turn ends on its
+- **By itself.** With the window known for the chosen engine (`context` in the file, else the server's), the chat starts a compaction when a model turn ends on its
   answer (never in the middle of a tool loop, never after a run that was stopped or cut) and the last prompt is at least
   `compact_at` percent of the window: 75 when the file says nothing, `"off"` for never. It is drawn as `/compact` is. The
   default leaves the summary request room: the request is at most the whole history plus the instruction (619 bytes, at
@@ -481,6 +487,16 @@ A line whose first character is `!` (nothing before it, not even a space) is not
   typed (a `!` line raw, as typed; a message with its escape), so nothing runs unseen; ↑ takes the last queued line
   back. Slash commands are never queued: beside a running command they answer at once, and the busy ones are refused, as
   beside a turn. Esc ends the command's whole process group, as above, and records it as cancelled.
+- **The message after a stopped answer.** The text of an answer you stopped with Esc is journaled as it arrived, and the
+  next message carries it: the request lists the answer as the model's own, then one user message that opens with a line
+  from you ("I stopped your last answer before you had finished it; it ends where I stopped it.") and holds your text
+  after a blank line. A tool call the answer had begun is not carried (its arguments may be cut in the middle, and a call
+  with no result cannot be sent); the line then adds that a call was cut off and did not run. An answer stopped before
+  any text arrived (while it waited, thought or began a call) is not carried, and the message goes as it always did.
+  Only the message right after the stop carries it, and only on the path the answer was stopped on: a `!` line or a
+  compaction in between, or a move to another place in the tree (a branch from an earlier turn, a switch), leaves the
+  stopped answer where it was. A branch at the very question you stopped is no move, and the message carries it. An
+  answer a server cut or broke on its own is not one you stopped, and is not carried.
 - **A line that goes the moment a turn ends.** A turn's end is drawn a moment before the turn's task has returned the
   session, and the next queued line goes in between: a `!` line is held until the session is back and then runs, never
   refused as busy, as a message is. Esc in that moment drops the held line unsent and marks the turn stopped, and what was

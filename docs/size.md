@@ -82,7 +82,7 @@ start time is `tongs --version` (child CPU p50: baseline 450 µs; a hello-world 
 | `panic = "abort"` | 6,427,640 | −13.7 % | ±0 | not measurable: the test profile forces unwinding |
 | regex: Unicode age, bool, general category, script, segment tables off | 7,148,536 | −3.6 % | ±0 | `\p{L}`, `\p{Hangul}` stop compiling |
 | regex: all Unicode off | 6,951,928 | −6.9 % | CPU −6–9 % | `\w`, `\d`, `\s`, `\b`, `(?i)` stop compiling |
-| regex: the `perf-*` features off | 7,410,680 | 0 | | globset turns them on again |
+| regex: the `perf-*` features off | 7,410,680 | 0 | | `ignore` and `globset` turn regex-automata's `hybrid`, `dfa-onepass`, `nfa-backtrack`, `perf-inline` and `perf-literal` on again; the `regex` crate's own reach only `Regex::replace`'s `$` scan (`find_byte`), which tongs never calls, so the line is gone from `tongs-core`'s `Cargo.toml` (`cargo tree -e features`, 2026-12-11: the same regex-automata features, `Cargo.lock` unchanged) |
 | TLS by aws-lc-rs instead of ring | 8,721,416 | +17.6 % | CPU +4.5 % (one run) | |
 | bundled root certificates (webpki-roots) | 7,476,216 | +0.4 % | ±0 | |
 | no TLS at all (a build that reaches `http://` servers only) | 6,296,568 | −15.2 % | ±0 | `https://` endpoints become a named error |
@@ -130,7 +130,8 @@ features need: the regex engine behind `grep`, the markdown renderer, the termin
   not position-independent.
 - **Left open:** a second, TLS-free build for people who only ever talk to a server on their own machine (−1.1 MB). One
   binary per target is simpler to explain, so 0.1.0 ships one.
-- **Not worth doing:** aws-lc-rs, bundled roots, the regex `perf-*` features, removing duplicate crate versions.
+- **Not worth doing:** aws-lc-rs, bundled roots, removing duplicate crate versions. (The regex `perf-*` features: nothing to
+  cut, they were a no-op and the line is removed; see the table.)
 
 Places in tongs's own code where bytes could come out, not measured: the generic blocking-task helper of the session
 store is instantiated for 11 closures (an estimated 60–100 KB of duplicated task code `[derived]`).

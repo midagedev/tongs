@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use tongs_core::compaction::{END, INSTRUCTION, Kept, MARK, marked};
+use tongs_core::compaction::{END, INSTRUCTION, Kept, MARK, Relief, marked};
 use tongs_core::digest::PrefixDigest;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Why};
@@ -510,7 +510,16 @@ async fn refused_new_prompt(rig: &Rig) -> Session {
         .prompt(typed("<q4> delta"), token())
         .await
         .unwrap_err();
-    assert!(matches!(error, RunError::ContextFull { .. }), "{error:?}");
+    assert!(
+        matches!(
+            error,
+            RunError::ContextFull {
+                relief: Relief::Compact,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
     session
 }
 
@@ -764,6 +773,90 @@ async fn a_tool_loop_the_engine_refused_as_too_long_is_compacted_with_its_pairs_
             "the request leaves {gone:?} out: {body}"
         );
     }
+}
+
+/// The script of [`refused_tool_loop`], then a fourth prompt the engine refuses too, then the compaction and what a run on
+/// the compacted history answers.
+fn refused_twice_script() -> Vec<Step> {
+    let mut steps = vec![
+        Step::reply(&["<a1> ok"]).usage(20, 0),
+        Step::reply(&["<a2> ok"]).usage(40, 20),
+        Step::reply(&["<r3> let me look"]).calls(&[("c1", "read")]),
+        too_long(),
+        too_long(),
+    ];
+    steps.extend([summary(), Step::reply(&["<a4> ok"]).usage(80, 0)]);
+    steps
+}
+
+#[tokio::test]
+async fn a_message_sent_after_a_refused_tool_loop_is_refused_too_and_the_compaction_still_works() {
+    // T2 of the real-engine report (2026-12): after `context_full`, the person sent another message, which opened a turn
+    // of its own (the path ended in a tool result), so the last turn was the new message and the summary request held the
+    // refused tool loop before it: the engine refused that too, and `/compact` failed with `summary_too_long` while the
+    // refusal still advised it. The turn that holds a result the engine has not read in an answered request is kept.
+    let rig = rig().build(refused_twice_script());
+    let session = refused_tool_loop(&rig).await;
+    let error = session
+        .prompt(typed("<q4> delta"), token())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            RunError::ContextFull {
+                relief: Relief::Compact,
+                ..
+            }
+        ),
+        "the message is refused as too long, and `/compact` is the way out the refusal names, which the work below shows it is: {error:?}"
+    );
+    let before = rig.entries(session.id()).await;
+    let mut events = session.events();
+    drain(&mut events);
+    session.compact(None, token()).await.unwrap();
+    let rest = drain(&mut events);
+    assert_eq!(
+        compacted_in(&rest),
+        (2, Kept::Unfinished),
+        "the two answered turns are summarized; the loop and the message after it are kept"
+    );
+    let entries = rig.entries(session.id()).await;
+    let q3 = entries
+        .iter()
+        .find(|entry| matches!(&entry.body, EntryBody::User(user) if user.text == "<q3> gamma"))
+        .expect("the third prompt is on the path");
+    let EntryBody::Header(header) = &entries[before.len()].body else {
+        panic!("the compaction is a header entry");
+    };
+    let Why::Compaction(compaction) = &header.why else {
+        panic!("with the compaction why: {:?}", header.why);
+    };
+    assert_eq!(
+        compaction.tail_start, q3.id,
+        "the cut is before the loop, not before the message that came after it"
+    );
+    let seen = rig.engine.seen();
+    let asked = seen.last().expect("the summary request was sent");
+    let body = String::from_utf8_lossy(&asked.body).into_owned();
+    for gone in ["<q3>", "<r3>", "\"c1\"", "<q4>"] {
+        assert!(
+            !body.contains(gone),
+            "the summary request leaves {gone:?} out: {body}"
+        );
+    }
+    session.resume_run(token()).await.unwrap();
+    let body = last_body(&rig);
+    in_order(
+        &body,
+        &[
+            SUMMARY,
+            "<q3> gamma",
+            "<r3> let me look",
+            "\"tool_call_id\":\"c1\"",
+            "<q4> delta",
+        ],
+    );
 }
 
 #[tokio::test]

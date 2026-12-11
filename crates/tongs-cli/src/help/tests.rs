@@ -5,6 +5,7 @@ use std::str::FromStr;
 use tongs_core::facts::ReuseModel;
 
 use super::{REUSE_FORMS, WIDTH, chat, config, paragraph, run, top};
+use crate::args::tests::{literals, sources_of_the_crates};
 
 mod docs;
 
@@ -210,6 +211,31 @@ fn every_reuse_form_the_help_prints_is_one_the_core_accepts() {
     for (form, _) in REUSE_FORMS {
         assert!(text.contains(form), "--help lacks the reuse form `{form}`");
     }
+}
+
+#[test]
+fn the_help_says_which_reuse_form_each_measured_server_wants_and_the_config_help_says_it_too() {
+    let text = run("0.0.0");
+    assert!(
+        text.contains(
+            "llama-server and bloomery-serve both want --reuse live-append:1 with --exclusive"
+        ),
+        "`tongs run --help` names the form of both servers: {text}"
+    );
+    for command in [run("0.0.0"), config("0.0.0"), chat("0.0.0")] {
+        assert!(
+            command.contains("llama-server and bloomery-serve both want live-append:1")
+                && command.contains(
+                    "llama-server and bloomery-serve both want it, or a request below its floor"
+                ),
+            "the `reuse` and `exclusive` rows of the engine keys say which servers want what"
+        );
+    }
+    let config_text = config("0.0.0");
+    assert!(
+        config_text.contains("reads it from the server's /props"),
+        "the `context` row says the window is read from the server when it is not written: {config_text}"
+    );
 }
 
 #[test]
@@ -480,5 +506,77 @@ fn a_paragraph_is_wrapped_at_the_width_without_trailing_blanks_and_ends_in_a_bla
         long,
         format!("a\n{word}\nb\n\n"),
         "a word longer than the width has a line of its own"
+    );
+}
+
+/// A string that is a place on a wire (an HTTP route, a JSON pointer) and not a command, though it starts with a slash.
+const NOT_COMMANDS: [&str; 3] = ["models", "props", "type"];
+
+#[test]
+fn every_command_an_advice_names_exists_and_resume_is_named_as_the_directive_or_the_call() {
+    // 2026-12-11 (tongs140): a `tongs …` command line that an advice writes in backticks is read by the parser in
+    // `args::tests::the_advice_of_the_cli_s_refusals_names_only_commands_that_exist`, the one walk over these sources,
+    // which reads them with the same readers. What that walk does not look at is here: the slash commands an advice
+    // names, and the word "resume".
+    let slash = tongs_tui::slash_words();
+    let files = sources_of_the_crates();
+    assert!(
+        files.len() > 100,
+        "the walk found the sources: {}",
+        files.len()
+    );
+    let mut walked = 0;
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap_or_default();
+        for text in literals(&source) {
+            // `/word` at the start of a word, not the middle of a path (`/v1/models`) or a file name.
+            let bytes = text.as_bytes();
+            for (at, _) in text.match_indices('/') {
+                let starts = at == 0
+                    || bytes
+                        .get(at - 1)
+                        .is_some_and(|b| matches!(b, b' ' | b'`' | b'(' | b'"'));
+                let word: String = text
+                    .get(at + 1..)
+                    .unwrap_or("")
+                    .chars()
+                    .take_while(|c| c.is_ascii_lowercase() || *c == '-')
+                    .collect();
+                let next = text
+                    .get(at + 1 + word.len()..)
+                    .and_then(|rest| rest.chars().next());
+                let ends = next
+                    .is_none_or(|c| !(c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_')));
+                if !starts || word.is_empty() || !ends || NOT_COMMANDS.contains(&word.as_str()) {
+                    continue;
+                }
+                walked += 1;
+                assert!(
+                    slash.contains(&word.as_str()),
+                    "{}: `/{word}` is no slash command of the chat (they are {slash:?}), in {text:?}",
+                    file.display()
+                );
+            }
+            // An advice is what follows the last ` — `.
+            let Some((_, advice)) = text.rsplit_once(" — ") else {
+                continue;
+            };
+            for (at, _) in advice.match_indices("resum") {
+                let before = advice.get(..at).unwrap_or("");
+                let after = advice.get(at..).unwrap_or("");
+                let named = before.ends_with('`')
+                    && (after.starts_with("resume`") || after.starts_with("resume_run`"));
+                assert!(
+                    named,
+                    "{}: an advice that says resume must name the call `resume_run` or the script line `resume`, as the \
+                     chat has no command by that name: {advice:?}",
+                    file.display()
+                );
+            }
+        }
+    }
+    assert!(
+        walked > 10,
+        "the walk met the slash commands the advices name: {walked}"
     );
 }

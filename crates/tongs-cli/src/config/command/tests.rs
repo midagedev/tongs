@@ -62,6 +62,8 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
     report(&file, &resolved, &env(vars))
 }
 
+// 2026-12-11 (tongs130, T7): every report below gains one line, `reasoning`, after `compact_at`: the engine key it shows
+// (send where the file says nothing) did not exist before, and no other line moved.
 #[test]
 fn the_example_of_the_design_is_shown_line_by_line() {
     assert_eq!(
@@ -80,6 +82,7 @@ key_env -
 key_env_status -
 context -
 compact_at 75
+reasoning send
 theme dark
 reduced_motion false
 reduced_motion_source -
@@ -249,6 +252,7 @@ key_env -
 key_env_status -
 context -
 compact_at 75
+reasoning send
 theme -
 reduced_motion false
 reduced_motion_source -
@@ -549,7 +553,7 @@ fn the_window_and_the_share_are_shown_as_the_chosen_engine_gives_them() {
 }"#;
     let big = shown(text, &Flags::default(), &[]);
     assert!(
-        big.contains("key_env_status -\ncontext 131072\ncompact_at 60\ntheme"),
+        big.contains("key_env_status -\ncontext 131072\ncompact_at 60\nreasoning send\ntheme"),
         "the window in tokens and the share in percent, after the key: {big}"
     );
     let manual = shown(

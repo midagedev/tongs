@@ -3,7 +3,8 @@
 //! The floor is computed when request N's counts arrive (P: its prompt tokens):
 //!
 //! 1. **What the slot holds.** L is the last request this session sent to N's `EngineId`; the slot holds L's list and
-//!    L's answer (for an off-path answer, what arrived of it, which no later list holds).
+//!    L's answer (for an off-path answer, what arrived of it, which is not counted as held: a later list that carries a
+//!    stopped answer's text as a `cut` entry still extends L's list alone, since no count says the slot kept those tokens).
 //! 2. **The shared estimate c.** A request R among L and the earlier ones to that `EngineId` *qualifies* when its list is
 //!    a whole-message prefix both of N's list and of L's list plus L's answer (one digest comparison each). Under
 //!    [`PastReasoning::Dropped`], an R whose list holds an assistant message with reasoning after its last user
@@ -78,7 +79,7 @@ pub struct Series<'a> {
     /// The requests this session sent to N's `EngineId` before N, oldest first: the last is L.
     pub sent: &'a [Prior],
     /// L's list followed by L's answer message when L's answer is on a path; L's list alone for an off-path answer
-    /// (`partial`), which no later list holds.
+    /// (`partial`), whose text is not counted as held even where the next list carries it as a `cut` entry.
     pub held: &'a dyn Chain,
 }
 

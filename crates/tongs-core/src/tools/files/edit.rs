@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 use super::atomic::atomic_write;
 use super::{builtin_name, foreign_plan, read_text};
 use crate::tools::cx::ToolCx;
-use crate::tools::error::{AMBIGUOUS_LINES_SHOWN, ToolError};
+use crate::tools::error::{AMBIGUOUS_LINES_SHOWN, MISMATCH_SHOWN, Near, ToolError};
 use crate::tools::output::ToolOutput;
 use crate::tools::plan::{Effect, Plan};
 use crate::tools::registry::Tool;
@@ -97,7 +97,10 @@ impl Tool for EditTool {
                 }
                 let starts = match_starts(&text, &args.old_text);
                 let Some(&at) = starts.first() else {
-                    return Err(ToolError::NoMatch { path: shown });
+                    return Err(ToolError::NoMatch {
+                        path: shown,
+                        near: near(&text, &args.old_text),
+                    });
                 };
                 if starts.len() > 1 {
                     return Err(ToolError::AmbiguousMatch {
@@ -142,6 +145,55 @@ fn match_starts(haystack: &str, needle: &str) -> Vec<usize> {
                 .map_or(1, char::len_utf8);
     }
     starts
+}
+
+/// Where `wanted` first stops being `text`'s: the longest prefix of it that occurs in `text` (found by halving, since a
+/// prefix of a prefix occurs too), its first place, and what each side has next.
+fn near(text: &str, wanted: &str) -> Near {
+    // Where each prefix of `wanted` ends, in bytes, shortest first.
+    let ends: Vec<usize> = wanted
+        .char_indices()
+        .skip(1)
+        .map(|(at, _)| at)
+        .chain([wanted.len()])
+        .collect();
+    let occurs = |count: usize| {
+        count
+            .checked_sub(1)
+            .and_then(|last| ends.get(last))
+            .and_then(|&end| wanted.get(..end))
+            .is_some_and(|prefix| text.contains(prefix))
+    };
+    // The most characters of `wanted` that occur: `occurs` holds up to it and not beyond.
+    let (mut fits, mut over) = (0, ends.len() + 1);
+    while over - fits > 1 {
+        let middle = fits + (over - fits) / 2;
+        if occurs(middle) {
+            fits = middle;
+        } else {
+            over = middle;
+        }
+    }
+    let end = fits
+        .checked_sub(1)
+        .and_then(|last| ends.get(last))
+        .copied()
+        .unwrap_or(0);
+    let prefix = wanted.get(..end).unwrap_or("");
+    let Some(at) = (end > 0).then(|| text.find(prefix)).flatten() else {
+        return Near::Nowhere {
+            first: wanted.chars().next().unwrap_or(char::REPLACEMENT_CHARACTER),
+        };
+    };
+    let shown = |rest: Option<&str>| -> String {
+        rest.unwrap_or("").chars().take(MISMATCH_SHOWN).collect()
+    };
+    Near::Prefix {
+        chars: fits,
+        line: line_of(text, at),
+        wanted: shown(wanted.get(end..)),
+        found: shown(text.get(at + end..)),
+    }
 }
 
 /// The 1-based line a byte offset is on.

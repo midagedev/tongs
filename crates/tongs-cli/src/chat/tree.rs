@@ -154,6 +154,7 @@ pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<CoreTokens> {
         },
         EntryBody::User(_)
         | EntryBody::Command(_)
+        | EntryBody::Cut(_)
         | EntryBody::Tool(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
@@ -165,17 +166,23 @@ pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<CoreTokens> {
     })?
 }
 
-/// The UI's price of a move: what it reads again at most (all of the prompt with no floor), and that in seconds when
-/// the engine's rate is a fact; unknown (`reread: None`) for a price the core does not know (`not_reported`,
-/// `unknown`).
+/// The UI's price of a move: what it reads again at most (all of the prompt with no floor), what the engine keeps (the
+/// floor, none with no floor), and the re-read in seconds when the engine's rate is a fact; unknown (`reread: None`) for
+/// a price the core does not know (`not_reported`, `unknown`).
 pub(crate) fn ui_price(price: &Price) -> TreePrice {
-    let (reread, time) = match price {
-        Price::Floor { reread, time, .. } => (Some(*reread), *time),
-        Price::NoFloor { prompt, time } => (Some(*prompt), *time),
-        Price::NotReported | Price::Unknown { .. } => (None, None),
+    let (reread, kept, time) = match price {
+        Price::Floor {
+            reread,
+            floor,
+            time,
+            ..
+        } => (Some(*reread), Some(*floor), *time),
+        Price::NoFloor { prompt, time } => (Some(*prompt), Some(CoreTokens::new(0)), *time),
+        Price::NotReported | Price::Unknown { .. } => (None, None, None),
     };
     TreePrice {
         reread: reread.map(|tokens| Tokens(tokens.get())),
+        kept: kept.map(|tokens| Tokens(tokens.get())),
         seconds: time.map(seconds),
     }
 }
@@ -264,7 +271,8 @@ fn typed(tree: &Tree, id: EntryId) -> Option<&str> {
 const fn listed(node: &Node, continued: bool) -> bool {
     match node.kind {
         Kind::Header => true,
-        Kind::User | Kind::Command | Kind::Assistant | Kind::Tool => !continued,
+        // A cut answer is listed as an answer is: the turn it ends, a place to write on from.
+        Kind::User | Kind::Command | Kind::Cut | Kind::Assistant | Kind::Tool => !continued,
         Kind::Partial
         | Kind::Refused
         | Kind::Head

@@ -314,6 +314,7 @@ impl Pass {
             EntryBody::Header(_)
             | EntryBody::User(_)
             | EntryBody::Command(_)
+            | EntryBody::Cut(_)
             | EntryBody::Head(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
@@ -350,9 +351,11 @@ fn node(entry: &Arc<Entry>, parent: Option<&Node>) -> Node {
             None,
             None,
         ),
-        // A person's command is a user-side note: it opens no turn, as a context note does not.
+        // A person's command is a user-side note: it opens no turn, as a context note does not. A cut answer is an answer
+        // the person stopped: it opens none either, and holds no count (the `partial` it repeats reported none).
         EntryBody::Header(_)
         | EntryBody::Command(_)
+        | EntryBody::Cut(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Head(_)
@@ -441,6 +444,7 @@ fn label(entry: &Entry) -> String {
             ToolResult::Interrupted => "interrupted".to_owned(),
         },
         EntryBody::Command(command) => cap(&format!("ran {}", first_line(&command.command))),
+        EntryBody::Cut(cut) => cap(first_line(&cut.answer.text)),
         EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Head(_)

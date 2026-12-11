@@ -6,9 +6,9 @@
 use tongs_core::digest::PrefixDigest;
 use tongs_core::engine::{Answer, Call, CallId, EngineId, ModelName, ServerError, ToolName};
 use tongs_core::entry::{
-    ApproverKind, AssistantEntry, Capability, CommandEnd, CommandEntry, Compaction, Ended,
-    EngineEntry, EngineName, Entry, EntryBody, EnvName, ErrorName, FactEntry, FactSource, Folder,
-    FolderPath, FormatError, HeadEntry, HeadName, HeaderEntry, Kind, Origin, PartialEntry,
+    ApproverKind, AssistantEntry, Capability, CommandEnd, CommandEntry, Compaction, CutEntry,
+    Ended, EngineEntry, EngineName, Entry, EntryBody, EnvName, ErrorName, FactEntry, FactSource,
+    Folder, FolderPath, FormatError, HeadEntry, HeadName, HeaderEntry, Kind, Origin, PartialEntry,
     PolicyEntry, PolicyEvent, RefusedEntry, Sent, StartedEntry, ToolEntry, ToolResult, UserEntry,
     Why,
 };
@@ -87,6 +87,7 @@ fn goldens() -> Vec<(Entry, &'static str)> {
     [
         header_goldens(),
         turn_goldens(),
+        cut_goldens(),
         off_path_goldens(),
         side_goldens(),
     ]
@@ -247,6 +248,43 @@ fn turn_goldens() -> Vec<(Entry, &'static str)> {
         (
             entry(4, Some(3), command(CommandEnd::Cancelled, "half")),
             r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"command","command":"make test","ended":"cancelled","output":"half"}"#,
+        ),
+    ]
+}
+
+/// The answer a person stopped, carried: written before the entry of the prompt that follows the stop.
+fn cut_goldens() -> Vec<(Entry, &'static str)> {
+    vec![
+        (
+            entry(
+                5,
+                Some(4),
+                EntryBody::Cut(CutEntry {
+                    partial: id(6),
+                    answer: Answer {
+                        text: "The sea".into(),
+                        ..Answer::default()
+                    },
+                    calls: 0,
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000005","parent":"00000000000000000000000000000004","at":1765000000000,"kind":"cut","partial":"00000000000000000000000000000006","answer":{"text":"The sea"},"calls":0}"#,
+        ),
+        (
+            entry(
+                5,
+                Some(4),
+                EntryBody::Cut(CutEntry {
+                    partial: id(6),
+                    answer: Answer {
+                        text: "The sea".into(),
+                        reasoning: "think".into(),
+                        ..Answer::default()
+                    },
+                    calls: 1,
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000005","parent":"00000000000000000000000000000004","at":1765000000000,"kind":"cut","partial":"00000000000000000000000000000006","answer":{"text":"The sea","reasoning":"think"},"calls":1}"#,
         ),
     ]
 }

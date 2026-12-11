@@ -57,6 +57,7 @@ use tongs_core::tools::{
     AllPermit, Approver, LocalExecutor, ModeSeat, Protected, Rules, SchemaSubset, ShellConfig,
     ShellEnv, Toolbox,
 };
+use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{Held, Motion, Notify, Theme};
 
@@ -67,6 +68,7 @@ pub(crate) use keys::KEYS;
 pub(crate) use map::{Mapper, Now, Running, under_home};
 pub(crate) use term::is_terminal;
 
+use self::context::Window;
 pub(crate) use self::engines::Basis;
 use self::engines::Engaged;
 use self::resume::{Placement, Resume};
@@ -355,10 +357,12 @@ impl Start {
         servers: &Servers,
         engine: &EngineId,
         tools: Vec<String>,
+        reasoning: ReasoningRule,
     ) -> Result<(Session, restore::Replay, Began), Failure> {
         match self {
             Self::New(project, work) => {
-                let session = new_session(harness, engine, tools, &project, work).await?;
+                let session =
+                    new_session(harness, engine, tools, reasoning, &project, work).await?;
                 Ok((session, restore::Replay::default(), Began::New))
             }
             Self::Reopen(admitted) => {
@@ -374,8 +378,9 @@ impl Start {
     }
 }
 
-/// A new session on `harness` in `work`, listing `tools`, whose header's system text the project file gives: the one way a
-/// session is made, for the chat's first and `/new` and for `tongs run PROMPT`.
+/// A new session on `harness` in `work`, listing `tools`, whose header's system text the project file gives and whose
+/// requests are written under `reasoning` (the engine's entry in the config file says it, and a session keeps the rule it
+/// starts with): the one way a session is made, for the chat's first and `/new` and for `tongs run PROMPT`.
 ///
 /// # Errors
 ///
@@ -384,13 +389,18 @@ pub(crate) async fn new_session(
     harness: &Harness,
     engine: &EngineId,
     tools: Vec<String>,
+    reasoning: ReasoningRule,
     project: &Project,
     work: WorkFolder,
 ) -> Result<Session, Failure> {
     let mut spec = SessionSpec::new()
         .engine(engine.clone())
         .tools(tools)
-        .work(work);
+        .work(work)
+        .wire(WireProfile {
+            reasoning,
+            ..WireProfile::default()
+        });
     if let Some(system) = project.system_text() {
         spec = spec.system(system);
     }
@@ -664,6 +674,8 @@ impl Afloat<'_> {
         signals: &mut Signals,
     ) -> Result<Sitting, Failure> {
         let engine_id = engine.id().clone();
+        // Read once, at the connect that made `engine`: what the server declared of its window.
+        let window = Window::settle(self.engaged.basis.settings.context, engine.context_window());
         let (harness, store, names, asks, mode) = harness_of(
             engine,
             self.engaged.basis.facts.clone(),
@@ -675,12 +687,19 @@ impl Afloat<'_> {
         )?;
         let (session, replay, began) = self
             .start
-            .begin(&harness, servers, &engine_id, names.clone())
+            .begin(
+                &harness,
+                servers,
+                &engine_id,
+                names.clone(),
+                self.engaged.basis.settings.reasoning,
+            )
             .await?;
         let first = session.id();
         let mut notes = notes::wide_folder(&self.work, self.home.as_deref(), mode.as_deref())
             .into_iter()
             .collect::<Vec<_>>();
+        notes.extend(window.note());
         notes.extend(servers.start_rows());
         if !self.args.no_tools {
             notes.extend(servers.rule_rows(&self.engaged.basis.settings.rules, &names));
@@ -715,6 +734,7 @@ impl Afloat<'_> {
                 fixed: runtime::Fixed::of(
                     self.args,
                     &self.engaged.basis.settings,
+                    window,
                     self.root,
                     names,
                 ),

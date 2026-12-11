@@ -2,6 +2,7 @@
 //! Retries (design §6.3): a refusal before any stream is sent again after 1 s and 4 s, or after `Retry-After` capped
 //! at 30 s, on the timer seat (no wall time); a third refusal, any other status, and a stream that began end the run.
 
+use tongs_core::compaction::Relief;
 use tongs_core::engine::{CancellationToken, EngineError};
 use tongs_core::events::{Event, Wait};
 use tongs_core::run::{RunError, SessionSpec, Stop, UserInput};
@@ -137,14 +138,22 @@ async fn a_full_context_is_context_full() {
     ))])
     .await;
     let error = result.unwrap_err();
-    assert!(matches!(&error, RunError::ContextFull { error } if error.message == "refused"));
+    assert!(matches!(&error, RunError::ContextFull { error, .. } if error.message == "refused"));
     assert!(error.to_string().starts_with("context_full: "));
     assert!(rig.timer.slept().is_empty());
     let Some(Event::RunFailed { refusal }) = events.last() else {
         panic!("run_failed last");
     };
     assert_eq!(refusal.name(), Some("context_full"));
-    assert_eq!(refusal.next_step(), Some("compact, or branch earlier"));
+    // RE-PIN 2026-12-11 (tongs130, T2): this session holds one turn and the engine refused it, so a compaction has nothing
+    // before it to summarize (`LastTurnAlone`); the advice named `/compact`-style compaction, which could not succeed. The
+    // next step is the one the path allows. FAIL-first: the old text, "compact, or branch earlier", was this line's value.
+    assert_eq!(
+        refusal.relief(),
+        Some(Relief::Alone),
+        "one turn alone: nothing to summarize"
+    );
+    assert_eq!(refusal.next_step(), Some(Relief::Alone.advice()));
 }
 
 #[tokio::test]

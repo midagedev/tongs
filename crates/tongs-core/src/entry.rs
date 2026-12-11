@@ -16,6 +16,7 @@
 //! | `assistant` | path | [`AssistantEntry`] |
 //! | `tool` | path | [`ToolEntry`] |
 //! | `command` | path | [`CommandEntry`] |
+//! | `cut` | path | [`CutEntry`] |
 //! | `partial` | off-path | [`PartialEntry`] |
 //! | `refused` | off-path | [`RefusedEntry`] |
 //! | `head` | side | [`HeadEntry`] |
@@ -82,6 +83,8 @@ pub enum EntryBody {
     Tool(ToolEntry),
     /// A `command` the person ran themselves, and what came of it.
     Command(CommandEntry),
+    /// A `cut` answer: what the person stopped, carried into the next request.
+    Cut(CutEntry),
     /// A `partial` answer: cancelled or cut.
     Partial(PartialEntry),
     /// A `refused` answer: one tongs could not use.
@@ -108,6 +111,7 @@ impl EntryBody {
             Self::Assistant(_) => Kind::Assistant,
             Self::Tool(_) => Kind::Tool,
             Self::Command(_) => Kind::Command,
+            Self::Cut(_) => Kind::Cut,
             Self::Partial(_) => Kind::Partial,
             Self::Refused(_) => Kind::Refused,
             Self::Head(_) => Kind::Head,
@@ -133,6 +137,8 @@ pub enum Kind {
     Tool,
     /// `command`
     Command,
+    /// `cut`
+    Cut,
     /// `partial`
     Partial,
     /// `refused`
@@ -154,12 +160,13 @@ pub const RESERVED_KINDS: &[&str] = &["job", "item", "cache"];
 
 impl Kind {
     /// Every kind, in the table's order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Header,
         Self::User,
         Self::Assistant,
         Self::Tool,
         Self::Command,
+        Self::Cut,
         Self::Partial,
         Self::Refused,
         Self::Head,
@@ -178,6 +185,7 @@ impl Kind {
             Self::Assistant => "assistant",
             Self::Tool => "tool",
             Self::Command => "command",
+            Self::Cut => "cut",
             Self::Partial => "partial",
             Self::Refused => "refused",
             Self::Head => "head",
@@ -198,7 +206,12 @@ impl Kind {
     #[must_use]
     pub const fn class(self) -> Class {
         match self {
-            Self::Header | Self::User | Self::Assistant | Self::Tool | Self::Command => Class::Path,
+            Self::Header
+            | Self::User
+            | Self::Assistant
+            | Self::Tool
+            | Self::Command
+            | Self::Cut => Class::Path,
             Self::Partial | Self::Refused => Class::OffPath,
             Self::Head | Self::Started | Self::Fact | Self::Policy | Self::Engine => Class::Side,
         }
@@ -568,6 +581,77 @@ pub enum Ended {
         waited: Millis,
     },
 }
+
+/// A `cut` entry: an answer the person stopped, carried into the next request. It is a path entry written by the first
+/// prompt after a `partial` entry that holds a cancelled answer with text, so a person who stops a run and writes on
+/// goes on from what they saw (README, "Stop anywhere"), where without it the answer would be off the path and the model
+/// would read the next message as the first thing said after the question.
+///
+/// It renders as two things, both fixed by this entry alone (design §3.4): an `assistant` message with the text and
+/// the reasoning as they arrived, and a user-side note ([`CutEntry::note`]) that says the person stopped it, which joins
+/// the next user text as a command's note does. The model therefore reads a cut answer as cut, never as a message it
+/// chose to end there.
+///
+/// Tool calls are not carried: a call the stream did not finish has arguments that may not be one JSON object, and a
+/// call on the path needs a `tool` entry for a call that never ran (design §3.3, guarantee 1). The model sees the text
+/// before the call, and the note says a call was begun and not made ([`CutEntry::calls`]). An answer with no text
+/// (cancelled while the model reasoned, or while it began a call) is not carried: its `partial` stays off the path and
+/// the next message is read as it has always been.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CutEntry {
+    /// The `partial` entry this repeats: the same answer, off the path, which the replay and the journal's record of
+    /// requests read. It hangs off this entry's parent.
+    pub partial: EntryId,
+    /// What is carried: the text and the reasoning of the partial answer, and nothing else.
+    pub answer: Answer,
+    /// How many tool calls the answer had begun when it was stopped; none is carried.
+    pub calls: u32,
+}
+
+impl CutEntry {
+    /// What carrying `answer`, the cancelled answer of the `partial` entry `partial`, comes to: its text and reasoning,
+    /// with the number of calls it had begun; `None` when it has no text (blank text counts as none), which is nothing
+    /// to carry.
+    #[must_use]
+    pub fn carrying(partial: EntryId, answer: &Answer) -> Option<Self> {
+        if answer.text.trim().is_empty() {
+            return None;
+        }
+        Some(Self {
+            partial,
+            answer: Answer {
+                text: answer.text.clone(),
+                reasoning: answer.reasoning.clone(),
+                calls: Vec::new(),
+                finish: None,
+            },
+            calls: u32::try_from(answer.calls.len()).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// The user-side note that follows the cut answer: that the person stopped it, and that a call it had begun did not
+    /// run. Deterministic: the same entry gives the same bytes, so a reopened session sends what the live one did.
+    #[must_use]
+    pub fn note(&self) -> String {
+        let mut note = CUT_NOTE.to_owned();
+        if self.calls > 0 {
+            note.push(' ');
+            note.push_str(CUT_CALL_NOTE);
+        }
+        note
+    }
+}
+
+/// What the person tells the model of the answer they stopped.
+// PIN(2026-12-11): design value; first person like a command's note, short, and it says the two things the model cannot
+// read from the text alone: that the end is the person's doing, and that nothing was meant to follow it.
+pub(crate) const CUT_NOTE: &str =
+    "I stopped your last answer before you had finished it; it ends where I stopped it.";
+
+/// What the person tells the model of a call the stopped answer had begun.
+// PIN(2026-12-11): design value; the call is not on the path, so the model is told it did not run.
+pub(crate) const CUT_CALL_NOTE: &str = "A tool call you had begun was cut off and did not run.";
 
 /// A `refused` entry: an answer tongs could not use (an unreadable call), with the engine's error as sent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

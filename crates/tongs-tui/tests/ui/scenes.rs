@@ -135,6 +135,7 @@ fn node(id: u64, parent: Option<u64>, label: &str, turn: u32, reread: u64) -> Tr
         tokens: Some(Tokens(u64::from(turn) * 4_400)),
         price: Price {
             reread: Some(Tokens(reread)),
+            kept: None,
             seconds: (reread > 0).then_some(3),
         },
         prompt: Some(format!("{label}, please")),
@@ -186,6 +187,7 @@ fn session(
         tokens: Some(Tokens(tokens)),
         price: Price {
             reread: Some(Tokens(reread)),
+            kept: None,
             seconds: (reread > 0).then_some(u32::try_from(reread / 2_300).unwrap_or(u32::MAX)),
         },
     }
@@ -528,6 +530,13 @@ pub(crate) fn approval_whole() -> Vec<Msg> {
     s.msgs
 }
 
+// RE-PIN 2026-12-11 (tongs130, T5): the resume card of this scene and of `restored` says both numbers whatever the word
+// (`N tokens kept · re-read up to M`), and its word is `Price::held`'s: warm while the engine keeps at least what it may
+// read again. The snapshots `resume_fork_*` and `restored_*` were written again by hand (no test writes files on the
+// machine the suite runs on): the whole line at 100 and 80 cells, the short word at 40 (`cold · 0 kept · re-read up to
+// 14k`), the word alone at 20 where no pair of numbers fits. Derivation: 2 + 11 + 44 = 57 cells for the long cold line,
+// 2 + 4 + 29 = 35 for the short one. FAIL-first: the card's test and the rule's boundary test were red against the rule
+// they replace (`kept > 0` read `Warm` for 21 kept against 22).
 pub(crate) fn resume_fork() -> Vec<Msg> {
     let mut s = Script::new();
     s.ev(UiEvent::Resumed {
@@ -1315,6 +1324,7 @@ fn demo_tree(step: u8) -> TreeSnapshot {
                     tokens: Some(Tokens(tokens)),
                     price: Price {
                         reread: Some(Tokens(reread)),
+                        kept: None,
                         seconds: (reread > 0)
                             .then(|| u32::try_from(reread.div_ceil(2_300)).unwrap_or(u32::MAX)),
                     },

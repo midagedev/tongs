@@ -239,6 +239,7 @@ fn header_specs(tree: &Tree) -> Vec<(String, Box<RawValue>)> {
             EntryBody::Header(header) => Some(header.tools.clone()),
             EntryBody::User(_)
             | EntryBody::Command(_)
+            | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
             | EntryBody::Partial(_)

@@ -279,6 +279,68 @@ async fn a_journal_of_three_runs_replays_each_closed_once_as_it_ended() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_answer_the_next_message_carried_replays_once_where_it_was_drawn_live() {
+    let dir = Dir::new("carried");
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([Reply::stall("Once upon"), Reply::text("Fine.")])
+        .start()
+        .await
+        .unwrap();
+    let (harness, store, _) = harness(&dir.0, &fake, None).await;
+    let session = harness.new_session(SessionSpec::new()).await.unwrap();
+    let cancel = CancellationToken::new();
+    let stopper = cancel_once_streamed(session.events(), "Once upon", cancel.clone());
+    session
+        .prompt(UserInput::typed("a story"), cancel)
+        .await
+        .unwrap();
+    stopper.await.unwrap();
+    session
+        .prompt(UserInput::typed("go on"), CancellationToken::new())
+        .await
+        .unwrap();
+    let tree = Journal::view(&*store, session.id()).await.unwrap();
+    let kinds: Vec<&str> = tree
+        .entries()
+        .iter()
+        .map(|entry| entry.kind().as_str())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["header", "user", "partial", "cut", "user", "assistant"],
+        "the second message carried the stopped answer"
+    );
+
+    // Predicted from the journal: the story's message, its text once (the cut draws it; the partial it repeats is
+    // skipped), the stop, then the second message and its answer.
+    let drawn: Vec<String> = events_of(&tree)
+        .iter()
+        .filter_map(|event| {
+            if let UiEvent::UserMessage { text } = event {
+                Some(format!("user: {text}"))
+            } else if let UiEvent::TextDelta { text } = event {
+                Some(format!("text: {text}"))
+            } else if let UiEvent::TurnEnded { stop } = event {
+                Some(format!("end: {stop:?}"))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        drawn,
+        [
+            "user: a story",
+            "text: Once upon",
+            "end: Cancelled",
+            "user: go on",
+            "text: Fine.",
+            "end: Done"
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_command_in_a_journal_replays_as_the_shell_rows_it_was_drawn_as_live() {
     let dir = Dir::new("bang");
     let fake = FakeServer::builder(Profile::Slot)

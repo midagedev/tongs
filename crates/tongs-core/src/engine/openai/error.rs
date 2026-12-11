@@ -255,11 +255,11 @@ impl fmt::Display for OpenAiError {
             ),
             Self::StreamError { error, .. } => write!(
                 f,
-                "stream_error: the server failed after the answer began: {error} — the partial answer is kept; resuming sends the same request again"
+                "stream_error: the server failed after the answer began: {error} — the partial answer is kept; `resume_run` (a `resume` line in a script) sends the same request again"
             ),
             Self::StreamCut { why, .. } => write!(
                 f,
-                "stream_cut: {why} — the partial answer is kept; resuming sends the same request again"
+                "stream_cut: {why} — the partial answer is kept; `resume_run` (a `resume` line in a script) sends the same request again"
             ),
             Self::FirstTokenTimeout { waited } => write!(
                 f,

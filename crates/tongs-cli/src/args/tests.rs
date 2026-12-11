@@ -1,7 +1,7 @@
 //! The command line: every accepted shape and every refusal, with the text a person reads.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tongs_core::tools::AllPermit;
 
@@ -1361,8 +1361,10 @@ fn every_command_the_texts_name_is_one_the_parser_reads() {
     }
 }
 
-/// The words of the command every `` `tongs WORD …` `` of `text` names as a next step: what follows `tongs`, up to the
-/// first flag, a placeholder (`COMMAND`, `PROMPT`: all capitals) or the end of what is typed, at most two words.
+/// The command line every `` `tongs WORD …` `` of `text` names as a next step: what follows `tongs`, up to the first
+/// flag, a placeholder (`COMMAND`, `PROMPT`: all capitals) or the end of what is typed, at most two words, and then each
+/// flag the rest of the piece writes, one after another and without their values. A `{}` or `{name}` where the command goes
+/// stands for each command in turn.
 fn advised_commands(text: &str) -> Vec<Vec<String>> {
     let mut found = Vec::new();
     for piece in text.split('`').skip(1).step_by(2) {
@@ -1370,30 +1372,122 @@ fn advised_commands(text: &str) -> Vec<Vec<String>> {
         if words.next() != Some("tongs") {
             continue;
         }
-        let path: Vec<String> = words
+        let rest: Vec<&str> = words.collect();
+        let path: Vec<&str> = rest
+            .iter()
+            .copied()
             .take_while(|word| {
                 !word.starts_with('-')
                     && !word.starts_with(['[', '(', '"'])
                     && !word.chars().all(|c| c.is_ascii_uppercase())
             })
             .take(2)
-            .map(str::to_owned)
             .collect();
-        if !path.is_empty() {
-            found.push(path);
+        let Some((command, after)) = path.split_first() else {
+            continue;
+        };
+        let flags: Vec<&str> = rest
+            .iter()
+            .copied()
+            .filter(|word| word.starts_with('-'))
+            .map(|word| word.split_once('=').map_or(word, |(flag, _)| flag))
+            .collect();
+        // A `{}` or `{name}` where the command goes stands for each command in turn.
+        let commands: Vec<&str> = if command.starts_with('{') {
+            Verb::ALL.iter().map(|verb| verb.word()).collect()
+        } else {
+            vec![command]
+        };
+        for command in commands {
+            let mut line = vec![command.to_owned()];
+            line.extend(after.iter().copied().map(str::to_owned));
+            line.extend(flags.iter().copied().map(str::to_owned));
+            found.push(line);
         }
     }
     found
 }
 
-/// Whether a person can type `path` after `tongs`: the parser does not take its first word for no command and does not
-/// refuse its second as an argument the command has no place for.
-fn typed_after_tongs(path: &[String]) -> bool {
-    let line: Vec<OsString> = path.iter().map(OsString::from).collect();
+/// Whether a person can type `words` after `tongs`: the parser does not take its first word for no command, does not
+/// refuse a later one as an argument the command has no place for, and does not refuse a flag it writes by name.
+fn typed_after_tongs(words: &[String]) -> bool {
+    let line: Vec<OsString> = words.iter().map(OsString::from).collect();
     !matches!(
         parse(&line, Attached::Elsewhere),
-        Err(ArgError::UnknownCommand { .. } | ArgError::UnexpectedArgument { .. })
+        Err(ArgError::UnknownCommand { .. }
+            | ArgError::UnknownFlag { .. }
+            | ArgError::UnexpectedArgument { .. })
     )
+}
+
+/// Every `.rs` file under `dir` that is not test code: not in a `tests` folder, not a `tests.rs`.
+pub(crate) fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|name| name != "tests") {
+                sources(&path, found);
+            }
+        } else if path.extension().is_some_and(|ext| ext == "rs")
+            && path.file_name().is_some_and(|name| name != "tests.rs")
+        {
+            found.push(path);
+        }
+    }
+}
+
+/// The `.rs` files of `tongs-cli` and of `tongs-core` that are not test code ([`sources`]): the words the walks read.
+pub(crate) fn sources_of_the_crates() -> Vec<PathBuf> {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut found = Vec::new();
+    sources(&here.join("src"), &mut found);
+    sources(&here.join("../tongs-core/src"), &mut found);
+    found
+}
+
+/// The text of every string literal in `source` (escapes left as written, a `\` line continuation joined), skipping
+/// comment lines and everything from a file's `#[cfg(test)] mod tests`.
+pub(crate) fn literals(source: &str) -> Vec<String> {
+    let live = source
+        .split_once("#[cfg(test)]\nmod tests")
+        .map_or(source, |(live, _)| live);
+    let code: String = live
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    let mut found = Vec::new();
+    let mut chars = code.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut text = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => match chars.next() {
+                    // A continuation: the line break and the next line's indent are not part of the text.
+                    Some('\n') => {
+                        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                            chars.next();
+                        }
+                    }
+                    Some(other) => {
+                        text.push('\\');
+                        text.push(other);
+                    }
+                    None => break,
+                },
+                other => text.push(other),
+            }
+        }
+        found.push(text);
+    }
+    found
 }
 
 #[test]
@@ -1443,17 +1537,46 @@ fn the_advice_of_the_cli_s_refusals_names_only_commands_that_exist() {
     ]);
     let mut named = 0_usize;
     for text in &texts {
-        for path in advised_commands(text) {
+        for line in advised_commands(text) {
             named += 1;
             assert!(
-                typed_after_tongs(&path),
+                typed_after_tongs(&line),
                 "`tongs {}` is not a command, and this text sends a person to it: {text}",
-                path.join(" ")
+                line.join(" ")
             );
         }
     }
     assert!(
         named >= 8,
         "the walk found {named} commands: the texts or the walk changed so that it reads nothing"
+    );
+
+    // 2026-12-11 (tongs140): the sources' own words too, the cases the branch `fix` walked with a reader of its own
+    // (tongs130's T4): every string literal of the two crates that is not test code, read by the same rules.
+    let files = sources_of_the_crates();
+    assert!(
+        files.len() > 100,
+        "the walk found the sources: {}",
+        files.len()
+    );
+    let mut from_sources = 0_usize;
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap_or_default();
+        for text in literals(&source) {
+            for line in advised_commands(&text) {
+                from_sources += 1;
+                assert!(
+                    typed_after_tongs(&line),
+                    "`tongs {}` is not a command, and this text sends a person to it: {text} ({})",
+                    line.join(" "),
+                    file.display()
+                );
+            }
+        }
+    }
+    assert!(
+        from_sources > 10,
+        "the walk read {from_sources} command lines from the sources: the texts or the walk changed so that it reads \
+         nothing"
     );
 }

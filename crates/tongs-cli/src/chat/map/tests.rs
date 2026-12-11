@@ -1312,11 +1312,53 @@ fn a_compaction_that_kept_an_unfinished_turn_says_so_in_its_event() {
     );
 }
 
+// RE-PIN 2026-12-11 (tongs130, T2): the chat's words for a refusal as too long follow the refusal's typed [`Relief`], not its
+// name. The report's session sent another message after `context_full` and was told `/compact` again, which then failed
+// with `summary_too_long`: the old words were chosen by the name alone. FAIL-first: the `Alone` row below read `/compact
+// summarizes the turns before this one; ...` before the fix.
 #[test]
-fn a_full_context_names_compact_for_what_it_does_and_the_ways_out_when_it_cannot_help_in_the_chat()
-{
+fn a_full_context_names_the_way_out_its_relief_allows_and_never_compact_when_it_has_nothing_to_summarize()
+ {
+    use tongs_core::compaction::Relief;
+    use tongs_core::run::RunError;
+    let refused = |relief| {
+        let error = RunError::ContextFull {
+            error: ServerError {
+                kind: Some("exceed_context_size_error".to_owned()),
+                code: None,
+                message: "9000 > 8192".to_owned(),
+            },
+            relief,
+        };
+        let mut mapper = Mapper::new(None);
+        map(
+            &mut mapper,
+            &Event::RunFailed {
+                refusal: Refusal::of_run(&error),
+            },
+        )
+    };
+    let reason =
+        "context_full: the engine refused the request as too long for its context: 9000 > 8192";
+    assert_eq!(
+        refused(Relief::Compact),
+        [refusal(
+            reason,
+            "/compact summarizes the turns before this one; or branch earlier (/tree), or start /new"
+        )],
+        "a compaction has turns to summarize: `/compact` is named for what it does, with the others beside it"
+    );
+    assert_eq!(
+        refused(Relief::Alone),
+        [refusal(
+            reason,
+            "this turn does not fit with anything before it: branch earlier (/tree), start /new, or serve the model with a larger context"
+        )],
+        "nothing to summarize: `/compact` is not among the ways, as it would be refused by name"
+    );
+    // A refusal read back from text (no state to read) keeps the core's own words, which name no command that is not there.
     let mut mapper = Mapper::new(None);
-    let rows = map(
+    let text_only = map(
         &mut mapper,
         &Event::RunFailed {
             refusal: Refusal::of(
@@ -1325,12 +1367,48 @@ fn a_full_context_names_compact_for_what_it_does_and_the_ways_out_when_it_cannot
         },
     );
     assert_eq!(
-        rows,
-        [refusal(
-            "context_full: the engine refused the request as too long for its context: 9000 > 8192",
-            "/compact summarizes the turns before this one; or branch earlier, or start /new"
-        )],
-        "the chat has the commands the core's words (which serve `tongs run` too) cannot name; `/compact` is named for what it \
-         does, since a turn that does not fit alone has nothing before it to summarize, and `/new` and branching are the ways out then"
+        text_only,
+        [refusal(reason, "compact, or branch earlier")],
+        "no relief, no guess from the name"
     );
+}
+
+#[test]
+fn a_request_that_did_not_finish_names_what_the_chat_has_to_ask_again_and_not_the_calls_it_lacks() {
+    use tongs_core::engine::EngineError;
+    let said = |error: &EngineError| {
+        let mut mapper = Mapper::new(None);
+        map(
+            &mut mapper,
+            &Event::RunFailed {
+                refusal: Refusal::of(error),
+            },
+        )
+    };
+    let partial = || Box::<tongs_core::engine::Answer>::default();
+    for error in [
+        EngineError::StreamCut { partial: partial() },
+        EngineError::FirstTokenTimeout {
+            waited: Millis::new(30_000),
+        },
+        EngineError::Cancelled { partial: partial() },
+        EngineError::StreamError {
+            error: ServerError {
+                kind: None,
+                code: None,
+                message: "boom".to_owned(),
+            },
+            partial: partial(),
+        },
+    ] {
+        let rows = said(&error);
+        let [UiEvent::Refusal { next_step, .. }] = rows.as_slice() else {
+            panic!("one refusal row: {rows:?}");
+        };
+        assert_eq!(
+            next_step,
+            "send a message to ask again (the unanswered one goes with it), or start /new",
+            "{error}: the chat has no `resume`; a message is how it asks again"
+        );
+    }
 }

@@ -1,6 +1,7 @@
 //! The run's errors (R3): a configuration a harness refuses, a session that cannot be made or opened, a run that
 //! failed or was refused. Each `Display` is `<name>: <what> — <next step>` (design §12).
 
+use crate::compaction::Relief;
 use crate::engine::{EngineError, EngineId, ServerError};
 use crate::entry::{CommandEntry, HeadName, Kind, NameError};
 use crate::ids::{EntryId, SessionId};
@@ -235,14 +236,18 @@ pub enum RunError {
     )]
     SummaryCut,
     /// The engine refused the request as longer than its context (an `Http` 400 of type
-    /// `exceed_context_size_error`).
+    /// `exceed_context_size_error`). The next step is what the path allows ([`Relief`]): a compaction where there is
+    /// something an answered request held to summarize, and otherwise only the ways that do not compact.
     #[error(
-        "context_full: the engine refused the request as too long for its context: {} — compact, or branch earlier",
-        error.message
+        "context_full: the engine refused the request as too long for its context: {} — {}",
+        error.message,
+        relief.advice()
     )]
     ContextFull {
         /// The engine's error, as sent.
         error: ServerError,
+        /// What can follow, by the path the request was sent from.
+        relief: Relief,
     },
     /// The engine could not read the model's call, twice (design §6.3; from M2a).
     #[error("unreadable: the engine could not read the model's call: {} — try another model", error.message)]
@@ -339,6 +344,18 @@ pub enum CommandError {
         /// Why it was not written.
         error: JournalError,
     },
+}
+
+impl RunError {
+    /// What can follow a refusal as too long, when this is one ([`Relief`]); `None` for every other error.
+    #[must_use]
+    pub const fn relief(&self) -> Option<Relief> {
+        if let Self::ContextFull { relief, .. } = self {
+            Some(*relief)
+        } else {
+            None
+        }
+    }
 }
 
 #[cfg(test)]

@@ -3570,6 +3570,7 @@ mod tests {
             tokens: Some(Tokens(tokens)),
             price: Price {
                 reread: Some(Tokens(if id == 1 { 0 } else { 2_000 })),
+                kept: None,
                 seconds: None,
             },
             prompt: Some(format!("{label} please")),

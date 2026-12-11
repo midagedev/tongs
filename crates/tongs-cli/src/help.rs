@@ -35,6 +35,13 @@ pub(crate) const REUSE_FORMS: [(&str, &str); 5] = [
     ),
 ];
 
+/// Which form each server of the two measured wants, said under the forms: on both a request's
+/// verdict was `met` with it. What `--exclusive` changes is the verdict of a request below its
+/// floor (`missed`, or `displaced` when the engine named a cause; never `unknown`); with no
+/// `--reuse`, a request that reports counts is `no_floor` and one that reports none `not_reported`
+/// (`outcome::floor`).
+const REUSE_SERVERS: &str = "llama-server and bloomery-serve both want --reuse live-append:1 with --exclusive (a request below its\nfloor is then never unknown); another server wants the form its documentation says, and with none given a request\nthat reports counts is no_floor.\n";
+
 /// The columns of the outcome line, as `--help` explains them.
 const LINE_FIELDS: [(&str, &str); 6] = [
     ("turn", "the line's number in the session, from 1"),
@@ -276,6 +283,7 @@ pub(crate) fn run(version: &str) -> String {
         .map(|(form, text)| ((*form).to_owned(), (*text).to_owned()))
         .collect();
     columns(&mut out, "  ", &rows);
+    out.push_str(REUSE_SERVERS);
 
     out.push_str("\nstdout: one line a model turn, space-separated: turn prompt cached reread floor verdict end\n");
     let rows: Vec<(String, String)> = LINE_FIELDS

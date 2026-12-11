@@ -35,7 +35,11 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "
 # themselves, so order, symlink policy and counts stay tongs's own (design §7.1).
 ignore = { version = "0.4", default-features = false }
 # regex: MIT OR Apache-2.0. The `grep` tool's patterns; linear-time matching, so a model's pattern cannot stall a run.
-regex = { version = "1", default-features = false, features = ["perf", "std", "unicode"] }
+# No `perf` feature: the matching engines' own (regex-automata's hybrid, one-pass, backtrack and literal ones) are on
+# through `ignore` and `globset` whatever is written here, and the `regex` crate's own reach only `Regex::replace`'s
+# `$` scan (`find_byte`), which tongs never calls (docs/size.md, checked with `cargo tree -e features`: the same
+# regex-automata features and the same `Cargo.lock` either way).
+regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 # tokio-util: MIT. `CancellationToken`, the token every `run` takes (design §4.1, §6.2).
 tokio-util = { version = "0.7", default-features = false }
 # hyper-rustls: Apache-2.0 OR ISC OR MIT. The `https` connector over rustls; ring and the platform verifier only, so no

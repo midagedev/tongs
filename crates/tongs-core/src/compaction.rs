@@ -159,17 +159,43 @@ impl Cut {
     }
 }
 
-/// Where the compaction of `path` (root first) cuts: before the start of its last turn, finished or not. [`NoCut`] when
-/// the projection holds fewer than two turns, so nothing earlier than the kept turn would be summarized.
+/// Where the compaction of `path` (root first) cuts: before the start of its last turn, finished or not, or earlier when
+/// the path holds results the engine has not read in an answered request (see below). [`NoCut`] when the projection holds
+/// fewer than two turns, so nothing earlier than the kept turn would be summarized.
 ///
 /// The turns counted are the ones the projection sends: from the last compaction's `tail_start`, else from the root.
 ///
+/// # What the summary request may hold
+///
+/// The summary request is the projection before the kept turn, and the engine has answered a request holding every entry
+/// up to its last answer. The results of the calls that answer made, and every message after them, have not been read in
+/// an answered request: a run the engine refused as too long ends there, with a result too large for the context, and a
+/// message sent after it opens a turn of its own. A kept turn that began at that message would leave the refused loop in
+/// the summary request, which the engine would refuse for the same reason (`summary_too_long`, while the refusal
+/// advised `/compact`). So the kept span starts at the turn that holds the first result after the last answer when that
+/// turn is before the last one: the summary holds only what an answered request held.
+///
 /// # Errors
 ///
-/// [`NoCut::Short`] with no turn, or one that ended on its answer; [`NoCut::AloneUnfinished`] with one that did not.
+/// [`NoCut::Short`] with no turn, or one that ended on its answer; [`NoCut::AloneUnfinished`] with one that did not, or
+/// whose earlier turns are all the unread ones.
 pub fn cut(path: &[Arc<Entry>]) -> Result<Cut, NoCut> {
-    let starts = turn_starts(path, floor(path), path.len());
-    let (Some((&last, earlier)), Some(kept)) = (starts.split_last(), kept_by(path)) else {
+    let from = floor(path);
+    let starts = turn_starts(path, from, path.len());
+    let Some(kept) = kept_by(path) else {
+        return Err(NoCut::Short);
+    };
+    // How many turn starts are before the kept turn: all but the last, or fewer where a result was never read.
+    let before = match first_unread_result(path, from) {
+        Some(unread) => starts
+            .iter()
+            .take_while(|&&start| start <= unread)
+            .count()
+            .saturating_sub(1),
+        None => starts.len().saturating_sub(1),
+    }
+    .min(starts.len().saturating_sub(1));
+    let (Some(&tail), Some(earlier)) = (starts.get(before), starts.get(..before)) else {
         return Err(NoCut::Short);
     };
     if earlier.is_empty() {
@@ -178,7 +204,7 @@ pub fn cut(path: &[Arc<Entry>]) -> Result<Cut, NoCut> {
             Kept::Answered => NoCut::Short,
         });
     }
-    let Some(tail_start) = path.get(last).map(|entry| entry.id) else {
+    let Some(tail_start) = path.get(tail).map(|entry| entry.id) else {
         return Err(NoCut::Short);
     };
     Ok(Cut {
@@ -186,6 +212,52 @@ pub fn cut(path: &[Arc<Entry>]) -> Result<Cut, NoCut> {
         summarized: u32::try_from(earlier.len()).unwrap_or(u32::MAX),
         kept,
     })
+}
+
+/// The index in `path` of the first `tool` entry after the last answer (an `assistant` entry) at or after `from`: a
+/// result no answered request held. `None` when the last answer is the path's last entry, or no result follows it.
+fn first_unread_result(path: &[Arc<Entry>], from: usize) -> Option<usize> {
+    let answer = path
+        .iter()
+        .rposition(|entry| matches!(entry.body, EntryBody::Assistant(_)))
+        .filter(|&answer| answer >= from)?;
+    path.iter()
+        .enumerate()
+        .skip(answer + 1)
+        .find_map(|(at, entry)| matches!(entry.body, EntryBody::Tool(_)).then_some(at))
+}
+
+/// What a refusal of a request as too long for the context leaves the person to do, by what the path allows: the one
+/// way out the advice may name, derived from [`cut`] and not guessed from the refusal's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Relief {
+    /// A compaction has turns to summarize that an answered request held: `/compact` can succeed.
+    Compact,
+    /// A compaction has nothing to summarize (the last turn, and with it every turn that holds an unread result, is all
+    /// there is): only another turn to branch from, a new session or a larger context can succeed.
+    Alone,
+}
+
+impl Relief {
+    /// The next step the core's own refusal names for it (the chat has words of its own, with its commands).
+    #[must_use]
+    pub const fn advice(self) -> &'static str {
+        match self {
+            Self::Compact => "compact, or branch earlier",
+            Self::Alone => {
+                "a compaction has nothing before this turn to summarize: branch from an earlier turn, start a new session, or serve the model with a larger context"
+            }
+        }
+    }
+
+    /// What the path allows now.
+    #[must_use]
+    pub fn of(path: &[Arc<Entry>]) -> Self {
+        match cut(path) {
+            Ok(_) => Self::Compact,
+            Err(NoCut::Short | NoCut::AloneUnfinished) => Self::Alone,
+        }
+    }
 }
 
 /// What a compaction header stands for.
@@ -226,7 +298,10 @@ pub fn covered(path: &[Arc<Entry>], at: usize) -> Option<Covered> {
 fn kept_by(path: &[Arc<Entry>]) -> Option<Kept> {
     path.iter().rev().find_map(|entry| match &entry.body {
         EntryBody::Assistant(answer) if answer.answer.calls.is_empty() => Some(Kept::Answered),
-        EntryBody::Assistant(_) | EntryBody::User(_) | EntryBody::Tool(_) => Some(Kept::Unfinished),
+        // A cut answer is the person's stop, not an answer: the turn it ends is unfinished as one the person stopped is.
+        EntryBody::Assistant(_) | EntryBody::User(_) | EntryBody::Tool(_) | EntryBody::Cut(_) => {
+            Some(Kept::Unfinished)
+        }
         EntryBody::Header(_)
         | EntryBody::Command(_)
         | EntryBody::Partial(_)
@@ -259,6 +334,7 @@ fn floor(path: &[Arc<Entry>]) -> usize {
             },
             EntryBody::User(_)
             | EntryBody::Command(_)
+            | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
             | EntryBody::Partial(_)
@@ -288,6 +364,7 @@ fn turn_starts(path: &[Arc<Entry>], from: usize, to: usize) -> Vec<usize> {
             }
             EntryBody::Header(_)
             | EntryBody::Command(_)
+            | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
             | EntryBody::Partial(_)

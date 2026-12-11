@@ -31,7 +31,7 @@ pub use approval::{
     ApprovalRequest, Approver, Bar, Decision, DenyAll, Judgment, ReadPolicy, Scripted,
 };
 pub use cx::{FileLimits, ShellConfig, ShellEnv, ToolCx};
-pub use error::ToolError;
+pub use error::{Near, ToolError};
 pub use files::{
     EditTool, GrepTool, ListTool, MoveTool, Reach, ReadTool, WalkBounds, WorkFiles, WriteTool,
     list_work_files,

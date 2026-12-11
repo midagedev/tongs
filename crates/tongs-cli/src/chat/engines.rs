@@ -28,13 +28,14 @@ use tongs_core::journal::Journal;
 use tongs_core::mcp::ListedText;
 use tongs_core::run::{Harness, RunError, Session, Unrecorded};
 use tongs_core::store::Store;
+use tongs_core::wire::ReasoningRule;
 use tongs_tui::is_terminal_hazard;
 
-use super::context::Context;
+use super::context::{Context, Window};
 use super::served_by;
 use crate::app::{Env, engine_config};
 use crate::args::ChatArgs;
-use crate::config::{self, Flags, Resolved};
+use crate::config::{self, CompactAt, Flags, Resolved};
 use crate::failure::Failure;
 use crate::state_dir::Os;
 
@@ -514,9 +515,13 @@ struct Prepared {
     config: OpenAiConfig,
     /// The address, for the header's name of what serves (a server that declares no backend is named by its host).
     endpoint: String,
-    /// What the file says of the engine's context window and when to compact: the window is the engine's own, so a move
-    /// brings its own with it.
-    context: Context,
+    /// What the file says of the engine's context window: the window is the engine's own, so a move brings its own with
+    /// it, settled with what the server declares when the move connects.
+    window: Option<u64>,
+    /// When to compact, as the engine's entry says.
+    compact_at: CompactAt,
+    /// Whether a new session on the engine sends reasoning back.
+    reasoning: ReasoningRule,
 }
 
 /// The engines of the config file, each ready to connect to or the refusal that says why it is not. An engine whose
@@ -541,7 +546,9 @@ impl Prepared {
             facts: basis.facts.clone(),
             config: basis.config.clone(),
             endpoint: basis.endpoint.clone(),
-            context: Context::of(basis.settings.context, basis.settings.compact_at),
+            window: basis.settings.context,
+            compact_at: basis.settings.compact_at,
+            reasoning: basis.settings.reasoning,
         }
     }
 }
@@ -598,9 +605,13 @@ pub(crate) struct Moved {
     pub(crate) engine: EngineId,
     /// What the header names as serving: the backend, or the address's host when the server declares none.
     pub(crate) served_by: String,
-    /// The engine's context window and compaction share, as its entry in the config file says them (armed: a move is
-    /// another engine's history of answers).
+    /// The engine's context window (its entry's, or the server's) and compaction share (armed: a move is another
+    /// engine's history of answers).
     pub(crate) context: Context,
+    /// The row that says where the window came from, when it is the server's or differs from the file's.
+    pub(crate) note: Option<String>,
+    /// Whether a new session on it sends reasoning back, as its entry in the config file says.
+    pub(crate) reasoning: ReasoningRule,
 }
 
 /// Why a move did not happen: each is one refusal, named, with its next step and the engine the chat stays on.
@@ -694,6 +705,7 @@ pub(crate) async fn switch(
         }
     };
     let id = engine.id().clone();
+    let window = Window::settle(prepared.window, engine.context_window());
     let held: Arc<dyn Engine> = Arc::new(engine);
     harness.adopt(held, prepared.facts.clone());
     let on = EngineEntry {
@@ -709,7 +721,9 @@ pub(crate) async fn switch(
         Ok(()) => Connected::Moved(Moved {
             name: name.to_owned(),
             served_by: served_by(&id.backend, &prepared.endpoint),
-            context: prepared.context,
+            context: Context::of(window.tokens(), prepared.compact_at),
+            note: window.note(),
+            reasoning: prepared.reasoning,
             engine: id,
         }),
         Err(error) => failed(Why::Session {

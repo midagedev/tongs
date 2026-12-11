@@ -349,6 +349,7 @@ fn run_failures() -> Vec<(Failure, Exit)> {
                 at: line(2),
                 error: RunError::ContextFull {
                     error: server_error(),
+                    relief: tongs_core::compaction::Relief::Compact,
                 },
             }),
             Exit::BadScript,

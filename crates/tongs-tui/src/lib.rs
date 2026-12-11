@@ -140,6 +140,7 @@ pub use permission::ApprovalMode;
 pub use plain::tool_row;
 pub use present::{Frame, Presenter};
 pub use settle::SETTLE_MS;
+pub use slash::words as slash_words;
 pub use state::{Config, State, Ticked, commit, reduce, reduce_at};
 pub use status::Motion;
 pub use style::{Attrs, Color, Depth, Palette, Role, Style, Theme};

@@ -26,6 +26,7 @@ use tongs_core::facts::{EngineFacts, Tenancy};
 use tongs_core::ids::RandomIds;
 use tongs_core::run::{Harness, HarnessConfig, SessionSpec};
 use tongs_core::store::{DirStore, Holder};
+use tongs_core::wire::WireProfile;
 
 use self::current::Current;
 use self::input::{Input, Prompt};
@@ -328,7 +329,10 @@ fn run(
         )
         .map_err(Failure::Config)?;
         // No tools are listed, so the folder grants nothing: it is what the journal records the session as started in.
-        let mut spec = SessionSpec::new().engine(id);
+        let mut spec = SessionSpec::new().engine(id).wire(WireProfile {
+            reasoning: settings.reasoning,
+            ..WireProfile::default()
+        });
         if let Some(work) = work {
             spec = spec.work(work);
         }

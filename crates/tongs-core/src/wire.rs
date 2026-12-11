@@ -87,6 +87,27 @@ pub enum ReasoningRule {
     Drop,
 }
 
+impl ReasoningRule {
+    /// The rule a word names: `send` or `drop`, the words a header and a config file spell it with.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "send" => Some(Self::Send),
+            "drop" => Some(Self::Drop),
+            _ => None,
+        }
+    }
+
+    /// The word the rule is spelled with.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Send => "send",
+            Self::Drop => "drop",
+        }
+    }
+}
+
 /// The wire version and reasoning rule a header fixes for its series.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

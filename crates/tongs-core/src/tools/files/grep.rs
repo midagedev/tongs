@@ -72,6 +72,37 @@ fn why(error: &regex::Error) -> String {
     }
 }
 
+/// How far the matches have come against the list's room and the counting bound.
+#[derive(Clone, Copy)]
+enum Count {
+    /// The list has room: every match so far is in it.
+    Listing,
+    /// The list is full: `beyond` more matches were counted and not listed.
+    Beyond(usize),
+    /// Counting reached its bound with `beyond` more matches than the list holds; there may be more.
+    Bounded(usize),
+}
+
+impl Count {
+    /// The count after one more match that the full list cannot hold, against `room` (the bound less the list).
+    const fn then(self, room: usize) -> Self {
+        let beyond = match self {
+            Self::Listing => 1,
+            Self::Beyond(beyond) | Self::Bounded(beyond) => beyond.saturating_add(1),
+        };
+        if beyond >= room {
+            Self::Bounded(beyond)
+        } else {
+            Self::Beyond(beyond)
+        }
+    }
+
+    /// Whether the walk can end: counting reached its bound.
+    const fn done(self) -> bool {
+        matches!(self, Self::Bounded(_))
+    }
+}
+
 /// What the search skipped, for the footer.
 #[derive(Default)]
 struct Skipped {
@@ -158,7 +189,7 @@ struct Search<'a> {
     hits: Vec<String>,
     files_with_hits: usize,
     skipped: Skipped,
-    full: bool,
+    count: Count,
     /// An error that ended the walk early; the walk's callback cannot return one.
     failure: Option<ToolError>,
 }
@@ -181,7 +212,7 @@ impl<'a> Search<'a> {
             hits: Vec::new(),
             files_with_hits: 0,
             skipped: Skipped::default(),
-            full: false,
+            count: Count::Listing,
             failure: None,
         }
     }
@@ -246,8 +277,17 @@ impl<'a> Search<'a> {
                 continue;
             }
             if self.hits.len() >= self.limits.grep_matches {
-                self.full = true;
-                break;
+                // The list is full: the line is counted, not listed, until the count's bound.
+                let room = self
+                    .limits
+                    .grep_count
+                    .saturating_sub(self.hits.len())
+                    .max(1);
+                self.count = self.count.then(room);
+                if self.count.done() {
+                    break;
+                }
+                continue;
             }
             let shown_line = prefix_within(line, max_line);
             let cut = if shown_line.len() < line.len() {
@@ -261,7 +301,7 @@ impl<'a> Search<'a> {
         if self.hits.len() > before {
             self.files_with_hits += 1;
         }
-        Ok(if self.full {
+        Ok(if self.count.done() {
             Flow::Stop
         } else {
             Flow::Continue
@@ -311,14 +351,25 @@ fn report(pattern: &str, base: &str, search: &Search<'_>, ignored: usize) -> Str
         out.push_str(hit);
         out.push('\n');
     }
-    if search.full {
-        push_fmt(
+    let listed = hits.len();
+    match search.count {
+        Count::Listing => {}
+        Count::Beyond(beyond) => push_fmt(
             &mut out,
             format_args!(
-                "[stopped after {} matches; narrow the pattern or the path to see the rest]\n",
-                search.limits.grep_matches
+                "[{listed} of {} matches shown; narrow the pattern or the path to see the rest]\n",
+                listed.saturating_add(beyond)
             ),
-        );
+        ),
+        Count::Bounded(beyond) => {
+            let bound = listed.saturating_add(beyond);
+            push_fmt(
+                &mut out,
+                format_args!(
+                    "[{listed} of at least {bound} matches shown (counting stops at {bound}); narrow the pattern or the path to see the rest]\n"
+                ),
+            );
+        }
     }
     let skipped = &search.skipped;
     let mut left: Vec<String> = Vec::new();

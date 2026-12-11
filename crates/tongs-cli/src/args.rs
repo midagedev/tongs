@@ -1361,4 +1361,4 @@ fn help_of(rest: &[OsString], count: usize) -> Result<Command, ArgError> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

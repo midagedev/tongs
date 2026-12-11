@@ -50,6 +50,7 @@ use tongs_core::ids::RandomIds;
 use tongs_core::run::{Harness, HarnessConfig, Limits, RunEnd, RunError, Session, Stop, UserInput};
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{AllPermit, ApprovalMode, Reopened};
+use tongs_core::wire::ReasoningRule;
 use tongs_tui::{ToolOutcome, UiEvent};
 
 pub(crate) use self::report::RESULT;
@@ -502,8 +503,16 @@ impl Afloat<'_> {
             notes.extend(servers.rule_rows(&self.basis.settings.rules, &names));
         }
         let placed = Placed::started(self.basis, engine_id.clone());
-        let session =
-            open_session(&harness, &engine_id, names, self.start, servers, &mut notes).await?;
+        let session = open_session(
+            &harness,
+            &engine_id,
+            names,
+            self.basis.settings.reasoning,
+            self.start,
+            servers,
+            &mut notes,
+        )
+        .await?;
         let id = session.id();
         let mut driver = Driver {
             events: session.events(),
@@ -592,9 +601,9 @@ impl Afloat<'_> {
     }
 }
 
-/// The session the run goes on in: a new one, with the tools' names the harness listed, or the saved one `-c` or
-/// `--session` named, reopened with the folder it was admitted for; what the servers say of a reopened session's tools goes
-/// to `notes`.
+/// The session the run goes on in: a new one, with the tools' names the harness listed and its requests written under
+/// `reasoning`, or the saved one `-c` or `--session` named, reopened with the folder it was admitted for; what the servers
+/// say of a reopened session's tools goes to `notes`.
 ///
 /// # Errors
 ///
@@ -603,13 +612,14 @@ async fn open_session(
     harness: &Harness,
     engine_id: &EngineId,
     names: Vec<String>,
+    reasoning: ReasoningRule,
     start: Start,
     servers: &Servers,
     notes: &mut Vec<String>,
 ) -> Result<Session, Failure> {
     match start {
         Start::New(project, work) => {
-            chat::new_session(harness, engine_id, names, &project, work).await
+            chat::new_session(harness, engine_id, names, reasoning, &project, work).await
         }
         Start::Reopen(admitted) => {
             let session = harness
