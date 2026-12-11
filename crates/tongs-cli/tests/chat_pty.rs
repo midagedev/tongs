@@ -6281,7 +6281,10 @@ fn a_shell_line_writes_outside_the_work_folder_and_the_models_call_in_the_same_c
         return Ok(());
     }
     let dir = Tmp::new("bang-sandbox")?;
-    // The work folder is `<dir>/work`: both files go to `<dir>`, beside it.
+    // The work folder is `<dir>/work`: both files go to `<dir>`, beside it. The person's line names its file from the work
+    // folder (`../person.txt`, where a `!` line runs): the composer shows a typed line whole only while it fits the
+    // terminal's 80 columns, and the absolute path of a temp folder does not on macOS (2026-12-12, tongs153: the CI run's
+    // line was 109 characters, wrapped on the screen), so the wait for the line never saw it. The model's call is not typed.
     let (person, model) = (dir.0.join("person.txt"), dir.0.join("model.txt"));
     let (_runtime, server) = fake(vec![
         Reply::tool_call(ToolCallReply::new(
@@ -6301,7 +6304,7 @@ fn a_shell_line_writes_outside_the_work_folder_and_the_models_call_in_the_same_c
         },
     )?;
     chat.expect("send")?;
-    chat.command(&format!("!echo person > '{}'", person.display()))?;
+    chat.command("!echo person > ../person.txt")?;
     chat.expect("\u{2713} exit 0")?;
     assert_eq!(
         fs::read_to_string(&person)?,
