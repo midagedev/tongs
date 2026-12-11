@@ -48,6 +48,15 @@ const STDERR_TAIL: usize = 1024;
 // PIN(2026-12-10): design value; a process that closed its output is exiting, and its stderr closes with it.
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
+/// How a server stood when the first step of its end was over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::mcp) enum AfterClose {
+    /// It exited: there is nothing left to end.
+    Gone,
+    /// It was still running when the wait for it ran out.
+    Running,
+}
+
 /// What the writer task takes.
 enum Outgoing {
     /// One message, with its newline.
@@ -409,13 +418,15 @@ impl Connection {
         })
     }
 
-    /// The first step of ending the server the way MCP's stdio transport asks: close its input and wait `grace` for it
-    /// to exit. From the start every call fails with [`McpError::Closed`]. Whether the server is gone.
+    /// The first step of ending the server the way MCP's stdio transport asks: close its input and wait for it to exit.
+    /// From the start every call fails with [`McpError::Closed`]. Each of the two waits is bounded by `grace`: the
+    /// close notice's room in the writer's queue (the queue holds 64 lines, so it is a wait only when the server has
+    /// stopped reading its input with its queue full), then the server's exit. How the server stood after them.
     ///
     /// # Cancel safety
     ///
     /// Dropped part way, the server may still be winding down; dropping the connection kills its group.
-    pub(super) async fn close_input(&self, grace: Duration) -> bool {
+    pub(super) async fn close_input(&self, grace: Duration) -> AfterClose {
         // A link that died already keeps its reason; a shutdown only stops the process.
         self.shared.close(McpError::Closed {
             server: self.shared.server.clone(),
@@ -424,11 +435,14 @@ impl Connection {
         timeout(grace, self.outgoing.send(Outgoing::Close))
             .await
             .ok();
-        timeout(grace, self.shared.until_gone()).await.is_ok()
+        match timeout(grace, self.shared.until_gone()).await {
+            Ok(()) => AfterClose::Gone,
+            Err(_) => AfterClose::Running,
+        }
     }
 
     /// The rest of the end, for a server that did not exit when its input was closed: terminate its group, wait `grace`
-    /// again, then kill it.
+    /// again, then kill it. A third and last wait of at most `grace`; the kill is not waited for.
     ///
     /// # Cancel safety
     ///

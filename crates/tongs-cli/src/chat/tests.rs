@@ -94,3 +94,155 @@ fn a_header_too_large_for_a_store_is_the_chats_own_refusal_and_no_other_session_
         "any other failure is the session's, as before"
     );
 }
+
+// ---- What a chat's exit is once its servers are ended: `settled`, one test for each row of its table ------------------
+//
+// The inputs are the loop's own end (a chat error, a signal's exit, or a quit), how ending the servers went (finished, or
+// cut by a signal) and whether the lines the chat writes on the way out could be written. No pty test drives the chat's
+// error end, so the rule is pinned here, on the function that settles it.
+
+mod settling {
+    use std::io;
+
+    use super::super::{ChatError, settled};
+    use crate::exit::Exit;
+    use crate::failure::Failure;
+    use crate::mcp::Shutdown;
+
+    /// A chat that ended with an error: its terminal could not be read.
+    fn broken() -> Result<Exit, ChatError> {
+        Err(ChatError::Input(io::Error::other("the terminal went away")))
+    }
+
+    /// A line that could not be written.
+    fn refused() -> io::Result<()> {
+        Err(io::Error::other("the terminal refused the line"))
+    }
+
+    /// The exit and name of what `settled` made of its inputs: `Ok(exit)`, or the failure's own exit and its kind.
+    fn outcome(result: Result<Exit, Failure>) -> Result<Exit, (Exit, &'static str)> {
+        result.map_err(|failure| {
+            let kind = if matches!(failure, Failure::Chat(ChatError::Input(_))) {
+                "the chat's own error"
+            } else if matches!(failure, Failure::Output(_)) {
+                "an output failure"
+            } else {
+                "another failure"
+            };
+            (failure.exit(), kind)
+        })
+    }
+
+    const CHAT_ERROR: Result<Exit, (Exit, &str)> = Err((Exit::Output, "the chat's own error"));
+
+    #[test]
+    fn an_error_the_chat_ended_with_is_its_exit_when_the_servers_were_ended_without_a_signal() {
+        assert_eq!(
+            outcome(settled(broken(), Shutdown::Finished, Ok(()))),
+            CHAT_ERROR
+        );
+    }
+
+    #[test]
+    fn an_error_the_chat_ended_with_is_its_exit_whatever_signal_cut_the_shutdown() {
+        for signal in [
+            Exit::HungUp,
+            Exit::Interrupted,
+            Exit::Terminated,
+            Exit::Quit,
+        ] {
+            assert_eq!(
+                outcome(settled(broken(), Shutdown::Cut(signal), Ok(()))),
+                CHAT_ERROR,
+                "{signal:?} came during the shutdown of a chat that ended with an error"
+            );
+        }
+    }
+
+    #[test]
+    fn an_error_the_chat_ended_with_is_its_exit_though_a_line_it_wrote_on_the_way_out_failed_too() {
+        assert_eq!(
+            outcome(settled(broken(), Shutdown::Finished, refused())),
+            CHAT_ERROR,
+            "the chat's own error outranks the output failure of leaving"
+        );
+        assert_eq!(
+            outcome(settled(broken(), Shutdown::Cut(Exit::HungUp), refused())),
+            CHAT_ERROR,
+            "and a signal on top of it changes nothing"
+        );
+    }
+
+    #[test]
+    fn a_signal_that_cut_the_shutdown_is_the_exit_of_a_chat_that_ended_well() {
+        for signal in [
+            Exit::HungUp,
+            Exit::Interrupted,
+            Exit::Terminated,
+            Exit::Quit,
+        ] {
+            assert_eq!(
+                outcome(settled(Ok(Exit::Ok), Shutdown::Cut(signal), Ok(()))),
+                Ok(signal),
+                "{signal:?}: the exit is the signal's, not the quit's"
+            );
+        }
+    }
+
+    #[test]
+    fn a_signal_that_cut_the_shutdown_outranks_an_output_failure_of_leaving() {
+        assert_eq!(
+            outcome(settled(
+                Ok(Exit::Ok),
+                Shutdown::Cut(Exit::HungUp),
+                refused()
+            )),
+            Ok(Exit::HungUp),
+            "the terminal that hung up cannot take the last lines: the exit is still SIGHUP's, never 74"
+        );
+    }
+
+    #[test]
+    fn a_signal_that_ended_the_loop_outranks_an_output_failure_of_leaving() {
+        assert_eq!(
+            outcome(settled(Ok(Exit::Terminated), Shutdown::Finished, refused())),
+            Ok(Exit::Terminated),
+            "the loop was ended by a signal and the lines after it could not be written: the signal's exit stays"
+        );
+    }
+
+    #[test]
+    fn a_second_signal_during_the_shutdown_of_a_chat_a_signal_ended_is_the_exit() {
+        assert_eq!(
+            outcome(settled(
+                Ok(Exit::Interrupted),
+                Shutdown::Cut(Exit::Terminated),
+                Ok(())
+            )),
+            Ok(Exit::Terminated),
+            "the signal that cut the wait is the last word, as before"
+        );
+    }
+
+    #[test]
+    fn a_chat_that_was_quit_and_could_not_write_a_line_on_the_way_out_is_an_output_failure() {
+        assert_eq!(
+            outcome(settled(Ok(Exit::Ok), Shutdown::Finished, refused())),
+            Err((Exit::Output, "an output failure")),
+            "no signal and no chat error: the failed write is what the exit says"
+        );
+    }
+
+    #[test]
+    fn a_chat_that_was_quit_and_wrote_everything_exits_as_its_loop_did() {
+        assert_eq!(
+            outcome(settled(Ok(Exit::Ok), Shutdown::Finished, Ok(()))),
+            Ok(Exit::Ok)
+        );
+        assert_eq!(
+            outcome(settled(Ok(Exit::HungUp), Shutdown::Finished, Ok(()))),
+            Ok(Exit::HungUp),
+            "a signal that ended the loop is its exit when nothing else happened"
+        );
+    }
+}

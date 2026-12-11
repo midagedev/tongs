@@ -24,6 +24,10 @@ use tongs_core::tools::{
 use tongs_core::units::{Bytes, Millis};
 use tongs_core::workfolder::WorkFolder;
 
+/// How a test reads the numbers the fake writes to files: whole, or waited for.
+#[path = "../../../tests/mcp/numbers.rs"]
+mod numbers;
+
 /// The fake server. `$1` is the transcript's path; `$1.pid` gets its pid, `$1.child` a grandchild's.
 const FAKE: &str = include_str!("../../../tests/mcp/fake-server.sh");
 
@@ -54,15 +58,18 @@ impl Rig {
             .collect()
     }
 
-    /// The pid the fake wrote to `$1.<suffix>`.
+    /// The pid the fake wrote to `$1.<suffix>`, waited for until it holds a whole number.
     fn pid(&self, suffix: &str) -> Pid {
-        self.written_pid(suffix).expect("the fake wrote its pid")
+        let file = self.dir.join(format!("transcript.{suffix}"));
+        let number = numbers::number_in(&file, || std::thread::sleep(Duration::from_millis(5)))
+            .expect("the fake wrote its pid");
+        Pid::from_raw(number)
     }
 
-    /// The pid the fake has written to `$1.<suffix>`, if it has.
+    /// The pid the fake has written to `$1.<suffix>`, if it has, whole.
     fn written_pid(&self, suffix: &str) -> Option<Pid> {
-        let text = fs::read_to_string(self.dir.join(format!("transcript.{suffix}"))).ok()?;
-        Some(Pid::from_raw(text.trim().parse().ok()?))
+        let number = numbers::try_number(&self.dir.join(format!("transcript.{suffix}")))?;
+        Some(Pid::from_raw(number))
     }
 
     /// The fake with `env` set, the default limits shortened for a test.
@@ -101,6 +108,28 @@ async fn start(rig: &Rig, env: &[(&str, &str)]) -> McpServer {
     connect(&rig.spec(env), &inherited(), &CancellationToken::new())
         .await
         .expect("the fake starts")
+}
+
+#[tokio::test]
+async fn a_server_starts_in_the_folder_its_spec_names() {
+    let rig = Rig::new("cwd");
+    let folder = rig.dir.join("work");
+    fs::create_dir_all(&folder).expect("create the folder the server starts in");
+    let spec = rig.spec(&[]).with_cwd(folder.clone());
+    let server = connect(&spec, &inherited(), &CancellationToken::new())
+        .await
+        .expect("the fake starts");
+    let said = numbers::text_in(&rig.dir.join("transcript.cwd"), || {
+        std::thread::sleep(Duration::from_millis(5));
+    })
+    .expect("the fake wrote the folder it was started in");
+    let wanted = fs::canonicalize(&folder).expect("the folder is there");
+    assert_eq!(
+        PathBuf::from(said),
+        wanted,
+        "the fake's `pwd -P` is the folder the spec named, not the one this test runs in"
+    );
+    server.shutdown().await;
 }
 
 async fn start_failure(spec: &ServerSpec) -> McpError {

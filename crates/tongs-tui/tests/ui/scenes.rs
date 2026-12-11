@@ -434,7 +434,7 @@ pub(crate) fn approval_mcp() -> Vec<Msg> {
             server: "files".to_owned(),
             arguments: r#"{"query":"error recovery after an unclosed bracket in the lexer","paths":["src/lexer.rs","src/parser.rs","tests/recovery.rs"],"max_results":50,"include_hidden":false}"#.to_owned(),
         },
-        always: Some("search of the MCP server files".to_owned()),
+        always: Some("any call of search on the MCP server files".to_owned()),
     })
     .wait(2_000);
     s.msgs

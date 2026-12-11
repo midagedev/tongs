@@ -1,11 +1,18 @@
 # The fake MCP server the tests start: a POSIX `sh` script that answers tongs's lines by pattern, keeps a transcript of
 # every line it reads, and has one scripted behaviour per tool name or per `FAKE_START` mode. `$1` is the transcript's path;
-# `$1.pid` gets its pid, `$1.child` a grandchild's, and `$1.eof` is made when its input reaches the end (a server that is
-# ended by a kill never makes it, so a graceful end is told from a kill by that file). `chatty` mode writes a line to stderr at its start and at each `echo` call and starts a grandchild, `gate` mode starts a grandchild and blocks the start on a read of the
+# `$1.pid` gets its pid, `$1.child` a grandchild's, `$1.cwd` the folder it was started in (`pwd -P`), and `$1.eof` is made
+# when its input reaches the end (a server that is ended by a kill never makes it, so a graceful end is told from a kill by
+# that file). Every file with a number or text in it is written by `put`: to a temporary name in the same directory and
+# then renamed, so a reader that sees the file sees all of it. `chatty` mode writes a line to stderr at its start and at
+# each `echo` call and starts a grandchild, `gate` mode starts a grandchild and blocks the start on a read of the
 # fifo `$FAKE_GATE`: a test that never opens the fifo for writing holds the start for as long as it wants, with no clock
-# in it.
+# in it. `lingers` mode answers as the default does and, when its input ends, makes `$1.eof` and then stays: a SIGTERM
+# makes `$1.term` (it does not end the server), so only a SIGKILL ends it.
 log=$1
-echo $$ > "$log.pid"
+# Writes `$2` and a newline to the file `$1`, whole or not at all.
+put() { printf '%s\n' "$2" > "$1.tmp" && /bin/mv "$1.tmp" "$1"; }
+put "$log.pid" $$
+put "$log.cwd" "$(pwd -P)"
 send() { printf '%s\n' "$1"; }
 reply() { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$1}"; }
 say() { reply "{\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}"; }
@@ -13,13 +20,13 @@ refuse() { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$1}}"; }
 PAGE1='{"name":"echo","description":"Says ok.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"}}}},{"name":"Bad.Name","inputSchema":{"type":"object"}}'
 PAGE2='{"name":"fail","inputSchema":{"type":"object"}},{"name":"pic","inputSchema":{"type":"object"}},{"name":"slow","inputSchema":{"type":"object"}},{"name":"hold","inputSchema":{"type":"object"}},{"name":"release","inputSchema":{"type":"object"}},{"name":"crash","inputSchema":{"type":"object"}},{"name":"garbage","inputSchema":{"type":"object"}},{"name":"ask","inputSchema":{"type":"object"}},{"name":"env","inputSchema":{"type":"object"}},{"name":"big","inputSchema":{"type":"object"}},{"name":"refuse","inputSchema":{"type":"object"}},{"name":"huge","inputSchema":{"type":"object"}},{"name":"flood","inputSchema":{"type":"object"}},{"name":"bigid","inputSchema":{"type":"object"}},{"name":"refuse_big","inputSchema":{"type":"object"}},{"name":"bad_big","inputSchema":{"type":"object"}},{"name":"echo","inputSchema":{"type":"object"}},{"name":"tuple","inputSchema":{"type":"array"}}'
 case "$FAKE_START" in
-  slow) /bin/sleep 30 & echo $! > "$log.child"; /bin/sleep 5 ;;
-  grandchild) /bin/sleep 30 & echo $! > "$log.child" ;;
+  slow) /bin/sleep 30 & put "$log.child" $!; /bin/sleep 5 ;;
+  grandchild) /bin/sleep 30 & put "$log.child" $! ;;
   noise) i=0; while [ $i -lt 70 ]; do printf '%01000d\n' 0 >&2; i=$((i+1)); done ;;
   garbage) send 'Server running on stdio' ;;
   exit) printf 'fatal: no config\n' >&2; exit 7 ;;
-  chatty) printf 'chatty-stderr-line\n' >&2; /bin/sleep 30 & echo $! > "$log.child" ;;
-  gate) /bin/sleep 30 & echo $! > "$log.child"; read -r _ < "$FAKE_GATE" ;;
+  chatty) printf 'chatty-stderr-line\n' >&2; /bin/sleep 30 & put "$log.child" $! ;;
+  gate) /bin/sleep 30 & put "$log.child" $!; read -r _ < "$FAKE_GATE" ;;
 esac
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$log"
@@ -82,3 +89,7 @@ while IFS= read -r line; do
   esac
 done
 : > "$log.eof"
+if [ "$FAKE_START" = lingers ]; then
+  trap 'put "$log.term" $$' TERM
+  while :; do /bin/sleep 1; done
+fi

@@ -8,6 +8,9 @@ use super::error::McpError;
 use super::text::ListedText;
 use crate::tools::ToolName;
 
+/// What every registered MCP tool's name begins with: `mcp__<server>__<tool>`.
+const PREFIX: &str = "mcp__";
+
 /// The longest server name: `mcp__<server>__<tool>` must still leave room for a tool's name inside the 64 bytes a tool
 /// name may have.
 // PIN(2026-12-10): design value; 32 bytes of server name leave 25 for the tool's own name.
@@ -92,12 +95,42 @@ impl fmt::Display for McpToolName {
 
 /// The name tongs registers tool `tool` of `server` under.
 pub(super) fn registered(server: &ServerName, tool: &str) -> String {
-    format!("mcp__{server}__{tool}")
+    format!("{PREFIX}{server}__{tool}")
+}
+
+/// Whether `name` is one tongs registers for an MCP server's tool (`mcp__<server>__<tool>`), as against a tool of the
+/// harness itself: no built-in tool's name begins this way, so the answer needs no list of either.
+#[must_use]
+pub fn is_mcp_tool(name: &str) -> bool {
+    name.starts_with(PREFIX)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::{SchemaSubset, Toolbox};
+
+    #[test]
+    fn no_built_in_tool_is_named_as_an_mcp_tool_and_every_registered_mcp_name_is() {
+        let registry =
+            Toolbox::builtin_registry(SchemaSubset::BLOOMERY).expect("the built-in registry");
+        let names: Vec<&str> = registry.specs().map(|spec| spec.name().as_str()).collect();
+        assert!(
+            !names.is_empty(),
+            "the registry holds the built-in tools, so the loop below looks at some"
+        );
+        for name in names {
+            assert!(
+                !is_mcp_tool(name),
+                "the built-in tool {name} begins like an MCP tool's name, so an MCP server's tool could meet it"
+            );
+        }
+        let server = ServerName::new("files").expect("a server name");
+        assert!(
+            is_mcp_tool(&registered(&server, "search")),
+            "a name made by `registered` is one `is_mcp_tool` knows"
+        );
+    }
 
     #[test]
     fn a_server_name_takes_the_tool_name_characters_and_nothing_else() {

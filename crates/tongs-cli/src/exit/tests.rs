@@ -60,3 +60,25 @@ fn every_code_has_a_snake_case_name_and_a_meaning() {
         );
     }
 }
+
+#[test]
+fn the_exits_of_the_four_signals_are_the_ones_a_signal_ends_a_command_with_and_no_other() {
+    let signalled: Vec<Exit> = Exit::ALL
+        .iter()
+        .copied()
+        .filter(|exit| exit.by_signal())
+        .collect();
+    assert_eq!(
+        signalled,
+        [
+            Exit::HungUp,
+            Exit::Interrupted,
+            Exit::Terminated,
+            Exit::Quit
+        ],
+        "SIGHUP, SIGINT, SIGTERM and SIGQUIT, each with 128 plus its number"
+    );
+    for exit in signalled {
+        assert!(exit.code() > 128, "{exit:?} is the shell's 128 + signal");
+    }
+}

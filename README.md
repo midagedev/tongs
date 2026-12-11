@@ -188,7 +188,8 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   `tongs config` prints the names of a server's variables, never their values.
 - **`mcpServers`** lists MCP servers that speak stdio: a name, the `command` and its `args` (run without a shell), and
   the `env` that is set for that server (written as values, see above) beside the variables a `shell` command gets. `tongs chat` starts
-  them all at once before the first session, the model sees each tool as `mcp__NAME__TOOL`, and every call asks.
+  them all at once before the first session, in the folder the chat works in (`--work`, else the current one), so a
+  path a server takes as `.` is that folder. The model sees each tool as `mcp__NAME__TOOL`, and every call asks.
   A server's name is 1 to 32 of `a-z`, `0-9` and `_` (it becomes part of a tool name, so no `-`). `--no-mcp` starts
   none and says nothing; `--no-tools` starts none either. A server that fails to start is named (`mcp_start_failed`)
   and the chat goes on without it. `tongs chat` only: `tongs run` has no tools yet, so it starts no server. Details,

@@ -21,7 +21,7 @@ use serde_json::value::RawValue;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-pub(super) use self::connection::CallError;
+pub(super) use self::connection::{AfterClose, CallError};
 use self::connection::{Connection, NotifyError};
 pub use self::connection::{McpStats, ServerState};
 use super::child::Spawned;
@@ -399,9 +399,9 @@ impl Ready {
         self.0.stats()
     }
 
-    /// The first step of ending the server: see [`McpServer::close_input`](super::McpServer::close_input). Whether the
-    /// server is gone.
-    pub(super) async fn close_input(&self, grace: Duration) -> bool {
+    /// The first step of ending the server: see [`McpServer::close_input`](super::McpServer::close_input). How the
+    /// server stood after it.
+    pub(super) async fn close_input(&self, grace: Duration) -> AfterClose {
         self.0.close_input(grace).await
     }
 

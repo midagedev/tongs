@@ -35,12 +35,12 @@ mod tree;
 
 use std::fmt;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinError;
-use tongs_core::engine::openai::OpenAi;
+use tongs_core::engine::openai::{OpenAi, OpenAiConfig};
 use tongs_core::engine::{Engine, EngineId};
 use tongs_core::facts::EngineFacts;
 use tongs_core::ids::{RandomIds, SessionId};
@@ -416,94 +416,175 @@ pub(crate) fn chat(
     #[cfg(debug_assertions)]
     let seam = term::Seam::new(env(term::SEAM_VAR));
     let editing = editing_of(env, &state, holder);
-    let (shell, mcp) = tools_of(args, &settings, env);
-    let cols = look.cols;
-    let ran = runtime.block_on(async {
-        let mut signals =
-            Signals::new().map_err(|error| Failure::Chat(ChatError::Signals(error)))?;
-        // The connect can wait as long as the engine's first-byte bound (a server that took the connection and is loading
-        // its model answers nothing), so a signal that comes meanwhile ends the chat with its exit: it is not swallowed by
-        // the listener, and not left queued to cancel the servers' start.
-        let engine = match signals.or_exit(OpenAi::connect(config)).await {
-            Ok(connected) => connected.map_err(Failure::Connect)?,
-            Err(exit) => return Ok(Err(exit)),
-        };
-        let servers = match started(&mcp, cols, &mut signals, out).await? {
-            Started::Ready(servers) => Arc::new(servers),
-            Started::Ended(exit) => return Ok(Err(exit)),
-        };
-        // From here the servers run, and every way out of this block ends them gracefully: the part that can fail returns
-        // its result, whatever it is, and the shutdown follows it. (A panic ends them as their handles are dropped.)
-        let chatted = async {
-            let engine_id = engine.id().clone();
-            let (harness, store, names, asks) = harness_of(
-                engine,
-                facts,
-                &journal,
-                holder,
-                args.no_tools,
-                shell,
-                &servers,
-            )?;
-            let (session, replay, began) = start
-                .begin(&harness, &servers, &engine_id, names.clone())
-                .await?;
-            let first = session.id();
-            let header = controller::Header {
-                model: engine_id.served_model.as_str().to_owned(),
-                engine: served_by(&engine_id.backend, &endpoint),
-                folder,
-            };
-            let live = runtime::Live {
-                signals: &mut signals,
-                opening: controller::Opening {
-                    session: session.id(),
-                    header,
-                    began,
-                    home,
-                    replay,
-                    notes: servers.start_rows(),
-                },
-                session,
-                asks,
-                look,
-                editing,
-                #[cfg(debug_assertions)]
-                seam,
-                saved: runtime::Saved {
-                    harness,
-                    store,
-                    engine: engine_id,
-                    work,
-                    fixed: runtime::Fixed::of(args, &settings, root, names, &placement),
-                    servers: Arc::clone(&servers),
-                },
-            };
-            let (id, exit) = runtime::run(live).await;
-            Ok::<_, Failure>((first, id, exit))
-        }
-        .await;
-        let shutdown = ended(&servers, cols, &mut signals, out).await;
-        let (first, id, exit) = chatted?;
-        Ok::<_, Failure>(Ok(Chatted {
-            first,
-            id,
-            exit,
-            shutdown: shutdown?,
-        }))
-    })?;
-    let chatted = match ran {
-        Ok(chatted) => chatted,
+    let (shell, mcp) = tools_of(args, &settings, env, Path::new(&root));
+    let afloat = Afloat {
+        args,
+        settings: &settings,
+        facts,
+        journal,
+        holder,
+        shell,
+        endpoint,
+        folder,
+        home,
+        look,
+        editing,
+        #[cfg(debug_assertions)]
+        seam,
+        work,
+        root,
+        placement: &placement,
+        start,
+    };
+    let chatted = match runtime.block_on(sail(config, &mcp, afloat, out))? {
+        Ran::Chatted(chatted) => chatted,
         // A signal ended the chat before it opened a session (the engine's connect, the servers' start): there is no
         // session to name.
-        Err(exit) => return Ok(exit),
+        Ran::Signalled(exit) => return Ok(exit),
     };
     // The id is printed whatever the chat's end, so a chat that failed can be reopened where it stopped; it is the
     // session open at the end, which one chosen in the list may have taken the first's place as. A session chosen in
     // the list is the work folder's own, so `--here` is repeated only for the one this chat opened with it.
-    let resume = Resume::after(chatted.id, chatted.first, placed, &placement, Shell::HOST);
-    writeln!(out, "{resume}").map_err(Failure::Output)?;
-    settled(chatted.exit, chatted.shutdown)
+    let Sitting { first, id, exit } = chatted.sitting;
+    let resume = Resume::after(id, first, placed, &placement, Shell::HOST);
+    // Both lines are the chat's output on the way out: the first that could not be written is what `settled` weighs.
+    let left = chatted.said.and(writeln!(out, "{resume}"));
+    settled(exit, chatted.shutdown, left)
+}
+
+/// What the chat settled before it took the terminal, for the part that runs once the servers are up.
+struct Afloat<'a> {
+    args: &'a ChatArgs,
+    settings: &'a Resolved,
+    facts: EngineFacts,
+    journal: PathBuf,
+    holder: Holder,
+    shell: ShellConfig,
+    endpoint: String,
+    folder: String,
+    home: Option<String>,
+    look: runtime::Look,
+    editing: editor::Editing,
+    #[cfg(debug_assertions)]
+    seam: term::Seam,
+    work: WorkFolder,
+    root: String,
+    placement: &'a Placement,
+    start: Start,
+}
+
+impl Afloat<'_> {
+    /// The chat itself, on the servers that are up: the harness, the session this chat starts with, and the loop on the
+    /// terminal, with `signals` lent to it. Whatever it returns, its caller ends the servers after it.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Ids`], [`Failure::Tools`], [`Failure::Config`] for the harness; what [`Start::begin`] refuses for the
+    /// session. A failure of the terminal or the input is the chat's own end ([`Sitting::exit`]), not a failure here.
+    async fn sit(
+        self,
+        engine: OpenAi,
+        servers: &Arc<Servers>,
+        signals: &mut Signals,
+    ) -> Result<Sitting, Failure> {
+        let engine_id = engine.id().clone();
+        let (harness, store, names, asks) = harness_of(
+            engine,
+            self.facts,
+            &self.journal,
+            self.holder,
+            self.args.no_tools,
+            self.shell,
+            servers,
+        )?;
+        let (session, replay, began) = self
+            .start
+            .begin(&harness, servers, &engine_id, names.clone())
+            .await?;
+        let first = session.id();
+        let header = controller::Header {
+            model: engine_id.served_model.as_str().to_owned(),
+            engine: served_by(&engine_id.backend, &self.endpoint),
+            folder: self.folder,
+        };
+        let live = runtime::Live {
+            signals,
+            opening: controller::Opening {
+                session: session.id(),
+                header,
+                began,
+                home: self.home,
+                replay,
+                notes: servers.start_rows(),
+            },
+            session,
+            asks,
+            look: self.look,
+            editing: self.editing,
+            #[cfg(debug_assertions)]
+            seam: self.seam,
+            saved: runtime::Saved {
+                harness,
+                store,
+                engine: engine_id,
+                work: self.work,
+                fixed: runtime::Fixed::of(
+                    self.args,
+                    self.settings,
+                    self.root,
+                    names,
+                    self.placement,
+                ),
+                servers: Arc::clone(servers),
+            },
+        };
+        let (id, exit) = runtime::run(live).await;
+        Ok(Sitting { first, id, exit })
+    }
+}
+
+/// The part of the chat that needs the runtime: the engine's connect, the servers' start, the chat and the servers' end,
+/// with the signals listened for through all of it.
+///
+/// # Errors
+///
+/// A [`Failure`] from the connect, the servers' names, the chat's setup ([`Afloat::sit`]) or the signals; the servers
+/// that started are ended first.
+async fn sail(
+    config: OpenAiConfig,
+    mcp: &Mcp,
+    afloat: Afloat<'_>,
+    out: &mut dyn Write,
+) -> Result<Ran, Failure> {
+    let cols = afloat.look.cols;
+    let mut signals = Signals::new().map_err(|error| Failure::Chat(ChatError::Signals(error)))?;
+    // The connect can wait as long as the engine's first-byte bound (a server that took the connection and is loading
+    // its model answers nothing), so a signal that comes meanwhile ends the chat with its exit: it is not swallowed by
+    // the listener, and not left queued to cancel the servers' start.
+    let engine = match signals.or_exit(OpenAi::connect(config)).await {
+        Ok(connected) => connected.map_err(Failure::Connect)?,
+        Err(exit) => return Ok(Ran::Signalled(exit)),
+    };
+    let Up { started, erased } = started(mcp, cols, &mut signals, out).await?;
+    let servers = match started {
+        Started::Ready(servers) => Arc::new(servers),
+        // A signal's exit outranks the failure to erase the line it ended.
+        Started::Ended(exit) => return Ok(Ran::Signalled(exit)),
+    };
+    // From here the servers run, and every way out of this block ends them gracefully: the part that can fail returns
+    // its result, whatever it is, and the shutdown follows it. (A panic ends them as their handles are dropped.) A
+    // terminal that cannot take the erasing of the start line is such a failure: the chat does not open on it.
+    let sat = async {
+        erased.map_err(Failure::Output)?;
+        afloat.sit(engine, &servers, &mut signals).await
+    }
+    .await;
+    let Ending { shutdown, said } = ended(&servers, cols, &mut signals, out).await;
+    Ok(Ran::Chatted(Chatted {
+        sitting: sat?,
+        shutdown,
+        said,
+    }))
 }
 
 /// The person's editor: `$VISUAL`, then `$EDITOR`, read once here with the rest of the environment, and the folder of the
@@ -521,13 +602,13 @@ fn editing_of(env: Env<'_>, state: &Path, holder: Holder) -> editor::Editing {
 
 /// The `shell` tool's configuration and the MCP servers to start: the variables a `shell` command gets are the ones an MCP
 /// server gets beside its own.
-fn tools_of(args: &ChatArgs, settings: &Resolved, env: Env<'_>) -> (ShellConfig, Mcp) {
+fn tools_of(args: &ChatArgs, settings: &Resolved, env: Env<'_>, work: &Path) -> (ShellConfig, Mcp) {
     let allowed = shell_env(env);
     let shell = ShellConfig {
         env: allowed.clone(),
         ..ShellConfig::default()
     };
-    (shell, Mcp::of(args, settings, allowed))
+    (shell, Mcp::of(args, settings, allowed, work))
 }
 
 /// What [`harness_of`] makes: the harness, the store its journals are in, the names of the tools every session of the chat
@@ -600,56 +681,94 @@ fn with_tools(
     Ok((harness.tools(toolset), names))
 }
 
-/// What the chat starts MCP servers from: the flag that turns them off, the servers the config file lists, and the
-/// variables they get beside their own.
-struct Mcp {
-    /// Why none is started, when a flag says so.
-    off: Option<Off>,
-    /// The file's servers.
-    listed: Vec<McpServer>,
-    /// The allow-list the `shell` tool gets.
-    env: ShellEnv,
+/// What the chat starts MCP servers from: a flag that turns them off, or the servers the config file lists, the
+/// variables they get beside their own and the folder they start in.
+enum Mcp {
+    /// A flag says none is started: nothing is read or started, and nothing is said of the servers beyond the flag.
+    Off(Off),
+    /// The file's servers (possibly none).
+    Listed {
+        servers: Vec<McpServer>,
+        /// The allow-list the `shell` tool gets.
+        env: ShellEnv,
+        /// The folder the chat works in, which every server starts in.
+        cwd: PathBuf,
+    },
 }
 
 impl Mcp {
     /// What `args` and the config file say of the servers: a flag turns them off (`--no-mcp` first, since it names itself;
-    /// `--no-tools` lists no tool at all, so no server's either), else the file's are listed.
-    fn of(args: &ChatArgs, settings: &Resolved, env: ShellEnv) -> Self {
-        let off = if args.mcp == McpUse::Off {
-            Some(Off::NoMcp)
+    /// `--no-tools` lists no tool at all, so no server's either), else the file's are listed, to start in `work`.
+    fn of(args: &ChatArgs, settings: &Resolved, env: ShellEnv, work: &Path) -> Self {
+        if args.mcp == McpUse::Off {
+            Self::Off(Off::NoMcp)
         } else if args.no_tools {
-            Some(Off::NoTools)
+            Self::Off(Off::NoTools)
         } else {
-            None
-        };
-        Self {
-            off,
-            listed: settings.mcp_servers.clone(),
-            env,
+            Self::Listed {
+                servers: settings.mcp_servers.clone(),
+                env,
+                cwd: work.to_path_buf(),
+            }
         }
     }
 }
 
-/// A chat that ran: the session it opened with, the one open at the end, how it ended, and how ending its MCP servers went.
-struct Chatted {
+/// What the chat's part that needs the runtime came to when no [`Failure`] stopped it.
+enum Ran {
+    /// A signal ended the chat before it opened a session (the engine's connect, the servers' start): its exit, and no
+    /// session to name.
+    Signalled(Exit),
+    /// The chat opened a session, and its servers were ended.
+    Chatted(Chatted),
+}
+
+/// One sitting of the chat: the session it opened with, the one open at the end, and how its loop ended.
+struct Sitting {
     first: SessionId,
     id: SessionId,
     exit: Result<Exit, ChatError>,
-    shutdown: Shutdown,
 }
 
-/// What a chat's exit is once its servers are ended: a signal that cut the shutdown short is the exit of a chat that ended
-/// well; an error the chat ended with is reported as itself, and its exit is its own.
+/// A chat that ran: its sitting, how ending its MCP servers went, and whether the line that says the shutdown waits could
+/// be written.
+struct Chatted {
+    sitting: Sitting,
+    shutdown: Shutdown,
+    said: io::Result<()>,
+}
+
+/// What a chat's exit is, once its servers are ended and what it writes on the way out is written (`left`: the first
+/// failure of the line that says the shutdown waits and of the line that names the session). The rule, once:
+///
+/// - An error the chat ended with is reported as itself, whatever else happened since; it outranks everything below.
+/// - A signal's exit outranks an output failure of leaving: a terminal that is gone (the usual reason for a SIGHUP)
+///   cannot take the last lines, and the exit a parent reads is still the signal's. A signal that came while the
+///   shutdown waited is the exit of a chat that ended well; a signal that ended the loop stays its exit.
+/// - Otherwise a write that failed is the chat's output failure, and no failure is the loop's own exit.
 ///
 /// # Errors
 ///
-/// [`Failure::Chat`] when the chat ended with an error.
-fn settled(exit: Result<Exit, ChatError>, shutdown: Shutdown) -> Result<Exit, Failure> {
-    match (exit, shutdown) {
-        (Ok(_), Shutdown::Cut(signal)) => Ok(signal),
-        (Ok(exit), Shutdown::Finished) => Ok(exit),
-        (Err(error), Shutdown::Finished | Shutdown::Cut(_)) => Err(Failure::Chat(error)),
+/// [`Failure::Chat`] when the chat ended with an error; [`Failure::Output`] when a write of leaving failed and no signal
+/// ended the chat.
+fn settled(
+    exit: Result<Exit, ChatError>,
+    shutdown: Shutdown,
+    left: io::Result<()>,
+) -> Result<Exit, Failure> {
+    match (exit, shutdown, left) {
+        (Err(error), Shutdown::Finished | Shutdown::Cut(_), _) => Err(Failure::Chat(error)),
+        (Ok(_), Shutdown::Cut(signal), _) => Ok(signal),
+        (Ok(exit), Shutdown::Finished, Ok(())) => Ok(exit),
+        (Ok(exit), Shutdown::Finished, Err(_)) if exit.by_signal() => Ok(exit),
+        (Ok(_), Shutdown::Finished, Err(error)) => Err(Failure::Output(error)),
     }
+}
+
+/// What the servers' start left: how it ended, and how erasing its line from the terminal went.
+struct Up {
+    started: Started,
+    erased: io::Result<()>,
 }
 
 /// Starts the servers `mcp` names, all at the same time, before the terminal is taken. A server that cannot start is an
@@ -657,61 +776,71 @@ fn settled(exit: Result<Exit, ChatError>, shutdown: Shutdown) -> Result<Exit, Fa
 /// no wider than the terminal, is on the screen while they start and is erased when the start ends, so what stays on the
 /// screen is the chat's own opening; the first Ctrl-C cancels the starts ([`Servers::start_until`]).
 ///
+/// The erasing is not an error of this function: servers exist when it is written, so its failure is returned with them
+/// ([`Up::erased`]), for the caller to end them first, and a signal that ended the start outranks it.
+///
 /// # Errors
 ///
-/// [`Failure::McpName`] for a listed name the MCP client refuses; [`Failure::Output`] when the line cannot be written.
+/// [`Failure::McpName`] for a listed name the MCP client refuses; [`Failure::Output`] when the line that names the servers
+/// cannot be written, before any exists.
 async fn started(
     mcp: &Mcp,
     cols: u16,
     signals: &mut Signals,
     out: &mut dyn Write,
-) -> Result<Started, Failure> {
-    if let Some(why) = mcp.off {
-        return Ok(Started::Ready(Servers::off(why)));
+) -> Result<Up, Failure> {
+    let (listed, env, cwd) = match mcp {
+        Mcp::Off(why) => {
+            return Ok(Up {
+                started: Started::Ready(Servers::off(*why)),
+                erased: Ok(()),
+            });
+        }
+        Mcp::Listed { servers, env, cwd } => (servers, env, cwd),
+    };
+    if listed.is_empty() {
+        // Nothing to start, so nothing was said and nothing is erased.
+        let started = Servers::start_until(listed, env, cwd, signals).await;
+        return Ok(Up {
+            started: started.map_err(Failure::McpName)?,
+            erased: Ok(()),
+        });
     }
-    let said = !mcp.listed.is_empty();
-    if said {
-        let names: Vec<&str> = mcp
-            .listed
-            .iter()
-            .map(|server| server.name.as_str())
-            .collect();
-        write!(out, "{}", mcp::starting_line(&names, cols))
-            .and_then(|()| out.flush())
-            .map_err(Failure::Output)?;
-    }
-    let started = Servers::start_until(&mcp.listed, &mcp.env, signals).await;
-    if said {
-        // Back to the line's start and the line cleared: the terminal is a terminal (the chat refused any other before this),
-        // and the cursor is where the line left it, on the line.
-        write!(out, "{}", mcp::STARTING_ERASED)
-            .and_then(|()| out.flush())
-            .map_err(Failure::Output)?;
-    }
-    started.map_err(Failure::McpName)
+    let names: Vec<&str> = listed.iter().map(|server| server.name.as_str()).collect();
+    write!(out, "{}", mcp::starting_line(&names, cols))
+        .and_then(|()| out.flush())
+        .map_err(Failure::Output)?;
+    let started = Servers::start_until(listed, env, cwd, signals).await;
+    // Back to the line's start and the line cleared: the terminal is a terminal (the chat refused any other before this),
+    // and the cursor is where the line left it, on the line.
+    let erased = write!(out, "{}", mcp::STARTING_ERASED).and_then(|()| out.flush());
+    // A listed name the client refuses started nothing, and is the config's fault: it outranks the terminal's.
+    Ok(Up {
+        started: started.map_err(Failure::McpName)?,
+        erased,
+    })
+}
+
+/// How ending the servers went, and how writing the line that says it waits went.
+struct Ending {
+    shutdown: Shutdown,
+    said: io::Result<()>,
 }
 
 /// Ends the servers on the way out of the chat, gracefully, with the signals still listened for: a signal that comes while
 /// it waits ends the wait at once. When a server did not exit when its input was closed, one line on the terminal the
 /// chat gave back names the servers it is waiting for, no wider than the terminal ([`Servers::shutdown_until`] decides
-/// that by where the shutdown stands, never by how long it has taken).
-///
-/// # Errors
-///
-/// [`Failure::Output`] when the line cannot be written.
-async fn ended(
-    servers: &Servers,
-    cols: u16,
-    signals: &mut Signals,
-    out: &mut dyn Write,
-) -> Result<Shutdown, Failure> {
-    servers
+/// that: the first step's grace ran out on them). The line is a courtesy: when the terminal cannot take it the failure is
+/// returned in [`Ending::said`] for [`settled`] to weigh, and the second step (SIGTERM, then SIGKILL) runs all the same.
+async fn ended(servers: &Servers, cols: u16, signals: &mut Signals, out: &mut dyn Write) -> Ending {
+    let mut said: io::Result<()> = Ok(());
+    let shutdown = servers
         .shutdown_until(signals, |waiting| {
             let names: Vec<&str> = waiting.iter().map(|name| name.as_str()).collect();
-            writeln!(out, "{}", mcp::ending_line(&names, cols)).and_then(|()| out.flush())
+            said = writeln!(out, "{}", mcp::ending_line(&names, cols)).and_then(|()| out.flush());
         })
-        .await
-        .map_err(Failure::Output)
+        .await;
+    Ending { shutdown, said }
 }
 
 /// What the UI looks like on the terminal this process has: refused by name when standard input and output are not both

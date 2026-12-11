@@ -73,23 +73,23 @@ fn the_tool_list_is_the_one_gathered_when_the_servers_started_and_a_failed_serve
 #[test]
 fn the_listing_says_each_server_by_state_and_a_flag_by_its_name() {
     assert_eq!(
-        Servers::off(Off::NoMcp).listing(None),
+        Servers::off(Off::NoMcp).listing(&SessionTools::Made),
         McpListing::Off {
             flag: "--no-mcp".to_owned()
         }
     );
     assert_eq!(
-        Servers::off(Off::NoTools).listing(None),
+        Servers::off(Off::NoTools).listing(&SessionTools::Made),
         McpListing::Off {
             flag: "--no-tools".to_owned()
         }
     );
     assert_eq!(
-        Servers::listed(Vec::new()).listing(None),
+        Servers::listed(Vec::new()).listing(&SessionTools::Made),
         McpListing::Servers(Vec::new()),
         "none listed is an empty list, which the UI words with where they are configured"
     );
-    let McpListing::Servers(cards) = two_that_did_not_start().listing(None) else {
+    let McpListing::Servers(cards) = two_that_did_not_start().listing(&SessionTools::Made) else {
         panic!("two servers are listed");
     };
     let states: Vec<(&str, &McpState)> = cards
@@ -270,6 +270,7 @@ async fn a_program_that_is_not_there_is_a_failed_start_by_name_and_the_others_ar
             listed("two", "/no/such/program-two"),
         ],
         &ShellEnv::new([("PATH", "/usr/bin:/bin")]),
+        Path::new("."),
         &CancellationToken::new(),
     )
     .await
@@ -298,6 +299,7 @@ async fn a_name_the_client_refuses_is_named_and_starts_nothing() {
             env: Vec::new(),
         }],
         &ShellEnv::new([("PATH", "/usr/bin:/bin")]),
+        Path::new("."),
         &CancellationToken::new(),
     )
     .await;

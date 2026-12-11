@@ -57,8 +57,10 @@ vt100 = "0.18"
 
 [target.'cfg(unix)'.dev-dependencies]
 # rustix: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (taken as MIT). The `tongs chat` test's pseudo-terminal
-# (open, grant, unlock, name, window size) and the SIGTERM it sends, all without `unsafe`.
-rustix = { version = "1", default-features = false, features = ["std", "pty", "termios", "process"] }
+# (open, grant, unlock, name, window size) and the SIGTERM it sends, all without `unsafe`; and, with `event`, the `poll`
+# that lets the thread reading the terminal be woken to end, so a test can close the terminal under the chat (its master
+# is closed only when that thread has let go of its copies).
+rustix = { version = "1", default-features = false, features = ["std", "pty", "termios", "process", "event"] }
 
 [lints]
 workspace = true

@@ -54,13 +54,21 @@ below words it). The other servers serve as usual.
 
 **What a call does.** Every MCP call asks, and the card shows the tool, the arguments as the model sent them, and the
 server (`in MCP server NAME`); `a` covers that one tool of that one server for the session, whatever arguments it is given
-later, and is kept in the journal's `policy` entries, so a reopened session keeps it. The arguments the card shows are
+later, and is kept in the journal's `policy` entries, so a reopened session keeps it. The card says so in the line
+`a always allows any call of TOOL on the MCP server NAME`, which a card narrower than the line cuts at its end, so at 40
+columns the tool is kept and the server is what is cut (`crates/tongs-tui/tests/ui/snapshots/approval_mcp_40x12.snap`).
+The arguments the card shows are
 the head of one compact line of at most 2,048 bytes, then `… N more bytes`: a call with longer arguments is approved on
 that head, and the server gets all of them. A card that has to cut its arguments keeps the line `a always allows …`, which
 says what `a` covers: an argument row gives way to it while the card has three rows between its head and its choices, and
-below that the card is as every card is, the body first. At one row the tool's name is cut before the choices lose a
-column. After the call is allowed, its row in the transcript names the tool and shows the same arguments, cut to the width.
-A control character or a bidirectional override in the arguments, a tool's name or a server's name is drawn as its visible
+below that the card is as every card is, the body first. At one row (`? NAME SUMMARY [y/a/n]`) the choices win: a tool
+name too long for the row is cut in its middle and keeps `mcp__` and its end (`mcp__…search`), since the end is what tells
+two tools of a server apart; a built-in tool's name is cut at its end. Below 9 columns the `? ` goes, and the choices are
+cut only below their own width: seven columns for `[y/a/n]`, five for `[y/n]`
+(`the_one_row_card_keeps_the_tag_down_to_the_width_the_tag_itself_needs` in `crates/tongs-tui/src/approval.rs` pins both).
+After the call is allowed, its row in the transcript names the tool and shows the same arguments, cut to the width, in the
+chat that ran it and in a reopened session alike (both make the line with `ShownArguments`;
+`an_mcp_calls_row_in_a_reopened_session_shows_the_text_the_live_row_showed` pins that the text is equal). A control character or a bidirectional override in the arguments, a tool's name or a server's name is drawn as its visible
 symbol or U+FFFD, never as itself.
 
 **`/mcp`.** One row for each server of the config file: its name, how it stands (`running`, `failed`, `cancelled`,
@@ -94,12 +102,18 @@ it for every way out of the chat after the servers started (`ended` in `chat.rs`
 result whatever it is, the servers are ended, and the result follows. Ending is two steps, each bounded by the spec's
 shutdown grace (two seconds; `ServerSpec::with_shutdown_grace` sets it, and the chat uses the default): every server's
 input is closed and each is waited for; the ones that are not gone get SIGTERM and are waited for again, then SIGKILL.
-When the first step leaves a server alive, one line on the terminal the chat gave back names it:
-`tongs: ending MCP servers: NAME (Ctrl-C ends them at once)`, decided by the state of the shutdown, never by how long it
-has taken, so a server that ends at the input's close never makes the line. The signals are still listened for through all
-of it: a signal that comes meanwhile ends the wait at once, the groups are killed as the handles are dropped, and the
-chat's exit is that signal's. A chat that ended with an error keeps the error as its exit, whatever signal comes
-during the shutdown.
+The line `tongs: ending MCP servers: NAME (Ctrl-C ends them at once)` is written on the terminal the chat gave back when
+the first step left a server alive: it names the servers still here once that step's grace ran out on them, so a server
+that ends at the input's close never makes it. The signals are still listened for through all of it: a signal that comes
+meanwhile ends the wait at once, the groups are killed as the handles are dropped, and the chat's exit is that signal's.
+
+What the chat's exit is when something fails on the way out is one rule, in `settled` (`chat.rs`): an error the chat ended
+with is the exit, whatever else happened; otherwise a signal's exit (the one that ended the loop, or the one that came
+during the shutdown) outranks an output failure of leaving, because a terminal that is gone is the usual reason for a
+SIGHUP and cannot take the last lines; otherwise a failed write is the chat's output failure (74). The line that says the
+shutdown waits is a courtesy: a terminal that cannot take it never stops the second step (SIGTERM, then SIGKILL), and the
+line that erases "starting MCP servers" is the same when the servers it was for exist, so they are ended as everywhere
+else and the failure follows. A signal that ends the start outranks that line's failure.
 
 | Path | What ends them |
 |---|---|
@@ -115,11 +129,16 @@ the path kills a group) and checks that the server is gone after tongs ended: qu
 SIGQUIT in a running chat, a signal in the start, a signal in the connect (no server exists then; the exit is the
 signal's), a session another client holds (an early return after the start: the server's input was closed, not the server
 killed, which the fake shows by making `NAME.log.eof` when it reads the end of its input), a server that does not end at
-its input's close (the line is on the screen, and the chat ends), a signal while that wait runs, and a panic. One path has
-none: an error the chat ends with. Its way out is the same call as a quit's (`ended` runs on whatever the loop
-returned), but no test can make the loop return an error without a terminal that fails in the middle of a chat, and the
-chat has no seam for that. The shutdown's two steps are also tested in `tongs-core` with a server that ignores its input
-and a term (`FAKE_START=deaf`), through a short grace.
+its input's close (the line is on the screen, and the chat ends), a signal while that wait runs, and a panic. The ways out
+through a terminal that is closed are tested with a pseudo-terminal whose master the test closes (`Chat::hang_up`): a
+SIGHUP in the start (exit 129, the servers ended), a start that finishes after the terminal went (exit 74, the servers
+ended by closing their input), and a server that lingers past its input's close, whose line cannot be written (the
+SIGTERM still reaches it, and a SIGHUP that comes then is the exit). The one end no pty test drives is an error the chat
+ends with: it needs a terminal that fails in the middle of a chat, and the chat has no seam for that. Its rule, that the
+error is the exit whatever else happened, is pinned by the unit tests of `settled` (`chat/tests.rs`, one for each row of
+its table) and its way out is the same call as a quit's (`ended` runs on whatever the loop returned). The shutdown's steps
+are also tested in `tongs-core` with a server that ignores its input and a term (`FAKE_START=deaf`), through a short
+grace.
 
 ## Starting a server
 
@@ -130,7 +149,7 @@ The host builds a `ServerSpec` from its own config; tongs-core reads no file.
 | name | (required) | `[a-z0-9_]{1,32}`. It becomes part of every tool name, so it takes only tool-name characters. |
 | command, args | (required), none | The program and its arguments, run without a shell. |
 | env | empty | Variables the server gets beside the allow-list the host passes to `connect` (the one `shell` gets). Nothing else of the host's environment reaches it. |
-| cwd | the host's | The folder the server starts in. |
+| cwd | the host's | The folder the server starts in. `tongs chat` gives each server its work folder (`--work`, else the folder tongs was started in), so a path a server takes as `.` is that folder; a server's own `args` are taken as written. |
 | start timeout | 30 s | Spawn, `initialize` and every `tools/list` page. |
 | call timeout | 120 s | One `tools/call`. |
 | output cap | 30,000 bytes | A result over it keeps its head and tail and names the bytes left out. |
@@ -156,7 +175,8 @@ at most 64 bytes; `mcp_bad_tool_name`), a tool whose description or input schema
 is one case: a name that failed its check is kept as text (its first 80 bytes), a name that passed is a `McpToolName`.
 A server that lists more tools than the limit does not start (`mcp_too_many_tools`): the model never gets a shortened
 list. Two servers whose tools register under one name (server `a__b` with tool `c`, server `a` with tool `b__c`) meet
-the registry's own duplicate check.
+the registry's own duplicate check; `tongs chat` does not stop on it: it leaves out the tool of the server that comes
+later in the config file and says so in a row (`mcp_name_clash`, see "A tool name two servers make" above).
 
 Every call asks for approval: its plan holds one effect, `Effect::Mcp { server, tool }`, which the policy always asks
 about. The approval card shows what the server will receive: the call's arguments as one compact line (the whitespace
@@ -212,7 +232,11 @@ Dropping the `McpServer` and every tool of it kills the server's process group. 
 server's input, waits up to the spec's shutdown grace (two seconds by default) for it to exit, then sends the group
 SIGTERM, waits again, and kills it. A host that wants to say that it is waiting between the two steps calls
 `close_input` (it returns a `Lingering` for a server that is not gone) and `Lingering::end`; `shutdown` is the two in one.
-A server that reads nothing from its input does not hold a call past its deadline or a shutdown past its two graces.
+A server that reads nothing from its input does not hold a call past its deadline or a shutdown past three graces: the
+close notice has to be put in the server's input queue, which a server that reads nothing may have full, and is waited
+for one grace; the server is then waited for one grace after its input is closed; and one grace after the SIGTERM.
+Normally the first of the three passes at once, so the shutdown of a server that ignores its input and a term is two
+graces.
 
 ## Limits
 
@@ -235,7 +259,7 @@ so a text the model reads through `for_model` is never megabytes.
 | Lines waiting for the server's input | 64 | A call waits for room until its deadline; a notification that finds no room is counted (`unsent_cancels`, `unsent_answers`). |
 | The start | 30 s | `mcp_start_timeout`: the server is ended. |
 | A call | 120 s | `mcp_call_timeout`: the call is cancelled at the server. |
-| Each step of a shutdown | 2 s (`ServerSpec::with_shutdown_grace`) | The next step: SIGTERM, then SIGKILL. |
+| Each of the three waits of a shutdown | 2 s (`ServerSpec::with_shutdown_grace`) | The close notice's room in the input queue, then the exit after the input's close, then the exit after SIGTERM; at the end of each the next step is taken (SIGTERM, then SIGKILL). |
 
 The tools of a server are built from at most 256 x (8 KiB + 32 KiB) = 10 MiB of text, so what the start does after its
 last wait is bounded work, and the duplicate-name check is a set.

@@ -21,7 +21,7 @@ use crate::msg::{Decision, Key, KeyCode};
 use crate::sessions::{hints, put_pair};
 use crate::style::{Palette, Role, Style};
 use crate::text::Line;
-use crate::width::{clean, display_width, prefix_within, wrap_words};
+use crate::width::{clean, display_width, prefix_within, suffix_within, wrap_words};
 
 /// The keys that decide count only once the card has been up this long: a person typing when it appears does not
 /// answer it by accident. Esc (reject), `v` and the arrows work at once.
@@ -586,35 +586,74 @@ pub(crate) fn approval_height(approval: &Approval, width: u16, palette: Palette)
     u16::try_from(body + 2).unwrap_or(u16::MAX)
 }
 
-/// The card on one row: `? shell rm -rf target [y/a/n]`. The tag with the choices always stays: a tool name too long for
-/// the row is cut (with `…`) before the tag loses a column, and the summary is what the row has left after the whole name.
+/// The card on one row: `? shell rm -rf target [y/a/n]`. The tag with the choices wins over everything else on the row:
+/// a tool name too long for the row is cut (with `…`, see [`name_within`]) before the tag loses a column, and the summary
+/// is what the row has left after the whole name. Below the width the `? ` and the tag need together, the `? ` goes; the
+/// tag is cut only below its own width (`[y/a/n]` 7 columns, `[y/n]` 5).
 pub(crate) fn approval_compact(approval: &Approval, width: u16, palette: Palette) -> Line {
-    let mut line = Line::styled("? ", palette.style(Role::Warn));
-    let tail = if approval.always.is_some() {
-        " [y/a/n]"
+    let tag = if approval.always.is_some() {
+        "[y/a/n]"
     } else {
-        " [y/n]"
+        "[y/n]"
     };
-    let tag = display_width(tail);
-    let name = Line::styled(&clean(&approval.tool), palette.style(Role::Text));
-    let name_room = width.saturating_sub(line.width() + tag);
-    if name.width() > name_room {
-        line.append(&name.truncated(name_room));
-    } else {
-        line.append(&name);
-        // The space after the name and the summary take what the tag leaves; with nothing left the row is the name and the
-        // tag.
-        let room = width.saturating_sub(line.width() + 1 + tag);
-        if room > 0 {
-            line.push_text(" ", palette.style(Role::Text));
-            line.append(
-                &Line::styled(&clean(approval.ask.summary()), palette.style(Role::Code))
-                    .truncated(room),
-            );
+    let tag_style = palette.style(Role::Hot);
+    let mut line = Line::styled("? ", palette.style(Role::Warn));
+    let tag_width = display_width(tag);
+    let Some(room) = width.checked_sub(line.width() + tag_width) else {
+        return Line::styled(tag, tag_style).truncated(width);
+    };
+    // The name, then the summary, each after a space, and the space before the tag: with no cell left for a name and that
+    // space the row is `? ` and the tag.
+    let mut tail = tag.to_owned();
+    if let Some(name_room) = room.checked_sub(1).filter(|room| *room > 0) {
+        let text = clean(&approval.tool);
+        let style = palette.style(Role::Text);
+        let name = Line::styled(&text, style);
+        if name.width() > name_room {
+            line.append(&name_within(&text, style, &approval.ask, name_room));
+        } else {
+            line.append(&name);
+            let summary_room = name_room.saturating_sub(name.width() + 1);
+            if summary_room > 0 {
+                line.push_text(" ", style);
+                line.append(
+                    &Line::styled(&clean(approval.ask.summary()), palette.style(Role::Code))
+                        .truncated(summary_room),
+                );
+            }
         }
+        tail.insert(0, ' ');
     }
-    line.push_text(tail, palette.style(Role::Hot));
-    line.truncated(width)
+    line.push_text(&tail, tag_style);
+    line
+}
+
+/// `text`, a tool's name (cleaned), cut to `room` cells (fewer than it has, so it is cut). A built-in tool's name is cut at
+/// its end, as any text is. An MCP tool's is `mcp__<server>__<tool>`: what tells two such names apart is its end, the
+/// tool, so it keeps what comes up to its first `__` and as much of its end as fits, and gives up the middle
+/// (`mcp__…search`); where not even that fits, its end alone (`…search`).
+fn name_within(text: &str, style: Style, ask: &Ask, room: u16) -> Line {
+    let cut = || Line::styled(text, style).truncated(room);
+    let Ask::Mcp { .. } = ask else {
+        return cut();
+    };
+    let head = text
+        .split_inclusive("__")
+        .next()
+        .filter(|head| head.len() < text.len())
+        .unwrap_or_default();
+    // The head, the `…` and at least one cell of the end, or the `…` and the end alone.
+    let kept = if display_width(head) + 2 <= room {
+        head
+    } else {
+        ""
+    };
+    let end_room = room.saturating_sub(display_width(kept) + 1);
+    let end = suffix_within(text.get(kept.len()..).unwrap_or_default(), end_room);
+    if end.is_empty() {
+        return cut();
+    }
+    Line::styled(&format!("{kept}…{end}"), style)
 }
 
 #[cfg(test)]
@@ -700,7 +739,7 @@ mod tests {
                 "│  $ {\"query\":\"error recovery after an",
                 "│    unclosed bracket in the",
                 "│  … 5 more lines · v shows all",
-                "│  a always allows search of the MCP se…",
+                "│  a always allows any call of search o…",
                 "╰─ y allow once   a always   n reject",
             ],
         );
@@ -712,7 +751,7 @@ mod tests {
                 "╭─ mcp__files__search wants to run",
                 "│  $ {\"query\":\"error recovery after an",
                 "│  … 6 more lines · v shows all",
-                "│  a always allows search of the MCP se…",
+                "│  a always allows any call of search o…",
                 "╰─ y allow once   a always   n reject",
             ],
             "the floor keeps the line and gives the arguments one row"
@@ -772,8 +811,13 @@ mod tests {
         }
         assert_eq!(
             approval_compact(&mcp(LONG_ARGUMENTS, "files"), 20, palette()).plain(),
-            "? mcp__file… [y/a/n]",
-            "the name is cut to what the tag leaves"
+            "? mcp__…arch [y/a/n]",
+            "the name is cut to what the tag leaves, and an MCP tool's name keeps its end, which tells it from the others"
+        );
+        assert_eq!(
+            approval_compact(&mcp(LONG_ARGUMENTS, "files"), 24, palette()).plain(),
+            "? mcp__…__search [y/a/n]",
+            "with more room more of the end stays"
         );
         assert_eq!(
             approval_compact(&command(true), 60, palette()).plain(),
@@ -785,6 +829,121 @@ mod tests {
             "? shell rm … [y/a/n]",
             "the summary gives way to the tag"
         );
+    }
+
+    #[test]
+    fn a_built_in_tools_name_is_cut_at_its_end_as_it_was() {
+        let long = Approval::new(
+            2,
+            "a_built_in_tool_with_a_long_name".to_owned(),
+            Ask::Command {
+                command: "x".to_owned(),
+                folder: None,
+            },
+            Some("this exact command".to_owned()),
+            Mono(0),
+        );
+        assert_eq!(
+            approval_compact(&long, 20, palette()).plain(),
+            "? a_built_i… [y/a/n]",
+            "only an MCP tool's name keeps its end"
+        );
+    }
+
+    #[test]
+    fn an_mcp_tools_name_keeps_its_first_part_and_its_end_down_to_the_room_for_them() {
+        let name = |room: u16| {
+            name_within(
+                "mcp__files__search",
+                Style::DEFAULT,
+                &Ask::Mcp {
+                    server: "files".to_owned(),
+                    arguments: String::new(),
+                },
+                room,
+            )
+            .plain()
+        };
+        assert_eq!(
+            name(17),
+            "mcp__…les__search",
+            "one cell short of the whole name"
+        );
+        assert_eq!(
+            name(10),
+            "mcp__…arch",
+            "the head, the ellipsis, the end that fits"
+        );
+        assert_eq!(
+            name(7),
+            "mcp__…h",
+            "one cell of the end is the least that keeps it"
+        );
+        assert_eq!(
+            name(6),
+            "…earch",
+            "no room for the head and an end: the end alone"
+        );
+        assert_eq!(name(2), "…h");
+        assert_eq!(name(1), "…", "one cell is the ellipsis");
+    }
+
+    #[test]
+    fn the_one_row_card_keeps_the_tag_down_to_the_width_the_tag_itself_needs() {
+        let row =
+            |approval: &Approval, width: u16| approval_compact(approval, width, palette()).plain();
+        let with_always = mcp(LONG_ARGUMENTS, "files");
+        // Eleven columns are `? `, a cell of name, a space and the tag: below them the name goes, then the `? `.
+        assert_eq!(
+            row(&with_always, 11),
+            "? … [y/a/n]",
+            "a cell of name is the ellipsis"
+        );
+        assert_eq!(
+            row(&with_always, 10),
+            "? [y/a/n]",
+            "no room for a name: the prefix and the tag"
+        );
+        assert_eq!(row(&with_always, 9), "? [y/a/n]");
+        assert_eq!(
+            row(&with_always, 8),
+            "[y/a/n]",
+            "the prefix gives way before the tag does"
+        );
+        assert_eq!(
+            row(&with_always, 7),
+            "[y/a/n]",
+            "seven columns: the narrowest the whole tag fits"
+        );
+        assert_eq!(
+            row(&with_always, 6),
+            "[y/a/…",
+            "below its own width the tag is cut, as any row is"
+        );
+        // The tag without an always is five columns, and everything above moves with it.
+        let without = {
+            let mut approval = mcp(LONG_ARGUMENTS, "files");
+            approval.always = None;
+            approval
+        };
+        assert_eq!(row(&without, 9), "? … [y/n]");
+        assert_eq!(row(&without, 8), "? [y/n]");
+        assert_eq!(row(&without, 7), "? [y/n]");
+        assert_eq!(row(&without, 6), "[y/n]");
+        assert_eq!(
+            row(&without, 5),
+            "[y/n]",
+            "five columns: the narrowest the whole tag fits"
+        );
+        assert_eq!(row(&without, 4), "[y/…");
+        for width in 1..=30 {
+            let line = approval_compact(&with_always, width, palette());
+            assert!(
+                line.width() <= width,
+                "{width} columns: the row is never wider: {:?}",
+                line.plain()
+            );
+        }
     }
 
     #[test]
@@ -905,7 +1064,7 @@ mod tests {
                 server: server.to_owned(),
                 arguments: arguments.to_owned(),
             },
-            Some(format!("search of the MCP server {server}")),
+            Some(format!("any call of search on the MCP server {server}")),
             Mono(0),
         )
     }
@@ -970,7 +1129,7 @@ mod tests {
                 .filter(|c| !c.is_whitespace())
                 .collect();
             assert!(
-                flat.contains("aalwaysallowssearchoftheMCPserverfiles"),
+                flat.contains("aalwaysallowsanycallofsearchontheMCPserverfiles"),
                 "{width} columns: the whole view names the one tool of the one server an always covers: {whole:?}"
             );
             assert_eq!(
@@ -993,7 +1152,7 @@ mod tests {
                 server: "ev\u{1b}il".to_owned(),
                 arguments: hostile.to_owned(),
             },
-            Some("x of the MCP server ev\u{1b}il".to_owned()),
+            Some("any call of x on the MCP server ev\u{1b}il".to_owned()),
             Mono(0),
         );
         for width in [80_u16, 40] {

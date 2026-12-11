@@ -7,7 +7,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 │  $ {"query":"error recovery after an
 │    unclosed bracket in the
 │  … 5 more lines · v shows all
-│  a always allows search of the MCP se…
+│  a always allows any call of search o…
 ╰─ y allow once   a always   n reject
 
 ◉ waiting: approval (2s) ───────────────

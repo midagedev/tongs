@@ -31,6 +31,7 @@ use crate::chat::tests::fixtures::{asked, planned, reported, run_end, turn_ended
 use crate::chat::tests::screen::Screen;
 use crate::chat::tree::{Choice, Moved, Refreshed, Shown, Target};
 use crate::exit::Exit;
+use crate::mcp::SessionTools;
 use crate::sessions::Admitted;
 
 const COLS: u16 = 80;
@@ -1011,7 +1012,7 @@ fn a_switch_draws_the_uis_switch_line_then_the_path_it_went_to_and_keeps_the_com
                     Msg::Event(UiEvent::TurnEnded { stop: UiStop::Done }),
                 ],
                 end: Mono(5),
-                tools: None,
+                tools: SessionTools::Made,
             }),
             ..Refreshed::default()
         }));
@@ -1522,7 +1523,7 @@ fn ctrl_o_lists_the_other_sessions_and_enter_opens_one_in_this_one_s_place() {
             Msg::Event(UiEvent::TurnEnded { stop: UiStop::Done }),
         ],
         end: Mono(5),
-        tools: None,
+        tools: SessionTools::Made,
     };
     rig.chat.opened(Ok((session(2), transcript, Held::Empty)));
     let text = rig.draw();
@@ -1754,7 +1755,7 @@ fn an_edit_outlives_a_switch_whose_path_is_drawn_again_and_enter_still_sends_its
                 Msg::Event(UiEvent::TurnEnded { stop: UiStop::Done }),
             ],
             end: Mono(5),
-            tools: None,
+            tools: SessionTools::Made,
         }),
         ..Refreshed::default()
     }));
@@ -1829,7 +1830,7 @@ fn an_edit_ends_when_another_session_opens_and_a_message_sent_meanwhile_goes_the
             Msg::Event(UiEvent::TurnEnded { stop: UiStop::Done }),
         ],
         end: Mono(5),
-        tools: None,
+        tools: SessionTools::Made,
     };
     rig.chat.opened(Ok((chosen, transcript, Held::Empty)));
     let actions = rig.chat.actions();
@@ -1929,7 +1930,7 @@ fn a_message_typed_while_a_switch_is_out_is_drawn_below_the_path_it_went_to_and_
                     Msg::Event(UiEvent::TurnEnded { stop: UiStop::Done }),
                 ],
                 end: Mono(5),
-                tools: None,
+                tools: SessionTools::Made,
             }),
             ..Refreshed::default()
         }));

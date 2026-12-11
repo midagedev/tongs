@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use tongs_core::engine::CancellationToken;
+use tongs_core::engine::{CallId, CancellationToken};
 use tongs_core::entry::{Ended, Entry, EntryBody, HeadName};
 use tongs_core::events::{Event, EventStream};
 use tongs_core::ids::SessionId;
@@ -337,6 +337,74 @@ fn a_calls_row_shows_a_shell_command_or_the_path_it_names() {
         "a move's source"
     );
     assert_eq!(call_view("odd", "not json"), None, "else nothing");
+}
+
+#[test]
+fn an_mcp_calls_row_in_a_reopened_session_shows_the_text_the_live_row_showed() {
+    use tongs_core::events::Event;
+    use tongs_core::mcp::{McpToolName, ServerName};
+    use tongs_core::tools::{Allowance, Effect};
+
+    use crate::chat::tests::fixtures::tool;
+
+    // The arguments as the model sent them: spaced, with a hidden character and past the bound.
+    let arguments = format!(
+        "{{\n  \"query\": \"a  b\",\n  \"note\": \"\u{202e}x\",\n  \"text\": \"{}\"\n}}",
+        "y".repeat(5_000)
+    );
+    let registered = "mcp__docs__search";
+    // The live row: the events the engine gives, mapped as the chat maps them.
+    let mut mapper = crate::chat::map::Mapper::new(None);
+    let server = ServerName::new("docs").unwrap();
+    let own = McpToolName::new(&server, "search").unwrap();
+    let events = [
+        Event::CallStart {
+            index: 0,
+            id: CallId::new("c1"),
+            name: tool(registered),
+        },
+        Event::CallArgs {
+            index: 0,
+            piece: Arc::from(arguments.as_str()),
+        },
+        Event::CallPlanned {
+            call: CallId::new("c1"),
+            tool: tool(registered),
+            effects: vec![Effect::Mcp { server, tool: own }],
+        },
+        Event::CallStarted {
+            call: CallId::new("c1"),
+            tool: tool(registered),
+            allowance: Allowance::Once,
+        },
+    ];
+    let now = Now {
+        mono: Mono(10_000),
+        unix: 1_000_000,
+    };
+    let mut live = Vec::new();
+    for event in &events {
+        mapper.map(event, now, &mut live);
+    }
+    let [
+        UiEvent::ToolStarted {
+            command: Some(live),
+            ..
+        },
+    ] = live.as_slice()
+    else {
+        panic!("the live row has a detail: {live:?}");
+    };
+    assert_eq!(
+        call_view(registered, &arguments).as_deref(),
+        Some(live.as_str()),
+        "a reopened session's row is the live row's text, the same bound and the same count"
+    );
+    assert_eq!(
+        call_view(registered, ""),
+        None,
+        "a call with no arguments shows none, as live"
+    );
 }
 
 /// The answer text of each request entry `firsts` names, with the move's word, in journal order.

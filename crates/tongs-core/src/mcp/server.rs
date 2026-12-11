@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::listing::{Fitting, Offered, Skipped};
 use super::name::{self, McpToolName, ServerName};
-use super::protocol::{Listed, McpStats, Ready, Revision, ServerInfo, ServerState};
+use super::protocol::{AfterClose, Listed, McpStats, Ready, Revision, ServerInfo, ServerState};
 use super::spec::ServerSpec;
 use super::tool::McpTool;
 use crate::tools::{Tool, ToolError, ToolName, ToolSpec};
@@ -127,8 +127,10 @@ impl McpServer {
     ///
     /// # Cancel safety
     ///
-    /// No token: a shutdown is short and bounded (at most two graces). Dropped part way, the server may still be winding
-    /// down, and it is killed when the last of this handle and its tools is dropped.
+    /// No token: a shutdown is short and bounded, by at most three graces: the close notice's room in the writer's queue
+    /// (a wait only when the server has stopped reading with the queue full, else it is none), the server's exit after
+    /// its input is closed, and its exit after its group is terminated. Dropped part way, the server may still be
+    /// winding down, and it is killed when the last of this handle and its tools is dropped.
     pub async fn shutdown(&self) {
         if let Some(lingering) = self.close_input().await {
             lingering.end().await;
@@ -143,10 +145,9 @@ impl McpServer {
     ///
     /// As [`shutdown`](Self::shutdown).
     pub async fn close_input(&self) -> Option<Lingering<'_>> {
-        if self.ready.close_input(self.grace).await {
-            None
-        } else {
-            Some(Lingering { server: self })
+        match self.ready.close_input(self.grace).await {
+            AfterClose::Gone => None,
+            AfterClose::Running => Some(Lingering { server: self }),
         }
     }
 }

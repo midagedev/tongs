@@ -8,7 +8,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 │    lexer","paths":["src/lexer.rs","src/parser.rs","tests/recovery.rs"],"max_re
 │    sults":50,"include_hidden":false}
 │    in MCP server files
-│  a always allows search of the MCP server files
+│  a always allows any call of search on the MCP server files
 ╰─ y allow once   a always   n reject
 
 
@@ -38,7 +38,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  4: [0..3) accent [3..5) faint [5..80) code
  5: [0..3) accent [3..5) faint [5..38) code
  6: [0..3) accent [3..24) ash
- 7: [0..3) accent [3..4) hot+bold [4..49) ash
+ 7: [0..3) accent [3..4) hot+bold [4..61) ash
  8: [0..3) accent [3..4) hot+bold [5..15) bold+underline [18..19) hot+bold [20..26) ash [29..30) hot+bold [31..37) ash
 21: [0..1) Rgb(255, 196, 107) [20..24) ash [25..27) Rgb(255, 196, 107) [27..29) accent [29..31) Rgb(232, 98, 44) [31..33) Rgb(194, 65, 42) [33..35) Rgb(160, 64, 42) [35..80) faint
 22: [0..2) faint
@@ -54,7 +54,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  4: [0..3) accent [3..5) faint [5..80) code
  5: [0..3) accent [3..5) faint [5..38) code
  6: [0..3) accent [3..24) ash
- 7: [0..3) accent [3..4) hot+bold [4..49) ash
+ 7: [0..3) accent [3..4) hot+bold [4..61) ash
  8: [0..3) accent [3..4) hot+bold [5..15) bold+underline [18..19) hot+bold [20..26) ash [29..30) hot+bold [31..37) ash
 21: [0..1) Rgb(156, 58, 0) [20..24) ash [25..27) Rgb(156, 58, 0) [27..29) accent [29..31) Rgb(186, 82, 26) [31..33) Rgb(194, 94, 53) [33..35) Rgb(196, 122, 94) [35..80) faint
 22: [0..2) faint

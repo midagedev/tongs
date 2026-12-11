@@ -762,7 +762,7 @@ fn an_mcp_calls_card_shows_the_arguments_the_server_will_receive_and_the_server(
             }] if tool == "mcp__docs__search"
                 && arguments == "{\"query\":\"a  b\",\"note\":\"\\u{202e}x\"}"
                 && server == "docs"
-                && always == "search of the MCP server docs"
+                && always == "any call of search on the MCP server docs"
         ),
         "the card shows the arguments as one compact line with the hidden character as a code point, the server they go \
          to, and what always covers: {card:?}"
@@ -920,4 +920,86 @@ fn the_arguments_of_two_calls_of_one_answer_stay_with_their_own_calls_and_a_new_
         [None],
         "no arguments streamed, none shown"
     );
+}
+
+#[test]
+fn a_built_in_tools_streamed_arguments_are_not_kept_and_its_row_shows_none() {
+    let mut mapper = Mapper::new(None);
+    let big = format!(
+        "{{\"path\":\"a.txt\",\"content\":\"{}\"}}",
+        "x".repeat(10_000)
+    );
+    let rows = mapped(&mut mapper, streamed("c1", 0, "write", &[&big]));
+    assert_eq!(rows, [], "a call that is still streaming shows nothing");
+    assert!(
+        mapper.streaming.is_empty(),
+        "the core holds the arguments of a `write`; the mapper keeps none of them"
+    );
+    let planned = mapped(
+        &mut mapper,
+        [Event::CallPlanned {
+            call: CallId::new("c1"),
+            tool: tool("write"),
+            effects: Vec::new(),
+        }],
+    );
+    assert_eq!(planned, [], "a plan is not shown by the mapper either");
+}
+
+#[test]
+fn an_mcp_calls_arguments_are_held_as_the_row_shows_them_however_long_the_model_streams() {
+    let mut mapper = Mapper::new(None);
+    let piece = "x".repeat(64 * 1024);
+    let mut pieces = vec!["{\"text\":\""];
+    pieces.extend(std::iter::repeat_n(piece.as_str(), 64));
+    pieces.push("\"}");
+    mapped(&mut mapper, streamed("c1", 0, "mcp__docs__search", &pieces));
+    let [held] = mapper.streaming.as_slice() else {
+        panic!("one MCP call is streaming: {:?}", mapper.streaming);
+    };
+    let held = held.arguments.shown().to_string();
+    assert!(
+        held.len() < 2_100,
+        "4 MiB of arguments streamed and the mapper holds {} bytes: what the row shows",
+        held.len()
+    );
+    let started = mapped(&mut mapper, run_mcp("c1", "mcp__docs__search"));
+    let [Some(shown)] = details(&started)[..] else {
+        panic!("one row with a detail: {started:?}");
+    };
+    let compact = 9 + 64 * piece.len() + 2;
+    assert!(
+        shown.ends_with(&format!("… {} more bytes", compact - 2048)),
+        "the count is whole though the arguments were never held: the row ends {:?}",
+        &shown[shown.len() - 30..]
+    );
+}
+
+#[test]
+fn the_streamed_arguments_of_a_call_that_was_never_planned_go_when_the_run_ends_or_fails() {
+    let ended = Event::RunEnded {
+        stop: Stop::EndTurn,
+        turns: 1,
+    };
+    let failed = Event::RunFailed {
+        refusal: Refusal::of(&"connect: cannot reach the engine at host:1 — start it"),
+    };
+    for end in [ended, failed] {
+        let mut mapper = Mapper::new(None);
+        mapped(
+            &mut mapper,
+            streamed(
+                "c1",
+                0,
+                "mcp__docs__search",
+                &["{\"query\":\"never planned\"}"],
+            ),
+        );
+        assert_eq!(mapper.streaming.len(), 1, "the call is streaming");
+        map(&mut mapper, &end);
+        assert!(
+            mapper.streaming.is_empty(),
+            "{end:?} forgets what the last turn streamed, so it is not held until the next turn starts"
+        );
+    }
 }

@@ -111,7 +111,7 @@ use super::restore::Replay;
 use super::resume::Placement;
 use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
 use crate::exit::Exit;
-use crate::mcp::{InSession, Off, Servers};
+use crate::mcp::{Off, Servers, SessionTools};
 use crate::printed::Shell;
 use crate::sessions::Admitted;
 
@@ -313,9 +313,9 @@ struct Here {
     listed: Vec<Admitted>,
     /// Whether a tree was read in this session.
     read: TreeRead,
-    /// How the MCP tools of the session stand: what its header lists, for `/mcp`. `None` for a session made now, which
-    /// has every tool this process offers.
-    tools: Option<InSession>,
+    /// How the MCP tools of the session stand: what its header lists when it was saved before, for `/mcp`; a session
+    /// made now has every tool this process offers.
+    tools: SessionTools,
 }
 
 /// Whether a tree was read in the session on screen: before one is, the overlay has nothing to show.
@@ -340,7 +340,7 @@ impl Here {
             paying: None,
             listed: Vec::new(),
             read: TreeRead::Not,
-            tools: None,
+            tools: SessionTools::Made,
         }
     }
 }
@@ -528,7 +528,7 @@ impl Controller {
         };
         self.current = Some(session);
         self.here = Here::new(self.home.clone());
-        self.here.tools = replay.tools.take().map(|tools| *tools);
+        self.here.tools = std::mem::take(&mut replay.tools);
         if let Some(Header {
             model,
             engine,
@@ -1938,7 +1938,7 @@ impl Controller {
                 Effect::SwitchTo { node } => self.go_to(node),
                 Effect::ListSessions => self.list(),
                 Effect::ListMcp => self.show(UiEvent::McpListed {
-                    listing: self.servers.listing(self.here.tools.as_ref()),
+                    listing: self.servers.listing(&self.here.tools),
                 }),
                 Effect::OpenTree => self.tree_asked(),
                 Effect::NewSession => self.ask_for(Want::New),

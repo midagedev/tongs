@@ -69,7 +69,7 @@ use crate::app::project::{self, Project};
 use crate::args::{ChatArgs, ProjectFile};
 use crate::config::Resolved;
 use crate::exit::Exit;
-use crate::mcp::{InSession, Servers};
+use crate::mcp::{InSession, Servers, SessionTools};
 use crate::sessions::Admitted;
 use crate::signals::Signals;
 
@@ -237,7 +237,7 @@ pub(crate) async fn open(
         session.unavailable_tools()?,
     );
     replay.say(&servers.session_rows(&tools));
-    replay.tools = Some(Box::new(tools));
+    replay.tools = SessionTools::Saved(Box::new(tools));
     // The opening's picture and its resume card read one price: what the engine holds of this session now, with its
     // floor gone once the chat sent the engine another session's request.
     let held = reopened_held(&session, engine_holds)?;

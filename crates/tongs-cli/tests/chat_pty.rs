@@ -13,16 +13,23 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::num::NonZeroU16;
 use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::io::{Errno, FdFlags, fcntl_setfd};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 use tongs_fake::{FakeServer, Profile, RecordedRequest, Reply, ToolCallReply};
+
+/// How a test reads the numbers the fake MCP server writes to files: waited for until they hold a whole number.
+#[path = "../../../tests/mcp/numbers.rs"]
+mod numbers;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -78,8 +85,11 @@ struct Chat {
     /// A slave descriptor held for the chat's life: the line discipline keeps the modes the chat sets only while a
     /// slave is open, so the modes it leaves are read here. Closed before the reader is joined.
     slave: Option<OwnedFd>,
-    master: File,
+    /// The master end the test types on; `None` once [`Chat::hang_up`] closed it.
+    master: Option<File>,
     chunks: mpsc::Receiver<(Instant, Vec<u8>)>,
+    /// The end that wakes the reader out of its wait for bytes; dropped, it tells the reader to end.
+    wake: Option<UnixStream>,
     reader: Option<JoinHandle<()>>,
     /// Every byte the chat wrote, with when it arrived.
     seen: Vec<(Instant, Vec<u8>)>,
@@ -146,6 +156,9 @@ impl Chat {
     /// Starts `tongs chat` against `url`, its state and work folder under `dir`, as `how` says.
     fn start_with(url: &str, dir: &Path, how: &Start<'_>) -> Res<Self> {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
+        // The master is the test's alone: the chat, and the servers it starts, must not hold a copy of it, or closing the
+        // test's ([`Chat::hang_up`]) would not close the terminal.
+        fcntl_setfd(&master, FdFlags::CLOEXEC)?;
         grantpt(&master)?;
         unlockpt(&master)?;
         let name = PathBuf::from(ptsname(&master, Vec::new())?.to_str()?);
@@ -205,11 +218,29 @@ impl Chat {
         let mut answering = master.try_clone()?;
         let reply = how.answers.reply();
         let (sent, chunks) = mpsc::channel();
+        let (wake, asleep) = UnixStream::pair()?;
         let reader = std::thread::spawn(move || {
             let mut buffer = [0_u8; 8192];
             // The last bytes read, so a query split between two reads is still seen once.
             let mut tail: Vec<u8> = Vec::new();
             loop {
+                // Waits for bytes on the terminal or for the test to let go of `wake`: a thread blocked in `read` could
+                // not be ended, and the terminal is closed only when this thread has dropped its copies of it.
+                let mut waits = [
+                    PollFd::new(&reading, PollFlags::IN),
+                    PollFd::new(&asleep, PollFlags::IN),
+                ];
+                match poll(&mut waits, None) {
+                    Ok(_) => {}
+                    Err(Errno::INTR) => continue,
+                    Err(_) => return,
+                }
+                if waits
+                    .get(1)
+                    .is_some_and(|woken| !woken.revents().is_empty())
+                {
+                    return;
+                }
                 match reading.read(&mut buffer) {
                     Ok(0) | Err(_) => return,
                     Ok(n) => {
@@ -236,8 +267,9 @@ impl Chat {
         Ok(Self {
             child,
             slave: Some(slave),
-            master,
+            master: Some(master),
             chunks,
+            wake: Some(wake),
             reader: Some(reader),
             seen: Vec::new(),
             parser: vt100::Parser::new(nonzero(ROWS), nonzero(COLS), 5000),
@@ -259,7 +291,12 @@ impl Chat {
                 }
                 true
             }
-            Err(_) => false,
+            Err(mpsc::RecvTimeoutError::Timeout) => false,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                // The reader ended (the terminal was closed): nothing more comes, and the wait is still the wait.
+                std::thread::sleep(wait);
+                false
+            }
         }
     }
 
@@ -342,9 +379,24 @@ impl Chat {
 
     /// Sends `bytes` as typed keys.
     fn keys(&mut self, bytes: &[u8]) -> Res<Instant> {
-        self.master.write_all(bytes)?;
-        self.master.flush()?;
+        let master = self.master.as_mut().ok_or("the terminal is closed")?;
+        master.write_all(bytes)?;
+        master.flush()?;
         Ok(Instant::now())
+    }
+
+    /// Closes the terminal the chat is on, as a window closed under it: what the chat writes after this fails. The reader
+    /// holds copies of the master, so it is woken and joined first; what it had read stays for [`Chat::pump`]. This
+    /// signals nothing (the chat is not in the terminal's session, so the kernel does not send it a SIGHUP, as it does not
+    /// send a SIGWINCH on a resize): a test that wants the signal sends it. It needs the test not to be a session leader
+    /// without a terminal, or the slave this test opened would be its own and closing the master would hang it up.
+    fn hang_up(&mut self) -> Res<()> {
+        drop(self.wake.take());
+        if let Some(reader) = self.reader.take() {
+            reader.join().map_err(|_| "the reader panicked")?;
+        }
+        drop(self.master.take());
+        Ok(())
     }
 
     /// Waits for the child's end and every byte it wrote; returns its exit code.
@@ -420,6 +472,7 @@ impl Drop for Chat {
             self.child.wait().ok();
         }
         drop(self.slave.take());
+        drop(self.wake.take());
         if let Some(reader) = self.reader.take() {
             reader.join().ok();
         }
@@ -2657,10 +2710,7 @@ impl Drop for Holding {
         if !std::thread::panicking() {
             return;
         }
-        let pid = fs::read_to_string(&self.0)
-            .ok()
-            .and_then(|text| text.trim().parse::<i32>().ok())
-            .and_then(Pid::from_raw);
+        let pid = numbers::try_number(&self.0).and_then(Pid::from_raw);
         if let Some(pid) = pid {
             kill_process(pid, Signal::KILL).ok();
         }
@@ -2960,12 +3010,7 @@ fn a_term_while_the_editor_has_the_terminal_is_passed_to_it_and_the_chat_ends_on
         "the modes are undone for the editor, for the scrub and at the end, and at no other time"
     );
     assert!(chat.cooked()?, "the terminal is cooked again");
-    let pid = Pid::from_raw(
-        fs::read_to_string(dir.0.join("pid"))?
-            .trim()
-            .parse::<i32>()?,
-    )
-    .ok_or("the editor's pid")?;
+    let pid = written_pid(&dir.0.join("pid"))?;
     assert!(
         test_kill_process(pid).is_err(),
         "the editor was ended, and is not left running"
@@ -3178,11 +3223,10 @@ fn mcp_config(dir: &Path, servers: &[(&str, &[(&str, &str)])]) -> Res<String> {
     Ok(path.display().to_string())
 }
 
-/// The pid the fake wrote to `file`.
+/// The pid in `file`, waited for until the file holds a whole number: a file that exists may not be written yet.
 fn written_pid(file: &Path) -> Res<Pid> {
-    let text = fs::read_to_string(file)?;
-    Pid::from_raw(text.trim().parse()?)
-        .ok_or_else(|| format!("{} holds no pid", file.display()).into())
+    let number = numbers::number_in(file, || std::thread::sleep(Duration::from_millis(5)))?;
+    Pid::from_raw(number).ok_or_else(|| format!("{} holds no pid", file.display()).into())
 }
 
 /// Fails unless the process whose pid `file` holds has ended. A process that was waited for is gone at once; one that
@@ -3312,7 +3356,7 @@ fn an_mcp_tool_is_offered_asked_for_called_with_its_arguments_and_its_server_is_
         "mcp__fake__echo wants to run",
         r#"$ {"x":1}"#,
         "in MCP server fake",
-        "a always allows echo of the MCP server fake",
+        "a always allows any call of echo on the MCP server fake",
     ] {
         assert!(card.contains(wanted), "{wanted:?} is on the card:\n{card}");
     }
@@ -3622,16 +3666,13 @@ fn mkfifo(path: &Path) -> Res<()> {
     }
 }
 
-/// Reads the chat's output until `path` exists: the fake wrote its pid, so it is started and in its start.
-fn until_exists(chat: &mut Chat, path: &Path) -> Res<()> {
-    let until = Instant::now() + STEP;
-    while !path.exists() {
-        if Instant::now() >= until {
-            return Err(format!("{} never appeared:\n{}", path.display(), chat.text()).into());
-        }
+/// Reads the chat's output until `path` holds a whole number, and returns it: the file a test reads is the file it waits
+/// for, whole (the fake's `put` writes it atomically, and the wait is for a parse in any case).
+fn until_number(chat: &mut Chat, path: &Path) -> Res<i32> {
+    let waited = numbers::number_in(path, || {
         chat.pump(Instant::now() + Duration::from_millis(10));
-    }
-    Ok(())
+    });
+    waited.map_err(|why| format!("{why}:\n{}", chat.text()).into())
 }
 
 /// A chat whose one server holds its start on a fifo nothing writes to: the start ends only if the chat ends it.
@@ -3645,7 +3686,10 @@ fn chat_held_in_the_start(dir: &Tmp, url: &str) -> Res<Chat> {
     )?;
     let mut chat = chat_with_mcp(url, &dir.0, &config, &[], &[])?;
     chat.expect("starting MCP servers: fake (Ctrl-C cancels them)")?;
-    until_exists(&mut chat, &dir.0.join("fake.log.pid"))?;
+    // The fake's grandchild is the last file it writes before it holds the start, and the tests below read it: wait for
+    // it, and so for the pid it follows.
+    until_number(&mut chat, &dir.0.join("fake.log.pid"))?;
+    until_number(&mut chat, &dir.0.join("fake.log.child"))?;
     Ok(chat)
 }
 
@@ -3669,10 +3713,6 @@ fn mcp_first_ctrl_c_during_the_start_cancels_the_servers_by_name_and_the_chat_op
     })?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
-    assert!(
-        dir.0.join("fake.log.child").exists(),
-        "the fake had started its own child"
-    );
     ended(&dir.0.join("fake.log.pid"))?;
     ended(&dir.0.join("fake.log.child"))
 }
@@ -3716,6 +3756,135 @@ fn mcp_every_signal_that_ends_a_running_chat_ends_its_servers_and_their_children
         ended(&dir.0.join("fake.log.pid"))?;
         ended(&dir.0.join("fake.log.child"))?;
     }
+    Ok(())
+}
+
+/// Reads the chat's output until `path` exists. For a file nothing reads the content of, only its being made: the marker
+/// the fake leaves when its input ends.
+fn until_exists(chat: &mut Chat, path: &Path) -> Res<()> {
+    let until = Instant::now() + STEP;
+    while !path.exists() {
+        if Instant::now() >= until {
+            return Err(format!("{} never appeared:\n{}", path.display(), chat.text()).into());
+        }
+        chat.pump(Instant::now() + Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+#[test]
+fn mcp_a_signal_that_ends_the_start_of_a_chat_whose_terminal_is_closed_is_the_exit_and_the_servers_are_ended()
+-> Res<()> {
+    // The terminal is closed under the chat while it starts its servers (a window closed), and the SIGHUP that goes with
+    // that follows. The line that says the servers are starting cannot be erased, which is no reason to answer with
+    // anything but the signal's exit: a signal's exit outranks the output failure of leaving.
+    let dir = Tmp::new("mcp-start-hup")?;
+    let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
+    let mut chat = chat_held_in_the_start(&dir, &server.url())?;
+    chat.hang_up()?;
+    kill_process(Pid::from_child(&chat.child), Signal::HUP)?;
+    assert_eq!(
+        chat.exit()?,
+        Some(129),
+        "SIGHUP's exit, not the 74 of the line that could not be erased"
+    );
+    ended(&dir.0.join("fake.log.pid"))?;
+    ended(&dir.0.join("fake.log.child"))
+}
+
+#[test]
+fn mcp_servers_that_started_while_the_terminal_was_closed_are_ended_gracefully_before_the_chat_fails()
+-> Res<()> {
+    // No signal this time: the start finishes after the terminal went, so the servers exist when the line that said they
+    // were starting cannot be erased. The chat does not open on that terminal, and ends the servers the way it ends them
+    // anywhere: their input is closed, so they see its end, before the chat answers with its output failure.
+    let dir = Tmp::new("mcp-start-closed")?;
+    let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
+    let mut chat = chat_held_in_the_start(&dir, &server.url())?;
+    chat.hang_up()?;
+    // The fifo the fake holds its start on is released: the start ends.
+    let mut gate = OpenOptions::new().write(true).open(dir.0.join("gate"))?;
+    gate.write_all(b"go\n")?;
+    drop(gate);
+    assert_eq!(
+        chat.exit()?,
+        Some(74),
+        "a chat that cannot write to its terminal fails with the output failure's exit"
+    );
+    assert!(
+        dir.0.join("fake.log.eof").exists(),
+        "the server's input was closed, not the server killed: it saw the end of its input"
+    );
+    ended(&dir.0.join("fake.log.pid"))
+}
+
+#[test]
+fn mcp_a_signal_while_the_chat_waits_for_a_server_whose_line_could_not_be_written_is_the_exit_and_the_second_step_ran()
+-> Res<()> {
+    // A server that does not end at its input's close, quit after the chat opened. The chat is about to say it waits for
+    // it, and the terminal is closed first, so the line cannot be written. Writing it is a courtesy: the second step (a
+    // SIGTERM, then a SIGKILL) runs all the same, and a signal that comes during it is the exit.
+    let dir = Tmp::new("mcp-lingers")?;
+    let config = mcp_config(&dir.0, &[("fake", &[("FAKE_START", "lingers")])])?;
+    let (_runtime, server) = fake(vec![Reply::text("never")])?;
+    let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
+    chat.expect("send")?;
+    chat.keys(b"\x04")?;
+    // The server saw its input end, and stays: the chat is now in the first step's grace, and has not written its line.
+    until_exists(&mut chat, &dir.0.join("fake.log.eof"))?;
+    chat.hang_up()?;
+    // The second step's SIGTERM reaches the server, which says so and does not end.
+    let term = dir.0.join("fake.log.term");
+    let until = Instant::now() + STEP;
+    while !term.exists() {
+        if let Some(status) = chat.child.try_wait()? {
+            return Err(format!(
+                "the chat ended ({status}) before it sent the server a SIGTERM: the line it could not write stopped the second step"
+            )
+            .into());
+        }
+        if Instant::now() >= until {
+            return Err("the server was never sent a SIGTERM".into());
+        }
+        chat.pump(Instant::now() + Duration::from_millis(10));
+    }
+    assert_eq!(
+        written_pid(&term)?,
+        written_pid(&dir.0.join("fake.log.pid"))?,
+        "the SIGTERM reached the server itself"
+    );
+    kill_process(Pid::from_child(&chat.child), Signal::HUP)?;
+    assert_eq!(
+        chat.exit()?,
+        Some(129),
+        "the signal that came while the shutdown waited is the exit, not the 74 of the line that could not be written"
+    );
+    ended(&dir.0.join("fake.log.pid"))
+}
+
+#[test]
+fn mcp_a_server_starts_in_the_work_folder_not_in_the_folder_the_chat_was_started_in() -> Res<()> {
+    // The chat runs in `dir` and works in `dir/work` (`--work`): a server given `.` as a folder means the work folder.
+    let dir = Tmp::new("mcp-cwd")?;
+    let config = mcp_config(&dir.0, &[("fake", &[])])?;
+    let (_runtime, server) = fake(vec![Reply::text("Fine.")])?;
+    let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
+    chat.expect("send")?;
+    let said = numbers::text_in(&dir.0.join("fake.log.cwd"), || {
+        chat.pump(Instant::now() + Duration::from_millis(10));
+    })?;
+    assert_eq!(
+        PathBuf::from(said),
+        fs::canonicalize(dir.0.join("work"))?,
+        "the folder the server was started in is the chat's work folder"
+    );
+    assert_ne!(
+        fs::canonicalize(&dir.0)?,
+        fs::canonicalize(dir.0.join("work"))?,
+        "the two folders differ, so a server that took the chat's own folder would have been told apart"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())
 }
 

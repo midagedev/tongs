@@ -103,7 +103,8 @@ impl ServerSpec {
 
     /// This spec with `grace` as how long the server has to exit at each step of
     /// [`McpServer::shutdown`](super::McpServer::shutdown): after its input is closed, and after its group is
-    /// terminated.
+    /// terminated. The same bound holds the wait for room to queue the input's close (none, unless the server has
+    /// stopped reading with its queue full), so a shutdown takes three graces at most.
     #[must_use]
     pub fn with_shutdown_grace(mut self, grace: Millis) -> Self {
         self.shutdown_grace = grace;

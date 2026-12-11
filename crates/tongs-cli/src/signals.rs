@@ -5,6 +5,8 @@
 
 use std::future::Future;
 use std::io;
+#[cfg(unix)]
+use std::task::Poll;
 
 use tokio::select;
 
@@ -17,6 +19,47 @@ pub(crate) struct Signals {
     terminate: tokio::signal::unix::Signal,
     hangup: tokio::signal::unix::Signal,
     quit: tokio::signal::unix::Signal,
+}
+
+/// One of the four signals, named apart from its exit so that the order they are taken in is data.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Which {
+    Terminate,
+    Hangup,
+    Interrupt,
+    Quit,
+}
+
+/// The order the signals are taken in when more than one is waiting. TERM is someone else's decision that this process
+/// stops, so it comes first; HUP says the terminal is gone, and INT and QUIT are keys typed at that terminal, so they
+/// follow in that order; QUIT is last because it asks for a core dump nobody here wants.
+#[cfg(unix)]
+const ORDER: [Which; 4] = [
+    Which::Terminate,
+    Which::Hangup,
+    Which::Interrupt,
+    Which::Quit,
+];
+
+#[cfg(unix)]
+impl Which {
+    /// The exit of a command this signal ended.
+    const fn exit(self) -> Exit {
+        match self {
+            Self::Terminate => Exit::Terminated,
+            Self::Hangup => Exit::HungUp,
+            Self::Interrupt => Exit::Interrupted,
+            Self::Quit => Exit::Quit,
+        }
+    }
+}
+
+/// The first of [`ORDER`] for which `arrived` says yes. The ones after it are not asked, so a signal that arrived and was
+/// not taken stays waiting for the next call.
+#[cfg(unix)]
+fn first_arrived(mut arrived: impl FnMut(Which) -> bool) -> Option<Which> {
+    ORDER.into_iter().find(|which| arrived(*which))
 }
 
 #[cfg(unix)]
@@ -36,14 +79,27 @@ impl Signals {
         })
     }
 
-    /// The exit of the next signal. Cancel safe: a signal that arrives while this is not awaited is kept for the next.
-    pub(crate) async fn next(&mut self) -> Exit {
-        select! {
-            _ = self.interrupt.recv() => Exit::Interrupted,
-            _ = self.terminate.recv() => Exit::Terminated,
-            _ = self.hangup.recv() => Exit::HungUp,
-            _ = self.quit.recv() => Exit::Quit,
+    /// The listener for `which`.
+    fn listener(&mut self, which: Which) -> &mut tokio::signal::unix::Signal {
+        match which {
+            Which::Terminate => &mut self.terminate,
+            Which::Hangup => &mut self.hangup,
+            Which::Interrupt => &mut self.interrupt,
+            Which::Quit => &mut self.quit,
         }
+    }
+
+    /// The exit of the next signal; when more than one is waiting, the first of [`ORDER`], by rule and never by which
+    /// one the scheduler looks at first. Cancel safe: a signal that arrives while this is not awaited is kept for the
+    /// next, and so is one that is waiting behind the one this took.
+    pub(crate) async fn next(&mut self) -> Exit {
+        std::future::poll_fn(|cx| {
+            match first_arrived(|which| self.listener(which).poll_recv(cx).is_ready()) {
+                Some(which) => Poll::Ready(which.exit()),
+                None => Poll::Pending,
+            }
+        })
+        .await
     }
 }
 
@@ -88,3 +144,6 @@ impl Signals {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests;

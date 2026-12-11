@@ -21,12 +21,13 @@ use tongs_core::engine::{Answer, CallId};
 use tongs_core::entry::{Class, Ended, Entry, EntryBody, HeadName, Origin, ToolResult};
 use tongs_core::events::Refusal;
 use tongs_core::ids::EntryId;
+use tongs_core::mcp::{ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::tree::Tree;
 use tongs_tui::{Mono, MoveKind, Msg, SETTLE_MS, Stop, ToolOutcome, UiEvent};
 
 use super::map::{move_read_event, refusal_of, unreadable, usage_event};
-use crate::mcp::InSession;
+use crate::mcp::SessionTools;
 
 /// The transcript's messages, and the UI instant its last one was played at (the live clock starts after it).
 #[derive(Debug, Default)]
@@ -36,8 +37,8 @@ pub(crate) struct Replay {
     /// The instant of the last.
     pub(crate) end: Mono,
     /// How the MCP tools of the session this transcript is of stand against the tools of this process: what its header
-    /// lists, for `/mcp`. `None` for a session made now, which has every one of them.
-    pub(crate) tools: Option<Box<InSession>>,
+    /// lists, for `/mcp`, when it was saved before; a session made now has every one of them.
+    pub(crate) tools: SessionTools,
 }
 
 impl Replay {
@@ -60,9 +61,14 @@ struct Call {
     detail: Option<String>,
 }
 
-/// What a call's argument string says its row shows: the command of a `shell` call, else the path it names (`path`,
-/// or a move's `from`); `None` when it names neither. A view only; the arguments themselves are never rewritten (R24).
+/// What a call's argument string says its row shows: for an MCP tool the arguments as the live row and the approval card
+/// show them ([`ShownArguments`], bounded, with the count of what it leaves out); else the command of a `shell` call, or
+/// the path it names (`path`, or a move's `from`); `None` when it shows nothing. A view only; the arguments themselves
+/// are never rewritten (R24).
 pub(crate) fn call_view(tool: &str, arguments: &str) -> Option<String> {
+    if is_mcp_tool(tool) {
+        return Some(ShownArguments::new(arguments).to_string()).filter(|shown| !shown.is_empty());
+    }
     let parsed: Value = serde_json::from_str(arguments).ok()?;
     let field = |name: &str| parsed.get(name).and_then(Value::as_str).map(str::to_owned);
     if tool == "shell" {

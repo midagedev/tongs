@@ -4,11 +4,12 @@
 //! [`ShownArguments`] is those arguments as one compact line: the whitespace between JSON tokens left out (a string's
 //! own bytes, key order and number spelling are untouched, so the line is what the server is sent), a character that
 //! draws nothing or reorders the text around it written as its code point, and at most [`MAX_SHOWN`] bytes, with a
-//! count of what was left out after them.
+//! count of what was left out after them. [`ShowingArguments`] builds the same line from the pieces the model streams
+//! the arguments in, keeping no more than the line it will show.
 
 use std::fmt;
 
-use super::text::head_and_count;
+use super::text::with_count;
 
 /// The most bytes of a call's arguments a card shows.
 // PIN(2026-12-10): design value; about 25 rows of an 80-column terminal, enough to read a query, a path and a short
@@ -16,7 +17,7 @@ use super::text::head_and_count;
 const MAX_SHOWN: usize = 2048;
 
 /// A call's arguments as a person reads them on an approval card: compact, every hidden character visible, under
-/// 2,048 bytes (`MAX_SHOWN`). Built only by [`new`](Self::new).
+/// 2,048 bytes (`MAX_SHOWN`). Built only by [`new`](Self::new) or [`ShowingArguments::shown`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShownArguments(String);
 
@@ -25,18 +26,9 @@ impl ShownArguments {
     /// that is not JSON is shown by the same rules.
     #[must_use]
     pub fn new(arguments: &str) -> Self {
-        let mut compact = String::with_capacity(arguments.len());
-        let mut scan = Scan::Between;
-        for c in arguments.chars() {
-            let (next, piece) = scan.step(c);
-            scan = next;
-            match piece {
-                Piece::Skip => {}
-                Piece::Keep(kept) => compact.push(kept),
-                Piece::Hidden(hidden) => compact.extend(hidden.escape_unicode()),
-            }
-        }
-        Self(head_and_count(&compact, MAX_SHOWN))
+        let mut showing = ShowingArguments::default();
+        showing.push(arguments);
+        showing.shown()
     }
 
     /// The text.
@@ -52,11 +44,57 @@ impl fmt::Display for ShownArguments {
     }
 }
 
+/// [`ShownArguments`] as the model's arguments arrive in pieces: it holds the head of the compact line (at most
+/// `MAX_SHOWN` bytes) and the count of the bytes past it, never the arguments, so a call whose arguments are a file's
+/// worth costs a card's worth of memory however long it streams. The pieces joined and shown at once (`new`) give the
+/// same line as the pieces pushed one by one, wherever they are cut: the scan's state, not the piece, decides what a
+/// character shows as.
+#[derive(Clone, Debug, Default)]
+pub struct ShowingArguments {
+    scan: Scan,
+    /// The compact line's first bytes, up to the last whole character that fits under the cap.
+    head: String,
+    /// The bytes of the compact line after `head`. A character that did not fit is counted, and nothing after it is
+    /// kept, so `head` is always a prefix of the line.
+    left_out: usize,
+}
+
+impl ShowingArguments {
+    /// The next piece of the arguments.
+    pub fn push(&mut self, piece: &str) {
+        for c in piece.chars() {
+            let (next, shown) = self.scan.step(c);
+            self.scan = next;
+            match shown {
+                Piece::Skip => {}
+                Piece::Keep(kept) => self.keep(kept),
+                Piece::Hidden(hidden) => hidden.escape_unicode().for_each(|c| self.keep(c)),
+            }
+        }
+    }
+
+    /// One character of the compact line: kept while the head has room for it whole and nothing was left out before it.
+    fn keep(&mut self, c: char) {
+        if self.left_out == 0 && self.head.len() + c.len_utf8() <= MAX_SHOWN {
+            self.head.push(c);
+        } else {
+            self.left_out += c.len_utf8();
+        }
+    }
+
+    /// The card's text for the pieces so far.
+    #[must_use]
+    pub fn shown(&self) -> ShownArguments {
+        ShownArguments(with_count(&self.head, self.left_out))
+    }
+}
+
 /// Where the scan of the text is: JSON's whitespace is insignificant between tokens and inside a string it is part of
 /// the string, and a backslash makes the next character part of the string whatever it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Scan {
     /// Between tokens.
+    #[default]
     Between,
     /// Inside a string.
     InString,
@@ -186,6 +224,70 @@ mod tests {
         assert!(
             shown(&huge).len() < MAX_SHOWN + 32,
             "a megabyte of arguments is not a megabyte of card"
+        );
+    }
+
+    /// The line `pieces` make when pushed in turn.
+    fn showing(pieces: &[&str]) -> String {
+        let mut showing = ShowingArguments::default();
+        for piece in pieces {
+            showing.push(piece);
+        }
+        showing.shown().to_string()
+    }
+
+    #[test]
+    fn pieces_cut_anywhere_show_the_line_the_whole_text_shows() {
+        // `{"a":"é한` is 11 bytes, so the snowman starts at byte 2047 of the line and does not fit under the cap whole.
+        let multibyte = format!(
+            "{{\"a\":\"é한{}☃\",\"b\": [1, 2]}}",
+            "x".repeat(MAX_SHOWN - 12)
+        );
+        for text in [
+            "{\"a\" : \"x  y\", \"b\": \"say \\\"hi\\\"  there\\\\\"}",
+            "{\"a\":\"\u{202e}evil\u{7f}\u{200b}\",\"b\":\"\\u001b[31m\"}",
+            "not json \"a b\" \u{9b}",
+            multibyte.as_str(),
+        ] {
+            let whole = shown(text);
+            for (at, _) in text.char_indices().chain([(text.len(), ' ')]) {
+                let (head, tail) = text.split_at(at);
+                assert_eq!(
+                    showing(&[head, tail]),
+                    whole,
+                    "cut at byte {at} of {text:?}: the state of the scan, not the piece, decides what a character shows as"
+                );
+            }
+            let each: Vec<String> = text.chars().map(String::from).collect();
+            let each: Vec<&str> = each.iter().map(String::as_str).collect();
+            assert_eq!(showing(&each), whole, "one character at a time: {text:?}");
+        }
+    }
+
+    #[test]
+    fn what_streams_in_is_never_held_past_the_line_the_card_shows() {
+        let mut showing = ShowingArguments::default();
+        let opening = "{\"a\":\"";
+        showing.push(opening);
+        let piece = "y".repeat(64 * 1024);
+        for _ in 0..256 {
+            showing.push(&piece);
+        }
+        assert!(
+            showing.head.len() <= MAX_SHOWN,
+            "16 MiB streamed, {} bytes held",
+            showing.head.len()
+        );
+        assert_eq!(
+            showing.left_out,
+            opening.len() + 256 * piece.len() - MAX_SHOWN,
+            "the count is every byte of the compact line past the head, so the card's `… N more bytes` is whole"
+        );
+        let shown = showing.shown().to_string();
+        assert!(
+            shown.ends_with(&format!("… {} more bytes", showing.left_out)),
+            "the line the card shows says how much was left out: {}",
+            shown.get(MAX_SHOWN..).unwrap_or_default()
         );
     }
 

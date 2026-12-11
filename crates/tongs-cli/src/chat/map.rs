@@ -5,9 +5,10 @@
 //! file a `write` or `edit` call would change, when its approval is asked (the core waits for the decision, so it is the
 //! file the call would change), for the card's diff; the reader is a field, so a test gives its own. It keeps only what
 //! the events themselves name later by reference: the calls of the run, so a `CallFinished` can name the row its
-//! `CallStarted` opened, the size of an approved file change for that row, and the arguments an answer's calls streamed in,
-//! until the call is planned: an MCP call's row shows them (as [`ShownArguments`] writes them), so a call that runs after
-//! an "always" still has its arguments on the screen.
+//! `CallStarted` opened, the size of an approved file change for that row, and the arguments an answer's MCP calls
+//! streamed in, until the call is planned: an MCP call's row shows them (as [`ShownArguments`] writes them), so a call
+//! that runs after an "always" still has its arguments on the screen. Of those it holds only what the row can show, never
+//! the arguments, and nothing for a built-in tool.
 //!
 //! A core turn is one request; a UI turn is the run that answers one message. So each request's end is a `Usage` (the
 //! UI counts them and draws one meter a run), and the run's end is the one `TurnEnded` (or the refusal row that ends
@@ -31,7 +32,7 @@ use std::path::Path;
 
 use tongs_core::engine::{CallId, ServerError};
 use tongs_core::events::{CallOutcome, Event, Refusal, TurnEnd, Wait};
-use tongs_core::mcp::ShownArguments;
+use tongs_core::mcp::{ShowingArguments, ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop as CoreStop;
 use tongs_core::tools::{AlwaysKey, ApprovalRequest, Effect, KeyPart};
@@ -76,15 +77,17 @@ struct Call {
     started: bool,
 }
 
-/// A call of the answer that is streaming in: the arguments its pieces made so far, kept until the call is planned.
+/// An MCP call of the answer that is streaming in: what its row will show of the arguments its pieces made so far, kept
+/// until the call is planned. Only what the row can show is held (the head of the line and the count of the rest), never
+/// the arguments: the core already holds those.
 #[derive(Debug)]
 struct Streaming {
     /// The call's index in the answer, which its pieces name.
     index: u32,
     /// The id the server gave it.
     id: CallId,
-    /// The arguments, as sent.
-    arguments: String,
+    /// The arguments as the row shows them, so far.
+    arguments: ShowingArguments,
 }
 
 /// The mapping and the little it remembers.
@@ -92,8 +95,9 @@ struct Streaming {
 pub(crate) struct Mapper {
     /// The calls planned and not yet finished, in order.
     calls: Vec<Call>,
-    /// The calls of the answer being streamed, with their arguments so far; emptied when the next turn starts, so a call
-    /// that was never planned (a slip) leaves nothing behind.
+    /// The MCP calls of the answer being streamed, with their arguments so far (a built-in tool's row shows no arguments,
+    /// so none are kept); emptied when the next turn starts and when the run ends, so a call that was never planned (a
+    /// slip) leaves nothing behind.
     streaming: Vec<Streaming>,
     /// The UI id the next call gets.
     next: u64,
@@ -138,14 +142,18 @@ impl Mapper {
                 self.streaming.clear();
                 out.push(UiEvent::TurnStarted);
             }
-            Event::CallStart { index, id, .. } => self.streaming.push(Streaming {
-                index: *index,
-                id: id.clone(),
-                arguments: String::new(),
-            }),
+            Event::CallStart { index, id, name } => {
+                if is_mcp_tool(name.as_str()) {
+                    self.streaming.push(Streaming {
+                        index: *index,
+                        id: id.clone(),
+                        arguments: ShowingArguments::default(),
+                    });
+                }
+            }
             Event::CallArgs { index, piece } => {
                 if let Some(call) = self.streaming.iter_mut().rev().find(|call| call.index == *index) {
-                    call.arguments.push_str(piece);
+                    call.arguments.push(piece);
                 }
             }
             Event::Waiting { wait, since } => {
@@ -229,10 +237,12 @@ impl Mapper {
             }
             Event::RunEnded { stop, turns } => {
                 self.calls.clear();
+                self.streaming.clear();
                 out.push(run_end(*stop, *turns));
             }
             Event::RunFailed { refusal } => {
                 self.calls.clear();
+                self.streaming.clear();
                 out.push(refusal_of(refusal));
             }
             Event::Lagged { dropped } => out.push(UiEvent::Refusal {
@@ -279,7 +289,7 @@ impl Mapper {
                 self.streaming
                     .iter()
                     .find(|streamed| &streamed.id == call)
-                    .map(|streamed| ShownArguments::new(&streamed.arguments).to_string())
+                    .map(|streamed| streamed.arguments.shown().to_string())
             })
             .flatten()
             .filter(|shown| !shown.is_empty());
@@ -356,7 +366,10 @@ fn always_words(key: &AlwaysKey, home: Option<&str>) -> String {
             }
             KeyPart::Network { tool, host } => format!("{tool} reaching {host}"),
             KeyPart::Host { tool, class } => format!("{tool} doing {class}"),
-            KeyPart::Mcp { server, tool } => format!("{tool} of the MCP server {server}"),
+            // Any arguments: the key names the tool and the server and nothing of what the tool is given.
+            KeyPart::Mcp { server, tool } => {
+                format!("any call of {tool} on the MCP server {server}")
+            }
         })
         .collect::<Vec<_>>()
         .join(", ")

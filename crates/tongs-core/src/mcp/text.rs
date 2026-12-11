@@ -92,11 +92,17 @@ pub(super) fn head_and_count(text: &str, max: usize) -> String {
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!(
-        "{}… {} more bytes",
-        text.get(..end).unwrap_or_default(),
-        text.len() - end
-    )
+    with_count(text.get(..end).unwrap_or_default(), text.len() - end)
+}
+
+/// `head` whole when nothing was left out of it; else `head`, `… N more bytes` and the `left_out` count of them. The one
+/// place that words the count, for a text cut in one piece ([`head_and_count`]) and one that was cut as it arrived.
+pub(super) fn with_count(head: &str, left_out: usize) -> String {
+    if left_out == 0 {
+        head.to_owned()
+    } else {
+        format!("{head}… {left_out} more bytes")
+    }
 }
 
 #[cfg(test)]

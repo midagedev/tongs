@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io;
+use std::path::Path;
 use std::sync::Arc;
 
 use tongs_core::engine::CancellationToken;
@@ -171,7 +171,8 @@ impl Servers {
     }
 
     /// Starts every server of `listed` at the same time, each with its own start timeout, and keeps how each ended.
-    /// `env` is the allow-list the `shell` tool gets; a server's own `env` is set over it.
+    /// `env` is the allow-list the `shell` tool gets; a server's own `env` is set over it. Each starts in `cwd`, the
+    /// folder the chat works in, so an argument that names `.` means that folder and not the one tongs was started in.
     ///
     /// When `cancel` fires the starts still under way end as cancelled, and the ones that had finished keep their
     /// outcome.
@@ -187,6 +188,7 @@ impl Servers {
     async fn start(
         listed: &[Listed],
         env: &ShellEnv,
+        cwd: &Path,
         cancel: &CancellationToken,
     ) -> Result<Self, McpError> {
         let mut specs = Vec::with_capacity(listed.len());
@@ -195,7 +197,8 @@ impl Servers {
             specs.push(
                 ServerSpec::new(name, &server.command)
                     .with_args(server.args.iter().cloned())
-                    .with_env(server.env.iter().cloned().collect()),
+                    .with_env(server.env.iter().cloned().collect())
+                    .with_cwd(cwd.to_path_buf()),
             );
         }
         let starts = specs
@@ -229,10 +232,11 @@ impl Servers {
     pub(crate) async fn start_until(
         listed: &[Listed],
         env: &ShellEnv,
+        cwd: &Path,
         signals: &mut Signals,
     ) -> Result<Started, McpError> {
         let cancel = CancellationToken::new();
-        let start = Self::start(listed, env, &cancel);
+        let start = Self::start(listed, env, cwd, &cancel);
         tokio::pin!(start);
         let mut phase = Starting::Under;
         loop {
@@ -395,11 +399,11 @@ impl Servers {
         }
     }
 
-    /// What `/mcp` lists now: the state is read at the call, so a server that has exited since it started says so. With the
-    /// tools of the session open, each card says how many of its tools that session has; without (a session made now has
-    /// every tool of this process) it says nothing of it.
+    /// What `/mcp` lists now: the state is read at the call, so a server that has exited since it started says so. For a
+    /// session saved before, each card says how many of its tools that session has; a session made now has every tool of
+    /// this process and the cards say nothing of it.
     #[must_use]
-    pub(crate) fn listing(&self, session: Option<&InSession>) -> McpListing {
+    pub(crate) fn listing(&self, session: &SessionTools) -> McpListing {
         match &self.mode {
             Mode::Off(why) => McpListing::Off {
                 flag: why.flag().to_owned(),
@@ -414,7 +418,7 @@ impl Servers {
     }
 
     /// One server as `/mcp` lists it, its state read now.
-    fn card(&self, entry: &Entry, session: Option<&InSession>) -> McpCard {
+    fn card(&self, entry: &Entry, session: &SessionTools) -> McpCard {
         let name = entry.name.to_string();
         match &entry.outcome {
             Outcome::Failed(error) => McpCard {
@@ -437,11 +441,13 @@ impl Servers {
             },
             Outcome::Running(server) => {
                 let offered = self.offered_by(&entry.name).count();
-                let in_session = session.map_or(offered, |session| {
-                    self.offered_by(&entry.name)
-                        .filter(|offer| session.names.contains(offer.name()))
-                        .count()
-                });
+                let in_session = match session {
+                    SessionTools::Made => offered,
+                    SessionTools::Saved(header) => self
+                        .offered_by(&entry.name)
+                        .filter(|offer| header.names.contains(offer.name()))
+                        .count(),
+                };
                 let mut skipped: Vec<SkippedTool> = server
                     .skipped()
                     .iter()
@@ -479,16 +485,15 @@ impl Servers {
     /// Ends every running server as MCP's stdio transport asks, all at the same time: the input of each is closed and it
     /// has a grace to exit; the ones still here are then named through `waiting` (once, before the wait), and sent SIGTERM,
     /// then SIGKILL, each after a grace. A server that failed or was cancelled has nothing left to end. Which servers
-    /// `waiting` names is decided by where the shutdown stands, the first step not having ended them, and never by how
-    /// long it has taken.
+    /// `waiting` names is decided by whether the first step left them alive, which it does when the grace of that step ran
+    /// out on them: a server that exits at the input's close is never named, one that takes the whole grace is.
+    ///
+    /// `waiting` has no result: what it writes is a courtesy, and a failure of it must never stop the second step, which
+    /// is what ends a server that ignores its input. The caller keeps what it needs of that failure.
     ///
     /// A signal that arrives while the shutdown waits ends the wait at once ([`Signals::or_exit`]): [`Shutdown::Cut`] with
     /// its exit. The servers still here are then ended by their drop, which kills their process groups, when the caller
     /// lets go of this owner and every tool of it.
-    ///
-    /// # Errors
-    ///
-    /// What `waiting` returns.
     ///
     /// # Cancel safety
     ///
@@ -496,10 +501,10 @@ impl Servers {
     pub(crate) async fn shutdown_until(
         &self,
         signals: &mut Signals,
-        waiting: impl FnOnce(&[&ServerName]) -> io::Result<()>,
-    ) -> io::Result<Shutdown> {
+        waiting: impl FnOnce(&[&ServerName]),
+    ) -> Shutdown {
         let Mode::Listed(entries) = &self.mode else {
-            return Ok(Shutdown::Finished);
+            return Shutdown::Finished;
         };
         let closings = entries
             .iter()
@@ -510,18 +515,18 @@ impl Servers {
             .collect();
         let lingering: Vec<Lingering<'_>> = match signals.or_exit(together(closings)).await {
             Ok(first) => first.into_iter().flatten().collect(),
-            Err(exit) => return Ok(Shutdown::Cut(exit)),
+            Err(exit) => return Shutdown::Cut(exit),
         };
         if lingering.is_empty() {
-            return Ok(Shutdown::Finished);
+            return Shutdown::Finished;
         }
         let names: Vec<&ServerName> = lingering.iter().map(Lingering::name).collect();
-        waiting(&names)?;
+        waiting(&names);
         let ends = lingering.into_iter().map(Lingering::end).collect();
-        Ok(match signals.or_exit(together::<(), _>(ends)).await {
+        match signals.or_exit(together::<(), _>(ends)).await {
             Ok(_) => Shutdown::Finished,
             Err(exit) => Shutdown::Cut(exit),
-        })
+        }
     }
 }
 
@@ -557,6 +562,17 @@ impl InSession {
             unavailable,
         }
     }
+}
+
+/// The MCP tools of the session on screen: all of this process's when it was made now, or what a saved session's header
+/// lists. One fact, so no `None` has to mean "made now" beside a header that may or may not be there.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum SessionTools {
+    /// The session was made just now: its header lists every tool this process offers.
+    #[default]
+    Made,
+    /// The session was saved before: its header lists what [`InSession`] holds, which is not made again.
+    Saved(Box<InSession>),
 }
 
 /// Which server a tool belongs to, and how that server stands, for a row about a tool that is not here.
