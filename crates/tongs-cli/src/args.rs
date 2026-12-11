@@ -229,7 +229,7 @@ pub(crate) const RUN_FLAGS: [Flag; 27] = [
         name: "--json",
         short: None,
         value: None,
-        about: "with a PROMPT: one JSON object a line on stdout for every event (schema below), the last a `result`; stderr keeps only refusals",
+        about: "with a PROMPT: one JSON object a line on stdout for every event (schema below), the last a `result`; no row and no summary line on stderr, which still takes a refusal's line, a `no sandbox` line and the lines about the MCP servers",
     },
     Flag {
         name: "--quiet",

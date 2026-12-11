@@ -3,11 +3,20 @@
 use std::str::FromStr;
 
 use tongs_core::facts::ReuseModel;
+use tongs_core::run::Limits;
 
-use super::{REUSE_FORMS, WIDTH, chat, config, paragraph, run, top};
+use super::{REUSE_FORMS, WIDTH, chat, config, memory, paragraph, run, sessions, top};
 use crate::args::tests::{literals, sources_of_the_crates};
+use crate::args::{CHAT_FLAGS, CONFIG_FLAGS, MEMORY_FLAGS, RUN_FLAGS, SESSIONS_FLAGS};
+use crate::exit::Exit;
 
 mod docs;
+
+/// The design's exit table (design §11.2), and the documents that give an exit code beside its name.
+const DESIGN: &str = include_str!("../../../../docs/design.md");
+const README: &str = include_str!("../../../../README.md");
+const COMMANDS: &str = include_str!("../../../../docs/commands.md");
+const PERMISSIONS_DOC: &str = include_str!("../../../../docs/permissions.md");
 
 /// What `tongs run --help` must name, written out by hand.
 const FLAGS: [&str; 14] = [
@@ -346,7 +355,61 @@ fn the_config_help_names_its_flags_and_every_line_of_its_output() {
 
 #[test]
 fn the_top_help_lists_the_config_command() {
-    assert!(top("0.0.0").contains("tongs config [--init] [--engine NAME]"));
+    // RE-PIN(2026-12-12): the row said `[--init] [--engine NAME]`, which reads as both together, and the parser refuses
+    // `--init` with `--engine` and with `--system` (`parse_config`); `--system` was not in it at all. The row is now
+    // the grammar the parser has. Red first: the old row lacks `--system`.
+    assert!(top("0.0.0").contains("tongs config (--init | [--system] [--engine NAME])"));
+}
+
+#[test]
+fn the_top_help_s_usage_rows_name_only_flags_of_their_command_and_every_command_has_one() {
+    // The rows are a summary written by hand (`[flags]` stands for the rest), so each flag a row names is read against
+    // its command's table, and each command of the parser must have a row.
+    let text = top("0.0.0");
+    let commands = [
+        ("chat", CHAT_FLAGS.as_slice()),
+        ("run", RUN_FLAGS.as_slice()),
+        ("sessions", SESSIONS_FLAGS.as_slice()),
+        ("memory", MEMORY_FLAGS.as_slice()),
+        ("config", CONFIG_FLAGS.as_slice()),
+    ];
+    let rows: Vec<&str> = text
+        .lines()
+        .skip_while(|line| *line != "usage:")
+        .skip(1)
+        .take_while(|line| !line.trim().is_empty())
+        .map(|line| line.trim_start().split("  ").next().unwrap_or_default())
+        .collect();
+    let mut wrong = Vec::new();
+    let mut listed = Vec::new();
+    for row in rows {
+        let mut words = row.split_whitespace();
+        let (Some("tongs"), Some(verb)) = (words.next(), words.next()) else {
+            continue;
+        };
+        let Some((_, flags)) = commands.iter().find(|(name, _)| *name == verb) else {
+            continue;
+        };
+        listed.push(verb);
+        for word in flag_words(row) {
+            let known = flags
+                .iter()
+                .any(|flag| flag.name == word || flag.short == Some(word.as_str()));
+            if !known {
+                wrong.push(format!("`{word}` in `{row}`"));
+            }
+        }
+    }
+    let unlisted: Vec<&str> = commands
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| !listed.contains(name))
+        .collect();
+    assert!(
+        wrong.is_empty() && unlisted.is_empty(),
+        "the top help's usage rows name only flags of their command and every command has a row; wrong {wrong:?}, \
+         no row for {unlisted:?}:\n{text}"
+    );
 }
 
 #[test]
@@ -464,8 +527,13 @@ fn the_run_help_states_the_turn_limit_the_harness_runs_on_and_what_happens_at_it
         "asks the model once more, with the tool list unchanged and no call allowed",
         "is answered turn_limit",
         "shows N + 1",
-        "sends one call, with the same arguments, 2 times after its result was given (repeat_limit)",
-        "sends no usable call 2 times in a row (slip_limit)",
+        // RE-PIN(2026-12-12): the two guards' sentences say what the code counts. The repeat guard blocks the call
+        // once and tells the model, then the next identical call ends the run; the first wording ("sends one call,
+        // with the same arguments, 2 times after its result was given") named neither step. The slip guard counts
+        // turns in a row whose calls were all unusable where one was due (`Slips` in run/turn.rs); the first wording
+        // ("sends no usable call 2 times in a row") counted calls. Red first: the first wordings lack these.
+        "after 2 such results in a row the next one is not run and the model is told once (repeat_blocked), and the same call once more ends the run (repeat_limit)",
+        "The slip guard ends the run (slip_limit) when 2 turns in a row hold no usable call where one was due",
     ] {
         assert!(flat.contains(rule), "`tongs run --help` lacks `{rule}`");
     }
@@ -630,5 +698,490 @@ fn every_command_an_advice_names_exists_and_resume_is_named_as_the_directive_or_
     assert!(
         walked > 10,
         "the walk met the slash commands the advices name: {walked}"
+    );
+}
+
+// ---- the hand-written paragraphs, held to the lists the code runs on (2026-12-12) -----
+// The flag rows, the directives, the events and the exit table are printed from tables, so they cannot drift; the
+// paragraphs and the usage blocks are written by hand, so each is read here against what the code does.
+
+/// A text as one line: a help's paragraphs are word-wrapped, so a rule is looked for in its words.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The paragraph of `text` that opens with `start`, as one line.
+fn paragraph_starting(text: &str, start: &str) -> String {
+    text.split("\n\n")
+        .find(|part| part.starts_with(start))
+        .map(one_line)
+        .unwrap_or_default()
+}
+
+/// The first row of a help's tables that opens with `word`.
+fn row_starting<'a>(text: &'a str, word: &str) -> &'a str {
+    text.lines()
+        .find(|line| line.trim_start().starts_with(word))
+        .unwrap_or_default()
+}
+
+/// The usage block of a help: the lines from `usage:` to the first blank one.
+fn usage_block(text: &str) -> String {
+    text.lines()
+        .skip_while(|line| !line.starts_with("usage:"))
+        .take_while(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The flags a usage block names: a `--long` word, or a one-letter `-x`.
+fn flag_words(usage: &str) -> Vec<String> {
+    usage
+        .split([' ', '[', ']', '|', '(', ')'])
+        .filter(|word| word.starts_with("--") || (word.len() == 2 && word.starts_with('-')))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The help of the top command and of each command that takes flags, as `tongs` prints them.
+fn every_help() -> [(&'static str, String); 6] {
+    [
+        ("tongs --help", top("0.0.0")),
+        ("tongs run --help", run("0.0.0")),
+        ("tongs chat --help", chat("0.0.0")),
+        ("tongs sessions --help", sessions("0.0.0")),
+        ("tongs memory --help", memory("0.0.0")),
+        ("tongs config --help", config("0.0.0")),
+    ]
+}
+
+/// The signal an exit of a signal names in its meaning, as `SIGINT`.
+fn signal_of(exit: Exit) -> &'static str {
+    let meaning = exit.meaning();
+    let at = meaning.find("SIG").unwrap_or_else(|| {
+        panic!(
+            "the meaning of `{}` names no signal: {meaning}",
+            exit.name()
+        )
+    });
+    let letters = 3 + meaning[at + 3..]
+        .chars()
+        .take_while(char::is_ascii_uppercase)
+        .count();
+    meaning.get(at..at + letters).unwrap_or_default()
+}
+
+/// The rows of the design's exit table (its columns are code, name and meaning), as `(code, name)`.
+fn design_exits() -> Vec<(u8, String)> {
+    let header = "| code | name | meaning |";
+    let Some((_, table)) = DESIGN.split_once(header) else {
+        panic!("docs/design.md has no exit table under `{header}`");
+    };
+    table
+        .lines()
+        .skip(1)
+        .take_while(|line| line.trim_start().starts_with('|'))
+        .filter_map(|row| {
+            let mut cells = row.split('|').skip(1).map(str::trim);
+            let code = cells.next()?.parse::<u8>().ok()?;
+            let name = cells.next()?.trim_matches('`');
+            Some((code, name.to_owned()))
+        })
+        .collect()
+}
+
+/// Every exit code `text` gives with its name, as `80 (`refused`)`: the two as they stand beside each other.
+fn named_codes(text: &str) -> Vec<(u8, &str)> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        for pair in words.windows(2) {
+            let [code, named] = pair else {
+                continue;
+            };
+            // A code and its name usually end a clause: `exit 81 (`timed_out`); for a signal ...`.
+            let named = named.trim_end_matches([',', ';', ':', '.']);
+            let Some(name) = named
+                .strip_prefix("(`")
+                .and_then(|rest| rest.strip_suffix("`)"))
+            else {
+                continue;
+            };
+            let Ok(code) = code.parse::<u8>() else {
+                continue;
+            };
+            found.push((code, name));
+        }
+    }
+    found
+}
+
+/// What `text` says against the code: the rules of `rules` it lacks, and the wrong ones of `wrong` it still says.
+fn disagreements<'a>(
+    text: &str,
+    rules: &[&'a str],
+    wrong: &[&'a str],
+) -> (Vec<&'a str>, Vec<&'a str>) {
+    (
+        rules
+            .iter()
+            .filter(|rule| !text.contains(**rule))
+            .copied()
+            .collect(),
+        wrong
+            .iter()
+            .filter(|said| text.contains(**said))
+            .copied()
+            .collect(),
+    )
+}
+
+#[test]
+fn the_run_help_names_every_signal_a_run_answers_in_its_paragraph_on_bounds() {
+    // The signals a run answers are the exits a signal ends a command with (`Exit::by_signal`: the list `signals`
+    // listens for), and each of them names its signal in its meaning. The exit table every help prints names them all
+    // too, so the paragraph that says what a signal does to a run is read on its own.
+    let bounds = paragraph_starting(&run("0.0.0"), "bounds:");
+    let mut rules: Vec<String> = Exit::ALL
+        .into_iter()
+        .filter(|exit| exit.by_signal())
+        .map(|exit| signal_of(exit).to_owned())
+        .collect();
+    rules.push(
+        "SIGINT, SIGTERM, SIGHUP and SIGQUIT cancel the run the same way and exit with their own code (130, 143, \
+         129, 131)"
+            .to_owned(),
+    );
+    let rules: Vec<&str> = rules.iter().map(String::as_str).collect();
+    let (missing, still) = disagreements(&bounds, &rules, &["SIGINT, SIGTERM and SIGHUP cancel"]);
+    assert!(
+        missing.is_empty() && still.is_empty(),
+        "`tongs run --help` must name every signal a run answers, with its exit, where it says what a signal does; \
+         it lacks {missing:?} and still says {still:?}:\n{bounds}"
+    );
+}
+
+#[test]
+fn every_exit_code_is_a_row_of_every_help_by_its_number_and_its_name() {
+    let mut lacking = Vec::new();
+    for (help, text) in every_help() {
+        for exit in Exit::ALL {
+            let (code, name) = (exit.code().to_string(), exit.name());
+            let found = text.lines().any(|line| {
+                let mut words = line.split_whitespace();
+                words.next() == Some(code.as_str()) && words.next() == Some(name)
+            });
+            if !found {
+                lacking.push(format!("`{code} {name}` in `{help}`"));
+            }
+        }
+    }
+    assert!(
+        lacking.is_empty(),
+        "every help prints each exit of the enum in exit.rs by its number and its name; lacking {lacking:?}"
+    );
+}
+
+#[test]
+fn every_exit_code_is_a_row_of_the_design_s_exit_table_and_the_table_has_no_other() {
+    let table = design_exits();
+    let lacking: Vec<String> = Exit::ALL
+        .iter()
+        .filter(|exit| !table.contains(&(exit.code(), exit.name().to_owned())))
+        .map(|exit| format!("`{} {}`", exit.code(), exit.name()))
+        .collect();
+    let unknown: Vec<String> = table
+        .iter()
+        .filter(|(code, name)| {
+            !Exit::ALL
+                .iter()
+                .any(|exit| exit.code() == *code && exit.name() == name.as_str())
+        })
+        .map(|(code, name)| format!("`{code} {name}`"))
+        .collect();
+    assert!(
+        !table.is_empty() && lacking.is_empty() && unknown.is_empty(),
+        "docs/design.md's exit table and the enum in exit.rs say the same codes by number and name: the table was \
+         read as {table:?}, it lacks {lacking:?}, and it has {unknown:?}, which is no exit of tongs"
+    );
+}
+
+#[test]
+fn an_exit_code_a_document_gives_beside_its_name_is_the_number_of_that_exit() {
+    let mut given = 0;
+    let mut wrong = Vec::new();
+    for (doc, text) in [
+        ("README.md", README),
+        ("docs/commands.md", COMMANDS),
+        ("docs/permissions.md", PERMISSIONS_DOC),
+    ] {
+        for (code, name) in named_codes(text) {
+            given += 1;
+            let known = Exit::ALL
+                .iter()
+                .any(|exit| exit.code() == code && exit.name() == name);
+            if !known {
+                wrong.push(format!("`{code} (`{name}`)` in {doc}"));
+            }
+        }
+    }
+    assert!(
+        given > 0 && wrong.is_empty(),
+        "every exit code a document gives beside its name is that exit's number and name ({given} given); wrong \
+         {wrong:?}"
+    );
+}
+
+#[test]
+fn the_usage_block_of_each_help_names_every_flag_of_its_command_and_no_other() {
+    // The flag rows are printed from these tables; the usage block above them is written by hand. Every help is read
+    // before the assertion, so a red names each usage block that disagrees, not the first.
+    let mut disagreeing = Vec::new();
+    for (help, text, flags) in [
+        ("tongs run --help", run("0.0.0"), RUN_FLAGS.as_slice()),
+        ("tongs chat --help", chat("0.0.0"), CHAT_FLAGS.as_slice()),
+        (
+            "tongs sessions --help",
+            sessions("0.0.0"),
+            SESSIONS_FLAGS.as_slice(),
+        ),
+        (
+            "tongs memory --help",
+            memory("0.0.0"),
+            MEMORY_FLAGS.as_slice(),
+        ),
+        (
+            "tongs config --help",
+            config("0.0.0"),
+            CONFIG_FLAGS.as_slice(),
+        ),
+    ] {
+        let usage = usage_block(&text);
+        let named = flag_words(&usage);
+        let unnamed: Vec<&str> = flags
+            .iter()
+            .filter(|flag| {
+                !named
+                    .iter()
+                    .any(|word| word == flag.name || Some(word.as_str()) == flag.short)
+            })
+            .map(|flag| flag.name)
+            .collect();
+        let unknown: Vec<&str> = named
+            .iter()
+            .filter(|word| {
+                !flags
+                    .iter()
+                    .any(|flag| flag.name == word.as_str() || flag.short == Some(word.as_str()))
+            })
+            .map(String::as_str)
+            .collect();
+        if !unnamed.is_empty() || !unknown.is_empty() {
+            disagreeing.push(format!(
+                "the usage block of `{help}` lacks {unnamed:?} and names {unknown:?}, which the command does not \
+                 take:\n{usage}"
+            ));
+        }
+    }
+    assert!(disagreeing.is_empty(), "{}", disagreeing.join("\n\n"));
+}
+
+#[test]
+fn the_run_help_says_when_the_timeout_starts_and_what_comes_before_it() {
+    // `headless`: the deadline is armed right before the first request, after the engine's connect, the servers'
+    // start and the opening of the session, and it stays armed through the waits of retries (a wait is cut by it) and
+    // the compaction after the answer.
+    let text = one_line(&run("0.0.0"));
+    let (missing, still) = disagreements(
+        &text,
+        &[
+            "--timeout SECONDS bounds the run from its first request to its end, the waits of retries and the \
+             compaction after the answer included",
+            "the engine's connect, the MCP servers' start and the opening of the session come before it and are not \
+             counted (the connect and the servers' start have their own timeouts)",
+        ],
+        &["counted from when the run begins"],
+    );
+    assert!(
+        missing.is_empty() && still.is_empty(),
+        "`tongs run --help` says when `--timeout` starts and what comes before it: it lacks {missing:?} and still \
+         says {still:?}:\n{text}"
+    );
+}
+
+#[test]
+fn the_run_help_states_the_turn_limit_and_the_two_guards_as_the_code_applies_them() {
+    // The limits are `Limits`' defaults: a number written here would be a second list. 2026-12-12: the
+    // paragraph said a model that cannot finish "is looping" and that the repeat guard acted after a result was
+    // "given twice", though the guard counts identical calls only, under a limit of its own.
+    let bounds = Limits::default();
+    let text = one_line(&run("0.0.0"));
+    let rules = [
+        format!(
+            "default {}, the limit the harness has for every client",
+            bounds.turns
+        ),
+        "The run then stops as turn_limit (exit 79".to_owned(),
+        "the session is saved to continue from with `tongs run -c PROMPT`".to_owned(),
+        format!(
+            "after {} such results in a row the next one is not run and the model is told once (repeat_blocked), and \
+             the same call once more ends the run (repeat_limit)",
+            bounds.repeats
+        ),
+        "any other call, or another result, starts the count again".to_owned(),
+        format!(
+            "The slip guard ends the run (slip_limit) when {} turns in a row hold no usable call where one was due",
+            bounds.slips
+        ),
+    ];
+    let rules: Vec<&str> = rules.iter().map(String::as_str).collect();
+    let (missing, still) = disagreements(
+        &text,
+        &rules,
+        &["is looping", "after its result was given twice"],
+    );
+    assert!(
+        missing.is_empty() && still.is_empty(),
+        "`tongs run --help` states the turn limit and the two guards as the code applies them: it lacks {missing:?} \
+         and still says {still:?}:\n{text}"
+    );
+}
+
+#[test]
+fn the_run_help_says_where_an_allow_rule_lets_a_call_run() {
+    // The gate's order (`ApprovalGate::judge_under`, design §7.3): a deny rule, plan mode and a protected place are
+    // decided before an allow rule is read.
+    let text = one_line(&run("0.0.0"));
+    let (missing, still) = disagreements(
+        &text,
+        &[
+            "a deny rule refuses the call in any mode (denied_by_rule)",
+            "an allow rule lets its call run in ask, edits and all",
+            "Plan mode refuses what changes anything before an allow rule is read, and a protected place asks \
+             whatever the rules say",
+        ],
+        &["an allow rule lets its call run in any mode but plan"],
+    );
+    assert!(
+        missing.is_empty() && still.is_empty(),
+        "`tongs run --help` says where an allow rule lets a call run: it lacks {missing:?} and still says \
+         {still:?}, which plan mode and a protected place contradict:\n{text}"
+    );
+}
+
+#[test]
+fn the_chat_help_states_the_order_a_call_is_decided_in_as_the_gate_decides_it() {
+    // `ApprovalGate::judge_under` (design §7.3): a protected place asks before an allow rule is read, whatever the
+    // rule says. The order sentence left that step out, so it read as an allow rule letting such a call run.
+    let text = one_line(&chat("0.0.0"));
+    let (missing, still) = disagreements(
+        &text,
+        &[
+            "Order, first that applies wins: a deny rule refuses the call (the model is told which rule: \
+             denied_by_rule), then plan mode refuses it, then a protected place asks whatever a rule or an earlier \
+             answer says, then an allow rule lets it run, then the mode, then the person's earlier answers, then the \
+             question",
+        ],
+        &["then plan mode refuses it, then an allow rule lets it run"],
+    );
+    assert!(
+        missing.is_empty() && still.is_empty(),
+        "`tongs chat --help` states the order a call is decided in as the gate decides it: it lacks {missing:?} and \
+         still says {still:?}:\n{text}"
+    );
+}
+
+#[test]
+fn the_json_flag_says_what_still_reaches_standard_error() {
+    // `headless`: under `--json` the rows and the summary line go, while a refusal's line, the `no sandbox` line and
+    // the lines about the MCP servers are written as ever.
+    let text = run("0.0.0");
+    let row = row_starting(&text, "--json");
+    let whole = one_line(&text);
+    let (lacking, still) = disagreements(
+        row,
+        &[
+            "no row and no summary line on stderr",
+            "a refusal's line",
+            "`no sandbox` line",
+            "the lines about the MCP servers",
+        ],
+        &["keeps only refusals"],
+    );
+    let (unsaid, _) = disagreements(
+        &whole,
+        &[
+            "stderr then has no row and no summary line, but still a refusal's line, the `no sandbox` line and the \
+           lines about the MCP servers",
+        ],
+        &[],
+    );
+    assert!(
+        lacking.is_empty() && still.is_empty() && unsaid.is_empty(),
+        "the `--json` row and the paragraph on the output say what `--json` leaves on standard error: the row \
+         lacks {lacking:?} and still says {still:?} ({row}); the paragraph lacks {unsaid:?}"
+    );
+}
+
+#[test]
+fn the_run_help_says_every_way_a_turn_ends_in_the_line_and_where_a_refusal_line_stands() {
+    // `lines::end` writes `refused:` for a turn whose call the engine could not read. A refusal is written by `app`
+    // once `run` returns, after the lines the printer wrote as the events came (`app::run`, `player::play`): alone when
+    // nothing ran, after `run_failed` when a run failed, and after `run_ended` when what a run ended on is refused
+    // (`player::whole`, `PlayError::CancelNotReached`).
+    let text = one_line(&run("0.0.0"));
+    let (missing, _) = disagreements(
+        &text,
+        &[
+            "the finish reason as sent, or cancelled, cut, error:TYPE or refused:TYPE",
+            "A refusal is the last line, plain text (`tongs: <name>: <what> — <next step>`): alone when nothing \
+             ran, else after the last line of the run it is about, the `run_failed` line of a run that failed or \
+             the `run_ended` line of one that ended on what is refused (a prompt's answer that is not whole, a \
+             `cancel` its answer never reached)",
+        ],
+        &[],
+    );
+    assert!(
+        missing.is_empty(),
+        "`tongs run --help` says every way a turn ends in the line and where a refusal line stands; it lacks \
+         {missing:?}:\n{text}"
+    );
+}
+
+#[test]
+fn the_sessions_help_says_that_a_session_which_asked_nothing_has_no_line() {
+    // `sessions::is_listed`: a session with no turn has nothing to go back to, so the list leaves it out.
+    let text = sessions("0.0.0");
+    assert!(
+        text.contains("one that never asked anything is not listed"),
+        "`tongs sessions --help` says which sessions are listed:\n{text}"
+    );
+}
+
+#[test]
+fn the_run_help_says_what_a_retry_shows_and_where_it_is_not_shown() {
+    // `Sink::rows` writes `rate limited · retry 2 of 5 in 4s` for the wait before a retry, in the default output only
+    // (`--json` has the `waiting` event, `--quiet` nothing), and the summary line adds the retries when there were any.
+    // The number of retries is the retry rule's default, which the help writes as a word.
+    let retries = Limits::default().retries.after.len();
+    assert_eq!(
+        retries, 5,
+        "the help says `up to five times`; change it with the default"
+    );
+    let text = one_line(&run("0.0.0"));
+    let (missing, _) = disagreements(
+        &text,
+        &[
+            "one row for each wait before a retry (a request refused with 429, 529, 502, 503 or 504, or whose \
+             connection was refused or reset after the server had answered this run before, is sent again up to \
+             five times; the row says why, which retry of five, and in how long)",
+            "and the retries and the time they waited when there were any",
+            "--quiet: only the final text (no retry row)",
+        ],
+        &[],
+    );
+    assert!(
+        missing.is_empty(),
+        "`tongs run --help` says what a retry shows and where it is not shown; it lacks {missing:?}:\n{text}"
     );
 }

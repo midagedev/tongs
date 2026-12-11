@@ -763,4 +763,35 @@ mod tests {
             Answering::Halted(Halt::Cancelled)
         ));
     }
+
+    #[test]
+    fn the_repeat_message_says_how_many_results_in_a_row_reached_the_limit() {
+        // The limit is the harness's (`Limits::repeats`: 2 by default, and set by whoever builds the harness), so a
+        // "twice" written here is wrong wherever else it is set.
+        for limit in [1, 2, 3] {
+            let named =
+                Named::repeat(limit).expect("`repeat_blocked` is a name a tool entry carries");
+            assert_eq!(
+                named.for_model,
+                format!(
+                    "this call, with these arguments, gave the same result {limit} times in a row, so it was not \
+                     run again; use the result you have or change the call. The same call once more ends the run."
+                ),
+                "the model is told how many results in a row the limit of {limit} counts"
+            );
+            assert_eq!(
+                named.refusal.text(),
+                format!(
+                    "repeat_blocked: the model made the same call with the same result {limit} times in a row, so \
+                     it was not run again — the same call once more ends the run"
+                ),
+                "a person reads how many results in a row the limit of {limit} counts"
+            );
+            assert_eq!(
+                named.name.as_str(),
+                "repeat_blocked",
+                "the entry's error name"
+            );
+        }
+    }
 }

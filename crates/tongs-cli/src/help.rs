@@ -63,7 +63,7 @@ const LINE_FIELDS: [(&str, &str); 6] = [
     ),
     (
         "end",
-        "the finish reason as sent, or cancelled, cut, error:TYPE",
+        "the finish reason as sent, or cancelled, cut, error:TYPE or refused:TYPE",
     ),
 ];
 
@@ -246,8 +246,8 @@ pub(crate) fn top(version: &str) -> String {
             "the notes earlier sessions saved, and the files they are in; --edit opens one in your editor (tongs memory --help)",
         ),
         (
-            "tongs config [--init] [--engine NAME]",
-            "the config file and the settings it gives, or a starter file (tongs config --help)",
+            "tongs config (--init | [--system] [--engine NAME])",
+            "the config file and the settings it gives, the system text a new session would send (--system), or a starter file (--init) (tongs config --help)",
         ),
         (
             "tongs run PROMPT [flags]",
@@ -278,7 +278,7 @@ pub(crate) fn run(version: &str) -> String {
     out.push_str("usage: tongs run (PROMPT | - | -p TEXT | --script FILE) [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME]\n");
     out.push_str("                 [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events] [--no-project-file]\n");
     out.push_str("                 [--mode MODE] [--max-turns N] [--timeout SECONDS] [--json | --quiet] [--work DIR] [-c | --session ID [--here]]\n");
-    out.push_str("                 [--no-tools] [--no-mcp] [--sandbox NAME]\n\n");
+    out.push_str("                 [--system SETTING] [--no-tools] [--no-mcp] [--no-memory] [--sandbox NAME]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &RUN_FLAGS);
     out.push('\n');
@@ -321,7 +321,9 @@ pub(crate) fn run(version: &str) -> String {
     columns(&mut out, "  ", &rows);
 
     out.push_str("\nstderr, with --events: one JSON object a line, its `event` naming the kind. A refusal is the last line, plain\n");
-    out.push_str("text (`tongs: <name>: <what> — <next step>`), after the `run_failed` line of the run that ended in it:\n");
+    out.push_str("text (`tongs: <name>: <what> — <next step>`): alone when nothing ran, else after the last line of the run it is about,\n");
+    out.push_str("the `run_failed` line of a run that failed or the `run_ended` line of one that ended on what is refused (a prompt's\n");
+    out.push_str("answer that is not whole, a `cancel` its answer never reached):\n");
     let rows: Vec<(String, String)> = EVENTS
         .iter()
         .map(|(kind, fields)| ((*kind).to_owned(), (*fields).to_owned()))
@@ -346,13 +348,13 @@ fn agent_run(out: &mut String) {
     );
     paragraph(
         out,
-        "asks: nobody is there to answer, so a call that would ask in the chat is not run and not waited for: the model reads `needs_approval: <what it would do> asks, and `tongs run` has no one to ask — run with --mode edits, --mode all, or an allow rule for <the rule's text>` as that call's result, after the word `rejected:` the wire puts before a host's reason (the ways that would not let it run are left out), the run goes on, and the summary counts it; the calls after it in the same turn are not run, as after a rejection in the chat. One decision serves the chat and this: --mode ask (the default: the config file has no mode key) asks for everything but reading; edits lets a file write or move inside the work folder run, and a command and an MCP call are refused; plan runs nothing that changes anything (the call is answered plan_mode); all runs every call. A write into .git, the config file or the state directory is refused in every mode but all. The config file's permissions rules judge first, as in the chat: a deny rule refuses (denied_by_rule), an allow rule lets its call run in any mode but plan.",
+        "asks: nobody is there to answer, so a call that would ask in the chat is not run and not waited for: the model reads `needs_approval: <what it would do> asks, and `tongs run` has no one to ask — run with --mode edits, --mode all, or an allow rule for <the rule's text>` as that call's result, after the word `rejected:` the wire puts before a host's reason (the ways that would not let it run are left out), the run goes on, and the summary counts it; the calls after it in the same turn are not run, as after a rejection in the chat. One decision serves the chat and this: --mode ask (the default: the config file has no mode key) asks for everything but reading; edits lets a file write or move inside the work folder run, and a command and an MCP call are refused; plan runs nothing that changes anything (the call is answered plan_mode); all runs every call. A write into .git, the config file or the state directory is refused in every mode but all. The config file's permissions rules are read as in the chat: a deny rule refuses the call in any mode (denied_by_rule); an allow rule lets its call run in ask, edits and all. Plan mode refuses what changes anything before an allow rule is read, and a protected place asks whatever the rules say.",
     );
     let limits = Limits::default();
     paragraph(
         out,
         &format!(
-            "bounds: --max-turns N is the most model turns the run takes (default {turns}, the limit the harness has for every client; the session is saved to continue from). When the last of them still called tools, those calls run, then tongs writes a note that the run has reached its limit and asks the model once more, with the tool list unchanged and no call allowed: its answer is the run's last message, and a call it makes anyway is not run and is answered turn_limit. The run then stops as turn_limit (exit 79, whichever the answer was), and its summary counts that extra request among its turns, so a run that stopped at the limit shows N + 1. --timeout SECONDS bounds the whole run, counted from when the run begins, the waits of retries included: when it ends the request and the running tool are cancelled (a tool's whole process group) and the run is journaled, exit 81. The repeat guard stops a model that sends one call, with the same arguments, {repeats} times after its result was given (repeat_limit): it catches identical calls only, not a model that varies them, which the turn limit bounds. The slip guard stops one that sends no usable call {slips} times in a row (slip_limit). SIGINT, SIGTERM and SIGHUP cancel the same way and exit with their own code; a second one ends the run at once. The result reports every bound. No MCP server and no tool process is left behind.",
+            "bounds: --max-turns N is the most model turns the run takes (default {turns}, the limit the harness has for every client; the session is saved to continue from with `tongs run -c PROMPT`). When the last of them still called tools, those calls run, then tongs writes a note that the run has reached its limit and asks the model once more, with the tool list unchanged and no call allowed: its answer is the run's last message, and a call it makes anyway is not run and is answered turn_limit. The run then stops as turn_limit (exit 79, whichever the answer was), and its summary counts that extra request among its turns, so a run that stopped at the limit shows N + 1. --timeout SECONDS bounds the run from its first request to its end, the waits of retries and the compaction after the answer included; the engine's connect, the MCP servers' start and the opening of the session come before it and are not counted (the connect and the servers' start have their own timeouts). When the time is up the request and the running tool are cancelled (a tool's whole process group) and the run is journaled, exit 81. The repeat guard looks for one call made again with the same arguments and given the same result: after {repeats} such results in a row the next one is not run and the model is told once (repeat_blocked), and the same call once more ends the run (repeat_limit); any other call, or another result, starts the count again, so the guard catches identical calls only, not a model that varies them, which the turn limit bounds. The slip guard ends the run (slip_limit) when {slips} turns in a row hold no usable call where one was due. SIGINT, SIGTERM, SIGHUP and SIGQUIT cancel the run the same way and exit with their own code (130, 143, 129, 131); a second one ends the run at once. The result reports every bound. No MCP server and no tool process is left behind.",
             turns = limits.turns,
             repeats = limits.repeats,
             slips = limits.slips,
@@ -368,7 +370,7 @@ fn agent_run(out: &mut String) {
     );
     paragraph(
         out,
-        "output: stdout is the final text alone, and stderr one row a tool call (a mark, the tool, its argument, the outcome and its time, as the chat's rows), one row for each wait before a retry (a request refused with 429, 529, 502, 503 or 504 is sent again up to five times; the row says why, which retry of five, and in how long), and last one line with the turns, tool calls, refusals, tokens and cache verdicts, and the retries and the time they waited when there were any. --json: stdout is one JSON object a line and nothing else: the session line, then the events as --events writes them (the kinds below), then a last `result` object; --quiet: only the final text (no retry row), a refusal's line when the exit is not 0, and the `no sandbox` line when the machine could not give the sandbox; --json with --quiet is refused (exit 64). A refusal before the first request (a flag, the config file, the prompt, the work folder, a server that cannot be reached, a session that cannot be made) is its named line on stderr and its exit, with nothing on stdout; from the first request on, the last line of stdout is the result, also when a signal, --timeout or an engine failure ended the run (not when stdout cannot be written, or the events fell behind, which is a defect). Compaction: after a whole answer, when the policy of the config file says the prompt reached its share of the window, as in the chat; a compaction that fails is in the result's `compaction` and changes no exit.",
+        "output: stdout is the final text alone, and stderr one row a tool call (a mark, the tool, its argument, the outcome and its time, as the chat's rows), one row for each wait before a retry (a request refused with 429, 529, 502, 503 or 504, or whose connection was refused or reset after the server had answered this run before, is sent again up to five times; the row says why, which retry of five, and in how long), and last one line with the turns, tool calls, refusals, tokens and cache verdicts, and the retries and the time they waited when there were any. --json: stdout is one JSON object a line and nothing else: the session line, then the events as --events writes them (the kinds below), then a last `result` object; stderr then has no row and no summary line, but still a refusal's line, the `no sandbox` line and the lines about the MCP servers; --quiet: only the final text (no retry row), a refusal's line when the exit is not 0, and the `no sandbox` line when the machine could not give the sandbox; --json with --quiet is refused (exit 64). A refusal before the first request (a flag, the config file, the prompt, the work folder, a server that cannot be reached, a session that cannot be made) is its named line on stderr and its exit, with nothing on stdout; from the first request on, the last line of stdout is the result, also when a signal, --timeout or an engine failure ended the run (not when stdout cannot be written, or the events fell behind, which is a defect). Compaction: after a whole answer, when the policy of the config file says the prompt reached its share of the window, as in the chat; a compaction that fails is in the result's `compaction` and changes no exit.",
     );
     out.push_str("result (the last --json line):\n");
     let rows: Vec<(String, String)> = RESULT
@@ -391,8 +393,9 @@ pub(crate) fn chat(version: &str) -> String {
     out.push_str("usage: tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]\n");
     out.push_str("                  [--no-tools] [--no-project-file] [--theme NAME] [--reduced-motion] [--sandbox NAME] [--model NAME]\n");
     out.push_str(
-        "                  [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-mcp] [--allow-all]\n\n",
+        "                  [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-mcp] [--allow-all]\n",
     );
+    out.push_str("                  [--system SETTING] [--no-memory]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &CHAT_FLAGS);
     out.push('\n');
@@ -428,7 +431,7 @@ pub(crate) fn chat(version: &str) -> String {
     );
     paragraph(
         &mut out,
-        "rules: `permissions` in the config file has `allow` and `deny` lists. A rule is a tool name (read, list, grep, write, edit, move or shell, which only a deny rule may name bare), mcp__SERVER__TOOL, mcp__SERVER__* for every tool of a server, or for the shell tool shell(PROGRAM ARG) for exactly those words, shell(PROGRAM ARG *) for those words and anything after them, shell(*) for any command: `*` only ends a pattern, there is no other wildcard and no regex. A shell command with an operator (; & | < > ` $ ( ) a backslash or a line break) never matches an allow rule, so it asks; a deny rule matches a command if any part between its operators fits. Order, first that applies wins: a deny rule refuses the call (the model is told which rule: denied_by_rule), then plan mode refuses it, then an allow rule lets it run, then the mode, then the person's earlier answers, then the question. A rule that does not parse stops the chat before it starts, naming the rule and its column (config_bad_rule, exit 78). Rules match text: they are not a sandbox, and a command you allow runs as you.",
+        "rules: `permissions` in the config file has `allow` and `deny` lists. A rule is a tool name (read, list, grep, write, edit, move or shell, which only a deny rule may name bare), mcp__SERVER__TOOL, mcp__SERVER__* for every tool of a server, or for the shell tool shell(PROGRAM ARG) for exactly those words, shell(PROGRAM ARG *) for those words and anything after them, shell(*) for any command: `*` only ends a pattern, there is no other wildcard and no regex. A shell command with an operator (; & | < > ` $ ( ) a backslash or a line break) never matches an allow rule, so it asks; a deny rule matches a command if any part between its operators fits. Order, first that applies wins: a deny rule refuses the call (the model is told which rule: denied_by_rule), then plan mode refuses it, then a protected place asks whatever a rule or an earlier answer says, then an allow rule lets it run, then the mode, then the person's earlier answers, then the question. A rule that does not parse stops the chat before it starts, naming the rule and its column (config_bad_rule, exit 78). Rules match text: they are not a sandbox, and a command you allow runs as you.",
     );
     paragraph(
         &mut out,
@@ -470,9 +473,12 @@ output: one line a session, in the order they were made:
         &mut out,
         "FOLDER is the folder the session was started in, written from ~ when it is under the home folder, and followed by (here) when it is the folder this command is run in; `-` means the journal records none (it is older than the record), so it is not known to belong anywhere.",
     );
-    out.push_str("a session whose journal cannot be read is listed with why; `tongs chat --session ID` opens one.
+    out.push_str(
+        "a session whose journal cannot be read is listed with why, and one that never asked anything is not listed;
+`tongs chat --session ID` opens one.
 
-");
+",
+    );
     exit_codes(&mut out);
     out
 }
@@ -511,7 +517,8 @@ pub(crate) fn config(version: &str) -> String {
         "tongs {version} config: the config file, and the settings a command would run with\n\n"
     );
     out.push_str("usage: tongs config [--config FILE] [--engine NAME]\n");
-    out.push_str("       tongs config --init [--config FILE]\n\n");
+    out.push_str("       tongs config --init [--config FILE]\n");
+    out.push_str("       tongs config --system [--no-tools] [--config FILE] [--engine NAME]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &CONFIG_FLAGS);
     out.push_str("\noutput: one `key value` line a setting, `-` for one that is not set. Nothing secret is printed: a key is shown\n");
