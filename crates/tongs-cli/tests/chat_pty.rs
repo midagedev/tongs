@@ -3539,6 +3539,9 @@ fn mcp_server_that_dies_mid_call_is_named_everywhere_and_a_new_session_keeps_the
         "the model reads which server stopped and that its tools are gone:\n{}",
         tail(&died)
     );
+    // The answer's text reaches the screen before the turn is over, and `/new` is refused while a turn runs: wait for
+    // the rule that says the turn ended before typing the commands.
+    chat.until("the turn over", |text| text.contains("done in "))?;
     // `/mcp` reads the state now: the server is listed as exited, with the reason.
     chat.keys(b"/mcp\r")?;
     chat.until("fake listed as exited", |text| {
