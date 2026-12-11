@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::PastReasoning;
+use crate::image::{IMAGE_TOKENS, PLACEHOLDER};
 use crate::request::ChatRequest;
 
 /// Bytes of a canonical render that make one token.
@@ -123,6 +124,10 @@ impl Unit {
     /// string, so its unit is the same whichever a client sends: the captured servers answer a call with no text with
     /// `""`, and a client that writes `null` for it (design §3.4) sends the same prompt. [u: read from the Qwen and
     /// bloomery templates' handling of a missing content; no capture sends a null one back.]
+    ///
+    /// An image part costs [`IMAGE_TOKENS`] whatever its size: the unit's render holds the SHA-256 of the image's bytes
+    /// where its URL was (so two images are the same text exactly when their bytes are), and its cost is that of the
+    /// render with every such hash taken out, plus the fixed cost of each image.
     pub(crate) fn of_message(message: &Value) -> Self {
         match message.get("content") {
             Some(Value::Null) | None => {
@@ -132,8 +137,28 @@ impl Unit {
                 }
                 Self::of(&filled)
             }
+            Some(Value::Array(_)) => Self::of_parts(message),
             Some(_) => Self::of(message),
         }
+    }
+
+    /// The unit of a message whose content is an array of parts.
+    fn of_parts(message: &Value) -> Self {
+        let mut bare = message.clone();
+        let mut images = 0_usize;
+        if let Some(Value::Array(parts)) = bare.get_mut("content") {
+            for part in parts {
+                if let Some(Value::String(url)) = part.pointer_mut("/image_url/url")
+                    && url.starts_with(PLACEHOLDER)
+                {
+                    url.clear();
+                    images += 1;
+                }
+            }
+        }
+        let render = canonical(message);
+        let tokens = Tokens::of_render(&canonical(&bare)) + Tokens::new(images * IMAGE_TOKENS);
+        Self { render, tokens }
     }
 
     fn of_render(render: String) -> Self {

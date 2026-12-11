@@ -14,7 +14,10 @@
 //!   **at most**, and only while the engine still holds L. Even the head the engine holds does not price at 0: its
 //!   last answer is above the floor, which backs only prompts (design §4.3 step 2).
 //! - Nothing is made up: without the reuse fact the price is [`Price::Unknown`], without a count
-//!   [`Price::NotReported`], without a qualifying request [`Price::NoFloor`] (the verdict's words, design §4.3).
+//!   [`Price::NotReported`], without a qualifying request [`Price::NoFloor`] (the verdict's words, design §4.3). A path
+//!   that holds an image whose bytes are not at hand (the blobs of the other branches are not all read, and a blob
+//!   may be missing) has no request to compare, since the image's base64 is part of the message every digest covers:
+//!   its price is [`Price::ImageUnavailable`], which names the first such entry, never a figure and never a gap.
 //!
 //! A price projects T's path: O(path) for one target. [`prices`] prices every branch point in one walk down the tree.
 
@@ -26,8 +29,9 @@ use crate::engine::EngineId;
 use crate::entry::{Capability, Class, Entry, EntryBody};
 use crate::facts::EngineFacts;
 use crate::ids::EntryId;
+use crate::image::Unavailability;
 use crate::outcome::{self, Prior, Reused, Series};
-use crate::projection::Projection;
+use crate::projection::{Projection, ProjectionError};
 use crate::tree::Tree;
 use crate::units::{Millis, Tokens};
 
@@ -104,10 +108,19 @@ pub enum Price {
         /// The missing fact.
         missing: Capability,
     },
+    /// The path holds an image whose bytes are not at hand, so the request it sends cannot be rendered and no list of it
+    /// can be compared with what the engine holds: its price is not known until the blob is read (a move onto the path
+    /// reads it) or restored.
+    ImageUnavailable {
+        /// The first entry that names an image whose bytes are not at hand.
+        entry: EntryId,
+        /// Whether no bytes were found, or the bytes found are not the hash's.
+        why: Unavailability,
+    },
 }
 
 impl Price {
-    /// The price's name, as a verdict's: `floor`, `no_floor`, `not_reported` or `unknown`.
+    /// The price's name, as a verdict's: `floor`, `no_floor`, `not_reported`, `unknown` or `image_unavailable`.
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
@@ -115,6 +128,7 @@ impl Price {
             Self::NoFloor { .. } => "no_floor",
             Self::NotReported => "not_reported",
             Self::Unknown { .. } => "unknown",
+            Self::ImageUnavailable { .. } => "image_unavailable",
         }
     }
 
@@ -125,7 +139,7 @@ impl Price {
         match self {
             Self::Floor { reread, .. } => Some(*reread),
             Self::NoFloor { prompt, .. } => Some(*prompt),
-            Self::NotReported | Self::Unknown { .. } => None,
+            Self::NotReported | Self::Unknown { .. } | Self::ImageUnavailable { .. } => None,
         }
     }
 
@@ -134,7 +148,7 @@ impl Price {
     pub const fn time(&self) -> Option<Millis> {
         match self {
             Self::Floor { time, .. } | Self::NoFloor { time, .. } => *time,
-            Self::NotReported | Self::Unknown { .. } => None,
+            Self::NotReported | Self::Unknown { .. } | Self::ImageUnavailable { .. } => None,
         }
     }
 }
@@ -148,7 +162,7 @@ pub fn price(tree: &Tree, target: EntryId, cached: &Cached, facts: &EngineFacts)
     let tally = path
         .iter()
         .fold(Tally::default(), |tally, entry| tally.after(entry));
-    let projection = Projection::new(path).ok()?;
+    let projection = Projection::open(path, tree.images()).ok()?;
     if projection.waiting().is_some() {
         return None;
     }
@@ -162,9 +176,13 @@ pub fn price(tree: &Tree, target: EntryId, cached: &Cached, facts: &EngineFacts)
     ))
 }
 
-/// The price of every branch point of `tree`, in journal order: each as [`price`] gives it. One walk down the tree
-/// pushes each path entry into a projection once and copies the projection only where the tree forks: O(path bytes)
-/// for a tree without forks, plus one copy of the path so far at each fork, plus O(requests) a branch point.
+/// The price of every branch point of `tree`, in journal order: each as [`price`] gives it, so a target that has a price
+/// there has the same one here, and one that has none (a path that cannot be projected, which [`price`] answers `None`)
+/// has none here. One walk down the tree pushes each path entry into a projection once and copies the projection only
+/// where the tree forks: O(path bytes) for a tree without forks, plus one copy of the path so far at each fork, plus
+/// O(requests) a branch point. An entry is pushed as [`Projection::open`] projects it
+/// ([`Projection::push_open`], the images the tree holds): the images of the other branches are not all held, and a
+/// path that names one is priced [`Price::ImageUnavailable`], not dropped along with everything below it.
 #[must_use]
 pub fn prices(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> Vec<(EntryId, Price)> {
     let entries = tree.entries();
@@ -181,11 +199,11 @@ pub fn prices(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> Vec<(EntryId
         .served
         .as_ref()
         .and_then(|served| tree.path_to(served.last().parent()))
-        .and_then(|path| Projection::new(path).ok());
+        .and_then(|path| Projection::open(path, tree.images()).ok());
     let mut priced: Vec<Option<Price>> = vec![None; entries.len()];
     let mut walk: Vec<(EntryId, Projection, Tally)> = Vec::new();
     if let Some(root) = entries.first()
-        && let Ok(projection) = Projection::new(vec![Arc::clone(root)])
+        && let Ok(projection) = Projection::open(vec![Arc::clone(root)], tree.images())
     {
         walk.push((root.id, projection, Tally::default().after(root)));
     }
@@ -209,12 +227,12 @@ pub fn prices(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> Vec<(EntryId
         };
         for child in others.iter().rev() {
             let mut own = projection.clone();
-            if own.push(Arc::clone(child)).is_ok() {
+            if own.push_open(Arc::clone(child), tree.images()).is_ok() {
                 walk.push((child.id, own, tally.after(child)));
             }
         }
         let mut own = projection;
-        if own.push(Arc::clone(first)).is_ok() {
+        if own.push_open(Arc::clone(first), tree.images()).is_ok() {
             walk.push((first.id, own, tally.after(first)));
         }
     }
@@ -248,6 +266,9 @@ pub(crate) fn projected(
             missing: Capability::Reuse,
         };
     };
+    if let Err(ProjectionError::ImageUnavailable { entry, why, .. }) = projection.sendable() {
+        return Price::ImageUnavailable { entry, why };
+    }
     let messages = u32::try_from(projection.len()).unwrap_or(u32::MAX);
     let Some(prompt) = prompt_of(projection, messages, cached) else {
         return Price::NotReported;

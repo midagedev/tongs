@@ -36,6 +36,7 @@ use std::path::Path;
 use tongs_core::compaction::{Kept, Relief};
 use tongs_core::engine::{CallId, ServerError};
 use tongs_core::events::{CallOutcome, Event, Refusal, TurnEnd, Wait};
+use tongs_core::image::{ImageRef, SizeText};
 use tongs_core::mcp::{ShowingArguments, ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop as CoreStop;
@@ -46,7 +47,7 @@ use tongs_core::units::Millis;
 use tongs_core::workfolder::WorkPath;
 use tongs_tui::{
     ApprovalMode as UiMode, Ask, KeptTurn, Mono, MoveKind, Stop, Tokens, ToolOutcome, UiEvent,
-    UiVerdict, WaitKind,
+    UiImage, UiVerdict, WaitKind,
 };
 
 use super::change::{self, Change, NoDiff};
@@ -729,20 +730,65 @@ fn finished(call: &Call, outcome: &CallOutcome, out: &mut Vec<UiEvent>) {
             command: call.detail.clone(),
         });
     }
-    let (outcome, took_ms) = match outcome {
-        CallOutcome::Output { exit, took, .. } => {
-            (ToolOutcome::Done { exit: *exit }, Some(ms(*took)))
+    let (ended, took_ms, images) = match outcome {
+        CallOutcome::Output {
+            exit, took, images, ..
+        } => (
+            ToolOutcome::Done { exit: *exit },
+            Some(ms(*took)),
+            images.iter().map(ui_image).collect(),
+        ),
+        CallOutcome::Failed { error, took, .. } => {
+            (failed(error.as_str()), took.map(ms), Vec::new())
         }
-        CallOutcome::Failed { error, took, .. } => (failed(error.as_str()), took.map(ms)),
-        CallOutcome::Rejected { .. } => (ToolOutcome::Rejected, None),
-        CallOutcome::Cancelled { took } => (ToolOutcome::Cancelled, took.map(ms)),
-        CallOutcome::NotRun => (ToolOutcome::NotRun, None),
+        CallOutcome::Rejected { .. } => (ToolOutcome::Rejected, None, Vec::new()),
+        CallOutcome::Cancelled { took } => (ToolOutcome::Cancelled, took.map(ms), Vec::new()),
+        CallOutcome::NotRun => (ToolOutcome::NotRun, None, Vec::new()),
     };
     out.push(UiEvent::ToolFinished {
         id: call.ui,
-        outcome,
+        outcome: ended,
         took_ms,
+        images,
     });
+    // A call the engine could not be shown an image for is a failure with its text: the row names it, the refusal under
+    // it says what the file is and what to do.
+    if let CallOutcome::Failed { error, refusal, .. } = outcome
+        && image_refusal(error.as_str())
+    {
+        out.push(note_of(refusal, IMAGE_REFUSAL_NEXT));
+    }
+}
+
+/// The names of the refusals of a tool call that has to do with an image: the failure row names the call's failure, and
+/// the text under it says what the file is and what to do. A name the core's `ToolError` gives (a test names each).
+pub(crate) const IMAGE_REFUSALS: [&str; 7] = [
+    "cannot_see",
+    "unsupported_image_format",
+    "image_too_large",
+    "image_header_damaged",
+    "image_not_whole",
+    "no_blob_store",
+    "too_many_images",
+];
+
+/// What a refusal's row says to do when its text names no step.
+pub(crate) const IMAGE_REFUSAL_NEXT: &str =
+    "work from the file's name and size, or ask for another file";
+
+/// Whether `name` is one of [`IMAGE_REFUSALS`].
+pub(crate) fn image_refusal(name: &str) -> bool {
+    IMAGE_REFUSALS.contains(&name)
+}
+
+/// What a row says of an image a call returned: the format, the size in pixels, the size of the file in the core's words.
+pub(crate) fn ui_image(image: &ImageRef) -> UiImage {
+    UiImage {
+        media: image.media.name().to_owned(),
+        width: image.width,
+        height: image.height,
+        size: SizeText(image.bytes).to_string(),
+    }
 }
 
 /// The row for a compaction the person stopped: nothing was written, and the conversation is as it was.

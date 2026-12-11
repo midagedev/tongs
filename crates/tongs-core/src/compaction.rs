@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use crate::entry::{Entry, EntryBody, Why};
 use crate::ids::EntryId;
+use crate::image::ImageSource;
 use crate::projection::{Projection, ProjectionError};
 use crate::tree::opens_turn;
 use crate::wire::{ChatRequest, RequestFields};
@@ -145,6 +146,21 @@ impl Cut {
         path: &[Arc<Entry>],
         fields: RequestFields,
     ) -> Result<ChatRequest, ProjectionError> {
+        self.request_with_images(path, &ImageSource::new(), fields)
+    }
+
+    /// [`Cut::request`] for a path whose images' bytes are in `images`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Cut::request`]; [`ProjectionError::ImageUnavailable`] for an image before the kept turn whose
+    /// bytes `images` does not hold whole.
+    pub fn request_with_images(
+        &self,
+        path: &[Arc<Entry>],
+        images: &ImageSource,
+        fields: RequestFields,
+    ) -> Result<ChatRequest, ProjectionError> {
         let off_path = || ProjectionError::TailStartOffPath {
             // The compaction that would hold it is not written: the path's last entry stands for it.
             header: path.last().map_or(self.tail_start, |entry| entry.id),
@@ -155,7 +171,7 @@ impl Cut {
             .position(|entry| entry.id == self.tail_start)
             .ok_or_else(off_path)?;
         let before = path.get(..at).ok_or_else(off_path)?;
-        Projection::new(before.to_vec())?.request_ending_with(fields, INSTRUCTION)
+        Projection::with_images(before.to_vec(), images)?.request_ending_with(fields, INSTRUCTION)
     }
 }
 

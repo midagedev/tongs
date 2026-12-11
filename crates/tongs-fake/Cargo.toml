@@ -16,6 +16,8 @@ bytes.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
+# ring: Apache-2.0 AND ISC. The SHA-256 of the bytes the fake decoded from an image, for the answer that echoes them.
+ring.workspace = true
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync"] }

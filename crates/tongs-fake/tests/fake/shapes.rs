@@ -79,7 +79,9 @@ const REFUSED_STEPS: [&str; 2] = ["40-bad-messages", "41-bad-json"];
 const NOT_MODELLED: [(&[&str], &str); 4] = [
     (
         &["03", "04"],
-        "`GET /props` and `GET /slots` describe a model and a slot; the fake has neither",
+        "`GET /slots` describes a slot, which the fake has not; `GET /props` is served only on request \
+         (`FakeBuilder::props`, 2026-12-11) and holds the keys a client reads, in the captured shape, not the captured \
+         document with its sampler settings and template: a replay would list every key it leaves out",
     ),
     (
         &["50", "51", "55", "56", "57"],

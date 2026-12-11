@@ -10,6 +10,10 @@
 //! | what the model is | `engine.model`: `format`, `arch`, `quant`, `bytes`, `files` | `model_path` |
 //! | what the template is | `chat_template` | `chat_template` |
 //! | the context window | `default_generation_settings.n_ctx` | `default_generation_settings.n_ctx` |
+//! | whether it takes images | `modalities.vision` | `modalities.vision` |
+//!
+//! `modalities.vision` is not part of the identity: it says whether this run has an image encoder, which a restart of
+//! the same model may change. It is read as a declaration ([`Props::vision`]) and never fingerprinted.
 //!
 //! A field that is absent, or not of the type read, is a field the server did not declare: this reads no more than
 //! the server says and never guesses the rest. The window is no part of the identity: it changes with a launch's `-c` and
@@ -21,6 +25,7 @@ use std::fmt;
 use ring::digest::{Context, SHA256};
 use serde_json::Value;
 
+use crate::sight::{Declared, Route};
 use crate::units::Tokens;
 
 /// Bytes of a SHA-256 digest; the fingerprint is all of them, as 64 hex digits (design §4.2).
@@ -40,6 +45,8 @@ pub(crate) struct Props {
     chat_template: Option<String>,
     /// The context window in tokens the server runs with.
     context: Option<Tokens>,
+    /// `modalities.vision`, when the server declares it as a boolean.
+    vision: Option<bool>,
 }
 
 /// A `/props` body that is not a document this reads.
@@ -99,6 +106,18 @@ impl Props {
                 .and_then(Value::as_u64)
                 .filter(|window| *window > 0)
                 .map(Tokens::new),
+            vision: top
+                .get("modalities")
+                .and_then(|modalities| modalities.get("vision"))
+                .and_then(Value::as_bool),
+        })
+    }
+
+    /// Whether the server declares that it takes images, and the route it said so at; `None` when it declares none.
+    pub(crate) fn vision(&self) -> Option<Declared> {
+        self.vision.map(|vision| Declared {
+            vision,
+            route: Route::Props,
         })
     }
 

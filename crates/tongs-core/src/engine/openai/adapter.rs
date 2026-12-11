@@ -28,6 +28,7 @@ use crate::BoxFuture;
 use crate::engine::{
     CancellationToken, Completion, Engine, EngineError, EngineId, ModelName, Sink,
 };
+use crate::sight::Declared;
 use crate::units::Tokens;
 use crate::wire::ChatRequest;
 
@@ -213,6 +214,8 @@ pub struct OpenAi {
     transport: Transport,
     /// The context window the server declared at `/props`, in tokens.
     context: Option<Tokens>,
+    /// What the server declared of taking images at `/props`, read when it attached.
+    vision: Option<Declared>,
 }
 
 impl OpenAi {
@@ -244,10 +247,12 @@ impl OpenAi {
         let props = Self::props(&transport, &endpoint).await?;
         let id = identify(model.as_ref(), &listed, props.as_ref())?;
         let context = props.as_ref().and_then(Props::context);
+        let vision = props.as_ref().and_then(Props::vision);
         Ok(Self {
             id,
             transport,
             context,
+            vision,
         })
     }
 
@@ -289,6 +294,7 @@ impl OpenAi {
             id: self.id.clone(),
             transport: self.transport.with_first_byte(limit),
             context: self.context,
+            vision: self.vision,
         }
     }
 }
@@ -296,6 +302,10 @@ impl OpenAi {
 impl Engine for OpenAi {
     fn id(&self) -> &EngineId {
         &self.id
+    }
+
+    fn declared_vision(&self) -> Option<Declared> {
+        self.vision
     }
 
     fn complete<'a>(

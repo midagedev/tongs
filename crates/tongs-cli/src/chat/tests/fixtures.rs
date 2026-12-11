@@ -96,6 +96,7 @@ pub(crate) fn output(exit: Option<i32>) -> CallOutcome {
         bytes: Bytes::new(3),
         preview: Arc::from("a b"),
         took: Millis::new(12),
+        images: Vec::new(),
     }
 }
 
@@ -140,6 +141,7 @@ pub(crate) fn run_end(stop: tongs_core::run::Stop) -> tongs_core::run::RunEnd {
             body: EntryBody::User(UserEntry {
                 text: "hello".into(),
                 origin: Origin::Typed,
+                image: None,
             }),
         }),
     }

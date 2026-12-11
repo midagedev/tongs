@@ -61,6 +61,8 @@ impl Run<'_, '_> {
         if cancel.is_cancelled() {
             return Ok(cancelled(last));
         }
+        // The summary reads the path's images too: an engine that takes none cannot be asked to.
+        self.sendable_to_engine()?;
         let mut fields = self.state.fields.clone();
         if let Some(limit) = limit {
             fields.max_tokens = Some(fields.max_tokens.map_or(limit, |own| own.min(limit)));
@@ -68,7 +70,11 @@ impl Run<'_, '_> {
         // The entries before the kept turn and the instruction: the kept turn is not asked about, whether it ended on its
         // answer or is the unfinished one a refused run left.
         let request = cut
-            .request(self.state.projection.path(), fields)
+            .request_with_images(
+                self.state.projection.path(),
+                self.state.journal.tree().images(),
+                fields,
+            )
             .map_err(JournalError::from)?;
         match self.complete(&request, cancel, Asking::Summary).await {
             Sending::Answered(completion) => self.written(cut, *completion).await,
@@ -104,7 +110,8 @@ impl Run<'_, '_> {
         // with the journal as it was (the cut came from this path, so it can).
         let mut path: Vec<Arc<Entry>> = self.state.projection.path().to_vec();
         path.push(Arc::new(self.entry(EntryBody::Header(header.clone()))));
-        Projection::new(path).map_err(JournalError::from)?;
+        Projection::with_images(path, self.state.journal.tree().images())
+            .map_err(JournalError::from)?;
         let entry = self
             .append_path_as(EntryBody::Header(header), Durability::Synced)
             .await?;

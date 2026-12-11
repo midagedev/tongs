@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use tongs_tui::{
     ApprovalMode, Ask, Cut, Engine, FileListing, Held, KeptTurn, Key, KeyCode, LeftOut, Mono,
     MoveKind, Msg, NodeId, Price, SessionCard, SessionId, ShellEnd, Stop, Tokens, ToolOutcome,
-    TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
+    TreeNode, TreeSnapshot, UiEvent, UiImage, UiVerdict, WaitKind,
 };
 
 pub(crate) struct Script {
@@ -284,6 +284,7 @@ fn turn(s: &mut Script) -> &mut Script {
         id: 1,
         outcome: ToolOutcome::Done { exit: Some(101) },
         took_ms: None,
+        images: Vec::new(),
     })
     .wait(80);
     s.stream(ANSWER, 40)
@@ -369,6 +370,7 @@ pub(crate) fn meter_move() -> Vec<Msg> {
             id,
             outcome: ToolOutcome::Done { exit: None },
             took_ms: Some(3),
+            images: Vec::new(),
         });
         s.usage(3_700 + 100 * id, 128, UiVerdict::Met);
     }
@@ -654,6 +656,8 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("queued", queued()),
         ("tool_outcomes", tool_outcomes()),
         ("tool_mcp", tool_mcp()),
+        ("tool_image", tool_image()),
+        ("tool_blind_image", tool_blind_image()),
         ("rhythm", rhythm()),
         ("usage_no_counts", usage_no_counts()),
         ("open_markers", open_markers()),
@@ -713,6 +717,7 @@ fn slash_session(s: &mut Script) {
     s.ev(UiEvent::Context {
         used: Tokens(44_000),
         window: Some(Tokens(131_072)),
+        images: 0,
     });
     s.ev(UiEvent::SessionTitled {
         title: "parser".to_owned(),
@@ -984,6 +989,7 @@ fn finished(s: &mut Script, id: u64, outcome: ToolOutcome, took_ms: Option<u64>)
         id,
         outcome,
         took_ms,
+        images: Vec::new(),
     })
 }
 
@@ -1035,6 +1041,66 @@ pub(crate) fn tool_outcomes() -> Vec<Msg> {
     s.msgs
 }
 
+/// A `read` of a screenshot by an engine that takes images: the row names the file, the format, the size in pixels and the
+/// size of the file on one line, no picture is drawn, and the status line says how many images the figure does not count.
+pub(crate) fn tool_image() -> Vec<Msg> {
+    let mut s = Script::new();
+    opened(&mut s).wait(SETTLED_MS);
+    s.ev(UiEvent::Context {
+        used: Tokens(12_400),
+        window: Some(Tokens(131_072)),
+        images: 0,
+    });
+    s.typed("what does the build screenshot show?")
+        .enter()
+        .wait(160);
+    tool(&mut s, 1, "read", "shot.png").wait(240);
+    s.ev(UiEvent::ToolFinished {
+        id: 1,
+        outcome: ToolOutcome::Done { exit: None },
+        took_ms: Some(9),
+        images: vec![UiImage {
+            media: "png".to_owned(),
+            width: 1280,
+            height: 800,
+            size: "94 KiB".to_owned(),
+        }],
+    })
+    .wait(80);
+    s.ev(UiEvent::Context {
+        used: Tokens(12_400),
+        window: Some(Tokens(131_072)),
+        images: 1,
+    })
+    .wait(160);
+    s.msgs
+}
+
+/// The same `read` by an engine that takes no images: the row is a failure by name, with the file and the reason under it
+/// and a way on.
+pub(crate) fn tool_blind_image() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("what does the build screenshot show?")
+        .enter()
+        .wait(160);
+    tool(&mut s, 1, "read", "shot.png").wait(240);
+    finished(
+        &mut s,
+        1,
+        ToolOutcome::Failed {
+            name: "cannot_see".to_owned(),
+        },
+        Some(3),
+    )
+    .wait(80);
+    s.ev(UiEvent::Note {
+        reason: "cannot_see: shot.png is a png image, 1280×800, 94 KiB; this engine takes no images (vision false, declared by /props)".to_owned(),
+        next_step: "ask for an engine that takes images, or work from the file's name and size".to_owned(),
+    })
+    .wait(160);
+    s.msgs
+}
+
 /// A tool of an MCP server called with arguments longer than the row: the row names the tool and shows what the model
 /// sent, cut to the width with the mark that it is cut, as a shell call's command is; one with short arguments shows them
 /// whole.
@@ -1062,6 +1128,7 @@ pub(crate) fn rhythm() -> Vec<Msg> {
     s.ev(UiEvent::Context {
         used: Tokens(44_000),
         window: Some(Tokens(131_072)),
+        images: 0,
     });
     s.ev(UiEvent::SessionTitled {
         title: "parser".to_owned(),
@@ -1402,6 +1469,7 @@ fn context(s: &mut Script, used: u64) -> &mut Script {
     s.ev(UiEvent::Context {
         used: Tokens(used),
         window: Some(Tokens(131_072)),
+        images: 0,
     })
 }
 
@@ -1446,6 +1514,7 @@ fn demo_turn(s: &mut Script) {
         id: 1,
         outcome: ToolOutcome::Done { exit: Some(101) },
         took_ms: Some(1_380),
+        images: Vec::new(),
     })
     .wait(160);
     request(s, 36_000, 0);
@@ -1475,6 +1544,7 @@ fn demo_turn(s: &mut Script) {
         id: 2,
         outcome: ToolOutcome::Done { exit: None },
         took_ms: Some(38),
+        images: Vec::new(),
     })
     .wait(80);
     request(s, 36_000, 0);
@@ -1488,6 +1558,7 @@ fn demo_turn(s: &mut Script) {
         id: 3,
         outcome: ToolOutcome::Done { exit: Some(0) },
         took_ms: Some(1_060),
+        images: Vec::new(),
     })
     .wait(80);
     request(s, 36_000, 0);
@@ -1739,6 +1810,7 @@ pub(crate) fn meter_no_window() -> Vec<Msg> {
     s.ev(UiEvent::Context {
         used: Tokens(44_000),
         window: None,
+        images: 0,
     });
     s.ev(UiEvent::SessionTitled {
         title: "parser".to_owned(),

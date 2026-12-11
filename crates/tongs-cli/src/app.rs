@@ -16,16 +16,14 @@ pub(crate) mod project;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use tongs_core::engine::openai::{
     Bearer, ConnectError, Endpoint, OpenAi, OpenAiConfig, SetupError,
 };
 use tongs_core::engine::{Engine, ModelName};
 use tongs_core::facts::{EngineFacts, Tenancy};
-use tongs_core::ids::RandomIds;
-use tongs_core::run::{Harness, HarnessConfig, SessionSpec};
-use tongs_core::store::{DirStore, Holder};
+use tongs_core::run::{Harness, SessionSpec};
+use tongs_core::store::Holder;
 use tongs_core::wire::WireProfile;
 
 use self::current::Current;
@@ -318,16 +316,16 @@ fn run(
         let engine = OpenAi::connect(config).await.map_err(Failure::Connect)?;
         let id = engine.id().clone();
         let journal = state.join(SESSIONS);
-        // One directory holds the journals and the facts a probe records; the run reads both.
-        let store = Arc::new(DirStore::new(&journal, holder));
-        let ids = RandomIds::new().map_err(Failure::Ids)?;
-        let harness = Harness::new(
-            HarnessConfig::new(Arc::clone(&store) as _, Arc::new(ids))
-                .engine(Arc::new(engine))
-                .facts(id.clone(), facts)
-                .fact_store(store),
-        )
-        .map_err(Failure::Config)?;
+        // One directory holds the journals, the facts a probe records and the images of a session; the run reads all
+        // three. The images of a session this run reopens are read from the blob files beside its journal: a run lists no
+        // tools, so it makes none, but a session a chat made may hold some, and sending it again sends the same bytes.
+        let served = chat::Served {
+            engine,
+            facts,
+            vision: settings.vision,
+        };
+        let (config, _store) = chat::engine_harness(served, &journal, holder)?;
+        let harness = Harness::new(config).map_err(Failure::Config)?;
         // No tools are listed, so the folder grants nothing: it is what the journal records the session as started in.
         let mut spec = SessionSpec::new().engine(id).wire(WireProfile {
             reasoning: settings.reasoning,

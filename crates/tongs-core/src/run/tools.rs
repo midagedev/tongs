@@ -11,6 +11,7 @@ use serde_json::value::RawValue;
 use super::harness::ToolSeat;
 use crate::entry::{EntryBody, PolicyEvent};
 use crate::ids::EntryId;
+use crate::sight::Sight;
 use crate::tools::{KeyPart, Registry, ToolError, ToolSpec, Toolbox};
 use crate::tree::Tree;
 use crate::wire::{ToolSpecs, write_json_str};
@@ -43,6 +44,7 @@ impl SessionTools {
         seat: Option<&ToolSeat>,
         names: &[String],
         work: WorkFolder,
+        sight: Sight,
     ) -> Result<Self, ToolError> {
         let Some(first) = names.first() else {
             return Ok(Self {
@@ -63,7 +65,7 @@ impl SessionTools {
             registry.register(Arc::clone(seat.set.registry().get(name)?))?;
         }
         Ok(Self {
-            toolbox: Some(Arc::new(seat.set.toolbox(registry, work.clone()))),
+            toolbox: Some(Arc::new(seat.set.toolbox(registry, work.clone(), sight))),
             work,
             unavailable: Vec::new(),
             names: names.to_vec(),
@@ -76,7 +78,12 @@ impl SessionTools {
     /// `unknown_tool`), with the "always" answers of the `policy` entries written on the active path given back to the
     /// gate: a grant on another branch does not hold here. The
     /// header's bytes are sent as written; nothing is rendered again.
-    pub(crate) fn opened(seat: Option<&ToolSeat>, tree: &Tree, work: WorkFolder) -> Self {
+    pub(crate) fn opened(
+        seat: Option<&ToolSeat>,
+        tree: &Tree,
+        work: WorkFolder,
+        sight: Sight,
+    ) -> Self {
         let header = header_specs(tree);
         let names: Vec<String> = header.iter().map(|(name, _)| name.clone()).collect();
         let Some(seat) = seat.filter(|_| !names.is_empty()) else {
@@ -105,7 +112,7 @@ impl SessionTools {
             // which is what refusing the second leaves.
             registry.register(Arc::clone(tool)).unwrap_or_default();
         }
-        let toolbox = seat.set.toolbox(registry, work.clone());
+        let toolbox = seat.set.toolbox(registry, work.clone(), sight);
         // A grant holds on the branch it was given on (design §3.3, §7.3): a `policy` entry hangs off the entry that
         // was the active head's when it was written, so the grants of the active path are those whose parent is on it.
         let path: HashSet<EntryId> = tree.path().iter().map(|entry| entry.id).collect();

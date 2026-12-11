@@ -46,8 +46,7 @@ use tongs_core::engine::openai::{OpenAi, OpenAiConfig};
 use tongs_core::engine::{CancellationToken, Engine, EngineId};
 use tongs_core::entry::EngineEntry;
 use tongs_core::events::{Event, EventStream};
-use tongs_core::ids::RandomIds;
-use tongs_core::run::{Harness, HarnessConfig, Limits, RunEnd, RunError, Session, Stop, UserInput};
+use tongs_core::run::{Harness, Limits, RunEnd, RunError, Session, Stop, UserInput};
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{AllPermit, ApprovalMode, Reopened};
 use tongs_core::wire::ReasoningRule;
@@ -61,7 +60,7 @@ use crate::app::input::{Input, Prompt};
 use crate::app::{Env, Here, Process, SESSIONS};
 use crate::args::{Agent, ArgError, Output, Said};
 use crate::chat::{
-    self, Basis, Context, Finish, Mapper, Mcp, Now, Placed, Running, Start, Tools, Unworked,
+    self, Basis, Context, Finish, Mapper, Mcp, Now, Placed, Running, Served, Start, Tools, Unworked,
 };
 use crate::config::{self, Resolved};
 use crate::exit::Exit;
@@ -340,6 +339,7 @@ impl Sink<'_> {
                 id,
                 outcome,
                 took_ms,
+                images,
             } = ui
             {
                 let Some(at) = self.open.iter().position(|(open, _, _)| *open == id) else {
@@ -354,8 +354,14 @@ impl Sink<'_> {
                     }
                     (outcome, _) => outcome,
                 };
-                let row =
-                    tongs_tui::tool_row(&name, command.as_deref(), &outcome, took_ms, ROW_WIDTH);
+                let row = tongs_tui::tool_row(
+                    &name,
+                    command.as_deref(),
+                    &outcome,
+                    took_ms,
+                    &images,
+                    ROW_WIDTH,
+                );
                 self.stderr_line(&row)?;
             }
         }
@@ -448,13 +454,15 @@ impl Afloat<'_> {
     ) -> Result<(Harness, Vec<String>, EngineId), Failure> {
         let agent = self.agent;
         let engine_id = engine.id().clone();
-        let store = Arc::new(DirStore::new(&self.journal, self.holder));
-        let ids = RandomIds::new().map_err(Failure::Ids)?;
-        let config = HarnessConfig::new(Arc::clone(&store) as _, Arc::new(ids))
-            .engine(Arc::new(engine))
-            .facts(engine_id.clone(), self.basis.facts.clone())
-            .fact_store(store)
-            .limits(self.limits.clone());
+        // What an engine's session is made of is the chat's one owner's: the images of a session are kept in blob files
+        // beside its journal and the engine's `vision` in the config file is its sight, exactly as in the chat.
+        let served = Served {
+            engine,
+            facts: self.basis.facts.clone(),
+            vision: self.basis.settings.vision,
+        };
+        let (config, _store) = chat::engine_harness(served, &self.journal, self.holder)?;
+        let config = config.limits(self.limits.clone());
         let (config, names) = if agent.tooling.no_tools() {
             (config, Vec::new())
         } else {

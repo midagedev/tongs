@@ -28,6 +28,7 @@ use tongs_core::run::{
     FixedTimer, Harness, HarnessConfig, Limits, Session, SessionSpec, Stop, Timer, Toolset,
     UserInput,
 };
+use tongs_core::sight::Declared;
 use tongs_core::store::{Durability, FactStore, MemStore, Store, StoreError, StoreLock, StoreOp};
 use tongs_core::tools::{
     ApprovalError, ApprovalRequest, Approver, Decision, LocalExecutor, SchemaSubset, ShellConfig,
@@ -230,6 +231,8 @@ pub(crate) struct Scripted {
     pub(crate) live: Arc<AtomicUsize>,
     /// `complete` futures dropped before they returned: a connection the run closed.
     pub(crate) dropped: Arc<AtomicUsize>,
+    /// What the engine's server declared of its sight, if it did.
+    declared: Mutex<Option<Declared>>,
 }
 
 impl Scripted {
@@ -245,7 +248,13 @@ impl Scripted {
             seen: Mutex::new(Vec::new()),
             live: Arc::new(AtomicUsize::new(0)),
             dropped: Arc::new(AtomicUsize::new(0)),
+            declared: Mutex::new(None),
         })
+    }
+
+    /// Has the engine's server declare `declared` from now on, as `/props` does at connect.
+    pub(crate) fn declare(&self, declared: Declared) {
+        *self.declared.lock().unwrap() = Some(declared);
     }
 
     /// Adds steps after the ones left.
@@ -283,6 +292,10 @@ impl Drop for Alive {
 impl Engine for Scripted {
     fn id(&self) -> &EngineId {
         &self.id
+    }
+
+    fn declared_vision(&self) -> Option<Declared> {
+        *self.declared.lock().unwrap()
     }
 
     fn complete<'a>(
@@ -689,9 +702,16 @@ pub(crate) struct RigBuilder {
     timer: Option<Arc<dyn Timer>>,
     tools: Option<Toolset>,
     ids: Option<Arc<dyn Ids>>,
+    vision: Option<bool>,
 }
 
 impl RigBuilder {
+    /// The engine's `vision` in the host's configuration.
+    pub(crate) fn vision(mut self, vision: bool) -> Self {
+        self.vision = Some(vision);
+        self
+    }
+
     pub(crate) fn store(mut self, store: Arc<dyn Store>) -> Self {
         self.store = store;
         self
@@ -765,6 +785,9 @@ impl RigBuilder {
         if let Some(store) = self.fact_store {
             config = config.fact_store(store);
         }
+        if let Some(vision) = self.vision {
+            config = config.vision(engine_id(), vision);
+        }
         Rig {
             store: self.store,
             clock,
@@ -784,6 +807,7 @@ pub(crate) fn rig() -> RigBuilder {
         timer: None,
         tools: None,
         ids: None,
+        vision: None,
     }
 }
 

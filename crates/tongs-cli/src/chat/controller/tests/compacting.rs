@@ -935,3 +935,92 @@ fn a_move_to_another_engine_takes_that_engine_s_window_and_share_with_it() {
         "75 percent of zai's window is the line, and the summary may take an eighth of it"
     );
 }
+
+/// A call that finished returning `images` pictures, on top of the text the model reads.
+fn returned_pictures(call: &str, images: usize) -> Event {
+    use tongs_core::image::{BlobHash, ImageMedia, ImageRef};
+    use tongs_core::units::{Bytes, Millis};
+
+    use crate::chat::tests::fixtures::finished;
+
+    let picture = ImageRef {
+        sha256: BlobHash::of(b"picture"),
+        media: ImageMedia::Png,
+        bytes: Bytes::new(74),
+        width: 8,
+        height: 6,
+    };
+    finished(
+        call,
+        tongs_core::events::CallOutcome::Output {
+            exit: None,
+            bytes: Bytes::new(10),
+            preview: Arc::from("shot.png"),
+            took: Millis::new(3),
+            images: vec![picture; images],
+        },
+    )
+}
+
+/// A run in which calls returned `images` pictures in all, and whose turn ended on a small count: far under the share.
+fn after_pictures(rig: &mut Rig, images: usize) {
+    rig.send("look at them");
+    for call in 0..images {
+        rig.core(&returned_pictures(&format!("c{call}"), 1));
+    }
+    rig.core(&turn_ended(reported(10, 0), Verdict::NoFloor, answered()));
+    rig.end(Stop::EndTurn);
+}
+
+#[test]
+fn twenty_pictures_start_a_compaction_between_turns_though_the_prompt_is_far_under_the_share() {
+    let mut nineteen = windowed(1_000_000, CompactAt::DEFAULT);
+    after_pictures(&mut nineteen, 19);
+    assert!(
+        compactions(&mut nineteen).is_empty(),
+        "nineteen pictures are a request that still fits, and 10 of 1 000 000 tokens is nowhere near the share"
+    );
+    let mut twenty = windowed(1_000_000, CompactAt::DEFAULT);
+    after_pictures(&mut twenty, 20);
+    assert_eq!(
+        compactions(&mut twenty).len(),
+        1,
+        "twenty are the request bound: the same policy compacts, by a second input"
+    );
+    let mut off = windowed(1_000_000, CompactAt::Off);
+    after_pictures(&mut off, 40);
+    assert!(
+        compactions(&mut off).is_empty(),
+        "off is off for pictures too"
+    );
+    let mut unknown = Rig::new();
+    after_pictures(&mut unknown, 40);
+    assert!(
+        compactions(&mut unknown).is_empty(),
+        "an engine with no window named has no policy"
+    );
+}
+
+#[test]
+fn the_status_line_counts_the_pictures_no_count_holds_until_an_answer_reports_one() {
+    let mut rig = windowed(1_000, CompactAt::Off);
+    rig.send("look at them");
+    rig.core(&turn_ended(reported(400, 0), Verdict::NoFloor, answered()));
+    let text = rig.draw();
+    assert!(
+        !text.contains("image"),
+        "nothing has been returned yet:\n{text}"
+    );
+    rig.core(&returned_pictures("c1", 2));
+    let text = rig.draw();
+    assert!(
+        text.contains("+2 images (counted by the engine)"),
+        "the figure is the last count and the two pictures it does not hold:\n{text}"
+    );
+    rig.core(&turn_ended(reported(900, 0), Verdict::NoFloor, answered()));
+    let text = rig.draw();
+    assert!(
+        !text.contains("image"),
+        "the next request's count holds them, so the words go:\n{text}"
+    );
+}

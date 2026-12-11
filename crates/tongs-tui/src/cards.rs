@@ -5,7 +5,7 @@
 //! exit code, the turn number).
 
 use crate::art::Art;
-use crate::event::{Held, KeptTurn, MoveKind, Price, Tokens, ToolOutcome};
+use crate::event::{Held, KeptTurn, MoveKind, Price, Tokens, ToolOutcome, UiImage};
 use crate::gleed::{self, Pose};
 use crate::meter::{at_most, format_tokens};
 use crate::status::elapsed;
@@ -666,18 +666,45 @@ impl Took {
     }
 }
 
+/// What a call that returned images says of them after its command: `png 1280x800 · 94 KiB`, and `(+2 more)` when it
+/// returned more than one. Empty for no images.
+fn image_words(images: &[UiImage]) -> String {
+    let Some(first) = images.first() else {
+        return String::new();
+    };
+    let more = images.len().saturating_sub(1);
+    let mut words = format!(
+        "{} {}x{} · {}",
+        clean(&first.media),
+        first.width,
+        first.height,
+        clean(&first.size)
+    );
+    if more > 0 {
+        words = format!("{words} (+{more} more)");
+    }
+    words
+}
+
 /// A finished tool call: `✓ shell cargo test  3s`, `✗ shell cargo test  exit 101  3s`, `⊘ shell rm -rf /  rejected`.
-/// Only a call that ran and succeeded gets the check; each other ending has its own glyph and colour. The command is
-/// cut to fit; the outcome and the time are not.
+/// Only a call that ran and succeeded gets the check; each other ending has its own glyph and colour. A call that
+/// returned an image says what it is after its command (`✓ read shot.png  png 1280x800 · 94 KiB  12 ms`): the file,
+/// the format, the size in pixels and the size of the file on one row, and never the picture. The command is cut to
+/// fit; the outcome and the time are not.
 pub(crate) fn tool_done(
     name: &str,
     command: Option<&str>,
     end: &ToolEnd,
     took: Took,
+    images: &[UiImage],
     width: u16,
     palette: Palette,
 ) -> Line {
-    let (glyph, role, words) = tool_end_marks(end);
+    let (glyph, role, mut words) = tool_end_marks(end);
+    // Images are the words of a call that ran and succeeded; no other ending returns any.
+    if role == Role::Ok && words.is_empty() {
+        words = image_words(images);
+    }
     let outcome = if words.is_empty() {
         String::new()
     } else {
@@ -1617,6 +1644,7 @@ mod tests {
             Some("cargo test --workspace --all-features"),
             &ToolEnd::Outcome(ToolOutcome::Done { exit: Some(101) }),
             Took::Clock(3_200),
+            &[],
             30,
             palette(),
         );
@@ -1627,19 +1655,19 @@ mod tests {
         );
         assert!(line.width() <= 30, "and it fits");
         let done = ToolEnd::Outcome(ToolOutcome::Done { exit: None });
-        let ok = tool_done("read", None, &done, Took::Clock(400), 20, palette());
+        let ok = tool_done("read", None, &done, Took::Clock(400), &[], 20, palette());
         assert_eq!(
             ok.plain(),
             "✓ read",
             "under a second on the UI's own clock (80 ms ticks) shows no time"
         );
-        let quick = tool_done("read", None, &done, Took::Measured(12), 20, palette());
+        let quick = tool_done("read", None, &done, Took::Measured(12), &[], 20, palette());
         assert_eq!(
             quick.plain(),
             "✓ read  12 ms",
             "a time the core measured shows in ms"
         );
-        let instant = tool_done("read", None, &done, Took::Measured(0), 20, palette());
+        let instant = tool_done("read", None, &done, Took::Measured(0), &[], 20, palette());
         assert_eq!(
             instant.plain(),
             "✓ read  <1 ms",
@@ -1650,6 +1678,7 @@ mod tests {
             Some("sleep 9"),
             &ToolEnd::Outcome(ToolOutcome::Interrupted),
             Took::Clock(2_000),
+            &[],
             40,
             palette(),
         );
@@ -1668,6 +1697,7 @@ mod tests {
                 Some("make"),
                 &ToolEnd::Outcome(outcome),
                 took,
+                &[],
                 60,
                 palette(),
             );

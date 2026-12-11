@@ -31,7 +31,7 @@ use crate::composer::{
 use crate::esc::Keys;
 use crate::event::{
     Edited, Engine, Held, KeptTurn, Mono, NodeId, ShellEnd, Stop, Tokens, ToolOutcome,
-    TreeSnapshot, UiEvent, UiVerdict,
+    TreeSnapshot, UiEvent, UiImage, UiVerdict,
 };
 use crate::mention::{Arrival, Files, Mention};
 use crate::meter::meter_rows;
@@ -218,6 +218,9 @@ pub struct State {
     chosen: Option<String>,
     /// How much of the context window is in use, and the window when known.
     pub(crate) context: Option<(Tokens, Option<Tokens>)>,
+    /// The images the next request carries that the figure above does not count; shown beside it (`+2 images (counted by
+    /// the engine)`) until the engine's next report does.
+    pub(crate) uncounted_images: u32,
     /// The session's title, when the core names it, for the status line.
     pub(crate) title: Option<String>,
     /// The last turn's reuse, for the gauge under the composer.
@@ -268,6 +271,7 @@ impl State {
             engines: Vec::new(),
             chosen: None,
             context: None,
+            uncounted_images: 0,
             title: None,
             last_usage: None,
             last_answer: String::new(),
@@ -682,6 +686,7 @@ impl State {
                 tool.command.as_deref(),
                 &ToolEnd::Outcome(ToolOutcome::Interrupted),
                 Took::Clock(took),
+                &[],
                 self.cols,
                 self.palette,
             );
@@ -698,7 +703,25 @@ impl State {
         self.finish_tools(tools);
     }
 
-    fn tool_finished(&mut self, id: u64, outcome: ToolOutcome, took_ms: Option<u64>) {
+    /// A tool call starts: its row opens under whatever the turn has shown so far.
+    fn tool_started(&mut self, id: u64, name: String, command: Option<String>) {
+        self.card_follows();
+        let tool = RunningTool {
+            id,
+            name,
+            command,
+            since: self.now,
+        };
+        self.step(|mode, now| mode.tool_started(tool, now));
+    }
+
+    fn tool_finished(
+        &mut self,
+        id: u64,
+        outcome: ToolOutcome,
+        took_ms: Option<u64>,
+        images: &[UiImage],
+    ) {
         let (mode, started) = mem::take(&mut self.mode).tool_finished(id);
         self.mode = mode;
         let ran = outcome.ran();
@@ -710,7 +733,15 @@ impl State {
             };
             let end = ToolEnd::Outcome(outcome);
             let command = tool.command.as_deref();
-            tool_done(&tool.name, command, &end, time, self.cols, self.palette)
+            tool_done(
+                &tool.name,
+                command,
+                &end,
+                time,
+                images,
+                self.cols,
+                self.palette,
+            )
         } else {
             let name = format!("tool #{id}");
             tool_done(
@@ -718,6 +749,7 @@ impl State {
                 None,
                 &ToolEnd::Unknown,
                 Took::None,
+                &[],
                 self.cols,
                 self.palette,
             )
@@ -1004,11 +1036,19 @@ impl State {
         self.push_spaced(lines);
     }
 
+    /// The status line's context: the last request's prompt, the window when the config names it, and the images no count
+    /// holds yet.
+    fn counted(&mut self, used: Tokens, window: Option<Tokens>, images: u32) {
+        self.context = Some((used, window));
+        self.uncounted_images = images;
+    }
+
     /// The status line's figures of the last request go: no request on the path on screen has counted a prompt (a branch
     /// just reached, a compaction not yet answered by a request), so the context and the warmth shown would be another
     /// path's or an older request's. The one path that clears them, also for a compaction.
     fn forget_context(&mut self) {
         self.context = None;
+        self.uncounted_images = 0;
         self.last_usage = None;
     }
 
@@ -1053,6 +1093,7 @@ impl State {
         self.tree = TreeModel::default();
         self.last_usage = None;
         self.context = None;
+        self.uncounted_images = 0;
         self.title = None;
         self.step(|mode, _| mode.resumed());
         self.crumb = Crumb::Cool;
@@ -1158,21 +1199,13 @@ impl State {
             UiEvent::TurnRestored => self.step(Mode::restore),
             UiEvent::TextDelta { text } => self.text(&text),
             UiEvent::ReasoningDelta { text } => self.step(|mode, now| mode.thought(&text, now)),
-            UiEvent::ToolStarted { id, name, command } => {
-                self.card_follows();
-                let tool = RunningTool {
-                    id,
-                    name,
-                    command,
-                    since: self.now,
-                };
-                self.step(|mode, now| mode.tool_started(tool, now));
-            }
+            UiEvent::ToolStarted { id, name, command } => self.tool_started(id, name, command),
             UiEvent::ToolFinished {
                 id,
                 outcome,
                 took_ms,
-            } => self.tool_finished(id, outcome, took_ms),
+                images,
+            } => self.tool_finished(id, outcome, took_ms, &images),
             UiEvent::ShellRan {
                 command,
                 end,
@@ -1221,7 +1254,11 @@ impl State {
                 engine,
             } => self.engine_switched(name, model, engine),
             UiEvent::ModeIs { mode } => self.shown_mode = ModeShown::Is(mode),
-            UiEvent::Context { used, window } => self.context = Some((used, window)),
+            UiEvent::Context {
+                used,
+                window,
+                images,
+            } => self.counted(used, window, images),
             UiEvent::ContextUnknown => self.forget_context(),
             UiEvent::Compacted {
                 turns,
@@ -1886,6 +1923,7 @@ mod tests {
             id: 1,
             outcome: ToolOutcome::Done { exit: Some(0) },
             took_ms: None,
+            images: Vec::new(),
         };
         let ended = UiEvent::TurnEnded { stop: Stop::Done };
         for (what, settling, tool) in [
@@ -2400,6 +2438,7 @@ mod tests {
                 id: 1,
                 outcome: ToolOutcome::Done { exit: Some(101) },
                 took_ms: None,
+                images: Vec::new(),
             },
         );
         assert_eq!(
@@ -2413,6 +2452,7 @@ mod tests {
                 id: 9,
                 outcome: ToolOutcome::Done { exit: None },
                 took_ms: None,
+                images: Vec::new(),
             },
         );
         assert_eq!(
@@ -2834,6 +2874,7 @@ mod tests {
                 id: 1,
                 outcome: ToolOutcome::Done { exit: None },
                 took_ms: Some(5),
+                images: Vec::new(),
             },
         );
         assert_eq!(
@@ -3135,6 +3176,7 @@ mod tests {
                 id: 1,
                 outcome: ToolOutcome::Done { exit: None },
                 took_ms: Some(12),
+                images: Vec::new(),
             },
         );
         request(&mut s, Some(9_000), Some(400), Some(UiVerdict::Met));
@@ -3261,6 +3303,7 @@ mod tests {
             UiEvent::Context {
                 used: Tokens(44_000),
                 window: Some(Tokens(131_072)),
+                images: 0,
             },
         );
         assert!(
@@ -3444,6 +3487,7 @@ mod tests {
                     id,
                     outcome: ToolOutcome::Done { exit: None },
                     took_ms: Some(12),
+                    images: Vec::new(),
                 },
             );
         }
@@ -4293,6 +4337,7 @@ mod tests {
                 id: rng.below(3) as u64,
                 outcome: ToolOutcome::Done { exit: Some(0) },
                 took_ms: None,
+                images: Vec::new(),
             }),
             6 => Msg::Event(UiEvent::ApprovalRequested {
                 id: 1,
@@ -4596,6 +4641,7 @@ mod tests {
                     id: 3,
                     outcome: ToolOutcome::Interrupted,
                     took_ms: None,
+                    images: Vec::new(),
                 },
             ),
             ("a wait's end", UiEvent::WaitEnded),

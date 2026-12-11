@@ -65,6 +65,7 @@ fn output() -> CallOutcome {
         bytes: Bytes::new(0),
         preview: Arc::from(""),
         took: Millis::new(1),
+        images: Vec::new(),
     }
 }
 

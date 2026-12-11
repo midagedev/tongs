@@ -56,7 +56,7 @@ fn poll_then_drop(session: &Session, k: usize) -> bool {
 fn repaired(events: &[Event], seen: &mut Seen) -> bool {
     let mut any = false;
     for event in events {
-        if let Event::JournalRepaired { cut, calls } = event {
+        if let Event::JournalRepaired { cut, calls, .. } = event {
             any = true;
             seen.cut |= *cut > Bytes::new(0);
             seen.not_run |= calls.iter().any(|call| call.result == ToolResult::NotRun);

@@ -47,7 +47,7 @@ Size: S is a day or less, M a few days, L a project.
 | Git awareness | uses the repo state: diff, branch, ignore | 4 | no | M |
 | Web fetch | read a URL | 4 | no | S |
 | Web search | search the web | 4 | no | M |
-| Image paste or attach | send an image | 4 | no | L |
+| Image paste or attach | send an image | 4 | partial (built: the agent reads a `png` or `jpeg` file with `read`, and an engine that takes images is sent the picture itself, as the engine's `vision` key in the config file or its `/props` `modalities.vision` says, the server's `false` winning over a `true` in the file; at most 2048 px a side, 3 932 160 B a file, 20 images and 78 643 200 B a request, and a file past a bound or of another format (`gif`, `webp`, `bmp`) is refused by name, never resized; the chat and `tongs run` show the file's format and sizes, never its bytes. Not built: a person's paste or attach (a `user` entry can hold an image, nothing writes one yet), resizing, a screenshot tool, a `look` tool) | L |
 | Export a session | write the session out | 4 | partial | S |
 | Branch or fork a session | continue from an earlier turn | 4 | yes | - |
 | Undo or rewind file edits | restore files to an earlier turn | 4 | no | L |
@@ -73,4 +73,4 @@ Size: S is a day or less, M a few days, L a project.
 | Repo map | compact map of the repo in the prompt | 1 | no | L |
 | Auto-commit | commit after each edit | 1 | no | M |
 
-63 rows: 26 yes, 9 partial, 0 in progress, 28 no.
+63 rows: 26 yes, 10 partial, 0 in progress, 27 no.

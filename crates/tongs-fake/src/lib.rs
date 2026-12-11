@@ -68,6 +68,28 @@
 //! captured servers do not refuse these, so their profiles do not. An empty `tools` list is no tools \[u\]. The fake does
 //! not refuse an unknown `model` (neither captured server does) and serves any.
 //!
+//! # Images
+//!
+//! An `image_url` part with a `data:image/<subtype>;base64,<data>` URL is read in a `user` message (and, on
+//! [`Profile::Slot`], in a message of any role: `llama-server`'s parser reads every image part it finds \[r\]); in another
+//! role on [`Profile::Bloomery`] it is a 400 with bloomery's words, `an image part in a <role> message: only user messages
+//! carry images` \[r\], and the OpenAI-wire profiles say the same \[u\]. The data is decoded by the fake's own base64
+//! decoder, which shares nothing with the client's encoder and refuses text an encoder would not write (no padding, a
+//! stray character, bits past the end that are not zero). [`Reply::EchoImages`] answers with the length and SHA-256 of
+//! each image as decoded, and the record ([`RecordedRequest::images`]) holds the bytes.
+//!
+//! An image costs a fixed 64 tokens whatever its size \[u\]: the unit of its message is the canonical render with the
+//! image's URL emptied, plus 64 for each image, and the render the server holds carries the SHA-256 of the image's bytes,
+//! so two prompts share a message exactly when their images are the same bytes.
+//!
+//! [`FakeBuilder::images`] with [`ImageInput::Refused`] makes a server with no image input: a request with an image part is
+//! an error in the words and the status of the server the profile imitates: `llama-server` started without an `--mmproj`
+//! answers HTTP 500, `type` `server_error`, `code` 500 and no `param` (`image input is not supported - hint: if this is
+//! unexpected, you may need to provide the mmproj` \[m: llama-server 1.1.0, build 12774, 2026-12-11\]); a bloomery seat that
+//! reads text only answers 400, `invalid_request_error`, `param` `messages` (`image input is not supported: this server
+//! reads text only` \[r\]). The OpenAI wire
+//! has no captured words, so [`Profile::Plain`] and [`Profile::Hosted`] refuse to start as one ([`FakeError::NoRefusalWords`]).
+//!
 //! # The prefix model
 //!
 //! A request is rendered into **units**: a header unit when it carries `tools` or `chat_template_kwargs` (what a chat
@@ -138,7 +160,9 @@
 //!   `tests/shapes`: `bloomery/50` to `57` (`GET /cache`, `POST /cache/fork`, a chat that names a fork, a refused fork,
 //!   an unknown name) and `bloomery/60` to `70` (save, files, clear, load, a chat after a load, delete), and
 //!   `bloomery-inkling2/50` to `70` (the same routes on a seat with no prompt cache: 501 `cache_unsupported`).
-//! - `timings.constrained` (bloomery's constrained-decoding statistics of a tool call), `GET /props`, `GET /slots`.
+//! - `timings.constrained` (bloomery's constrained-decoding statistics of a tool call), `GET /slots`, and the whole of `GET /props`:
+//!   [`FakeBuilder::props`] serves the keys a client reads (the model's name and facts, `modalities`) in the captured shape,
+//!   not the captured document, and only on the two captured profiles.
 //! - What the replay of `tests/shapes` names as differences, besides the above: a prompt that diverges inside its first
 //!   message (bloomery shares the common token prefix, 13 tokens there; `llama-server` on that hybrid model none; the fake
 //!   shares whole units), a request with `tools` re-reading 38 tokens of an exact repeat on bloomery, an answer of calls
@@ -158,6 +182,7 @@ mod delivery;
 mod dialect;
 mod error;
 mod held;
+mod image;
 mod read_routes;
 mod record;
 mod request;
@@ -169,10 +194,11 @@ mod units;
 mod wire;
 
 pub use answer::{Answer, Finish, ToolCallReply};
-pub use config::{CountsMode, Echo, PastReasoning, Profile};
+pub use config::{CountsMode, Echo, ImageInput, PastReasoning, Profile, PropsRoute};
 pub use dead_port::DeadPort;
 pub use error::FakeError;
 pub use hyper::StatusCode;
+pub use image::SeenImage;
 pub use record::RecordedRequest;
 pub use reuse::{Grid, ReuseModel};
 pub use script::{ErrorCode, ErrorObject, Reply};

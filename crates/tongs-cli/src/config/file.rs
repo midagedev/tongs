@@ -138,6 +138,10 @@ pub(crate) const ENGINE: Shape = Shape {
             "reasoning",
             "send (the default) or drop: whether a model's reasoning text goes back to the server with the answer it came in, for sessions started on this engine; drop is for a server that refuses the field (a session keeps the rule it started with)",
         ),
+        (
+            "vision",
+            "true when the server takes images, false when it does not (then no image is sent to it); a server that declares it (llama-server and bloomery do, at /props) is believed over true, and false here wins over its declaration; with none, no image is sent and the read tool says how to set this",
+        ),
     ],
 };
 
@@ -227,7 +231,8 @@ impl fmt::Display for Name {
 }
 
 /// One entry of `engines`: the fields `--endpoint`, `--model`, `--reuse`, `--exclusive` and `--key-env` give, and the
-/// two the file alone gives: the context window and when to compact.
+/// four the file alone gives: the context window, when to compact, whether reasoning goes back and whether the server
+/// takes images.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Engine {
     pub(crate) endpoint: Option<String>,
@@ -244,6 +249,9 @@ pub(crate) struct Engine {
     /// Whether reasoning goes back to the server, as the file says it; `None` when the file says nothing, which is
     /// `send`.
     pub(crate) reasoning: Option<ReasoningRule>,
+    /// Whether the server takes images, as the file says it; `None` when the file says nothing. The session decides its
+    /// sight from this and from what the server declares.
+    pub(crate) vision: Option<bool>,
 }
 
 /// The largest context window the file may name, in tokens: a typo's guard (a count with an extra digit), not a claim
@@ -611,6 +619,10 @@ impl Reader<'_> {
             reasoning: map
                 .get("reasoning")
                 .map(|value| self.reasoning(value, &key.child("reasoning")))
+                .transpose()?,
+            vision: map
+                .get("vision")
+                .map(|value| self.flag(value, &key.child("vision")))
                 .transpose()?,
         })
     }

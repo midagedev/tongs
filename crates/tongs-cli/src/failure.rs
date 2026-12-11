@@ -328,11 +328,14 @@ fn of_engine(error: &EngineError) -> Exit {
 
 fn of_run(error: &RunError) -> Exit {
     match error {
-        RunError::Engine(error) => of_engine(error),
+        RunError::Engine(error) | RunError::EngineWithImages { error, .. } => of_engine(error),
         // The chat, and `tongs run PROMPT`, put a session on their engine before a request, and a journal that cannot say
         // so is the journal's failure; `tongs run -p` and `--script` never do it.
         RunError::Journal(_) | RunError::EngineNotRecorded { .. } => Exit::CantCreate,
-        RunError::NothingToResume { .. } | RunError::ContextFull { .. } => Exit::BadScript,
+        RunError::NothingToResume { .. }
+        | RunError::ContextFull { .. }
+        | RunError::ImagesNeedSight { .. }
+        | RunError::ImageRefused { .. } => Exit::BadScript,
         RunError::Unreadable { .. } => Exit::Protocol,
         // `tongs run` has no approver, and a name the run writes breaking its rule is a build defect (the core's own
         // words): none is the user's to fix. It never compacts either (the chat's `/compact` does), so no compaction's

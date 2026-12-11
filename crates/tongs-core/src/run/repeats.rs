@@ -153,10 +153,7 @@ mod tests {
     }
 
     fn output(text: &str) -> ToolResult {
-        ToolResult::Output {
-            text: text.to_owned(),
-            exit: None,
-        }
+        ToolResult::output(text)
     }
 
     #[test]
@@ -176,6 +173,45 @@ mod tests {
             rule.check(&read),
             Check::Stop,
             "the block is given once: the model was told, and the same call ends the run"
+        );
+    }
+
+    /// A result of `text` that holds one image, named by its hash: the bytes are never compared, so a hash is a name.
+    fn with_image(text: &str, hash: u8) -> ToolResult {
+        use crate::image::{BlobHash, ImageMedia, ImageRef, ToolImage};
+        use crate::units::Bytes;
+        ToolResult::Output {
+            text: text.to_owned(),
+            exit: None,
+            images: vec![ToolImage::new(
+                "an image",
+                ImageRef {
+                    sha256: BlobHash::from_bytes([hash; 32]),
+                    media: ImageMedia::Png,
+                    bytes: Bytes::new(74),
+                    width: 8,
+                    height: 6,
+                },
+            )],
+        }
+    }
+
+    #[test]
+    fn the_same_text_with_another_image_is_another_result() {
+        let mut rule = Repeats::new(2);
+        let snap = call("snap", r#"{"name":"screen"}"#);
+        rule.record(&snap, &with_image("snapped", 1));
+        rule.record(&snap, &with_image("snapped", 2));
+        assert_eq!(
+            rule.check(&snap),
+            Check::Run,
+            "a screen that looks different each time is progress, however alike the words about it"
+        );
+        rule.record(&snap, &with_image("snapped", 2));
+        assert_eq!(
+            rule.check(&snap),
+            Check::Block,
+            "the same image twice is the repeat the rule is for"
         );
     }
 

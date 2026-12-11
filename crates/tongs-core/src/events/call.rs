@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::Refusal;
 use crate::entry::ErrorName;
+use crate::image::ImageRef;
 use crate::tools::Allowance;
 use crate::units::{Bytes, Millis};
 
@@ -40,6 +41,9 @@ pub enum CallOutcome {
         preview: Arc<str>,
         /// From [`super::Event::CallStarted`] to its end, by the clock seat.
         took: Millis,
+        /// The images it returned, in order: what a person's screen says of them (format, size) without their bytes,
+        /// which are in the session's blob files and never in an event.
+        images: Vec<ImageRef>,
     },
     /// It was refused or failed with a named error: unknown, bad arguments, outside the work folder, the tool's own
     /// failure, a repeat that was not run. The model reads the error's text for it in the `tool` entry; a person reads

@@ -67,12 +67,30 @@ pub(crate) enum Health {
     StatusAndSlots,
 }
 
+/// Which messages may carry an image part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImageRoles {
+    /// A message of any role.
+    Any,
+    /// A `user` message only.
+    UserOnly,
+}
+
 /// The context window the fake's model list and `timings` report: both captures ran one slot of this many positions.
 // PIN(2026-12-09): `tests/shapes/*/meta.txt` (`n_ctx 16384`); the fake has no model, so this is only a stated window.
 pub(crate) const N_CTX: usize = 16384;
 
 /// The `system_fingerprint` of a `llama-server` answer: a build string there, the fake's name here.
 pub(crate) const FINGERPRINT: &str = "tongs-fake";
+
+/// How a server with no image input refuses an image part: the words, and the status and error type they come with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BlindRefusal {
+    /// HTTP 400, `type` `invalid_request_error`, the field at fault named (`messages`): bloomery's.
+    InvalidRequest(&'static str),
+    /// HTTP 500, `type` `server_error`, code 500, no field: `llama-server`'s.
+    ServerError(&'static str),
+}
 
 impl Dialect {
     /// The dialect of a profile's wire.
@@ -108,6 +126,42 @@ impl Dialect {
         match self {
             Self::Llama => FirstCallDelta::FirstPiece,
             Self::Bloomery | Self::OpenAi => FirstCallDelta::EmptyArguments,
+        }
+    }
+
+    /// Which messages carry an image part: `llama-server` reads one in a message of any role [r: its OpenAI-compatible
+    /// parser reads every `image_url` part it finds]; bloomery refuses one outside a `user` message (`crates/serve/src/media.rs`,
+    /// the text is [`Dialect::role_refusal`]) [r]; OpenAI's wire documents images in user messages only [u].
+    pub(crate) fn image_roles(self) -> ImageRoles {
+        match self {
+            Self::Llama => ImageRoles::Any,
+            Self::Bloomery | Self::OpenAi => ImageRoles::UserOnly,
+        }
+    }
+
+    /// What a server says of an image part in a message of `role` it does not read one in. The words are bloomery's
+    /// (`crates/serve/src/media.rs`, "an image part in a {role} message: only user messages carry images") [r]; the OpenAI
+    /// wire's are not captured, and the fake says the same there [u].
+    pub(crate) fn role_refusal(role: &str) -> String {
+        format!("an image part in a {role} message: only user messages carry images")
+    }
+
+    /// What a server with no image input answers to an image part, as the two local servers word it: `llama-server`'s
+    /// when it was started without an `--mmproj`, bloomery's on a seat that reads text only. `None` for the OpenAI wire,
+    /// which has no such answer captured.
+    ///
+    /// The statuses differ, and the difference is measured: `llama-server` answers HTTP 500 with `type` `server_error`
+    /// [m: llama-server 1.1.0, build 12774, commit 171527522, 2026-12-11; its source throws a `std::runtime_error`, which
+    /// its handler wrapper answers as 500], bloomery answers 400 `invalid_request_error` [r: `crates/serve/src/api.rs`].
+    pub(crate) fn blind_refusal(self) -> Option<BlindRefusal> {
+        match self {
+            Self::Llama => Some(BlindRefusal::ServerError(
+                "image input is not supported - hint: if this is unexpected, you may need to provide the mmproj",
+            )),
+            Self::Bloomery => Some(BlindRefusal::InvalidRequest(
+                "image input is not supported: this server reads text only",
+            )),
+            Self::OpenAi => None,
         }
     }
 

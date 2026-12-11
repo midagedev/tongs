@@ -6,6 +6,7 @@ use crate::engine::{EngineError, EngineId, ServerError};
 use crate::entry::{CommandEntry, HeadName, Kind, NameError};
 use crate::ids::{EntryId, SessionId};
 use crate::journal::JournalError;
+use crate::sight::Sight;
 use crate::tools::ToolError;
 
 /// A [`super::HarnessConfig`] the harness cannot run with.
@@ -151,8 +152,25 @@ impl From<JournalError> for SessionError {
             | JournalError::Path(_)
             | JournalError::Empty { .. }
             | JournalError::Unsettled { .. }
+            | JournalError::ImageNotPut { .. }
+            | JournalError::ImagesFull(_)
+            | JournalError::NoBlobStore { .. }
             | JournalError::HeaderTooLarge { .. }) => Self::Journal(other),
         }
+    }
+}
+
+/// The words of [`RunError::EngineWithImages`]: the engine's error as it came, then the hint, on the same line when the
+/// error is one line and on its own line when the error has a newline in it.
+fn hinted(error: &EngineError, images: usize) -> String {
+    let said = error.to_string();
+    let hint = format!(
+        "hint: the request carried {images} image(s) — if this engine takes no images, set vision = false on it, then /edit before the call that made them"
+    );
+    if said.contains('\n') {
+        format!("{said}\n{hint}")
+    } else {
+        format!("{said}; {hint}")
     }
 }
 
@@ -163,6 +181,22 @@ pub enum RunError {
     /// The engine failed; a stream that began left a `partial` entry holding what arrived.
     #[error(transparent)]
     Engine(EngineError),
+    /// The engine refused (400) a request that carried images, in words that do not say images are the cause
+    /// ([`crate::engine::image_words`]): the engine's own error, as it came, and one hint that says what to try when the
+    /// engine takes no images. A server believed to take images that says so in its own words is
+    /// [`RunError::ImageRefused`].
+    ///
+    /// The hint is on the error's own line, after `; `, when the error is one line, which is what the `Display` rule of
+    /// R3 asks of every error (`<name>: <what> — <next step>`). A server's message may have a newline in it, and then
+    /// the error is several lines already: the hint goes on a line of its own after them, whole, so that it is never
+    /// the tail of the server's last line.
+    #[error("{}", hinted(.error, *.images))]
+    EngineWithImages {
+        /// The engine's error, as it came.
+        error: EngineError,
+        /// How many images the request carried.
+        images: usize,
+    },
     /// The journal could not be read or written; the session's next call repairs it before it runs.
     #[error(transparent)]
     Journal(#[from] JournalError),
@@ -248,6 +282,32 @@ pub enum RunError {
         error: ServerError,
         /// What can follow, by the path the request was sent from.
         relief: Relief,
+    },
+    /// The path holds images and the session's engine takes none (the vision design §d), or nothing says it does: the
+    /// request is not sent and nothing is written. It is refused before any input is appended.
+    #[error(
+        "images_need_sight: the path holds {count} images; {engine} takes none ({}) — switch back to an engine that takes images, or branch before entry {first}",
+        sight.why()
+    )]
+    ImagesNeedSight {
+        /// How many images the request would carry.
+        count: usize,
+        /// The engine that does not take them.
+        engine: EngineId,
+        /// The entry at which the first image joins the request: a branch before it has none.
+        first: EntryId,
+        /// Why the engine's sight is not "sees".
+        sight: Sight,
+    },
+    /// The engine was believed to take images (declared or configured), and refused a request that carried them; the
+    /// server's message is shown as it came.
+    #[error(
+        "image_refused: the engine refused a request that carried images: {} — set vision = false on this engine, then /edit before the call that made them",
+        error.message
+    )]
+    ImageRefused {
+        /// The engine's error, as sent.
+        error: ServerError,
     },
     /// The engine could not read the model's call, twice (design §6.3; from M2a).
     #[error("unreadable: the engine could not read the model's call: {} — try another model", error.message)]

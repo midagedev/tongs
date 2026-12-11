@@ -562,6 +562,7 @@ fn journal_of(n: u8, work: &WorkFolder, entries: usize) -> (Vec<u8>, usize) {
             body: EntryBody::User(UserEntry {
                 text: format!("message number {at}"),
                 origin: Origin::Typed,
+                image: None,
             }),
         };
         entry.write_line(&mut lines).unwrap();

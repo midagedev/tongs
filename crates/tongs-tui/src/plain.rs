@@ -4,18 +4,20 @@
 //! cut to.
 
 use crate::cards::{Took, ToolEnd, tool_done};
-use crate::event::ToolOutcome;
+use crate::event::{ToolOutcome, UiImage};
 use crate::style::{Depth, Palette, Theme};
 
 /// The row of a finished tool call, as the chat's scrollback shows it, without styles and cut to `width` cells:
 /// `✓ read src/lib.rs  12 ms`, `⊘ write notes.txt  needs approval`. `took_ms` is the time the core measured, when it did;
-/// a call that did not run shows none.
+/// a call that did not run shows none. A call that returned `images` says what they are, as the chat's row does
+/// (`✓ read shot.png  png 1280x800 · 94 KiB  12 ms`), and never shows the picture.
 #[must_use]
 pub fn tool_row(
     name: &str,
     command: Option<&str>,
     outcome: &ToolOutcome,
     took_ms: Option<u64>,
+    images: &[UiImage],
     width: u16,
 ) -> String {
     let took = match took_ms {
@@ -24,7 +26,7 @@ pub fn tool_row(
     };
     let end = ToolEnd::Outcome(outcome.clone());
     let palette = Palette::new(Theme::Dark, Depth::NoColor);
-    tool_done(name, command, &end, took, width, palette).plain()
+    tool_done(name, command, &end, took, images, width, palette).plain()
 }
 
 #[cfg(test)]
@@ -36,12 +38,12 @@ mod tests {
     fn a_row_is_the_chats_row_in_plain_text() {
         let done = ToolOutcome::Done { exit: Some(0) };
         assert_eq!(
-            tool_row("read", Some("src/lib.rs"), &done, Some(12), 80),
+            tool_row("read", Some("src/lib.rs"), &done, Some(12), &[], 80),
             "✓ read src/lib.rs  12 ms"
         );
         let failed = ToolOutcome::Done { exit: Some(101) };
         assert_eq!(
-            tool_row("shell", Some("cargo test"), &failed, Some(3_000), 80),
+            tool_row("shell", Some("cargo test"), &failed, Some(3_000), &[], 80),
             "✗ shell cargo test  exit 101  3s"
         );
     }
@@ -53,6 +55,7 @@ mod tests {
             Some("notes.txt"),
             &ToolOutcome::NeedsApproval,
             Some(5),
+            &[],
             80,
         );
         assert_eq!(row, "⊘ write notes.txt  needs approval");
@@ -63,7 +66,7 @@ mod tests {
             ToolOutcome::NotRun,
         ] {
             assert!(
-                !tool_row("write", None, &outcome, Some(5), 80).contains("ms"),
+                !tool_row("write", None, &outcome, Some(5), &[], 80).contains("ms"),
                 "{outcome:?}: a call that did not run has no time"
             );
         }
@@ -76,6 +79,7 @@ mod tests {
             Some(&"x".repeat(200)),
             &ToolOutcome::NeedsApproval,
             None,
+            &[],
             40,
         );
         assert!(row.ends_with("needs approval"), "{row}");

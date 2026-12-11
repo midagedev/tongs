@@ -791,6 +791,7 @@ fn the_status_line_stays_beside_the_hint_where_both_fit() {
         UiEvent::Context {
             used: Tokens(44_000),
             window: Some(Tokens(131_072)),
+            images: 0,
         },
     );
     type_text(&mut s, "/sesions");

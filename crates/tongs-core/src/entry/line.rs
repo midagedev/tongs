@@ -14,8 +14,8 @@ use serde_json::value::RawValue;
 
 use super::{
     AssistantEntry, CommandEntry, CutEntry, EngineEntry, Entry, EntryBody, FactEntry, HeadEntry,
-    HeaderEntry, Kind, PartialEntry, PolicyEntry, RESERVED_KINDS, RefusedEntry, StartedEntry,
-    ToolEntry, UserEntry,
+    HeaderEntry, Kind, Origin, PartialEntry, PolicyEntry, RESERVED_KINDS, RefusedEntry,
+    StartedEntry, ToolEntry, UserEntry,
 };
 use crate::ids::EntryId;
 use crate::units::UnixMillis;
@@ -89,6 +89,17 @@ pub enum FormatError {
         /// What the serialiser said.
         detail: String,
     },
+    /// The entry breaks a rule the reader holds, so the line it would be written as is one this build refuses to read:
+    /// nothing is written.
+    #[error(
+        "unwritable: entry {id} breaks a rule of the format: {rule} — build the entry as the format says; nothing was written"
+    )]
+    Unwritable {
+        /// The entry.
+        id: EntryId,
+        /// The rule, as the reader words it.
+        rule: &'static str,
+    },
 }
 
 /// The line as written: the common fields in order, then the kind's fields.
@@ -114,8 +125,12 @@ impl Entry {
     ///
     /// # Errors
     ///
-    /// [`FormatError::Unencodable`] if serialisation fails, which no value of these types does.
+    /// [`FormatError::Unwritable`] for an entry that breaks a rule the reader holds (`entry_rule`), the one check both
+    /// sides make, so no line is written that [`Entry::from_line`] refuses; [`FormatError::Unencodable`] if
+    /// serialisation fails, which no value of these types does.
     pub fn write_line(&self, out: &mut Vec<u8>) -> Result<(), FormatError> {
+        entry_rule(self.parent, &self.body)
+            .map_err(|rule| FormatError::Unwritable { id: self.id, rule })?;
         let line = LineOut {
             v: FORMAT_VERSION,
             id: self.id,
@@ -179,21 +194,40 @@ impl Entry {
         let body = fields
             .body(kind)
             .map_err(|error| malformed(format!("in its {kind} fields: {error}")))?;
-        if let EntryBody::Header(header) = &body
-            && parent.is_some()
-            && !header.folder.is_unrecorded()
-        {
-            return Err(malformed(
-                "in its header fields: a folder is recorded on a session's first header only"
-                    .to_owned(),
-            ));
-        }
+        entry_rule(parent, &body).map_err(|rule| malformed(rule.to_owned()))?;
         Ok(Self {
             id,
             parent,
             at,
             body,
         })
+    }
+}
+
+/// The rules an entry keeps whatever the line says, which the writer and the reader both call so that neither can accept
+/// what the other refuses, each written once: an image belongs to an attachment entry, and a folder is recorded on a
+/// session's first header only (the entry with no parent). The texts are the reader's, as it has always worded them.
+fn entry_rule(parent: Option<EntryId>, body: &EntryBody) -> Result<(), &'static str> {
+    match body {
+        EntryBody::User(user) if user.image.is_some() && user.origin != Origin::Attachment => Err(
+            "in its user fields: an image belongs to an attachment entry, and this one is not one",
+        ),
+        EntryBody::Header(header) if parent.is_some() && !header.folder.is_unrecorded() => {
+            Err("in its header fields: a folder is recorded on a session's first header only")
+        }
+        EntryBody::User(_)
+        | EntryBody::Header(_)
+        | EntryBody::Assistant(_)
+        | EntryBody::Tool(_)
+        | EntryBody::Command(_)
+        | EntryBody::Cut(_)
+        | EntryBody::Partial(_)
+        | EntryBody::Refused(_)
+        | EntryBody::Head(_)
+        | EntryBody::Started(_)
+        | EntryBody::Fact(_)
+        | EntryBody::Policy(_)
+        | EntryBody::Engine(_) => Ok(()),
     }
 }
 
@@ -362,6 +396,16 @@ mod tests {
             declared_fields(Kind::Header),
             &["system", "tools", "settings", "wire", "why", "folder"],
             "optional fields are declared too, the header's folder last"
+        );
+        assert_eq!(
+            declared_fields(Kind::Tool),
+            &["call", "result", "images"],
+            "a tool line declares its images at the top level, which is how an older build names them unknown"
+        );
+        assert_eq!(
+            declared_fields(Kind::User),
+            &["text", "origin", "image"],
+            "a user line declares its image at the top level too"
         );
     }
 }

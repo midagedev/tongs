@@ -10,6 +10,7 @@ use tongs_core::engine::{CallId, EngineId, ModelName, ToolName};
 use tongs_core::entry::{Capability, Ended, ErrorName, HeadName, ToolResult};
 use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, Refusal, RunStart, TurnEnd, Wait};
 use tongs_core::ids::{EntryId, SessionId};
+use tongs_core::image::{BlobHash, ImageMedia, ImageRef, Unavailability};
 use tongs_core::journal::RepairedCall;
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::{Price, Stop};
@@ -173,6 +174,7 @@ fn one_of_each() -> Vec<Event> {
             refusal: Refusal::of(&"busy: another run is open — wait for it"),
         },
         Event::JournalRepaired {
+            blobs_removed: 2,
             cut: Bytes::new(12),
             calls: vec![RepairedCall {
                 call: CallId::new("c1"),
@@ -285,7 +287,10 @@ fn the_documented_fields_are_the_fields_a_line_has() {
         ),
         ("run_ended", &["event", "stop", "turns"]),
         ("run_failed", &["event", "name", "refusal"]),
-        ("journal_repaired", &["calls", "cut_bytes", "event"]),
+        (
+            "journal_repaired",
+            &["blobs_removed", "calls", "cut_bytes", "event"],
+        ),
         ("branched", &["at", "entry", "event", "head", "price"]),
         (
             "head_switched",
@@ -354,6 +359,7 @@ fn values_are_the_events_values() {
     assert_eq!(failed["refusal"], "busy: another run is open — wait for it");
     assert_eq!(by("lagged")["dropped"], 3);
     assert_eq!(by("journal_repaired")["cut_bytes"], 12);
+    assert_eq!(by("journal_repaired")["blobs_removed"], 2);
     assert_eq!(by("journal_repaired")["calls"][0]["result"], "not_run");
 }
 
@@ -404,6 +410,17 @@ fn every_price_has_its_own_kind_and_an_unknown_figure_is_null_never_zero() {
                 missing: Capability::Reuse,
             },
             literal!({"kind": "unknown", "missing": "reuse"}),
+        ),
+        (
+            Price::ImageUnavailable {
+                entry: EntryId::from_bytes([9; 16]),
+                why: Unavailability::OverBound,
+            },
+            literal!({
+                "kind": "image_unavailable",
+                "entry": EntryId::from_bytes([9; 16]).to_string(),
+                "why": "over_bound",
+            }),
         ),
     ];
     for (price, want) in prices {
@@ -621,8 +638,15 @@ fn every_outcome_of_a_call_has_its_own_kind_and_unreported_times_are_null() {
                 bytes: Bytes::new(3),
                 preview: Arc::from("ok\n"),
                 took: Millis::new(7),
+                images: vec![ImageRef {
+                    sha256: BlobHash::of(b"x"),
+                    media: ImageMedia::Png,
+                    bytes: Bytes::new(94),
+                    width: 8,
+                    height: 6,
+                }],
             },
-            literal!({"kind": "output", "exit": 0, "bytes": 3, "preview": "ok\n", "took_ms": 7}),
+            literal!({"kind": "output", "exit": 0, "bytes": 3, "preview": "ok\n", "took_ms": 7, "images": [{"media": "png", "width": 8, "height": 6, "bytes": 94}]}),
         ),
         (
             CallOutcome::Output {
@@ -630,8 +654,9 @@ fn every_outcome_of_a_call_has_its_own_kind_and_unreported_times_are_null() {
                 bytes: Bytes::new(0),
                 preview: Arc::from(""),
                 took: Millis::new(1),
+                images: Vec::new(),
             },
-            literal!({"kind": "output", "exit": null, "bytes": 0, "preview": "", "took_ms": 1}),
+            literal!({"kind": "output", "exit": null, "bytes": 0, "preview": "", "took_ms": 1, "images": []}),
         ),
         (
             CallOutcome::Failed {

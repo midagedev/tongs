@@ -4,6 +4,7 @@
 use bytes::Bytes;
 use serde_json::{Value, json};
 
+use crate::config::PropsRoute;
 use crate::dialect::{Dialect, Health, N_CTX};
 use crate::wire::CREATED;
 
@@ -21,6 +22,45 @@ pub(crate) fn health_json(dialect: Dialect) -> Option<Bytes> {
             br#"{"status":"ok","slots_idle":1,"slots_processing":0}"#,
         )),
     }
+}
+
+/// The body of `GET /props`, or `None` where the route is absent (the default) or the dialect has no captured document.
+///
+/// It holds what a client reads to identify the server and to know whether it takes images (`model_alias`, the model's
+/// path or facts, `modalities`), in the keys of the captured documents (`tests/shapes/*/03-props.body`) [m]; every other
+/// key of a captured document is left out, and the fake has no template to send, so no `chat_template`. The numbers that
+/// describe a real model are 0 and the strings empty, as in [`models_json`].
+pub(crate) fn props_json(dialect: Dialect, route: PropsRoute, model: &str) -> Option<Bytes> {
+    let vision = match route {
+        PropsRoute::Absent => return None,
+        PropsRoute::Sees => Some(true),
+        PropsRoute::NoImages => Some(false),
+        PropsRoute::Silent => None,
+    };
+    let modalities = vision.map(|vision| json!({"vision": vision, "video": false, "audio": false}));
+    let mut body = match dialect {
+        Dialect::OpenAi => return None,
+        Dialect::Llama => json!({
+            "total_slots": 1,
+            "model_alias": model,
+            "model_path": model,
+        }),
+        Dialect::Bloomery => json!({
+            "model_alias": model,
+            "model_path": model,
+            "model_name": model,
+            "total_slots": 1,
+            "engine": {
+                "name": "bloomery",
+                "version": "fake",
+                "model": {"format": "gguf", "arch": "", "quant": "", "bytes": 0, "files": 0},
+            },
+        }),
+    };
+    if let (Some(modalities), Some(document)) = (modalities, body.as_object_mut()) {
+        document.insert("modalities".to_owned(), modalities);
+    }
+    Some(Bytes::from(body.to_string()))
 }
 
 /// The body of `GET /v1/models`: the models the server lists. The numbers that describe a real model (its vocabulary,

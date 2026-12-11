@@ -37,7 +37,50 @@
 //! 1. a last line without its newline is cut, the only write that is not an append, and idempotent;
 //! 2. each call on the active path with no `tool` entry gets one, synced: `interrupted` if a `started` entry names
 //!    the call (and its assistant entry), else `not_run`;
-//! 3. a path that ends in a `user` or `tool` entry stays so, for the run to resume.
+//! 3. a path that ends in a `user` or `tool` entry stays so, for the run to resume;
+//! 4. each blob file of the session that no entry names is removed (a crash between an image's blob and the line that
+//!    names it leaves one), and the count is reported ([`Repair::blobs_removed`]).
+//!
+//! # Images
+//!
+//! The bytes of an image are a blob file named by their hash ([`BlobStore`]); the entry that names it holds the hash
+//! only. [`Journal::put_image`] writes the blob, and only after it may the line that names it be appended
+//! ([`JournalError::ImageNotPut`]), so a crash leaves a blob no line names and never a line whose blob was not
+//! written. The blobs are read when a path is about to be projected, not for the whole tree: at
+//! [`Journal::open_with_blobs`] and [`Journal::settle`] those of the active path, and at a move of the head
+//! ([`Journal::load_path_images`]) those of the path it moves to. Only the images a request renders are read: those of
+//! the entries from the last compaction's kept tail onward ([`projected_from`]); a blob before the cut stays in its file.
+//! Each is checked against its hash into the tree's [`ImageSource`](crate::image::ImageSource) once and kept while it
+//! is held. One that is missing or damaged does not fail the open, and the path that names it cannot be sent
+//! (`ProjectionError::ImageUnavailable`).
+//!
+//! The bytes held come back to [`HELD_BYTES`], the images of one request, after every append that adds images or moves
+//! the head, after a move of the head that is refused (`Journal::release_refused_move`), and at a settle
+//! ([`Journal::settle`]); between those they are bounded (the derivation is the PIN of [`HELD_BYTES`]):
+//!
+//! - [`Journal::put_image`] and [`Journal::check_room`] refuse an image the request has no room for
+//!   ([`JournalError::ImagesFull`]): a request carries at most [`IMAGES_PER_REQUEST`] images, whatever else is
+//!   configured, and its blobs are at most [`HELD_BYTES`] together; the blob is not written. When the line that names
+//!   images is appended, the images of other branches are let go, oldest first, down to the bound.
+//! - A load ([`Journal::load_path_images`]) holds the request's images, and when they are over the bound alone none of
+//!   the ones not held is read: the path is refused by name when it is sent (`image_unavailable`,
+//!   [`Unavailability::OverBound`]), never held over the bound. That is a session written under another bound. It
+//!   also keeps the images of the request being left, so while a head moves two requests' images are held, at most
+//!   2 × [`HELD_BYTES`], until the line that moves the head is appended; when the move is refused, nothing is written
+//!   and the head does not move, and the session lets go of what the move read (`Journal::release_refused_move`): the
+//!   images of the active path's request stay and the others go, oldest first, down to the bound.
+//! - The images of the path a head moved from are let go when the line that moves the head is appended.
+//! - The images of a call are held from the write of their blobs until the line that names them: [`Journal::check_room`]
+//!   admits them only while they, counted together and before the first blob is written, and the request's carry at most
+//!   [`HELD_BYTES`], so they are at most what the request has room for, [`HELD_BYTES`] less what it carries. The calls of
+//!   one answer are answered one at a time, and a call's `tool` entry is appended before the next call's images are
+//!   judged, so only one call's images are ever pending, and a head does not move while a run is on.
+//!
+//! So a session holds at most 2 × [`HELD_BYTES`] = 157 286 400 B of file bytes: the reading of a move of the head is that
+//! much, and a call's pending images come on top of at most [`HELD_BYTES`] (every move, made or refused, has left at most
+//! that), so at most 2 × [`HELD_BYTES`] less what the request carries. A move whose future is dropped between its reading
+//! and its line, by a host that goes on with the session, is the one case not covered (the chat drops one only at quit):
+//! what it read stays held until the next append that adds images or moves the head.
 //!
 //! A line that is whole but not an entry is not repaired: it fails by name, since cutting it could cut history.
 
@@ -47,9 +90,12 @@ use crate::clock::Clock;
 use crate::engine::CallId;
 use crate::entry::{Class, Entry, EntryBody, Folder, FormatError, Kind, ToolEntry, ToolResult};
 use crate::ids::{EntryId, Ids, SessionId};
-use crate::projection::{OpenCalls, ProjectionError};
-use crate::store::{Durability, FIRST_LINE_MAX, Store, StoreError, StoreLock};
-use crate::tree::{Tree, TreeError};
+use crate::image::{
+    BlobHash, CheckedImage, HELD_BYTES, IMAGES_PER_REQUEST, ImagesFull, Unavailability,
+};
+use crate::projection::{OpenCalls, ProjectionError, projected_from};
+use crate::store::{BlobStore, Durability, FIRST_LINE_MAX, Store, StoreError, StoreLock};
+use crate::tree::{Tree, TreeError, hashes_of, images_named_by};
 use crate::units::Bytes;
 
 /// Why a journal could not be opened, read or written.
@@ -68,6 +114,28 @@ pub enum JournalError {
     /// before it is written; or a path read from the store that breaks it before its end, which no repair makes whole.
     #[error(transparent)]
     Path(#[from] ProjectionError),
+    /// An entry names an image whose blob this journal did not write first.
+    #[error(
+        "image_not_put: entry {entry} names image {sha256}, whose blob was not written first — write it with put_image before the line that names it"
+    )]
+    ImageNotPut {
+        /// The entry.
+        entry: EntryId,
+        /// The image's hash.
+        sha256: BlobHash,
+    },
+    /// The request has no room for the image: it carries as many as one request may, or the session would hold more image
+    /// bytes than it may. Refused before the blob is written.
+    #[error("too_many_images: {room} — {next}", room = .0, next = .0.next_step())]
+    ImagesFull(#[from] ImagesFull),
+    /// An image to keep, and no blob store to keep it in.
+    #[error(
+        "no_blob_store: session {session} has nowhere to keep an image — give the harness a blob store (`HarnessConfig::blob_store`)"
+    )]
+    NoBlobStore {
+        /// The session.
+        session: SessionId,
+    },
     /// The journal holds no whole line, so not even its header.
     #[error(
         "empty: session {session}'s journal holds no whole entry — the session was never written; start a new one"
@@ -110,13 +178,24 @@ pub struct Repair {
     pub cut: Bytes,
     /// The calls answered by the repair, in call order.
     pub calls: Vec<RepairedCall>,
+    /// The blob files removed because no entry names them.
+    pub blobs_removed: u32,
 }
 
 impl Repair {
-    /// Whether the repair changed nothing.
+    /// Whether the repair changed nothing at all: no line cut, no call answered, no blob removed. A repair that only
+    /// removed an orphan blob is not clean: the host tells the person of it (`journal_repaired` carries
+    /// [`Repair::blobs_removed`]), and a host that read "clean" as "nothing to say" would never say it.
     #[must_use]
     pub fn is_clean(&self) -> bool {
-        self.cut == Bytes::new(0) && self.calls.is_empty()
+        !self.wrote() && self.blobs_removed == 0
+    }
+
+    /// Whether the repair wrote to the journal: it cut a line or answered a call. This, and not [`Repair::is_clean`],
+    /// is what the journal's durability reads: a cut syncs and the answers are one synced append, while removing a blob
+    /// writes no line and syncs nothing.
+    pub(crate) fn wrote(&self) -> bool {
+        self.cut != Bytes::new(0) || !self.calls.is_empty()
     }
 }
 
@@ -137,6 +216,8 @@ pub struct Journal {
     session: SessionId,
     /// The session's lock, released when the journal drops.
     _lock: StoreLock,
+    /// Where the images' blobs are kept, when anywhere.
+    blobs: Option<Arc<dyn BlobStore>>,
     /// The entries, as written.
     tree: Tree,
     /// The bytes of whole lines on the store.
@@ -182,7 +263,7 @@ impl Standing {
     /// one wrote nothing, so the tail is as it was, and unsynced after a write that did not finish, since that line
     /// may have landed without its sync.
     fn settled(self, repair: &Repair) -> Self {
-        if !repair.is_clean() {
+        if repair.wrote() {
             return Self::Settled(Tail::Synced);
         }
         match self {
@@ -281,6 +362,7 @@ impl Journal {
             store,
             session,
             _lock: lock,
+            blobs: None,
             tree,
             len: size,
             calls: OpenCalls::default(),
@@ -307,20 +389,239 @@ impl Journal {
         clock: &dyn Clock,
         ids: &dyn Ids,
     ) -> Result<(Self, Repair), JournalError> {
+        Self::open_with_blobs(store, None, session, clock, ids).await
+    }
+
+    /// [`Journal::open`] with the store `blobs` that keeps the images: the blobs no entry names are removed (counted
+    /// in [`Repair::blobs_removed`]) and the images the entries name are read and checked. Without `blobs`, no image
+    /// can be had: every one an entry names is missing.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Journal::open`]; [`JournalError::Store`] when the blob store fails for a reason other than a
+    /// blob that is missing or damaged (those do not fail the open).
+    ///
+    /// # Cancel safety
+    ///
+    /// As [`Journal::open`]; a blob removed is removed, and the next open finds the rest.
+    pub async fn open_with_blobs(
+        store: Arc<dyn Store>,
+        blobs: Option<Arc<dyn BlobStore>>,
+        session: SessionId,
+        clock: &dyn Clock,
+        ids: &dyn Ids,
+    ) -> Result<(Self, Repair), JournalError> {
         let lock = store.lock(&session).await?;
         let loaded = load(store.as_ref(), session, clock, ids).await?;
-        let journal = Self {
+        let mut repair = loaded.repair;
+        let mut journal = Self {
             store,
             session,
             _lock: lock,
+            blobs,
             tree: loaded.tree,
             len: loaded.len,
             calls: loaded.calls,
             // The lines read were another handle's: whether they reached the disk is not known here, so a clean open
             // owes a sync; a repair that wrote synced the store (the module's diagram).
-            standing: Standing::Settled(Tail::Unsynced).settled(&loaded.repair),
+            standing: Standing::Settled(Tail::Unsynced).settled(&repair),
         };
-        Ok((journal, loaded.repair))
+        repair.blobs_removed = journal.sweep_blobs().await?;
+        let active = journal.tree.path();
+        journal.load_path_images(&active).await?;
+        Ok((journal, repair))
+    }
+
+    /// Keeps this journal's images in `blobs`. For a journal made by [`Journal::create`], which has none to read or
+    /// sweep yet; [`Journal::open_with_blobs`] does it for one opened.
+    #[must_use]
+    pub fn with_blobs(mut self, blobs: Option<Arc<dyn BlobStore>>) -> Self {
+        self.blobs = blobs;
+        self
+    }
+
+    /// Writes `image`'s bytes as the session's blob named by its hash and holds them in the tree: the step before the
+    /// line that names the image, which [`Journal::append`] refuses without ([`JournalError::ImageNotPut`]). A blob of
+    /// that hash that is there and intact is not rewritten.
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::Unsettled`] after a write that did not finish; [`JournalError::NoBlobStore`] when the journal
+    /// has no blob store; [`JournalError::ImagesFull`] when the request has no room for the image
+    /// ([`Journal::check_room`]; nothing was written); [`JournalError::Store`] when the store refuses.
+    ///
+    /// # Cancel safety
+    ///
+    /// Dropped, the blob was written whole or not at all, and no line was written: a blob left that no line names is
+    /// removed by the next [`Journal::open_with_blobs`] or [`Journal::settle`].
+    pub async fn put_image(&mut self, image: &CheckedImage) -> Result<(), JournalError> {
+        self.put_image_within(image, HELD_BYTES).await
+    }
+
+    /// [`Journal::put_image`] under a bound of `budget` bytes in place of [`HELD_BYTES`].
+    async fn put_image_within(
+        &mut self,
+        image: &CheckedImage,
+        budget: Bytes,
+    ) -> Result<(), JournalError> {
+        if self.is_unsettled() {
+            return Err(JournalError::Unsettled {
+                session: self.session,
+            });
+        }
+        let Some(blobs) = self.blobs.clone() else {
+            return Err(JournalError::NoBlobStore {
+                session: self.session,
+            });
+        };
+        self.room_within(&[image], budget)?;
+        blobs.put_blob(&self.session, image).await?;
+        self.tree.images_mut().hold(image);
+        Ok(())
+    }
+
+    /// Whether the request the active path sends has room for `adding` more images: [`IMAGES_PER_REQUEST`] of them at
+    /// most (each time an image is named counts, so a file read twice is two), and their blobs, each once, within
+    /// [`HELD_BYTES`]. The request is what [`projected_from`] says it renders. This is the rule that holds whether or not
+    /// the host configured a `context`, and it reads the journal alone: nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// [`ImagesFull`] with what is over: the count, else the bytes.
+    pub fn check_room(&self, adding: &[&CheckedImage]) -> Result<(), ImagesFull> {
+        self.room_within(adding, HELD_BYTES)
+    }
+
+    /// [`Journal::check_room`] under a bound of `budget` bytes in place of [`HELD_BYTES`].
+    fn room_within(&self, adding: &[&CheckedImage], budget: Bytes) -> Result<(), ImagesFull> {
+        let path = self.tree.path();
+        let named = images_named_by(projected_from(&path));
+        if named.len().saturating_add(adding.len()) > IMAGES_PER_REQUEST {
+            return Err(ImagesFull::Count {
+                carried: named.len(),
+                limit: IMAGES_PER_REQUEST,
+            });
+        }
+        let mut seen: Vec<BlobHash> = Vec::with_capacity(named.len() + adding.len());
+        let (mut carried, mut new) = (0_u64, 0_u64);
+        for (hash, bytes) in &named {
+            if !seen.contains(hash) {
+                seen.push(*hash);
+                carried = carried.saturating_add(bytes.get());
+            }
+        }
+        for image in adding {
+            if !seen.contains(&image.sha256()) {
+                seen.push(image.sha256());
+                new = new.saturating_add(Bytes::of_len(image.bytes().len()).get());
+            }
+        }
+        if carried.saturating_add(new) > budget.get() {
+            return Err(ImagesFull::Bytes {
+                carried: Bytes::new(carried),
+                adding: Bytes::new(new),
+                limit: budget,
+            });
+        }
+        Ok(())
+    }
+
+    /// Lets go of the held images of other branches, oldest first, until at most `budget` bytes are held, keeping the
+    /// images the active path's request renders. Done when a line is appended that adds images to the active path or
+    /// moves the head: the images of the path a head moved from are let go once it has moved.
+    fn trim_within(&mut self, budget: Bytes) {
+        let path = self.tree.path();
+        let keep = hashes_of(projected_from(&path));
+        self.tree.images_mut().trim(&keep, budget);
+    }
+
+    /// Lets go of the images a move of the head that was refused read, as an append that moves the head does: those of
+    /// the active path's request stay, and the others go, oldest first, down to [`HELD_BYTES`]. A move reads the images of
+    /// the path it moves to beside the active path's, and when the path cannot be sent, nothing is appended, so nothing
+    /// else would let them go.
+    pub(crate) fn release_refused_move(&mut self) {
+        self.trim_within(HELD_BYTES);
+    }
+
+    /// Removes the session's blobs that no entry of the tree names, and says how many.
+    async fn sweep_blobs(&self) -> Result<u32, JournalError> {
+        let Some(blobs) = &self.blobs else {
+            return Ok(0);
+        };
+        let named = self.tree.image_hashes();
+        let mut removed = 0_u32;
+        for hash in blobs.blobs(&self.session).await? {
+            if named.binary_search(&hash).is_err() {
+                blobs.remove_blob(&self.session, hash).await?;
+                removed = removed.saturating_add(1);
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Reads the blob of every image the request `path` sends renders that the tree does not hold, checking each against
+    /// its hash (the bytes of a hash held are verified once, when they are taken, and not again while held), then lets
+    /// go of the oldest held images of other paths until at most [`HELD_BYTES`] are held, the images the active path's
+    /// request renders and `path`'s excepted. A blob that is missing or damaged is recorded as such and does not fail
+    /// the call (it is read again by the next call that names it, so a blob put back is found); without a blob store
+    /// every one is missing. A request whose images alone are over [`HELD_BYTES`] is not read: each image of it that is
+    /// not held is recorded [`Unavailability::OverBound`], and the path is refused by name when it is sent.
+    ///
+    /// The path is the one about to be projected: a journal does not read the images of every branch when it opens, nor
+    /// those before a compaction's cut, which no request renders ([`projected_from`]).
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::Store`] when the blob store fails for a reason other than a blob that is missing or damaged.
+    ///
+    /// # Cancel safety
+    ///
+    /// Reads only. Dropped, the images read so far are held and the rest are read by the next call.
+    pub async fn load_path_images(&mut self, path: &[Arc<Entry>]) -> Result<(), JournalError> {
+        self.load_within(path, HELD_BYTES).await
+    }
+
+    /// [`Journal::load_path_images`] under a bound of `budget` bytes in place of [`HELD_BYTES`].
+    async fn load_within(
+        &mut self,
+        path: &[Arc<Entry>],
+        budget: Bytes,
+    ) -> Result<(), JournalError> {
+        let active = self.tree.path();
+        let blobs = self.blobs.clone();
+        let mut keep = Vec::new();
+        for entries in [projected_from(path), projected_from(&active)] {
+            let wanted = wanted_blobs(entries);
+            let over = wanted
+                .iter()
+                .fold(0_u64, |all, (_, bytes)| all.saturating_add(bytes.get()))
+                > budget.get();
+            for &(hash, _) in &wanted {
+                keep.push(hash);
+                if self.tree.images().holds(hash) {
+                    continue;
+                }
+                if over {
+                    self.tree.images_mut().lose(hash, Unavailability::OverBound);
+                    continue;
+                }
+                let Some(blobs) = &blobs else {
+                    self.tree.images_mut().lose(hash, Unavailability::Missing);
+                    continue;
+                };
+                match blobs.read_blob(&self.session, hash).await {
+                    Ok(bytes) => self.tree.images_mut().offer(hash, bytes),
+                    Err(StoreError::ImageUnavailable { why, .. }) => {
+                        self.tree.images_mut().lose(hash, why);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        keep.sort_unstable();
+        keep.dedup();
+        self.tree.images_mut().trim(&keep, budget);
+        Ok(())
     }
 
     /// Reads session `session`'s tree without its lock and without writing: a torn last line is left out, not cut,
@@ -404,6 +705,16 @@ impl Journal {
         entry: Entry,
         durability: Durability,
     ) -> Result<Arc<Entry>, JournalError> {
+        self.append_within(entry, durability, HELD_BYTES).await
+    }
+
+    /// [`Journal::append`] under a bound of `budget` bytes in place of [`HELD_BYTES`] for what it lets go of.
+    async fn append_within(
+        &mut self,
+        entry: Entry,
+        durability: Durability,
+        budget: Bytes,
+    ) -> Result<Arc<Entry>, JournalError> {
         match self.standing {
             Standing::Settled(Tail::Synced | Tail::Unsynced) => {}
             Standing::Unsettled => {
@@ -413,6 +724,7 @@ impl Journal {
             }
         }
         self.tree.check(&entry)?;
+        self.check_images(&entry)?;
         let calls = self.calls_with(&entry)?;
         let mut line = Vec::with_capacity(512);
         entry.write_line(&mut line)?;
@@ -430,6 +742,11 @@ impl Journal {
             .len
             .checked_add(Bytes::of_len(line.len()))
             .unwrap_or(Bytes::new(u64::MAX));
+        if matches!(entry.body, EntryBody::Head(_))
+            || !hashes_of(std::slice::from_ref(&entry)).is_empty()
+        {
+            self.trim_within(budget);
+        }
         Ok(entry)
     }
 
@@ -453,11 +770,54 @@ impl Journal {
         // leaves it so.
         let before = std::mem::replace(&mut self.standing, Standing::Unsettled);
         let loaded = load(self.store.as_ref(), self.session, clock, ids).await?;
+        let mut repair = loaded.repair;
+        // The image bytes this journal holds are carried into the tree it read; a blob a dropped write left, which no
+        // line names, is swept, and what the lines name that is not held yet is read.
+        let images = std::mem::take(self.tree.images_mut());
         self.tree = loaded.tree;
+        *self.tree.images_mut() = images;
         self.len = loaded.len;
         self.calls = loaded.calls;
-        self.standing = before.settled(&loaded.repair);
-        Ok(loaded.repair)
+        repair.blobs_removed = self.sweep_blobs().await?;
+        let active = self.tree.path();
+        self.load_path_images(&active).await?;
+        self.standing = before.settled(&repair);
+        Ok(repair)
+    }
+
+    /// Refuses `entry` when it names an image whose bytes this journal does not hold: the blob is written before the
+    /// line, never after.
+    fn check_images(&self, entry: &Entry) -> Result<(), JournalError> {
+        let named: Vec<BlobHash> = match &entry.body {
+            EntryBody::User(user) => user.image.iter().map(|image| image.sha256).collect(),
+            EntryBody::Tool(tool) => tool
+                .result
+                .images()
+                .iter()
+                .map(|image| image.sha256)
+                .collect(),
+            EntryBody::Header(_)
+            | EntryBody::Assistant(_)
+            | EntryBody::Command(_)
+            | EntryBody::Cut(_)
+            | EntryBody::Partial(_)
+            | EntryBody::Refused(_)
+            | EntryBody::Head(_)
+            | EntryBody::Started(_)
+            | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
+            | EntryBody::Policy(_) => Vec::new(),
+        };
+        match named
+            .into_iter()
+            .find(|&sha256| !self.tree.images().holds(sha256))
+        {
+            Some(sha256) => Err(JournalError::ImageNotPut {
+                entry: entry.id,
+                sha256,
+            }),
+            None => Ok(()),
+        }
     }
 
     /// Makes every line the journal wrote durable: one sync of the store when a written line waits for one, nothing
@@ -606,6 +966,7 @@ async fn load(
     let mut repair = Repair {
         cut: Bytes::of_len(bytes.len() - whole.len()),
         calls: Vec::new(),
+        blobs_removed: 0,
     };
     if repair.cut != Bytes::new(0) {
         store.truncate(&session, Bytes::of_len(whole.len())).await?;
@@ -648,3 +1009,17 @@ async fn load(
         repair,
     })
 }
+
+/// The blobs the request `entries` render needs, once each, newest first, with the size each line records.
+fn wanted_blobs(entries: &[Arc<Entry>]) -> Vec<(BlobHash, Bytes)> {
+    let mut wanted: Vec<(BlobHash, Bytes)> = Vec::new();
+    for (hash, bytes) in images_named_by(entries).into_iter().rev() {
+        if wanted.iter().all(|(seen, _)| *seen != hash) {
+            wanted.push((hash, bytes));
+        }
+    }
+    wanted
+}
+
+#[cfg(test)]
+mod tests;

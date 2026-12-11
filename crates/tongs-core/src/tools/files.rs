@@ -45,8 +45,16 @@ fn builtin_name(name: &str) -> Result<ToolName, ToolError> {
     ToolName::new(name)
 }
 
-/// Reads a whole UTF-8 text file no larger than `limit`.
-fn read_text(path: &WorkPath, limit: Bytes, stop: &Stop) -> Result<String, ToolError> {
+/// What a file holds: text, or bytes that are not.
+enum Content {
+    /// UTF-8 with no NUL: a text file.
+    Text(String),
+    /// Anything else: an image, or a file no tool shows.
+    Binary(Vec<u8>),
+}
+
+/// Reads a whole file no larger than `limit`, as text when it is UTF-8 with no NUL and as bytes when it is not.
+fn read_content(path: &WorkPath, limit: Bytes, stop: &Stop) -> Result<Content, ToolError> {
     let meta = fs::metadata(path.as_path()).map_err(|error| io_error("read", path, &error))?;
     if meta.is_dir() {
         return Err(ToolError::NotAFile {
@@ -66,15 +74,21 @@ fn read_text(path: &WorkPath, limit: Bytes, stop: &Stop) -> Result<String, ToolE
     if Bytes::of_len(bytes.len()) > limit {
         return Err(too_large(Bytes::of_len(bytes.len()).get()));
     }
-    let text = String::from_utf8(bytes).map_err(|_| ToolError::NotText {
-        path: path.shown().to_owned(),
-    })?;
-    if text.contains('\0') {
-        return Err(ToolError::NotText {
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) if !text.contains('\0') => Content::Text(text),
+        Ok(text) => Content::Binary(text.into_bytes()),
+        Err(error) => Content::Binary(error.into_bytes()),
+    })
+}
+
+/// Reads a whole UTF-8 text file no larger than `limit`; a file that is not text is [`ToolError::NotText`].
+fn read_text(path: &WorkPath, limit: Bytes, stop: &Stop) -> Result<String, ToolError> {
+    match read_content(path, limit, stop)? {
+        Content::Text(text) => Ok(text),
+        Content::Binary(_) => Err(ToolError::NotText {
             path: path.shown().to_owned(),
-        });
+        }),
     }
-    Ok(text)
 }
 
 /// `one` or `many`, by count.

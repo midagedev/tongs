@@ -12,7 +12,9 @@ use super::approval::{ApprovalError, Bar};
 use super::output::ToolOutput;
 use super::seam::Bytes;
 use super::shell::ExecError;
+use crate::image::{ImageError, ImageMedia, ImagesFull, SizeText};
 use crate::mcp::McpError;
+use crate::sight::Sight;
 use crate::workfolder::WorkFolderError;
 
 /// How many line numbers an ambiguous edit names.
@@ -159,6 +161,49 @@ pub enum ToolError {
         /// The limit.
         limit: Bytes,
     },
+    /// The file is an image tongs does not send: a format it recognises and does not send, an image over a bound, or a
+    /// header it cannot read. A file that is no image at all is [`ToolError::NotText`].
+    #[error("{} — {}", image_detail(.path, .error), image_next(.error))]
+    Image {
+        /// The path as shown to the model.
+        path: String,
+        /// What is wrong with the image.
+        error: ImageError,
+    },
+    /// The file is an image and the session's engine does not take images, or nothing says that it does.
+    #[error(
+        "cannot_see: {path} is {} image, {width}×{height}, {}; this engine takes no images ({}) — {}",
+        article(*.media),
+        size(*.bytes),
+        .sight.why(),
+        .sight.next_step()
+    )]
+    CannotSee {
+        /// The path as shown to the model.
+        path: String,
+        /// The image's format.
+        media: ImageMedia,
+        /// Its width, in pixels.
+        width: u32,
+        /// Its height, in pixels.
+        height: u32,
+        /// The file's size.
+        bytes: Bytes,
+        /// Why the engine's sight is not "sees".
+        sight: Sight,
+    },
+    /// The host keeps no image files, so the image a call returned could not be recorded.
+    #[error(
+        "no_blob_store: this host keeps no image files, so the image this call returned could not be recorded — the call's text is all there is; ask for it another way"
+    )]
+    NoBlobStore,
+    /// The request the image would join has no room for it (a request carries at most [`crate::image::IMAGES_PER_REQUEST`]
+    /// images, with or without a `context` configured): the call's images were not kept.
+    #[error("too_many_images: {room} — {}", room.next_step())]
+    TooManyImages {
+        /// What is full.
+        room: ImagesFull,
+    },
     /// The content to write is over the limit.
     #[error(
         "content_too_large: the content has {bytes} and the limit is {limit} — write less, or split it across files"
@@ -273,6 +318,16 @@ impl ToolError {
             Self::NotADirectory { .. } => "not_a_directory",
             Self::AlreadyExists { .. } => "already_exists",
             Self::NotText { .. } => "not_text",
+            Self::Image { error, .. } => match error {
+                ImageError::NotAnImage => "not_an_image",
+                ImageError::UnsupportedFormat { .. } => "unsupported_image_format",
+                ImageError::TooLarge { .. } => "image_too_large",
+                ImageError::HeaderDamaged { .. } => "image_header_damaged",
+                ImageError::NotWhole { .. } => "image_not_whole",
+            },
+            Self::CannotSee { .. } => "cannot_see",
+            Self::NoBlobStore => "no_blob_store",
+            Self::TooManyImages { .. } => "too_many_images",
             Self::FileTooLarge { .. } => "file_too_large",
             Self::ContentTooLarge { .. } => "content_too_large",
             Self::NoMatch { .. } => "no_match",
@@ -331,6 +386,11 @@ impl ToolError {
             Self::FileTooLarge { path, bytes, limit } => format!(
                 "{name}: {path} has {bytes} and the limit is {limit}; use grep to find the part you need."
             ),
+            // The person's text and the model's are one string for these: the name, what was found, and the way on.
+            Self::Image { .. }
+            | Self::CannotSee { .. }
+            | Self::NoBlobStore
+            | Self::TooManyImages { .. } => self.to_string(),
             Self::ContentTooLarge { bytes, limit } => format!(
                 "{name}: the content has {bytes} and the limit is {limit}; write less, or split it across files."
             ),
@@ -400,5 +460,61 @@ impl ToolError {
             }
             Self::WorkerLost => format!("{name}: the tool stopped before it finished; try again."),
         }
+    }
+}
+
+/// A size as a person reads it.
+fn size(bytes: Bytes) -> String {
+    SizeText(bytes).to_string()
+}
+
+/// What to do about an image tongs does not send.
+fn image_next(error: &ImageError) -> &'static str {
+    match error {
+        ImageError::NotAnImage => "pass the file of an image",
+        ImageError::UnsupportedFormat { .. } => "convert it with a shell command and read the copy",
+        ImageError::TooLarge { .. } => "make a smaller copy with a shell command and read it",
+        ImageError::HeaderDamaged { .. } => "read a whole copy of the file",
+        ImageError::NotWhole { .. } => "save a whole copy of the image and read that",
+    }
+}
+
+/// `a png` or `a jpeg`: the format as a sentence names it.
+fn article(media: ImageMedia) -> String {
+    format!("a {}", media.name())
+}
+
+/// What is wrong with the image at `path`, as a name and a sentence: the first part of the person's text and the
+/// model's alike.
+fn image_detail(path: &str, error: &ImageError) -> String {
+    match error {
+        ImageError::NotAnImage => {
+            format!("not_an_image: {path} is not a png or a jpeg image")
+        }
+        ImageError::UnsupportedFormat { format } => format!(
+            "unsupported_image_format: {path} is {}; tongs sends png and jpeg",
+            format.name()
+        ),
+        ImageError::TooLarge {
+            width,
+            height,
+            bytes,
+            max_side,
+            max_bytes,
+        } => format!(
+            "image_too_large: {path} is {width}×{height}, {}; the bound is {max_side} px a side and {}",
+            SizeText(*bytes),
+            SizeText(*max_bytes)
+        ),
+        ImageError::HeaderDamaged { media, damage } => format!(
+            "image_header_damaged: the {} header of {path} is unreadable: {} — the file is cut or damaged",
+            media.name(),
+            damage.describe()
+        ),
+        ImageError::NotWhole { media, ending } => format!(
+            "image_not_whole: {path} is a {} that {}",
+            media.name(),
+            ending.describe(*media)
+        ),
     }
 }

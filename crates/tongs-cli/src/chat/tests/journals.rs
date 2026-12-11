@@ -46,6 +46,33 @@ pub(crate) async fn harness(
     (harness, store, id)
 }
 
+/// A harness over the journals in `dir/sessions` whose engine takes images (the file's `vision = true`) and whose blobs
+/// lie beside the journals, held by `holder`: what a session that reads a picture needs.
+pub(crate) async fn harness_seeing(dir: &Path, fake: &FakeServer, holder: u8) -> Harness {
+    let store = Arc::new(DirStore::new(dir.join("sessions"), Holder::fixed(holder)));
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&fake.url()).unwrap()))
+        .await
+        .unwrap();
+    let id = engine.id().clone();
+    let tools = Toolset::new(
+        Toolbox::builtin_registry(SchemaSubset::BLOOMERY).unwrap(),
+        Arc::new(AllowAll),
+        Arc::new(LocalExecutor::default()),
+    );
+    Harness::new(
+        HarnessConfig::new(
+            Arc::clone(&store) as Arc<dyn Store>,
+            Arc::new(RandomIds::new().unwrap()),
+        )
+        .engine(Arc::new(engine))
+        .facts(id.clone(), EngineFacts::from_flags(None, None).unwrap())
+        .vision(id, true)
+        .tools(tools)
+        .blob_store(store as _),
+    )
+    .unwrap()
+}
+
 /// A harness over `store`, as [`harness`] makes one over a directory: with a [`MemStore`](tongs_core::store::MemStore)
 /// a session's lock is the handles alive and no descriptor, so a test that drops a session and opens it again at once
 /// has no process another test starts in the way.

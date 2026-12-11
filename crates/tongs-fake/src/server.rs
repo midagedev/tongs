@@ -16,13 +16,15 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::answer::Answer;
 use crate::api_error::ApiError;
 use crate::body::ScriptedBody;
-use crate::config::{Config, CountsMode, Echo, Profile};
+use crate::config::{Config, CountsMode, DEFAULT_MODEL, Echo, ImageInput, Profile, PropsRoute};
 use crate::delivery::{self, Ending};
 use crate::dialect::Dialect;
 use crate::error::FakeError;
 use crate::held::Measured;
+use crate::image::SeenImage;
 use crate::read_routes;
 use crate::record::RecordedRequest;
 use crate::request::ChatRequest;
@@ -37,6 +39,9 @@ const CHAT_PATH: &str = "/v1/chat/completions";
 
 /// The route that lists the models.
 const MODELS_PATH: &str = "/v1/models";
+
+/// The route that describes the server and its model, on the profiles whose server has one and a test asked for it.
+const PROPS_PATH: &str = "/props";
 
 /// The route that says whether the server is up, on the profiles whose server has one.
 const HEALTH_PATH: &str = "/health";
@@ -75,6 +80,20 @@ impl FakeBuilder {
         self
     }
 
+    /// Reads the images a request carries, or refuses them as the profile's server does without image input
+    /// ([`ImageInput`]).
+    pub fn images(mut self, input: ImageInput) -> Self {
+        self.config.images = input;
+        self
+    }
+
+    /// Serves `GET /props` as `route` says: its document declares the server's image input (design §4.2), or has no such
+    /// key. Without this the route is absent, as it was before the fake served it.
+    pub fn props(mut self, route: PropsRoute) -> Self {
+        self.config.props = route;
+        self
+    }
+
     /// Lists these model ids at `GET /v1/models`, instead of the one default.
     pub fn models(mut self, ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.config.models = ids.into_iter().map(Into::into).collect();
@@ -92,7 +111,8 @@ impl FakeBuilder {
     /// # Errors
     ///
     /// [`FakeError::InvalidReuse`] when the reuse model is one the fake cannot run (a doubling grid from 0 tokens, a
-    /// granular step of 0, a live-append slack of 0), [`FakeError::Bind`] when the listener cannot bind or report its address.
+    /// granular step of 0, a live-append slack of 0), [`FakeError::NoRefusalWords`] for a server of the OpenAI wire told
+    /// to refuse images, [`FakeError::NoPropsDocument`] for one told to serve `/props`, [`FakeError::Bind`] when the listener cannot bind or report its address.
     ///
     /// # Cancel safety
     ///
@@ -102,6 +122,16 @@ impl FakeBuilder {
             && let Some(reason) = reuse.invalid()
         {
             return Err(FakeError::InvalidReuse { reuse, reason });
+        }
+        if self.config.images == ImageInput::Refused
+            && self.config.dialect.blind_refusal().is_none()
+        {
+            return Err(FakeError::NoRefusalWords);
+        }
+        if self.config.props != PropsRoute::Absent
+            && read_routes::props_json(self.config.dialect, self.config.props, "").is_none()
+        {
+            return Err(FakeError::NoPropsDocument);
         }
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -281,6 +311,7 @@ async fn respond(
         status: served.response.status(),
         prompt_tokens: served.measured.map(|measured| measured.prompt),
         cached_tokens: served.measured.map(|measured| measured.cached),
+        images: served.images,
         answer: Vec::new(),
         first_byte_at: arrived,
         answer_last_byte_at: None,
@@ -295,6 +326,8 @@ async fn respond(
 struct Served {
     response: Response<ScriptedBody>,
     measured: Option<Measured>,
+    /// The images the request carried, as decoded.
+    images: Vec<SeenImage>,
 }
 
 impl Served {
@@ -302,6 +335,7 @@ impl Served {
         Self {
             response,
             measured: None,
+            images: Vec::new(),
         }
     }
 }
@@ -331,6 +365,13 @@ fn serve_request(
             dialect,
             tap,
         )),
+        PROPS_PATH if method == Method::GET => {
+            let model = config.models.first().map_or(DEFAULT_MODEL, String::as_str);
+            match read_routes::props_json(dialect, config.props, model) {
+                Some(props) => Served::of(delivery::json_ok(props, dialect, tap)),
+                None => refuse(&ApiError::not_found(path), dialect, tap),
+            }
+        }
         HEALTH_PATH if method == Method::GET => match read_routes::health_json(dialect) {
             Some(health) => Served::of(delivery::json_ok(health, dialect, tap)),
             None => refuse(&ApiError::not_found(path), dialect, tap),
@@ -341,6 +382,11 @@ fn serve_request(
             tap,
         ),
         MODELS_PATH => refuse(
+            &ApiError::method_not_allowed(method.as_str(), "GET"),
+            dialect,
+            tap,
+        ),
+        PROPS_PATH if config.props != PropsRoute::Absent => refuse(
             &ApiError::method_not_allowed(method.as_str(), "GET"),
             dialect,
             tap,
@@ -368,7 +414,7 @@ fn chat(
 ) -> Served {
     let config = &shared.config;
     let dialect = config.dialect;
-    let request = match ChatRequest::parse(body, dialect) {
+    let request = match ChatRequest::parse(body, dialect, config.images) {
         Ok(request) => request,
         Err(error) => return refuse(&error, dialect, tap),
     };
@@ -387,6 +433,7 @@ fn chat(
                 tap,
             );
         }
+        Reply::EchoImages => (Answer::text(request.echo_images()), Ending::Finish),
         Reply::Answer(answer) => (answer, Ending::Finish),
         Reply::Cut(answer) => (answer, Ending::Cut),
         Reply::Stall(answer) => (answer, Ending::Stall),
@@ -416,6 +463,7 @@ fn chat(
         Ok(response) => Served {
             response,
             measured: Some(measured),
+            images: request.images,
         },
         Err(source) => {
             let tap = Tap::new(

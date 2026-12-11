@@ -550,6 +550,7 @@ async fn a_command_and_an_engine_move_after_a_mode_record_leave_the_mode_the_ses
     rig.harness.adopt(
         ScriptedEngine::serving(other.clone(), vec![]) as Arc<dyn Engine>,
         EngineFacts::default(),
+        None,
     );
     let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
     session.record_mode(ApprovalMode::Plan).await.unwrap();
@@ -621,6 +622,7 @@ async fn plan_mode_stays_in_force_for_the_models_calls_when_the_session_moves_to
             ],
         ) as Arc<dyn Engine>,
         EngineFacts::default(),
+        None,
     );
     let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
     session

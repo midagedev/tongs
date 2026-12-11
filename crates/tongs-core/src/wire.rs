@@ -9,7 +9,10 @@
 //!   assistant turn of calls with no text); `reasoning_content` when non-empty and the rule sends it; `tool_calls` when
 //!   non-empty (`id`, `type`, `function` {`name`, `arguments`}); `tool_call_id`. Strings are escaped by one rule
 //!   ([`write_json_str`]): `"` and `\` and the control characters, nothing else, so a byte change is always a rule
-//!   change and never a dependency's.
+//!   change and never a dependency's. Only a user message carries an image (a `UserPart`): its `content` is then an
+//!   array, the texts between two images joined by a blank line into one `{"type":"text","text":…}` part and each
+//!   image one `{"type":"image_url","image_url":{"url":"data:<media>;base64,…"}}` part, with no `detail`; a user
+//!   message of texts only is the string it always was.
 //! - [`ChatRequest`]: a header, the messages and the per-request [`RequestFields`], with the [`PrefixDigest`] of
 //!   exactly the header and message bytes its [`ChatRequest::body`] writes. The body is built by concatenation: the
 //!   messages are shared, reference-counted byte strings, and building a request copies none of them.
@@ -28,6 +31,7 @@ use serde_json::value::RawValue;
 use crate::digest::PrefixDigest;
 use crate::engine::{Answer, CallId, ModelName, ToolName};
 use crate::entry::ToolResult;
+use crate::image::SentImage;
 use crate::units::Tokens;
 
 /// The version of the wire function: which bytes a message, a header and a body are.
@@ -73,7 +77,8 @@ pub struct PrefixMove {
 pub const PREFIX_MOVES: &[PrefixMove] = &[PrefixMove {
     version: WireVersion::V1,
     reason: "the first wire: message keys role, content, reasoning_content, tool_calls, tool_call_id; consecutive user \
-             renders joined by a blank line",
+             renders joined by a blank line; a user run that holds an image is an array of text and image_url parts \
+             (a tool message never holds one, an addition that moves no byte of a text-only request)",
 }];
 
 /// What happens to an assistant turn's reasoning on the way back to the engine (design §3.4, D11).
@@ -318,20 +323,48 @@ impl WireMessage {
         close(out)
     }
 
-    /// One user message whose content is `parts` joined by a blank line (design §3.4, D12).
-    pub(crate) fn user<S: AsRef<str>>(parts: &[S]) -> Self {
-        let mut out = open(
-            "user",
-            parts.iter().map(|part| part.as_ref().len() + 2).sum(),
-        );
-        out.push(b'"');
-        for (n, part) in parts.iter().enumerate() {
-            if n > 0 {
-                out.extend_from_slice(br"\n\n");
-            }
-            escape_into(&mut out, part.as_ref());
+    /// One user message: `parts` in order. All texts, the content is one string, the texts joined by a blank line
+    /// (design §3.4, D12). With an image among them it is an array: a run of texts is one text part, joined the same
+    /// way, and an image is one `image_url` part.
+    pub(crate) fn user(parts: &[UserPart<'_>]) -> Self {
+        if parts.iter().all(UserPart::is_text) {
+            Self::user_text(parts)
+        } else {
+            Self::user_array(parts)
         }
+    }
+
+    /// A user message of texts only.
+    fn user_text(parts: &[UserPart<'_>]) -> Self {
+        let mut out = open("user", parts.iter().map(UserPart::size).sum::<usize>() + 2);
         out.push(b'"');
+        write_text_run(&mut out, parts);
+        out.push(b'"');
+        close(out)
+    }
+
+    /// A user message whose content is an array of parts.
+    fn user_array(parts: &[UserPart<'_>]) -> Self {
+        let mut out = open("user", parts.iter().map(UserPart::size).sum::<usize>() + 64);
+        out.push(b'[');
+        for (n, run) in parts
+            .chunk_by(|a, b| a.is_text() && b.is_text())
+            .enumerate()
+        {
+            if n > 0 {
+                out.push(b',');
+            }
+            if let [UserPart::Image(image)] = run {
+                out.extend_from_slice(br#"{"type":"image_url","image_url":{"url":""#);
+                image.write_data_url(&mut out);
+                out.extend_from_slice(br#""}}"#);
+            } else {
+                out.extend_from_slice(br#"{"type":"text","text":""#);
+                write_text_run(&mut out, run);
+                out.extend_from_slice(br#""}"#);
+            }
+        }
+        out.push(b']');
         close(out)
     }
 
@@ -382,6 +415,47 @@ impl WireMessage {
         out.extend_from_slice(b",\"tool_call_id\":");
         write_json_str(&mut out, call.as_str());
         close(out)
+    }
+}
+
+/// One piece of a user message: a text, or an image whose bytes were checked against their hash. The only
+/// constructor of a message that takes an image is [`WireMessage::user`]; the system, assistant and tool messages take
+/// texts, so an image in one of those, or an unchecked one anywhere, cannot be built.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum UserPart<'a> {
+    /// A text.
+    Text(&'a str),
+    /// An image.
+    Image(&'a SentImage),
+}
+
+impl UserPart<'_> {
+    /// Whether the part is a text.
+    const fn is_text(&self) -> bool {
+        matches!(self, Self::Text(_))
+    }
+
+    /// About how many bytes the part writes, for the buffer's size.
+    fn size(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len() + 2,
+            Self::Image(image) => image.data_url_len() + 48,
+        }
+    }
+}
+
+/// Writes the texts of `run`, joined by a blank line, as the inside of a JSON string; a part that is an image has no
+/// text and is left out (a run holds none).
+fn write_text_run(out: &mut Vec<u8>, run: &[UserPart<'_>]) {
+    let texts = run.iter().filter_map(|part| match part {
+        UserPart::Text(text) => Some(*text),
+        UserPart::Image(_) => None,
+    });
+    for (n, text) in texts.enumerate() {
+        if n > 0 {
+            out.extend_from_slice(br"\n\n");
+        }
+        escape_into(out, text);
     }
 }
 
@@ -729,7 +803,10 @@ mod tests {
             "system: role then content"
         );
         assert_eq!(
-            text(&WireMessage::user(&["Summary.", "Next \"step\"?"])),
+            text(&WireMessage::user(&[
+                UserPart::Text("Summary."),
+                UserPart::Text("Next \"step\"?")
+            ])),
             r#"{"role":"user","content":"Summary.\n\nNext \"step\"?"}"#,
             "user parts are joined by a blank line inside one escaped string"
         );
@@ -799,7 +876,10 @@ mod tests {
             let request = ChatRequest::new(
                 WireVersion::V1,
                 WireHeader::new(tools, settings),
-                vec![WireMessage::system("s"), WireMessage::user(&["u"])],
+                vec![
+                    WireMessage::system("s"),
+                    WireMessage::user(&[UserPart::Text("u")]),
+                ],
                 RequestFields::model(ModelName::new("m")),
             );
             let body = request.body();
@@ -833,7 +913,10 @@ mod tests {
                 Some(&ToolSpecs::from_json("[]").unwrap()),
                 Some(&RenderSettings::from_json("{}").unwrap()),
             ),
-            vec![WireMessage::system("s"), WireMessage::user(&["u"])],
+            vec![
+                WireMessage::system("s"),
+                WireMessage::user(&[UserPart::Text("u")]),
+            ],
             fields,
         );
         assert_eq!(

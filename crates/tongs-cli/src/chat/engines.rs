@@ -522,6 +522,9 @@ struct Prepared {
     compact_at: CompactAt,
     /// Whether a new session on the engine sends reasoning back.
     reasoning: ReasoningRule,
+    /// What the file says of the engine's taking images: the session that moves onto it takes its sight from this and
+    /// from what the server declares, as a session that started on it does.
+    vision: Option<bool>,
 }
 
 /// The engines of the config file, each ready to connect to or the refusal that says why it is not. An engine whose
@@ -549,6 +552,7 @@ impl Prepared {
             window: basis.settings.context,
             compact_at: basis.settings.compact_at,
             reasoning: basis.settings.reasoning,
+            vision: basis.settings.vision,
         }
     }
 }
@@ -707,7 +711,7 @@ pub(crate) async fn switch(
     let id = engine.id().clone();
     let window = Window::settle(prepared.window, engine.context_window());
     let held: Arc<dyn Engine> = Arc::new(engine);
-    harness.adopt(held, prepared.facts.clone());
+    harness.adopt(held, prepared.facts.clone(), prepared.vision);
     let on = EngineEntry {
         name: EngineName::Named(name.to_owned()),
         engine: id.clone(),

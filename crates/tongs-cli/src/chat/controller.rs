@@ -92,7 +92,7 @@ use std::sync::Arc;
 
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{CommandEntry, HeadName};
-use tongs_core::events::{Event, Refusal};
+use tongs_core::events::{CallOutcome, Event, Refusal};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::outcome::Reused;
 use tongs_core::run::{CommandError, RunEnd, RunError, SessionError, Stop as CoreStop};
@@ -126,7 +126,7 @@ use super::map::{
     move_read_event, note_of, refusal_of, ui_mode,
 };
 use super::restore::{Replay, shell_ran_event};
-use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
+use super::tree::{Moved, PathImages, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
 use crate::config::History;
 use crate::exit::Exit;
 use crate::mcp::{Off, Servers, SessionTools};
@@ -430,6 +430,10 @@ struct Here {
     /// input. `None` before a request reported one, and after a compaction until the next does. [`Controller::measured`]
     /// is its one writer.
     prompt: Option<CoreTokens>,
+    /// The images the next request on the path on screen carries, and how many of them no counted answer follows: the
+    /// meter's `+N images` and the policy's second input. Read from the path at each refresh; a call of the run on screen
+    /// that returned images adds to it, and an answer that reported a count holds them.
+    images: PathImages,
 }
 
 /// Whether a tree was read in the session on screen: before one is, the overlay has nothing to show.
@@ -456,6 +460,7 @@ impl Here {
             read: TreeRead::Not,
             tools: SessionTools::Made,
             prompt: None,
+            images: PathImages::default(),
         }
     }
 }
@@ -1340,10 +1345,25 @@ impl Controller {
         self.scratch = mapped;
         // Each request's end is the last one's, until the next: its prompt is what the meter and the policy read.
         if let Event::TurnEnded { usage, .. } = event {
+            // A reported count holds every image the request carried: none stands uncounted until a call returns more.
+            if let Reused::Reported { .. } = usage.reused {
+                self.here.images = self.here.images.counted();
+            }
             self.measured(match usage.reused {
                 Reused::Reported { prompt, .. } => Some(prompt),
                 Reused::NotReported => None,
             });
+        }
+        // The images a call returns join the next request, and no count holds them: the meter says how many, and the policy
+        // counts them.
+        if let Event::CallFinished {
+            outcome: CallOutcome::Output { images, .. },
+            ..
+        } = event
+            && !images.is_empty()
+        {
+            self.here.images = self.here.images.grown(images.len());
+            self.show_context();
         }
         // What is sent now is the summary and the kept turn: no request has counted that yet, so the meter's figure goes by
         // its one path ([`Controller::measured`]), which also tells the UI to clear the figures it showed.
@@ -1837,6 +1857,7 @@ impl Controller {
                 title: refreshed.title,
             });
         }
+        self.here.images = refreshed.images;
         self.measured(refreshed.used.map(|used| CoreTokens::new(used.0)));
         self.here.shown = refreshed.shown;
         self.here.tip = refreshed.tip;
@@ -1847,10 +1868,17 @@ impl Controller {
     /// would be another path's or an older request's) and nothing is due.
     fn measured(&mut self, prompt: Option<CoreTokens>) {
         self.here.prompt = prompt;
-        self.show(match prompt {
+        self.show_context();
+    }
+
+    /// The status line's context: the last count with the images no count holds, or none when no request counted.
+    fn show_context(&mut self) {
+        let images = u32::try_from(self.here.images.uncounted).unwrap_or(u32::MAX);
+        self.show(match self.here.prompt {
             Some(used) => UiEvent::Context {
                 used: Tokens(used.get()),
                 window: self.context.window().map(|window| Tokens(window.get())),
+                images,
             },
             None => UiEvent::ContextUnknown,
         });
@@ -2236,7 +2264,8 @@ impl Controller {
         let due = self
             .here
             .prompt
-            .is_some_and(|prompt| self.context.due(prompt));
+            .is_some_and(|prompt| self.context.due(prompt))
+            || self.context.due_by_images(self.here.images.sent);
         let idle = matches!(
             &self.out,
             Out::Live(lanes) if matches!((&lanes.job, &lanes.hold), (Job::Idle, Hold::Nothing))

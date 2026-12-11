@@ -47,6 +47,46 @@ fn bloomery_declares_its_software_its_model_and_its_template() -> Res<()> {
 }
 
 #[test]
+fn every_captured_server_declares_no_vision_at_props_and_a_flip_of_it_declares_vision() -> Res<()> {
+    for set in ["bloomery", "bloomery-inkling2", "llama"] {
+        let mut document = captured(set)?;
+        let declared = Props::parse(&bytes(&document))?.vision();
+        assert_eq!(
+            declared.map(|declared| (declared.vision, declared.route.to_string())),
+            Some((false, "/props".to_owned())),
+            "{set}: the capture says modalities.vision false, and where it said so"
+        );
+        // Derived, not captured: the same document with the one field flipped, as a server with an encoder would send it.
+        document["modalities"]["vision"] = json!(true);
+        assert_eq!(
+            Props::parse(&bytes(&document))?
+                .vision()
+                .map(|declared| declared.vision),
+            Some(true),
+            "{set}: a vision of true is read as true"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_document_with_no_modalities_or_a_vision_that_is_not_a_boolean_declares_nothing() -> Res<()> {
+    for document in [
+        json!({"model_alias": "m"}),
+        json!({"modalities": {}}),
+        json!({"modalities": {"vision": "yes"}}),
+        json!({"modalities": "vision"}),
+    ] {
+        assert_eq!(
+            Props::parse(&bytes(&document))?.vision(),
+            None,
+            "{document}: tongs reads no more than the server says"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn llama_server_declares_a_model_path_and_a_template_and_no_software() -> Res<()> {
     let props = Props::parse(&read("llama", "03-props.body")?)?;
     assert_eq!(props.software(), None, "llama-server's engine is null");

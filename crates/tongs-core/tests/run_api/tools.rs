@@ -84,7 +84,7 @@ async fn three_calls_run_in_order_and_each_effect_is_written_ahead() {
         Some("beta\n"),
         "the write ran"
     );
-    let ToolResult::Output { text, exit } = result_of(&entries, "c3") else {
+    let ToolResult::Output { text, exit, .. } = result_of(&entries, "c3") else {
         panic!("the command's output is its result");
     };
     assert_eq!(exit, Some(0), "the exit code is recorded beside the text");

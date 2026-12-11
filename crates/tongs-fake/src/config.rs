@@ -61,6 +61,35 @@ impl CountsMode {
     }
 }
 
+/// Whether the server reads the images a request carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImageInput {
+    /// Image parts in user messages are read, decoded and counted (the roles that carry one are the dialect's).
+    #[default]
+    Read,
+    /// The server has no image input: a request with an image part is refused with the status and the words the profile's
+    /// server uses (500 from `llama-server` started without an `--mmproj`, 400 from a bloomery seat that reads text only;
+    /// `Dialect::blind_refusal`). The OpenAI-wire profiles have no captured words, so a server of one that refuses
+    /// images does not start.
+    Refused,
+}
+
+/// Whether the server answers `GET /props`, and what its document says of image input. A client reads the route once, at
+/// connect, and takes the server's declared sight from it (design §4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PropsRoute {
+    /// No such route: the 404 a server without `/props` answers. What the fake did before the route existed, so a test
+    /// that does not ask for `/props` is as it was.
+    #[default]
+    Absent,
+    /// The document declares `modalities.vision` true.
+    Sees,
+    /// The document declares `modalities.vision` false.
+    NoImages,
+    /// The document answers and has no `modalities` key: a server that does not declare its sight.
+    Silent,
+}
+
 /// How an answer sent back renders for the server (design §4.3, the `echo` fact).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Echo {
@@ -92,6 +121,10 @@ pub(crate) struct Config {
     pub(crate) models: Vec<String>,
     /// How the profile writes what it sends.
     pub(crate) dialect: Dialect,
+    /// Whether image parts are read or refused.
+    pub(crate) images: ImageInput,
+    /// Whether `GET /props` is served, and what it declares.
+    pub(crate) props: PropsRoute,
 }
 
 /// The model id `GET /v1/models` lists, and the name an answer carries when its request names none.
@@ -136,6 +169,8 @@ impl Config {
             echo,
             models: vec![DEFAULT_MODEL.to_owned()],
             dialect: Dialect::of(profile),
+            images: ImageInput::Read,
+            props: PropsRoute::Absent,
         }
     }
 }

@@ -98,6 +98,7 @@ fn user_from(text: &str, origin: Origin) -> EntryBody {
     EntryBody::User(UserEntry {
         text: text.into(),
         origin,
+        image: None,
     })
 }
 

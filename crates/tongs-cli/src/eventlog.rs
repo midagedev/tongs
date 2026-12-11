@@ -61,7 +61,7 @@ pub(crate) const EVENTS: [(&str, &str); 24] = [
     ),
     (
         "call_finished",
-        "call, tool, entry, outcome: {kind: output, exit, bytes, preview, took_ms} or {kind: failed, error, refusal, name, took_ms} or {kind: rejected, why, remembered} or {kind: cancelled, took_ms} or {kind: not_run}",
+        "call, tool, entry, outcome: {kind: output, exit, bytes, preview, took_ms, images: [{media, width, height, bytes}]} or {kind: failed, error, refusal, name, took_ms} or {kind: rejected, why, remembered} or {kind: cancelled, took_ms} or {kind: not_run}",
     ),
     ("repeat_blocked", "call, tool"),
     (
@@ -70,10 +70,13 @@ pub(crate) const EVENTS: [(&str, &str); 24] = [
     ),
     ("run_ended", "stop, turns"),
     ("run_failed", "refusal (the text after `tongs: `), name"),
-    ("journal_repaired", "cut_bytes, calls: [{call, result}]"),
+    (
+        "journal_repaired",
+        "cut_bytes, calls: [{call, result}], blobs_removed (image files no entry names)",
+    ),
     (
         "branched",
-        "head, at (the entry it names), entry (the head entry that made it), price: {kind: floor, prompt, floor, reread, time_ms} or {kind: no_floor, prompt, time_ms} or {kind: not_reported} or {kind: unknown, missing}",
+        "head, at (the entry it names), entry (the head entry that made it), price: {kind: floor, prompt, floor, reread, time_ms} or {kind: no_floor, prompt, time_ms} or {kind: not_reported} or {kind: unknown, missing} or {kind: image_unavailable, entry, why} (a picture on the path is not held, so the figure cannot be had: `missing`, `damaged`, `over_bound` or `not_loaded`)",
     ),
     (
         "head_switched",
@@ -211,6 +214,11 @@ fn price_json(price: &Price) -> Value {
         }),
         Price::NotReported => json!({"kind": "not_reported"}),
         Price::Unknown { missing } => json!({"kind": "unknown", "missing": value_of(missing)}),
+        Price::ImageUnavailable { entry, why } => json!({
+            "kind": "image_unavailable",
+            "entry": entry.to_string(),
+            "why": value_of(why),
+        }),
     }
 }
 
@@ -221,12 +229,22 @@ fn outcome_json(outcome: &CallOutcome) -> Value {
             bytes,
             preview,
             took,
+            images,
         } => json!({
             "kind": "output",
             "exit": exit,
             "bytes": bytes.get(),
             "preview": &**preview,
             "took_ms": took.get(),
+            "images": images
+                .iter()
+                .map(|image| json!({
+                    "media": image.media.name(),
+                    "width": image.width,
+                    "height": image.height,
+                    "bytes": image.bytes.get(),
+                }))
+                .collect::<Vec<_>>(),
         }),
         CallOutcome::Failed {
             error,
@@ -426,9 +444,14 @@ pub(crate) fn json(event: &Event) -> Value {
         Event::RunFailed { refusal } => {
             json!({"event": name, "refusal": refusal.text(), "name": refusal.name()})
         }
-        Event::JournalRepaired { cut, calls } => json!({
+        Event::JournalRepaired {
+            cut,
+            calls,
+            blobs_removed,
+        } => json!({
             "event": name,
             "cut_bytes": cut.get(),
+            "blobs_removed": blobs_removed,
             "calls": calls
                 .iter()
                 .map(|repaired| json!({"call": repaired.call.as_str(), "result": value_of(&repaired.result)}))

@@ -65,6 +65,7 @@ pub(crate) fn user(text: &str) -> EntryBody {
     EntryBody::User(UserEntry {
         text: text.into(),
         origin: Origin::Typed,
+        image: None,
     })
 }
 
@@ -123,9 +124,6 @@ pub(crate) fn assistant(text: &str, calls: &[&str]) -> EntryBody {
 pub(crate) fn tool(call: &str, text: &str) -> EntryBody {
     EntryBody::Tool(ToolEntry {
         call: CallId::new(call),
-        result: ToolResult::Output {
-            text: text.into(),
-            exit: None,
-        },
+        result: ToolResult::output(text),
     })
 }

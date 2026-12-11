@@ -21,6 +21,7 @@ use super::timer::Timer;
 use crate::BoxFuture;
 use crate::clock::Clock;
 use crate::compaction::Relief;
+use crate::engine::image_words::refuses_images;
 use crate::engine::{
     Answer, Call, CallId, CancellationToken, Completion, Delta, EngineError, ServerError, Sink,
     ToolName,
@@ -170,6 +171,13 @@ fn closing(
     }
 }
 
+/// The one status an error to a request that carried images gets the hint of [`RunError::EngineWithImages`] on.
+// PIN(2026-12-11): 400, the status of a refusal of the request itself, as bloomery words a refusal of images and as a
+// server that does not know the words may; a 500 whose words are not a known server's refusal is that server's failure,
+// not a guess about images, and fails the run as `Engine`, as any failure does (the known 400 and 500 are
+// `engine::image_words::REFUSAL_STATUSES`).
+const HINTED: u16 = 400;
+
 /// How sending one request ended.
 pub(super) enum Sending {
     /// The engine answered.
@@ -243,6 +251,9 @@ impl Run<'_, '_> {
         cancel: &CancellationToken,
     ) -> Result<RunEnd, RunError> {
         let mut last = self.tip_entry()?;
+        // A path whose image cannot be had, or that the engine cannot see, is not sent, and nothing is written for it:
+        // not the input, not a policy.
+        self.sendable_to_engine()?;
         self.policy_start().await?;
         if let Some(input) = input {
             self.carry_cut().await?;
@@ -284,7 +295,7 @@ impl Run<'_, '_> {
                             last: partial.unwrap_or(last),
                         });
                     }
-                    return Err(RunError::Engine(error));
+                    return Err(self.refusal_of(error));
                 }
                 Sending::Unreadable { error, answer } => {
                     last = self.refused(turns, sent, answer, &error).await?;
@@ -297,6 +308,7 @@ impl Run<'_, '_> {
                             .append_path(EntryBody::User(UserEntry {
                                 text: note.to_owned(),
                                 origin: Origin::Note,
+                                image: None,
                             }))
                             .await?;
                     }
@@ -423,7 +435,9 @@ impl Run<'_, '_> {
     ) -> Result<Arc<Entry>, JournalError> {
         let entry = self.entry(body);
         let entry = self.state.journal.append(entry, durability).await?;
-        self.state.projection.push(Arc::clone(&entry))?;
+        self.state
+            .projection
+            .push_with(Arc::clone(&entry), self.state.journal.tree().images())?;
         self.state.requests.advance(&entry);
         Ok(entry)
     }
@@ -484,6 +498,57 @@ impl Run<'_, '_> {
             price::LastPath::Project,
         )
         .reread()
+    }
+
+    /// Whether the active path can be sent to the session's engine: every image it holds has its bytes, and the engine
+    /// takes images when it holds any (the vision design §d). This is the one place the rule is applied, before a run's
+    /// input is appended and before a compaction's summary is asked, so a path whose images the engine cannot read is
+    /// refused with the journal as it was.
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::Journal`] for an image whose bytes cannot be had (`image_unavailable`); [`RunError::ImagesNeedSight`]
+    /// for images on an engine that does not see.
+    pub(super) fn sendable_to_engine(&self) -> Result<(), RunError> {
+        let projection = &self.state.projection;
+        projection.sendable().map_err(JournalError::from)?;
+        let images = projection.images();
+        match (images.first, self.state.sight.sees()) {
+            (Some(first), None) => Err(RunError::ImagesNeedSight {
+                count: images.count,
+                engine: self.state.engine.id().clone(),
+                first,
+                sight: self.state.sight,
+            }),
+            (Some(_), Some(_)) | (None, _) => Ok(()),
+        }
+    }
+
+    /// The run's error for an engine's failure. An error to a request that carried images, by an engine believed to take
+    /// them, is [`RunError::ImageRefused`] when the server's words say it takes no image input on a status such a
+    /// refusal comes with, 400 or 500 ([`refuses_images`]), with the message as it came; any other 400 keeps its own class
+    /// and text and gains the hint line of [`RunError::EngineWithImages`]; every other failure, a 500 of other words
+    /// included, is [`RunError::Engine`].
+    fn refusal_of(&self, error: EngineError) -> RunError {
+        let images = self.state.projection.images().count;
+        if images > 0
+            && self.state.sight.sees().is_some()
+            && let EngineError::Http {
+                status,
+                error: sent,
+                ..
+            } = &error
+        {
+            if refuses_images(*status, &sent.message) {
+                return RunError::ImageRefused {
+                    error: sent.clone(),
+                };
+            }
+            if *status == HINTED {
+                return RunError::EngineWithImages { error, images };
+            }
+        }
+        RunError::Engine(error)
     }
 
     /// What the journal records of `request`.
@@ -936,6 +1001,7 @@ mod tests {
                 body: EntryBody::User(UserEntry {
                     text: String::new(),
                     origin: Origin::Typed,
+                    image: None,
                 }),
             }),
         }

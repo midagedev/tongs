@@ -29,11 +29,12 @@ schema (@13c0c31) or of llama.cpp (master `a4e4ef8d00`) that the design review r
 
 Not in v0 (a caller that asks gets a refusal by name): MCP as a server, and the MCP servers an ACP client hands over
 (§11.3; the MCP client of the config file's servers is built, `docs/mcp.md`); an OS sandbox (v0 has an approval hook and
-a work-folder limit, and where a command runs is a seat, §7.4); images and audio (bloomery refuses to save a state that
-holds an image, `docs/serving.md:991-992`, `:1014-1015`, and a resume needs the save); parallel branches from one prefix
-(§14, ask 7); pins of branch points, a two-request constrained step per call, pin methods for clients and a
-text-protocol tool-call parser (§20); the Responses and Messages APIs, sub-agents, memory, skills, plugins, schedules;
-launching an engine (the host does that and hands tongs an endpoint).
+a work-folder limit, and where a command runs is a seat, §7.4); audio, and images a person attaches or a screenshot tool
+takes (the agent reads image files with `read`, §3.4 and §4.2; bloomery refuses to save a state that holds an image,
+`docs/serving.md:991-992`, `:1014-1015`, and a resume needs the save); parallel branches from one prefix (§14, ask 7);
+pins of branch points, a two-request constrained step per call, pin methods for clients and a text-protocol tool-call
+parser (§20); the Responses and Messages APIs, sub-agents, memory, skills, plugins, schedules; launching an engine (the
+host does that and hands tongs an endpoint).
 
 ## 2. Vocabulary
 
@@ -69,12 +70,12 @@ are never on a path, so no branch reaches one.
 | kind | class | holds |
 |---|---|---|
 | `header` | path | system text; tool specs and render settings as the bytes sent; the wire profile; `why`; for `why: compaction` the summary, `tail_start`, the instruction sent and that request's usage (§8); on the session's first header, the work `folder` it was started in |
-| `user` | path | text parts; `origin`: typed, attachment, note |
+| `user` | path | text parts; `origin`: typed, attachment, note; an attachment may hold one `image` (below) |
 | `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; floor and verdict |
 | `command` | path | a command a person ran themselves with `!` in the chat: the line, how it ended (`exited` with a code, `signaled`, `timed_out`, `cancelled`) and the output as the `shell` tool bounded it; the next request carries it as a user-side note before the prompt, the output enclosed between two lines the note owns (it is no call and no `tool` entry) |
 | `cut` | path | an answer the person stopped with `Esc`, carried into their next message: the text and reasoning that arrived exactly as they arrived, no calls, `partial`, the entry of the `partial` it repeats, and `calls`, how many tool calls the stopped answer had begun. Written by the next `prompt`, before its `user` entry, only when the journal's last entry that is not a side entry is that `partial` (cancelled, with non-blank text, hanging off the path's tip); the next request carries it as an assistant message and a user-side note of the person's own (§3.4). It is a copy, so the `partial` stays where it was and `resume_run` still repeats the stopped request |
 | `engine` | side | the engine the session runs on from here: its name in the config file (or `addressed` for a chat started with an address alone) and its `EngineId`; written by `/model NAME` and before the first request a chat sends in a session whose last entry says another engine; the last one in journal order is where the session was left, and the requests after it go to that engine (the header's wire profile is not changed) |
-| `tool` | path | a call id and one of: output and exit status; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
+| `tool` | path | a call id and one of: output, exit status and the output's `images`; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
 | `partial` | off-path | a cancelled or cut answer: the request digest, what arrived, why it ended; the next `prompt` copies a cancelled one that has text into a `cut` entry (above) |
 | `refused` | off-path | an answer tongs could not use (an unreadable call), with the engine's error as sent |
 | `job`, `item` | off-path | a job's spec and base digest; one item's key, text, answer, scores and outcome (M3; not built: a reserved kind no build writes) |
@@ -100,6 +101,40 @@ is one function (`Folder::standing`) over the recorded text and the first root o
 no disk, so a folder that is gone is simply another one. `tongs chat -c` and the chat's own list offer only the
 sessions of this folder, `tongs chat --session ID` asks for `--here` to open another's, and `tongs sessions` shows each
 session's folder.
+
+**Images.** A tool's output may carry images, and an attachment one. An entry records an image as a hash, never as
+bytes: `{"label", "sha256", "media", "bytes", "width", "height"}` for a tool's (the `label` is the text the model reads
+before the picture, stored as the tool wrote it and never made when a request is rendered), `sha256`, `media`, `bytes`,
+`width`, `height` for a user entry's `image`. Both are top-level fields of their entries, so a build that predates them
+refuses the line by name (`unknown_field`, upgrade tongs), and a line with none is written as before. The bytes are a blob
+file of the session (§3.5). Only `png` and `jpeg` are sent, within 2048 px a side and 3 932 160 bytes (5 MiB of base64,
+derived: a 4-character group holds three bytes), and only a whole file: a png must end with its `IEND` chunk (nothing
+follows it, PNG 3rd edition §15.3.1) and a jpeg must have its `FF D9` end-of-image marker, so a screenshot half written
+when the call read it is not sent (`image_not_whole`, which names which). A jpeg may have more bytes after its marker (a
+multi-picture or motion-photo file; ITU T.81 asks only that the image end with the marker), and the bytes sent are the
+file as it is, none cut, so the whole file counts against the size bound; the bounds are judged first, so a file over them
+says `image_too_large` whatever its end. A format is named by its structure, not by two letters: `BM`, `GIF89a` and `RIFF`
+alone do not make a bitmap, gif or webp (the evidence each needs is the table in `image/header.rs`), so a text file that
+starts with them is read as text. Structure is evidence too, not proof (`GIF89a format, ...` is text that passes the gif
+table): within the read limit a file whose head names a format tongs does not send goes to the text path first, which reads
+it when it is text and names the format when it is not, and over the read limit the head names the format only when the
+first 1 MiB is not text either (a text file over the limit is `file_too_large`, whatever it starts with). The `read` tool refuses another format or a larger file by name
+(`unsupported_image_format`, `image_too_large`), whatever the file's size: the size is taken from the file system first,
+and an image over the read limit (8 MiB) is refused from its first 1 MiB (`HEAD_BYTES`: the start-of-image marker, fifteen
+segments of at most 65 537 bytes each and the 9 bytes of the frame header make 983 066 bytes, a sixteenth would not fit)
+and not read whole. The refusal is the call's result. A host with no blob store gets the tool result `no_blob_store`, and the run goes on.
+A request carries at most 20 images (`IMAGES_PER_REQUEST`, whatever else is configured, each time a file is read counting
+once): the call whose images would take it over is answered `too_many_images`, none of them is kept, and the result says
+what can succeed: a compaction keeps the last turn whole, so it frees only the images of earlier turns, and right after
+twenty reads in one turn `/compact` answers `nothing_to_compact`; the result says to send one more message and then run
+`/compact`, or to branch back before an earlier image, and read again. A path that holds an image whose blob is missing,
+damaged, not loaded or over the bound below is refused when a request for it is built (`image_unavailable`, naming the image
+and why: `missing` is a blob the store looked for and did not find, `not_loaded` one this process has not read or has let
+go); the session stays open and a branch from before the image sends. A path over the bound cannot be compacted either (a
+compaction renders what it summarizes, and cannot render images that are not held), so for that case the advice is to branch
+from before the entry or to start a new session. An engine that takes no images is not sent a path that holds
+one (`images_need_sight`, §4.2): the refusal comes before anything is written or sent and names the entry at which the first
+image joins, so a branch before it can go on.
 
 ### 3.2 Identity
 
@@ -131,7 +166,7 @@ session's folder.
   base and the item's text.
 - **Repair**, at `open_session` and at the next call of a session whose run future was dropped (§6.2): (1) a last line
   without its newline is cut, with a `journal_repaired { bytes }` event: the only write that is not an append, and
-  idempotent; (2) a call on the path with no `tool` entry gets one, synced: `interrupted` if a `started` entry names it,
+  idempotent; and a blob no line names is removed and counted (`blobs_removed`, §3.1, §3.5); (2) a call on the path with no `tool` entry gets one, synced: `interrupted` if a `started` entry names it,
   else `not_run`; (3) a path that ends in a `user` or `tool` entry stays so, for `resume_run` (§6.1).
 
 ### 3.4 The projection and the wire profile
@@ -164,6 +199,36 @@ journal keeps it.
   calls with no text); `reasoning_content` (when non-empty); `tool_calls` (when non-empty: `id`, `type`, `function`
   {`name`, `arguments`}); `tool_call_id`. A message's bytes are made once, when the entry that closes it is written,
   and kept with the session; a user message that can still grow is made at send time.
+- **Images ride in a user message, after the turn's tool messages** (the OpenAI wire has no image in a `tool` message, and
+  bloomery refuses an image in any role but `user`): a tool entry's message is its text alone; the images of the calls of
+  one turn follow the last of that turn's tool messages as one user message, each as its label (a `text` part) and then
+  `{"type":"image_url","image_url":{"url":"data:<media>;base64,…"}}`, in the order of the calls; no `detail` is sent
+  (vLLM ignores it). A user message with an image is a `content` array, and one with none stays a string, so a path with no
+  image sends the bytes it always did. A closed message keeps the base64 of its images with the rest of its bytes (a path's
+  images cost 7/3 of their file bytes in memory: the blob once, and its base64, 4/3 of it, once more, [d]: at the bound, 78 643 200 B
+  of blobs and up to 104 857 600 B of base64 in the closed messages, 183 500 800 B together); only the trailing open
+  run is made when a request is serialized. The SHA-256 in
+  an entry is a file name: it is not in the prefix chain, which covers the bytes sent. A session read back from its files
+  sends the same bytes and its recorded digests hold (`tests/images.rs`, `tests/vision.rs`).
+- **An image is read from its blob when the path that holds it is projected**, with its hash checked against its name, once
+  for a process, and only the images a request renders: those of the entries from the last compaction's kept tail onward
+  (the ones before the cut stay in their files). The bytes held (`HELD_BYTES`, 78 643 200 B, derived: 20 images
+  of the largest size) are the bound of one request's images, and come back to it when a line that adds an image or moves
+  the head is appended or the journal settles, at which the images of other branches are let go, oldest first, and read
+  again when asked for, and when a move of the head is refused (`Journal::release_refused_move`). Between those more is
+  held [d]. A head move's load keeps the images of the path being moved to and of the active one, each at most the
+  bound: 157 286 400 B (2 ×) until its line is appended; when the move is refused, the head not having moved and nothing
+  written, what it read is let go at once, oldest first, down to the bound. The images a call returned are held
+  from their blobs' writes until its line is appended: at most the bound less what the request carries (the room check
+  counts the call's images together, before the first blob is written; the calls of one answer are answered one at a
+  time, each call's line appended before the next call's images are judged, and a head does not move while a run is on,
+  so every move has ended, made or refused, and left at most the bound held). So the most a session holds is 157 286 400 B,
+  twice the bound: the move's reading, or the request's own images and the pending call's, which are at most the bound less
+  what the request carries on top of at most the bound [d]. A move whose future is dropped between its reading and its
+  line, by a host that goes on with the session, is the one case this does not cover (the chat drops one only at quit,
+  where the process ends): what it read stays held until the next such line. A request whose images alone are over it is not
+  read at all: its path is refused by name (`image_unavailable`, `over_bound`) and not held over the bound. The count bound
+  above keeps a request made by this build under it, so that case is a session written under another bound.
 - **Reasoning is sent back as received** (D11): `reasoning_content` carries what the server sent and the template
   decides what it renders (bloomery hands the field to the template, `crates/serve/src/api.rs:12312-12318` [u]; a
   template may drop past runs' reasoning, §4.3). The rule is part of the wire profile, frozen for a series: a server
@@ -177,7 +242,7 @@ Beside the sessions the root holds `facts/` and `facts.lock`, the engines' measu
 take (§4.2); neither is a session, and a listing of sessions passes over both.
 
 A session is a directory under a root the host gives (the CLI's is §11.2): `journal.jsonl` and `lock`, an advisory lock
-held while the session is open. A process names itself once, at the top of its `main`, with a `Holder`: its pid and a
+held while the session is open, and `blobs/`, the images of the session (below). A process names itself once, at the top of its `main`, with a `Holder`: its pid and a
 random 128-bit token from the operating system (R18: the host reads them and hands the `Holder` to every `DirStore`).
 The lock file holds one line, `<pid> <token as 32 lowercase hex digits>` and a newline, the record of the holder that
 took the lock last, and it stays after the lock is let go. A refused open reads it (at most 45 bytes) and says
@@ -194,7 +259,16 @@ tell holders apart, and answers `locked` with no pid. A new session is written u
 place. The folder check of `--session` reads the journal's first line alone, at most 16 MiB: a first line past it is
 `first_line_too_long`, in every store (the format bounds no header; the bound is a design value, 16 MiB, the one the MCP
 reader puts on a message). A session holds no engine bytes: spilled states live in the engine's folder, named by `cache`
-entries. JSONL rather than SQLite: one file a session, readable with `grep`, append-only by construction, no migration
+entries. `blobs/<SHA-256 of the file, 64 lowercase hex digits>` holds an image's bytes, with no extension: the format is in
+the entry. A blob is written under a temporary name, synced and renamed into place, before the line that names it (a line
+that names a blob not written first is refused, `image_not_put`). A put returns only when the names it made are durable: the
+blob folder is synced, and so is the session's folder, which holds the blob folder's own entry; an intact blob of that hash
+is not written again, but both folders are synced then too, since the put that wrote it may not have got as far; a damaged
+one is replaced; a blob is read back only if its bytes hash to its name. The folder is mode
+0700 and a blob 0600 on Unix. A crash between the blob and the line leaves a blob no line names:
+the next open or settle removes it and counts it in `journal_repaired`'s `blobs_removed` (a repair that removed only blobs
+is not clean: the host is told). A reader that is not the session's (`tongs sessions`, the viewer) reads the lines and
+never the blobs. JSONL rather than SQLite: one file a session, readable with `grep`, append-only by construction, no migration
 (D10).
 
 ## 4. The engine contract (M0)
@@ -320,6 +394,24 @@ decides nothing about them.
 | `named`, `files` | fork (item and whole forms, from a parent); save and load, restored whole or by prefix | no; a 501 `cache_unsupported` tells; `prefix_reuse` is only in a load's answer (`docs/serving.md:853-856`) |
 | `budget` | limit, used and pinned bytes | yes: `GET /cache` `ram` |
 | `render_probe` | `/apply-template` with `return_prompt_ids` | yes (`docs/serving.md:1605-1608`) |
+
+**Sight.** Whether an engine takes images is decided once, when a session starts or opens on it, from two inputs: the
+`vision` key of the engine in the config file (optional) and what the server declares (`/props` `modalities.vision`, which
+bloomery and llama-server serve). The truth table is one total match (`Sight::decide`): a configured `false` is blind;
+a server that declares `false` is blind even when the file says `true` (the server knows); a declaration of `true`, or a
+configured `true` when nothing is declared, sees; neither is *unknown*, which sends no image and says how to set the key.
+`read` of an image file (`png`, `jpeg`) shows it to an engine that sees; to one that does not it answers `cannot_see`
+with the file's name, format, size in pixels and bytes, and where the verdict came from. The list of tools and the
+description of `read` do not change with the sight: they are part of the prefix. An engine believed to see that refuses a
+request that carries images fails the run `image_refused`, with the server's message as it came, only when the server's
+words say it takes no image input, on a 400 or a 500 (the phrases of the servers whose text was read, `engine/image_words.rs`,
+each with its source and the status the server answers it with: bloomery 400, llama-server 500, measured on build 12774 on
+2026-12-11); any other 400 keeps its own class and text, and one hint follows it on the same line, or on a line of its own
+when the server's message has a newline (`if this engine takes no images, set vision = false`); a 500 of other words is the
+engine's failure with no hint. In both the person sets `vision = false` and branches before the call that made the pictures. The context meter counts an image only as the engine
+does: the status line says `+N images (counted by the engine)` until a reply reports a count, and the chat compacts on its
+own at 20 images on the path (the bound Anthropic documents for a request; a design value, not measured here) by the same
+policy that reads the prompt's share.
 
 Whether a credential may use the cache routes is not a fact of the EngineId: bloomery asks for `admin` scope, or no key
 and a loopback peer (`docs/serving.md:706`, `:957-962`). A 401 or 403 there stops the cache routes for that Locator.
@@ -867,13 +959,20 @@ crush (FSL-1.1-MIT) is a reference for feel only: no code is taken from it.
   `nothing_to_resume`: send a prompt.
   `context_full`: compact, or branch earlier. `not_a_branch_point`: §6.1's kinds. `outside_work_folder`,
   `not_granted`: grant the folder. `unreadable`: try another model. `live_gate_closed`: §15.4.
-  `no_state_dir`: pass `--state-dir`.
+  `no_state_dir`: pass `--state-dir`. `cannot_see`, `unsupported_image_format`, `image_too_large`, `image_header_damaged`,
+  `image_not_whole`, `no_blob_store`, `too_many_images`: the result of a `read` that cannot show or keep its image (§4.2).
+  `images_need_sight`: the path holds images and the engine takes none: switch back or branch before the first.
+  `image_refused`: the server said in its own words that it takes no images, on a 400 or a 500 (§4.2; any other 400 keeps
+  its class and text, and gains one hint, and a 500 of other words is the engine's failure). `image_unavailable`: a blob
+  cannot be had for a request: `missing` (the store looked and found none), `damaged`, `not_loaded` (this process has not
+  read it, or has let it go) or `over_bound` (§3.1).
 - **The events**, one enum: the waits above; `run_started`, `text_delta`, `thought_delta`, `turn_ended { usage, floor,
   verdict }`, `run_ended { stop }`, `run_failed { error }`; `call_planned`, `slip`, `repeat_blocked`; `fast_path_refused
   { action, name, fallback }`; `pinned`, `pin_refused`, `evicted`, `spilled`, `restored`, `budget`; `job_progress`,
-  `item_done`; `journal_repaired { bytes }`, `lagged { dropped }`. Not built: `restoring`, `fast_path_refused`,
-  `pinned`, `pin_refused`, `evicted`, `spilled`, `restored`, `budget`, `job_progress` and `item_done`. `tongs run
-  --help` prints the kinds that are, with their fields.
+  `item_done`; `journal_repaired { bytes, blobs_removed }`, `lagged { dropped }`; a `call_finished` that returned images
+  lists them (format, size in pixels, bytes of the file) and never their content. Not built: `restoring`,
+  `fast_path_refused`, `pinned`, `pin_refused`, `evicted`, `spilled`, `restored`, `budget`, `job_progress` and
+  `item_done`. `tongs run --help` prints the kinds that are, with their fields.
 
 ## 13. What moves out of the desktop app
 

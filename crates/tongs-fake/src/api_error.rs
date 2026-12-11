@@ -36,6 +36,17 @@ impl ApiError {
         )
     }
 
+    /// 500: the server threw while it read the request. `llama-server` answers an image part it has no projector for so
+    /// [m: build 12774, 2026-12-11]: type `server_error`, code 500.
+    pub(crate) fn server_error(message: &str) -> Self {
+        Self::named(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            ErrorCode::Number(StatusCode::INTERNAL_SERVER_ERROR.as_u16()),
+            message.to_owned(),
+        )
+    }
+
     /// 404: no route at this path.
     pub(crate) fn not_found(path: &str) -> Self {
         Self::named(
@@ -244,6 +255,25 @@ mod tests {
             body,
             json!({"error": {"code": 400, "message": "no", "param": "messages", "type": "invalid_request_error"}}),
             "the captured shape of 40-bad-messages: a numeric code, a type, the field"
+        );
+    }
+
+    #[test]
+    fn the_refusal_of_images_llama_server_makes_is_its_measured_body_byte_for_byte() {
+        let refusal = ApiError::server_error(
+            "image input is not supported - hint: if this is unexpected, you may need to provide the mmproj",
+        );
+        assert_eq!(
+            refusal.status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "llama-server answers a text-only model's image with 500, not 400"
+        );
+        // Captured 2026-12-11 from llama-server 1.1.0 (build 12774, commit 171527522) on a text-only model.
+        let measured = r#"{"error":{"code":500,"message":"image input is not supported - hint: if this is unexpected, you may need to provide the mmproj","type":"server_error"}}"#;
+        assert_eq!(
+            String::from_utf8_lossy(&refusal.body(ParamField::Never)),
+            measured,
+            "the body the real server sent: a number code, the type server_error, no param"
         );
     }
 }

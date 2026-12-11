@@ -676,9 +676,13 @@ impl Afloat<'_> {
         let engine_id = engine.id().clone();
         // Read once, at the connect that made `engine`: what the server declared of its window.
         let window = Window::settle(self.engaged.basis.settings.context, engine.context_window());
-        let (harness, store, names, asks, mode) = harness_of(
+        let served = Served {
             engine,
-            self.engaged.basis.facts.clone(),
+            facts: self.engaged.basis.facts.clone(),
+            vision: self.engaged.basis.settings.vision,
+        };
+        let (harness, store, names, asks, mode) = harness_of(
+            served,
             &self.journal,
             self.holder,
             self.args.no_tools,
@@ -813,6 +817,16 @@ fn editing_of(env: Env<'_>, state: &Path, holder: Holder) -> editor::Editing {
     editing
 }
 
+/// What serves a session: the connected engine, its facts, and whether the config says it takes images.
+pub(crate) struct Served {
+    /// The connected engine.
+    pub(crate) engine: OpenAi,
+    /// What is known of it.
+    pub(crate) facts: EngineFacts,
+    /// The engine's `vision` in the config file, where it says one.
+    pub(crate) vision: Option<bool>,
+}
+
 /// What the chat's tools are given besides their registry: the `shell` tool's configuration, whether mode `all` can be
 /// chosen, the config file's rules, and the places a write asks about whatever the mode and the rules say.
 pub(crate) struct Tools {
@@ -859,29 +873,57 @@ type Made = (
     Option<Arc<ModeSeat>>,
 );
 
+/// The harness every command that runs a session on an engine starts from, and the store it keeps the session in: one
+/// directory holds the journals, the facts an engine's probe recorded and the images of a session (a blob file each,
+/// beside its journal, whether or not the engine takes them: the session's sight decides what is sent, and the blobs are
+/// what a reopened session sends again), and the engine comes with its facts and whether the config says it takes
+/// images. The chat adds its tools and a person to ask, `tongs run PROMPT` its tools and none to ask, and each its own
+/// limits; this is the one place that says what an engine's session is made of.
+///
+/// # Errors
+///
+/// [`Failure::Ids`] when the ids cannot be seeded.
+pub(crate) fn engine_harness(
+    served: Served,
+    journal: &Path,
+    holder: Holder,
+) -> Result<(HarnessConfig, Arc<DirStore>), Failure> {
+    let Served {
+        engine,
+        facts,
+        vision,
+    } = served;
+    let engine_id = engine.id().clone();
+    let store = Arc::new(DirStore::new(journal, holder));
+    let ids = RandomIds::new().map_err(Failure::Ids)?;
+    let mut config = HarnessConfig::new(Arc::clone(&store) as _, Arc::new(ids))
+        .engine(Arc::new(engine))
+        .facts(engine_id.clone(), facts)
+        .fact_store(Arc::clone(&store) as _)
+        .blob_store(Arc::clone(&store) as _);
+    if let Some(vision) = vision {
+        config = config.vision(engine_id, vision);
+    }
+    Ok((config, store))
+}
+
 /// The harness the chat's sessions are made on: the engine and its facts, the tools (the built-in ones and the MCP
-/// servers', unless `--no-tools`), and the store the journals are in.
+/// servers', unless `--no-tools`), the store the journals and the images are in, and whether the config says the engine
+/// takes images.
 ///
 /// # Errors
 ///
 /// [`Failure::Ids`], [`Failure::Tools`] or [`Failure::Config`] for what cannot be made.
 fn harness_of(
-    engine: OpenAi,
-    facts: EngineFacts,
+    served: Served,
     journal: &Path,
     holder: Holder,
     no_tools: bool,
     tools: Tools,
     servers: &Servers,
 ) -> Result<Made, Failure> {
-    let engine_id = engine.id().clone();
-    let store = Arc::new(DirStore::new(journal, holder));
-    let ids = RandomIds::new().map_err(Failure::Ids)?;
+    let (harness, store) = engine_harness(served, journal, holder)?;
     let (asks_sent, asks) = mpsc::channel(ASKS);
-    let harness = HarnessConfig::new(Arc::clone(&store) as _, Arc::new(ids))
-        .engine(Arc::new(engine))
-        .facts(engine_id, facts)
-        .fact_store(Arc::clone(&store) as _);
     let (harness, names, mode) = if no_tools {
         (harness, Vec::new(), None)
     } else {

@@ -1225,6 +1225,7 @@ key_env_status -
 context -
 compact_at 75
 reasoning send
+vision -
 theme dark
 reduced_motion false
 reduced_motion_source -

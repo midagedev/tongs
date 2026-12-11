@@ -47,6 +47,7 @@ fn request(system: &str, user: &str, model: &str) -> Res<ChatRequest> {
         body: EntryBody::User(UserEntry {
             text: user.to_owned(),
             origin: Origin::Typed,
+            image: None,
         }),
     };
     let projection = Projection::new(vec![Arc::new(header), Arc::new(message)])?;

@@ -116,6 +116,9 @@ pub(crate) struct Refreshed {
     pub(crate) title: String,
     /// The last request's prompt on the active path, as the engine counted it ([`last_prompt`]); `None` where none did.
     pub(crate) used: Option<Tokens>,
+    /// The images the next request on the active path carries, and how many of them no counted answer follows
+    /// ([`path_images`]).
+    pub(crate) images: PathImages,
 }
 
 /// A refresh's result from the tree read and its prices, both of one snapshot (pure; the runtime works it out off the
@@ -134,6 +137,127 @@ pub(crate) fn refreshed(
         card: card.then(|| resume_card(view, prices)),
         title: view.card().title.clone(),
         used: last_prompt(&view.tree().path()).map(|tokens| Tokens(tokens.get())),
+        images: path_images(&view.tree().path()),
+    }
+}
+
+/// The images on a path, for the meter and the policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PathImages {
+    /// The images the next request carries: those of the entries it sends (the kept turn and what follows the last
+    /// compaction, or the whole path with none).
+    pub(crate) sent: usize,
+    /// Of those, the ones after the last answer that reported a count: the engine has not counted their tokens yet.
+    pub(crate) uncounted: usize,
+}
+
+impl PathImages {
+    /// The tally after `added` more images were returned by a call of the run on screen: the request that follows
+    /// carries them, and no count holds them.
+    pub(crate) const fn grown(self, added: usize) -> Self {
+        Self {
+            sent: self.sent.saturating_add(added),
+            uncounted: self.uncounted.saturating_add(added),
+        }
+    }
+
+    /// The tally once a request's answer reported its count: it held every image sent before it.
+    pub(crate) const fn counted(self) -> Self {
+        Self {
+            sent: self.sent,
+            uncounted: 0,
+        }
+    }
+}
+
+/// How many images a `user` or `tool` entry holds.
+fn images_of(entry: &Entry) -> usize {
+    match &entry.body {
+        EntryBody::User(user) => usize::from(user.image.is_some()),
+        EntryBody::Tool(tool) => tool.result.images().len(),
+        EntryBody::Header(_)
+        | EntryBody::Assistant(_)
+        | EntryBody::Command(_)
+        | EntryBody::Cut(_)
+        | EntryBody::Partial(_)
+        | EntryBody::Refused(_)
+        | EntryBody::Head(_)
+        | EntryBody::Started(_)
+        | EntryBody::Fact(_)
+        | EntryBody::Engine(_)
+        | EntryBody::Policy(_) => 0,
+    }
+}
+
+/// The images of the request a path sends next: those of the entries the projection sends (from the kept turn of the
+/// last compaction, or all), and of them the ones no answer that reported a count follows. Pure, from the path alone.
+pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
+    // The entries a request carries: with a compaction, from the first of its kept turn to the end (the entries between the
+    // kept turn and the header are sent, the header stands for the rest).
+    let sent_from = path
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(at, entry)| match &entry.body {
+            EntryBody::Header(header) => match &header.why {
+                Why::Compaction(compaction) => path
+                    .iter()
+                    .position(|kept| kept.id == compaction.tail_start)
+                    .or(Some(at)),
+                Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
+            },
+            EntryBody::User(_)
+            | EntryBody::Assistant(_)
+            | EntryBody::Tool(_)
+            | EntryBody::Command(_)
+            | EntryBody::Cut(_)
+            | EntryBody::Partial(_)
+            | EntryBody::Refused(_)
+            | EntryBody::Head(_)
+            | EntryBody::Started(_)
+            | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
+            | EntryBody::Policy(_) => None,
+        })
+        .unwrap_or(0);
+    let sent: usize = path
+        .iter()
+        .skip(sent_from)
+        .map(|entry| images_of(entry))
+        .sum();
+    // Walking back from the tip, the images stand uncounted until an answer that reported a count: it held every image
+    // before it. With none before the last compaction's header (or the path's start), no request has counted what is
+    // sent now, so all of it stands uncounted.
+    let mut after = 0;
+    let mut counted = false;
+    for entry in path.iter().rev() {
+        let stop = match &entry.body {
+            EntryBody::Assistant(answer) => {
+                matches!(answer.usage.reused, Reused::Reported { .. })
+            }
+            EntryBody::Header(header) => matches!(header.why, Why::Compaction(_)),
+            EntryBody::User(_)
+            | EntryBody::Tool(_)
+            | EntryBody::Command(_)
+            | EntryBody::Cut(_)
+            | EntryBody::Partial(_)
+            | EntryBody::Refused(_)
+            | EntryBody::Head(_)
+            | EntryBody::Started(_)
+            | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
+            | EntryBody::Policy(_) => false,
+        };
+        if stop {
+            counted = matches!(entry.body, EntryBody::Assistant(_));
+            break;
+        }
+        after += images_of(entry);
+    }
+    let uncounted = if counted { after } else { sent };
+    PathImages {
+        sent,
+        uncounted: uncounted.min(sent),
     }
 }
 
@@ -168,7 +292,7 @@ pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<CoreTokens> {
 
 /// The UI's price of a move: what it reads again at most (all of the prompt with no floor), what the engine keeps (the
 /// floor, none with no floor), and the re-read in seconds when the engine's rate is a fact; unknown (`reread: None`) for
-/// a price the core does not know (`not_reported`, `unknown`).
+/// a price the core does not know (`not_reported`, `unknown`, `image_unavailable`).
 pub(crate) fn ui_price(price: &Price) -> TreePrice {
     let (reread, kept, time) = match price {
         Price::Floor {
@@ -178,7 +302,9 @@ pub(crate) fn ui_price(price: &Price) -> TreePrice {
             ..
         } => (Some(*reread), Some(*floor), *time),
         Price::NoFloor { prompt, time } => (Some(*prompt), Some(CoreTokens::new(0)), *time),
-        Price::NotReported | Price::Unknown { .. } => (None, None, None),
+        Price::NotReported | Price::Unknown { .. } | Price::ImageUnavailable { .. } => {
+            (None, None, None)
+        }
     };
     TreePrice {
         reread: reread.map(|tokens| Tokens(tokens.get())),
@@ -193,7 +319,10 @@ pub(crate) fn ui_price(price: &Price) -> TreePrice {
 pub(crate) const fn elsewhere(price: Price) -> Price {
     match price {
         Price::Floor { prompt, .. } => Price::NoFloor { prompt, time: None },
-        Price::NoFloor { .. } | Price::NotReported | Price::Unknown { .. } => price,
+        Price::NoFloor { .. }
+        | Price::NotReported
+        | Price::Unknown { .. }
+        | Price::ImageUnavailable { .. } => price,
     }
 }
 
@@ -241,7 +370,7 @@ pub(crate) fn kept(price: &Price) -> Option<Tokens> {
     match price {
         Price::Floor { floor, .. } => Some(Tokens(floor.get())),
         Price::NoFloor { .. } => Some(Tokens(0)),
-        Price::NotReported | Price::Unknown { .. } => None,
+        Price::NotReported | Price::Unknown { .. } | Price::ImageUnavailable { .. } => None,
     }
 }
 

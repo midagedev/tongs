@@ -104,6 +104,13 @@ The server's address is `--endpoint`, `$TONGS_ENDPOINT`, or the `endpoint` of an
 - **`tongs chat`**: a terminal chat with tools in the work folder (`read`, `list`, `grep`, `edit`, `write`, `move`,
   `shell`) against any OpenAI-compatible `/v1/chat/completions` server. It draws inline, so the conversation stays in
   your scrollback.
+- **The model sees the picture it reads.** `read` of a `png` or `jpeg` file (within 2048 px a side and about 3.75 MiB) shows
+  it to an engine that takes images, so a model that has `shell` write `shot.png` and then reads it sees the shot in its
+  next request. An engine takes images when its `vision` key in the config file says so or its server declares it
+  (`/props` `modalities.vision`); an engine that does not, or that nothing says anything of, is told why by name
+  (`cannot_see`) and gets no image. Other formats and larger files are refused by name. The card of such a read shows the
+  file, the format, the size in pixels and the size of the file on one line, and no picture; the session keeps the bytes
+  in `blobs/` beside its journal. There is no paste or attach yet.
 - **The terminal is yours again when the chat ends.** The chat takes it in one place and gives it back at the end, on
   a signal, and on a panic (before the panic's message prints, so it is readable). A `kill -9`, an abort or a stop
   sent from outside gives no program the chance to undo what it set, and leaves the terminal in the chat's modes
@@ -485,6 +492,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `context` | the server's context window in tokens (1 to 1000000000), for `tongs chat` and `tongs run PROMPT` |
 | `compact_at` | percent of `context` (1 to 99) or `"off"`: when the chat compacts by itself, and a `tongs run PROMPT` after its answer; 75 if absent |
 | `reasoning` | `send` (the default) or `drop`: whether the model's reasoning text goes back to the server, for sessions started on this engine |
+| `vision` | `true` or `false`: whether the engine takes images; `false` is final, `true` is believed unless the server declares it takes none (`/props` `modalities.vision`), and with none written the server's declaration decides |
 
 ### Keys of an MCP server
 
@@ -528,6 +536,13 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 - **`reasoning`**, in an engine's entry, is `send` (the default) or `drop`: whether a model's reasoning text goes back to
   the server with the answer it came in, for sessions started on that engine. `drop` is for a server that refuses the
   field; a session keeps the rule it started with. Another word is refused by key path.
+- **`vision`**, in an engine's entry, is `true` or `false`: whether the engine takes images. `false` is final; `true` is
+  believed unless the server declares that it takes none at `/props` (`modalities.vision`), which it knows better; with
+  none written, the server's declaration decides, and with neither no image is sent and `read` says how to set the key.
+  A server that is believed to take images and says in its own words that it takes none fails the run `image_refused` with
+  that message (any other 400 keeps its own error and gains one hint); set `vision = false` for that engine and
+  branch before the call that made the picture. `tongs config` prints the value as
+  `vision`, `-` when none is written.
 - **No secret in the file.** `key_env` names the environment variable that holds the key. An MCP server's `env` is
   written in the file as values: tongs has no form yet that takes a server's variable from your environment by name,
   so a secret a server needs is in the file in plain text if you put it there, which is your choice until there is

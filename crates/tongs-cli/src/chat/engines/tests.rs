@@ -4,6 +4,7 @@ use tongs_core::engine::CancellationToken;
 use tongs_core::engine::openai::Endpoint;
 use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::run::{HarnessConfig, SessionSpec, UserInput};
+use tongs_core::sight::Sight;
 use tongs_core::store::Store;
 use tongs_core::store::{DirStore, Holder};
 use tongs_fake::{FakeServer, Profile, Reply};
@@ -614,6 +615,42 @@ async fn a_move_to_a_name_the_chat_holds_no_engine_for_is_refused_by_name_and_th
         refusal.text().contains("the chat stays on first"),
         "{}",
         refusal.text()
+    );
+}
+
+/// A move onto an engine whose entry in the file says `vision` takes that word, as a session that started on the engine
+/// does: the sight is decided from the file's word and the server's declaration, and a server that declares nothing
+/// leaves the file's word alone. The first engine says nothing, so a session on it knows nothing of its sight.
+#[tokio::test]
+async fn a_move_onto_an_engine_the_file_says_takes_images_gives_the_session_that_sight() {
+    let (harness, session, _one, dir) = session_on_a_fake().await;
+    let two = second_server("m-two").await;
+    let file = dir.write(
+        "vision.json",
+        format!(
+            r#"{{"default": "first", "engines": {{"first": {{"endpoint": "http://unused.test"}}, "second": {{"endpoint": "{}", "vision": true}}}}}}"#,
+            two.url()
+        ),
+    );
+    assert_eq!(
+        session.sight().expect("a sight"),
+        Sight::Unknown,
+        "on the first engine: the file and the server say nothing"
+    );
+    let held = held_of("chat", &file);
+    let moved = switch(
+        &held,
+        &harness,
+        &session,
+        "second",
+        "first",
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(matches!(moved, Connected::Moved(_)), "{moved:?}");
+    assert!(
+        session.sight().expect("a sight").sees().is_some(),
+        "on the second engine the file's `vision: true` is the session's sight"
     );
 }
 

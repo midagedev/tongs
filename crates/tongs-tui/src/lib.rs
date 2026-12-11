@@ -131,7 +131,7 @@ pub use esc::{Keys, Newline, Surface, copy_to_clipboard, fresh_line, scrub, setu
 pub use event::{
     Ask, Cut, Edited, Engine, FileListing, Held, KeptTurn, LeftOut, McpCard, McpListing, McpState,
     Mono, MoveKind, NodeId, Price, SessionCard, SessionId, ShellEnd, SkippedTool, Stop, Tokens,
-    ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
+    ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiImage, UiVerdict, WaitKind,
 };
 pub use log::{LogError, decode, encode};
 pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg, Notice, Notify};

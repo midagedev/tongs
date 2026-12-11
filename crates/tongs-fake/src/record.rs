@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use hyper::StatusCode;
 
+use crate::image::SeenImage;
 use crate::units::Tokens;
 
 /// What the fake saw of one request and how it answered.
@@ -25,6 +26,9 @@ pub struct RecordedRequest {
     pub prompt_tokens: Option<Tokens>,
     /// The prompt's tokens the server did not read again; `None` exactly when `prompt_tokens` is.
     pub cached_tokens: Option<Tokens>,
+    /// The images the request carried, in order, as the fake decoded them from their `data:` URLs; empty for a request
+    /// with none, and for one the fake refused before it read them.
+    pub images: Vec<SeenImage>,
     /// The bytes of the answer's body the fake handed to the connection, in order and without HTTP's framing: the
     /// server-sent events of a stream as far as they were sent, or the JSON body (half of it for a cut one). Empty
     /// while nothing is sent.

@@ -4,11 +4,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::{Durability, FactStore, Store, StoreError, StoreLock, first_line_within_bound};
+use super::{
+    BlobStore, Durability, FactStore, Put, Store, StoreError, StoreLock, first_line_within_bound,
+};
 use crate::BoxFuture;
 use crate::engine::EngineId;
 use crate::facts::EngineFacts;
 use crate::ids::SessionId;
+use crate::image::{BlobHash, CheckedImage, Unavailability};
 use crate::units::Bytes;
 
 /// Journals in memory, shared by every clone: a test holds one clone to read what a session wrote through another.
@@ -18,7 +21,13 @@ pub struct MemStore {
     sessions: Arc<Mutex<BTreeMap<SessionId, MemJournal>>>,
     /// Each engine's fact file, as written: the bytes `DirStore` would hold, so a read checks them as it does.
     facts: Arc<Mutex<BTreeMap<EngineId, Vec<u8>>>>,
+    /// Each session's blobs by hash, as written: the bytes `DirStore` would hold in its files, so a read checks them as
+    /// it does.
+    blobs: Arc<Mutex<BlobMap>>,
 }
+
+/// Blobs as written, by session and hash.
+type BlobMap = BTreeMap<(SessionId, BlobHash), Vec<u8>>;
 
 /// One session in memory.
 #[derive(Debug, Default)]
@@ -211,5 +220,88 @@ impl FactStore for MemStore {
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         self.plant_facts(engine, &facts.to_file(engine));
         Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+impl MemStore {
+    /// The blobs, recovering the map if a panicking test poisoned it (nothing here panics).
+    fn blob_map(&self) -> MutexGuard<'_, BlobMap> {
+        self.blobs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes `bytes` as session `session`'s blob `hash`, as they are and whether or not they hash to it: a test's
+    /// own damaged or foreign blob, read as `DirStore` reads one.
+    pub fn plant_blob(&self, session: SessionId, hash: BlobHash, bytes: &[u8]) {
+        self.blob_map().insert((session, hash), bytes.to_vec());
+    }
+}
+
+impl BlobStore for MemStore {
+    fn put_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        image: &'a CheckedImage,
+    ) -> BoxFuture<'a, Result<Put, StoreError>> {
+        Box::pin(async move {
+            if !self.sessions().contains_key(session) {
+                return Err(StoreError::NotFound { session: *session });
+            }
+            let hash = image.sha256();
+            let mut blobs = self.blob_map();
+            if blobs
+                .get(&(*session, hash))
+                .is_some_and(|held| BlobHash::of(held) == hash)
+            {
+                return Ok(Put::Existed);
+            }
+            blobs.insert((*session, hash), image.bytes().to_vec());
+            Ok(Put::Written)
+        })
+    }
+
+    fn read_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        hash: BlobHash,
+    ) -> BoxFuture<'a, Result<Vec<u8>, StoreError>> {
+        Box::pin(async move {
+            let unavailable = |why| StoreError::ImageUnavailable {
+                session: *session,
+                sha256: hash,
+                why,
+            };
+            match self.blob_map().get(&(*session, hash)) {
+                None => Err(unavailable(Unavailability::Missing)),
+                Some(held) if BlobHash::of(held) != hash => {
+                    Err(unavailable(Unavailability::Damaged))
+                }
+                Some(held) => Ok(held.clone()),
+            }
+        })
+    }
+
+    fn blobs<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<Vec<BlobHash>, StoreError>> {
+        Box::pin(async move {
+            Ok(self
+                .blob_map()
+                .keys()
+                .filter(|(owner, _)| owner == session)
+                .map(|(_, hash)| *hash)
+                .collect())
+        })
+    }
+
+    fn remove_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        hash: BlobHash,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.blob_map().remove(&(*session, hash));
+            Ok(())
+        })
     }
 }

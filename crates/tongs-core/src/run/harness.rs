@@ -1,5 +1,6 @@
 //! The harness: the host's seats, engines, facts and limits, and the sessions it makes and opens (design §6.1).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use super::error::{ConfigError, SessionError, SwitchError};
@@ -13,7 +14,8 @@ use crate::entry::{ApproverKind, EnvName, Folder, HeaderEntry, PolicyEvent, Why}
 use crate::facts::{EngineFacts, Facts};
 use crate::ids::{Ids, SessionId};
 use crate::journal::{Journal, JournalError};
-use crate::store::{FactStore, Store};
+use crate::sight::Sight;
+use crate::store::{BlobStore, FactStore, Store};
 use crate::tools::{
     AllPermit, ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, ModeSeat, Protected,
     Registry, Rules, ShellConfig, ToolCx, Toolbox,
@@ -118,6 +120,10 @@ pub struct HarnessConfig {
     facts: Facts,
     /// Where engines' facts are kept, when anywhere.
     fact_store: Option<Arc<dyn FactStore>>,
+    /// Where sessions' images are kept, when anywhere.
+    blobs: Option<Arc<dyn BlobStore>>,
+    /// What the host configured of each engine's taking images (`vision`), where it said anything.
+    vision: BTreeMap<EngineId, bool>,
     /// The run's limits.
     limits: Limits,
     /// The tools sessions may list, and how their calls are approved and run.
@@ -221,18 +227,20 @@ impl Toolset {
     }
 
     /// The context a call runs in over `work`: the executor, the file tools' limits and the shell's environment,
-    /// timeouts and output cap. A person's own command runs in the same one ([`super::Session::run_command`]).
+    /// timeouts and output cap. A person's own command runs in the same one ([`super::Session::run_command`]); it
+    /// returns no image, so the context's sight is the unknown one until [`ToolCx::with_sight`] sets the session's.
     pub(crate) fn cx(&self, work: WorkFolder) -> ToolCx {
         ToolCx::new(work, Arc::clone(&self.executor))
             .with_file_limits(self.files.clone())
             .with_shell(self.shell.clone())
     }
 
-    /// A toolbox of `registry` over `work`, with a fresh gate: no "always" answer yet.
-    pub(crate) fn toolbox(&self, registry: Registry, work: WorkFolder) -> Toolbox {
+    /// A toolbox of `registry` over `work`, with a fresh gate: no "always" answer yet, and the session's `sight` for the
+    /// tools that return images.
+    pub(crate) fn toolbox(&self, registry: Registry, work: WorkFolder, sight: Sight) -> Toolbox {
         Toolbox::new(
             registry,
-            self.cx(work),
+            self.cx(work).with_sight(sight),
             ApprovalGate::new(Arc::clone(&self.approver), self.policy)
                 .with_mode(Arc::clone(&self.mode))
                 .with_rules(Arc::clone(&self.rules))
@@ -297,6 +305,8 @@ impl HarnessConfig {
             engines: Vec::new(),
             facts: Facts::new(),
             fact_store: None,
+            blobs: None,
+            vision: BTreeMap::new(),
             limits: Limits::default(),
             tools: None,
         }
@@ -343,6 +353,25 @@ impl HarnessConfig {
     #[must_use]
     pub fn fact_store(mut self, store: Arc<dyn FactStore>) -> Self {
         self.fact_store = Some(store);
+        self
+    }
+
+    /// Sets where sessions keep the images their entries name (the vision design §b): one blob file per image, beside
+    /// the journal. With none, a session keeps no image: a tool that returns one is answered `no_blob_store`, and a
+    /// journal that names one opens with it unavailable.
+    #[must_use]
+    pub fn blob_store(mut self, store: Arc<dyn BlobStore>) -> Self {
+        self.blobs = Some(store);
+        self
+    }
+
+    /// Sets whether `engine` takes images, as the host's configuration says it (the CLI's `vision` key of an engine): a
+    /// session on it decides its [`crate::sight::Sight`] from this and from what the server declared
+    /// ([`Engine::declared_vision`]). An engine this is not called for has no configured say, and its sight is the
+    /// server's declaration, or [`crate::sight::Sight::Unknown`].
+    #[must_use]
+    pub fn vision(mut self, engine: EngineId, vision: bool) -> Self {
+        self.vision.insert(engine, vision);
         self
     }
 
@@ -497,8 +526,10 @@ impl Harness {
                     first,
                     all: config.engines,
                     facts: config.facts,
+                    vision: config.vision,
                 }),
                 fact_store: config.fact_store,
+                blobs: config.blobs,
                 limits: config.limits,
                 tools,
             }),
@@ -527,7 +558,8 @@ impl Harness {
         };
         let work = spec.work.unwrap_or_else(WorkFolder::none);
         let folder = Folder::started_in(&work);
-        let tools = SessionTools::listed(self.seats.tools.as_ref(), &spec.tools, work)?;
+        let sight = self.seats.sight_of(engine.as_ref());
+        let tools = SessionTools::listed(self.seats.tools.as_ref(), &spec.tools, work, sight)?;
         let header = HeaderEntry {
             system: spec.system,
             tools: tools.specs()?,
@@ -544,6 +576,7 @@ impl Harness {
             engine,
             fields,
             tools,
+            sight,
         )
         .await
     }
@@ -645,11 +678,14 @@ impl Harness {
         Ok(self.seats.facts_of(engine).await?)
     }
 
-    /// Adds `engine`, connected after the harness was made, with its configured `facts`. An engine already held under
-    /// the same [`EngineId`] is replaced (a new connection to the same server), with its facts. Nothing runs on it yet:
+    /// Adds `engine`, connected after the harness was made, with its configured `facts` and whether the host's
+    /// configuration says it takes images (`vision`, as [`HarnessConfig::vision`] says it for an engine the harness was
+    /// made with; `None` when the configuration says nothing, and the server's declaration decides alone). An engine
+    /// already held under the same [`EngineId`] is replaced (a new connection to the same server), with its facts and its
+    /// `vision`. Nothing runs on it yet:
     /// a session is moved onto it with [`Session::use_engine`], and sessions made or opened later take it as their
     /// default once [`Harness::make_default`] says so.
-    pub fn adopt(&self, engine: Arc<dyn Engine>, facts: EngineFacts) {
+    pub fn adopt(&self, engine: Arc<dyn Engine>, facts: EngineFacts, vision: Option<bool>) {
         let mut engines = self
             .seats
             .engines
@@ -658,7 +694,11 @@ impl Harness {
         let id = engine.id().clone();
         engines.all.retain(|held| held.id() != &id);
         engines.all.push(Arc::clone(&engine));
-        engines.facts.set(id, facts);
+        engines.facts.set(id.clone(), facts);
+        match vision {
+            Some(vision) => engines.vision.insert(id, vision),
+            None => engines.vision.remove(&id),
+        };
         // A default that was this engine's id is the replaced connection: it follows the new one.
         if engines.first.id() == engine.id() {
             engines.first = engine;
@@ -726,6 +766,15 @@ impl Seats {
             None => None,
         };
         Ok(stored.map_or_else(|| configured.clone(), |stored| configured.over(&stored)))
+    }
+
+    /// The sight of `engine`: the host's configured `vision` for it and what its server declared, decided as
+    /// [`Sight::decide`] does. Read when a session starts or opens on the engine.
+    pub(crate) fn sight_of(&self, engine: &dyn Engine) -> Sight {
+        Sight::decide(
+            self.engines().vision.get(engine.id()).copied(),
+            engine.declared_vision(),
+        )
     }
 
     /// The engine serving `id`.

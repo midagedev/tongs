@@ -11,6 +11,10 @@
 //! session. No command writes one today (`tongs probe`, which would, is not built). `DirStore` keeps them under the
 //! root's `facts` directory, which no session id names.
 //!
+//! And both keep the images of a session's entries ([`BlobStore`], the vision design §b): one blob file per image,
+//! named by the SHA-256 of its bytes, in the session's own `blobs` directory. A host that keeps no blobs implements
+//! only [`Store`], and its sessions hold no images.
+//!
 //! # Writes and drops
 //!
 //! Each method's future, dropped before it completes, may have done its write whole, torn (a crash mid-write) or not
@@ -34,6 +38,7 @@ use crate::BoxFuture;
 use crate::engine::EngineId;
 use crate::facts::{EngineFacts, FactFileError};
 use crate::ids::SessionId;
+use crate::image::{BlobHash, CheckedImage, Unavailability};
 use crate::units::Bytes;
 
 /// The most bytes of a journal's first line, its newline included, that a store reads: the header's bound.
@@ -100,6 +105,14 @@ pub enum StoreOp {
     ReadHistory,
     /// Appending to a project's prompt history.
     AppendHistory,
+    /// Writing an image's blob file.
+    PutBlob,
+    /// Reading an image's blob file.
+    ReadBlob,
+    /// Listing a session's blob files.
+    ListBlobs,
+    /// Removing an image's blob file.
+    RemoveBlob,
 }
 
 impl fmt::Display for StoreOp {
@@ -115,6 +128,10 @@ impl fmt::Display for StoreOp {
             Self::WriteFacts => "write the fact file",
             Self::ReadHistory => "read the prompt history",
             Self::AppendHistory => "append to the prompt history",
+            Self::PutBlob => "write the blob file in",
+            Self::ReadBlob => "read the blob file in",
+            Self::ListBlobs => "list the blob files in",
+            Self::RemoveBlob => "remove the blob file in",
         })
     }
 }
@@ -200,6 +217,19 @@ pub enum StoreError {
         /// Why.
         #[source]
         why: FactFileError,
+    },
+    /// An image's blob is not there, or is not what its name says: the bytes cannot be sent.
+    #[error(
+        "image_unavailable: session {session}'s image {sha256} is {why} — a path that holds it cannot be sent; {}",
+        why.next_step()
+    )]
+    ImageUnavailable {
+        /// The session.
+        session: SessionId,
+        /// The image's hash, the blob's name.
+        sha256: BlobHash,
+        /// Whether no bytes were found or the bytes found are not the hash's.
+        why: Unavailability,
     },
     /// File work runs on tokio's blocking pool, and the future was polled outside a tokio runtime.
     #[error(
@@ -358,5 +388,73 @@ pub trait FactStore: Send + Sync {
         &'a self,
         engine: &'a EngineId,
         facts: &'a EngineFacts,
+    ) -> BoxFuture<'a, Result<(), StoreError>>;
+}
+
+/// What [`BlobStore::put_blob`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Put {
+    /// The blob was written.
+    Written,
+    /// An intact blob of that hash was there, and nothing was rewritten.
+    Existed,
+}
+
+/// Where the images of a session's entries live (the vision design §b): one blob per image, named by the SHA-256 of
+/// its bytes. A sibling of [`Store`], so a host's own journal store need not keep images.
+///
+/// The order that makes a crash harmless is the caller's: the blob is written first and the journal line that names
+/// its hash after it, so a crash between the two leaves a blob no line names (the sweep at an open and at a
+/// settle removes it), never a line whose blob was never written.
+///
+/// # Cancel safety
+///
+/// Dropped, a write has put the blob whole or not at all (written under a temporary name, synced, renamed), and a
+/// removal has removed it or not. A read or a listing changes nothing.
+pub trait BlobStore: Send + Sync {
+    /// Writes `image`'s bytes as session `session`'s blob named by its hash: under a temporary name, synced, renamed
+    /// into place, the directory synced. A blob of that hash that is there and intact is not rewritten; one that is
+    /// there and damaged is replaced.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] when the session is not in the store; [`StoreError::Io`] when the disk refuses.
+    fn put_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        image: &'a CheckedImage,
+    ) -> BoxFuture<'a, Result<Put, StoreError>>;
+
+    /// The bytes of blob `hash`, after checking that they hash to it.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::ImageUnavailable`] with [`Unavailability::Missing`] when there is no such blob and with
+    /// [`Unavailability::Damaged`] when the bytes are not the hash's; [`StoreError::Io`].
+    fn read_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        hash: BlobHash,
+    ) -> BoxFuture<'a, Result<Vec<u8>, StoreError>>;
+
+    /// The hashes of every blob of session `session`, in hash order. A file whose name is not a hash is not a blob.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Io`].
+    fn blobs<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<Vec<BlobHash>, StoreError>>;
+
+    /// Removes blob `hash` of session `session`; a blob that is not there is already removed.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Io`].
+    fn remove_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        hash: BlobHash,
     ) -> BoxFuture<'a, Result<(), StoreError>>;
 }

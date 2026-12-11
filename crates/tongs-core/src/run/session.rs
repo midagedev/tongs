@@ -6,6 +6,7 @@
 //! private door, so nothing tries the state outside that order. Events go through the session's channel, which never
 //! waits.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::compact;
@@ -27,15 +28,16 @@ use crate::events::{Channel, Event, EventStream, Refusal, RunStart};
 use crate::facts::{EngineFacts, Facts};
 use crate::ids::{EntryId, Ids, SessionId};
 use crate::journal::{Journal, JournalError, Repair};
-use crate::projection::{Projection, ProjectionError};
-use crate::store::{Durability, FactStore, Store};
+use crate::projection::{PathImages, Projection, ProjectionError};
+use crate::sight::Sight;
+use crate::store::{BlobStore, Durability, FactStore, Store};
 use crate::tools::{ApprovalMode, Recorded, recorded_mode};
 use crate::tree::{Tree, TreeView};
 use crate::units::{Bytes, Tokens};
 use crate::wire::{RequestFields, Temperature};
 use crate::workfolder::WorkFolder;
 
-/// The engines a harness holds: the default, every one, and the configured facts of each. A harness is made with its
+/// The engines a harness holds: the default, every one, and the configured facts and `vision` of each. A harness is made with its
 /// engines, and a host that connects another later adopts it ([`super::Harness::adopt`]); the default is then that one.
 pub(crate) struct Engines {
     /// The default engine, also one of `all`: what a session made, or opened with no request of a held engine's, runs on.
@@ -44,6 +46,8 @@ pub(crate) struct Engines {
     pub(crate) all: Vec<Arc<dyn Engine>>,
     /// The configured facts.
     pub(crate) facts: Facts,
+    /// What the host configured of each engine's taking images (`vision`), where it said anything.
+    pub(crate) vision: BTreeMap<EngineId, bool>,
 }
 
 /// What every session of a harness uses.
@@ -60,6 +64,8 @@ pub(crate) struct Seats {
     pub(crate) engines: std::sync::RwLock<Engines>,
     /// Where engines' facts are kept, when anywhere.
     pub(crate) fact_store: Option<Arc<dyn FactStore>>,
+    /// Where sessions' images are kept, when anywhere.
+    pub(crate) blobs: Option<Arc<dyn BlobStore>>,
     /// The run's limits.
     pub(crate) limits: Limits,
     /// The tools sessions may list.
@@ -82,6 +88,9 @@ pub(crate) struct State {
     pub(crate) fields: RequestFields,
     /// The tools the session lists.
     pub(crate) tools: SessionTools,
+    /// Whether the engine takes images: decided when the session started or opened, from the host's configuration
+    /// and what the server declared.
+    pub(crate) sight: Sight,
     /// What the journal records of the mode the session was left in: kept here so a call's record of its mode is a
     /// comparison, not a scan of the tree. Read from the tree when the state is made or rebuilt, set when a mode is
     /// written.
@@ -96,8 +105,9 @@ impl State {
         fields: RequestFields,
         facts: EngineFacts,
         tools: SessionTools,
+        sight: Sight,
     ) -> Result<Self, JournalError> {
-        let projection = Projection::new(journal.tree().path())?;
+        let projection = Projection::open(journal.tree().path(), journal.tree().images())?;
         let requests = Requests::from_tree(journal.tree());
         let recorded = recorded_mode(journal.tree());
         Ok(Self {
@@ -108,6 +118,7 @@ impl State {
             facts,
             fields,
             tools,
+            sight,
             recorded,
         })
     }
@@ -125,7 +136,8 @@ impl State {
             .journal
             .settle(seats.clock.as_ref(), seats.ids.as_ref())
             .await?;
-        let projection = Projection::new(self.journal.tree().path())?;
+        let projection =
+            Projection::open(self.journal.tree().path(), self.journal.tree().images())?;
         self.rebuild(seats, projection);
         Ok(repair)
     }
@@ -140,6 +152,7 @@ impl State {
             seats.tools.as_ref(),
             self.journal.tree(),
             self.tools.work().clone(),
+            self.sight,
         );
     }
 
@@ -153,7 +166,33 @@ impl State {
         to: EntryId,
     ) -> Result<Arc<Entry>, JournalError> {
         let path = self.journal.tree().path_to(to).unwrap_or_default();
-        let projection = Projection::new(path)?;
+        let moved = self.write_head_move(seats, name, to, path).await;
+        let (entry, projection) = match moved {
+            Ok(done) => done,
+            Err(error) => {
+                // A move that is refused writes nothing, and the images it read stay held unless they are let go here:
+                // the active path's request keeps its own and the rest are trimmed to the bound, so a session never holds
+                // more than twice the bound (the PIN of `HELD_BYTES`).
+                self.journal.release_refused_move();
+                return Err(error);
+            }
+        };
+        self.rebuild(seats, projection);
+        Ok(entry)
+    }
+
+    /// The images of `path` read, `path` projected, and the `head` entry that moves head `name` to `to` appended: the
+    /// entry and the projection to rebuild on. A refusal at any step leaves the images read held, for the caller to let go.
+    async fn write_head_move(
+        &mut self,
+        seats: &Seats,
+        name: HeadName,
+        to: EntryId,
+        path: Vec<Arc<Entry>>,
+    ) -> Result<(Arc<Entry>, Projection), JournalError> {
+        // The images of the path it moves to are read now, and only these: the other branches' stay in their blob files.
+        self.journal.load_path_images(&path).await?;
+        let projection = Projection::with_images(path, self.journal.tree().images())?;
         let entry = Entry {
             id: seats.ids.entry(),
             parent: Some(self.journal.tree().active_entry()),
@@ -161,8 +200,7 @@ impl State {
             body: EntryBody::Head(HeadEntry { name, to }),
         };
         let entry = self.journal.append(entry, Durability::Synced).await?;
-        self.rebuild(seats, projection);
-        Ok(entry)
+        Ok((entry, projection))
     }
 
     /// Writes the mode a session's calls run under as a synced `policy` entry off the active head's entry, when the
@@ -304,6 +342,7 @@ impl Session {
         engine: Arc<dyn Engine>,
         fields: RequestFields,
         tools: SessionTools,
+        sight: Sight,
     ) -> Result<Self, SessionError> {
         let root = Entry {
             id: seats.ids.entry(),
@@ -311,9 +350,11 @@ impl Session {
             at: seats.clock.now(),
             body: EntryBody::Header(header),
         };
-        let journal = Journal::create(Arc::clone(&seats.store), id, root).await?;
+        let journal = Journal::create(Arc::clone(&seats.store), id, root)
+            .await?
+            .with_blobs(seats.blobs.clone());
         let facts = seats.facts_of(engine.id()).await?;
-        let state = State::new(journal, engine, fields, facts, tools)?;
+        let state = State::new(journal, engine, fields, facts, tools, sight)?;
         Ok(Self::with(seats, id, state))
     }
 
@@ -323,8 +364,9 @@ impl Session {
         id: SessionId,
         work: WorkFolder,
     ) -> Result<Self, SessionError> {
-        let (journal, repair) = Journal::open(
+        let (journal, repair) = Journal::open_with_blobs(
             Arc::clone(&seats.store),
+            seats.blobs.clone(),
             id,
             seats.clock.as_ref(),
             seats.ids.as_ref(),
@@ -366,9 +408,10 @@ impl Session {
             last_fields.and_then(|last| last.max_tokens),
             last_fields.and_then(|last| last.temperature),
         );
-        let tools = SessionTools::opened(seats.tools.as_ref(), journal.tree(), work);
+        let sight = seats.sight_of(engine.as_ref());
+        let tools = SessionTools::opened(seats.tools.as_ref(), journal.tree(), work, sight);
         let facts = seats.facts_of(engine.id()).await?;
-        let state = State::new(journal, engine, fields, facts, tools)?;
+        let state = State::new(journal, engine, fields, facts, tools, sight)?;
         let session = Self::with(seats, id, state);
         if !repair.is_clean() {
             session.inner.events.send(repaired(repair));
@@ -713,6 +756,36 @@ impl Session {
             })
     }
 
+    /// Whether the session's engine takes images, as it was decided when the session started or opened (the vision
+    /// design §d): what a host reads to say why an image is not shown.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on.
+    pub fn sight(&self) -> Result<Sight, SessionError> {
+        self.inner
+            .door
+            .read(|state| state.sight)
+            .map_err(|Busy| SessionError::Busy {
+                session: self.inner.id,
+            })
+    }
+
+    /// The images the next request carries on the active path, and the entry at which the first joins it (what the
+    /// chat's meter and compaction policy count).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on.
+    pub fn path_images(&self) -> Result<PathImages, SessionError> {
+        self.inner
+            .door
+            .read(|state| state.projection.images())
+            .map_err(|Busy| SessionError::Busy {
+                session: self.inner.id,
+            })
+    }
+
     /// The tools the session's header lists that this harness has no tool for, in the header's order: the session keeps
     /// them in the bytes it sends (the header is the session's list, never made again) and a call to one is answered
     /// `unknown_tool`. Empty for a session made now.
@@ -900,5 +973,6 @@ fn repaired(repair: Repair) -> Event {
     Event::JournalRepaired {
         cut: repair.cut,
         calls: repair.calls,
+        blobs_removed: repair.blobs_removed,
     }
 }

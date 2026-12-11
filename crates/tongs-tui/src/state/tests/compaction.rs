@@ -24,6 +24,7 @@ fn counted() -> State {
         UiEvent::Context {
             used: Tokens(44_000),
             window: Some(Tokens(131_072)),
+            images: 0,
         },
     );
     type_text(&mut s, "q");
@@ -182,6 +183,7 @@ fn a_compaction_puts_one_row_in_the_transcript_and_the_hosts_context_unknown_cle
         UiEvent::Context {
             used: Tokens(3_000),
             window: Some(Tokens(131_072)),
+            images: 0,
         },
     );
     assert!(

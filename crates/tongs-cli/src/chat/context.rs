@@ -29,9 +29,18 @@
 //! history before it past `W - I - L` in one go overflows the summary request itself: that compaction fails by name
 //! (`summary_too_long`) and the chat does not try again on its own until a `/compact` has worked.
 
+use tongs_core::image::IMAGES_PER_REQUEST;
 use tongs_core::units::Tokens;
 
 use crate::config::{CompactAt, Percent};
+
+/// The images on the path at which an armed policy compacts, whatever the prompt's share: the second input of the same
+/// policy (the vision design §e). An image leaves a request only by a compaction (no horizon rewrites old messages), so
+/// the count of images a request carries is bounded by this.
+// PIN(2026-12-11): 20, the bound a request carries ([`IMAGES_PER_REQUEST`]: Anthropic's documentation, "keep the request to
+// 20 or fewer image and document blocks"); a design value, not measured here, and a server that takes fewer says so by
+// refusing (`image_refused`).
+pub(crate) const IMAGES_ARM: usize = IMAGES_PER_REQUEST;
 
 /// The share of the window a summary may use at most, as its divisor: `window / 8`.
 // PIN(2026-12-11): design value; a summary of about 600 words is some 800 tokens, which an eighth of a window of 8192
@@ -217,6 +226,23 @@ impl Context {
                 // Wide, so a count from the wire cannot overflow it.
                 u128::from(prompt.get()) * 100 >= u128::from(window.get()) * u128::from(share.get())
             }
+        }
+    }
+
+    /// Whether the images the next request carries call for a compaction now: the window is known, the policy is armed,
+    /// and the path holds [`IMAGES_ARM`] images or more. The same policy as [`Context::due`], by a second input: `Off` and
+    /// `Stopped` stay what they are, and an engine with no window named has no policy to arm.
+    pub(crate) const fn due_by_images(self, images: usize) -> bool {
+        match self {
+            Self::Unknown
+            | Self::Known {
+                policy: Policy::Off | Policy::Stopped(_),
+                ..
+            } => false,
+            Self::Known {
+                policy: Policy::Armed(_),
+                ..
+            } => images >= IMAGES_ARM,
         }
     }
 

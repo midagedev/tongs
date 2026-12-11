@@ -24,7 +24,7 @@ use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::time::timeout;
-use tongs_fake::{Answer, FakeServer, Reply, ToolCallReply};
+use tongs_fake::{Answer, FakeServer, ImageInput, Profile, Reply, ToolCallReply};
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
 
@@ -1432,6 +1432,141 @@ async fn a_continued_session_lists_only_what_this_run_changed_each_path_from_an_
     assert_eq!(
         outputs, 1,
         "the reported path is the one output entry of this run: {entries:?}"
+    );
+    Ok(())
+}
+
+// ---- pictures --------------------------------------------------------------------------------------------------
+
+/// A run in which the model reads `shot.png` (the 8 × 6 px red fixture, 74 B) and then answers with what the server
+/// decoded of the request's images: the engine's `vision` in the config file is `vision`, and the server reads images.
+/// The rig comes back too: its folders are the run's evidence, and go with it.
+async fn read_a_picture(vision: Option<bool>, flags: &[&str]) -> Res<(Ran, FakeServer, Rig)> {
+    let rig = Rig::new()?;
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/images/px_red_8x6.png"),
+        rig.work().join("shot.png"),
+    )?;
+    let server = FakeServer::builder(Profile::Bloomery)
+        .images(ImageInput::Read)
+        .replies([
+            call("c1", "read", &json!({"path": "shot.png"})),
+            Reply::EchoImages,
+        ])
+        .start()
+        .await?;
+    let mut engine = json!({"endpoint": server.url()});
+    if let Some(vision) = vision {
+        engine["vision"] = json!(vision);
+    }
+    let config = rig.tmp.path().join("config.json");
+    fs::write(
+        &config,
+        json!({"default": "fake", "engines": {"fake": engine}}).to_string(),
+    )?;
+    let ran = rig.run_engine(&config, flags, "look at shot.png").await?;
+    Ok((ran, server, rig))
+}
+
+/// The base64 of the start of every PNG: what a line that carried the picture's bytes would hold.
+const PNG_IN_BASE64: &str = "iVBORw0KGgo";
+
+#[tokio::test]
+async fn a_picture_a_run_reads_goes_to_an_engine_that_sees_and_the_row_says_what_it_is() -> Res<()>
+{
+    let (ran, server, _rig) = read_a_picture(Some(true), &[]).await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let requests = chats(&server);
+    assert_eq!(requests.len(), 2, "the read, then the answer");
+    assert!(
+        requests[1].body.contains("\"image_url\""),
+        "the picture is in the request that follows the read: {}",
+        requests[1].body.len()
+    );
+    assert!(
+        ran.stdout.contains("images: 1"),
+        "the server decoded one image: {}",
+        ran.stdout
+    );
+    let row = ran
+        .stderr
+        .lines()
+        .find(|line| line.contains("read shot.png"))
+        .ok_or("no row for the read")?;
+    assert!(
+        row.starts_with('✓') && row.contains("png 8x6 · 74 B"),
+        "the row of a run is the chat's: the file, the format, the size in pixels and of the file: {row}"
+    );
+    assert!(
+        !ran.stderr.contains(PNG_IN_BASE64),
+        "never the picture: {}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_json_events_of_a_run_that_read_a_picture_name_it_and_never_hold_its_bytes() -> Res<()>
+{
+    let (ran, _server, _rig) = read_a_picture(Some(true), &["--json"]).await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let lines = objects(&ran.stdout)?;
+    let finished = lines
+        .iter()
+        .find(|line| line["event"] == "call_finished")
+        .ok_or("no call_finished event")?;
+    assert_eq!(
+        finished["outcome"]["images"],
+        json!([{"media": "png", "width": 8, "height": 6, "bytes": 74}]),
+        "the format, the size in pixels and of the file: {finished}"
+    );
+    assert!(
+        !ran.stdout.contains(PNG_IN_BASE64),
+        "no event holds the picture"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_picture_a_run_reads_is_refused_by_name_for_an_engine_that_does_not_see() -> Res<()> {
+    let (ran, server, _rig) = read_a_picture(Some(false), &[]).await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let requests = chats(&server);
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.body.contains("image_url")),
+        "no picture is sent to an engine the config says takes none"
+    );
+    let read = tool_result(&server, 1)?;
+    assert!(
+        read.starts_with("cannot_see: shot.png is a png image")
+            && read.contains("vision false, configured"),
+        "the model is told by name what it cannot have, and why: {read}"
+    );
+    let row = ran
+        .stderr
+        .lines()
+        .find(|line| line.contains("read shot.png"))
+        .ok_or("no row for the read")?;
+    assert!(
+        row.starts_with('!') && row.contains("failed: cannot_see"),
+        "the row names the refusal: {row}"
+    );
+    let json = read_a_picture(Some(false), &["--json"]).await?.0;
+    let lines = objects(&json.stdout)?;
+    let finished = lines
+        .iter()
+        .find(|line| line["event"] == "call_finished")
+        .ok_or("no call_finished event")?;
+    assert_eq!(
+        (
+            finished["outcome"]["kind"].as_str(),
+            finished["outcome"]["name"].as_str()
+        ),
+        (Some("failed"), Some("cannot_see")),
+        "the event names the refusal: {finished}"
     );
     Ok(())
 }

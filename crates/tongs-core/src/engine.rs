@@ -12,12 +12,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 use crate::outcome::Usage;
+use crate::sight::Declared;
 use crate::units::Millis;
 use crate::wire::ChatRequest;
 
 /// The run's cancellation: tokio-util's token (design §4.1), named here so a host and an adapter import one type.
 pub use tokio_util::sync::CancellationToken;
 
+pub mod image_words;
 pub mod openai;
 
 /// What serves a request (design §4.2): the backend, the served model and the model's fingerprint. Facts, pins and
@@ -283,6 +285,13 @@ impl EngineError {
 pub trait Engine: Send + Sync {
     /// What serves here.
     fn id(&self) -> &EngineId;
+
+    /// What the server declared of taking images (the vision design §d), when it declared anything: the harness
+    /// decides the session's [`crate::sight::Sight`] from this and the host's configuration. An engine that declares
+    /// nothing (an OpenAI-wire server, a test engine) says `None`.
+    fn declared_vision(&self) -> Option<Declared> {
+        None
+    }
 
     /// Sends `request`, hands each delta to `sink` as it arrives, and returns the answer with its counts.
     ///

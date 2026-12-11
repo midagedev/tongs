@@ -30,7 +30,10 @@ use tongs_core::tools::{Recorded, recorded_mode};
 use tongs_core::tree::Tree;
 use tongs_tui::{Mono, MoveKind, Msg, SETTLE_MS, ShellEnd, Stop, ToolOutcome, UiEvent};
 
-use super::map::{compacted_event, failed, move_read_event, refusal_of, unreadable, usage_event};
+use super::map::{
+    IMAGE_REFUSAL_NEXT, compacted_event, failed, image_refusal, move_read_event, note_of,
+    refusal_of, ui_image, unreadable, usage_event,
+};
 use crate::mcp::SessionTools;
 
 /// The transcript's messages, and the UI instant its last one was played at (the live clock starts after it).
@@ -271,7 +274,17 @@ impl Player<'_> {
             id,
             outcome,
             took_ms: ran.then(|| at.saturating_sub(began)),
+            images: result
+                .images()
+                .iter()
+                .map(|image| ui_image(&image.image()))
+                .collect(),
         });
+        if let ToolResult::Error { name, message } = result
+            && image_refusal(name.as_str())
+        {
+            self.event(note_of(&Refusal::of(message), IMAGE_REFUSAL_NEXT));
+        }
         if matches!(result, ToolResult::Interrupted) {
             self.refuse(UiEvent::Refusal {
                 reason: format!("interrupted: {what} was running when its run ended"),

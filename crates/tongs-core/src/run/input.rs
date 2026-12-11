@@ -26,6 +26,7 @@ impl UserInput {
             parts: vec![UserEntry {
                 text: text.into(),
                 origin,
+                image: None,
             }],
         }
     }
@@ -36,6 +37,7 @@ impl UserInput {
         self.parts.push(UserEntry {
             text: text.into(),
             origin,
+            image: None,
         });
         self
     }

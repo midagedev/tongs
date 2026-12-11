@@ -8,19 +8,29 @@
 //! write OpenAI's wire ([`Dialect::follows_openai_schema`]): tool specs of the documented shape, string `arguments` in a
 //! tool call, and a tool result that answers a call [u: from OpenAI's documented errors; neither captured server
 //! refuses these, so a client's mistake there passes on them and the fake does not copy that for them].
+//!
+//! Images are the third: an `image_url` part is read in the roles the dialect reads one in (a `user` message; any role on
+//! `llama-server`), its `data:` URL decoded by the fake's own decoder, and a server told to refuse images
+//! ([`ImageInput::Refused`]) answers with its own words. In the messages the fake keeps, an image's URL is replaced by the
+//! SHA-256 of its decoded bytes, so a prompt is the same prompt exactly when its images are.
 
 use serde_json::Value;
 
 use crate::api_error::ApiError;
-use crate::dialect::Dialect;
+use crate::config::ImageInput;
+use crate::dialect::{BlindRefusal, Dialect, ImageRoles};
+use crate::image::{PLACEHOLDER, SeenImage, read_data_url};
 
 /// `POST /v1/chat/completions`, the fields the fake acts on.
 #[derive(Debug)]
 pub(crate) struct ChatRequest {
     /// The model name, echoed in the answer; the fake serves any.
     pub(crate) model: Option<String>,
-    /// The messages, each a JSON object with a string `role`; checked by [`ChatRequest::parse`].
+    /// The messages, each a JSON object with a string `role`; checked by [`ChatRequest::parse`]. An image part's URL is
+    /// replaced by `image:sha256:<hex of its decoded bytes>`.
     pub(crate) messages: Vec<Value>,
+    /// The images of every message, in order, as decoded.
+    pub(crate) images: Vec<SeenImage>,
     /// Whether the answer is a server-sent event stream.
     pub(crate) stream: bool,
     /// Whether a stream ends with a chunk carrying `usage` (a stream without this reports none, as OpenAI's does).
@@ -35,7 +45,11 @@ pub(crate) struct ChatRequest {
 impl ChatRequest {
     /// Reads a request body as `dialect`'s server would. A body that is not a chat request is a 400 whose message says
     /// why and whose `param` (where the dialect writes one) names the top-level field at fault.
-    pub(crate) fn parse(body: &[u8], dialect: Dialect) -> Result<Self, Box<ApiError>> {
+    pub(crate) fn parse(
+        body: &[u8],
+        dialect: Dialect,
+        input: ImageInput,
+    ) -> Result<Self, Box<ApiError>> {
         let value: Value = serde_json::from_slice(body)
             .map_err(|source| refuse(format!("invalid JSON body: {source}"), None))?;
         let Value::Object(fields) = &value else {
@@ -54,6 +68,8 @@ impl ChatRequest {
             return Err(refuse("'messages' is empty".to_owned(), Some("messages")));
         }
         check_messages(messages, dialect)?;
+        let mut messages = messages.clone();
+        let images = read_images(&mut messages, dialect, input)?;
         let tools = match fields.get("tools") {
             None | Some(Value::Null) => None,
             Some(Value::Array(tools)) if tools.is_empty() => None,
@@ -86,7 +102,8 @@ impl ChatRequest {
                 .get("model")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-            messages: messages.clone(),
+            messages,
+            images,
             stream,
             include_usage,
             tools,
@@ -150,6 +167,76 @@ fn check_messages(messages: &[Value], dialect: Dialect) -> Result<(), Box<ApiErr
         check_tool_traffic(messages)?;
     }
     Ok(())
+}
+
+/// Reads every image part of `messages`, in order, and puts the SHA-256 of its decoded bytes where its URL was. Refused
+/// as the dialect's server refuses: by role first, then by having no image input, then for a URL that is not an image.
+fn read_images(
+    messages: &mut [Value],
+    dialect: Dialect,
+    input: ImageInput,
+) -> Result<Vec<SeenImage>, Box<ApiError>> {
+    let mut seen = Vec::new();
+    for (index, message) in messages.iter_mut().enumerate() {
+        let role = message
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let Some(Value::Array(parts)) = message.get_mut("content") else {
+            continue;
+        };
+        for (at, part) in parts.iter_mut().enumerate() {
+            if part.get("type").and_then(Value::as_str) != Some("image_url") {
+                continue;
+            }
+            if role != "user" && dialect.image_roles() == ImageRoles::UserOnly {
+                return Err(refuse(Dialect::role_refusal(&role), Some("messages")));
+            }
+            if input == ImageInput::Refused
+                && let Some(refusal) = dialect.blind_refusal()
+            {
+                return Err(match refusal {
+                    BlindRefusal::InvalidRequest(words) => {
+                        refuse(words.to_owned(), Some("messages"))
+                    }
+                    BlindRefusal::ServerError(words) => Box::new(ApiError::server_error(words)),
+                });
+            }
+            let place = format!("messages[{index}].content[{at}].image_url.url");
+            let Some(Value::String(url)) = part.pointer_mut("/image_url/url") else {
+                return Err(refuse(
+                    format!("{place} must be a string"),
+                    Some("messages"),
+                ));
+            };
+            let image = read_data_url(url).map_err(|error| {
+                refuse(
+                    format!("{place} must be a base64 image data: URL: {error}"),
+                    Some("messages"),
+                )
+            })?;
+            *url = format!("{PLACEHOLDER}{}", image.sha256());
+            seen.push(image);
+        }
+    }
+    Ok(seen)
+}
+
+impl ChatRequest {
+    /// What the fake decoded of the request's images, for [`Reply::EchoImages`](crate::Reply::EchoImages).
+    pub(crate) fn echo_images(&self) -> String {
+        let mut lines = vec![format!("images: {}", self.images.len())];
+        lines.extend(self.images.iter().map(|image| {
+            format!(
+                "{} {} bytes sha256 {}",
+                image.media,
+                image.bytes.len(),
+                image.sha256()
+            )
+        }));
+        lines.join("\n")
+    }
 }
 
 /// OpenAI's schema for tool specs: `{"type": "function", "function": {"name": ...}}`.
@@ -241,7 +328,7 @@ mod tests {
     use super::*;
 
     fn parse(body: &Value, dialect: Dialect) -> Result<ChatRequest, Box<ApiError>> {
-        ChatRequest::parse(body.to_string().as_bytes(), dialect)
+        ChatRequest::parse(body.to_string().as_bytes(), dialect, ImageInput::Read)
     }
 
     fn refused(body: &Value, dialect: Dialect) -> String {

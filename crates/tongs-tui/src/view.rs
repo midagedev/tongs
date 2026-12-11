@@ -454,6 +454,14 @@ fn gauge_forms(state: &State) -> Vec<(Line, bool)> {
                     palette.style(Role::Dim),
                 );
             }
+            // The images the figure does not hold: their tokens are the engine's to count, so only their number shows,
+            // until the next request reports (the vision design §e).
+            if state.uncounted_images > 0 {
+                line.push_text(
+                    &images_words(state.uncounted_images, meter),
+                    palette.style(Role::Dim),
+                );
+            }
             line
         })
     };
@@ -506,6 +514,16 @@ fn gauge_forms(state: &State) -> Vec<(Line, bool)> {
     forms.retain(|(form, _)| !form.is_empty());
     forms.dedup_by(|(b, _), (a, _)| a == b);
     forms
+}
+
+/// `+2 images (counted by the engine)`: what the status line says of images the context figure does not count. The
+/// whole form says who counts them; the narrower forms say the number alone.
+fn images_words(images: u32, meter: Meter) -> String {
+    let noun = if images == 1 { "image" } else { "images" };
+    match meter {
+        Meter::Whole => format!(" +{images} {noun} (counted by the engine)"),
+        Meter::Share | Meter::Count => format!(" +{images} {noun}"),
+    }
 }
 
 /// The share of `window` that `used` is, in whole percent, rounded down: never 100 while the window has room. A window

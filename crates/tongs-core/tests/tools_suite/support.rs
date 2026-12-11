@@ -39,6 +39,16 @@ impl TempDir {
         self.path.join(rel)
     }
 
+    /// Writes `content` bytes at `rel`, creating folders above it.
+    pub(crate) fn bytes(&self, rel: &str, content: &[u8]) -> PathBuf {
+        let path = self.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create folders");
+        }
+        fs::write(&path, content).expect("write the file");
+        path
+    }
+
     /// Writes `content` to `rel`, creating folders above it.
     pub(crate) fn file(&self, rel: &str, content: &str) -> PathBuf {
         let path = self.join(rel);

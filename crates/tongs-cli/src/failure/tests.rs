@@ -17,7 +17,7 @@ use tongs_core::tools::ToolError;
 use tongs_core::units::{Bytes, Millis};
 use tongs_core::workfolder::{RootFault, WorkFolderError};
 
-use super::{Asker, Failure, KeyError, attributed, of_engine, of_status, with_flag};
+use super::{Asker, Failure, KeyError, attributed, of_engine, of_run, of_status, with_flag};
 use crate::app::{input, project};
 use crate::args::ArgError;
 use crate::config::{self, Origin, Var};
@@ -880,6 +880,23 @@ fn a_refused_key_in_the_middle_of_a_script_points_to_the_key_flag() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn an_engines_400_with_the_images_hint_exits_as_the_engines_400_does() {
+    let http = || EngineError::Http {
+        status: 400,
+        error: server_error(),
+        retry_after: None,
+    };
+    assert_eq!(
+        of_run(&RunError::EngineWithImages {
+            error: http(),
+            images: 2
+        }),
+        of_run(&RunError::Engine(http())),
+        "the hint adds a line to the text and changes no class"
+    );
 }
 
 #[test]

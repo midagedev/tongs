@@ -9,6 +9,7 @@ use tongs_core::entry::{EngineEntry, EngineName, EntryBody};
 use tongs_core::facts::EngineFacts;
 use tongs_core::journal::Journal;
 use tongs_core::run::{Moved, Session, SessionSpec, SwitchError, Unrecorded, UserInput};
+use tongs_core::sight::{Declared, Route, Sight, SightSource};
 
 use super::support::{Scripted, Step, engine_id, kinds, rig, within};
 
@@ -77,6 +78,7 @@ async fn a_moved_session_sends_its_next_request_to_the_new_engine_and_a_reopen_c
     rig.harness.adopt(
         second.clone() as std::sync::Arc<dyn Engine>,
         EngineFacts::default(),
+        None,
     );
     assert_eq!(
         session
@@ -184,8 +186,11 @@ async fn a_session_is_not_moved_while_a_run_is_on_and_nothing_changes() {
     let rig = rig().build(vec![Step::hang(&["Once upon"])]);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     let second = Scripted::serving(other_id(), vec![]);
-    rig.harness
-        .adopt(second as std::sync::Arc<dyn Engine>, EngineFacts::default());
+    rig.harness.adopt(
+        second as std::sync::Arc<dyn Engine>,
+        EngineFacts::default(),
+        None,
+    );
     let cancel = CancellationToken::new();
     let run = {
         let (session, cancel) = (session.clone(), cancel.clone());
@@ -270,8 +275,11 @@ async fn an_entry_that_names_another_engine_is_corrected_whether_it_was_moved_or
     // that says so, once: the journal always says which engine the session last ran on.
     let rig = rig().build(vec![]);
     let second = Scripted::serving(other_id(), vec![]);
-    rig.harness
-        .adopt(second as std::sync::Arc<dyn Engine>, EngineFacts::default());
+    rig.harness.adopt(
+        second as std::sync::Arc<dyn Engine>,
+        EngineFacts::default(),
+        None,
+    );
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     let id = session.id();
     let here = rig.engine.id().clone();
@@ -317,8 +325,11 @@ async fn the_same_name_on_another_engine_id_is_a_different_entry() {
     // written (the journal records what served), and the session's requests go to the engine that serves now.
     let rig = rig().build(vec![]);
     let second = Scripted::serving(other_id(), vec![]);
-    rig.harness
-        .adopt(second as std::sync::Arc<dyn Engine>, EngineFacts::default());
+    rig.harness.adopt(
+        second as std::sync::Arc<dyn Engine>,
+        EngineFacts::default(),
+        None,
+    );
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     let here = rig.engine.id().clone();
     session
@@ -353,6 +364,7 @@ async fn a_session_moved_and_left_without_a_turn_reopens_on_the_engine_it_was_mo
     rig.harness.adopt(
         second.clone() as std::sync::Arc<dyn Engine>,
         EngineFacts::default(),
+        None,
     );
     session
         .use_engine(&named(&other_id(), "other"), Unrecorded::Record)
@@ -369,5 +381,90 @@ async fn a_session_moved_and_left_without_a_turn_reopens_on_the_engine_it_was_mo
         (rig.engine.seen().len(), second.seen().len()),
         (1, 1),
         "the reopened session's turn went to the engine it was moved to, which no request of its journal names"
+    );
+}
+
+#[tokio::test]
+async fn a_session_moved_to_another_engine_takes_that_engines_sight_and_back_again() {
+    // The first engine is configured to see; the second declares, at `/props`, that its server has no image encoder. A
+    // session's sight is the engine's, decided when the session is on it: a move that left the first engine's sight
+    // behind would send pictures to a server that cannot read them, and the converse would hide them from one that can.
+    let rig = rig().vision(true).build(vec![]);
+    let second = Scripted::serving(other_id(), vec![]);
+    second.declare(Declared {
+        vision: false,
+        route: Route::Props,
+    });
+    rig.harness.adopt(
+        second as std::sync::Arc<dyn Engine>,
+        EngineFacts::default(),
+        None,
+    );
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    assert!(
+        session.sight().unwrap().sees().is_some(),
+        "configured to see"
+    );
+    session
+        .use_engine(&named(&other_id(), "other"), Unrecorded::Record)
+        .await
+        .unwrap();
+    assert_eq!(
+        session.sight().unwrap(),
+        Sight::Blind(SightSource::Declared {
+            route: Route::Props
+        }),
+        "the second engine's declaration is the session's sight after the move"
+    );
+    session
+        .use_engine(&named(rig.engine.id(), "first"), Unrecorded::Record)
+        .await
+        .unwrap();
+    assert!(
+        session.sight().unwrap().sees().is_some(),
+        "and back on the first engine it is the configured one again"
+    );
+}
+
+#[tokio::test]
+async fn an_adopted_engine_has_the_configured_vision_it_was_adopted_with_and_a_new_connection_replaces_it()
+ {
+    // The configuration's word is per engine, and an engine connected after the harness was made brings its own: `false`
+    // over a server that declares vision (the table's row 1), then the same server connected again with none.
+    let rig = rig().build(vec![]);
+    let declared = Declared {
+        vision: true,
+        route: Route::Props,
+    };
+    let second = Scripted::serving(other_id(), vec![]);
+    second.declare(declared);
+    rig.harness.adopt(
+        second.clone() as std::sync::Arc<dyn Engine>,
+        EngineFacts::default(),
+        Some(false),
+    );
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    session
+        .use_engine(&named(&other_id(), "other"), Unrecorded::Record)
+        .await
+        .unwrap();
+    assert_eq!(
+        session.sight().unwrap(),
+        Sight::Blind(SightSource::Configured),
+        "configured false wins over the declaration of vision"
+    );
+    rig.harness.adopt(
+        second as std::sync::Arc<dyn Engine>,
+        EngineFacts::default(),
+        None,
+    );
+    let reopened = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    reopened
+        .use_engine(&named(&other_id(), "other"), Unrecorded::Record)
+        .await
+        .unwrap();
+    assert!(
+        reopened.sight().unwrap().sees().is_some(),
+        "a new connection with no word of the file's is decided by the declaration alone"
     );
 }

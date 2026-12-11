@@ -4,8 +4,11 @@ use std::io::{self, Read};
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 
+use std::path::Path;
+
 use super::{
     FACTS_LOCK, FIRST_LINE_MAX, TEMPORARY, Writing, create_temporary, first_line_of, replace_file,
+    sync_dir,
 };
 use crate::ids::SessionId;
 use crate::store::{Holder, StoreError, StoreOp, first_line_within_bound};
@@ -207,4 +210,76 @@ fn a_write_that_fails_removes_its_own_temporary_file() {
         ["e.json"],
         "the failed write took its temporary file with it"
     );
+}
+
+/// The review's F7: a blob put returns only when the names it made are durable. The directories each put synced are
+/// recorded: the blob directory, which holds the blob's name, and the session's directory, which holds the blob
+/// directory's own; and a put that finds the blob there syncs them as well.
+///
+/// What the put is handed is held by a type and not by this test: the sync it takes returns [`super::Durable`], which only
+/// [`super::sync_dir`] makes, so a sync that does nothing cannot be written outside `durable.rs` (R41). This test holds
+/// what the put does with the sync it is given, and [`sync_dir_is_a_sync_and_says_so_when_it_cannot_be`] holds that the
+/// one real sync syncs.
+#[test]
+fn a_blob_put_syncs_the_blob_directory_and_the_session_directory_whether_it_wrote_the_blob_or_found_it()
+ {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    use super::put_blob_synced;
+    use crate::image::BlobHash;
+    use crate::store::Put;
+
+    let scratch = Scratch::new("blob-syncs");
+    let session = SessionId::from_bytes([3; 16]);
+    let bytes = b"not an image: the store keeps what it is given";
+    let hash = BlobHash::of(bytes);
+    let synced: RefCell<Vec<PathBuf>> = RefCell::new(Vec::new());
+    // A recording sync: it can only hand on the real one, for the proof of a sync is not made anywhere else.
+    let record = |dir: &Path| {
+        synced.borrow_mut().push(dir.to_path_buf());
+        sync_dir(dir)
+    };
+    let session_dir = scratch.0.as_path();
+    let blobs = session_dir.join("blobs");
+
+    assert_eq!(
+        put_blob_synced(session_dir, session, hash, bytes, record).unwrap(),
+        Put::Written
+    );
+    assert_eq!(
+        synced.borrow().as_slice(),
+        [blobs.clone(), session_dir.to_path_buf()],
+        "a blob written makes durable its name and the blob directory's, which this put created"
+    );
+
+    synced.borrow_mut().clear();
+    assert_eq!(
+        put_blob_synced(session_dir, session, hash, bytes, record).unwrap(),
+        Put::Existed
+    );
+    assert_eq!(
+        synced.borrow().as_slice(),
+        [blobs, session_dir.to_path_buf()],
+        "a blob found there is made durable as well: the put that wrote it may not have got as far as the syncs"
+    );
+}
+
+/// The one sync the store makes opens the directory it is asked about and syncs it: a directory that is not there is a
+/// named failure, which a `sync_dir` that did nothing would not give. (Windows has no directory handle to sync.)
+#[test]
+fn sync_dir_is_a_sync_and_says_so_when_it_cannot_be() {
+    let scratch = Scratch::new("sync-dir");
+    sync_dir(scratch.0.as_path()).expect("a directory that is there is synced");
+    if cfg!(unix) {
+        let missing = scratch.0.join("not-there");
+        let refused = sync_dir(&missing).expect_err(
+            "a directory that is not there cannot be synced, and is not proved durable",
+        );
+        assert_eq!(
+            refused.kind(),
+            io::ErrorKind::NotFound,
+            "the sync opened the directory it was asked about: {refused}"
+        );
+    }
 }

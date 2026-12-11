@@ -342,7 +342,7 @@ async fn a_command_past_its_timeout_is_output_without_an_exit_and_an_exit_code_i
         "the timeout ended the command"
     );
     let entries = rig.entries(session.id()).await;
-    let ToolResult::Output { text, exit } = result_of(&entries, "c1") else {
+    let ToolResult::Output { text, exit, .. } = result_of(&entries, "c1") else {
         panic!("a timed-out command's output is its result");
     };
     assert_eq!(exit, None, "no exit status: {text}");

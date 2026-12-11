@@ -86,6 +86,46 @@ fn off_is_never_due_and_still_has_a_window_for_the_meter() {
 }
 
 #[test]
+fn twenty_images_on_the_path_call_for_a_compaction_by_the_same_policy_and_not_nineteen() {
+    let armed = known(131_072, CompactAt::DEFAULT);
+    assert_eq!(
+        IMAGES_ARM, 20,
+        "the request bound of the engines that publish one"
+    );
+    assert!(
+        !armed.due_by_images(0),
+        "a path with no image is not due by images"
+    );
+    assert!(
+        !armed.due_by_images(IMAGES_ARM - 1),
+        "nineteen images are a request that still fits"
+    );
+    assert!(
+        armed.due_by_images(IMAGES_ARM),
+        "twenty are the bound: the next one would be refused"
+    );
+    assert!(
+        armed.due_by_images(IMAGES_ARM + 5),
+        "and more is later than that"
+    );
+    let off = known(131_072, CompactAt::Off);
+    assert!(
+        !off.due_by_images(1_000),
+        "off is off for images too: only /compact compacts"
+    );
+    assert!(
+        !known(131_072, CompactAt::DEFAULT)
+            .stopped()
+            .due_by_images(1_000),
+        "a stopped policy asks again for nothing, by tokens or by images"
+    );
+    assert!(
+        !Context::Unknown.due_by_images(1_000),
+        "an engine with no window named has no policy to arm"
+    );
+}
+
+#[test]
 fn a_summary_may_take_an_eighth_of_the_window_and_never_nothing() {
     assert_eq!(
         known(131_072, CompactAt::DEFAULT).limit(),

@@ -237,9 +237,17 @@ and owned there, and the chat adds nothing to it.
   the window and the share (`44k/131k ctx (33%)`, the share rounded down); with none, the count alone. Nothing is
   shown before a request reports a count, after a compaction until the next request does, and on a branch no request has counted
   (the count of the branch left is never kept for it).
+- **Images in the meter.** An image costs the engine tokens that tongs cannot count, so the figure above does not hold
+  the images a call returned after the last count: the status line says `+2 images (counted by the engine)` beside it
+  (`+2 images` where the line is narrower) until the next reply reports a count. Nothing shows before a request has been
+  counted. The chat also compacts by itself, by the rule below, once the path holds 20 images (the bound Anthropic
+  documents for a request, a design value; a server that takes fewer refuses with its own message). A request carries at most 20
+  images whether or not a `context` is named: the 21st image `read` asks for is answered `too_many_images`, which says to send one
+  more message and then run `/compact` (a compaction keeps the last turn whole, so it frees only the images of earlier turns: run
+  on its own, right after the reads, it finds nothing to summarize), or to branch back before an earlier image.
 - **By itself.** With the window known for the chosen engine (`context` in the file, else the server's), the chat starts a compaction when a model turn ends on its
   answer (never in the middle of a tool loop, never after a run that was stopped or cut) and the last prompt is at least
-  `compact_at` percent of the window: 75 when the file says nothing, `"off"` for never. It is drawn as `/compact` is. The
+  `compact_at` percent of the window: 75 when the file says nothing, `"off"` for never; or the path holds 20 images, whatever the prompt's share (the same policy, a second input: off and stopped stay what they are). It is drawn as `/compact` is. The
   default leaves the summary request room: the request is at most the whole history plus the instruction (619 bytes, at
   most 619 tokens) plus up to an eighth of the window for the summary, which is the `limit` `tongs chat` passes, so at 75
   percent the room left past the line is an eighth of the window less the instruction, at least a sixteenth from a window of

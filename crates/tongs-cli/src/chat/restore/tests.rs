@@ -11,18 +11,19 @@ use tongs_core::events::{Event, EventStream};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
 use tongs_core::run::{SessionSpec, UserInput};
-use tongs_core::store::{DirStore, Store as _};
+use tongs_core::store::{DirStore, Holder, Store as _};
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
 use tongs_tui::{
     Config, Depth, Keys, Mono, Motion, MoveKind, Msg, Stop, Theme, Tokens, ToolOutcome, UiEvent,
+    UiImage,
 };
 
 use super::{call_view, firsts, partial_end, replay, replay_entries, shell_ran_event};
 use crate::chat::Began;
 use crate::chat::controller::{Controller, FRAME_MS, Header, Opening, Wake};
 use crate::chat::map::{Now, Running};
-use crate::chat::tests::journals::{Dir, harness, stored};
+use crate::chat::tests::journals::{Dir, harness, harness_seeing, stored};
 use crate::chat::tests::screen::Screen;
 
 /// Runs "write a note" in a new session: the model writes `note.txt`, then answers.
@@ -828,5 +829,116 @@ async fn a_switch_replaying_only_the_tail_still_counts_the_turns_a_compaction_co
         tail.iter()
             .any(|event| matches!(event, UiEvent::Compacted { turns: 2, .. })),
         "the turns are read from the whole path, not from the part being replayed: {tail:?}"
+    );
+}
+
+/// The cards a run's events become: `ToolFinished` rows of the live mapping, in order.
+fn finished_images(events: &[UiEvent]) -> Vec<Vec<UiImage>> {
+    events
+        .iter()
+        .filter_map(|event| {
+            if let UiEvent::ToolFinished { images, .. } = event {
+                Some(images.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reopened_session_with_a_picture_shows_the_card_it_showed_and_sends_the_bytes_it_sent() {
+    let dir = Dir::new("replay-image");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/images/px_red_8x6.png"),
+        dir.0.join("work").join("shot.png"),
+    )
+    .unwrap();
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([
+            Reply::tool_call(ToolCallReply::new("c1", "read", r#"{"path":"shot.png"}"#)),
+            Reply::text("It is red."),
+            Reply::text("Still red."),
+        ])
+        .start()
+        .await
+        .unwrap();
+    let work = || WorkFolder::new([dir.0.join("work")]).unwrap();
+    let harness = harness_seeing(&dir.0, &fake, 1).await;
+    let session = harness
+        .new_session(SessionSpec::new().tools(["read"]).work(work()))
+        .await
+        .unwrap();
+    session
+        .prompt(UserInput::typed("what is in it"), CancellationToken::new())
+        .await
+        .unwrap();
+    // The live card: the run's events, mapped as the chat maps them.
+    let mut mapper = crate::chat::map::Mapper::new(None);
+    let now = Now {
+        mono: Mono(10_000),
+        unix: 1_000_000,
+    };
+    let (mut live, mut stream) = (Vec::new(), session.events());
+    while let Some(event) = stream.try_next() {
+        mapper.map(&event, Running::Turns, now, &mut live);
+    }
+    let id = session.id();
+    drop(session);
+    drop(harness);
+    let wanted = vec![UiImage {
+        media: "png".into(),
+        width: 8,
+        height: 6,
+        size: "74 B".into(),
+    }];
+    assert_eq!(
+        finished_images(&live),
+        std::slice::from_ref(&wanted),
+        "the live row of the read carries the file's format, size and bytes"
+    );
+
+    // The reopened session's card: replayed from the journal.
+    let harness = harness_seeing(&dir.0, &fake, 2).await;
+    let session = harness.open_session_with(&id, work()).await.unwrap();
+    let tree = Journal::view(&DirStore::new(dir.0.join("sessions"), Holder::fixed(3)), id)
+        .await
+        .unwrap();
+    assert_eq!(
+        finished_images(&events_of(&tree)),
+        [wanted],
+        "the replayed row is the live row: same format, same size, same dimensions"
+    );
+    let wire = serde_json::to_string(&events_of(&tree)).unwrap();
+    assert!(
+        !wire.contains("iVBOR") && !wire.contains("data:image"),
+        "no byte of the picture is in what the replay hands the screen: {wire}"
+    );
+    let text = drawn(&tree);
+    assert!(
+        text.contains("shot.png") && text.contains("png 8x6 · 74 B"),
+        "one line of file, format, size and bytes, and no picture:\n{text}"
+    );
+
+    // And it sends what it sent.
+    session
+        .prompt(UserInput::typed("and now"), CancellationToken::new())
+        .await
+        .unwrap();
+    let chats: Vec<_> = fake
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .collect();
+    fake.shutdown().await.unwrap();
+    let [_, second, third] = chats.as_slice() else {
+        panic!("three requests: {}", chats.len());
+    };
+    assert_eq!(second.images, third.images, "the picture is the same bytes");
+    assert_eq!(third.images.len(), 1, "once");
+    assert_eq!(
+        third.images.first().map(|image| image.bytes.len()),
+        Some(74),
+        "the file as it was"
     );
 }

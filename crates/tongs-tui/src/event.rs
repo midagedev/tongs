@@ -279,6 +279,30 @@ pub enum Stop {
     },
 }
 
+/// Whether a count is zero: a figure at zero is left out of a session log, so a log written before the figure existed
+/// and one written without any are the same bytes.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's `skip_serializing_if` calls with a reference"
+)]
+fn is_zero(count: &u32) -> bool {
+    *count == 0
+}
+
+/// An image a tool call returned, as its row names it: the format, the size in pixels and the size of the file in words.
+/// The bytes are in the session's blob files and are never an event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiImage {
+    /// The format's short name: `png` or `jpeg`.
+    pub media: String,
+    /// The width, in pixels.
+    pub width: u32,
+    /// The height, in pixels.
+    pub height: u32,
+    /// The size of the file in words, as the core prints sizes: `94 KiB`.
+    pub size: String,
+}
+
 /// How a tool call ended. Only a call that ran and succeeded is drawn with a check.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -628,6 +652,9 @@ pub enum UiEvent {
         /// How long it ran, when the core measured it; the UI's own clock (80 ms ticks) is used otherwise and shows no
         /// time under a second.
         took_ms: Option<u64>,
+        /// The images the call returned, in order: what its row says of them. Never their bytes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<UiImage>,
     },
     /// A command the person ran with `!` ended (or, restored from a journal, ran in the past): the transcript gets its
     /// rows. A live one is followed by `TurnEnded { stop: Done }`; a restored one stands alone.
@@ -716,6 +743,11 @@ pub enum UiEvent {
         used: Tokens,
         /// The window, when the engine's config entry names it.
         window: Option<Tokens>,
+        /// The images the next request carries that no request has counted yet (a tool returned them after the last
+        /// reported prompt): the figure above does not hold their tokens, and only the engine's next report will. Zero
+        /// when none.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        images: u32,
     },
     /// No request on the path on screen has reported a count (a branch just reached holds none, an engine reports none):
     /// the status line shows no context and no warmth, where it showed those of a path that is no longer on screen.

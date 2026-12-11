@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use super::seam::{Bytes, Millis};
 use super::shell::Executor;
+use crate::sight::Sight;
 use crate::workfolder::WorkFolder;
 
 /// The exact environment a command gets: the variables the host lists, with their values, and nothing else (design
@@ -123,6 +124,7 @@ pub struct ToolCx {
     executor: Arc<dyn Executor>,
     files: FileLimits,
     shell: ShellConfig,
+    sight: Sight,
 }
 
 impl ToolCx {
@@ -134,7 +136,16 @@ impl ToolCx {
             executor,
             files: FileLimits::default(),
             shell: ShellConfig::default(),
+            sight: Sight::Unknown,
         }
+    }
+
+    /// This context with `sight` as the session's: whether the engine takes the images a tool returns. Without it the
+    /// sight is [`Sight::Unknown`], and a tool that returns an image says why it did not.
+    #[must_use]
+    pub fn with_sight(mut self, sight: Sight) -> Self {
+        self.sight = sight;
+        self
     }
 
     /// This context with `files` as the file tools' limits.
@@ -173,5 +184,11 @@ impl ToolCx {
     #[must_use]
     pub fn shell(&self) -> &ShellConfig {
         &self.shell
+    }
+
+    /// Whether the session's engine takes images.
+    #[must_use]
+    pub const fn sight(&self) -> Sight {
+        self.sight
     }
 }

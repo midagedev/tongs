@@ -67,6 +67,7 @@ fn each_kind_of_refused_call_is_counted_by_the_name_it_ends_with() {
             bytes: tongs_core::units::Bytes::new(0),
             preview: Arc::from(""),
             took: Millis::new(1),
+            images: Vec::new(),
         })),
     ];
     assert_eq!(

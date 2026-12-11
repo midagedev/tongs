@@ -28,6 +28,8 @@ use crate::entry::{
 };
 use crate::events::{ApprovalAnswer, CallOutcome, Event, Refusal, Wait, preview};
 use crate::ids::EntryId;
+use crate::image::{CheckedImage, ImagesFull, LabeledImage, ToolImage};
+use crate::journal::JournalError;
 use crate::store::Durability;
 use crate::tools::{
     Admission, Allowance, Answer, ApprovalError, ApprovalRequest, Effect, Judgment, Prepared,
@@ -193,6 +195,16 @@ struct Admitted {
     prepared: Prepared,
     /// How it was let through.
     allowance: Allowance,
+}
+
+/// What became of the images a call returned.
+enum Kept {
+    /// Each one's blob is written: what the `tool` entry records.
+    Images(Vec<ToolImage>),
+    /// The host keeps no blob store, so none could be.
+    NoBlobStore,
+    /// The request has no room for them: none was kept.
+    Full(ImagesFull),
 }
 
 /// How an approval request was answered, as the call goes on.
@@ -449,14 +461,38 @@ impl Run<'_, '_> {
         match ran {
             Ok(output) => {
                 let exit = output.exit();
-                let text = output.into_text();
-                let outcome = CallOutcome::Output {
-                    exit,
-                    bytes: Bytes::of_len(text.len()),
-                    preview: preview(&text),
-                    took,
+                let (text, shown) = output.into_parts();
+                let kept = self.keep_images(shown).await?;
+                let (result, outcome) = match kept {
+                    Kept::Images(images) => {
+                        let outcome = CallOutcome::Output {
+                            exit,
+                            bytes: Bytes::of_len(text.len()),
+                            preview: preview(&text),
+                            took,
+                            images: images.iter().map(ToolImage::image).collect(),
+                        };
+                        (ToolResult::Output { text, exit, images }, outcome)
+                    }
+                    // The host keeps no image files: the call is answered by name, and the picture is not in the result
+                    // (never a result that names an image nothing holds).
+                    Kept::NoBlobStore => {
+                        let named = Named::of(&ToolError::NoBlobStore)?;
+                        repeats.record(call, &error_result(&named));
+                        let entry = self.failed(call, named, Some(took), effectful).await?;
+                        return Ok(Answered::usable(entry));
+                    }
+                    // The request is full of images: the call is answered by name and none is kept, and the answer names
+                    // what makes room in that state (`ImagesFull::next_step`: a compaction keeps the last turn whole, so
+                    // the images of earlier turns go once a later turn has begun, or the person branches back before an
+                    // earlier image; the same words whether or not a `context` is configured, which arms the compaction).
+                    Kept::Full(room) => {
+                        let named = Named::of(&ToolError::TooManyImages { room })?;
+                        repeats.record(call, &error_result(&named));
+                        let entry = self.failed(call, named, Some(took), effectful).await?;
+                        return Ok(Answered::usable(entry));
+                    }
                 };
-                let result = ToolResult::Output { text, exit };
                 repeats.record(call, &result);
                 let entry = self.finish(call, result, outcome, effectful).await?;
                 Ok(Answered::usable(entry))
@@ -475,6 +511,30 @@ impl Run<'_, '_> {
                 Ok(Answered::usable(entry))
             }
         }
+    }
+
+    /// Writes the blob of each image a call returned, before the `tool` entry that names it (a crash between the two
+    /// leaves a blob no line names, which the next open removes), and says what to record. A host with no blob store
+    /// keeps none, and says so ([`Kept::NoBlobStore`]); a request with no room for them keeps none either
+    /// ([`Kept::Full`], checked for all of the call's images before the first blob is written); any other failure of the
+    /// journal ends the run.
+    async fn keep_images(&mut self, shown: Vec<LabeledImage>) -> Result<Kept, RunError> {
+        let all: Vec<&CheckedImage> = shown.iter().map(|shown| &shown.image).collect();
+        if !all.is_empty()
+            && let Err(room) = self.state.journal.check_room(&all)
+        {
+            return Ok(Kept::Full(room));
+        }
+        let mut images = Vec::with_capacity(shown.len());
+        for LabeledImage { label, image } in shown {
+            match self.state.journal.put_image(&image).await {
+                Ok(()) => images.push(ToolImage::new(label, image.image_ref())),
+                Err(JournalError::NoBlobStore { .. }) => return Ok(Kept::NoBlobStore),
+                Err(JournalError::ImagesFull(room)) => return Ok(Kept::Full(room)),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(Kept::Images(images))
     }
 
     /// Answers a call refused before any approval: a slip for `unknown_tool` and `bad_arguments` (design §6.4), the
@@ -603,6 +663,10 @@ impl ToolError {
             | Self::Io { .. }
             | Self::Cancelled { .. }
             | Self::Unsupported { .. }
+            | Self::Image { .. }
+            | Self::CannotSee { .. }
+            | Self::NoBlobStore
+            | Self::TooManyImages { .. }
             | Self::WorkerLost => false,
         }
     }

@@ -832,6 +832,37 @@ fn windows(flags: &Flags<'_>) -> Resolved {
 }
 
 #[test]
+fn the_vision_comes_from_the_chosen_engine_alone() {
+    let text = r#"{
+  "default": "sees",
+  "engines": {
+    "sees": { "endpoint": "http://127.0.0.1:8080", "vision": true },
+    "blind": { "endpoint": "http://127.0.0.1:8081", "vision": false },
+    "silent": { "endpoint": "http://127.0.0.1:8082" }
+  }
+}"#;
+    let got = |engine: Option<&str>| {
+        resolve(
+            &loaded(text),
+            &Flags {
+                engine,
+                ..Flags::default()
+            },
+            &env(&[]),
+        )
+        .unwrap_or_else(|error| panic!("{error}"))
+        .vision
+    };
+    assert_eq!(got(None), Some(true), "the file's default engine");
+    assert_eq!(got(Some("blind")), Some(false), "another engine's own word");
+    assert_eq!(
+        got(Some("silent")),
+        None,
+        "an engine that says nothing says nothing: the first engine's true is not borrowed"
+    );
+}
+
+#[test]
 fn the_window_and_the_share_come_from_the_chosen_engine_alone() {
     use crate::config::{CompactAt, Percent};
     let named = |name| Flags {

@@ -17,6 +17,12 @@ pub enum FakeError {
         /// What is wrong with it.
         reason: &'static str,
     },
+    /// The profile writes OpenAI's wire, for which no refusal of an image is captured, and the builder asked for a server
+    /// that refuses images.
+    NoRefusalWords,
+    /// The profile writes OpenAI's wire, for which no `GET /props` document is captured, and the builder asked for the
+    /// route.
+    NoPropsDocument,
     /// The listener could not bind `127.0.0.1:0`, or could not report the address it got.
     Bind(io::Error),
     /// Accepting a connection failed, and the server stopped serving.
@@ -31,6 +37,12 @@ impl fmt::Display for FakeError {
             Self::InvalidReuse { reuse, reason } => write!(
                 f,
                 "invalid_reuse: {reuse:?} cannot run, {reason} — give the builder another reuse model"
+            ),
+            Self::NoRefusalWords => f.write_str(
+                "no_refusal_words: no server of the OpenAI wire has a captured refusal of an image, so Profile::Plain and Profile::Hosted cannot refuse one — use Profile::Slot or Profile::Bloomery",
+            ),
+            Self::NoPropsDocument => f.write_str(
+                "no_props_document: no server of the OpenAI wire has a captured GET /props document, so Profile::Plain and Profile::Hosted cannot serve one — use Profile::Slot or Profile::Bloomery",
             ),
             Self::Bind(source) => write!(
                 f,
@@ -51,7 +63,7 @@ impl fmt::Display for FakeError {
 impl std::error::Error for FakeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::InvalidReuse { .. } => None,
+            Self::InvalidReuse { .. } | Self::NoRefusalWords | Self::NoPropsDocument => None,
             Self::Bind(source) | Self::Accept(source) => Some(source),
             Self::Task(source) => Some(source),
         }
@@ -76,11 +88,17 @@ mod tests {
         let mut cases = vec![
             (FakeError::Bind(io_error()), "bind_failed:"),
             (FakeError::Accept(io_error()), "accept_failed:"),
+            (FakeError::NoRefusalWords, "no_refusal_words:"),
+            (FakeError::NoPropsDocument, "no_props_document:"),
         ];
         if let Err(source) = cancelled {
             cases.push((FakeError::Task(source), "task_failed:"));
         }
-        assert_eq!(cases.len(), 3, "Bind, Accept and Task are all checked");
+        assert_eq!(
+            cases.len(),
+            5,
+            "Bind, Accept, NoRefusalWords, NoPropsDocument and Task are all checked"
+        );
         for (error, name) in cases {
             let shown = error.to_string();
             assert!(

@@ -9,6 +9,12 @@
 //! Consecutive user renders (a summary and the kept tail's first user entry, a context note, a command's note, a prompt
 //! after a cut turn) merge into one user message, their texts joined by a blank line (D12).
 //!
+//! A tool's images never ride in its `tool` message, which carries text only (the vision design §b): the images of one
+//! assistant turn's calls are emitted once, after the turn's last `tool` message, as the first parts of the next user
+//! message, each preceded by the label its entry stored; a user entry that holds an image (an attachment) adds its text
+//! and then the image. The next typed user entry joins that message as any user text does. A run with an image is
+//! sent as an array of parts; a run without one is the string it always was, byte for byte.
+//!
 //! [`Projection`] holds each closed message's bytes, rendered once when the entry that closes it is pushed, and the
 //! prefix chain over them, so a turn renders and hashes only its new messages. A trailing user message can still grow,
 //! so it is rendered when a request is made. The path's entries are shared with the journal's tree (`Arc`), and a
@@ -17,7 +23,6 @@
 //! The projection also holds the path to the rule that makes it sendable (design §3.3, guarantee 1): every call is
 //! answered by exactly one `tool` entry, in call order, before the next `user`, `assistant` or `header`.
 
-use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -25,7 +30,12 @@ use crate::digest::PrefixDigest;
 use crate::engine::CallId;
 use crate::entry::{Class, Entry, EntryBody, Kind, Why};
 use crate::ids::EntryId;
-use crate::wire::{ChatRequest, RequestFields, WireHeader, WireMessage, WireProfile, WireVersion};
+use crate::image::{
+    BlobHash, ImageRef, ImageSource, ImageUnavailable, SentImage, ToolImage, Unavailability,
+};
+use crate::wire::{
+    ChatRequest, RequestFields, UserPart, WireHeader, WireMessage, WireProfile, WireVersion,
+};
 
 /// A path this build cannot project, or an entry that does not extend the projected path.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -99,6 +109,19 @@ pub enum ProjectionError {
         /// The calls still unanswered, in call order.
         calls: Vec<CallId>,
     },
+    /// An entry names an image whose bytes cannot be had, so a request that carries it cannot be built.
+    #[error(
+        "image_unavailable: entry {entry}'s image {sha256} is {why} — a path that holds it cannot be sent; {}",
+        why.next_step()
+    )]
+    ImageUnavailable {
+        /// The entry that names the image.
+        entry: EntryId,
+        /// The image's hash.
+        sha256: BlobHash,
+        /// Whether no bytes were found, the bytes found are not the hash's, or the request's images are over the bound.
+        why: Unavailability,
+    },
     /// A header whose wire version this build does not render.
     #[error(
         "unsupported_wire: the header asks for wire {version}; this build renders v1 — upgrade tongs"
@@ -117,6 +140,10 @@ pub(crate) struct OpenCalls {
     assistant: Option<EntryId>,
     /// Its calls without a `tool` entry yet.
     waiting: VecDeque<CallId>,
+    /// The images the answered calls' `tool` entries recorded, in call order, until the turn's last call is answered:
+    /// that entry releases them ([`OpenCalls::release`]) to be sent once, after the turn's last tool message. The one
+    /// owner of "images waiting": no other field of the projection says so.
+    shown: Vec<ToolImage>,
 }
 
 impl OpenCalls {
@@ -131,6 +158,7 @@ impl OpenCalls {
                     });
                 }
                 self.waiting.pop_front();
+                self.shown.extend(tool.result.images().iter().cloned());
             }
             EntryBody::Header(_)
             | EntryBody::User(_)
@@ -143,6 +171,8 @@ impl OpenCalls {
                         calls: self.waiting.iter().cloned().collect(),
                     });
                 }
+                // Released by the entry that answered the last call, or none were recorded.
+                self.shown.clear();
                 if let EntryBody::Assistant(assistant) = &entry.body {
                     self.assistant = Some(entry.id);
                     self.waiting = assistant
@@ -169,6 +199,16 @@ impl OpenCalls {
         Ok(())
     }
 
+    /// Takes the images the turn's `tool` entries recorded, once its last call is answered: what the entry just
+    /// observed releases. Nothing while a call still waits, and nothing the second time.
+    pub(crate) fn release(&mut self) -> Vec<ToolImage> {
+        if self.waiting.is_empty() {
+            std::mem::take(&mut self.shown)
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The assistant entry whose calls wait, when some do.
     pub(crate) fn assistant(&self) -> Option<EntryId> {
         self.assistant.filter(|_| !self.waiting.is_empty())
@@ -178,6 +218,45 @@ impl OpenCalls {
     pub(crate) fn waiting(&self) -> &VecDeque<CallId> {
         &self.waiting
     }
+}
+
+/// The last compaction on `path`: where its header is and the entry its kept tail starts at.
+fn last_compaction(path: &[Arc<Entry>]) -> Option<(usize, EntryId)> {
+    path.iter()
+        .enumerate()
+        .rev()
+        .find_map(|(at, entry)| match &entry.body {
+            EntryBody::Header(h) => match &h.why {
+                Why::Compaction(compaction) => Some((at, compaction.tail_start)),
+                Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
+            },
+            EntryBody::User(_)
+            | EntryBody::Assistant(_)
+            | EntryBody::Tool(_)
+            | EntryBody::Command(_)
+            | EntryBody::Cut(_)
+            | EntryBody::Partial(_)
+            | EntryBody::Refused(_)
+            | EntryBody::Head(_)
+            | EntryBody::Started(_)
+            | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
+            | EntryBody::Policy(_) => None,
+        })
+}
+
+/// The entries of `path` a request built from it renders: from the last compaction's kept tail onward, and all of it
+/// when there is no compaction. Those before the cut are in the journal and not in the request, so their images are
+/// neither sent nor held.
+#[must_use]
+pub fn projected_from(path: &[Arc<Entry>]) -> &[Arc<Entry>] {
+    let Some((at, tail_start)) = last_compaction(path) else {
+        return path;
+    };
+    path.get(..at)
+        .and_then(|before| before.iter().position(|entry| entry.id == tail_start))
+        .and_then(|tail| path.get(tail..))
+        .unwrap_or(path)
 }
 
 /// The projection of one path: its header, its closed messages with their prefix chain, and the trailing user run
@@ -196,10 +275,71 @@ pub struct Projection {
     messages: Vec<WireMessage>,
     /// `chain[i]` is the digest after `messages[..=i]`.
     chain: Vec<PrefixDigest>,
-    /// The trailing user run, not yet closed: `user` entries, or C standing for its summary.
-    open: Vec<Arc<Entry>>,
+    /// The trailing user run, not yet closed: `user` entries, or C standing for its summary, and the images of the
+    /// turn's tool calls and of attachments.
+    open: Vec<Piece>,
     /// The calls waiting for results.
     calls: OpenCalls,
+    /// The first image on the path whose bytes could not be had, in a projection opened leniently
+    /// ([`Projection::open`]): the messages hold the path without it, and no request is built from them.
+    unsendable: Option<Lost>,
+    /// The images the request carries: how many, and the entry at which the first joined it.
+    images: PathImages,
+}
+
+/// The images a projection sends: what the engine must take for the request to be answered, and what the chat's
+/// compaction policy counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PathImages {
+    /// How many images the request carries.
+    pub count: usize,
+    /// The entry at which the first one joined the request (a user entry that holds it, or the `tool` entry that
+    /// answered the last call of the turn that made it): a branch before it has none, and `None` when there are none.
+    pub first: Option<EntryId>,
+}
+
+/// One piece of the trailing user run.
+#[derive(Clone, Debug)]
+enum Piece {
+    /// A `user` entry's text, or a compaction header's summary.
+    Entry(Arc<Entry>),
+    /// The label a tool's image was stored with, read before it.
+    Label(String),
+    /// The note of a person's command (`!cmd`) or of a cut turn, rendered once when the entry was taken in: what the
+    /// model reads for it, as its own text.
+    Note(String),
+    /// An image whose bytes were checked against their hash.
+    Image(SentImage),
+}
+
+/// An image the path names and cannot send.
+#[derive(Clone, Copy, Debug)]
+struct Lost {
+    /// The entry that names it.
+    entry: EntryId,
+    /// What could not be had.
+    image: ImageUnavailable,
+}
+
+impl Lost {
+    /// The refusal a request or a push answers with.
+    const fn error(self) -> ProjectionError {
+        ProjectionError::ImageUnavailable {
+            entry: self.entry,
+            sha256: self.image.sha256,
+            why: self.image.why,
+        }
+    }
+}
+
+/// What to do with an image whose bytes cannot be had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unreadable {
+    /// Refuse the entry: a path being extended is sendable or the entry is not added.
+    Refuse,
+    /// Note the first one and go on without it: a path opened from a journal that holds one still opens, and is not
+    /// sent.
+    Note,
 }
 
 impl Projection {
@@ -212,6 +352,40 @@ impl Projection {
     /// [`ProjectionError::UnsupportedWire`]; [`ProjectionError::UnansweredCalls`] and
     /// [`ProjectionError::UnexpectedTool`] when it breaks guarantee 1.
     pub fn new(path: Vec<Arc<Entry>>) -> Result<Self, ProjectionError> {
+        Self::build(path, &ImageSource::new(), Unreadable::Refuse)
+    }
+
+    /// Projects `path` (root first) from scratch, with the bytes of the images it names in `images`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Projection::new`]; [`ProjectionError::ImageUnavailable`] for an image whose bytes `images` does
+    /// not hold whole.
+    pub fn with_images(
+        path: Vec<Arc<Entry>>,
+        images: &ImageSource,
+    ) -> Result<Self, ProjectionError> {
+        Self::build(path, images, Unreadable::Refuse)
+    }
+
+    /// Projects `path` (root first) from scratch as a journal's active path is: an image whose bytes cannot be had
+    /// does not refuse the path. The projection opens without it, [`Projection::request`] and
+    /// [`Projection::sendable`] name the first such image, and every other way of reading the projection works, so a
+    /// session whose blob is missing still opens, and a branch from before the entry that names it still sends.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Projection::new`].
+    pub fn open(path: Vec<Arc<Entry>>, images: &ImageSource) -> Result<Self, ProjectionError> {
+        Self::build(path, images, Unreadable::Note)
+    }
+
+    /// [`Projection::new`] with the images and what to do with one that cannot be had.
+    fn build(
+        path: Vec<Arc<Entry>>,
+        images: &ImageSource,
+        unreadable: Unreadable,
+    ) -> Result<Self, ProjectionError> {
         check_path(&path)?;
         let headers: Vec<usize> = (0..path.len())
             .filter(|&at| {
@@ -238,23 +412,15 @@ impl Projection {
             chain: Vec::with_capacity(path.len()),
             open: Vec::new(),
             calls: OpenCalls::default(),
+            unsendable: None,
+            images: PathImages::default(),
             path: Vec::new(),
         };
         if !h.system.is_empty() {
             projection.close(WireMessage::system(&h.system));
         }
 
-        let compaction =
-            headers
-                .iter()
-                .rev()
-                .find_map(|&at| match path.get(at).map(|entry| &entry.body) {
-                    Some(EntryBody::Header(c)) => match &c.why {
-                        Why::Compaction(compaction) => Some((at, compaction.tail_start)),
-                        Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
-                    },
-                    _ => None,
-                });
+        let compaction = last_compaction(&path);
         // With a compaction C: its summary opens the run, then the kept tail before C, then what follows C.
         let (kept, rest): (&[Arc<Entry>], &[Arc<Entry>]) = if let Some((c, tail_start)) = compaction
         {
@@ -265,7 +431,7 @@ impl Projection {
             };
             if let Some(summary) = path.get(c) {
                 projection.calls.observe(summary)?;
-                projection.open.push(Arc::clone(summary));
+                projection.open.push(Piece::Entry(Arc::clone(summary)));
             }
             (
                 before.get(tail..).unwrap_or_default(),
@@ -275,7 +441,7 @@ impl Projection {
             (&[], path.get(1..).unwrap_or_default())
         };
         for entry in kept.iter().chain(rest) {
-            projection.absorb(entry)?;
+            projection.absorb(entry, images, unreadable)?;
         }
         projection.path = path;
         Ok(projection)
@@ -290,6 +456,51 @@ impl Projection {
     /// last entry; the errors of [`Projection::new`] for a header; [`ProjectionError::UnansweredCalls`] and
     /// [`ProjectionError::UnexpectedTool`]. On an error the projection is unchanged.
     pub fn push(&mut self, entry: Arc<Entry>) -> Result<(), ProjectionError> {
+        self.push_with(entry, &ImageSource::new())
+    }
+
+    /// [`Projection::push`] for a path whose images' bytes are in `images`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Projection::push`]; [`ProjectionError::ImageUnavailable`] when the entry names an image whose
+    /// bytes `images` does not hold whole (the projection is unchanged).
+    pub fn push_with(
+        &mut self,
+        entry: Arc<Entry>,
+        images: &ImageSource,
+    ) -> Result<(), ProjectionError> {
+        // A path opened leniently stays so across a header: its older images are as lost as they were.
+        let unreadable = if entry.kind() == Kind::Header && self.unsendable.is_some() {
+            Unreadable::Note
+        } else {
+            Unreadable::Refuse
+        };
+        self.push_as(entry, images, unreadable)
+    }
+
+    /// [`Projection::push_with`] as [`Projection::open`] projects: an image whose bytes cannot be had does not refuse
+    /// the entry. The projection takes it without the image, [`Projection::sendable`] names it, and no request is built
+    /// from it. For a walk over paths whose images are not all held (the switch prices of every branch).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Projection::push`]; never [`ProjectionError::ImageUnavailable`].
+    pub fn push_open(
+        &mut self,
+        entry: Arc<Entry>,
+        images: &ImageSource,
+    ) -> Result<(), ProjectionError> {
+        self.push_as(entry, images, Unreadable::Note)
+    }
+
+    /// Extends the projection by `entry`, taking an image that cannot be had as `unreadable` says.
+    fn push_as(
+        &mut self,
+        entry: Arc<Entry>,
+        images: &ImageSource,
+        unreadable: Unreadable,
+    ) -> Result<(), ProjectionError> {
         if entry.kind().class() != Class::Path {
             return Err(ProjectionError::NotAPathEntry {
                 id: entry.id,
@@ -308,20 +519,88 @@ impl Projection {
             let mut path = Vec::with_capacity(self.path.len() + 1);
             path.extend(self.path.iter().cloned());
             path.push(entry);
-            *self = Self::new(path)?;
+            *self = Self::build(path, images, unreadable)?;
             return Ok(());
         }
-        self.absorb(&entry)?;
+        self.absorb(&entry, images, unreadable)?;
         self.path.push(entry);
         Ok(())
     }
 
-    /// Renders one entry of the projection's order: a user text joins the open run; an assistant or tool entry
-    /// closes the run and renders its own message; a header (a break) adds no message.
-    fn absorb(&mut self, entry: &Arc<Entry>) -> Result<(), ProjectionError> {
-        self.calls.observe(entry)?;
+    /// Renders one entry of the projection's order: a user text joins the open run, with its image when it holds
+    /// one; an assistant or tool entry closes the run and renders its own message, and the tool entry that answers the
+    /// turn's last call then opens a run with the turn's images; a header (a break) adds no message. Every image is
+    /// resolved before anything changes, so a refused entry leaves the projection as it was.
+    fn absorb(
+        &mut self,
+        entry: &Arc<Entry>,
+        images: &ImageSource,
+        unreadable: Unreadable,
+    ) -> Result<(), ProjectionError> {
+        let mut calls = self.calls.clone();
+        calls.observe(entry)?;
+        let mut pieces = Vec::new();
+        let mut lost = None;
+        let mut resolve = |image: &ImageRef| match images.verified(image) {
+            Ok(sent) => Ok(Some(sent)),
+            Err(image) => match unreadable {
+                Unreadable::Refuse => Err(Lost {
+                    entry: entry.id,
+                    image,
+                }
+                .error()),
+                Unreadable::Note => {
+                    lost.get_or_insert(Lost {
+                        entry: entry.id,
+                        image,
+                    });
+                    Ok(None)
+                }
+            },
+        };
         match &entry.body {
-            EntryBody::User(_) | EntryBody::Command(_) => self.open.push(Arc::clone(entry)),
+            EntryBody::User(user) => {
+                pieces.push(Piece::Entry(Arc::clone(entry)));
+                if let Some(sent) = user.image.as_ref().map(&mut resolve).transpose()?.flatten() {
+                    pieces.push(Piece::Image(sent));
+                }
+            }
+            // A person's command is rendered once, here, into the text the model reads (design §3.4).
+            EntryBody::Command(command) => pieces.push(Piece::Note(command.note())),
+            EntryBody::Tool(_) => {
+                for shown in calls.release() {
+                    if let Some(sent) = resolve(&shown.image())? {
+                        pieces.push(Piece::Label(shown.label));
+                        pieces.push(Piece::Image(sent));
+                    }
+                }
+            }
+            EntryBody::Assistant(_)
+            | EntryBody::Header(_)
+            | EntryBody::Cut(_)
+            | EntryBody::Partial(_)
+            | EntryBody::Refused(_)
+            | EntryBody::Head(_)
+            | EntryBody::Started(_)
+            | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
+            | EntryBody::Policy(_) => {}
+        }
+
+        self.calls = calls;
+        if self.unsendable.is_none() {
+            self.unsendable = lost;
+        }
+        let joined = pieces
+            .iter()
+            .filter(|piece| matches!(piece, Piece::Image(_)))
+            .count();
+        if joined > 0 {
+            self.images.count = self.images.count.saturating_add(joined);
+            self.images.first.get_or_insert(entry.id);
+        }
+        match &entry.body {
+            EntryBody::User(_) | EntryBody::Command(_) => self.open.extend(pieces),
             EntryBody::Assistant(assistant) => {
                 self.close_open();
                 self.close(WireMessage::assistant(
@@ -332,13 +611,14 @@ impl Projection {
             EntryBody::Tool(tool) => {
                 self.close_open();
                 self.close(WireMessage::tool(&tool.call, &tool.result));
+                self.open.extend(pieces);
             }
             // A cut answer is an assistant message with what arrived of it, as an answer's is, and the person's note that
             // they stopped it, which opens the next user run and joins its text (design §3.4).
             EntryBody::Cut(cut) => {
                 self.close_open();
                 self.close(WireMessage::assistant(&cut.answer, self.profile.reasoning));
-                self.open.push(Arc::clone(entry));
+                self.open.push(Piece::Note(cut.note()));
             }
             // `observe` refused every other kind but a header, which adds no message.
             EntryBody::Header(_)
@@ -356,33 +636,39 @@ impl Projection {
     /// Closes the open user run into one message.
     fn close_open(&mut self) {
         if !self.open.is_empty() {
-            let message = WireMessage::user(&self.open_texts());
+            let message = WireMessage::user(&self.open_parts());
             self.open.clear();
             self.close(message);
         }
     }
 
-    /// The open run's texts: a user entry's text, a person's command's note, or a compaction header's summary.
-    fn open_texts(&self) -> Vec<Cow<'_, str>> {
+    /// The open run's parts in order: a user entry's text, or a compaction header's summary; a label; a note; an image.
+    fn open_parts(&self) -> Vec<UserPart<'_>> {
         self.open
             .iter()
-            .filter_map(|entry| match &entry.body {
-                EntryBody::User(user) => Some(Cow::Borrowed(user.text.as_str())),
-                EntryBody::Command(command) => Some(Cow::Owned(command.note())),
-                EntryBody::Header(header) => match &header.why {
-                    Why::Compaction(compaction) => Some(Cow::Borrowed(compaction.summary.as_str())),
-                    Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
+            .filter_map(|piece| match piece {
+                Piece::Entry(entry) => match &entry.body {
+                    EntryBody::User(user) => Some(UserPart::Text(user.text.as_str())),
+                    EntryBody::Header(header) => match &header.why {
+                        Why::Compaction(compaction) => {
+                            Some(UserPart::Text(compaction.summary.as_str()))
+                        }
+                        Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
+                    },
+                    EntryBody::Assistant(_)
+                    | EntryBody::Tool(_)
+                    | EntryBody::Command(_)
+                    | EntryBody::Cut(_)
+                    | EntryBody::Partial(_)
+                    | EntryBody::Refused(_)
+                    | EntryBody::Head(_)
+                    | EntryBody::Started(_)
+                    | EntryBody::Fact(_)
+                    | EntryBody::Engine(_)
+                    | EntryBody::Policy(_) => None,
                 },
-                EntryBody::Cut(cut) => Some(Cow::Owned(cut.note())),
-                EntryBody::Assistant(_)
-                | EntryBody::Tool(_)
-                | EntryBody::Partial(_)
-                | EntryBody::Refused(_)
-                | EntryBody::Head(_)
-                | EntryBody::Started(_)
-                | EntryBody::Fact(_)
-                | EntryBody::Engine(_)
-                | EntryBody::Policy(_) => None,
+                Piece::Label(text) | Piece::Note(text) => Some(UserPart::Text(text.as_str())),
+                Piece::Image(image) => Some(UserPart::Image(image)),
             })
             .collect()
     }
@@ -438,6 +724,7 @@ impl Projection {
         fields: RequestFields,
         extra: Option<&str>,
     ) -> Result<ChatRequest, ProjectionError> {
+        self.sendable()?;
         if !self.calls.waiting().is_empty() {
             return Err(ProjectionError::CallsPending {
                 calls: self.calls.waiting().iter().cloned().collect(),
@@ -446,10 +733,10 @@ impl Projection {
         let mut messages = Vec::with_capacity(self.messages.len() + 1);
         messages.extend(self.messages.iter().cloned());
         let mut digest = self.chain.last().copied().unwrap_or(self.root);
-        let mut texts = self.open_texts();
-        texts.extend(extra.map(Cow::Borrowed));
-        if !texts.is_empty() {
-            let open = WireMessage::user(&texts);
+        let mut parts = self.open_parts();
+        parts.extend(extra.map(UserPart::Text));
+        if !parts.is_empty() {
+            let open = WireMessage::user(&parts);
             digest = digest.extend(open.as_bytes());
             messages.push(open);
         }
@@ -461,16 +748,36 @@ impl Projection {
         ))
     }
 
+    /// Whether the path can be sent as far as its images go.
+    ///
+    /// # Errors
+    ///
+    /// [`ProjectionError::ImageUnavailable`] naming the first entry whose image's bytes could not be had, in a
+    /// projection that was opened leniently ([`Projection::open`]); every other projection is sendable in this respect.
+    pub fn sendable(&self) -> Result<(), ProjectionError> {
+        self.unsendable.map_or(Ok(()), |lost| Err(lost.error()))
+    }
+
+    /// The images the request this projection sends carries, with the entry at which the first joined it.
+    #[must_use]
+    pub const fn images(&self) -> PathImages {
+        self.images
+    }
+
     /// The digest of the first `len` messages of the request this projection sends now (`len` 0 is `d₀`), or `None`
-    /// past its end: a request of `len` messages with this digest is a whole-message prefix of this one (design §3.2).
+    /// past its end, or when the path holds an image that cannot be sent (no request is built from it): a request of
+    /// `len` messages with this digest is a whole-message prefix of this one (design §3.2).
     #[must_use]
     pub fn digest_at(&self, len: usize) -> Option<PrefixDigest> {
+        if self.unsendable.is_some() {
+            return None;
+        }
         match len.checked_sub(1) {
             None => Some(self.root),
             Some(at) if at < self.chain.len() => self.chain.get(at).copied(),
             Some(at) if at == self.chain.len() && !self.open.is_empty() => {
                 let previous = self.chain.last().copied().unwrap_or(self.root);
-                Some(previous.extend(WireMessage::user(&self.open_texts()).as_bytes()))
+                Some(previous.extend(WireMessage::user(&self.open_parts()).as_bytes()))
             }
             Some(_) => None,
         }

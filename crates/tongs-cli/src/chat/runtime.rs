@@ -759,7 +759,10 @@ fn act(
                         placed.keep(&session).await?;
                         session.prompt(UserInput::typed(text), cancel.clone()).await
                     };
-                    Done::Run(with_grace(run, cancel.clone()).await)
+                    // The prompt's future holds the whole run's state, the images of a request with it: 16 480 B at the
+                    // 2026-12-12 merge of the image input, 96 B over the lint's 16 384 B (`clippy::large_futures`), so it
+                    // is boxed here, once a turn, where it is spawned.
+                    Done::Run(Box::pin(with_grace(run, cancel.clone())).await)
                 });
             }
             Action::Resume { cancel } => {

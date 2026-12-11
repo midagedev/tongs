@@ -83,6 +83,7 @@ key_env_status -
 context -
 compact_at 75
 reasoning send
+vision -
 theme dark
 reduced_motion false
 reduced_motion_source -
@@ -253,6 +254,7 @@ key_env_status -
 context -
 compact_at 75
 reasoning send
+vision -
 theme -
 reduced_motion false
 reduced_motion_source -
@@ -543,6 +545,38 @@ fn show_ends_with_the_project_file_line_of_the_current_directory_the_command_was
 }
 
 #[test]
+fn the_vision_of_the_chosen_engine_is_shown_as_true_false_or_the_dash() {
+    let text = r#"{
+  "default": "sees",
+  "engines": {
+    "sees": { "endpoint": "http://127.0.0.1:8080", "vision": true },
+    "blind": { "endpoint": "http://127.0.0.1:8081", "vision": false },
+    "silent": { "endpoint": "http://127.0.0.1:8082" }
+  }
+}"#;
+    // 2026-12-11 (vision port): the `reasoning` line, which the engine's entry gained first, sits between `compact_at`
+    // and `vision`; the assertion is the same, from the line that now precedes `vision`.
+    for (engine, line) in [
+        (None, "reasoning send\nvision true\ntheme"),
+        (Some("blind"), "reasoning send\nvision false\ntheme"),
+        (Some("silent"), "reasoning send\nvision -\ntheme"),
+    ] {
+        let report = shown(
+            text,
+            &Flags {
+                engine,
+                ..Flags::default()
+            },
+            &[],
+        );
+        assert!(
+            report.contains(line),
+            "{engine:?}: the line after reasoning, before theme: {report}"
+        );
+    }
+}
+
+#[test]
 fn the_window_and_the_share_are_shown_as_the_chosen_engine_gives_them() {
     let text = r#"{
   "default": "big",
@@ -553,7 +587,9 @@ fn the_window_and_the_share_are_shown_as_the_chosen_engine_gives_them() {
 }"#;
     let big = shown(text, &Flags::default(), &[]);
     assert!(
-        big.contains("key_env_status -\ncontext 131072\ncompact_at 60\nreasoning send\ntheme"),
+        big.contains(
+            "key_env_status -\ncontext 131072\ncompact_at 60\nreasoning send\nvision -\ntheme",
+        ),
         "the window in tokens and the share in percent, after the key: {big}"
     );
     let manual = shown(

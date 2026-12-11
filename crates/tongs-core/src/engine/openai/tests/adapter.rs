@@ -15,7 +15,7 @@ use super::support::GENEROUS;
 use crate::engine::{CancellationToken, Delta, Engine, EngineError, ModelName, Sink};
 use crate::outcome::Reused;
 use crate::units::Tokens;
-use crate::wire::{ChatRequest, RequestFields, WireHeader, WireMessage, WireVersion};
+use crate::wire::{ChatRequest, RequestFields, UserPart, WireHeader, WireMessage, WireVersion};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -34,7 +34,7 @@ fn chat_request(model: &str) -> ChatRequest {
         WireHeader::new(None, None),
         vec![
             WireMessage::system("be brief"),
-            WireMessage::user(&["hello"]),
+            WireMessage::user(&[UserPart::Text("hello")]),
         ],
         RequestFields::model(ModelName::new(model)),
     )

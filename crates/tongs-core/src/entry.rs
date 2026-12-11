@@ -31,6 +31,7 @@
 mod folder;
 mod line;
 mod names;
+mod tool;
 
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize, Serializer};
@@ -38,6 +39,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::digest::PrefixDigest;
 use crate::engine::{Answer, CallId, EngineId, ServerError, ToolName};
 use crate::ids::EntryId;
+use crate::image::ImageRef;
 use crate::outcome::{Usage, Verdict};
 use crate::tools::ApprovalMode;
 use crate::units::{Millis, UnixMillis};
@@ -46,6 +48,7 @@ use crate::wire::{RenderSettings, RequestFields, ToolSpecs, WireProfile};
 pub use folder::{Folder, Standing};
 pub use line::{FORMAT_VERSION, FormatError};
 pub use names::{EnvName, ErrorName, FolderPath, HeadName, NameError};
+pub use tool::{ToolEntry, ToolResult};
 
 /// One journal entry: its identity, its place in the tree and what it holds. An entry never changes once written
 /// (design §3.3); a correction is a new entry.
@@ -341,10 +344,15 @@ pub struct Compaction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserEntry {
-    /// The text.
+    /// The text. An entry that holds an image is the label the model reads before it.
     pub text: String,
     /// Who put it there.
     pub origin: Origin,
+    /// The image an attachment holds: its bytes are the blob file named by the hash, never the journal's. Only an
+    /// [`Origin::Attachment`] holds one; the reader refuses another, and a line without one is written without the
+    /// field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageRef>,
 }
 
 /// Where a user entry's text came from.
@@ -387,50 +395,6 @@ pub struct AssistantEntry {
     pub usage: Usage,
     /// The floor beside what the engine reported (the verdict carries the floor).
     pub verdict: Verdict,
-}
-
-/// A `tool` entry: the result for one call. Every call on a path has exactly one, after it and before the next user
-/// or assistant entry (design §3.3, guarantee 1).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ToolEntry {
-    /// The call this answers, as the server named it.
-    pub call: CallId,
-    /// What became of the call.
-    pub result: ToolResult,
-}
-
-/// What became of one call.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum ToolResult {
-    /// It ran and returned.
-    Output {
-        /// What the model reads.
-        text: String,
-        /// The exit status, for a tool that has one.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        exit: Option<i32>,
-    },
-    /// It failed with a named error (`unknown_tool`, `bad_arguments`, `outside_work_folder`, …).
-    Error {
-        /// The error's name.
-        name: ErrorName,
-        /// What went wrong, for the model.
-        message: String,
-    },
-    /// The approval hook refused it.
-    Rejected {
-        /// The reason given, if any.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        why: Option<String>,
-    },
-    /// The run's token fired while it ran or before it started.
-    Cancelled,
-    /// It never ran: a later call of a stopped turn, or a call with no `started` mark found by a repair.
-    NotRun,
-    /// A repair found its `started` mark and no result: it started, and its effect is unknown.
-    Interrupted,
 }
 
 /// A `command` entry: a shell line the person ran themselves (`!cmd` in the chat), and what came of it. It is a path

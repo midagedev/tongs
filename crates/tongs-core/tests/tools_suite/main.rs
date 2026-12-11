@@ -8,6 +8,7 @@ mod approval;
 mod files;
 mod modes;
 mod protected;
+mod read_images;
 mod registry;
 mod seat;
 mod shell;

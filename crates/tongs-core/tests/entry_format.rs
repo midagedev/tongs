@@ -13,8 +13,9 @@ use tongs_core::entry::{
     Why,
 };
 use tongs_core::ids::EntryId;
+use tongs_core::image::{BlobHash, ImageMedia, ImageRef, ToolImage};
 use tongs_core::outcome::{Reused, Usage, Verdict};
-use tongs_core::units::{Millis, Tokens, UnixMillis};
+use tongs_core::units::{Bytes, Millis, Tokens, UnixMillis};
 use tongs_core::wire::{
     ReasoningRule, RenderSettings, RequestFields, Temperature, ToolChoice, ToolSpecs, WireProfile,
     WireVersion,
@@ -73,6 +74,17 @@ fn tool(result: ToolResult) -> EntryBody {
     })
 }
 
+/// The image the golden lines name: a 74-byte PNG of 8×6 pixels under a made-up hash.
+fn red() -> ImageRef {
+    ImageRef {
+        sha256: BlobHash::from_bytes([0xcd; 32]),
+        media: ImageMedia::Png,
+        bytes: Bytes::new(74),
+        width: 8,
+        height: 6,
+    }
+}
+
 /// Every kind, and every shape of the enums inside one, with its line as format v1 writes it.
 /// A `command` entry that ran `make test`.
 fn command(ended: CommandEnd, output: &str) -> EntryBody {
@@ -87,6 +99,7 @@ fn goldens() -> Vec<(Entry, &'static str)> {
     [
         header_goldens(),
         turn_goldens(),
+        command_goldens(),
         cut_goldens(),
         off_path_goldens(),
         side_goldens(),
@@ -150,7 +163,8 @@ fn header_goldens() -> Vec<(Entry, &'static str)> {
     ]
 }
 
-/// A user entry, an assistant entry with a call, and a tool entry of each result shape.
+/// A user entry, an assistant entry with a call, and a tool entry of each result shape (the shell command a person ran
+/// has its own, [`command_goldens`]).
 fn turn_goldens() -> Vec<(Entry, &'static str)> {
     let calls = Answer {
         text: String::new(),
@@ -170,9 +184,22 @@ fn turn_goldens() -> Vec<(Entry, &'static str)> {
                 EntryBody::User(UserEntry {
                     text: "Name one \"primary\" colour.\n".into(),
                     origin: Origin::Typed,
+                    image: None,
                 }),
             ),
             r#"{"v":1,"id":"00000000000000000000000000000002","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"user","text":"Name one \"primary\" colour.\n","origin":"typed"}"#,
+        ),
+        (
+            entry(
+                2,
+                Some(1),
+                EntryBody::User(UserEntry {
+                    text: "[image red.png: png 8×6]".into(),
+                    origin: Origin::Attachment,
+                    image: Some(red()),
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000002","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"user","text":"[image red.png: png 8×6]","origin":"attachment","image":{"sha256":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","media":"image/png","bytes":74,"width":8,"height":6}}"#,
         ),
         (
             entry(
@@ -197,9 +224,25 @@ fn turn_goldens() -> Vec<(Entry, &'static str)> {
                 tool(ToolResult::Output {
                     text: "ok".into(),
                     exit: Some(0),
+                    images: Vec::new(),
                 }),
             ),
             r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"tool","call":"c1","result":{"output":{"text":"ok","exit":0}}}"#,
+        ),
+        (
+            entry(
+                4,
+                Some(3),
+                tool(ToolResult::Output {
+                    text: "read red.png".into(),
+                    exit: None,
+                    images: vec![ToolImage::new(
+                        "Image returned by read red.png: png 8×6",
+                        red(),
+                    )],
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"tool","call":"c1","result":{"output":{"text":"read red.png"}},"images":[{"label":"Image returned by read red.png: png 8×6","sha256":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","media":"image/png","bytes":74,"width":8,"height":6}]}"#,
         ),
         (
             entry(
@@ -224,6 +267,12 @@ fn turn_goldens() -> Vec<(Entry, &'static str)> {
             entry(4, Some(3), tool(ToolResult::NotRun)),
             r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"tool","call":"c1","result":"not_run"}"#,
         ),
+    ]
+}
+
+/// A command a person ran, of each way it ended.
+fn command_goldens() -> Vec<(Entry, &'static str)> {
+    vec![
         (
             entry(4, Some(3), command(CommandEnd::Exited { code: 3 }, "out\n")),
             r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"command","command":"make test","ended":{"exited":{"code":3}},"output":"out\n"}"#,
@@ -538,6 +587,168 @@ fn an_undeclared_top_level_field_is_refused_by_its_name() {
     );
 }
 
+/// The golden line at `golden_at` with `extra` spliced in before its closing brace.
+fn line_with(golden_at: usize, extra: &str) -> String {
+    let (_, golden) = &goldens()[golden_at];
+    format!("{},{extra}}}", golden.strip_suffix('}').unwrap())
+}
+
+#[test]
+fn images_are_top_level_fields_so_an_older_build_names_them_unknown() {
+    let hash = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+    let image =
+        format!(r#"{{"sha256":"{hash}","media":"image/png","bytes":74,"width":8,"height":6}}"#);
+    let tool_at = goldens()
+        .iter()
+        .position(|(entry, golden)| entry.kind() == Kind::Tool && golden.contains(r#""images""#))
+        .unwrap();
+    let user_at = goldens()
+        .iter()
+        .position(|(entry, golden)| entry.kind() == Kind::User && golden.contains(r#""image""#))
+        .unwrap();
+
+    // What an older build reads: its tool kind declares `call` and `result`, its user kind `text` and `origin`. The new
+    // fields are not among them, so each is the by-name refusal and not a damaged line.
+    assert_eq!(
+        read(&line_with(user_at, r#""images":[]"#)),
+        Err(FormatError::UnknownField {
+            line: 7,
+            kind: Kind::User,
+            field: "images".into()
+        }),
+        "`images` on a user line is an unknown field of that kind, named"
+    );
+    assert_eq!(
+        read(&line_with(tool_at, &format!(r#""image":{image}"#))),
+        Err(FormatError::UnknownField {
+            line: 7,
+            kind: Kind::Tool,
+            field: "image".into()
+        }),
+        "`image` on a tool line is an unknown field of that kind, named"
+    );
+
+    // The same images one level down, inside `result.output`, are what an older build would call malformed: the reason
+    // they are not written there.
+    let nested = r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"tool","call":"c1","result":{"output":{"text":"ok","images":[]}}}"#;
+    assert!(
+        matches!(read(nested), Err(FormatError::Malformed { .. })),
+        "an `images` field inside the result is malformed, not unknown_field"
+    );
+}
+
+/// The top-level fields the build before images (`9eae2c2`) read in a line, by kind, for the two kinds images touched:
+/// its `UserEntry` is `text` and `origin`, its `ToolEntry` `call` and `result`, behind `v`, `id`, `parent`, `at` and `kind`.
+/// A test cannot run that build, so this is its list, copied from its `declared_fields` sources, and a line of this build
+/// is judged by it; the review ran the real build once on a session with a picture and got the same two refusals.
+const PREVIOUS_FIELDS: [(Kind, &[&str]); 2] = [
+    (Kind::User, &["text", "origin"]),
+    (Kind::Tool, &["call", "result"]),
+];
+
+/// The fields of every line.
+const COMMON_FIELDS: [&str; 5] = ["v", "id", "parent", "at", "kind"];
+
+#[test]
+fn every_line_of_this_build_is_read_by_the_previous_reader_or_refused_by_name_for_its_picture_alone()
+ {
+    let mut judged = (0_usize, 0_usize);
+    for (entry, golden) in goldens() {
+        let Some((_, declared)) = PREVIOUS_FIELDS
+            .iter()
+            .find(|(kind, _)| *kind == entry.kind())
+        else {
+            continue;
+        };
+        let line: serde_json::Value = serde_json::from_str(golden).unwrap();
+        let unknown: Vec<&str> = line
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .filter(|field| !COMMON_FIELDS.contains(field) && !declared.contains(field))
+            .collect();
+        let picture = if let EntryBody::User(user) = &entry.body {
+            user.image.is_some().then_some("image")
+        } else if let EntryBody::Tool(tool) = &entry.body {
+            (!tool.result.images().is_empty()).then_some("images")
+        } else {
+            None
+        };
+        match picture {
+            None => {
+                assert!(
+                    unknown.is_empty(),
+                    "a line with no picture is written as before, so the previous build reads it; its extra fields: {unknown:?} in {golden}"
+                );
+                judged.0 += 1;
+            }
+            Some(field) => {
+                assert_eq!(
+                    unknown,
+                    vec![field],
+                    "a line with a picture adds the one top-level field the previous build refuses by name (unknown_field), and no other: {golden}"
+                );
+                judged.1 += 1;
+            }
+        }
+    }
+    assert!(
+        judged.0 > 0 && judged.1 == 2,
+        "the goldens hold lines of both kinds, with and without a picture: {judged:?}"
+    );
+}
+
+#[test]
+fn a_line_whose_images_cannot_be_what_it_says_is_malformed() {
+    let tool_at = goldens()
+        .iter()
+        .position(|(entry, golden)| entry.kind() == Kind::Tool && golden.contains(r#""images""#))
+        .unwrap();
+    let user_at = goldens()
+        .iter()
+        .position(|(entry, golden)| entry.kind() == Kind::User && golden.contains(r#""image""#))
+        .unwrap();
+    let golden = |at: usize| goldens()[at].1;
+    let emptied = {
+        let line = golden(tool_at);
+        let at = line.find(r#","images":"#).unwrap();
+        format!(r#"{}"images":[]}}"#, &line[..=at])
+    };
+    let cases = [
+        (
+            emptied,
+            "an empty `images` list says nothing and is refused",
+        ),
+        (
+            golden(user_at).replace(r#""origin":"attachment""#, r#""origin":"typed""#),
+            "an image on a typed user entry: only an attachment carries one",
+        ),
+        (
+            golden(user_at).replace(r#""media":"image/png""#, r#""media":"image/webp""#),
+            "a media type tongs does not send",
+        ),
+    ];
+    for (line, why) in cases {
+        let refused = read(&line);
+        assert!(
+            matches!(refused, Err(FormatError::Malformed { .. })),
+            "{why}: {refused:?}"
+        );
+    }
+    let results_without_output = golden(tool_at).replace(
+        r#""result":{"output":{"text":"read red.png"}}"#,
+        r#""result":"interrupted""#,
+    );
+    assert!(
+        matches!(
+            read(&results_without_output),
+            Err(FormatError::Malformed { .. })
+        ),
+        "images on a result that is not an output are refused: no image comes from a call that did not return"
+    );
+}
+
 #[test]
 fn everything_else_that_is_not_an_entry_is_malformed() {
     let header = header_with(r#""system":"again""#);
@@ -630,6 +841,56 @@ fn a_folder_belongs_to_the_first_header_only_and_an_unrecorded_one_writes_no_fie
     );
 }
 
+/// The review's F4 class: the rule that a folder is recorded on a session's first header only was the reader's alone, so
+/// the writer wrote a later header with a folder and the same build refused the line when it read it back. Writer and
+/// reader keep it through one rule (`entry_rule`): the writer refuses the entry with the words the reader refuses the
+/// line with, and writes nothing; the first header, which has no parent, writes with its folder.
+#[test]
+fn the_writer_refuses_a_folder_on_a_later_header_by_the_rule_the_reader_refuses_it_by() {
+    let header = |n: u128, parent: Option<u128>| {
+        entry(
+            n,
+            parent,
+            EntryBody::Header(HeaderEntry {
+                system: String::new(),
+                tools: None,
+                settings: None,
+                wire: WireProfile::default(),
+                why: Why::Tools,
+                folder: Folder::At(FolderPath::new("/work/a").unwrap()),
+            }),
+        )
+    };
+    let mut first = Vec::new();
+    header(1, None)
+        .write_line(&mut first)
+        .expect("the first header records the folder: it writes");
+    assert!(
+        Entry::from_line(&first, 7).is_ok(),
+        "and the reader reads what the writer wrote"
+    );
+
+    let later = header(9, Some(8));
+    let mut out = Vec::new();
+    let Err(FormatError::Unwritable { id: refused, rule }) = later.write_line(&mut out) else {
+        panic!("a later header that holds a folder is refused by the writer, not written");
+    };
+    assert_eq!(refused, later.id, "the entry is named");
+    assert!(
+        out.is_empty(),
+        "nothing was written for the refused entry: {out:?}"
+    );
+    // The line the writer would have written, as the reader's golden spells it: the reader refuses it with the same rule.
+    let line = r#"{"v":1,"id":"00000000000000000000000000000009","parent":"00000000000000000000000000000008","at":1765000000000,"kind":"header","system":"","wire":{"version":1,"reasoning":"send"},"why":"tools","folder":"/work/a"}"#;
+    match read(line) {
+        Err(FormatError::Malformed { detail, .. }) => assert_eq!(
+            detail, rule,
+            "the reader's words are the writer's: one rule, written once"
+        ),
+        other => panic!("the reader refuses the same entry as a line, got {other:?}"),
+    }
+}
+
 /// Whether `text` has the shape `<name>: <what> — <next step>`, `name` in snake case.
 fn named(text: &str) -> bool {
     let Some((name, rest)) = text.split_once(": ") else {
@@ -669,6 +930,10 @@ fn every_format_error_names_itself_and_a_next_step() {
         FormatError::Unencodable {
             id: id(1),
             detail: "x".into(),
+        },
+        FormatError::Unwritable {
+            id: id(1),
+            rule: "x",
         },
     ];
     for error in errors {

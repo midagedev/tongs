@@ -28,7 +28,9 @@ use std::sync::Arc;
 use crate::engine::CallId;
 use crate::entry::{Class, EngineEntry, Entry, EntryBody, HeadName, Kind};
 use crate::ids::EntryId;
+use crate::image::{BlobHash, ImageSource};
 use crate::projection::OpenCalls;
+use crate::units::Bytes;
 
 pub(crate) use view::opens_turn;
 pub use view::{HeadView, Listed, Node, SessionCard, TreeView};
@@ -142,6 +144,9 @@ pub struct Tree {
     active: HeadName,
     /// The active head's entry, `heads[active]`, kept beside it so reading it cannot fail.
     tip: EntryId,
+    /// The bytes of the images the entries name, as far as this process has them: not part of the journal, which
+    /// holds the hashes only.
+    images: ImageSource,
 }
 
 impl Tree {
@@ -166,6 +171,7 @@ impl Tree {
             entries: vec![root],
             heads,
             active: HeadName::main(),
+            images: ImageSource::new(),
         })
     }
 
@@ -240,6 +246,24 @@ impl Tree {
         self.index.insert(entry.id, self.entries.len());
         self.entries.push(entry);
         Ok(())
+    }
+
+    /// The bytes of the images the entries name, for projecting a path ([`crate::projection::Projection::with_images`]).
+    #[must_use]
+    pub fn images(&self) -> &ImageSource {
+        &self.images
+    }
+
+    /// The image bytes, to fill: the journal holds what it wrote and what its store read.
+    pub(crate) fn images_mut(&mut self) -> &mut ImageSource {
+        &mut self.images
+    }
+
+    /// Every image any entry of the tree names, as the journal records it, once each and in hash order: what the
+    /// session's blob directory may hold, and a blob outside this is an orphan.
+    #[must_use]
+    pub fn image_hashes(&self) -> Vec<BlobHash> {
+        hashes_of(&self.entries)
     }
 
     /// The line number the next entry would have.
@@ -373,4 +397,49 @@ impl Tree {
             .filter_map(|n| HeadName::new(format!("b{n}")).ok())
             .find(|name| !self.heads.contains_key(name))
     }
+}
+
+/// The images `entries` name, as the journal records them, once each and in hash order.
+#[must_use]
+pub fn hashes_of(entries: &[Arc<Entry>]) -> Vec<BlobHash> {
+    let mut hashes: Vec<BlobHash> = images_named_by(entries)
+        .into_iter()
+        .map(|(hash, _)| hash)
+        .collect();
+    hashes.sort_unstable();
+    hashes.dedup();
+    hashes
+}
+
+/// The images `entries` name, in the order of the entries, with each one's size as the journal records it. A hash named
+/// twice is listed twice: it is two images of a request and one blob.
+#[must_use]
+pub fn images_named_by(entries: &[Arc<Entry>]) -> Vec<(BlobHash, Bytes)> {
+    entries
+        .iter()
+        .flat_map(|entry| match &entry.body {
+            EntryBody::User(user) => user
+                .image
+                .iter()
+                .map(|image| (image.sha256, image.bytes))
+                .collect(),
+            EntryBody::Tool(tool) => tool
+                .result
+                .images()
+                .iter()
+                .map(|image| (image.sha256, image.bytes))
+                .collect(),
+            EntryBody::Header(_)
+            | EntryBody::Assistant(_)
+            | EntryBody::Command(_)
+            | EntryBody::Cut(_)
+            | EntryBody::Partial(_)
+            | EntryBody::Refused(_)
+            | EntryBody::Head(_)
+            | EntryBody::Started(_)
+            | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
+            | EntryBody::Policy(_) => Vec::new(),
+        })
+        .collect()
 }

@@ -12,10 +12,10 @@ use tongs_core::tools::{
 use tongs_core::units::{Millis, Tokens as CoreTokens, UnixMillis};
 use tongs_tui::{
     Ask, Config, Depth, KeptTurn, Keys, Mono, Motion, Msg, Stop as UiStop, Theme, Tokens,
-    ToolOutcome, Ui, UiEvent, UiVerdict, WaitKind,
+    ToolOutcome, Ui, UiEvent, UiImage, UiVerdict, WaitKind,
 };
 
-use super::{Mapper, Now, Reader, Running, failed};
+use super::{IMAGE_REFUSALS, Mapper, Now, Reader, Running, failed};
 use crate::chat::tests::fixtures::{
     asked, asked_file, finished, output, planned, planned_file, refusal, reported, tool, turn_ended,
 };
@@ -247,7 +247,8 @@ fn a_call_is_asked_started_and_finished_on_one_row_named_by_its_command() {
         [UiEvent::ToolFinished {
             id: 1,
             outcome: ToolOutcome::Done { exit: Some(0) },
-            took_ms: Some(12)
+            took_ms: Some(12),
+            images: Vec::new(),
         }],
         "and closes with its exit and the time the core measured"
     );
@@ -272,6 +273,136 @@ fn a_call_is_asked_started_and_finished_on_one_row_named_by_its_command() {
 }
 
 #[test]
+fn a_read_that_returned_a_picture_closes_its_row_with_the_files_words_and_no_byte_of_it() {
+    use tongs_core::image::{BlobHash, ImageMedia, ImageRef};
+    use tongs_core::units::Bytes;
+
+    let red = ImageRef {
+        sha256: BlobHash::of(b"red"),
+        media: ImageMedia::Png,
+        bytes: Bytes::new(96_256),
+        width: 1280,
+        height: 800,
+    };
+    let jpeg = ImageRef {
+        media: ImageMedia::Jpeg,
+        bytes: Bytes::new(1_536),
+        width: 16,
+        height: 10,
+        ..red
+    };
+    let mut mapper = Mapper::new(None);
+    map(&mut mapper, &planned("c1", "shot.png"));
+    let ended = map(
+        &mut mapper,
+        &finished(
+            "c1",
+            CallOutcome::Output {
+                exit: None,
+                bytes: Bytes::new(40),
+                preview: Arc::from("shot.png: png image"),
+                took: Millis::new(4),
+                images: vec![red, jpeg],
+            },
+        ),
+    );
+    let [
+        _,
+        UiEvent::ToolFinished {
+            images, outcome, ..
+        },
+    ] = ended.as_slice()
+    else {
+        panic!("the row opens and closes: {ended:?}");
+    };
+    assert_eq!(
+        (outcome, images.as_slice()),
+        (
+            &ToolOutcome::Done { exit: None },
+            [
+                UiImage {
+                    media: "png".into(),
+                    width: 1280,
+                    height: 800,
+                    size: "94 KiB".into()
+                },
+                UiImage {
+                    media: "jpeg".into(),
+                    width: 16,
+                    height: 10,
+                    size: "1.5 KiB".into()
+                }
+            ]
+            .as_slice()
+        ),
+        "each picture: its format, its pixels and its file's size in the core's words; the row is done, not failed"
+    );
+}
+
+#[test]
+fn each_refusal_that_is_about_an_image_is_a_failed_row_with_its_text_under_it() {
+    // The names are written out here, the core's own (`ToolError::name`): a list read from `IMAGE_REFUSALS` would
+    // follow a name dropped from it.
+    let names = [
+        "cannot_see",
+        "unsupported_image_format",
+        "image_too_large",
+        "image_header_damaged",
+        "image_not_whole",
+        "no_blob_store",
+        "too_many_images",
+    ];
+    // PIN(2026-12-11): seven, from five: `image_not_whole` (a png or jpeg cut short, or a png with bytes after its end
+    // chunk) and `too_many_images` (a request with no room for another image) are the two refusals the image-input
+    // review's findings added; the other five are as they were.
+    assert_eq!(
+        IMAGE_REFUSALS, names,
+        "the refusals about an image are these seven, in this order"
+    );
+    for name in names {
+        let text = format!(
+            "{name}: shot.png is a png image, 8×6, 74 B; this engine takes no images — ask for another"
+        );
+        let mut mapper = Mapper::new(None);
+        map(&mut mapper, &planned("c1", "shot.png"));
+        let ended = map(
+            &mut mapper,
+            &finished(
+                "c1",
+                CallOutcome::Failed {
+                    error: ErrorName::new(name).unwrap(),
+                    refusal: Refusal::of(&text),
+                    took: Some(Millis::new(2)),
+                },
+            ),
+        );
+        let [
+            _,
+            UiEvent::ToolFinished {
+                outcome: ToolOutcome::Failed { name: row },
+                images,
+                ..
+            },
+            UiEvent::Note { reason, next_step },
+        ] = ended.as_slice()
+        else {
+            panic!("{name}: a failed row, then the note: {ended:?}");
+        };
+        assert_eq!(row, name, "the row names the failure");
+        assert!(images.is_empty(), "a refusal shows no picture");
+        assert_eq!(
+            (reason.as_str(), next_step.as_str()),
+            (
+                format!("{name}: shot.png is a png image, 8×6, 74 B; this engine takes no images")
+                    .as_str(),
+                "ask for another"
+            ),
+            "{name}: the text says what the file is and what to do, in the refusal's own words"
+        );
+    }
+}
+
+#[test]
 fn a_call_that_never_ran_gets_its_row_and_each_outcome_its_own_end() {
     let mut mapper = Mapper::new(None);
     let row = |id, command: &str| UiEvent::ToolStarted {
@@ -283,6 +414,7 @@ fn a_call_that_never_ran_gets_its_row_and_each_outcome_its_own_end() {
         id,
         outcome,
         took_ms,
+        images: Vec::new(),
     };
     map(&mut mapper, &planned("c1", "rm -rf x"));
     assert_eq!(

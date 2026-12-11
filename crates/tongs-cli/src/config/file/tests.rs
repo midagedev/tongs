@@ -209,6 +209,12 @@ fn a_value_of_the_wrong_type_names_its_key_what_was_wanted_and_what_was_found() 
             "a string",
         ),
         (
+            r#"{"engines": {"a": {"vision": "yes"}}}"#,
+            "engines.a.vision",
+            "true or false",
+            "a string",
+        ),
+        (
             r#"{"reduced_motion": 1}"#,
             "reduced_motion",
             "true or false",
@@ -478,6 +484,34 @@ fn no_refusal_quotes_a_value_of_the_file() {
         let shown = error.to_string();
         assert!(!shown.contains(secret), "{shown}");
     }
+}
+
+#[test]
+fn an_engine_says_whether_it_takes_images_or_nothing() {
+    let vision = |text: &str| {
+        parse(text)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .engines
+            .get("a")
+            .cloned()
+            .unwrap_or_default()
+            .vision
+    };
+    assert_eq!(
+        vision(r#"{"engines": {"a": {"vision": true}}}"#),
+        Some(true),
+        "true as written"
+    );
+    assert_eq!(
+        vision(r#"{"engines": {"a": {"vision": false}}}"#),
+        Some(false),
+        "false as written: an engine the person says takes none"
+    );
+    assert_eq!(
+        vision(r#"{"engines": {"a": {"endpoint": "http://h"}}}"#),
+        None,
+        "absent is not false: the session then believes what the server declares"
+    );
 }
 
 #[test]

@@ -4,11 +4,15 @@
 //! refused
 //! take says whether the lock is held by this store's own holder, which is this process, or by another.
 //!
+//! A session's images are its `blobs/<SHA-256 of the bytes, hex>` files ([`BlobStore`]), a directory of mode 0700 and
+//! files of mode 0600 on Unix, written under the same gate as the journal's own operations.
+//!
 //! File work runs on tokio's blocking pool (R19). Each session has a gate, an async mutex whose owned guard moves
 //! into the blocking task: a task holds it until its file work is done, even when the future that started it was
 //! dropped, and the next operation on that session waits for it. So a dropped append is whole before any later
 //! read, append or truncate begins, or it never started.
 
+mod durable;
 mod history;
 
 pub use history::{Appended, ENTRY_MAX, FILE_MAX, HistoryKey, Recalled};
@@ -24,15 +28,17 @@ use tokio::sync::Mutex as Gate;
 use ring::digest::{SHA256, digest};
 
 use super::{
-    Durability, FIRST_LINE_MAX, FactStore, Holder, Store, StoreError, StoreLock, StoreOp,
-    first_line_within_bound,
+    BlobStore, Durability, FIRST_LINE_MAX, FactStore, Holder, Put, Store, StoreError, StoreLock,
+    StoreOp, first_line_within_bound,
 };
 use crate::BoxFuture;
 use crate::engine::EngineId;
 use crate::facts::EngineFacts;
 use crate::hex;
 use crate::ids::SessionId;
+use crate::image::{BlobHash, CheckedImage, Unavailability};
 use crate::units::Bytes;
+use durable::{Durable, sync_dir};
 
 /// The journal's file name inside a session's directory.
 const JOURNAL: &str = "journal.jsonl";
@@ -42,6 +48,8 @@ const LOCK: &str = "lock";
 const TEMPORARY: &str = ".tmp-";
 /// The directory of fact files under the root: not a session id, so `list` passes it by.
 const FACTS: &str = "facts";
+/// The directory of a session's image blobs, inside the session's own directory.
+const BLOBS: &str = "blobs";
 
 /// Sessions as directories under a root the host gives. The root is made on the first `create`; a missing root
 /// lists no sessions.
@@ -126,16 +134,6 @@ fn io_error(
     }
 }
 
-/// Syncs a directory, so a rename or a new file in it survives a crash. Windows has no directory handle to sync;
-/// there a rename is durable once `MoveFileEx` returns.
-fn sync_dir(path: &Path) -> io::Result<()> {
-    if cfg!(unix) {
-        File::open(path)?.sync_all()
-    } else {
-        Ok(())
-    }
-}
-
 /// Makes `path` a directory only its owner may enter (mode 0700), where the platform has such modes, and the directories
 /// above it that are not there when `recursive` is set. What a person's journals sit in is theirs to read alone: the
 /// journal holds every message, the files a tool read and the output of every command. A directory that is already
@@ -199,7 +197,8 @@ fn create_session(root: &Path, id: SessionId, lines: &[u8]) -> Result<(), StoreE
     create_private(&lock).map_err(at(&lock))?;
     sync_dir(&temporary).map_err(at(&temporary))?;
     fs::rename(&temporary, &target).map_err(at(&target))?;
-    sync_dir(root).map_err(at(root))
+    sync_dir(root).map_err(at(root))?;
+    Ok(())
 }
 
 /// Writes `holder`'s record into the lock file whose lock `file` just took, so that a refusal can say who holds it. The
@@ -550,6 +549,203 @@ impl FactStore for DirStore {
         Box::pin(self.blocking(None, StoreOp::WriteFacts, move || {
             replace_file(&root, &path, &bytes, holder)
         }))
+    }
+}
+
+/// Deletes the temporary files a write that died left in `blobs`: the session's gate is held, so none is a live
+/// write's. One that cannot be removed is left for the next write.
+fn sweep_blob_temporaries(blobs: &Path) {
+    let Ok(entries) = fs::read_dir(blobs) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(TEMPORARY))
+        {
+            fs::remove_file(entry.path()).ok();
+        }
+    }
+}
+
+/// Writes blob `hash` of session `id` under `session_dir`: nothing when an intact blob of that hash is there, else the
+/// bytes under a temporary name, synced, renamed into place. A put returns only when the blob's name is durable: the
+/// blob directory is synced, and so is the session's directory, which holds the blob directory's own entry. Both are
+/// synced when the blob is there already too: a put that found it did not write it, and cannot know that the put that
+/// did got as far as the syncs (a crash, or a sync that failed, between the rename and them).
+fn put_blob_file(
+    session_dir: &Path,
+    id: SessionId,
+    hash: BlobHash,
+    bytes: &[u8],
+) -> Result<Put, StoreError> {
+    put_blob_synced(session_dir, id, hash, bytes, sync_dir)
+}
+
+/// [`put_blob_file`] with the directory sync it makes handed in, so that a test sees which directories are synced. The
+/// sync returns [`Durable`], which only [`sync_dir`] makes: a put cannot be handed a sync that does nothing.
+fn put_blob_synced(
+    session_dir: &Path,
+    id: SessionId,
+    hash: BlobHash,
+    bytes: &[u8],
+    sync: impl Fn(&Path) -> io::Result<Durable>,
+) -> Result<Put, StoreError> {
+    let at = |path: &Path| io_error(StoreOp::PutBlob, path, id);
+    let blobs = session_dir.join(BLOBS);
+    // The session's own directory must be there (a session the store does not hold has no blobs to write): the blob
+    // directory is made inside it and never above it, and one that is there already is left as it is.
+    if let Err(source) = private_dir(&blobs, false)
+        && source.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(at(&blobs)(source));
+    }
+    let target = blobs.join(hash.to_string());
+    let durable = || {
+        sync(&blobs).map_err(at(&blobs))?;
+        sync(session_dir).map_err(at(session_dir))
+    };
+    match fs::read(&target) {
+        Ok(existing) if BlobHash::of(&existing) == hash => {
+            durable()?;
+            return Ok(Put::Existed);
+        }
+        // A blob that is there and is not its name's is replaced, so the same image put again repairs it.
+        Ok(_) => {}
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(at(&target)(source)),
+    }
+    sweep_blob_temporaries(&blobs);
+    let temporary = blobs.join(format!("{TEMPORARY}{hash}"));
+    let written = create_private(&temporary)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .map_err(at(&temporary))
+        .and_then(|()| fs::rename(&temporary, &target).map_err(at(&target)));
+    if let Err(error) = written {
+        // The write's own error is the one that matters; a file that stays is swept by the next write.
+        fs::remove_file(&temporary).ok();
+        return Err(error);
+    }
+    durable()?;
+    Ok(Put::Written)
+}
+
+/// The bytes of blob `hash` under `session_dir`, checked against their name.
+fn read_blob_file(
+    session_dir: &Path,
+    id: SessionId,
+    hash: BlobHash,
+) -> Result<Vec<u8>, StoreError> {
+    let path = session_dir.join(BLOBS).join(hash.to_string());
+    let unavailable = |why| StoreError::ImageUnavailable {
+        session: id,
+        sha256: hash,
+        why,
+    };
+    match fs::read(&path) {
+        Ok(bytes) if BlobHash::of(&bytes) == hash => Ok(bytes),
+        Ok(_) => Err(unavailable(Unavailability::Damaged)),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            Err(unavailable(Unavailability::Missing))
+        }
+        Err(source) => Err(StoreError::Io {
+            op: StoreOp::ReadBlob,
+            path,
+            source,
+        }),
+    }
+}
+
+/// The hashes of the blobs under `session_dir`, sorted; a file whose name is not a hash is not one.
+fn list_blob_files(session_dir: &Path) -> Result<Vec<BlobHash>, StoreError> {
+    let blobs = session_dir.join(BLOBS);
+    let error = |source| StoreError::Io {
+        op: StoreOp::ListBlobs,
+        path: blobs.clone(),
+        source,
+    };
+    let entries = match fs::read_dir(&blobs) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(error(source)),
+    };
+    let mut hashes = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(error)?;
+        let hash = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<BlobHash>().ok());
+        if let Some(hash) = hash {
+            hashes.push(hash);
+        }
+    }
+    hashes.sort_unstable();
+    Ok(hashes)
+}
+
+impl BlobStore for DirStore {
+    fn put_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        image: &'a CheckedImage,
+    ) -> BoxFuture<'a, Result<Put, StoreError>> {
+        let (dir, id, hash, bytes) = (
+            self.session_dir(session),
+            *session,
+            image.sha256(),
+            image.shared(),
+        );
+        Box::pin(self.blocking(Some(id), StoreOp::PutBlob, move || {
+            put_blob_file(&dir, id, hash, &bytes)
+        }))
+    }
+
+    fn read_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        hash: BlobHash,
+    ) -> BoxFuture<'a, Result<Vec<u8>, StoreError>> {
+        let (dir, id) = (self.session_dir(session), *session);
+        Box::pin(self.blocking(Some(id), StoreOp::ReadBlob, move || {
+            read_blob_file(&dir, id, hash)
+        }))
+    }
+
+    fn blobs<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<Vec<BlobHash>, StoreError>> {
+        let (dir, id) = (self.session_dir(session), *session);
+        Box::pin(self.blocking(Some(id), StoreOp::ListBlobs, move || list_blob_files(&dir)))
+    }
+
+    fn remove_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        hash: BlobHash,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        let (path, id) = (
+            self.session_dir(session).join(BLOBS).join(hash.to_string()),
+            *session,
+        );
+        Box::pin(self.blocking(
+            Some(id),
+            StoreOp::RemoveBlob,
+            move || match fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(source) => Err(StoreError::Io {
+                    op: StoreOp::RemoveBlob,
+                    path,
+                    source,
+                }),
+            },
+        ))
     }
 }
 

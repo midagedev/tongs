@@ -95,6 +95,7 @@ fn an_end_with_no_answer_of_the_model_to_read_is_a_defect_not_an_answer() {
             body: EntryBody::User(UserEntry {
                 text: "hi".to_owned(),
                 origin: Origin::Typed,
+                image: None,
             }),
         }),
     };

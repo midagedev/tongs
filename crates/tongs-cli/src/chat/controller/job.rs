@@ -359,7 +359,9 @@ impl Unworked {
             },
             Finish::Returned(Err(error)) => Some(match error {
                 RunError::NothingToCompact { .. } | RunError::LastTurnAlone { .. } => Self::NotYet,
-                RunError::SummaryFailed { .. } | RunError::Engine(_) => Self::Unanswered,
+                RunError::SummaryFailed { .. }
+                | RunError::Engine(_)
+                | RunError::EngineWithImages { .. } => Self::Unanswered,
                 RunError::SummaryTooLong { .. }
                 | RunError::SummaryCalled { .. }
                 | RunError::SummaryEmpty
@@ -369,6 +371,8 @@ impl Unworked {
                 | RunError::Busy { .. }
                 | RunError::NothingToResume { .. }
                 | RunError::ContextFull { .. }
+                | RunError::ImagesNeedSight { .. }
+                | RunError::ImageRefused { .. }
                 | RunError::Unreadable { .. }
                 | RunError::ApprovalTransport { .. }
                 | RunError::Name(_) => Self::Unusable,

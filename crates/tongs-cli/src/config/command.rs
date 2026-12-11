@@ -69,6 +69,10 @@ pub(crate) const LINES: &[(&str, &str)] = &[
         "reasoning",
         "send or drop: whether a new session on the chosen engine sends a model's reasoning back with its answer (the file's `reasoning`; send when it says nothing)",
     ),
+    (
+        "vision",
+        "true or false: whether the chosen engine takes images (the file's `vision`); - when it says nothing, and the session then believes what the server declares at /props, and with none sends no image",
+    ),
     ("theme", "dark or light, for tongs chat"),
     ("reduced_motion", "true or false, for tongs chat"),
     (
@@ -197,6 +201,11 @@ fn window_lines(out: &mut String, resolved: &Resolved) {
     );
     line(out, "compact_at", &resolved.compact_at.words());
     line(out, "reasoning", resolved.reasoning.word());
+    optional(
+        out,
+        "vision",
+        resolved.vision.map(|vision| vision.to_string()).as_deref(),
+    );
 }
 
 /// The lines of the `permissions` rules: each list's count, then each rule as written, one line each.

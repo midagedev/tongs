@@ -4,6 +4,7 @@
 use super::{Busy, Session};
 use crate::entry::{EngineEntry, EntryBody};
 use crate::run::error::SwitchError;
+use crate::run::tools::SessionTools;
 use crate::run::turn::{Ctx, Run};
 use crate::wire::RequestFields;
 
@@ -93,6 +94,17 @@ impl Session {
             model: on.engine.served_model.clone(),
             ..state.fields.clone()
         };
+        // Whether the engine takes images belongs to the engine: the new one's sight is decided as a start or an open
+        // decides it, and the toolbox is made again with it, so a tool that returns an image answers for the engine
+        // the next request goes to. The grants are the journal's, read back as a repair reads them.
+        let sight = seats.sight_of(held.as_ref());
+        state.tools = SessionTools::opened(
+            seats.tools.as_ref(),
+            state.journal.tree(),
+            state.tools.work().clone(),
+            sight,
+        );
+        state.sight = sight;
         state.engine = held;
         state.facts = facts;
         state.fields = fields;

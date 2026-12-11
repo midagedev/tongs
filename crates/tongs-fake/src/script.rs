@@ -98,6 +98,11 @@ pub enum Reply {
         /// The error event's object.
         error: ErrorObject,
     },
+    /// A finished text answer that says what the fake decoded of the request's images: the line `images: <n>`, then one
+    /// line for each image in the order the request carried them, `<media> <bytes> bytes sha256 <hex>`, the length and the
+    /// SHA-256 of the bytes the fake's own base64 decoder read. A test compares them with the file the client read. A
+    /// request with no image is answered `images: 0`.
+    EchoImages,
     /// An HTTP error before any stream. The prompt is not read: nothing is counted or held.
     Error {
         /// The HTTP status.

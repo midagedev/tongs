@@ -353,7 +353,7 @@ impl<'a> Held<'a> {
         let projection = n
             .tree
             .path_to(last.parent)
-            .and_then(|path| Projection::new(path).ok())
+            .and_then(|path| Projection::open(path, n.tree.images()).ok())
             .filter(|projection| Chain::digest_at(projection, messages) == Some(digest));
         match projection {
             Some(projection) => Self::Projected {

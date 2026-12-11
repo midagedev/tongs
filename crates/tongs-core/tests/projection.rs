@@ -122,6 +122,7 @@ fn build(steps: &[Step]) -> Vec<(Entry, Option<Change>)> {
                     } else {
                         Origin::Typed
                     },
+                    image: None,
                 }));
                 users.push(entry.id);
                 path.push((entry, None));

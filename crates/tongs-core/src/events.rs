@@ -230,6 +230,9 @@ pub enum Event {
         cut: Bytes,
         /// The calls the repair answered (`interrupted` or `not_run`), in call order.
         calls: Vec<RepairedCall>,
+        /// The blob files removed because no entry names them (an image written before the line that names it, which
+        /// never came).
+        blobs_removed: u32,
     },
     /// A head was made at an entry and is now active (design §6.1 `branch`): its `head` entry is written and synced,
     /// and the next prompt or resume runs on it.

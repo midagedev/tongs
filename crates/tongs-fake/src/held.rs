@@ -222,7 +222,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::config::{Echo, PastReasoning, Profile};
+    use crate::config::{Echo, ImageInput, PastReasoning, Profile};
     use crate::dialect::{Dialect, FirstCallDelta};
     use crate::request::ChatRequest;
     use crate::reuse::ReuseModel;
@@ -239,7 +239,7 @@ mod tests {
             .map(|(role, content)| json!({"role": role, "content": content}))
             .collect();
         let body = json!({"messages": messages}).to_string();
-        let request = ChatRequest::parse(body.as_bytes(), Dialect::Bloomery)
+        let request = ChatRequest::parse(body.as_bytes(), Dialect::Bloomery, ImageInput::Read)
             .map_err(|error| format!("{error:?}"))?;
         Ok(Prompt::of(&request, PastReasoning::Rendered))
     }

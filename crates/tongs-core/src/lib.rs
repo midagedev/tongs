@@ -14,6 +14,8 @@
 //!   types.
 //! - [`store`]: where journals live ([`store::Store`]: [`store::DirStore`], [`store::MemStore`]); how far a write
 //!   gets ([`store::Durability`]) and what a dropped one leaves.
+//! - [`image`]: an image as the harness holds it: its format and size read from its own bytes and checked against
+//!   bounds ([`image::CheckedImage`]), its hash (the name of its blob file) and the bytes a request sends.
 //! - [`tree`]: the journal replayed: entries by id, heads as entries, the path to any head, branch points, and the
 //!   view a UI shows (nodes with labels and token counts, heads, the resume card).
 //! - [`journal`]: a session's journal opened under its lock: append with the design's sync points, and the repair
@@ -51,12 +53,14 @@ pub mod events;
 pub mod facts;
 mod hex;
 pub mod ids;
+pub mod image;
 pub mod jobs;
 pub mod journal;
 pub mod mcp;
 pub mod outcome;
 pub mod projection;
 pub mod run;
+pub mod sight;
 pub mod store;
 pub mod tools;
 pub mod tree;
