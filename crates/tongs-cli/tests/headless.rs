@@ -2533,232 +2533,6 @@ async fn a_journal_written_before_the_notes_reopens_with_its_own_header_and_gets
     Ok(())
 }
 
-/// A hosted API that has no model list, answering `reply`.
-async fn without_list(route: ModelsRoute, reply: Reply) -> Res<FakeServer> {
-    Ok(FakeServer::builder(Profile::Hosted)
-        .models_route(route)
-        .replies([reply])
-        .start()
-        .await?)
-}
-
-#[tokio::test]
-async fn a_run_with_a_named_model_goes_on_without_the_servers_model_list_and_says_once_what_it_does_not_know()
--> Res<()> {
-    for route in [ModelsRoute::Absent, ModelsRoute::Unreadable] {
-        let rig = Rig::new()?;
-        let server = without_list(route, Reply::text("Fine.")).await?;
-        let ran = rig
-            .run(&server.url(), &["--model", "hosted-model"], "hello")
-            .await?;
-        assert_eq!(
-            ran.code,
-            Some(OK),
-            "{route:?}: a model the person named is used as named; stderr: {}",
-            ran.stderr
-        );
-        assert!(ran.stdout.contains("Fine."), "{route:?}: {}", ran.stdout);
-        let sent = chats(&server);
-        assert_eq!(sent.len(), 1, "{route:?}");
-        assert!(
-            sent[0].body.contains(r#""model":"hosted-model""#),
-            "{route:?}: the request names the model the person gave: {}",
-            sent[0].body
-        );
-        // What could not be learned is said once, by name, on standard error where the run's other rows are.
-        assert_eq!(
-            ran.stderr.matches("list of its models").count(),
-            1,
-            "{route:?}: one row about the list: {}",
-            ran.stderr
-        );
-        for named in [
-            "GET /v1/models",
-            "hosted-model is used as named",
-            "The context window and whether it takes images are unknown",
-            "`context` and `vision`",
-        ] {
-            assert!(
-                ran.stderr.contains(named),
-                "{route:?}: the row names {named}: {}",
-                ran.stderr
-            );
-        }
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_run_with_no_model_named_and_no_model_list_is_refused_by_name_with_the_flag_to_pass()
--> Res<()> {
-    let rig = Rig::new()?;
-    let server = without_list(ModelsRoute::Absent, Reply::text("never sent")).await?;
-    let ran = rig.run(&server.url(), &[], "hello").await?;
-    assert_eq!(ran.code, Some(69), "unavailable; stderr: {}", ran.stderr);
-    assert!(
-        ran.stderr.contains("http_404:") && ran.stderr.contains("--model NAME"),
-        "the refusal keeps its name and says what to pass: {}",
-        ran.stderr
-    );
-    assert!(
-        chats(&server).is_empty(),
-        "nothing was sent: {:?}",
-        chats(&server)
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_dead_address_says_where_it_came_from_and_the_step_that_fits_the_place() -> Res<()> {
-    let rig = Rig::new()?;
-    // Held until the end of the test: a port nobody listens on that no other test can take.
-    let dead = tongs_fake::DeadPort::bind()?;
-    let url = dead.url();
-    // The file's default engine: nothing on the command line says the address, so the person is told which engine of
-    // which file it is.
-    let config = rig.tmp.path().join("config.json");
-    fs::write(
-        &config,
-        json!({"default": "local", "engines": {"local": {"endpoint": url}}}).to_string(),
-    )?;
-    let ran = rig.run_engine(&config, &[], "hi").await?;
-    assert_eq!(ran.code, Some(69), "unavailable; stderr: {}", ran.stderr);
-    let config_path = config.display().to_string();
-    for wanted in [
-        "tongs: connect: no response from ",
-        "engine `local`",
-        "the file's default",
-        config_path.as_str(),
-        "--endpoint URL",
-    ] {
-        assert!(
-            ran.stderr.contains(wanted),
-            "the refusal says `{wanted}`: {}",
-            ran.stderr
-        );
-    }
-    // `--engine` names it: the words say so, and not that it is the default.
-    let ran = rig
-        .run_engine(&config, &["--engine", "local"], "hi")
-        .await?;
-    assert!(
-        ran.stderr.contains("engine `local` in ")
-            && ran.stderr.contains(", named with --engine")
-            && !ran.stderr.contains("the file's default"),
-        "{}",
-        ran.stderr
-    );
-    // An address given by hand says where it was given.
-    let ran = rig.run(&url, &[], "hi").await?;
-    assert!(
-        ran.stderr.contains("The address was given with --endpoint"),
-        "{}",
-        ran.stderr
-    );
-    // And one exported.
-    let state = rig.state();
-    let words = ["run", "--state-dir", state.as_str(), "hi"];
-    let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
-    let work = rig.work();
-    let ran = tongs_with(
-        DEADLINE,
-        &args,
-        &[("TONGS_ENDPOINT", url.as_str())],
-        Setup {
-            dir: Some(&work),
-            stdin: None,
-        },
-    )
-    .await?;
-    assert!(
-        ran.stderr
-            .contains("The address is the value of $TONGS_ENDPOINT"),
-        "{}",
-        ran.stderr
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn an_https_address_that_answers_in_plain_http_says_the_server_did_not_speak_tls() -> Res<()>
-{
-    let rig = Rig::new()?;
-    let server = fake(vec![Reply::text("never sent")]).await?;
-    let https = server.url().replacen("http://", "https://", 1);
-    let ran = rig.run(&https, &[], "hi").await?;
-    assert_eq!(ran.code, Some(69), "unavailable; stderr: {}", ran.stderr);
-    assert!(
-        ran.stderr.contains("did not answer with TLS") && ran.stderr.contains("scheme https"),
-        "the refusal says what happened and what to look at: {}",
-        ran.stderr
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn an_address_that_is_a_route_of_the_server_is_refused_by_name_with_the_base_to_give()
--> Res<()> {
-    let rig = Rig::new()?;
-    let server = fake(vec![Reply::text("never sent")]).await?;
-    for (given, base) in [
-        (
-            format!("{}/v1/chat/completions", server.url()),
-            format!("{}/v1", server.url()),
-        ),
-        (format!("{}/chat/completions", server.url()), server.url()),
-    ] {
-        let ran = rig.run(&given, &[], "hi").await?;
-        assert_eq!(ran.code, Some(64), "usage; stderr: {}", ran.stderr);
-        assert!(
-            ran.stderr.starts_with("tongs: bad_endpoint: --endpoint ")
-                && ran
-                    .stderr
-                    .contains("ends in /chat/completions, which tongs adds itself")
-                && ran.stderr.contains(&format!("give {base} instead")),
-            "{given}: {}",
-            ran.stderr
-        );
-    }
-    assert!(server.requests().is_empty(), "nothing was asked of it");
-    Ok(())
-}
-
-#[tokio::test]
-async fn an_mcp_server_that_cannot_start_names_the_command_and_where_it_is_configured_once()
--> Res<()> {
-    let rig = Rig::new()?;
-    let server = fake(vec![Reply::text("Fine.")]).await?;
-    let config = rig.tmp.path().join("config.json");
-    fs::write(
-        &config,
-        json!({
-            "default": "local",
-            "engines": {"local": {"endpoint": server.url()}},
-            "mcpServers": {"bad": {"command": "/no/such/mcp-server"}},
-        })
-        .to_string(),
-    )?;
-    let ran = rig.run_engine(&config, &[], "hi").await?;
-    assert_eq!(
-        ran.code,
-        Some(OK),
-        "the run goes on without it: {}",
-        ran.stderr
-    );
-    let wanted = format!(
-        "mcp_start_failed: bad: the command `/no/such/mcp-server` was not found — it is the command of `mcpServers.bad` in {}: install it, give its full path, or remove the server",
-        config.display()
-    );
-    assert!(ran.stderr.contains(&wanted), "{}", ran.stderr);
-    assert_eq!(
-        ran.stderr.matches("bad:").count(),
-        1,
-        "the server's name is said once: {}",
-        ran.stderr
-    );
-    assert!(!ran.stderr.contains("entity not found"), "{}", ran.stderr);
-    Ok(())
-
 // ---- memory: what a later session should know, in files the person can read ----------------
 
 mod memory {
@@ -3312,4 +3086,231 @@ mod memory {
         );
         Ok(())
     }
+}
+
+/// A hosted API that has no model list, answering `reply`.
+async fn without_list(route: ModelsRoute, reply: Reply) -> Res<FakeServer> {
+    Ok(FakeServer::builder(Profile::Hosted)
+        .models_route(route)
+        .replies([reply])
+        .start()
+        .await?)
+}
+
+#[tokio::test]
+async fn a_run_with_a_named_model_goes_on_without_the_servers_model_list_and_says_once_what_it_does_not_know()
+-> Res<()> {
+    for route in [ModelsRoute::Absent, ModelsRoute::Unreadable] {
+        let rig = Rig::new()?;
+        let server = without_list(route, Reply::text("Fine.")).await?;
+        let ran = rig
+            .run(&server.url(), &["--model", "hosted-model"], "hello")
+            .await?;
+        assert_eq!(
+            ran.code,
+            Some(OK),
+            "{route:?}: a model the person named is used as named; stderr: {}",
+            ran.stderr
+        );
+        assert!(ran.stdout.contains("Fine."), "{route:?}: {}", ran.stdout);
+        let sent = chats(&server);
+        assert_eq!(sent.len(), 1, "{route:?}");
+        assert!(
+            sent[0].body.contains(r#""model":"hosted-model""#),
+            "{route:?}: the request names the model the person gave: {}",
+            sent[0].body
+        );
+        // What could not be learned is said once, by name, on standard error where the run's other rows are.
+        assert_eq!(
+            ran.stderr.matches("list of its models").count(),
+            1,
+            "{route:?}: one row about the list: {}",
+            ran.stderr
+        );
+        for named in [
+            "GET /v1/models",
+            "hosted-model is used as named",
+            "The context window and whether it takes images are unknown",
+            "`context` and `vision`",
+        ] {
+            assert!(
+                ran.stderr.contains(named),
+                "{route:?}: the row names {named}: {}",
+                ran.stderr
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_with_no_model_named_and_no_model_list_is_refused_by_name_with_the_flag_to_pass()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = without_list(ModelsRoute::Absent, Reply::text("never sent")).await?;
+    let ran = rig.run(&server.url(), &[], "hello").await?;
+    assert_eq!(ran.code, Some(69), "unavailable; stderr: {}", ran.stderr);
+    assert!(
+        ran.stderr.contains("http_404:") && ran.stderr.contains("--model NAME"),
+        "the refusal keeps its name and says what to pass: {}",
+        ran.stderr
+    );
+    assert!(
+        chats(&server).is_empty(),
+        "nothing was sent: {:?}",
+        chats(&server)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_dead_address_says_where_it_came_from_and_the_step_that_fits_the_place() -> Res<()> {
+    let rig = Rig::new()?;
+    // Held until the end of the test: a port nobody listens on that no other test can take.
+    let dead = tongs_fake::DeadPort::bind()?;
+    let url = dead.url();
+    // The file's default engine: nothing on the command line says the address, so the person is told which engine of
+    // which file it is.
+    let config = rig.tmp.path().join("config.json");
+    fs::write(
+        &config,
+        json!({"default": "local", "engines": {"local": {"endpoint": url}}}).to_string(),
+    )?;
+    let ran = rig.run_engine(&config, &[], "hi").await?;
+    assert_eq!(ran.code, Some(69), "unavailable; stderr: {}", ran.stderr);
+    let config_path = config.display().to_string();
+    for wanted in [
+        "tongs: connect: no response from ",
+        "engine `local`",
+        "the file's default",
+        config_path.as_str(),
+        "--endpoint URL",
+    ] {
+        assert!(
+            ran.stderr.contains(wanted),
+            "the refusal says `{wanted}`: {}",
+            ran.stderr
+        );
+    }
+    // `--engine` names it: the words say so, and not that it is the default.
+    let ran = rig
+        .run_engine(&config, &["--engine", "local"], "hi")
+        .await?;
+    assert!(
+        ran.stderr.contains("engine `local` in ")
+            && ran.stderr.contains(", named with --engine")
+            && !ran.stderr.contains("the file's default"),
+        "{}",
+        ran.stderr
+    );
+    // An address given by hand says where it was given.
+    let ran = rig.run(&url, &[], "hi").await?;
+    assert!(
+        ran.stderr.contains("The address was given with --endpoint"),
+        "{}",
+        ran.stderr
+    );
+    // And one exported.
+    let state = rig.state();
+    let words = ["run", "--state-dir", state.as_str(), "hi"];
+    let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    let work = rig.work();
+    let ran = tongs_with(
+        DEADLINE,
+        &args,
+        &[("TONGS_ENDPOINT", url.as_str())],
+        Setup {
+            dir: Some(&work),
+            stdin: None,
+        },
+    )
+    .await?;
+    assert!(
+        ran.stderr
+            .contains("The address is the value of $TONGS_ENDPOINT"),
+        "{}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_https_address_that_answers_in_plain_http_says_the_server_did_not_speak_tls() -> Res<()>
+{
+    let rig = Rig::new()?;
+    let server = fake(vec![Reply::text("never sent")]).await?;
+    let https = server.url().replacen("http://", "https://", 1);
+    let ran = rig.run(&https, &[], "hi").await?;
+    assert_eq!(ran.code, Some(69), "unavailable; stderr: {}", ran.stderr);
+    assert!(
+        ran.stderr.contains("did not answer with TLS") && ran.stderr.contains("scheme https"),
+        "the refusal says what happened and what to look at: {}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_address_that_is_a_route_of_the_server_is_refused_by_name_with_the_base_to_give()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![Reply::text("never sent")]).await?;
+    for (given, base) in [
+        (
+            format!("{}/v1/chat/completions", server.url()),
+            format!("{}/v1", server.url()),
+        ),
+        (format!("{}/chat/completions", server.url()), server.url()),
+    ] {
+        let ran = rig.run(&given, &[], "hi").await?;
+        assert_eq!(ran.code, Some(64), "usage; stderr: {}", ran.stderr);
+        assert!(
+            ran.stderr.starts_with("tongs: bad_endpoint: --endpoint ")
+                && ran
+                    .stderr
+                    .contains("ends in /chat/completions, which tongs adds itself")
+                && ran.stderr.contains(&format!("give {base} instead")),
+            "{given}: {}",
+            ran.stderr
+        );
+    }
+    assert!(server.requests().is_empty(), "nothing was asked of it");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_mcp_server_that_cannot_start_names_the_command_and_where_it_is_configured_once()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![Reply::text("Fine.")]).await?;
+    let config = rig.tmp.path().join("config.json");
+    fs::write(
+        &config,
+        json!({
+            "default": "local",
+            "engines": {"local": {"endpoint": server.url()}},
+            "mcpServers": {"bad": {"command": "/no/such/mcp-server"}},
+        })
+        .to_string(),
+    )?;
+    let ran = rig.run_engine(&config, &[], "hi").await?;
+    assert_eq!(
+        ran.code,
+        Some(OK),
+        "the run goes on without it: {}",
+        ran.stderr
+    );
+    let wanted = format!(
+        "mcp_start_failed: bad: the command `/no/such/mcp-server` was not found — it is the command of `mcpServers.bad` in {}: install it, give its full path, or remove the server",
+        config.display()
+    );
+    assert!(ran.stderr.contains(&wanted), "{}", ran.stderr);
+    assert_eq!(
+        ran.stderr.matches("bad:").count(),
+        1,
+        "the server's name is said once: {}",
+        ran.stderr
+    );
+    assert!(!ran.stderr.contains("entity not found"), "{}", ran.stderr);
+    Ok(())
 }

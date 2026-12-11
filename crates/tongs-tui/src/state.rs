@@ -1116,6 +1116,12 @@ impl State {
         self.put_notice(rows);
     }
 
+    /// The notes the person owns, as `/memory` lists them: drawn beside whatever runs.
+    fn memory_listed(&mut self, text: &str) {
+        let rows = memory_rows(text, self.cols, self.palette);
+        self.put_notice(rows);
+    }
+
     /// A message of the person's, restored into the transcript below whatever streamed before it.
     fn restore_message(&mut self, text: &str) {
         self.flush_reasoning();
@@ -1197,9 +1203,7 @@ impl State {
                 let rows = mcp_rows(&listing, self.cols, self.palette);
                 self.put_notice(rows);
             }
-            UiEvent::MemoryListed { text } => {
-                self.put_notice(memory_rows(&text, self.cols, self.palette));
-            }
+            UiEvent::MemoryListed { text } => self.memory_listed(&text),
             UiEvent::FilesListed { listing } => self.files_listed(listing),
             UiEvent::FilesFailed { reason } => self.files_arrived(Arrival::failed(&reason)),
             UiEvent::HistoryReading => self.earlier = self.earlier.reading(),
