@@ -24,7 +24,7 @@ tongs · edit wants to change src/lexer.rs  +37 −2            ↑↓ scroll  e
   n, so the whole view wraps it whole.
   -    todo!()
   -    unreachable!()
-y allow once   a always   n reject                                   22–42 of 45
+y allow once   a always   n reject                                   22-42 of 45
 --
 cursor (74, 23) hidden
 

@@ -1,0 +1,36 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+› clean the build
+
+╭─ shell wants to run
+│  $ rm -rf target
+│    in ~/src/parser
+╰─ y allow once   n reject
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▐▐waiting: approval (2s) ───────────────────────────────────────────────────────
+›
+  ←→ choose  ⏎ confirm
+--
+cursor (0, 23) hidden
+
+== styles, no colour ==
+ 0: [0..2) bold
+ 2: [0..8) bold
+ 3: [0..3) bold
+ 4: [0..3) bold
+ 5: [0..4) bold [5..15) bold+underline [18..19) bold

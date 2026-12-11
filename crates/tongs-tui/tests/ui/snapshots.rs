@@ -338,11 +338,13 @@ fn the_colourless_depth_writes_no_colour_in_any_screen() {
 }
 
 /// The screens that say something by colour at the other depths (an approval, a tool that worked and one that failed,
-/// the price the meter shows, the warm and cold sessions, the tree, the openings in each of Gleed's poses), at the
-/// colourless depth: the words are the same (asserted above for every screen), and the styles that are left are the
-/// marks the snapshot shows. Gleed's body is cells filled by reverse video, so the opening's snapshot is where "the shape
-/// still reads with no colour" is pinned: its `inverse` runs are the body, in the terminal's own foreground.
-const WITHOUT_COLOUR: [&str; 9] = [
+/// the price the meter shows, the warm and cold sessions, the tree, the openings in each of Gleed's poses, and Gleed's
+/// eyes at the status rule in each of their states), at the colourless depth: the words are the same (asserted above
+/// for every screen), and the styles that are left are the marks the snapshot shows. Gleed's body is cells filled by
+/// reverse video, so the opening's snapshot is where "the shape still reads with no colour" is pinned: its `inverse`
+/// runs are the body, in the terminal's own foreground. Its eyes at the rule set no colour and no mark there, so their
+/// snapshots show the glyphs alone: the flicker, which is the ember's colour when there is colour, and the still eyes.
+const WITHOUT_COLOUR: [&str; 14] = [
     "approval",
     "tool_outcomes",
     "meter_good",
@@ -352,6 +354,11 @@ const WITHOUT_COLOUR: [&str; 9] = [
     "header_warm",
     "header_cold",
     "header_unknown",
+    "gleed_working",
+    "gleed_waiting",
+    "gleed_failed",
+    "gleed_idle",
+    "gleed_done",
 ];
 
 #[test]

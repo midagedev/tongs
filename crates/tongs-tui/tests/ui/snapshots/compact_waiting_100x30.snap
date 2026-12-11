@@ -28,7 +28,7 @@ Updated the docs to say so.
 
 
 
-∙ waiting: summary (3s) ────────────────────────────────────────────────────────────────────────────
+▗▐waiting: summary (3s) ────────────────────────────────────────────────────────────────────────────
 ›
   esc stop  ^T tree                          qwen3.8-27b q4 · 44k/131k ctx (33%) · 99% warm · parser
 --
@@ -44,7 +44,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bold
 10: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [36..43) ash [43..46) faint [49..57) ash
-27: [0..1) Rgb(232, 98, 44) [19..23) ash [24..26) Rgb(232, 98, 44) [26..28) Rgb(194, 65, 42) [28..30) Rgb(160, 64, 42) [30..100) faint
+27: [0..2) accent [19..23) ash [24..26) Rgb(232, 98, 44) [26..28) Rgb(194, 65, 42) [28..30) Rgb(160, 64, 42) [30..100) faint
 28: [0..2) faint
 29: [6..10) ash [15..19) ash [45..59) ash [59..62) faint [65..66) faint [66..80) ash [80..83) faint [83..86) accent [86..91) ash [91..94) faint [94..100) ash
 
@@ -58,6 +58,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bold
 10: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [36..43) ash [43..46) faint [49..57) ash
-27: [0..1) Rgb(186, 82, 26) [19..23) ash [24..26) Rgb(186, 82, 26) [26..28) Rgb(194, 94, 53) [28..30) Rgb(196, 122, 94) [30..100) faint
+27: [0..2) accent [19..23) ash [24..26) Rgb(186, 82, 26) [26..28) Rgb(194, 94, 53) [28..30) Rgb(196, 122, 94) [30..100) faint
 28: [0..2) faint
 29: [6..10) ash [15..19) ash [45..59) ash [59..62) faint [65..66) faint [66..80) ash [80..83) faint [83..86) accent [86..91) ash [91..94) faint [94..100) ash

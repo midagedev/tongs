@@ -165,7 +165,8 @@ mod tests {
     #[test]
     fn the_last_frame_of_a_session_draws_every_movement_at_its_end() {
         let mut ui = ui();
-        // The conversation is at its tip, then moves back: the breadcrumb glows. A turn of 14 s ends: the ember cools.
+        // The conversation is at its tip, then moves back: the breadcrumb glows. A turn of 14 s ends: its words wait
+        // out their ticks behind Gleed's eyes, shut.
         let tree_changed = |tree| Msg::Event(UiEvent::TreeChanged { tree });
         ui.apply(tree_changed(tree(3)));
         ui.apply(Msg::Key(Key::char('q')));
@@ -181,7 +182,7 @@ mod tests {
         let shown = String::from_utf8_lossy(&ui.render()).into_owned();
         assert!(
             !shown.contains("done in"),
-            "the frame before the last is a step of the ember, not the words: {shown:?}"
+            "the frame before the last shows the turn done, not the words: {shown:?}"
         );
         assert!(
             ui.state().crumb_heat().is_some() && ui.state().tick_interval().is_some(),

@@ -6,7 +6,7 @@ tongs · tree                                ↑↓ move  ⏎ switch  e edit  es
   ● start                                          4.4k  warm
   ├─● fix parser                                   8.8k  warm
   │ └─◉ add test                                    13k  here
-▸ └─○ try nom                                      8.8k  re-read up to 14k ≈ 3 s
+▸ └─○ try nom                                      8.8k  re-read up to 14k ~ 3 s
 
 
 
@@ -24,7 +24,7 @@ tongs · tree                                ↑↓ move  ⏎ switch  e edit  es
 
 
 
-⏎ switches to turn 2 · try nom · re-reads up to 14k tokens ≈ 3 s
+⏎ switches to turn 2 · try nom · re-reads up to 14k tokens ~ 3 s
 --
 cursor (64, 23) hidden
 

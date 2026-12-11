@@ -20,7 +20,7 @@ The parser fails on the empty input case.▍
 
 
 
-  0s ───────────────────────────────────────────────────────────────────────────
+▗▗0s ───────────────────────────────────────────────────────────────────────────
 › !ls
   ↳ !git status · queued, sends when this turn ends
   ↳ and update the docs · queued, sends when this turn ends
@@ -34,7 +34,7 @@ Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) accent+bold
  2: [24..35) bold [41..42) accent
-19: [2..4) ash [5..7) accent [7..9) Rgb(232, 98, 44) [9..11) Rgb(194, 65, 42) [11..13) Rgb(160, 64, 42) [13..80) faint
+19: [0..4) ash [5..7) accent [7..9) Rgb(232, 98, 44) [9..11) Rgb(194, 65, 42) [11..13) Rgb(160, 64, 42) [13..80) faint
 20: [0..2) faint
 21: [0..4) faint [15..18) faint [18..51) ash
 22: [0..4) faint [23..26) faint [26..59) ash
@@ -46,7 +46,7 @@ Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) 
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) accent+bold
  2: [24..35) bold [41..42) accent
-19: [2..4) ash [5..7) accent [7..9) Rgb(186, 82, 26) [9..11) Rgb(194, 94, 53) [11..13) Rgb(196, 122, 94) [13..80) faint
+19: [0..4) ash [5..7) accent [7..9) Rgb(186, 82, 26) [9..11) Rgb(194, 94, 53) [11..13) Rgb(196, 122, 94) [13..80) faint
 20: [0..2) faint
 21: [0..4) faint [15..18) faint [18..51) ash
 22: [0..4) faint [23..26) faint [26..59) ash

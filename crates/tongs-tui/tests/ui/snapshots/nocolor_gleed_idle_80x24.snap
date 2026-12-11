@@ -1,0 +1,33 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+› why does the parser test fail?
+
+∙ shell cargo test parser (2s)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▗▗2s ───────────────────────────────────────────────────────────────────────────
+›
+  esc stop  ^T tree
+--
+cursor (2, 22)
+
+== styles, no colour ==
+ 0: [0..2) bold
+ 2: [2..7) bold

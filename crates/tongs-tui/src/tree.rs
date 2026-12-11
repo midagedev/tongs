@@ -7,10 +7,10 @@
 //!   ● start                                                1.2k  warm
 //!   ├─● fix parser                                         4.8k  warm
 //!   │ ├─◉ add test                                         8.8k  here
-//!   │ └─○ use a table                                      7.1k  re-read up to 2.3k ≈ 1 s
-//! ▸ └─○ try nom                                            3.0k  re-read up to 14k ≈ 6 s
+//!   │ └─○ use a table                                      7.1k  re-read up to 2.3k ~ 1 s
+//! ▸ └─○ try nom                                            3.0k  re-read up to 14k ~ 6 s
 //!
-//! ⏎ switches to turn 2 · try nom · re-reads up to 14k tokens ≈ 6 s
+//! ⏎ switches to turn 2 · try nom · re-reads up to 14k tokens ~ 6 s
 //! ```
 //!
 //! The path from the root to where the conversation is runs hot (ember); the rest of the tree is cold iron.
@@ -503,7 +503,7 @@ impl TreeModel {
             let secs = node
                 .price
                 .seconds
-                .map_or(String::new(), |s| format!(" ≈ {s} s"));
+                .map_or(String::new(), |s| format!(" ~ {s} s"));
             (
                 format!("re-reads {tokens} tokens{secs}"),
                 format!("re-reads {tokens}"),
@@ -549,7 +549,7 @@ fn tokens_text(tokens: Option<Tokens>) -> String {
     tokens.map_or_else(|| "?".to_owned(), format_tokens)
 }
 
-/// The price column's words and role: `here`, `warm`, `re-read up to 6.2k`, `re-read up to 6.2k ≈ 3 s`, or `re-read ?` when the
+/// The price column's words and role: `here`, `warm`, `re-read up to 6.2k`, `re-read up to 6.2k ~ 3 s`, or `re-read ?` when the
 /// core has no reuse fact for the node (it stays in the tree, reachable; the footer says "price unknown").
 fn price_text(price: Price, active: bool) -> (String, Role) {
     if active {
@@ -558,7 +558,7 @@ fn price_text(price: Price, active: bool) -> (String, Role) {
     match price.reread {
         Some(Tokens(0)) => ("warm".to_owned(), Role::Accent),
         Some(reread) => {
-            let secs = price.seconds.map_or(String::new(), |s| format!(" ≈ {s} s"));
+            let secs = price.seconds.map_or(String::new(), |s| format!(" ~ {s} s"));
             (format!("re-read {}{secs}", at_most(reread)), Role::Cold)
         }
         None => ("re-read ?".to_owned(), Role::Dim),

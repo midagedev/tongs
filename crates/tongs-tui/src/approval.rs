@@ -507,7 +507,7 @@ pub(crate) fn whole_page(rows: u16) -> usize {
 ///   @@ -12,6 +12,48 @@
 ///    fn parse(src: &str) -> Result<Vec<Item>, Error> {
 ///   +    if src.is_empty() {
-/// y allow once   a always   n reject                                       1–26 of 51
+/// y allow once   a always   n reject                                       1-26 of 51
 /// ```
 pub(crate) fn draw_whole(approval: &Approval, top: usize, buf: &mut Buffer, palette: Palette) {
     let (w, h) = (buf.width(), buf.height());
@@ -540,7 +540,7 @@ pub(crate) fn draw_whole(approval: &Approval, top: usize, buf: &mut Buffer, pale
     }
     let end = (top + room).min(rows.len());
     let position = Line::styled(
-        &format!("{}–{end} of {}", top + 1, rows.len()),
+        &format!("{}-{end} of {}", top + 1, rows.len()),
         palette.style(Role::Dim),
     );
     put_pair(

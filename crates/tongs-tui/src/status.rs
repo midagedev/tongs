@@ -3,7 +3,9 @@
 //! All motion in the UI is a function of the latest tick, so a recorded log replays to the same frames and a test can
 //! name any instant. The spinner is the *ember*: a point that warms, glows and cools like metal held in tongs, its
 //! colour climbing the heat scale and falling back; with reduced motion it is a steady ember and the elapsed counter
-//! alone says time is passing.
+//! alone says time is passing. It is drawn on the rows of the tools that run, on the thinking row and at the output's
+//! cursor. At the rule's own left end stands Gleed, two cells wide ([`crate::gleed::Eyes`]): it flickers while the
+//! machine works and the rule is the row that moves, and is still otherwise.
 
 use crate::event::{Mono, RetryWhy, WaitKind};
 use crate::meter::format_tokens;
@@ -36,8 +38,8 @@ const EMBER: [(&str, u8); 8] = [
     ("∙", 3),
 ];
 
-/// Whose turn it is, as the ember and the rule's glow show it: the machine's, so they breathe, or the person's, so they
-/// hold still. Nothing moves on the person's turn.
+/// Whose turn it is, as the rule's glow shows it: the machine's, so it breathes, or the person's, so it holds still.
+/// Nothing moves on the person's turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pulse {
     /// The machine works or waits: the ember breathes and the rule's glow with it.
@@ -46,7 +48,7 @@ pub(crate) enum Pulse {
     Held,
 }
 
-/// The ember's step on the heat scale while it is held still, and the rule's glow with it.
+/// The rule's glow while the person decides, on the heat scale: the held ember's step.
 const HELD_HEAT: u8 = 5;
 
 /// The tick count of an instant on the one clock.
@@ -66,36 +68,9 @@ pub(crate) fn ember(now: Mono, motion: Motion, palette: Palette) -> (&'static st
     }
 }
 
-/// The ember as `pulse` has it: breathing as at [`ember`], or held at one glyph and heat. Reduced motion has one
-/// steady ember either way.
-pub(crate) fn pulsed(
-    pulse: Pulse,
-    now: Mono,
-    motion: Motion,
-    palette: Palette,
-) -> (&'static str, Style) {
-    match (pulse, motion) {
-        (Pulse::Held, Motion::Full) => ("◉", palette.heat(HELD_HEAT)),
-        (Pulse::Held, Motion::Reduced) | (Pulse::Breathing, Motion::Full | Motion::Reduced) => {
-            ember(now, motion, palette)
-        }
-    }
-}
-
-/// Ticks the ember takes to cool at the rule's left end after a turn that ended well.
+/// Ticks the rule waits after a turn that ended well before it says how long the turn took: Gleed's eyes show the
+/// turn done in the rule's first cells for them, and then the words take the cells.
 pub(crate) const COOL_TICKS: u64 = 4;
-
-/// The cooling ember's frames: its glyph and step on the heat scale, hottest first, one a tick.
-const COOLING: [(&str, u8); 4] = [("◉", 5), ("●", 4), ("•", 3), ("∙", 2)];
-
-/// The cooling ember at the `tick`th tick after a turn ended well; `None` once it has cooled (the rule's words take
-/// its cell).
-pub(crate) fn cooling(tick: u64, palette: Palette) -> Option<(&'static str, Style)> {
-    let frame = usize::try_from(tick).ok()?;
-    COOLING
-        .get(frame)
-        .map(|(glyph, heat)| (*glyph, palette.heat(*heat)))
-}
 
 /// The cells of rule that stay beside the words of a finished turn, for the row to still read as a rule.
 const DONE_RULE: u16 = 4;
@@ -119,12 +94,6 @@ pub(crate) struct Said {
 }
 
 impl Said {
-    /// The shortest time that is said: it sizes the room a quicker turn's cooling ember keeps, which has no words.
-    pub(crate) const FASTEST: Said = Said {
-        took: SAID_MS,
-        speed: Figures::NONE,
-    };
-
     /// The time of a turn that took `took_ms` and measured `speed`, when the rule says it: a turn of a second or more
     /// always, a quicker one when `speed` holds a rate that is no sample (the speed is what it speaks for: a turn with
     /// only samples, or with no rate, stays silent).
@@ -251,19 +220,17 @@ const fn wait_short(awaited: Awaited<'_>) -> &'static str {
     }
 }
 
-/// The whole status line of a wait: `<ember> waiting: <what> (<elapsed>)`, its ember as `pulse` has it (whose turn it
-/// is is the run's to say, [`Run::pulse`](crate::state::Run::pulse)). The elapsed counter is never the part that is
-/// cut: a row too narrow for the whole says `waiting: <word> (<elapsed>)`, then `<word> (<elapsed>)`.
+/// The whole status line of a wait: `<lead>waiting: <what> (<elapsed>)`. `lead` is what stands at the rule's left end
+/// before the words: Gleed's eyes, two cells ([`crate::gleed::Eyes`]), or nothing on a terminal too narrow for them,
+/// where the words start at the rule's first cell. The elapsed counter is never the part that is cut: a row too
+/// narrow for the whole says `waiting: <word> (<elapsed>)`, then `<word> (<elapsed>)`.
 pub(crate) fn wait_line(
+    lead: &Line,
     awaited: Awaited<'_>,
     waited_ms: u64,
-    pulse: Pulse,
-    now: Mono,
-    motion: Motion,
     width: u16,
     palette: Palette,
 ) -> Line {
-    let (glyph, style) = pulsed(pulse, now, motion, palette);
     let time = format!("({})", elapsed(waited_ms));
     let forms = [
         format!("waiting: {} ", wait_what(awaited)),
@@ -272,33 +239,25 @@ pub(crate) fn wait_line(
     ];
     let words = forms
         .iter()
-        .find(|words| 2 + display_width(words) + display_width(&time) <= width)
+        .find(|words| lead.width() + display_width(words) + display_width(&time) <= width)
         .unwrap_or(&forms[0]);
-    let mut line = Line::styled(glyph, style);
-    line.push_text(" ", palette.style(Role::Text));
+    let mut line = lead.clone();
     line.push_text(words, palette.style(Role::Text));
     line.push_text(&time, palette.style(Role::Dim));
     line.truncated(width)
 }
 
-/// A turn is running and nothing in particular is awaited.
-pub(crate) fn working_line(
-    since_ms: u64,
-    now: Mono,
-    motion: Motion,
-    lit: bool,
-    palette: Palette,
-) -> Line {
-    // Unlit, the indicator gives way: a row below or the output's cursor carries the ember, the word goes, and a
-    // quiet clock stays in its column.
+/// A turn is running and nothing in particular is awaited: `<lead>working (<elapsed>)` while the rule's indicator is
+/// the one that moves (`lit`), `<lead><elapsed>` while it is not: a row below or the output's cursor carries the ember,
+/// the word goes, and a quiet clock stays in its column. `lead` is what stands at the rule's left end before the
+/// words ([`wait_line`]).
+pub(crate) fn working_line(lead: &Line, since_ms: u64, lit: bool, palette: Palette) -> Line {
+    let mut line = lead.clone();
     if !lit {
-        let mut line = Line::styled("  ", Style::DEFAULT);
         line.push_text(&elapsed(since_ms), palette.style(Role::Dim));
         return line;
     }
-    let (glyph, style) = ember(now, motion, palette);
-    let mut line = Line::styled(glyph, style);
-    line.push_text(" working ", palette.style(Role::Text));
+    line.push_text("working ", palette.style(Role::Text));
     line.push_text(
         &format!("({})", elapsed(since_ms)),
         palette.style(Role::Dim),
@@ -461,7 +420,18 @@ pub(crate) fn refusal_pieces(
 mod tests {
     use super::*;
     use crate::event::Tokens;
+    use crate::gleed::Eyes;
     use crate::style::{Depth, Theme};
+
+    /// The rule's lead on a terminal that draws Gleed: the eyes of `eyes` at the clock's first instant, in full motion.
+    fn lead(eyes: Eyes) -> Line {
+        eyes.line(Mono(0), Motion::Full, palette())
+    }
+
+    /// The rule's lead on a terminal too narrow for Gleed: nothing, and the words start at the first cell.
+    fn no_lead() -> Line {
+        Line::new()
+    }
 
     fn palette() -> Palette {
         Palette::new(Theme::Dark, Depth::TrueColor)
@@ -502,32 +472,31 @@ mod tests {
         let engine = WaitKind::Engine {
             reread: Tokens(14_000),
         };
+        // 2026-12-12: re-pinned. The rule's lead was the ember's glyph and a space; it is Gleed's eyes, two
+        // cells, so every word after it stands where it did. FAIL-first: red against a tree whose eyes are the old lead
+        // in every state (`● waiting: engine re-reading 14k tokens (6s)`, `● waiting: approval (shell cargo test) (0s)`).
         let wait = wait_line(
+            &lead(Eyes::Working),
             Awaited::Core(&engine),
             6_400,
-            Pulse::Breathing,
-            Mono(0),
-            Motion::Full,
             80,
             palette(),
         );
         assert_eq!(
             wait.plain(),
-            "∙ waiting: engine re-reading 14k tokens (6s)",
+            "▗▗waiting: engine re-reading 14k tokens (6s)",
             "waiting: <what> (<elapsed>)"
         );
         let wait = wait_line(
+            &lead(Eyes::Waiting),
             Awaited::Decision(Shown::Here("shell cargo test")),
             0,
-            Pulse::Held,
-            Mono(0),
-            Motion::Reduced,
             80,
             palette(),
         );
         assert_eq!(
             wait.plain(),
-            "● waiting: approval (shell cargo test) (0s)",
+            "▐▐waiting: approval (shell cargo test) (0s)",
             "an approval names what is approved"
         );
         let text: String = refusal_pieces("context_full", "compact, or branch earlier", palette())
@@ -551,28 +520,29 @@ mod tests {
                 why,
             };
             wait_line(
+                &lead(Eyes::Working),
                 Awaited::Core(&kind),
                 2_400,
-                Pulse::Breathing,
-                Mono(0),
-                Motion::Full,
                 80,
                 palette(),
             )
             .plain()
         };
+        // 2026-12-12: re-pinned. The rule's lead was the ember's glyph and a space; it is Gleed's eyes, two cells, so
+        // every word after it stands where it did. FAIL-first: red against the old lead (`∙ waiting: rate limited ·
+        // retry 2 of 5 in 4s (2s)`).
         assert_eq!(
             retry(RetryWhy::RateLimited, 2, 4_000),
-            "∙ waiting: rate limited · retry 2 of 5 in 4s (2s)",
+            "▗▗waiting: rate limited · retry 2 of 5 in 4s (2s)",
             "waiting: <why> · retry <n> of <of> in <wait> (<elapsed>)"
         );
         assert_eq!(
             retry(RetryWhy::Unavailable, 1, 1_000),
-            "∙ waiting: server unavailable · retry 1 of 5 in 1s (2s)"
+            "▗▗waiting: server unavailable · retry 1 of 5 in 1s (2s)"
         );
         assert_eq!(
             retry(RetryWhy::NoAnswer, 5, 16_000),
-            "∙ waiting: no answer · retry 5 of 5 in 16s (2s)"
+            "▗▗waiting: no answer · retry 5 of 5 in 16s (2s)"
         );
         let narrow = |width| {
             let kind = WaitKind::Retry {
@@ -582,11 +552,9 @@ mod tests {
                 why: RetryWhy::RateLimited,
             };
             wait_line(
+                &lead(Eyes::Working),
                 Awaited::Core(&kind),
                 2_400,
-                Pulse::Breathing,
-                Mono(0),
-                Motion::Full,
                 width,
                 palette(),
             )
@@ -594,7 +562,7 @@ mod tests {
         };
         assert_eq!(
             narrow(26),
-            "∙ waiting: retry (2s)",
+            "▗▗waiting: retry (2s)",
             "a row too narrow for the whole says the word"
         );
     }
@@ -677,110 +645,141 @@ mod tests {
 
     #[test]
     fn a_narrow_wait_keeps_its_elapsed_counter() {
+        // 2026-12-12: re-pinned. The lead is Gleed's eyes, two cells, where it was the ember's glyph and a
+        // space, also two: every form fits from the width it did (`∙ …` became `▗▗…`). A terminal too narrow for the
+        // eyes has no lead, and every form fits two columns sooner. Derived before the run: the whole wait is 38 cells
+        // of words and 4 of time, the kind in one word 16 and 4, the word alone 7 and 4.
         let engine = WaitKind::Engine {
             reread: Tokens(14_000),
         };
-        let at = |width| {
+        let with = |width| {
             wait_line(
+                &lead(Eyes::Working),
                 Awaited::Core(&engine),
                 6_400,
-                Pulse::Breathing,
-                Mono(0),
-                Motion::Full,
                 width,
                 palette(),
             )
             .plain()
         };
+        let without =
+            |width| wait_line(&no_lead(), Awaited::Core(&engine), 6_400, width, palette()).plain();
+        // The eyes are two cells; without them each form is the same text from its third cell.
+        let whole = "▗▗waiting: engine re-reading 14k tokens (6s)";
+        let short = "▗▗waiting: engine (6s)";
+        let least = "▗▗engine (6s)";
+        let bare = |with_eyes: &str| with_eyes.chars().skip(2).collect::<String>();
+        assert_eq!(with(44), whole, "with the eyes: whole when it fits");
+        assert_eq!(with(26), short, "with the eyes: then the kind in one word");
         assert_eq!(
-            at(44),
-            "∙ waiting: engine re-reading 14k tokens (6s)",
-            "whole when it fits"
+            with(14),
+            least,
+            "with the eyes: then without the word waiting"
         );
         assert_eq!(
-            at(26),
-            "∙ waiting: engine (6s)",
-            "then the kind in one word"
+            without(42),
+            bare(whole),
+            "without the eyes: whole two columns sooner"
         );
-        assert_eq!(at(14), "∙ engine (6s)", "then without the word waiting");
-        for width in 0..60 {
-            assert!(
-                at(width).chars().count() <= usize::from(width).max(1) || width == 0,
-                "width {width}: {:?}",
-                at(width)
+        assert_eq!(
+            without(20),
+            bare(short),
+            "without the eyes: the kind in one word"
+        );
+        assert_eq!(
+            without(11),
+            bare(least),
+            "without the eyes: without the word waiting"
+        );
+        // Each form has its first width with the eyes (2 + 38 + 4, 2 + 16 + 4 and 2 + 7 + 4), and two columns sooner
+        // without them.
+        for (text, from) in [(whole, 44), (short, 22), (least, 13)] {
+            assert_eq!(
+                with(from),
+                text,
+                "with the eyes `{text}` fits from {from} and not before"
             );
+            assert_ne!(
+                with(from - 1),
+                text,
+                "one column less does not hold `{text}` with the eyes"
+            );
+            assert_eq!(
+                without(from - 2),
+                bare(text),
+                "without the eyes `{}` fits from {}",
+                bare(text),
+                from - 2
+            );
+            assert_ne!(
+                without(from - 3),
+                bare(text),
+                "one column less does not hold `{}` without the eyes",
+                bare(text)
+            );
+        }
+        for width in 0..60 {
+            for (what, row) in [
+                ("with the eyes", with(width)),
+                ("without them", without(width)),
+            ] {
+                assert!(
+                    row.chars().count() <= usize::from(width).max(1) || width == 0,
+                    "width {width}, {what}: the row fits: {row:?}"
+                );
+            }
         }
     }
 
-    /// The ember's cell and the rule's glow at each of `count` consecutive ticks.
-    fn ticks(pulse: Pulse, motion: Motion, count: u64) -> Vec<((&'static str, Style), u8)> {
+    /// The eyes' cells and the rule's glow at each of `count` consecutive ticks.
+    fn ticks(eyes: Eyes, pulse: Pulse, motion: Motion, count: u64) -> Vec<(&'static str, u8)> {
         (0..count)
             .map(|tick| {
                 let now = Mono(tick * TICK_MS);
-                (
-                    pulsed(pulse, now, motion, palette()),
-                    rule_glow(pulse, now, motion),
-                )
+                (eyes.text(now, motion), rule_glow(pulse, now, motion))
             })
             .collect()
     }
 
     #[test]
-    fn the_held_ember_is_one_glyph_at_one_heat_and_the_machine_s_breathes() {
-        let held = ticks(Pulse::Held, Motion::Full, 16);
+    fn the_glow_and_the_eyes_hold_still_while_the_person_decides_and_move_while_the_machine_waits()
+    {
+        // 2026-12-12: replaces `the_held_ember_is_one_glyph_at_one_heat_and_the_machine_s_breathes`: the
+        // ember that stood at the rule's left end is Gleed's eyes. What it pinned holds: nothing moves on the person's
+        // turn, the glow moves on the machine's, and reduced motion is one steady state.
+        let held = ticks(Eyes::Waiting, Pulse::Held, Motion::Full, 16);
         assert!(
             held.iter().all(|frame| frame == &held[0]),
-            "the person's turn: the same cell and the same glow on 16 ticks, two breaths: {held:?}"
+            "the person's turn: the same eyes and the same glow on 16 ticks: {held:?}"
         );
         assert_eq!(
             held[0],
-            (("◉", palette().heat(HELD_HEAT)), HELD_HEAT),
-            "the ember glyph at heat 5, the glow at that heat"
+            ("▐▐", HELD_HEAT),
+            "the eyes narrowed to slits, the glow at the held heat"
         );
-        let machine = ticks(Pulse::Breathing, Motion::Full, 16);
+        let machine = ticks(Eyes::Working, Pulse::Breathing, Motion::Full, 16);
         assert_eq!(
-            machine
-                .iter()
-                .map(|((glyph, _), _)| *glyph)
-                .collect::<Vec<_>>()[..8],
-            ["∙", "•", "●", "◉", "◉", "●", "•", "∙"],
-            "the machine's turn: the existing breath, unchanged"
+            machine.iter().map(|(eyes, _)| *eyes).collect::<Vec<_>>(),
+            [
+                "▗▗", "▗▗", "▗▗", "▗▗", "▐▗", "▐▗", "▐▗", "▐▗", "▐▐", "▐▐", "▐▐", "▐▐", "▗▐", "▗▐",
+                "▗▐", "▗▐"
+            ],
+            "the machine's turn: the eyes flicker, one frame every four ticks"
         );
         assert!(
             machine.iter().any(|(_, glow)| *glow != machine[0].1),
-            "and its glow moves with it: {machine:?}"
+            "and the glow moves with the turn: {machine:?}"
         );
         assert_eq!(
-            ticks(Pulse::Held, Motion::Reduced, 16),
-            ticks(Pulse::Breathing, Motion::Reduced, 16),
-            "reduced motion has one steady ember whoever's turn it is"
-        );
-    }
-
-    #[test]
-    fn the_ember_cools_in_four_steps_and_then_is_gone() {
-        assert_eq!(
-            u64::try_from(COOLING.len()).ok(),
-            Some(COOL_TICKS),
-            "the table is the tick count"
-        );
-        let frames: Vec<_> = (0..COOL_TICKS).map(|t| cooling(t, palette())).collect();
-        assert_eq!(
-            frames,
-            [
-                Some(("◉", palette().heat(5))),
-                Some(("●", palette().heat(4))),
-                Some(("•", palette().heat(3))),
-                Some(("∙", palette().heat(2))),
-            ],
-            "hot to cool, one step a tick, on the glyphs the ember already has"
+            ticks(Eyes::Working, Pulse::Held, Motion::Reduced, 16),
+            ticks(Eyes::Working, Pulse::Breathing, Motion::Reduced, 16),
+            "reduced motion has one steady state whoever's turn it is"
         );
         assert_eq!(
-            cooling(COOL_TICKS, palette()),
-            None,
-            "then the words take its cell"
+            ticks(Eyes::Working, Pulse::Breathing, Motion::Reduced, 16)[0],
+            ("▗▐", 3),
+            "reduced motion holds the flicker's last frame, and the glow stands at one heat"
         );
-        assert_eq!(cooling(u64::MAX, palette()), None, "and stay");
     }
 
     #[test]
@@ -855,7 +854,12 @@ mod tests {
             );
         }
         assert_eq!(
-            done_line(Said::FASTEST, 72, palette()).map(|line| line.plain()),
+            done_line(
+                Said::of(1_000, Figures::NONE).expect("a second is said"),
+                72,
+                palette()
+            )
+            .map(|line| line.plain()),
             Some("done in 1s".to_owned()),
             "the shortest said time reads as a second"
         );

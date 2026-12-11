@@ -383,7 +383,7 @@ pub(crate) fn kept(price: &Price) -> Option<Tokens> {
     }
 }
 
-/// Whole seconds, rounded up: a wait of 300 ms is "≈ 1 s", never "≈ 0 s".
+/// Whole seconds, rounded up: a wait of 300 ms is "~ 1 s", never "~ 0 s".
 fn seconds(time: Millis) -> u32 {
     u32::try_from(time.get().div_ceil(1000)).unwrap_or(u32::MAX)
 }

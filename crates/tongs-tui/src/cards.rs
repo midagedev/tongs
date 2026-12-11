@@ -6,7 +6,7 @@
 
 use crate::art::Art;
 use crate::event::{Held, KeptTurn, MoveKind, Price, Tokens, ToolOutcome, UiImage};
-use crate::gleed::{self, Pose};
+use crate::gleed::{self, GLEED_COLS, Pose};
 use crate::meter::{at_most, format_tokens};
 use crate::status::elapsed;
 use crate::style::{EMBER_HEAT, Palette, Role, Style};
@@ -69,10 +69,33 @@ fn push_served(
 }
 
 /// The narrowest terminal that gets the opening's drawing; a narrower one gets the one-row [`header`], which draws no
-/// Gleed. The rule is by width alone, and the opening's row of text starts at column 10 where the header's starts at
-/// column 7: for a piece of text that fits the header at a width and the opening three columns short of it, the opening
-/// drops that piece at the three widths in between (a 40-cell served text, for one: 47 to 49 columns).
-pub(crate) const SPLASH_COLS: u16 = 40;
+/// Gleed. One width decides it for the character wherever it stands ([`GLEED_COLS`]). The rule is by width alone, and
+/// the opening's row of text starts at column 10 where the header's starts at column 7: for a piece of text that fits
+/// the header at a width and the opening three columns short of it, the opening drops that piece at the three widths in
+/// between (a 40-cell served text, for one: 47 to 49 columns). A test states the whole rule by width, this band
+/// included (`view::tests`).
+pub(crate) const SPLASH_COLS: u16 = GLEED_COLS;
+
+/// The opening a terminal gets, by its width alone ([`opening_form`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Opening {
+    /// The drawing: Gleed, the wordmark beside it and what serves the session under it.
+    Drawing,
+    /// The one-row header: the wordmark in text and what serves the session after it. It draws no Gleed.
+    Header,
+}
+
+/// The opening a terminal of `width` columns gets: the drawing from [`SPLASH_COLS`] columns, and below them the one-row
+/// header. It is the narrow terminal's rule for Gleed, the one the opening and the status rule share: under that width
+/// the character gives way before any text does, and the words take its cells.
+pub(crate) const fn opening_form(width: u16) -> Opening {
+    if width >= SPLASH_COLS {
+        Opening::Drawing
+    } else {
+        Opening::Header
+    }
+}
+
 /// The opening's rows: a blank row, Gleed's four, a blank one.
 const SPLASH_ROWS: usize = 6;
 /// Where Gleed's box starts: its row and its column. Its four rows are the opening's rows 1 to 4.
@@ -443,7 +466,7 @@ pub(crate) fn stopped_line(
 }
 
 /// The mark left when the conversation moves to another node: where it went and what its next turn will re-read
-/// (`↪ switched to turn 4 · fix parser · next turn re-reads up to 14k ≈ 7 s`). It shrinks by pieces: the price's words, then
+/// (`↪ switched to turn 4 · fix parser · next turn re-reads up to 14k ~ 7 s`). It shrinks by pieces: the price's words, then
 /// the label, then all but the turn.
 pub(crate) fn switched_line(
     turn: u32,
@@ -461,7 +484,7 @@ pub(crate) fn switched_line(
         ),
         Some(reread) => {
             let tokens = at_most(reread);
-            let secs = price.seconds.map_or(String::new(), |s| format!(" ≈ {s} s"));
+            let secs = price.seconds.map_or(String::new(), |s| format!(" ~ {s} s"));
             (
                 format!("next turn re-reads {tokens}{secs}"),
                 format!("re-reads {tokens}"),
@@ -599,7 +622,7 @@ pub(crate) fn resume_card(
     };
     let kept = format_tokens(kept);
     let reread = at_most(will_reread);
-    let secs = seconds.map_or(String::new(), |s| format!(" (≈ {s} s)"));
+    let secs = seconds.map_or(String::new(), |s| format!(" (~ {s} s)"));
     // Longest first: the seconds go, then `engine` and `tokens`, and each form keeps both numbers.
     let forms = [
         format!(" · {kept} tokens kept · re-read {reread}{secs}"),
@@ -1328,13 +1351,13 @@ mod tests {
     /// text and rules, none in a drawing. Redrawing them is a decision for the whole interface; this list is how the
     /// interface stops getting more of them. A file not listed draws none. Their lines in
     /// `EastAsianWidth-18.0.0.txt` (all `A`): `·` 92 (`00B6..00B7`), `•` 930 (`2020..2022`), `…` 932 (`2024..2027`),
-    /// `– —` 919 (`2013..2015`), `← ↑ → ↓` 1041 (`2190..2194`), `⇧` 1061 (`21E7`), `≈` 1094 (`2248`), `─ │ ┬ ┴ ├ └` 1153
+    /// `—` 919 (in `2013..2015`), `← ↑ → ↓` 1041 (`2190..2194`), `⇧` 1061 (`21E7`), `─ │ ┬ ┴ ├ └` 1153
     /// (`2500..254B`), `╭ ╰` 1155 (`2550..2573`), `█ ▍ ▎ ▏` 1157 (`2580..258F`), `○` 1177 (`25CB`), `◐ ●` 1179
     /// (`25CE..25D1`). The narrow glyphs the drawings use, all `N`: `∙` 1077 (`2216..2219`), `╸ ╺` 1156 (`2574..257F`),
     /// `▐ ░` 1158 (`2590..2591`) and the quadrants 1160 (`2596..259F`).
     const STILL_AMBIGUOUS: [(&str, &str); 14] = [
-        ("approval.rs", "·–…↑↓─│╭╰"),
-        ("cards.rs", "·≈─┬┴╰○◐"),
+        ("approval.rs", "·…↑↓─│╭╰"),
+        ("cards.rs", "·─┬┴╰○◐"),
         ("esc.rs", "⇧"),
         ("markdown.rs", "•─▎▏"),
         ("mention.rs", "·…"),
@@ -1343,12 +1366,12 @@ mod tests {
         // `status.rs` already draws between the rule's parts. It came with the sandbox port; the list is how the
         // interface stops getting more of them, and this is one, named.
         ("permission.rs", "·"),
-        ("sessions.rs", "·↑↓≈○●"),
+        ("sessions.rs", "·↑↓○●"),
         ("shell.rs", "·…"),
         ("slash/rows.rs", "·—…"),
         ("status.rs", "·—•…─●"),
         ("text.rs", "…"),
-        ("tree.rs", "·…↑↓≈─│└├○●"),
+        ("tree.rs", "·…↑↓─│└├○●"),
         ("view.rs", "·…←↑→▍"),
     ];
 
@@ -1428,10 +1451,9 @@ mod tests {
                     ("qwen3.8-27b", "bloomery", "~/src/parser"),
                     (long.as_str(), "bloomery", "~/src/parser"),
                 ] {
-                    let rows: Vec<Line> = if width >= SPLASH_COLS {
-                        splash(model, engine, folder, held, width, palette())
-                    } else {
-                        vec![header(model, engine, folder, width, palette())]
+                    let rows: Vec<Line> = match opening_form(width) {
+                        Opening::Drawing => splash(model, engine, folder, held, width, palette()),
+                        Opening::Header => vec![header(model, engine, folder, width, palette())],
                     };
                     for (index, row) in rows.iter().enumerate() {
                         for glyph in row.plain().chars() {
@@ -1496,6 +1518,9 @@ mod tests {
 
     #[test]
     fn a_switch_says_where_and_what_it_costs_in_whole_pieces() {
+        // 2026-12-12: re-pinned. The price's "about" mark is `~` where it was `≈`, which is East Asian
+        // Ambiguous: one cell in every terminal now. The words and both numbers are the same, so the pieces shrink as
+        // before.
         let cold = Price {
             reread: Some(Tokens(14_000)),
             kept: None,
@@ -1504,7 +1529,7 @@ mod tests {
         let at = |width| switched_line(4, "fix parser", cold, width, palette()).plain();
         assert_eq!(
             at(80),
-            "↪ switched to turn 4 · fix parser · next turn re-reads up to 14k ≈ 7 s"
+            "↪ switched to turn 4 · fix parser · next turn re-reads up to 14k ~ 7 s"
         );
         assert_eq!(
             at(54),
@@ -1566,6 +1591,7 @@ mod tests {
 
     #[test]
     fn resume_card_says_warm_or_cold() {
+        // 2026-12-12: re-pinned for the price's "about" mark, `~` where it was `≈`, one cell in every terminal.
         // 2026-12-11: the card says both numbers whatever the word, and the word is `Price::held`'s (warm
         // while the engine keeps at least what it may read again). On main the word asked only whether anything was left to
         // re-read, so a live-append:1 server (which re-reads its slack, always 1 or more) read cold with the whole session
@@ -1598,7 +1624,7 @@ mod tests {
             cold,
             [
                 "↺ resumed · 1 turn",
-                "  engine cold · 0 tokens kept · re-read up to 14k (≈ 6 s)"
+                "  engine cold · 0 tokens kept · re-read up to 14k (~ 6 s)"
             ],
             "a cold engine says what it keeps, what it reads again and how long"
         );

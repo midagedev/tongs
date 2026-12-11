@@ -11,7 +11,7 @@
 //! ```text
 //! The parser fails on the empty input case.▍
 //! ◉ shell cargo test parser (1s)
-//! ◉ working (4s) ─────────────────────────────────── start › fix parser › add test ─
+//! ▗▗ 4s ──────────────────────────────────────────── start › fix parser › add test ─
 //! › draft typed ahead
 //!   esc stop  ^T tree                                          41k ctx · 99% warm
 //! ```
@@ -22,6 +22,7 @@ use crate::approval::{Approval, CardView, approval_height, approval_rows, draw_w
 use crate::buffer::Buffer;
 use crate::composer::{PROMPT_WIDTH, Position, SearchView};
 use crate::event::Mono;
+use crate::gleed::{Eyes, GLEED_COLS};
 use crate::mention::forms as mention_forms;
 use crate::meter::{at_most, format_tokens, percent_warm};
 use crate::permission::{ModeShown, SEPARATOR, mode_fitting, mode_line, with_sandbox};
@@ -34,8 +35,8 @@ use crate::state::{
     State, Work,
 };
 use crate::status::{
-    Awaited, Motion, Said, Shown, cooling, done_line, elapsed, ember, right_room, rule_glow,
-    status_rule, thinking_line, wait_line, working_line,
+    Awaited, Motion, Shown, done_line, elapsed, ember, right_room, rule_glow, status_rule,
+    thinking_line, wait_line, working_line,
 };
 use crate::style::{Palette, Role, Style};
 use crate::text::{Line, first_fitting};
@@ -158,7 +159,54 @@ fn queued(state: &State) -> &[Queued] {
     state.mode.run().map_or(&[], |run| run.queued.as_slice())
 }
 
-/// The left piece of the status rule: what is happening, or nothing when idle and not editing.
+/// What the width of the status rule alone decides, widest first. As the row narrows, the eyes go and the words take
+/// their cells, then the breadcrumb; the rest of the row (the mode's word, the sandbox's words and how much of the left
+/// words is cut) is decided by what fits beside them, and the mode's own `mode` word goes below the first of these
+/// widths too ([`crate::permission::mode_line`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Room {
+    /// From [`GLEED_COLS`] columns: Gleed's eyes at the left end, and room for the breadcrumb.
+    Whole,
+    /// From [`CRUMB_COLS`] columns: no eyes, the words start at the rule's first cell, and room for the breadcrumb.
+    Words,
+    /// Narrower: no eyes and no breadcrumb: the left words, the sandbox's words and the mode's word.
+    State,
+}
+
+/// The narrowest row that has room for the breadcrumb, the tree's path to where the conversation is.
+// PIN(2026-12-12): the width the breadcrumb has needed since it was drawn (design value, 2026-12-10); named here so
+// the rule of a narrow row is one function.
+pub(crate) const CRUMB_COLS: u16 = 30;
+
+impl Room {
+    /// What a rule of `width` columns keeps by its width alone.
+    pub(crate) const fn at(width: u16) -> Room {
+        if width >= GLEED_COLS {
+            Room::Whole
+        } else if width >= CRUMB_COLS {
+            Room::Words
+        } else {
+            Room::State
+        }
+    }
+
+    /// Whether the rule has room for the breadcrumb.
+    pub(crate) const fn crumb(self) -> bool {
+        matches!(self, Room::Whole | Room::Words)
+    }
+}
+
+/// The cells that stand at the rule's left end before any words: Gleed's eyes, on a terminal that draws them; nothing
+/// on one too narrow for them, where the words start at the rule's first cell.
+fn eyes_line(state: &State, eyes: Eyes) -> Line {
+    match Room::at(state.cols) {
+        Room::Whole => eyes.line(state.now, state.motion, state.palette),
+        Room::Words | Room::State => Line::new(),
+    }
+}
+
+/// The left piece of the status rule: what is happening, or nothing when idle and not editing. While a turn runs its
+/// first cells are Gleed's eyes ([`Run::eyes`]), which say what the turn is doing as the rule's words do.
 fn status_left(state: &State, width: u16) -> Option<Line> {
     let palette = state.palette;
     let run = match &state.mode {
@@ -172,31 +220,26 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
             ..
         } => return after_line(state, *after, width),
     };
-    let pulse = run.pulse();
-    let waited = |awaited: Awaited<'_>, since| {
-        wait_line(
-            awaited,
-            state.now.since(since),
-            pulse,
-            state.now,
-            state.motion,
-            width,
-            palette,
-        )
-    };
+    let eyes = run.eyes(&state.stream);
+    let mut lead = eyes_line(state, eyes);
     Some(match &run.activity {
         Activity::Free {
             stage: Stage::Stopping,
             ..
         } => {
-            let mut line = Line::styled("◌ ", palette.style(Role::Cold));
-            line.push_text("stopping…", palette.style(Role::Dim));
-            line
+            lead.push_text("stopping…", palette.style(Role::Dim));
+            lead
         }
         Activity::Free {
             stage: Stage::Waiting { kind, since },
             ..
-        } => waited(Awaited::Core(kind), *since),
+        } => wait_line(
+            &lead,
+            Awaited::Core(kind),
+            state.now.since(*since),
+            width,
+            palette,
+        ),
         Activity::Deciding { card, .. } => {
             // The card above says what; the one-row form leaves the status rule to say it.
             let what = card.what();
@@ -205,47 +248,42 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
             } else {
                 Shown::Here(&what)
             };
-            waited(Awaited::Decision(shown), card.since)
+            wait_line(
+                &lead,
+                Awaited::Decision(shown),
+                state.now.since(card.since),
+                width,
+                palette,
+            )
         }
         Activity::Free {
             stage: Stage::Working,
             ..
         } => {
             // One ember on screen: a running tool or the thinking row carries it when there is one, and the output's
-            // cursor once the first token is in.
-            let lit = match run.ember(&state.stream) {
-                Ember::Status => true,
-                Ember::Tool | Ember::Thought | Ember::Tail => false,
-            };
+            // cursor once the first token is in. Then Gleed's eyes are open and still, and the word goes.
             working_line(
+                &lead,
                 state.now.since(run.since),
-                state.now,
-                state.motion,
-                lit,
+                eyes == Eyes::Working,
                 palette,
             )
         }
     })
 }
 
-/// The status rule's left piece after a turn that ended well: its ember cooling in the first cell, then `done in 14s`.
-/// A row too narrow for any words has neither: the cell the ember cools in is the words' own. A turn under a second
-/// that measured no rate has no words: its ember cools in the room the shortest ones would have, and then the cell is
+/// The status rule's left piece after a turn that ended well: Gleed's eyes, shut, in the first cells while the rule
+/// waits out its four ticks (`COOL_TICKS`), then `done in 14s`, which takes the cells. A row too narrow for any words has the
+/// rule alone. A turn under a second that measured no rate has no words: the eyes show for those ticks all the same, and
+/// then the cells are
 /// the rule's.
 fn after_line(state: &State, after: After, width: u16) -> Option<Line> {
     let palette = state.palette;
     match after {
         After::Nothing => None,
         After::Done { took } => done_line(took, width, palette),
-        After::Cooling { said, .. } => {
-            let words = done_line(said.unwrap_or(Said::FASTEST), width, palette)?;
-            match after
-                .cooled(state.now)
-                .and_then(|tick| cooling(tick, palette))
-            {
-                Some((glyph, style)) => Some(Line::styled(glyph, style)),
-                None => said.map(|_| words),
-            }
+        After::Cooling { said: _, since: _ } => {
+            (Room::at(state.cols) == Room::Whole).then(|| eyes_line(state, Eyes::Done))
         }
     }
 }
@@ -279,14 +317,16 @@ fn editing_line(state: &State, editing: Editing, width: u16) -> Line {
     first_fitting([line, branch, turn], width)
 }
 
-/// The status rule: what is happening at the left, the permission mode at the right end, and between them the
-/// breadcrumb in what the row has left (at most half of it and 48 cells; none under 8).
+/// The status rule: what is happening at the left (Gleed's eyes, then the words), the permission mode at the right end,
+/// and between them the breadcrumb in what the row has left (at most half of it and 48 cells; none under 8).
 ///
-/// **Priority on a narrow row**, stated once: the mode word comes first (it is always there when the host named a mode
-/// and the row is wide enough for the word), then the left words, which are cut to fit beside it, then the breadcrumb.
-/// One exception: while a card's question is on this row (a terminal too short for the card), the question is whole
-/// and the mode word gives way, since a person must read what they are asked. The model's name is on the hint row, not
-/// here, so the two never compete for a cell.
+/// **A narrow row.** By width alone ([`Room`]): from [`GLEED_COLS`] columns the rule's first two cells are Gleed's
+/// eyes; below them the eyes go and the words take their cells; below [`CRUMB_COLS`] columns the breadcrumb goes too.
+/// What is left by what fits has one priority, stated once: the mode word comes first (it is always there when the host
+/// named a mode and the row is wide enough for the word), then the left words, which are cut to fit beside it, then
+/// the breadcrumb. One exception: while a card's question is on this row (a terminal too short for the card), the
+/// question is whole and the mode word gives way, since a person must read what they are asked. The model's name is on
+/// the hint row, not here, so the two never compete for a cell.
 ///
 /// The sandbox's words, when the host said the machine could not give it (`no sandbox: NAME`), ride in the same piece as
 /// the mode word, to its left, and have its priority: the left words are cut to leave room for the short form
@@ -338,7 +378,7 @@ fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
     );
     let label_width = label.as_ref().map_or(0, Line::width);
     let room = right_room(left.as_ref(), width).saturating_sub(label_width);
-    let crumb_room = if width >= 30 && !state.tree.is_empty() {
+    let crumb_room = if Room::at(width).crumb() && !state.tree.is_empty() {
         // The breadcrumb and the mode word are one piece, three cells apart.
         let apart = if label.is_some() { 3 } else { 0 };
         (width / 2).min(48).min(room.saturating_sub(apart))

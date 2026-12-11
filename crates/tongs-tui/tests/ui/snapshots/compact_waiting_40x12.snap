@@ -14,7 +14,7 @@ Updated the docs to say so.
 ███████████░  99% warm
 41k reused · 312 re-read
 
-∙ waiting: summary (3s) ────────────────
+▗▐waiting: summary (3s) ────────────────
 ›
   esc stop  ^T tree   44k ctx · 99% warm
 --
@@ -28,7 +28,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [0..2) accent+bold
  6: [0..11) accent [11..12) cold [14..17) hot+bold [17..22) accent
  7: [3..10) ash [10..13) faint [16..24) ash
- 9: [0..1) Rgb(232, 98, 44) [19..23) ash [24..26) Rgb(232, 98, 44) [26..28) Rgb(194, 65, 42) [28..30) Rgb(160, 64, 42) [30..40) faint
+ 9: [0..2) accent [19..23) ash [24..26) Rgb(232, 98, 44) [26..28) Rgb(194, 65, 42) [28..30) Rgb(160, 64, 42) [30..40) faint
 10: [0..2) faint
 11: [6..10) ash [15..19) ash [25..29) ash [29..32) faint [32..35) accent [35..40) ash
 
@@ -40,6 +40,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [0..2) accent+bold
  6: [0..11) accent [11..12) cold [14..17) hot+bold [17..22) accent
  7: [3..10) ash [10..13) faint [16..24) ash
- 9: [0..1) Rgb(186, 82, 26) [19..23) ash [24..26) Rgb(186, 82, 26) [26..28) Rgb(194, 94, 53) [28..30) Rgb(196, 122, 94) [30..40) faint
+ 9: [0..2) accent [19..23) ash [24..26) Rgb(186, 82, 26) [26..28) Rgb(194, 94, 53) [28..30) Rgb(196, 122, 94) [30..40) faint
 10: [0..2) faint
 11: [6..10) ash [15..19) ash [25..29) ash [29..32) faint [32..35) accent [35..40) ash

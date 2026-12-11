@@ -28,7 +28,7 @@ Here is a fuzz target that feeds parse random bytes and checks it never panics:
 
 
 
-◌ stopping… ────────────────────────────────────────────────────────────────────────────────────────
+╺╺stopping… ────────────────────────────────────────────────────────────────────────────────────────
 ›
 --
 cursor (2, 28)
@@ -41,7 +41,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [33..38) code
  4: [0..2) ash [2..30) code
  5: [0..2) ash [2..23) code
-27: [0..2) cold [2..11) ash [12..100) faint
+27: [0..11) ash [12..100) faint
 28: [0..2) faint
 
 == styles, light ==
@@ -52,5 +52,5 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [33..38) code
  4: [0..2) ash [2..30) code
  5: [0..2) ash [2..23) code
-27: [0..2) cold [2..11) ash [12..100) faint
+27: [0..11) ash [12..100) faint
 28: [0..2) faint

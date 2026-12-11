@@ -1,0 +1,31 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+› explain the parser
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+╺╺stopping… ────────────────────────────────────────────────────────────────────
+›
+--
+cursor (2, 22)
+
+== styles, no colour ==
+ 0: [0..2) bold

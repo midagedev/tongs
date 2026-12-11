@@ -10,7 +10,7 @@ random bytes and checks it never panics:
 ▏     if let Ok(src) =
 
 
-◌ stopping… ────────────────────────────
+╺╺stopping… ────────────────────────────
 ›
 --
 cursor (2, 10)
@@ -23,7 +23,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [33..38) code
  5: [0..2) ash [2..30) code
  6: [0..2) ash [2..23) code
- 9: [0..2) cold [2..11) ash [12..40) faint
+ 9: [0..11) ash [12..40) faint
 10: [0..2) faint
 
 == styles, light ==
@@ -34,5 +34,5 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [33..38) code
  5: [0..2) ash [2..30) code
  6: [0..2) ash [2..23) code
- 9: [0..2) cold [2..11) ash [12..40) faint
+ 9: [0..11) ash [12..40) faint
 10: [0..2) faint

@@ -7,10 +7,10 @@ tongs · sessions
   ● warm · resumes at once
 
 ▸ port the lexer to nom    7 turns · 18k
-  ○ cold · re-reads up to 18k ≈ 7 s
+  ○ cold · re-reads up to 18k ~ 7 s
 
   벤치마크 정리           5 turns · 9.6k
-  ○ cold · re-reads up to 9.6k ≈ 4 s
+  ○ cold · re-reads up to 9.6k ~ 4 s
 
 ⏎ resumes · re-reads up to 18k
 --

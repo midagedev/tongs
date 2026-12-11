@@ -21,9 +21,9 @@ use self::lent::{Lent, Put};
 use self::window::Window;
 use crate::approval::{Approval, Arm, CardView};
 use crate::cards::{
-    ForkNote, MoveRead, SPLASH_COLS, Took, ToolEnd, compaction_rows, fork_rows, header, info_rows,
-    move_read_row, note_row, prompt_echo, reasoning_done, refusal_rows, resume_card, splash,
-    stopped_line, switched_line, tool_done,
+    ForkNote, MoveRead, Opening, Took, ToolEnd, compaction_rows, fork_rows, header, info_rows,
+    move_read_row, note_row, opening_form, prompt_echo, reasoning_done, refusal_rows, resume_card,
+    splash, stopped_line, switched_line, tool_done,
 };
 use crate::composer::{
     Composer, Earlier, KeyUse, Outcome, is_interrupt_key, key_use, opens_editor,
@@ -343,8 +343,8 @@ impl State {
     }
 
     /// Every movement reaches its end state at once, as if the clock had run out: the meter is committed, the
-    /// breadcrumb is at its ember and a cooling ember has cooled into the words. The last frame of a session shows
-    /// these, not a step on the way.
+    /// breadcrumb is at its ember and a turn that ended well has its words, the cooling over. The last frame of a
+    /// session shows these, not a step on the way.
     pub(crate) fn end_motion(&mut self) {
         self.commit_settle();
         self.crumb = Crumb::Cool;
@@ -353,7 +353,7 @@ impl State {
 
     /// Milliseconds from the UI's clock until the runtime should send the next [`Msg::Tick`], or `None` when nothing on
     /// screen changes with time. The ember moves every tick and so do the animations. With reduced motion, in a
-    /// window that lost focus, or while the person decides (the ember stands still on their turn), only the elapsed
+    /// window that lost focus, or while the person decides (nothing moves on their turn), only the elapsed
     /// counters change: a turn's counters turn on the second, so the answer there is the time to the next whole second
     /// of whichever counter on screen turns first, and the counter's text changes at the tick it asked for. An overlay
     /// does not move.
@@ -945,8 +945,8 @@ impl State {
         }
         self.last_answer = answer;
         self.mode = next;
-        // The turn ended well: the status rule says how long it took, its ember cooling into the words. Before the queue
-        // goes, so a message sent behind the turn starts the next one over it.
+        // The turn ended well: the status rule says how long it took, Gleed's eyes showing it done for the ticks
+        // before. Before the queue goes, so a message sent behind the turn starts the next one over it.
         if let Some(took) = took {
             let motion = self.motion;
             self.step(|mode, now| mode.done(took, speed, now, motion));
@@ -1170,17 +1170,16 @@ impl State {
         self.open(model, engine, folder, held);
     }
 
-    /// Writes the session's opening: the drawing, or on a narrow terminal the one-row header. It does not move, so
-    /// it is final at once.
+    /// Writes the session's opening: the drawing, or on a narrow terminal the one-row header, as the width alone
+    /// decides ([`opening_form`]). It does not move, so it is final at once.
     fn open(&mut self, model: &str, engine: &str, folder: &str, held: Held) {
         self.commit_settle();
-        let rows = if self.cols >= SPLASH_COLS {
-            splash(model, engine, folder, held, self.cols, self.palette)
-        } else {
-            vec![
+        let rows = match opening_form(self.cols) {
+            Opening::Drawing => splash(model, engine, folder, held, self.cols, self.palette),
+            Opening::Header => vec![
                 header(model, engine, folder, self.cols, self.palette),
                 Line::new(),
-            ]
+            ],
         };
         self.put(rows);
     }
@@ -1910,7 +1909,7 @@ mod tests {
         event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
         assert!(
             s.tick_interval().is_some(),
-            "the meter settles and the ember cools: the clock is asked for"
+            "the meter settles and the turn's words wait out their ticks: the clock is asked for"
         );
         assert_eq!(
             reduce(&mut s, Msg::Tick { at: Mono(10_000) }),
@@ -2285,10 +2284,13 @@ mod tests {
             },
         );
         let (rows, _) = screen(&s);
+        // 2026-12-12: re-pinned. The row starts with Gleed's eyes, two cells and no space after them, where it started
+        // with the ember's glyph and a space; 2 400 ms is the clock's 30th tick, the flicker's fourth frame. FAIL-first:
+        // red against the old lead (`∙ waiting: rate limited · retry 2 of 5 in 4s (2s) ───`).
         assert!(
             rows.iter()
-                .any(|r| r.contains(" waiting: rate limited · retry 2 of 5 in 4s (2s) ───")),
-            "the row the person reads while the run waits: {rows:?}"
+                .any(|r| r.starts_with("▗▐waiting: rate limited · retry 2 of 5 in 4s (2s) ───")),
+            "the row the person reads while the run waits, behind Gleed's eyes: {rows:?}"
         );
     }
 
@@ -2310,8 +2312,8 @@ mod tests {
         let (rows, _) = screen(&s);
         assert!(
             rows.iter()
-                .any(|r| r.starts_with("∙ waiting: engine re-reading 14k tokens (6s) ───")),
-            "wait line, inset in the status rule: {rows:?}"
+                .any(|r| r.starts_with("▗▗waiting: engine re-reading 14k tokens (6s) ───")),
+            "wait line, inset in the status rule behind Gleed's eyes (6 400 ms is the clock's 80th tick, the flicker's first frame): {rows:?}"
         );
         event(
             &mut s,
@@ -2405,8 +2407,8 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .any(|r| r.starts_with("◉ waiting: approval (0s) ───")),
-            "and the status line says a decision is awaited (the card above says what): {rows:?}"
+                .any(|r| r.starts_with("▐▐waiting: approval (0s) ───")),
+            "and the status line says a decision is awaited (the card above says what), behind the eyes narrowed to slits: {rows:?}"
         );
         assert_eq!(
             frame.cursor, None,
@@ -2737,8 +2739,8 @@ mod tests {
             "tool: {rows:?}"
         );
         assert!(
-            rows.iter().any(|r| r.starts_with("  1m05s ───")),
-            "turn: the clock alone, no second ember or word while the tool row has one: {rows:?}"
+            rows.iter().any(|r| r.starts_with("▗▗1m05s ───")),
+            "turn: the clock alone, no second ember or word while the tool row has one, and Gleed's eyes open and still (65 s is the clock's 812th tick, the flicker's first frame): {rows:?}"
         );
         at(&mut s, 1_000);
         let (again, _) = screen(&s);
@@ -2909,8 +2911,8 @@ mod tests {
             "the word gives way to the output: {rows:?}"
         );
         assert!(
-            rows.iter().any(|r| r.starts_with("  0s ")),
-            "a quiet clock stays in its column: {rows:?}"
+            rows.iter().any(|r| r.starts_with("▗▗0s ")),
+            "a quiet clock stays in its column, after Gleed's eyes, open and still: {rows:?}"
         );
         event(
             &mut s,
@@ -2965,9 +2967,8 @@ mod tests {
         );
         let (rows, _) = screen(&s);
         assert!(
-            rows.iter()
-                .any(|r| r.contains("working") && !r.starts_with(' ')),
-            "{rows:?}"
+            rows.iter().any(|r| r.starts_with("▗▗working (0s) ─")),
+            "the rule's indicator is lit again: the eyes flicker and the word is back (the clock has read no tick since the turn began, so they are on their first frame): {rows:?}"
         );
     }
 
@@ -3665,8 +3666,8 @@ mod tests {
         );
         let (rows, _) = screen(&s);
         assert!(
-            rows.iter().any(|r| r.starts_with("◌ stopping…")),
-            "the status line says the stop is on its way: {rows:?}"
+            rows.iter().any(|r| r.starts_with("╺╺stopping…")),
+            "the status line says the stop is on its way, its eyes shut: {rows:?}"
         );
         assert!(
             !rows.iter().any(|r| r.contains('▍')),
@@ -3970,6 +3971,8 @@ mod tests {
 
     #[test]
     fn v_shows_the_whole_call_and_its_keys_still_decide() {
+        // 2026-12-12: re-pinned. The range in the view's last row is `1-9 of 40`: a hyphen where it was an en
+        // dash, which is East Asian Ambiguous. The numbers are the same, and the row keeps its width.
         let mut s = state(60, 12);
         type_text(&mut s, "go");
         enter(&mut s);
@@ -3992,7 +3995,7 @@ mod tests {
         assert_eq!(rows.get(2).map(String::as_str), Some("  +    let t0 = 0;"));
         assert!(
             rows.last().is_some_and(
-                |r| r.starts_with("y allow once   n reject") && r.ends_with("1–9 of 40")
+                |r| r.starts_with("y allow once   n reject") && r.ends_with("1-9 of 40")
             ),
             "the choices and how far down the view is: {rows:?}"
         );
@@ -4002,7 +4005,7 @@ mod tests {
             rows.get(10).map(String::as_str),
             Some("  +    let t39 = 39;")
         );
-        assert!(rows.last().is_some_and(|r| r.ends_with("32–40 of 40")));
+        assert!(rows.last().is_some_and(|r| r.ends_with("32-40 of 40")));
         reduce(&mut s, Msg::Key(Key::plain(KeyCode::PageDown)));
         assert_eq!(
             card(&s).map(|(_, view)| view),
@@ -4086,7 +4089,7 @@ mod tests {
 
     #[test]
     fn an_armed_card_asks_for_the_clock_only_for_its_counter() {
-        // Written before the run: once a card has armed the ember stands still on the person's turn and only the
+        // Written before the run: once a card has armed nothing moves on the person's turn and only the
         // elapsed counter, whole seconds, changes: a second between ticks whatever the motion and the focus.
         for (motion, focused) in [
             (Motion::Full, true),
@@ -4593,7 +4596,7 @@ mod tests {
             "the card goes: the core cancels the call it asked about: {rows:?}"
         );
         assert!(
-            rows.iter().any(|r| r.starts_with("◌ stopping…")),
+            rows.iter().any(|r| r.starts_with("╺╺stopping…")),
             "the status rule says the stop: {rows:?}"
         );
         assert!(
@@ -4629,7 +4632,7 @@ mod tests {
             "a call the stop cancels asks nothing of the person: {rows:?}"
         );
         assert!(
-            rows.iter().any(|r| r.starts_with("◌ stopping…")),
+            rows.iter().any(|r| r.starts_with("╺╺stopping…")),
             "the stop is what the status rule says: {rows:?}"
         );
         assert!(!s.holds_keys(), "no card holds the keys");
@@ -4793,7 +4796,7 @@ mod tests {
             event(&mut s, sent);
             let (rows, _) = screen(&s);
             assert!(
-                rows.iter().any(|r| r.starts_with("◌ stopping…")),
+                rows.iter().any(|r| r.starts_with("╺╺stopping…")),
                 "after {what} the status rule still says the stop: {rows:?}"
             );
         }

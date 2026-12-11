@@ -1,0 +1,33 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+› and the docs?
+
+Updated the docs to say so.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+╺╺ ─────────────────────────────────────────────────────────────────────────────
+›
+  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions
+--
+cursor (2, 22)
+
+== styles, no colour ==
+ 0: [0..2) bold
+22: [0..2) bold

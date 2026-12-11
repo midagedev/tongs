@@ -4,7 +4,10 @@
 
 use super::*;
 use crate::art::Ink;
-use crate::style::{Attrs, Depth, EMBER_HEAT, Palette, Style, Theme};
+use crate::status::{TICK_MS, tick_of};
+use crate::style::{Attrs, Depth, EMBER_HEAT, Palette, Role, Style, Theme};
+use crate::text::Line;
+use crate::width::display_width;
 use std::collections::BTreeSet;
 use unicode_width::UnicodeWidthChar;
 
@@ -327,5 +330,260 @@ fn every_held_has_its_own_pose() {
         distinct.len(),
         held.len(),
         "no two engine states share a pose: the picture tells them apart"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The eyes at the left of the status rule (2026-12-12).
+
+/// The eyes of a pose as the opening draws them: the two cells of its third row right of the notch (the sheet's
+/// row 3, columns 4 and 5), where every pose keeps its eyes.
+fn pose_eyes(pose: Pose) -> String {
+    pose.art()
+        .glyphs
+        .get(2)
+        .into_iter()
+        .flat_map(|row| row.chars())
+        .skip(3)
+        .take(2)
+        .collect()
+}
+
+/// How many cells two rows of two differ in.
+fn cells_apart(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    assert_eq!(
+        (a.len(), b.len()),
+        (2, 2),
+        "`{a:?}` and `{b:?}` are two cells each"
+    );
+    a.iter().zip(&b).filter(|(a, b)| a != b).count()
+}
+
+fn every() -> [Eyes; 5] {
+    [
+        Eyes::Working,
+        Eyes::Waiting,
+        Eyes::Failed,
+        Eyes::Idle,
+        Eyes::Done,
+    ]
+}
+
+/// The cells of `line`: one `(glyph, style)` for each.
+fn cells_of(line: &Line) -> Vec<(char, Style)> {
+    line.spans()
+        .iter()
+        .flat_map(|span| span.text().chars().map(move |glyph| (glyph, span.style())))
+        .collect()
+}
+
+#[test]
+fn while_the_machine_works_the_eyes_flicker_four_frames_a_step_apart_in_one_cell() {
+    // The frames are written here before the run: the open eye and the slit of the opening, one eye narrowing
+    // and opening after the other.
+    let cycle = ["▗▗", "▐▗", "▐▐", "▗▐"];
+    let frame = |tick: u64| Eyes::Working.text(Mono(tick * TICK_MS), Motion::Full);
+    for tick in 0..16u64 {
+        assert_eq!(
+            frame(tick),
+            cycle[usize::try_from(tick / 4).unwrap_or(0)],
+            "tick {tick}: the frame of the flicker, one every four ticks of the clock"
+        );
+    }
+    assert_eq!(
+        frame(16),
+        cycle[0],
+        "and at the seventeenth tick the loop starts again"
+    );
+    for step in 0..cycle.len() {
+        let (from, to) = (cycle[step], cycle[(step + 1) % cycle.len()]);
+        assert_eq!(
+            cells_apart(from, to),
+            1,
+            "step {step}, `{from}` to `{to}`: exactly one cell changes, the step back to the first frame included"
+        );
+    }
+    assert_eq!(
+        cycle.iter().collect::<BTreeSet<_>>().len(),
+        cycle.len(),
+        "and no two frames are alike: {cycle:?}"
+    );
+    // The frame is a function of the clock alone, read from the same tick as the ember.
+    for now in [0, 319, 320, 640, 960, 1_279, 1_280, 60_000] {
+        let tick = tick_of(Mono(now));
+        assert_eq!(
+            Eyes::Working.text(Mono(now), Motion::Full),
+            cycle[usize::try_from((tick / 4) % 4).unwrap_or(0)],
+            "{now} ms (tick {tick})"
+        );
+    }
+}
+
+#[test]
+fn every_still_state_is_the_eyes_of_the_pose_the_opening_gives_that_meaning() {
+    // Said in cells: open, narrowed to slits, shut.
+    for (eyes, pose, cells, why) in [
+        (Eyes::Idle, Pose::Idle, "▗▗", "open"),
+        (Eyes::Waiting, Pose::Waiting, "▐▐", "narrowed to slits"),
+        (Eyes::Failed, Pose::Failed, "╺╺", "shut"),
+        (Eyes::Done, Pose::Done, "╺╺", "shut"),
+    ] {
+        assert_eq!(
+            pose_eyes(pose),
+            cells,
+            "{pose:?}: the cells the opening draws"
+        );
+        assert_eq!(
+            eyes.text(Mono(0), Motion::Full),
+            cells,
+            "{eyes:?}: {why}, the eyes of {pose:?}"
+        );
+        assert_eq!(
+            eyes.text(Mono(9 * TICK_MS), Motion::Full),
+            eyes.text(Mono(0), Motion::Full),
+            "{eyes:?}: still at every instant"
+        );
+        assert_eq!(
+            eyes.text(Mono(9 * TICK_MS), Motion::Reduced),
+            eyes.text(Mono(0), Motion::Full),
+            "{eyes:?}: reduced motion changes nothing that is still"
+        );
+    }
+}
+
+#[test]
+fn the_flicker_is_drawn_with_the_open_eye_and_the_slit_and_nothing_else() {
+    let idle = pose_eyes(Pose::Idle);
+    let waiting = pose_eyes(Pose::Waiting);
+    let mut open = idle.chars();
+    let mut slit = waiting.chars();
+    let (open, slit) = (open.next().unwrap_or(' '), slit.next().unwrap_or(' '));
+    assert_ne!(open, slit, "an open eye and a slit are different cells");
+    for tick in 0..16u64 {
+        let frame = Eyes::Working.text(Mono(tick * TICK_MS), Motion::Full);
+        assert_eq!(
+            frame.chars().count(),
+            2,
+            "tick {tick}: the eyes are two cells: {frame:?}"
+        );
+        for cell in frame.chars() {
+            assert!(
+                cell == open || cell == slit,
+                "tick {tick}: `{cell}` is the eye the opening draws open or the one it draws narrowed, nothing else"
+            );
+        }
+    }
+}
+
+#[test]
+fn with_reduced_motion_the_eyes_hold_the_last_frame_which_no_still_state_draws() {
+    let last = Eyes::Working.text(Mono(12 * TICK_MS), Motion::Full);
+    assert_eq!(
+        last, "▗▐",
+        "the loop's last frame is the animation's end state"
+    );
+    for tick in [0, 1, 4, 5, 9, 12, 100, u64::MAX / TICK_MS] {
+        assert_eq!(
+            Eyes::Working.text(Mono(tick * TICK_MS), Motion::Reduced),
+            last,
+            "tick {tick}: reduced motion has one frame at every instant"
+        );
+    }
+    for still in [Eyes::Waiting, Eyes::Failed, Eyes::Idle, Eyes::Done] {
+        assert_ne!(
+            still.text(Mono(0), Motion::Reduced),
+            last,
+            "{still:?}: with no colour and no motion, a terminal that does not move still tells the machine at work from {still:?}"
+        );
+    }
+}
+
+#[test]
+fn only_the_flicker_is_in_the_flame_colour_and_the_still_states_are_ash() {
+    assert_eq!(
+        Ink::Ember.style(palette()),
+        palette().heat(EMBER_HEAT),
+        "the opening's flame colour is the ember"
+    );
+    assert_eq!(
+        Eyes::Working.style(palette()),
+        Ink::Ember.style(palette()),
+        "the machine's work is in the opening's flame colour"
+    );
+    for still in [Eyes::Waiting, Eyes::Failed, Eyes::Idle, Eyes::Done] {
+        assert_eq!(
+            still.style(palette()),
+            palette().style(Role::Dim),
+            "{still:?}: the theme's ash, with no key of its own"
+        );
+    }
+    for theme in [Theme::Dark, Theme::Light] {
+        let plain = Palette::new(theme, Depth::NoColor);
+        for eyes in every() {
+            assert_eq!(
+                eyes.style(plain),
+                Style::DEFAULT,
+                "{theme:?} {eyes:?}: with no colour, no colour and no mark: the same cells, uncoloured"
+            );
+        }
+        for depth in [
+            Depth::TrueColor,
+            Depth::Ansi256,
+            Depth::Ansi16,
+            Depth::NoColor,
+        ] {
+            let palette = Palette::new(theme, depth);
+            for eyes in every() {
+                for motion in [Motion::Full, Motion::Reduced] {
+                    let tick = u64::from(motion == Motion::Reduced) * 9;
+                    let cells = cells_of(&eyes.line(Mono(tick * TICK_MS), motion, palette));
+                    assert!(
+                        cells
+                            .iter()
+                            .all(|(_, style)| !style.attrs.contains(Attrs::REVERSE)),
+                        "{theme:?} {depth:?} {eyes:?}: no cell of the eyes is filled by reverse video: the glyphs alone are the shape"
+                    );
+                    assert!(
+                        cells.iter().all(|(_, style)| *style == eyes.style(palette)),
+                        "{theme:?} {depth:?} {eyes:?} {motion:?}: both cells in the eyes' one style"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_eyes_are_exactly_two_cells_one_wide_in_every_terminal() {
+    for eyes in every() {
+        for motion in [Motion::Full, Motion::Reduced] {
+            for tick in 0..16u64 {
+                let line = eyes.line(Mono(tick * TICK_MS), motion, palette());
+                let cells = cells_of(&line);
+                let text = line.plain();
+                assert_eq!(
+                    (line.width(), display_width(&text), cells.len()),
+                    (2, 2, 2),
+                    "{eyes:?} {motion:?} tick {tick}: exactly two columns: {text:?}"
+                );
+                for (glyph, style) in cells {
+                    assert!(
+                        glyph.width() == Some(1) && glyph.width_cjk() == Some(1),
+                        "{eyes:?}: `{glyph}` is one cell wide in every terminal"
+                    );
+                    assert_eq!(
+                        style,
+                        eyes.style(palette()),
+                        "{eyes:?} tick {tick}: each cell in the eyes' style"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(
+        Line::new().width(),
+        0,
+        "and no eyes at all is an empty row piece: the rule's words then start at its first cell"
     );
 }

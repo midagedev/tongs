@@ -8,7 +8,7 @@
 //!   ~/src/parser · qwen3.8-27b · 2 min ago                ● warm · resumes at once
 //!
 //!   port the lexer to nom                                              7 turns · 18k
-//!   ~/src/parser · qwen3.8-27b · yesterday            ○ cold · re-reads up to 18k ≈ 8 s
+//!   ~/src/parser · qwen3.8-27b · yesterday            ○ cold · re-reads up to 18k ~ 8 s
 //! ```
 
 use crate::buffer::Buffer;
@@ -163,7 +163,7 @@ impl SessionsModel {
             let secs = card
                 .price
                 .seconds
-                .map_or(String::new(), |s| format!(" ≈ {s} s"));
+                .map_or(String::new(), |s| format!(" ~ {s} s"));
             let mut line = Line::styled("○ ", palette.style(Role::Cold));
             line.push_text("cold", palette.style(Role::Cold).bold());
             line.push_text(
@@ -416,8 +416,10 @@ mod tests {
             "where, on what, when, and warm: {:?}",
             rows[3]
         );
+        // 2026-12-12: re-pinned. The price's "about" mark is `~`, one cell in every terminal, where it was
+        // `≈`, which is East Asian Ambiguous (one or two cells by the terminal).
         assert!(
-            rows[6].ends_with("○ cold · re-reads up to 18k ≈ 8 s"),
+            rows[6].ends_with("○ cold · re-reads up to 18k ~ 8 s"),
             "a cold session names its price: {:?}",
             rows[6]
         );
@@ -496,7 +498,7 @@ mod tests {
             rows[3]
         );
         assert!(
-            rows[6].ends_with("○ cold · re-reads up to 2.2k ≈ 3 s"),
+            rows[6].ends_with("○ cold · re-reads up to 2.2k ~ 3 s"),
             "not kept: cold, as before: {:?}",
             rows[6]
         );

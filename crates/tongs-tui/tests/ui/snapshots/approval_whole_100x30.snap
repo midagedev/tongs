@@ -30,7 +30,7 @@ tongs · edit wants to change src/lexer.rs  +37 −2                            
    }
 
   a always allows edits under src/
-y allow once   a always   n reject                                                       19–45 of 45
+y allow once   a always   n reject                                                       19-45 of 45
 --
 cursor (94, 29) hidden
 

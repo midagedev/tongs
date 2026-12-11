@@ -11,9 +11,9 @@
 //!   turn that begins ends it; a past turn drawn again from the journal starts nothing, so [`Source::Restored`] holds
 //!   the edit until that turn is drawn;
 //! - a fork rule owed its echo by a turn that was only drawn again: [`Echo`] lives in [`Source::Live`];
-//! - what the status rule says of the turn that ended well, and the ember cooling into it: [`After`] lives in
-//!   [`Compose::Message`], so nothing of it exists while a turn runs or an edit is open, and a turn, an edit or another
-//!   session ends it;
+//! - what the status rule says of the turn that ended well, and the ticks its words wait first (Gleed's eyes, shut,
+//!   hold the rule's first cells for them): [`After`] lives in [`Compose::Message`], so nothing of it exists while a
+//!   turn runs or an edit is open, and a turn, an edit or another session ends it;
 //! - a wait, a stop and a card at once: a free turn is at one [`Stage`], and a card is the other [`Activity`];
 //! - the tree or the session list over a card, or a card's whole view without the card: [`Activity::Deciding`] holds
 //!   the card with its [`CardView`] and has no [`Overlay`].
@@ -34,6 +34,7 @@ use super::Reuse;
 use crate::approval::{Approval, CardView, Response};
 use crate::cards::MoveRead;
 use crate::event::{Mono, NodeId, Price, Stop, Tokens, WaitKind};
+use crate::gleed::Eyes;
 use crate::msg::{Effect, Key, KeyCode};
 use crate::sessions::SessionsModel;
 use crate::speed::Figures;
@@ -65,23 +66,25 @@ impl Default for Mode {
 
 /// What the status rule says of the turn that ended last, while no turn runs.
 ///
-/// A turn that ended well leaves `done in <took>` at the rule's left end, and under full motion its ember first cools
-/// in that cell: a named state holding the instant it began, read against the clock like [`super::Crumb`], so the view
-/// is a function of the state and the time and the clock stops once the cooling is over ([`Mode::cooling`]).
+/// A turn that ended well leaves `done in <took>` at the rule's left end, and under full motion Gleed's eyes, shut,
+/// first hold that end for a few ticks: a named state holding the instant it began, read against the clock like
+/// [`super::Crumb`], so the view is a function of the state and the time and the clock stops once the cooling is over
+/// ([`Mode::cooling`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum After {
     /// Nothing: no turn has ended well in this session since a turn, an edit or another session ended what it left.
     Nothing,
-    /// A turn ended well at `since`; its ember cools in the rule's first cell for [`COOL_TICKS`] ticks, then the rule
-    /// says `done in <said>`, or nothing for a turn under a second that measured no rate (see [`Said::of`]).
+    /// A turn ended well at `since`; Gleed's eyes show it done in the rule's first cells for [`COOL_TICKS`] ticks,
+    /// then the rule says `done in <said>`, or nothing for a turn under a second that measured no rate (see
+    /// [`Said::of`]).
     Cooling {
         /// How long the turn took, from its start to its end on the clock, when the rule says it.
         said: Option<Said>,
         /// When it ended.
         since: Mono,
     },
-    /// The same turn once the ember has cooled, or at once with reduced motion: the rule says how long it took. A turn
-    /// under a second that measured no rate is [`After::Nothing`] by then.
+    /// The same turn once those ticks are over (the cooling), or at once with reduced motion: the rule says how long
+    /// it took. A turn under a second that measured no rate is [`After::Nothing`] by then.
     Done {
         /// How long the turn took.
         took: Said,
@@ -89,8 +92,8 @@ pub(crate) enum After {
 }
 
 impl After {
-    /// A turn that took `took_ms` ended well at `now`: it cools first under full motion; reduced motion shows the end
-    /// state at once.
+    /// A turn that took `took_ms` ended well at `now`: its words wait out the cooling first under full motion; reduced
+    /// motion shows the end state at once.
     fn ended(took_ms: u64, speed: Figures, now: Mono, motion: Motion) -> After {
         let said = Said::of(took_ms, speed);
         match motion {
@@ -99,7 +102,7 @@ impl After {
         }
     }
 
-    /// The rule once the ember has cooled: the words, or nothing for a turn under a second that measured no rate.
+    /// The rule once the cooling is over: the words, or nothing for a turn under a second that measured no rate.
     const fn settled(said: Option<Said>) -> After {
         match said {
             Some(took) => After::Done { took },
@@ -117,7 +120,7 @@ impl After {
         }
     }
 
-    /// The ember has cooled all the way: the words, or nothing for a turn under a second that measured no rate.
+    /// The cooling is over all the way: the words, or nothing for a turn under a second that measured no rate.
     const fn cooled_through(self) -> After {
         match self {
             After::Cooling { said, .. } => After::settled(said),
@@ -125,15 +128,7 @@ impl After {
         }
     }
 
-    /// The ticks the ember has cooled as of `now`, while it cools.
-    pub(crate) fn cooled(self, now: Mono) -> Option<u64> {
-        match self {
-            After::Cooling { since, .. } => Some(now.since(since) / TICK_MS),
-            After::Nothing | After::Done { .. } => None,
-        }
-    }
-
-    /// Whether the ember is cooling.
+    /// Whether the cooling is under way, so the rule has not said the turn's time yet.
     pub(crate) const fn is_cooling(self) -> bool {
         match self {
             After::Cooling { .. } => true,
@@ -482,6 +477,31 @@ impl Run {
             Ember::Tail
         } else {
             Ember::Status
+        }
+    }
+
+    /// What Gleed's eyes show at the left end of the status rule while the turn runs
+    /// ([`crate::gleed::Eyes`]): shut while the person's stop is on its way, narrowed while a card waits for their
+    /// decision, flickering while the machine works, and open and still while the turn works and another row carries
+    /// the ember ([`Run::ember`]). Every state of the turn is named here, and nothing else says it.
+    pub(crate) fn eyes(&self, tail: &Stream) -> Eyes {
+        match &self.activity {
+            Activity::Deciding { .. } => Eyes::Waiting,
+            Activity::Free {
+                stage: Stage::Stopping,
+                ..
+            } => Eyes::Failed,
+            Activity::Free {
+                stage: Stage::Waiting { .. },
+                ..
+            } => Eyes::Working,
+            Activity::Free {
+                stage: Stage::Working,
+                ..
+            } => match self.ember(tail) {
+                Ember::Status => Eyes::Working,
+                Ember::Tool | Ember::Thought | Ember::Tail => Eyes::Idle,
+            },
         }
     }
 
@@ -1270,9 +1290,9 @@ impl Mode {
         }
     }
 
-    /// A turn that took `took` ms ended well at `now`: the status rule says so, and under full motion the ember cools
-    /// into it first. Only an idle composer that is not editing says it: a turn that began since, or an edit, has the
-    /// rule's words.
+    /// A turn that took `took` ms ended well at `now`: the status rule says so, and under full motion Gleed's eyes
+    /// show it done first. Only an idle composer that is not editing says it: a turn that began since, or an edit, has
+    /// the rule's words.
     pub(crate) fn done(self, took: u64, speed: Figures, now: Mono, motion: Motion) -> Mode {
         match self {
             Mode::Idle {
@@ -1292,7 +1312,7 @@ impl Mode {
         }
     }
 
-    /// The clock reads `now`: a turn's cooling ember has cooled a step, or all the way.
+    /// The clock reads `now`: a turn that ended well is a tick nearer its words, or at them.
     pub(crate) fn tick(&mut self, now: Mono) {
         match self {
             Mode::Running(run) => run.tick(now),
@@ -1307,7 +1327,7 @@ impl Mode {
         }
     }
 
-    /// A cooling ember has cooled all the way, at once.
+    /// The cooling is over all the way, at once.
     pub(crate) fn cooled(&mut self) {
         if let Mode::Idle {
             compose: Compose::Message { after },
@@ -1318,7 +1338,7 @@ impl Mode {
         }
     }
 
-    /// Whether an ember cools on the status rule: the clock runs until it has.
+    /// Whether the rule waits out a turn's cooling: the clock runs until it is over.
     pub(crate) const fn cooling(&self) -> bool {
         match self {
             Mode::Idle {
@@ -1358,6 +1378,7 @@ mod tests {
     use super::*;
     use crate::approval::ARM_MS;
     use crate::event::{Ask, RetryWhy};
+    use crate::stream::Layout;
     use crate::style::{Depth, Theme};
 
     fn card(id: u64) -> Approval {
@@ -1580,7 +1601,7 @@ mod tests {
             Compose::message(),
             Compose::Message {
                 after: After::Done {
-                    took: Said::FASTEST,
+                    took: Said::of(1_000, Figures::NONE).expect("a second is said"),
                 },
             },
             Compose::Branch(editing()),
@@ -1859,24 +1880,27 @@ mod tests {
 
     #[test]
     fn a_turn_that_ended_well_cools_for_its_ticks_and_is_then_done_for_good() {
+        // 2026-12-12: `After::cooled`, which read the tick of the cooling the rule drew, is gone with the
+        // cooling ember (Gleed's eyes show the turn done, still, for the whole cooling). What the loop pinned is the
+        // state's: the cooling holds through its last tick short of the end, each tick read on the clock.
         let ended = || Mode::default().done(14_000, Figures::NONE, Mono(14_000), Motion::Full);
         let mut mode = ended();
-        let cooled = |mode: &Mode, ms| after_of(mode).and_then(|a| a.cooled(Mono(ms)));
+        let cooling = Some(After::Cooling {
+            said: Said::of(14_000, Figures::NONE),
+            since: Mono(14_000),
+        });
         assert_eq!(
             after_of(&mode),
-            Some(After::Cooling {
-                said: Said::of(14_000, Figures::NONE),
-                since: Mono(14_000)
-            }),
-            "under full motion the ember cools first"
+            cooling,
+            "under full motion the cooling comes first"
         );
         assert!(mode.cooling(), "and a clock is owed while it does");
-        for (ms, ticks) in [(14_000, 0), (14_079, 0), (14_080, 1), (14_319, 3)] {
+        for ms in [14_000, 14_079, 14_080, 14_319] {
             mode.tick(Mono(ms));
             assert_eq!(
-                (cooled(&mode, ms), mode.cooling()),
-                (Some(ticks), true),
-                "{ms} ms: {ticks} ticks in, still cooling"
+                (after_of(&mode), mode.cooling()),
+                (cooling, true),
+                "{ms} ms: still cooling, from the instant it began"
             );
         }
         mode.tick(Mono(14_320));
@@ -1901,15 +1925,15 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_of_under_a_second_cools_its_ember_and_says_nothing() {
-        // 999 ms is under the second: the ember cools as for any turn, and the end of it is no words. 1000 ms is the
+    fn a_turn_of_under_a_second_cools_as_any_turn_and_says_nothing() {
+        // 999 ms is under the second: the cooling runs as for any turn, and the end of it is no words. 1000 ms is the
         // second: the words.
         for (took_ms, settled) in [(999, After::Nothing), (1_000, done(1_000))] {
             let mut mode =
                 Mode::default().done(took_ms, Figures::NONE, Mono(took_ms), Motion::Full);
             assert!(
                 mode.cooling(),
-                "{took_ms} ms: the ember cools whatever it took"
+                "{took_ms} ms: the cooling runs whatever it took"
             );
             mode.tick(Mono(took_ms + COOL_TICKS * TICK_MS));
             assert_eq!(
@@ -2012,62 +2036,235 @@ mod tests {
         }
     }
     #[test]
-    fn the_run_says_whose_turn_it_is_and_the_wait_line_holds_its_ember_still_on_the_persons() {
+    fn the_run_says_whose_turn_it_is_and_the_wait_line_holds_its_eyes_still_on_the_persons() {
         // Replaces `status::a_wait_line_holds_the_ember_the_run_says_is_the_persons` (2026-12-10, tongs71 item 9),
         // which passed the pulse in as an argument, so no change to who says it could fail it. Here the run is asked:
-        // its pulse is the person's exactly while a card waits, and the line built from what it says stands at one
-        // heat at every tick where the machine's breathes.
+        // its pulse is the person's exactly while a card waits, and the line built from what its eyes say stands
+        // still at every tick where the machine's move. 2026-12-12: re-pinned from the held ember (`◉` at
+        // heat 5) to Gleed's eyes, narrowed to slits in ash.
         use crate::status::{Awaited, Shown, wait_line};
-        let pulse_of = |mode: &Mode| match mode {
-            Mode::Running(run) => run.pulse(),
-            Mode::Idle { .. } => panic!("a turn runs in {mode:?}"),
-        };
+        fn run_of(mode: &Mode) -> &Run {
+            match mode {
+                Mode::Running(run) => run,
+                Mode::Idle { .. } => panic!("a turn runs in {mode:?}"),
+            }
+        }
         let palette = Palette::new(Theme::Dark, Depth::Ansi16);
-        let line = |pulse: Pulse, tick: u64| {
+        let line = |eyes: Eyes, tick: u64| {
             wait_line(
+                &eyes.line(Mono(tick * TICK_MS), Motion::Full, palette),
                 Awaited::Decision(Shown::OnCard),
                 0,
-                pulse,
-                Mono(tick * TICK_MS),
-                Motion::Full,
                 80,
                 palette,
             )
         };
         let (deciding, _) = running().ask(card(1), Mono(0));
         assert_eq!(
-            pulse_of(&deciding),
+            run_of(&deciding).pulse(),
             Pulse::Held,
             "a card waits for the person: it is their turn"
         );
         assert_eq!(
-            pulse_of(&running()),
+            run_of(&running()).pulse(),
             Pulse::Breathing,
             "a turn with no card is the machine's"
         );
-        let Mode::Running(mut stopped) = deciding else {
-            panic!("a turn runs");
+        let stopped = {
+            let Mode::Running(mut run) = deciding else {
+                panic!("a turn runs");
+            };
+            run.interrupt();
+            Mode::Running(run)
         };
-        stopped.interrupt();
         assert_eq!(
-            stopped.pulse(),
+            run_of(&stopped).pulse(),
             Pulse::Breathing,
             "a stop drops the card, and the turn is the machine's again"
         );
-        let held: Vec<_> = (0..8).map(|tick| line(Pulse::Held, tick)).collect();
+        let waiting = run_of(&running().ask(card(1), Mono(0)).0).eyes(&Stream::default());
+        assert_eq!(
+            waiting,
+            Eyes::Waiting,
+            "the person's turn: the eyes are narrowed, and still"
+        );
+        let held: Vec<_> = (0..8).map(|tick| line(waiting, tick)).collect();
         assert!(
             held.iter().all(|line| line == &held[0]),
             "on the person's turn the line is the same at every tick: {held:?}"
         );
         assert_eq!(
             held[0].plain(),
-            "◉ waiting: approval (0s)",
-            "held at heat 5"
+            "▐▐waiting: approval (0s)",
+            "the eyes narrowed to slits, in ash"
         );
-        let breathing: Vec<_> = (0..8).map(|tick| line(Pulse::Breathing, tick)).collect();
+        let working = run_of(&running()).eyes(&Stream::default());
+        assert_eq!(
+            working,
+            Eyes::Working,
+            "the machine's turn: the eyes flicker"
+        );
+        let breathing: Vec<_> = (0..16).map(|tick| line(working, tick)).collect();
         assert!(
             breathing.iter().any(|line| line != &breathing[0]),
-            "on the machine's it breathes: {breathing:?}"
+            "on the machine's they move: {breathing:?}"
+        );
+    }
+
+    /// A stream whose tail shows one row of the answer.
+    fn streamed() -> Stream {
+        let mut tail = Stream::default();
+        tail.push(
+            "An answer so far",
+            Layout {
+                width: 80,
+                budget: 5,
+                palette: Palette::new(Theme::Dark, Depth::Ansi16),
+            },
+        );
+        tail
+    }
+
+    /// A wait for a retry: the second of five, in two seconds, after a rate limit.
+    fn retry_wait() -> WaitKind {
+        WaitKind::Retry {
+            attempt: 2,
+            of: 5,
+            after_ms: 2_000,
+            why: RetryWhy::RateLimited,
+        }
+    }
+
+    #[test]
+    fn the_run_alone_says_what_its_eyes_show_in_every_state_it_can_be_in() {
+        // Every state a running turn can be in: what it is doing (the three stages of a free turn, or a card waiting
+        // for the person) by which row carries the ember (a tool, a thought, the tail, or the rule's own indicator).
+        // `Run::eyes` names each in one match with no wildcard, so a state added to the turn does not compile until it
+        // has its eyes.
+        let eyes = |mode: &Mode, tail: &Stream| match mode {
+            Mode::Running(run) => run.eyes(tail),
+            Mode::Idle { .. } => panic!("a turn runs in {mode:?}"),
+        };
+        let empty = Stream::default();
+        let tail = streamed();
+        assert!(
+            !tail.shown().is_empty(),
+            "the fixture shows a tail, so the ember is on it"
+        );
+        let tool = RunningTool {
+            id: 1,
+            name: "read".to_owned(),
+            command: None,
+            since: Mono(0),
+        };
+        // A free turn that waits on something the core named: the machine's turn, and its line always moves, whatever
+        // else is alive.
+        for kind in [
+            WaitKind::FirstToken,
+            WaitKind::Engine {
+                reread: Tokens(14_000),
+            },
+            WaitKind::Tool {
+                name: "shell".to_owned(),
+            },
+            retry_wait(),
+            WaitKind::Summary,
+        ] {
+            let waiting = running().wait(kind.clone(), Mono(0), Mono(0));
+            for (what, tail) in [
+                ("nothing else alive", &empty),
+                ("the tail on screen", &tail),
+            ] {
+                assert_eq!(
+                    eyes(&waiting, tail),
+                    Eyes::Working,
+                    "a free turn waiting on the core ({kind:?}) with {what}"
+                );
+            }
+            let waiting = running()
+                .tool_started(
+                    RunningTool {
+                        id: 1,
+                        name: "shell".to_owned(),
+                        command: None,
+                        since: Mono(0),
+                    },
+                    Mono(0),
+                )
+                .wait(kind, Mono(0), Mono(0));
+            assert_eq!(
+                eyes(&waiting, &empty),
+                Eyes::Working,
+                "and with a tool running, as its line always carries the ember"
+            );
+        }
+        // A free turn at work, by which row carries the ember.
+        assert_eq!(
+            eyes(&running(), &empty),
+            Eyes::Working,
+            "nothing else alive: the rule's indicator is the one that moves"
+        );
+        assert_eq!(
+            eyes(&running(), &tail),
+            Eyes::Idle,
+            "the tail carries the ember: the eyes are open and still"
+        );
+        assert_eq!(
+            eyes(&running().thought("Look at the test.", Mono(0)), &empty),
+            Eyes::Idle,
+            "a thought carries it"
+        );
+        assert_eq!(
+            eyes(&running().tool_started(tool, Mono(0)), &empty),
+            Eyes::Idle,
+            "a running tool carries it"
+        );
+        // A card waits for the person, whatever else is alive and whatever the core waits on.
+        let (deciding, asked) = running().ask(card(1), Mono(0));
+        assert_eq!(asked, Asked::Shown, "the card is up");
+        for (what, tail) in [
+            ("nothing else alive", &empty),
+            ("the tail on screen", &tail),
+        ] {
+            assert_eq!(
+                eyes(&deciding, tail),
+                Eyes::Waiting,
+                "a card waits with {what}: the eyes are narrowed to slits, still"
+            );
+        }
+        // A stop on its way, from a free turn or from a card, whatever else is alive.
+        let stopped = |mode: Mode| {
+            let Mode::Running(mut run) = mode else {
+                panic!("a turn runs");
+            };
+            run.interrupt();
+            Mode::Running(run)
+        };
+        assert_eq!(
+            eyes(&stopped(running()), &empty),
+            Eyes::Failed,
+            "a stop on its way: the eyes are shut, still"
+        );
+        assert_eq!(
+            eyes(
+                &stopped(running().tool_started(
+                    RunningTool {
+                        id: 1,
+                        name: "read".to_owned(),
+                        command: None,
+                        since: Mono(0)
+                    },
+                    Mono(0)
+                )),
+                &empty
+            ),
+            Eyes::Failed,
+            "with a tool still running"
+        );
+        assert_eq!(
+            eyes(&stopped(deciding), &tail),
+            Eyes::Failed,
+            "and from a card: the stop drops it"
         );
     }
 }

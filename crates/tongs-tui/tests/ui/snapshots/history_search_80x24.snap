@@ -22,7 +22,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 
 
-• ──────────────────────────────────────────────────────────────────────────────
+╺╺ ─────────────────────────────────────────────────────────────────────────────
 › fix the lexer
   search fix  1/2  esc back         qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
 --
@@ -39,7 +39,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  6: [0..2) accent+bold
  8: [0..2) accent+bold
 10: [0..2) accent+bold
-21: [0..1) Rgb(232, 98, 44) [2..80) faint
+21: [0..2) ash [3..80) faint
 22: [0..2) accent+bold
 23: [2..8) ash [12..17) ash [23..27) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash
 
@@ -54,6 +54,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  6: [0..2) accent+bold
  8: [0..2) accent+bold
 10: [0..2) accent+bold
-21: [0..1) Rgb(186, 82, 26) [2..80) faint
+21: [0..2) ash [3..80) faint
 22: [0..2) accent+bold
 23: [2..8) ash [12..17) ash [23..27) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash

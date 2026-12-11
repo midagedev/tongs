@@ -391,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tick_that_ends_the_cooling_ember_draws_the_words_it_leaves() {
+    fn the_tick_that_ends_the_cooling_draws_the_words_it_leaves() {
         for (what, usage, focused) in [
             ("no counts", false, true),
             (
@@ -407,7 +407,7 @@ mod tests {
             });
             assert!(
                 glue.rule().starts_with("done in 3s "),
-                "{what}: the rule the loop is left blocked on says how long the turn took, not a step of the ember: {:?}",
+                "{what}: the rule the loop is left blocked on says how long the turn took, not the eyes that show it done: {:?}",
                 glue.rule()
             );
             assert!(

@@ -2,7 +2,7 @@
 source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 ↺ resumed · 12 turns
-  engine cold · 0 tokens kept · re-read up to 14k (≈ 6 s)
+  engine cold · 0 tokens kept · re-read up to 14k (~ 6 s)
 
 ──┬─────────────────────────────────────────────────────────────────────
   ╰─ branch from turn 2 · 12k kept warm

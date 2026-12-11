@@ -622,6 +622,91 @@ pub(crate) fn cancel() -> Vec<Msg> {
     s.msgs
 }
 
+// RE-PIN 2026-12-12: the status rule's lead is Gleed's eyes, two cells, where it was the ember's glyph and a
+// space or the quiet clock's two blanks. 121 existing snapshots changed and 25 were added (the five `gleed_*` scenes
+// below at the four sizes, and their `nocolor_gleed_*` forms). The suite wrote them again
+// (`INSTA_UPDATE=new INSTA_FORCE_PASS=1`; the `assertion_line` line a new file carries was taken out, as no other file
+// has one) after each new file was compared cell by cell with the one it replaced. The text plane differs in the
+// rule's row alone, the row over the composer's, and the style planes in that row alone (in none under `NO_COLOR`,
+// where the eyes have no style): 91 files from forty columns up, 30 at each of the three sizes save 31 at 80x24
+// (`nocolor_approval_80x24` with them), and 30 below forty. From forty up, 73 rows are the old row with its two lead
+// cells made the eyes and every cell after them the same, in text and in style, in both palettes; the other 18 are the
+// ticks after a turn, where the row was a lead and a rule alone, and the eyes take the lead's cell, the space after it
+// stays and the rule gives up its last cell. Below forty the row has no lead: the words stand two cells further left
+// and the rule is two cells longer; in `waiting_engine_20x3` alone the room goes to a word (`engine (6s)` became
+// `waiting: engine (6s)`, nineteen cells). FAIL-first: the tests that read the lead (`status.rs`'s
+// `wait_and_refusal_grammar`, `view.rs`'s rule tests, `state.rs`'s and `ui.rs`'s rows) were red against the old lead.
+// RE-PIN 2026-12-12, the other cards' ambiguous glyphs: two became narrow ones of the same meaning, one cell
+// for one. The price's "about" mark `≈` is `~` (`re-read up to 14k ~ 6 s`), and the whole view's range reads
+// `22-42 of 45`. 14 existing snapshots changed: `approval_whole_100x30`, `approval_whole_80x24`, `resume_fork_100x30`,
+// `resume_fork_80x24`, `sessions_100x30`, `sessions_80x24`, `sessions_40x12`, `sessions_unknown_100x30`,
+// `sessions_unknown_80x24`, `sessions_unknown_40x12`, `tree_overlay_100x30`, `tree_overlay_80x24`,
+// `nocolor_sessions_80x24` and `nocolor_tree_overlay_80x24`, 26 rows in all, written again as above and compared cell
+// by cell: each row differs from the one it replaced in those cells alone, so no style plane changed. FAIL-first: the
+// six tests that read the two glyphs and `no_card_draws_an_ambiguous_or_wide_glyph_it_has_not_named` were red while
+// the old glyphs were still drawn.
+
+/// Gleed's eyes while the machine works and nothing else is alive: a turn begun, nothing back yet. The clock's fifth
+/// tick (400 ms) is the flicker's second frame, one eye narrowed: the first frame is the open gaze the still eyes
+/// have, and a still of it would not tell the flicker from them.
+pub(crate) fn gleed_working() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("why does the parser test fail?").enter().wait(400);
+    s.msgs
+}
+
+/// Gleed's eyes while a card waits for the person: narrowed to slits, still. Nothing else is on screen.
+pub(crate) fn gleed_waiting() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("clean the build").enter().wait(160);
+    s.ev(UiEvent::ApprovalRequested {
+        id: 1,
+        tool: "shell".to_owned(),
+        ask: Ask::Command {
+            command: "rm -rf target".to_owned(),
+            folder: Some("~/src/parser".to_owned()),
+        },
+        always: None,
+        guard: None,
+    })
+    .wait(2_000);
+    s.msgs
+}
+
+/// Gleed's eyes while the person's stop is on its way: shut, still.
+pub(crate) fn gleed_failed() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("explain the parser")
+        .enter()
+        .wait(160)
+        .code(KeyCode::Esc)
+        .wait(240);
+    s.msgs
+}
+
+/// Gleed's eyes while a turn works and another row carries the ember: a tool runs, and the eyes at the rule's left end
+/// are open and still, with the quiet clock.
+pub(crate) fn gleed_idle() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("why does the parser test fail?").enter().wait(160);
+    s.ev(UiEvent::ToolStarted {
+        id: 1,
+        name: "shell".to_owned(),
+        command: Some("cargo test parser".to_owned()),
+    })
+    .wait(2_400);
+    s.msgs
+}
+
+/// Gleed's eyes for the ticks after a turn ended well, before its words come: shut, still, one tick in.
+pub(crate) fn gleed_done() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("and the docs?").enter().wait(1_000);
+    s.text("Updated the docs to say so.");
+    s.ended(Stop::Done).wait(80);
+    s.msgs
+}
+
 pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
     vec![
         ("idle", idle()),
@@ -652,6 +737,11 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("fork_edit", fork_edit()),
         ("stopping", stopping()),
         ("cancel", cancel()),
+        ("gleed_working", gleed_working()),
+        ("gleed_waiting", gleed_waiting()),
+        ("gleed_failed", gleed_failed()),
+        ("gleed_idle", gleed_idle()),
+        ("gleed_done", gleed_done()),
         ("cut_short", cut_short()),
         ("queued", queued()),
         ("tool_outcomes", tool_outcomes()),

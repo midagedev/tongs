@@ -11,7 +11,7 @@ by /props) — ask for an engine that
 takes images, or work from the file's
 name and size
 
-∙ working (0s) ─────────────────────────
+▐▐working (0s) ─────────────────────────
 ›
   esc stop  ^T tree
 --
@@ -26,7 +26,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  3: [0..6) error+bold [7..16) error+bold [17..19) error+bold [20..24) error+bold [25..29) error+bold [30..36) error+bold
  4: [0..5) error+bold [6..8) error+bold [9..15) error+bold [16..23) error+bold [24..30) error+bold [31..39) error+bold
  5: [0..2) error+bold [3..10) error+bold [11..12) ash
- 9: [0..1) Rgb(194, 65, 42) [10..14) ash [15..17) Rgb(232, 98, 44) [17..19) Rgb(194, 65, 42) [19..21) Rgb(160, 64, 42) [21..40) faint
+ 9: [0..2) accent [10..14) ash [15..17) Rgb(232, 98, 44) [17..19) Rgb(194, 65, 42) [19..21) Rgb(160, 64, 42) [21..40) faint
 10: [0..2) faint
 11: [6..10) ash [15..19) ash
 
@@ -39,6 +39,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  3: [0..6) error+bold [7..16) error+bold [17..19) error+bold [20..24) error+bold [25..29) error+bold [30..36) error+bold
  4: [0..5) error+bold [6..8) error+bold [9..15) error+bold [16..23) error+bold [24..30) error+bold [31..39) error+bold
  5: [0..2) error+bold [3..10) error+bold [11..12) ash
- 9: [0..1) Rgb(194, 94, 53) [10..14) ash [15..17) Rgb(186, 82, 26) [17..19) Rgb(194, 94, 53) [19..21) Rgb(196, 122, 94) [21..40) faint
+ 9: [0..2) accent [10..14) ash [15..17) Rgb(186, 82, 26) [17..19) Rgb(194, 94, 53) [19..21) Rgb(196, 122, 94) [21..40) faint
 10: [0..2) faint
 11: [6..10) ash [15..19) ash
