@@ -8,14 +8,17 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+# Never published: the release is the binary archives (README, "Install"), and the name `tongs` on crates.io is another
+# project's.
+publish = false
 
 [[bin]]
 name = "tongs"
 path = "src/main.rs"
 
 # Each dependency names its licence and the one reason it is here (R35). The workspace-declared ones take
-# `workspace = true`. A path dependency also names its version, as crates.io asks of a crate it publishes and as
-# cargo-deny's `wildcards = "deny"` needs; a version bump edits both (cargo refuses a path whose version differs).
+# `workspace = true`. A path dependency also names its version, as cargo-deny's `wildcards = "deny"` needs; a version
+# bump edits both (cargo refuses a path whose version differs).
 [dependencies]
 # tongs-core: the workspace's own (MIT). The harness, the `OpenAi` adapter, the journal and the events the line is made of.
 tongs-core = { path = "../tongs-core", version = "0.1.0" }

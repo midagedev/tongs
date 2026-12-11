@@ -64,6 +64,57 @@ strip = "symbols"
 panic = "unwind"
 overflow-checks = true
 
+# The dependencies built for size (`opt-level = "s"`): the TLS stack, the `grep` engine and the matchers of `.gitignore`
+# rules, globs and diffs, whose work is one handshake, one search or one diff and not the run loop. Everything else keeps
+# the profile's 3.
+# PIN(2026-12-11): measured on a 20-core aarch64 Linux host against this profile without the fourteen overrides, the two
+# builds interleaved and each timed against a copy of itself (docs/size.md, "The cold dependencies, timed"): the binary
+# is 7,476,216 bytes, not 7,738,360 (−3.4 %); a `grep` over the cargo registry's sources takes at most 1.5 % longer; a
+# TLS handshake with its first request takes the same within the noise. A cost over +5 % on either, measured this way, is
+# the reason to take out the override that causes it. Only libraries carry an override: on the binary crate one drops
+# `strip`, and the binary comes out with its symbols (docs/size.md).
+[profile.release.package.rustls]
+opt-level = "s"
+
+[profile.release.package.rustls-webpki]
+opt-level = "s"
+
+[profile.release.package.hyper-rustls]
+opt-level = "s"
+
+[profile.release.package.tokio-rustls]
+opt-level = "s"
+
+[profile.release.package.rustls-platform-verifier]
+opt-level = "s"
+
+[profile.release.package.rustls-native-certs]
+opt-level = "s"
+
+[profile.release.package.rustls-pki-types]
+opt-level = "s"
+
+[profile.release.package.regex]
+opt-level = "s"
+
+[profile.release.package.regex-automata]
+opt-level = "s"
+
+[profile.release.package.regex-syntax]
+opt-level = "s"
+
+[profile.release.package.aho-corasick]
+opt-level = "s"
+
+[profile.release.package.globset]
+opt-level = "s"
+
+[profile.release.package.ignore]
+opt-level = "s"
+
+[profile.release.package.similar]
+opt-level = "s"
+
 [workspace.lints.rust]
 # R1: no unsafe anywhere; every crate root also says `#![forbid(unsafe_code)]`.
 unsafe_code = "forbid"

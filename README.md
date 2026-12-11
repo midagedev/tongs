@@ -49,6 +49,12 @@ The archive holds the `tongs` binary, `LICENSE`, `README.md` and `THIRD-PARTY-LI
 notarized (`SECURITY.md`). There is no Windows build: the `shell` tool and MCP servers are not supported there. To
 build from source, see "Build" below.
 
+A release is made by `.github/workflows/release.yml`. A pushed tag `v<version>`, with the version of `Cargo.toml` and a
+section of its own in `CHANGELOG.md`, builds the four archives above on GitHub's runners and opens a draft release
+holding them and `SHA256SUMS`. The workflow publishes nothing: the release is out when the maintainer publishes the
+draft. A manual run of the workflow builds the same archives and keeps them as artifacts of that run, and makes no
+release.
+
 ## First run
 
 tongs does not start a server. It talks to one that is running and speaks the OpenAI chat protocol

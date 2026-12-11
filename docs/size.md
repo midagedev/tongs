@@ -7,8 +7,9 @@ here was measured on 2026-12-11 unless it is marked `[derived]`.
 
 - Tree: commit `dd810e6` (version 0.1.0, before the release).
 - Target: `aarch64-unknown-linux-gnu`, one 20-core arm64 Linux machine, rustc 1.93.1.
-- Profile: the release profile of `Cargo.toml` (`lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`,
-  `panic = "unwind"`, `overflow-checks = true`), built as `tools/release/package.sh` builds it.
+- Profile: the release profile of `Cargo.toml` at that commit (`lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`,
+  `panic = "unwind"`, `overflow-checks = true`, and no package override), built as `tools/release/package.sh` builds it.
+  The package overrides taken since are in "The cold dependencies, timed".
 - Baseline: **7,410,680 bytes**. On this target the file grows in steps of 64 KiB, so a small change can show as zero or
   as one whole step. The deltas below are over the sum of the allocated sections (7,397,995 bytes), which does not
   have that step.
@@ -101,9 +102,92 @@ Notes on the rows:
   `Debug` output 5,442,120; and `opt-level = "z"` on top 3,803,728. The last three remove the named panic messages.
 - Packed relative relocations (RELR) would save about 390 K `[derived]`; the linker used ignored the flag on this
   target, and RELR needs glibc 2.36, above the release's floor of 2.28.
+- The cold-dependencies row is the cut that was taken. Its own measurements, on a later tree, are in "The cold
+  dependencies, timed".
 
 Compressed, as a download: the baseline is 3.52 MB with gzip -9, 2.87 MB with zstd -19, 2.46 MB with xz. At
 `opt-level = "s"` it is 2.75 / 2.31 / 1.99 MB; `"z"` compresses to the same size as `"s"`.
+
+## The cold dependencies, timed
+
+The cut "Decisions" had left open until a TLS handshake and a `grep` over a large tree were timed. It gives fourteen
+dependencies `opt-level = "s"` and leaves the rest of the profile alone: the TLS stack (`rustls`, `rustls-webpki`,
+`rustls-pki-types`, `rustls-native-certs`, `rustls-platform-verifier`, `hyper-rustls`, `tokio-rustls`), the `grep` engine
+(`regex`, `regex-automata`, `regex-syntax`, `aho-corasick`) and the matchers of `.gitignore` rules, globs and diffs
+(`ignore`, `globset`, `similar`).
+
+Conditions:
+
+- Tree: commit `167116a`. Same machine, target and toolchain as above; the release profile built as
+  `tools/release/package.sh` builds it (`TONGS_BUILD_SHA` set and the build paths remapped as that script remaps them),
+  with `cargo build --release --locked -p tongs-cli`.
+- Size: **7,738,360 bytes** without the overrides and **7,476,216** with them: −262,144 bytes, −3.4 % (four steps of
+  64 KiB). The sum of the allocated sections goes from 7,697,031 to 7,415,543 bytes: −285,488, −3.7 %.
+- The two binaries ran in turn, A B A B, the first seat changing every round, on the machine's ten Cortex-X925 cores.
+  A run is one `tongs` process, clocked from its start to its exit. The wall time is the clock around it; the CPU time is
+  the process's own, all its threads. The ruler is the base binary run against a copy of itself the same way, right
+  after: the column "base / base".
+- Other work was on the machine for every row but search 2 (`some` CPU pressure 54–84 % over ten seconds; 0 % for that
+  row).
+
+What was run:
+
+- The four searches: `tongs run PROMPT` with the chat's tools, against the repository's own fake server answering with
+  one `grep` call and then a text. The work folder is the cargo registry's sources on the machine: 512 crates, 30,322
+  files, 633 MB. A run includes the process start, the state directory and a new session written in it, the connection
+  to the server and its requests, the search and the exit. 40 runs a binary. The patterns, and what the tool answered:
+  - Search 1, every file: `deny\(unsafe_op_in_unsafe_fn\)`, 27 matches in 27 files.
+  - Search 2, files named `*.rs` (`glob`): `unsafe_op_in_unsafe_fn`, 69 matches in 58 files.
+  - Search 3, files named `*.rs`: `[Uu]nsafe_op_in_[Uu]nsafe_fn`, 69 matches in 58 files.
+  - Search 4, files named `*.rs`: `\b[a-z]+_[a-z]+_in_[a-z]+_fn\b`, 65 matches in 58 files.
+- Two prompt runs: `tongs run -p`, one prompt and no tools, 150 runs a binary. The server is the same fake behind a TLS
+  listener on the machine, with a self-signed certificate for `127.0.0.1`. tongs has no flag for a certificate file, and
+  without one the run ends as `connect: … invalid peer certificate: UnknownIssuer` (exit 69). The platform's verifier on
+  Linux reads its roots from `SSL_CERT_FILE`, so each process was given the certificate that way. The `http` row is the
+  same run to the same fake with no TLS; what the handshake adds to a run is the difference between the two rows.
+- In one process, 1,200 times a binary after 20 unrecorded: a transport for the endpoint and its first request
+  (`GET /v1/models`), which is how `OpenAi::connect` begins. Every time is a new connection and a new handshake.
+
+Wall time of one run, in milliseconds: median (minimum–maximum).
+
+| Measurement | runs | base | cold dependencies | cold / base | base / base |
+|---|---|---|---|---|---|
+| search 1 | 40 | 494.79 (483.50–512.04) | 498.89 (485.62–523.86) | 1.008 | 1.002 |
+| search 2 | 40 | 372.83 (356.78–384.51) | 377.79 (365.82–384.67) | 1.013 | 1.000 |
+| search 3 | 40 | 382.72 (373.76–394.78) | 383.96 (375.35–394.99) | 1.003 | 1.000 |
+| search 4 | 40 | 616.81 (605.45–636.47) | 622.90 (612.18–648.04) | 1.010 | 0.999 |
+| one prompt over `https` | 150 | 17.64 (14.55–38.67) | 17.67 (14.62–56.57) | 1.001 | 0.990 |
+| one prompt over `http` | 150 | 17.12 (13.70–48.25) | 16.44 (13.08–147.68) | 0.961 | 1.002 |
+
+CPU time of one run, in milliseconds: median (minimum–maximum).
+
+| Measurement | runs | base | cold dependencies | cold / base | base / base |
+|---|---|---|---|---|---|
+| search 1 | 40 | 462.67 (457.84–479.13) | 467.74 (464.08–489.70) | 1.011 | 1.006 |
+| search 2 | 40 | 336.77 (334.98–342.21) | 341.86 (340.26–347.39) | 1.015 | 0.999 |
+| search 3 | 40 | 355.20 (352.83–362.25) | 357.81 (354.48–369.94) | 1.007 | 0.999 |
+| search 4 | 40 | 586.61 (580.30–594.99) | 592.84 (587.58–600.62) | 1.011 | 1.002 |
+| one prompt over `https` | 150 | 2.58 (2.46–3.25) | 2.58 (2.45–3.29) | 1.001 | 0.989 |
+| one prompt over `http` | 150 | 1.52 (1.08–1.91) | 1.52 (1.10–1.86) | 1.003 | 1.007 |
+
+A prompt run waits more than it computes: 13–148 ms of wall time around 1.1–3.3 ms of CPU. Its wall-time ratios are
+scheduling noise, and its CPU column is the one to read.
+
+In one process, the first request over `https`: 1,200 samples a binary.
+
+| | base | cold dependencies | cold / base | base / base |
+|---|---|---|---|---|
+| wall, µs, median (minimum–maximum) | 2,257 (2,165–5,420) | 2,256 (2,160–6,629) | 1.000 | 1.000 |
+| CPU a request, µs `[derived]` | 1,447 | 1,447 | 1.000 | 1.000 |
+
+The CPU a request is each process's own CPU time over its sixty requests.
+
+**Outcome: the cut is taken.** The rule was to take it if the binary was at least 3 % smaller and no median was slower
+by more than 5 % and by more than the run-to-run spread. The binary is 3.4 % smaller. The cost is on the searches: search
+2 takes 1.5 % more CPU and 1.3 % more wall time, the others from 0.3 % to 1.1 %, where the ruler moves at most 0.6 % of
+CPU and 0.2 % of wall time. So the searches are slower by more than the spread and by less than 5 %. The TLS rows do not
+move: over `https` the ratio of the medians is 1.001 in CPU and in wall time, where the ruler gives 0.989 and 0.990, and
+in one process 1.000, where the ruler gives 1.000.
 
 ## Floors
 
@@ -122,8 +206,9 @@ features need: the regex engine behind `grep`, the markdown renderer, the termin
 
 ## Decisions
 
-- **Taken:** only the cold dependencies at `opt-level = "s"` (about −285 KB), once a TLS handshake and a `grep` over a
-  large tree have been timed and show no loss. Until those two timings exist the release profile is unchanged.
+- **Taken:** only the cold dependencies at `opt-level = "s"` (−3.4 % of the binary). Timed, a `grep` over a large tree
+  takes at most 1.5 % longer and a TLS handshake with its first request the same within the noise ("The cold
+  dependencies, timed").
 - **Not taken:** `opt-level = "s"` or `"z"` for the whole binary (the tree and the loop get slower by more than the
   3 % a budget may move); `panic = "abort"` (a panic must still unwind, so the drop guards end the MCP server groups
   and give the terminal back); turning off regex Unicode (searching for `\p{Hangul}` is a feature); a build that is

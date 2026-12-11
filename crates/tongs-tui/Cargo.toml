@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+# Never published: the release is the binary archives (README, "Install"), and the name `tongs` on crates.io is another
+# project's.
+publish = false
 
 [dependencies]
 # pulldown-cmark: MIT. The CommonMark parser behind the transcript's markdown-lite renderer (our own renderer, no HTML).

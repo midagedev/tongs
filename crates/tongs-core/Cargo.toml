@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+# Never published: the release is the binary archives (README, "Install"), and the name `tongs` on crates.io is another
+# project's.
+publish = false
 
 # Dependencies of the OpenAI wire client (`engine::openai`). Each names its licence and the one reason it is here (R35).
 # The workspace-declared ones take `workspace = true`; the new ones are direct versions until the root table hoists them.
