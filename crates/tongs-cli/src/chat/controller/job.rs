@@ -361,6 +361,8 @@ impl Unworked {
                 RunError::NothingToCompact { .. } | RunError::LastTurnAlone { .. } => Self::NotYet,
                 RunError::SummaryFailed { .. }
                 | RunError::Engine(_)
+                | RunError::RateLimited { .. }
+                | RunError::EngineUnavailable { .. }
                 | RunError::EngineWithImages { .. } => Self::Unanswered,
                 RunError::SummaryTooLong { .. }
                 | RunError::SummaryCalled { .. }

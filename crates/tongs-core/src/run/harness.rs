@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use super::error::{ConfigError, SessionError, SwitchError};
+use super::jitter::{Jitter, RandomJitter};
 use super::retry::Retries;
 use super::session::{Engines, Seats, Session};
 use super::timer::{Timer, TokioTimer};
@@ -115,6 +116,8 @@ pub struct HarnessConfig {
     clock: Arc<dyn Clock>,
     /// Where the run waits.
     timer: Arc<dyn Timer>,
+    /// Where a retry's wait is spread from.
+    jitter: Arc<dyn Jitter>,
     /// The engines; the first is the default.
     engines: Vec<Arc<dyn Engine>>,
     /// The configured facts, per engine.
@@ -294,8 +297,8 @@ impl std::fmt::Debug for HarnessConfig {
 }
 
 impl HarnessConfig {
-    /// A configuration with `store` and `ids`, the system clock, tokio's timer, no engine yet, no facts and the
-    /// default limits.
+    /// A configuration with `store` and `ids`, the system clock, tokio's timer, the operating system's jitter, no engine
+    /// yet, no facts and the default limits.
     #[must_use]
     pub fn new(store: Arc<dyn Store>, ids: Arc<dyn Ids>) -> Self {
         Self {
@@ -303,6 +306,7 @@ impl HarnessConfig {
             ids,
             clock: Arc::new(SystemClock),
             timer: Arc::new(TokioTimer),
+            jitter: Arc::new(RandomJitter::new()),
             engines: Vec::new(),
             facts: Facts::new(),
             fact_store: None,
@@ -339,6 +343,13 @@ impl HarnessConfig {
     #[must_use]
     pub fn timer(mut self, timer: Arc<dyn Timer>) -> Self {
         self.timer = timer;
+        self
+    }
+
+    /// Sets the jitter seat: where a retry's wait is spread from.
+    #[must_use]
+    pub fn jitter(mut self, jitter: Arc<dyn Jitter>) -> Self {
+        self.jitter = jitter;
         self
     }
 
@@ -523,6 +534,7 @@ impl Harness {
                 ids: config.ids,
                 clock: config.clock,
                 timer: config.timer,
+                jitter: config.jitter,
                 engines: RwLock::new(Engines {
                     first,
                     all: config.engines,

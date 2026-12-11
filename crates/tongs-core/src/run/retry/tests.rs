@@ -1,0 +1,358 @@
+//! The retry policy as a table: each failure, what the request has used, and what the policy decides (design §6.3). The
+//! clock and the jitter are values here, so no case waits.
+
+use super::*;
+use crate::engine::Answer;
+use crate::run::jitter::FixedJitter;
+
+/// The design date, 2026-12-09T00:00:00Z.
+const NOW: UnixMillis = UnixMillis::new(1_796_774_400_000);
+
+fn sent(kind: Option<&str>, message: &str) -> ServerError {
+    ServerError {
+        kind: kind.map(str::to_owned),
+        code: None,
+        message: message.to_owned(),
+    }
+}
+
+fn http(status: u16, hint: Option<RetryAfter>) -> EngineError {
+    EngineError::Http {
+        status,
+        error: sent(None, "refused"),
+        retry_after: hint,
+    }
+}
+
+fn delay(ms: u64) -> RetryAfter {
+    RetryAfter::Delay(Millis::new(ms))
+}
+
+fn date(ms_from_now: i64) -> RetryAfter {
+    let at = NOW.get().saturating_add_signed(ms_from_now);
+    RetryAfter::At(UnixMillis::new(at))
+}
+
+fn tries(retried: u32) -> Tries {
+    (0..retried).fold(Tries::NONE, |tries, _| tries.then(Millis::new(1_000)))
+}
+
+fn decide(error: &EngineError, tries: Tries, earlier: Earlier) -> Next {
+    next(
+        error,
+        tries,
+        earlier,
+        NOW,
+        &FixedJitter::middle(),
+        &Retries::default(),
+    )
+}
+
+fn retry(after: u64, status: u16) -> Next {
+    Next::Retry {
+        after: Millis::new(after),
+        cause: RetryCause::Status(status),
+    }
+}
+
+fn exhausted(retries: u32) -> Next {
+    Next::GiveUp(GaveUp::Exhausted {
+        retries,
+        waited: Millis::new(u64::from(retries) * 1_000),
+    })
+}
+
+fn asked(ms: u64, retries: u32) -> Next {
+    Next::GiveUp(GaveUp::Asked {
+        asked: Millis::new(ms),
+        cap: Millis::new(60_000),
+        retries,
+        waited: Millis::new(u64::from(retries) * 1_000),
+    })
+}
+
+#[test]
+fn a_refusal_before_any_stream_is_waited_out_on_the_schedule_and_then_given_up() {
+    let schedule = [1_000, 2_000, 4_000, 8_000, 16_000];
+    for status in [429, 502, 503, 504, 529] {
+        for (made, wait) in schedule.into_iter().enumerate() {
+            let retried = u32::try_from(made).unwrap_or(u32::MAX);
+            assert_eq!(
+                decide(&http(status, None), tries(retried), Earlier::NoAnswer),
+                retry(wait, status),
+                "a {status} after {made} retries waits {wait} ms: the schedule is 1, 2, 4, 8, 16 s"
+            );
+        }
+        assert_eq!(
+            decide(&http(status, None), tries(5), Earlier::NoAnswer),
+            exhausted(5),
+            "a {status} after the 5 retries the rule allows is given up on, with what it spent"
+        );
+    }
+}
+
+#[test]
+fn a_retry_after_is_waited_as_written_up_to_the_cap() {
+    let cases = [
+        ("2 s", Some(delay(2_000)), 2_000),
+        ("0 s: the server says now", Some(delay(0)), 0),
+        ("exactly the cap", Some(delay(60_000)), 60_000),
+        ("a date 7 s ahead", Some(date(7_000)), 7_000),
+        ("a date that has passed", Some(date(-1_000)), 0),
+        ("a date exactly the cap ahead", Some(date(60_000)), 60_000),
+    ];
+    for (name, hint, wait) in cases {
+        assert_eq!(
+            decide(&http(429, hint), tries(3), Earlier::NoAnswer),
+            retry(wait, 429),
+            "{name}: waited as the server wrote it, not the schedule's 8 s for the fourth retry"
+        );
+    }
+}
+
+#[test]
+fn a_retry_after_over_the_cap_is_not_waited_and_says_how_long_it_asked() {
+    let cases = [
+        ("60 001 ms", Some(delay(60_001)), 60_001),
+        ("an hour", Some(delay(3_600_000)), 3_600_000),
+        ("a date two minutes ahead", Some(date(120_000)), 120_000),
+        ("the longest delay", Some(delay(u64::MAX)), u64::MAX),
+    ];
+    for (name, hint, ms) in cases {
+        assert_eq!(
+            decide(&http(429, hint), tries(1), Earlier::NoAnswer),
+            asked(ms, 1),
+            "{name}: the run ends with the named failure and does not wait the cap and ask again"
+        );
+    }
+    assert_eq!(
+        decide(&http(429, Some(delay(90_000))), tries(5), Earlier::NoAnswer),
+        asked(90_000, 5),
+        "with no retry left too, what the server asked is what the failure says"
+    );
+}
+
+#[test]
+fn a_retry_after_that_fits_the_cap_still_spends_a_retry() {
+    assert_eq!(
+        decide(&http(503, Some(delay(1_000))), tries(5), Earlier::NoAnswer),
+        exhausted(5),
+        "the server's wait does not give a sixth retry"
+    );
+}
+
+#[test]
+fn a_connect_failure_is_retried_only_once_the_run_was_answered() {
+    let refused = EngineError::Connect {
+        url: "http://x/v1/chat/completions".to_owned(),
+        detail: "connection refused".to_owned(),
+    };
+    assert_eq!(
+        decide(&refused, Tries::NONE, Earlier::NoAnswer),
+        Next::Fail,
+        "a server that never answered is not there: waiting does not change it, and the run says so at once"
+    );
+    assert_eq!(
+        decide(&refused, Tries::NONE, Earlier::Answered),
+        Next::Retry {
+            after: Millis::new(1_000),
+            cause: RetryCause::Connect
+        },
+        "a server that answered and went away may be back"
+    );
+    assert_eq!(
+        decide(&refused, tries(5), Earlier::Answered),
+        exhausted(5),
+        "and it is given up on after the same five retries"
+    );
+}
+
+#[test]
+fn every_other_failure_ends_the_run_at_once() {
+    let partial = || {
+        Box::new(Answer {
+            text: "Par".to_owned(),
+            ..Answer::default()
+        })
+    };
+    let cases = [
+        ("400", http(400, None)),
+        ("401", http(401, None)),
+        ("403", http(403, None)),
+        ("404", http(404, None)),
+        ("500", http(500, None)),
+        ("501", http(501, None)),
+        (
+            "a rate limit the stream reported after a delta arrived",
+            EngineError::StreamError {
+                error: sent(Some("rate_limit_error"), "slow down"),
+                partial: partial(),
+            },
+        ),
+        (
+            "a rate limit the stream reported before any delta",
+            EngineError::StreamError {
+                error: sent(Some("rate_limit_error"), "slow down"),
+                partial: Box::default(),
+            },
+        ),
+        (
+            "a stream cut",
+            EngineError::StreamCut { partial: partial() },
+        ),
+        (
+            "no first token",
+            EngineError::FirstTokenTimeout {
+                waited: Millis::new(30_000),
+            },
+        ),
+        ("a cancel", EngineError::Cancelled { partial: partial() }),
+        (
+            "bytes that are not the protocol",
+            EngineError::Malformed {
+                what: "x".to_owned(),
+                partial: partial(),
+            },
+        ),
+    ];
+    for (name, error) in cases {
+        for earlier in [Earlier::NoAnswer, Earlier::Answered] {
+            assert_eq!(
+                decide(&error, Tries::NONE, earlier),
+                Next::Fail,
+                "{name} ({earlier:?}) is not retried: only a refusal before any stream began is"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_full_context_and_an_unreadable_call_keep_their_own_handling() {
+    let full = EngineError::Http {
+        status: 400,
+        error: sent(Some(CONTEXT_FULL), "too long"),
+        retry_after: None,
+    };
+    assert_eq!(
+        decide(&full, Tries::NONE, Earlier::NoAnswer),
+        Next::ContextFull(sent(Some(CONTEXT_FULL), "too long")),
+        "a 400 of the context type is the context being full"
+    );
+    let markup = || sent(Some("server_error"), "tool-call markup: unbalanced");
+    let unreadable = EngineError::Http {
+        status: 500,
+        error: markup(),
+        retry_after: None,
+    };
+    let rule = Retries {
+        unreadable: Some(UnreadableMark::bloomery()),
+        ..Retries::default()
+    };
+    assert_eq!(
+        next(
+            &unreadable,
+            Tries::NONE,
+            Earlier::NoAnswer,
+            NOW,
+            &FixedJitter::middle(),
+            &rule
+        ),
+        Next::Unreadable(markup()),
+        "a 500 the engine's mark names is an unreadable call"
+    );
+    assert_eq!(
+        decide(&unreadable, Tries::NONE, Earlier::NoAnswer),
+        Next::Fail,
+        "with no mark the baseline classifier does not know the row"
+    );
+}
+
+#[test]
+fn the_spread_moves_a_scheduled_wait_by_a_fifth_either_way_and_never_a_retry_after() {
+    let refused = http(429, None);
+    for (name, seat, first, fifth) in [
+        ("lowest", FixedJitter::lowest(), 800, 12_800),
+        ("middle", FixedJitter::middle(), 1_000, 16_000),
+        ("highest", FixedJitter::highest(), 1_200, 19_200),
+    ] {
+        for (made, want) in [(0, first), (4, fifth)] {
+            assert_eq!(
+                next(
+                    &refused,
+                    tries(made),
+                    Earlier::NoAnswer,
+                    NOW,
+                    &seat,
+                    &Retries::default()
+                ),
+                retry(want, 429),
+                "{name} draw, {made} retries made: 0.8, 1 and 1.2 times the schedule"
+            );
+        }
+    }
+    assert_eq!(
+        next(
+            &http(429, Some(delay(5_000))),
+            Tries::NONE,
+            Earlier::NoAnswer,
+            NOW,
+            &FixedJitter::highest(),
+            &Retries::default()
+        ),
+        retry(5_000, 429),
+        "the server's own wait is not spread"
+    );
+}
+
+#[test]
+fn a_rule_with_no_spread_waits_the_schedule_and_one_with_too_much_is_held_to_the_whole_wait() {
+    let rule = |spread_permille| Retries {
+        spread_permille,
+        ..Retries::default()
+    };
+    let wait = |spread_permille, seat: FixedJitter| {
+        next(
+            &http(503, None),
+            Tries::NONE,
+            Earlier::NoAnswer,
+            NOW,
+            &seat,
+            &rule(spread_permille),
+        )
+    };
+    assert_eq!(
+        wait(0, FixedJitter::highest()),
+        retry(1_000, 503),
+        "no spread, no move, whatever the seat draws"
+    );
+    assert_eq!(
+        wait(5_000, FixedJitter::lowest()),
+        retry(0, 503),
+        "a spread past 1000 is 1000: the lowest draw is no wait, never a negative one"
+    );
+    assert_eq!(
+        wait(5_000, FixedJitter::highest()),
+        retry(2_000, 503),
+        "and the highest is twice the schedule"
+    );
+}
+
+#[test]
+fn a_rule_with_no_waits_gives_up_at_once() {
+    let rule = Retries {
+        after: Vec::new(),
+        ..Retries::default()
+    };
+    assert_eq!(
+        next(
+            &http(429, None),
+            Tries::NONE,
+            Earlier::NoAnswer,
+            NOW,
+            &FixedJitter::middle(),
+            &rule
+        ),
+        exhausted(0),
+        "a host that wants no retries gets the named failure with none made"
+    );
+}

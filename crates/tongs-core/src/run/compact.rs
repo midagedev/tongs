@@ -39,7 +39,7 @@ pub(super) async fn drive(
     limit: Option<Tokens>,
     cancel: &CancellationToken,
 ) -> Result<RunEnd, RunError> {
-    let mut run = Run { state, ctx };
+    let mut run = Run::new(state, ctx);
     let ended = run.compaction(cut, limit, cancel).await;
     run.end(ended).await
 }
@@ -82,6 +82,9 @@ impl Run<'_, '_> {
                 Ok(cancelled(last))
             }
             Sending::Failed(error) => Err(RunError::SummaryFailed { said: said(&error) }),
+            Sending::GaveUp { error, why } => Err(RunError::SummaryFailed {
+                said: said(&RunError::gave_up(error, why)),
+            }),
             Sending::ContextFull(error) => Err(RunError::SummaryTooLong {
                 said: error.message,
             }),

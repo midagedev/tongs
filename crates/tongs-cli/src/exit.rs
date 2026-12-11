@@ -172,7 +172,7 @@ impl Exit {
             }
             Self::Output => "the output cannot be written (a closed pipe, a full disk)",
             Self::TryAgain => {
-                "the server failed for now (busy, loading, cut off), or the session is open elsewhere: run the same command again"
+                "the server failed for now (busy, loading, cut off) or limited its clients and the run's retries did not get past it, or the session is open elsewhere: run the same command again"
             }
             Self::Protocol => "the server sent bytes that are not an OpenAI chat stream",
             Self::NoPermission => "the server refused the key",

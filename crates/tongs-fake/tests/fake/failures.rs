@@ -8,8 +8,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tongs_fake::{
-    Answer, ErrorCode, ErrorObject, FakeError, FakeServer, Grid, Profile, Reply, ReuseModel,
-    StatusCode, Tokens,
+    Answer, ErrorCode, ErrorObject, FakeError, FakeServer, Grid, Profile, Reply, RetryAfter,
+    ReuseModel, StatusCode, Tokens,
 };
 
 use crate::support::{
@@ -249,13 +249,13 @@ async fn an_http_error_carries_its_type_code_message_and_retry_after() -> Res<()
         status: StatusCode::TOO_MANY_REQUESTS,
         error: ErrorObject::new("rate_limit_error", "slow down")
             .with_code(ErrorCode::Text("rate_limit_exceeded".to_owned())),
-        retry_after: Some(Duration::from_millis(1500)),
+        retry_after: Some(Duration::from_millis(1500).into()),
     };
     let unavailable = Reply::Error {
         status: StatusCode::SERVICE_UNAVAILABLE,
         error: ErrorObject::new("unavailable_error", "cache busy")
             .with_code(ErrorCode::Number(503)),
-        retry_after: Some(Duration::from_secs(3)),
+        retry_after: Some(Duration::from_secs(3).into()),
     };
     let server = start([
         rate_limited,
@@ -315,6 +315,32 @@ async fn an_http_error_carries_its_type_code_message_and_retry_after() -> Res<()
     Ok(server.shutdown().await?)
 }
 
+/// A `Retry-After` given as an instant is the HTTP-date in the preferred form, the one a server writes for it (RFC 9110,
+/// section 5.6.7): the same bytes a client's reader has to read back.
+#[tokio::test]
+async fn a_retry_after_given_as_an_instant_is_the_preferred_http_date() -> Res<()> {
+    let at = |seconds: u64| Reply::Error {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        error: ErrorObject::new("rate_limit_error", "wait"),
+        retry_after: Some(RetryAfter::Date(Duration::new(seconds, 999_000_000))),
+    };
+    let server = start([at(784_111_777), at(0), at(1_796_774_407)]).await?;
+    for (want, what) in [
+        ("Sun, 06 Nov 1994 08:49:37 GMT", "the RFC's own example"),
+        ("Thu, 01 Jan 1970 00:00:00 GMT", "the epoch"),
+        ("Wed, 09 Dec 2026 00:00:07 GMT", "a date of this decade"),
+    ] {
+        let answer = chat(server.addr(), &request(&[user("hi")])).await?;
+        assert_eq!(answer.status, 429, "{what}");
+        assert_eq!(
+            answer.header("retry-after"),
+            Some(want),
+            "{what}: whole seconds, the fraction cut"
+        );
+    }
+    Ok(server.shutdown().await?)
+}
+
 /// A `Retry-After` past what a header holds is a long wait and not an overflow in the connection's task (where a panic
 /// would be swallowed and the client would see a dropped connection).
 #[tokio::test]
@@ -322,7 +348,7 @@ async fn an_absurd_retry_after_is_saturated_not_an_overflow() -> Res<()> {
     let server = start([Reply::Error {
         status: StatusCode::TOO_MANY_REQUESTS,
         error: ErrorObject::new("rate_limit_error", "wait"),
-        retry_after: Some(Duration::MAX),
+        retry_after: Some(Duration::MAX.into()),
     }])
     .await?;
     let answer = chat(server.addr(), &request(&[user("hi")])).await?;

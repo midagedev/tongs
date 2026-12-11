@@ -4,12 +4,12 @@ use std::num::NonZeroU64;
 
 use serde_json::{Value, json};
 use tongs_core::engine::{CallId, ToolName};
-use tongs_core::events::{CallOutcome, Event, TurnEnd};
+use tongs_core::events::{CallOutcome, Event, Refusal, RetryCause, TurnEnd, Wait};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop;
 use tongs_core::tools::{Engine, Probe, Sandbox, SandboxChoice, SandboxState, Unavailable};
-use tongs_core::units::Tokens;
+use tongs_core::units::{Millis, Tokens};
 
 use super::{Bounds, Cause, Compaction, Ended, RESULT, Report, Sandboxing, exit_of};
 use crate::exit::Exit;
@@ -129,6 +129,57 @@ fn the_result_names_the_stop_the_exit_the_counts_and_every_bound() {
     assert_eq!(result["bounds"]["slip_limit"], 2);
     assert_eq!(result["compaction"], Value::Null);
     assert_eq!(result["error"], Value::Null);
+}
+
+fn retried(tally: &mut crate::headless::tally::Tally, attempt: u32, after_ms: u64) {
+    tally.see(&Event::Waiting {
+        wait: Wait::Retry {
+            attempt,
+            of: 5,
+            after: Millis::new(after_ms),
+            cause: RetryCause::Status(429),
+            why: Refusal::of(&"http: the server answered 429 — wait"),
+        },
+        since: tongs_core::units::UnixMillis::new(0),
+    });
+}
+
+#[test]
+fn retries_and_what_they_waited_are_in_the_result_and_in_the_summary_only_when_there_were_any() {
+    let mut tally = tally_with_one_refusal();
+    let none: Value = serde_json::from_str(&report(&tally).result_json()).unwrap();
+    assert_eq!(
+        (&none["retries"], &none["retry_wait_ms"]),
+        (&Value::from(0), &Value::from(0)),
+        "the keys are always there"
+    );
+    assert!(
+        !report(&tally).summary().contains("retries"),
+        "and the summary says nothing of a run that did not retry: {}",
+        report(&tally).summary()
+    );
+    retried(&mut tally, 1, 1_000);
+    retried(&mut tally, 2, 2_000);
+    let some: Value = serde_json::from_str(&report(&tally).result_json()).unwrap();
+    assert_eq!(
+        (&some["retries"], &some["retry_wait_ms"]),
+        (&Value::from(2), &Value::from(3_000))
+    );
+    assert!(
+        report(&tally)
+            .summary()
+            .contains(" · retries 2 (waited 3 s) · "),
+        "{}",
+        report(&tally).summary()
+    );
+    retried(&mut tally, 3, 500);
+    assert!(
+        report(&tally)
+            .summary()
+            .contains(" · retries 3 (waited 3.5 s) · "),
+        "a tenth of a second is shown, and no finer: {}",
+        report(&tally).summary()
+    );
 }
 
 #[test]

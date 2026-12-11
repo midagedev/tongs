@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use tongs_core::engine::{CallId, ToolName};
-use tongs_core::events::{CallOutcome, Event, TurnEnd};
+use tongs_core::events::{CallOutcome, Event, RetryCause, TurnEnd, Wait};
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::tools::Millis;
-use tongs_core::units::Tokens;
+use tongs_core::units::{Tokens, UnixMillis};
 
 use super::{Refusal, Tally};
 
@@ -134,4 +134,36 @@ fn a_count_no_request_reported_stays_unknown_and_is_never_zero() {
         (None, None, None)
     );
     assert_eq!(tally.last_prompt(), None);
+}
+
+#[test]
+fn each_retry_wait_is_counted_with_its_wait_and_no_other_wait_is() {
+    let mut tally = Tally::default();
+    let waiting = |wait| Event::Waiting {
+        wait,
+        since: UnixMillis::new(0),
+    };
+    let retry = |attempt, after| Wait::Retry {
+        attempt,
+        of: 5,
+        after: Millis::new(after),
+        cause: RetryCause::Connect,
+        why: tongs_core::events::Refusal::of(&"connect: no response — wait"),
+    };
+    assert_eq!((tally.retries(), tally.retry_wait()), (0, Millis::new(0)));
+    for event in [
+        waiting(Wait::Summary),
+        waiting(retry(1, 1_000)),
+        waiting(Wait::Tool {
+            call: CallId::new("c"),
+        }),
+        waiting(retry(2, 2_500)),
+    ] {
+        tally.see(&event);
+    }
+    assert_eq!(
+        (tally.retries(), tally.retry_wait()),
+        (2, Millis::new(3_500)),
+        "two retries, their waits summed; a request's or a tool's wait is not one"
+    );
 }

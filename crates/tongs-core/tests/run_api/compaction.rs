@@ -15,7 +15,9 @@ use tongs_core::outcome::Reused;
 use tongs_core::run::{RunEnd, RunError, Session, SessionSpec, Stop, UserInput};
 use tongs_core::units::Tokens;
 
-use super::support::{End, Rig, Step, drain, http, kinds, rig, server_error, wait_for, within};
+use super::support::{
+    End, Rig, Step, connect, drain, http, kinds, rig, server_error, wait_for, within,
+};
 
 fn typed(text: &str) -> UserInput {
     UserInput::typed(text)
@@ -285,6 +287,28 @@ async fn refused(step: Step) -> RunError {
     result
         .expect("the attempt was made")
         .expect_err("the compaction did not work")
+}
+
+#[tokio::test]
+async fn a_summary_request_the_server_asks_to_wait_too_long_for_is_named_and_changes_nothing() {
+    let error = refused(Step::refuse(http(429, "rate_limit_error", Some(61_000)))).await;
+    assert!(
+        matches!(
+            &error,
+            RunError::SummaryFailed { said }
+                if said.starts_with("rate_limited: ") && said.contains("it asked to wait 61 s")
+        ),
+        "the retry rule is the run's own, and a summary request gets it: {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_summary_request_to_a_server_that_was_never_there_fails_at_once() {
+    let error = refused(Step::refuse(connect())).await;
+    assert!(
+        matches!(&error, RunError::SummaryFailed { said } if said.starts_with("connect:")),
+        "no request of a compaction run was answered, so a lost connection is not waited for: {error:?}"
+    );
 }
 
 #[tokio::test]

@@ -10,13 +10,13 @@ use std::time::Duration;
 use tongs_core::clock::{Clock, FixedClock};
 use tongs_core::engine::openai::{ConnectError, Endpoint, IdentityError, OpenAi, OpenAiConfig};
 use tongs_core::engine::{
-    CancellationToken, Delta, Engine, EngineError, EngineId, ModelName, Sink,
+    CancellationToken, Delta, Engine, EngineError, EngineId, ModelName, RetryAfter, Sink,
 };
 use tongs_core::entry::{Entry, EntryBody, Folder, HeaderEntry, Origin, UserEntry, Why};
 use tongs_core::ids::{Ids, SeqIds};
 use tongs_core::outcome::Reused;
 use tongs_core::projection::Projection;
-use tongs_core::units::{Tokens, UnixMillis};
+use tongs_core::units::{Millis, Tokens, UnixMillis};
 use tongs_core::wire::{ChatRequest, RequestFields, WireProfile};
 use tongs_fake::{
     Answer as Scripted, CountsMode, ErrorCode, ErrorObject, FakeServer, ModelsRoute, Profile,
@@ -280,7 +280,7 @@ async fn every_failure_the_fake_scripts_becomes_its_engine_error() -> Res<()> {
                 status: StatusCode::TOO_MANY_REQUESTS,
                 error: ErrorObject::new("rate_limit_exceeded", "slow down")
                     .with_code(ErrorCode::Text("rate".to_owned())),
-                retry_after: Some(Duration::from_secs(2)),
+                retry_after: Some(Duration::from_secs(2).into()),
             },
             Reply::error(StatusCode::BAD_REQUEST, "no good"),
             Reply::cut(Scripted::text("Half of an answer that never finishes.")),
@@ -298,7 +298,7 @@ async fn every_failure_the_fake_scripts_becomes_its_engine_error() -> Res<()> {
     assert!(
         matches!(&rate, Err(EngineError::Http { status: 429, error, retry_after: Some(after) })
             if error.kind.as_deref() == Some("rate_limit_exceeded") && error.code.as_deref() == Some("rate")
-                && error.message == "slow down" && after.get() == 2000),
+                && error.message == "slow down" && *after == RetryAfter::Delay(Millis::new(2000))),
         "{rate:?}"
     );
     let (_, bad) = turn(&engine, &asked).await;

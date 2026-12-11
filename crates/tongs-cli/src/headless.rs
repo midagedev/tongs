@@ -45,7 +45,7 @@ use tokio::time::{Instant, sleep_until};
 use tongs_core::engine::openai::{OpenAi, OpenAiConfig};
 use tongs_core::engine::{CancellationToken, Engine, EngineId};
 use tongs_core::entry::EngineEntry;
-use tongs_core::events::{Event, EventStream};
+use tongs_core::events::{Event, EventStream, Wait};
 use tongs_core::run::{Harness, Limits, RunEnd, RunError, Session, Stop, UserInput};
 use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
@@ -367,6 +367,22 @@ impl Sink<'_> {
 
     /// The row of the tool call `event` ends, if it ends one, from the chat's mapping and the chat's row text.
     fn rows(&mut self, event: &Event, refusal: Option<Refusal>) -> Result<(), PlayError> {
+        // A retry's wait is not a tool call's row, and a person watching must not think the run hung: the chat's own words.
+        if let Event::Waiting {
+            wait:
+                Wait::Retry {
+                    attempt,
+                    of,
+                    after,
+                    cause,
+                    ..
+                },
+            ..
+        } = event
+        {
+            let why = chat::retry_why(*cause);
+            return self.stderr_line(&tongs_tui::retry_words(why, *attempt, *of, after.get()));
+        }
         // The mapping reads the file a write would change, for the card of an approval; nobody is shown a card here.
         if matches!(event, Event::ApprovalRequested { .. }) {
             return Ok(());

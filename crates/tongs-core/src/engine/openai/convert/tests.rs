@@ -4,7 +4,7 @@
 
 use super::{answer, completion, error};
 use crate::engine::openai as wire;
-use crate::engine::{self, Delta, EngineError, Sink as _};
+use crate::engine::{self, Delta, EngineError, RetryAfter, Sink as _};
 use crate::outcome::{Reused, Usage};
 use crate::units::{Millis, Tokens};
 
@@ -77,7 +77,7 @@ fn every_wire_error() -> Vec<wire::OpenAiError> {
         wire::OpenAiError::Http {
             status: 429,
             error: server_error(),
-            retry_after: Some(wire::Millis::new(1500)),
+            retry_after: Some(wire::RetryAfter::Delay(wire::Millis::new(1500))),
         },
         wire::OpenAiError::StreamError {
             error: server_error(),
@@ -151,7 +151,7 @@ fn the_fields_of_each_error_arrive_as_they_were() {
     );
     assert!(
         matches!(&mapped[1], EngineError::Http { status: 429, error, retry_after: Some(after) }
-            if *error == engine_server_error() && *after == Millis::new(1500)),
+            if *error == engine_server_error() && *after == RetryAfter::Delay(Millis::new(1500))),
         "{:?}",
         mapped[1]
     );

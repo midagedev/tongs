@@ -5,10 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use tongs_core::events::{CallOutcome, Event};
+use tongs_core::events::{CallOutcome, Event, Wait};
 use tongs_core::outcome::{Reused, Usage};
 use tongs_core::tools::Bar;
-use tongs_core::units::Tokens;
+use tongs_core::units::{Millis, Tokens};
 
 use super::changed::{Changed, Ledger};
 use super::unattended::NEEDS_APPROVAL;
@@ -98,6 +98,11 @@ pub(crate) struct Tally {
     text: String,
     /// What the run's calls did to the work folder.
     calls_changed: Ledger,
+    /// How many times a refused request was sent again (design §6.3): the retries the run began.
+    retries: u32,
+    /// The waits those retries were given, summed. A wait cut short by a signal or `--timeout` counts whole: the events
+    /// say when a wait began, not when it ended.
+    retry_wait: Millis,
 }
 
 impl Tally {
@@ -120,6 +125,13 @@ impl Tally {
             }
             Event::Compacted { usage, .. } => self.usage(usage),
             Event::CallFinished { .. } => self.calls = self.calls.saturating_add(1),
+            Event::Waiting {
+                wait: Wait::Retry { after, .. },
+                ..
+            } => {
+                self.retries = self.retries.saturating_add(1);
+                self.retry_wait = Millis::new(self.retry_wait.get().saturating_add(after.get()));
+            }
             Event::RunStarted { .. }
             | Event::Noted { .. }
             | Event::Waiting { .. }
@@ -202,6 +214,16 @@ impl Tally {
     /// The text of the last model turn.
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    /// How many retries the run began.
+    pub(crate) const fn retries(&self) -> u32 {
+        self.retries
+    }
+
+    /// The waits of those retries, summed.
+    pub(crate) const fn retry_wait(&self) -> Millis {
+        self.retry_wait
     }
 
     /// What the run changed in the work folder so far ([`Changed`]).

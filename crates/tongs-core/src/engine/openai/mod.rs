@@ -2,9 +2,9 @@
 //! decoder of chat chunks into typed deltas, and the errors of design §4.1 with the retry class design §6.3 gives each.
 //!
 //! This is the adapter's layer. Its types (`Delta`, `Sink`, `Answer`, `Call`, `Completion`, `Reused`, `ServerError`,
-//! `Tokens`, `Millis`, and [`OpenAiError`] for `EngineError`) carry design §4.1's names so the adapter that maps them onto
-//! the core's `Engine`, `Sink` and `EngineError` does so mechanically. The request body is built elsewhere and arrives as
-//! bytes; nothing here serialises a message (R22, R24).
+//! `Tokens`, `Millis`, `UnixMillis`, `RetryAfter`, and [`OpenAiError`] for `EngineError`) carry design §4.1's names so
+//! the adapter that maps them onto the core's `Engine`, `Sink` and `EngineError` does so mechanically. The request body
+//! is built elsewhere and arrives as bytes; nothing here serialises a message (R22, R24).
 //!
 //! ```text
 //!   caller ── body bytes ──▶ Transport::chat ──▶ ChatStream::read(sink) ──▶ Completion
@@ -44,6 +44,7 @@ mod chunk;
 mod convert;
 mod endpoint;
 mod error;
+mod http_date;
 mod identity;
 mod props;
 mod sse;
@@ -55,11 +56,11 @@ mod units;
 pub use adapter::{ConnectError, NoList, OpenAi, OpenAiConfig};
 pub use answer::{Answer, Call, Completion, Delta, Reused, Sink};
 pub use endpoint::{Bearer, Endpoint, SetupError};
-pub use error::{OpenAiError, Retry, ServerError};
+pub use error::{OpenAiError, Retry, RetryAfter, ServerError};
 pub use identity::IdentityError;
 pub use stream::ChatStream;
 pub use transport::{Timeouts, Transport};
-pub use units::{Millis, Tokens};
+pub use units::{Millis, Tokens, UnixMillis};
 
 #[cfg(test)]
 mod tests;

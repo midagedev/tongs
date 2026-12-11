@@ -310,7 +310,7 @@ pub enum Reused { Reported { prompt: Tokens, cached: Tokens }, NotReported }
 pub struct ServerError { pub kind: Option<String>, pub code: Option<String>, pub message: String }
 pub enum EngineError {
     Connect { url: String, detail: String },                                // no response at all
-    Http { status: u16, error: ServerError, retry_after: Option<Millis> }, // refused before the stream
+    Http { status: u16, error: ServerError, retry_after: Option<RetryAfter> }, // refused before the stream
     StreamError { error: ServerError, partial: Answer }, // an `error` event after the stream began; no `[DONE]`
     StreamCut { partial: Answer },                       // the body ended with neither a finish nor `[DONE]`
     FirstTokenTimeout { waited: Millis },
@@ -350,7 +350,8 @@ tokio's clock, which a test pauses. Counts are R7's newtypes (`Tokens`, `Bytes`,
 (§5.3).
 
 **Reading the answer.** A status other than 200 is `Http`, with the body's `error` object (else `Malformed`) and
-`Retry-After` in seconds. A 200 stream is read event by event: `choices[0].delta` pieces go to the sink as they arrive;
+`Retry-After` as the server wrote it: `RetryAfter::Delay` for seconds, `RetryAfter::At` for an HTTP-date in the preferred form
+(`Sun, 06 Nov 1994 08:49:37 GMT`; the two obsolete forms are no hint), so the adapter reads no clock. A 200 stream is read event by event: `choices[0].delta` pieces go to the sink as they arrive;
 `finish_reason` is kept; `usage` gives `Reported` from `prompt_tokens` and `prompt_tokens_details.cached_tokens`
 (bloomery `crates/serve/src/api.rs:6081-6092`); without `usage`, the last chunk's `timings` gives prompt =
 `prompt_n + cache_n` and cached = `cache_n` (`crates/serve/src/genloop.rs:298-313`; llama-server the same [r: the
@@ -616,7 +617,8 @@ each row from the fields named; the baseline classifier knows every row but the 
 
 | failure | read from | what tongs does | from |
 |---|---|---|---|
-| `Connect`; `Http` 502–504, or 503 with `Retry-After` | status, `Retry-After` | up to 2 retries after 1 s and 4 s, or after `Retry-After` capped at 30 s [design values]; each a `retry` event | M2a |
+| `Http` 429, 502, 503, 504 or 529 before any stream; `Connect` after an earlier request of the run was answered | status, `Retry-After` | up to 5 retries after 1, 2, 4, 8 and 16 s, each moved up to ±20 % by the run's jitter seat, or after `Retry-After` (seconds or a date; waited as written, not spread) when it is at most 60 s; one over 60 s is not waited and the run ends naming how long the server asked [design values, 2026-12-12]; each wait a `retry` event; the retried request is byte for byte the first and no attempt is journaled; retries exhausted: `rate_limited` (429, 529) or `engine_unavailable` (the rest), exit 75, the server's message quoted; the `--timeout` counts the waits and a signal or Esc ends one at once | M2a |
+| `Connect` with no earlier request of the run answered | — | the run fails at once (`connect`, exit 69): a server that was never there is not waited for | M2a |
 | `StreamCut`; `StreamError` (not the last row) | `error.type`, `code`, `message` as sent | a `partial` entry; the run fails naming them; the host may `resume_run` (an exact repeat, a prefix hit) | M0 |
 | `FirstTokenTimeout` | — | the limit is 30 s + the predicted re-read ÷ the slowest prefill rate recorded for the EngineId [design values]; any fixed limit under 78 s fails a cold 32k prompt on an M5 (77.7 s [r]); with no rate recorded the run sets no limit and the transport's ceiling (600 s to the first body byte [design value]) stands, the wait shown and cancellable | M2a |
 | context full: `Http` 400, `type` `exceed_context_size_error` (`docs/serving.md:1507`) | `type` | predicted and compacted first; refused anyway, one more compaction, then `ContextFull` | M2b (M0: `ContextFull`) |
@@ -993,7 +995,7 @@ no global state, reads no environment variable and takes every path from the hos
   | 70 | `internal` | tongs failed inside: a defect |
   | 73 | `cant_create` | the state directory or the starter config file cannot be written |
   | 74 | `output` | the output cannot be written |
-  | 75 | `try_again` | the server failed for now, or the session is open elsewhere |
+  | 75 | `try_again` | the server failed for now or limited its clients and the run's retries did not get past it, or the session is open elsewhere |
   | 76 | `protocol` | the server sent bytes that are not an OpenAI chat stream |
   | 77 | `no_permission` | the server refused the key |
   | 78 | `config` | a setting does not fit: state directory, key, model, config or project file, terminal, the engine a saved session last ran on |
@@ -1109,7 +1111,7 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   `loop_overhead.rs` and `tree_overhead.rs` and the SSE decoder's one-byte-chunk test, each named `…inside_the_budget`).
   The CI workflow has no step for it: a wall budget does not gate, since a time is what a machine did on one run.
 - **Every wait has an event**: `request_sent { reread_estimate, first_token_limit }`, then `first_token`; `retry { why,
-  attempt, after }`; `approval_needed { plan }`; `call_started`, `call_progress { elapsed, output_bytes }` each second
+  attempt, of, after, cause }`; `approval_needed { plan }`; `call_started`, `call_progress { elapsed, output_bytes }` each second
   [design value], `call_finished`; `break { why, reread_estimate }` before a compaction; `restoring { tokens }` (M3).
 - **Every refusal has a name and a next step**: an error's `Display` is `<name>: <what> — <next step>`, printed by the
   CLI as is and sent by ACP as the error's message. `locked`: close the session in the other client, which

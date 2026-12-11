@@ -13,6 +13,7 @@ use super::compact;
 use super::error::{RunError, SessionError};
 use super::harness::{Limits, ToolSeat};
 use super::input::{RunEnd, UserInput};
+use super::jitter::Jitter;
 use super::price::{self, Cached, Price};
 use super::requests::Requests;
 use super::timer::Timer;
@@ -61,6 +62,8 @@ pub(crate) struct Seats {
     pub(crate) clock: Arc<dyn Clock>,
     /// Where the run waits.
     pub(crate) timer: Arc<dyn Timer>,
+    /// Where a retry's wait is spread from.
+    pub(crate) jitter: Arc<dyn Jitter>,
     /// The engines, which [`super::Harness::adopt`] adds to while sessions are open.
     pub(crate) engines: std::sync::RwLock<Engines>,
     /// Where engines' facts are kept, when anywhere.

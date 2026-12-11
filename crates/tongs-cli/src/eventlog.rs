@@ -35,7 +35,7 @@ pub(crate) const EVENTS: [(&str, &str); 25] = [
     ("turn_started", "turn (counted from 1 in the run)"),
     (
         "waiting",
-        "since (ms since the epoch), wait: {kind: request_sent, reread_estimate, first_token_limit_ms} or {kind: summary} or {kind: retry, attempt, after_ms, why} or {kind: approval, call} or {kind: tool, call}",
+        "since (ms since the epoch), wait: {kind: request_sent, reread_estimate, first_token_limit_ms} or {kind: summary} or {kind: retry, attempt, of, after_ms, status (the HTTP status, null for no response), why} or {kind: approval, call} or {kind: tool, call}",
     ),
     ("first_token", "waited_ms"),
     ("text_delta", "text"),
@@ -136,12 +136,16 @@ fn wait_json(wait: &Wait) -> Value {
         }),
         Wait::Retry {
             attempt,
+            of,
             after,
+            cause,
             why,
         } => json!({
             "kind": "retry",
             "attempt": attempt,
+            "of": of,
             "after_ms": after.get(),
+            "status": cause.status(),
             "why": why.text(),
         }),
         Wait::Summary => json!({"kind": "summary"}),

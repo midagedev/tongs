@@ -8,7 +8,9 @@ use serde_json::{Value, json as literal};
 use tongs_core::compaction::Kept;
 use tongs_core::engine::{CallId, EngineId, ModelName, ToolName};
 use tongs_core::entry::{Capability, Ended, ErrorName, HeadName, NoteKind, ToolResult};
-use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, Refusal, RunStart, TurnEnd, Wait};
+use tongs_core::events::{
+    ApprovalAnswer, CallOutcome, Event, Refusal, RetryCause, RunStart, TurnEnd, Wait,
+};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::image::{BlobHash, ImageMedia, ImageRef, Unavailability};
 use tongs_core::journal::RepairedCall;
@@ -469,7 +471,9 @@ fn every_wait_names_what_is_waited_for() {
     let call = || CallId::new("c1");
     let retry = Wait::Retry {
         attempt: 1,
+        of: 5,
         after: Millis::new(250),
+        cause: RetryCause::Status(503),
         why: Refusal::of(&"http_503: the server is busy — try again"),
     };
     let waits = [
@@ -499,6 +503,35 @@ fn every_wait_names_what_is_waited_for() {
         approval["wait"],
         literal!({"kind": "approval", "call": "c1"}),
         "the call the wait is for"
+    );
+}
+
+#[test]
+fn a_retry_wait_says_which_retry_of_how_many_after_how_long_and_what_refused() {
+    let wait = |cause| {
+        json(&Event::Waiting {
+            wait: Wait::Retry {
+                attempt: 2,
+                of: 5,
+                after: Millis::new(2_000),
+                cause,
+                why: Refusal::of(&"http: the server answered 429 — wait"),
+            },
+            since: UnixMillis::new(7),
+        })
+    };
+    assert_eq!(
+        wait(RetryCause::Status(429))["wait"],
+        literal!({
+            "kind": "retry", "attempt": 2, "of": 5, "after_ms": 2_000, "status": 429,
+            "why": "http: the server answered 429 — wait"
+        }),
+        "a status refused the attempt: the retry's number, the rule's count, the wait and the status"
+    );
+    assert_eq!(
+        wait(RetryCause::Connect)["wait"]["status"],
+        Value::Null,
+        "no answer has no status, and the line says null and not 0"
     );
 }
 

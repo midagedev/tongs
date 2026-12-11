@@ -427,6 +427,9 @@ fn of_engine(error: &EngineError) -> Exit {
 fn of_run(error: &RunError) -> Exit {
     match error {
         RunError::Engine(error) | RunError::EngineWithImages { error, .. } => of_engine(error),
+        // The server limited its clients or failed for now, and the retries a run makes did not get past it: it may be
+        // back soon, so the same command run again may work (a server that never answered is `connect`, 69, at once).
+        RunError::RateLimited { .. } | RunError::EngineUnavailable { .. } => Exit::TryAgain,
         // The chat, and `tongs run PROMPT`, put a session on their engine before a request, and a journal that cannot say
         // so is the journal's failure; `tongs run -p` and `--script` never do it.
         RunError::Journal(_) | RunError::EngineNotRecorded { .. } => Exit::CantCreate,

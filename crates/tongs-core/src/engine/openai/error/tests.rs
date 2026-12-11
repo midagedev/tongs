@@ -10,7 +10,7 @@ fn http(status: u16, kind: Option<&str>, message: &str, retry_after: Option<u64>
             code: None,
             message: message.to_owned(),
         },
-        retry_after: retry_after.map(Millis::new),
+        retry_after: retry_after.map(|ms| RetryAfter::Delay(Millis::new(ms))),
     }
 }
 
@@ -198,7 +198,7 @@ fn each_http_failure_has_the_class_design_6_3_gives_it() {
             "503 with Retry-After carries the delay",
             http(503, None, "", Some(7000)),
             Retry::Transient {
-                retry_after: Some(Millis::new(7000)),
+                retry_after: Some(RetryAfter::Delay(Millis::new(7000))),
             },
         ),
         (
@@ -213,10 +213,21 @@ fn each_http_failure_has_the_class_design_6_3_gives_it() {
         ),
         ("501", http(501, None, "", None), Retry::Final),
         ("401", http(401, None, "", None), Retry::Final),
+        // RE-PIN 2026-12-12: 429 was `Final` under the name "429 is not in the table": design §6.3 listed no rate limit,
+        // and a run that met one ended at once (a hosted service's burst of 429s ended
+        // a run at 0.5 s with exit 75). The class is `Transient` now, with the server's delay. FAIL-first: before the
+        // change this row read `Retry::Final`.
         (
-            "429 is not in the table",
+            "429 is transient and carries the delay",
             http(429, None, "", Some(1000)),
-            Retry::Final,
+            Retry::Transient {
+                retry_after: Some(RetryAfter::Delay(Millis::new(1000))),
+            },
+        ),
+        (
+            "529 is transient: an overloaded server",
+            http(529, None, "", None),
+            Retry::Transient { retry_after: None },
         ),
         (
             "400 context full",

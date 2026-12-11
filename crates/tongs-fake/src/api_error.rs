@@ -1,13 +1,12 @@
 //! The error answers: an HTTP refusal and the JSON error object, written in the shape of the dialect that serves it.
 
-use std::time::Duration;
-
 use bytes::Bytes;
 use hyper::StatusCode;
+use hyper::header::InvalidHeaderValue;
 use serde::Serialize;
 
 use crate::dialect::ParamField;
-use crate::script::{ErrorCode, ErrorObject};
+use crate::script::{ErrorCode, ErrorObject, RetryAfter};
 
 /// An error answer: the status and the `{"error": {...}}` body it carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,7 +16,7 @@ pub(crate) struct ApiError {
     /// The `Allow` header of a 405.
     pub(crate) allow: Option<&'static str>,
     /// The `Retry-After` header of a scripted refusal.
-    pub(crate) retry_after: Option<Duration>,
+    pub(crate) retry_after: Option<RetryAfter>,
 }
 
 impl ApiError {
@@ -94,11 +93,22 @@ impl ApiError {
         )
     }
 
+    /// 500: a scripted header is not a value a header holds.
+    pub(crate) fn bad_header(source: &InvalidHeaderValue) -> Self {
+        let message = format!("the fake could not write a scripted header: {source}");
+        Self::named(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "tongs_fake_error",
+            ErrorCode::Text("bad_header".to_owned()),
+            message,
+        )
+    }
+
     /// The error a script asked for.
     pub(crate) fn scripted(
         status: StatusCode,
         error: ErrorObject,
-        retry_after: Option<Duration>,
+        retry_after: Option<RetryAfter>,
     ) -> Self {
         Self {
             status,

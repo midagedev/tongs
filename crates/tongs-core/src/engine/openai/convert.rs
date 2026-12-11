@@ -4,10 +4,10 @@
 
 use crate::engine::openai as wire;
 use crate::engine::{
-    Answer, Call, CallId, Completion, Delta, EngineError, ServerError, Sink, ToolName,
+    Answer, Call, CallId, Completion, Delta, EngineError, RetryAfter, ServerError, Sink, ToolName,
 };
 use crate::outcome::{Reused, Usage};
-use crate::units::{Millis, Tokens};
+use crate::units::{Millis, Tokens, UnixMillis};
 
 /// A finished answer with its counts.
 pub(super) fn completion(done: wire::Completion) -> Completion {
@@ -54,6 +54,14 @@ fn millis(span: wire::Millis) -> Millis {
     Millis::new(span.get())
 }
 
+/// A `Retry-After` in the form the server wrote it.
+fn retry_hint(hint: wire::RetryAfter) -> RetryAfter {
+    match hint {
+        wire::RetryAfter::Delay(delay) => RetryAfter::Delay(millis(delay)),
+        wire::RetryAfter::At(instant) => RetryAfter::At(UnixMillis::new(instant.get())),
+    }
+}
+
 fn server_error(error: wire::ServerError) -> ServerError {
     ServerError {
         kind: error.kind,
@@ -76,7 +84,7 @@ pub(super) fn error(failure: wire::OpenAiError) -> EngineError {
         } => EngineError::Http {
             status,
             error: server_error(error),
-            retry_after: retry_after.map(millis),
+            retry_after: retry_after.map(retry_hint),
         },
         wire::OpenAiError::StreamError { error, partial } => EngineError::StreamError {
             error: server_error(error),

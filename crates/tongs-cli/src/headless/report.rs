@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tongs_core::ids::SessionId;
 use tongs_core::run::Stop;
 use tongs_core::tools::{SandboxState, Unavailable};
+use tongs_core::units::Millis;
 
 use super::tally::{Refusal, Sum, Tally};
 use crate::exit::Exit;
@@ -69,7 +70,7 @@ pub(crate) fn exit_of(cause: Option<Cause>, whole: &Result<(), Incomplete>, refu
 
 /// The keys of the `result` object `--json` ends with and what each holds: `tongs run --help` prints them, and a test holds
 /// the table to the object [`Report::result_json`] writes, so the help cannot say what the object does not.
-pub(crate) const RESULT: [(&str, &str); 17] = [
+pub(crate) const RESULT: [(&str, &str); 19] = [
     ("event", "always `result`"),
     (
         "stop",
@@ -94,6 +95,14 @@ pub(crate) const RESULT: [(&str, &str); 17] = [
         "prompt, cached and completion, summed over the requests that reported them, null where none did",
     ),
     ("cache", "how many requests each cache verdict named got"),
+    (
+        "retries",
+        "how many times a refused request (429, 502, 503, 504, 529, or a lost connection after an answer) was sent again; 0 when none",
+    ),
+    (
+        "retry_wait_ms",
+        "the waits those retries were given, summed in milliseconds (a wait cut short by a signal or --timeout counts whole)",
+    ),
     (
         "bounds",
         "max_turns, timeout_seconds (null when not given), repeat_limit, slip_limit",
@@ -249,6 +258,8 @@ impl Report<'_> {
                 "completion": tally.completion().get(),
             },
             "cache": cache,
+            "retries": tally.retries(),
+            "retry_wait_ms": tally.retry_wait().get(),
             "bounds": {
                 "max_turns": self.bounds.max_turns,
                 "timeout_seconds": self.bounds.timeout.map(NonZeroU64::get),
@@ -323,10 +334,27 @@ impl Report<'_> {
         } else {
             format!("cache {}", verdicts.join(", "))
         });
+        if tally.retries() > 0 {
+            parts.push(format!(
+                "retries {} (waited {})",
+                tally.retries(),
+                seconds(tally.retry_wait())
+            ));
+        }
         if let Some(id) = self.session {
             parts.push(format!("session {id}"));
         }
         parts.join(" · ")
+    }
+}
+
+/// `31 s`, `2.5 s`: the waits' sum in seconds, to a tenth, as the summary line says it.
+fn seconds(wait: Millis) -> String {
+    let tenths = wait.get() / 100;
+    if tenths.is_multiple_of(10) {
+        format!("{} s", tenths / 10)
+    } else {
+        format!("{}.{} s", tenths / 10, tenths % 10)
     }
 }
 

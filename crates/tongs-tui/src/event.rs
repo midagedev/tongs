@@ -46,14 +46,44 @@ pub enum WaitKind {
         /// The tool's name.
         name: String,
     },
-    /// A request failed and is being tried again.
+    /// A request failed and is being tried again: the status row says `<why> · retry <attempt> of <of> in <after>`.
     Retry {
-        /// The attempt about to be made, counted from 2.
+        /// The retry about to be made, counted from 1.
         attempt: u32,
+        /// How many retries a request gets.
+        of: u32,
+        /// How long the retry waits before it goes, in milliseconds.
+        after_ms: u64,
+        /// What refused the attempt.
+        why: RetryWhy,
     },
     /// The engine is asked for a summary of the conversation (`/compact`, or the automatic one): the answer does not
     /// stream, so this is the whole wait.
     Summary,
+}
+
+/// What refused the attempt a retry follows, in the words the status row and `tongs run` show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryWhy {
+    /// The server limits its clients (429, 529).
+    RateLimited,
+    /// The server failed for now (502, 503, 504).
+    Unavailable,
+    /// The connection was refused or reset: no answer at all.
+    NoAnswer,
+}
+
+impl RetryWhy {
+    /// The words for it.
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::RateLimited => "rate limited",
+            Self::Unavailable => "server unavailable",
+            Self::NoAnswer => "no answer",
+        }
+    }
 }
 
 /// How a turn's reuse compares with what the cache policy predicted (design §4.3), in the words the UI shows.

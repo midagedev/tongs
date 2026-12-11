@@ -61,6 +61,15 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 - Any server with an OpenAI-compatible `/v1/chat/completions` endpoint (`--endpoint`, or an engine in the config file),
   local or hosted over `https`. A hosted API's key is the environment variable `--key-env` or `key_env` names; the key is
   never a flag and never in the file.
+- A request that is answered before any output with `429`, `529`, `502`, `503` or `504` is waited out and sent again, up
+  to five times after 1, 2, 4, 8 and 16 seconds (each moved up to 20 % either way), or after the server's `Retry-After`
+  (seconds or a date) when it is 60 seconds or less. A lost connection is retried the same way once the run has been
+  answered; nothing is retried once any of the answer has arrived. The retried request is byte for byte the first, and a
+  refused attempt writes nothing to the journal. Each wait is shown (`rate limited · retry 2 of 5 in 4s` in the chat's
+  status row, one line on stderr in `tongs run`, a `retry` wait in `--json`, with `retries` and `retry_wait_ms` in its
+  `result`); `--timeout` counts the waits, and Esc, Ctrl-C or a signal ends one at once. When the retries run out the
+  run ends `rate_limited` or `engine_unavailable` (exit 75) with the server's own message; a `Retry-After` over 60
+  seconds is not waited for, and the run says how long the server asked.
 - Where the server declares it (`/props`), the context window is read from it.
 - `--reuse` and `--exclusive` state the server's reuse rule, which backs the floor and the verdict of each request
   (`met`, `missed`, `displaced`, `unknown`, `no_floor`, `not_reported`).

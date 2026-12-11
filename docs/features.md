@@ -6,7 +6,7 @@ behaviour, and a few cells could not be verified from the pages read. This table
 `yes` in the commit that builds it.
 
 Size: S is a day or less, M a few days, L a project. A `-` in the "of seven" column is a feature the first survey did not
-list: its row was added when it was built (the system text, the notes and the last turn, 2026-12-12), and no count is
+list: its row was added when it was built (the system text, the notes, the last turn and the retries, 2026-12-12), and no count is
 written for it.
 
 | feature | what it is | of seven | tongs | size |
@@ -16,6 +16,7 @@ written for it.
 | Built-in system text | a default instruction text for the model, which a person can read, replace or switch off | - | yes (a new session's header carries a built-in text, one for a session with tools and a shorter one for none; `tongs config --system` prints it; `--system` or the config key `system` is `default`, `none` or the path of a file, at most 16 KiB, that replaces it; a bad file is refused by name before any request) | - |
 | Context notes | tell the model what is true only now (the work folder, the platform, the date, whether anyone can answer) without touching the cached prefix | - | yes (a `note` entry written before the message of the run that needs it: `place` once per session, `unattended` and `attended` when the attention changes, `limit` at the last turn; the date is UTC, from arithmetic with no dependency; the chat shows each as a dim row, `--json` as a `noted` event) | - |
 | Last turn at the turn limit | a run that reaches its cap ends with an answer, not a cut | - | yes (default 100 turns, `--max-turns N`; at the limit the pending calls run, a note says so and one more request asks for what is done, what is not and the next step, with no call allowed; the answer is the run's last message and the exit is 79) | - |
+| Retry on rate limits | wait out a hosted service's `429` or a busy server and send the request again, visibly | - | yes (a request refused before any output with 429, 529, 502, 503 or 504, or a lost connection once the run was answered, is sent again up to five times after 1, 2, 4, 8 and 16 s moved up to 20 % either way, or after `Retry-After`, seconds or a date, up to 60 s; the status row says `rate limited · retry 2 of 5 in 4s`, `tongs run` writes one stderr line and `--json` a `retry` wait with `retries` and `retry_wait_ms` in its result; the request is byte for byte the first and nothing is journaled for a refused attempt; `--timeout` counts the waits and Esc ends one; the retries gone, `rate_limited` or `engine_unavailable`, exit 75) | - |
 | Switch model mid-session | change model without leaving the chat | 7 | yes (`/model NAME` moves the session to another engine of the config file between turns; a reopened session continues on it) | - |
 | Compaction | summarize old history to free context | 7 | yes (`/compact`, also after `context_full`, where it keeps the unfinished last turn whole; and by itself between turns when the engine's context window is known (`context` in the config file, else what the server declares at `/props`); the status line shows the last prompt's count; `tongs run PROMPT` compacts by the same policy after a whole answer, with a `context` in the config file; not in `tongs run -p` or `--script`) | - |
 | Resume a session | reopen an earlier session | 7 | yes (a session belongs to the folder it was started in; `--here` opens another's) | - |
@@ -78,4 +79,4 @@ written for it.
 | Repo map | compact map of the repo in the prompt | 1 | no | L |
 | Auto-commit | commit after each edit | 1 | no | M |
 
-66 rows: 30 yes, 11 partial, 0 in progress, 25 no.
+67 rows: 31 yes, 11 partial, 0 in progress, 25 no.

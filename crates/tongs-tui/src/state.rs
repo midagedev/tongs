@@ -1746,8 +1746,8 @@ mod tests {
     use super::*;
     use crate::buffer::Buffer;
     use crate::event::{
-        Ask, LeftOut, MoveKind, NodeId, Price, SessionCard, SessionId, TreeNode, TreeSnapshot,
-        WaitKind,
+        Ask, LeftOut, MoveKind, NodeId, Price, RetryWhy, SessionCard, SessionId, TreeNode,
+        TreeSnapshot, WaitKind,
     };
     use crate::msg::{Decision, Mods};
     use crate::testutil::Lcg;
@@ -2240,6 +2240,32 @@ mod tests {
             reduce(&mut s, Msg::Key(Key::ctrl('c'))),
             [Effect::Interrupt],
             "so does control-c, which does not leave while a turn runs"
+        );
+    }
+
+    #[test]
+    fn a_retry_wait_is_one_row_that_says_why_which_retry_and_in_how_long() {
+        let mut s = state(80, 12);
+        type_text(&mut s, "go");
+        enter(&mut s);
+        at(&mut s, 2_400);
+        event(
+            &mut s,
+            UiEvent::Wait {
+                kind: WaitKind::Retry {
+                    attempt: 2,
+                    of: 5,
+                    after_ms: 4_000,
+                    why: RetryWhy::RateLimited,
+                },
+                since: Mono(0),
+            },
+        );
+        let (rows, _) = screen(&s);
+        assert!(
+            rows.iter()
+                .any(|r| r.contains(" waiting: rate limited · retry 2 of 5 in 4s (2s) ───")),
+            "the row the person reads while the run waits: {rows:?}"
         );
     }
 
@@ -2866,7 +2892,12 @@ mod tests {
         event(
             &mut s,
             UiEvent::Wait {
-                kind: WaitKind::Retry { attempt: 2 },
+                kind: WaitKind::Retry {
+                    attempt: 2,
+                    of: 5,
+                    after_ms: 2_000,
+                    why: RetryWhy::RateLimited,
+                },
                 since: Mono(0),
             },
         );

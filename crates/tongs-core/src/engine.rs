@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::BoxFuture;
 use crate::outcome::Usage;
 use crate::sight::Declared;
-use crate::units::Millis;
+use crate::units::{Millis, UnixMillis};
 use crate::wire::ChatRequest;
 
 /// The run's cancellation: tokio-util's token (design §4.1), named here so a host and an adapter import one type.
@@ -206,8 +206,8 @@ pub enum EngineError {
         status: u16,
         /// The body's `error` object, as sent.
         error: ServerError,
-        /// `Retry-After`, when the server sent one.
-        retry_after: Option<Millis>,
+        /// `Retry-After`, when the server sent one in a form that is read.
+        retry_after: Option<RetryAfter>,
     },
     /// An `error` event after the stream began; no `[DONE]` follows it.
     #[error(
@@ -259,7 +259,7 @@ pub enum EngineError {
 }
 
 /// ` (type `t`)` when the error names a type, else nothing: the `Display` of an engine error shows the type it sent.
-fn kind_suffix(error: &ServerError) -> String {
+pub(crate) fn kind_suffix(error: &ServerError) -> String {
     error
         .kind
         .as_ref()
@@ -278,6 +278,16 @@ impl EngineError {
             Self::Connect { .. } | Self::Http { .. } | Self::FirstTokenTimeout { .. } => None,
         }
     }
+}
+
+/// A server's `Retry-After`, as the header gave it: kept in the form it came in (R24), so the run, which holds the clock
+/// seat, decides what to wait. An engine that sends neither form has no hint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetryAfter {
+    /// A delay: `Retry-After: 120` is 120 seconds, here as milliseconds.
+    Delay(Millis),
+    /// A date: the instant an HTTP-date names. It is a wait only against a clock, which the run reads.
+    At(UnixMillis),
 }
 
 /// What serves requests: an adapter for one server (design §4.1). An adapter keeps no session state and journals

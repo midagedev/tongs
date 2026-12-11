@@ -10,7 +10,7 @@ use crate::body::{ScriptedBody, Segment};
 use crate::dialect::Dialect;
 use crate::held::Progress;
 use crate::request::ChatRequest;
-use crate::script::ErrorObject;
+use crate::script::{ErrorObject, RetryAfter};
 use crate::state::Tap;
 use crate::wire::{self, Meta};
 
@@ -130,6 +130,11 @@ pub(crate) fn error_response(
     dialect: Dialect,
     tap: Tap,
 ) -> Response<ScriptedBody> {
+    let retry_after = match error.retry_after.map(RetryAfter::header).transpose() {
+        Ok(value) => value,
+        // A header the script could not have written is the fake's own failure, said by name (and carrying no header).
+        Err(source) => return error_response(&ApiError::bad_header(&source), dialect, tap),
+    };
     json_response(
         error.status,
         error.body(dialect.param_field()),
@@ -139,13 +144,8 @@ pub(crate) fn error_response(
             if let Some(allow) = error.allow {
                 headers.insert(ALLOW, HeaderValue::from_static(allow));
             }
-            if let Some(after) = error.retry_after {
-                // Whole seconds, rounded up: a server that says 0 would invite an immediate retry. Saturating, so an
-                // absurd `Retry-After` is a long wait and not an overflow.
-                let seconds = after
-                    .as_secs()
-                    .saturating_add(u64::from(after.subsec_nanos() > 0));
-                headers.insert(RETRY_AFTER, HeaderValue::from(seconds));
+            if let Some(value) = retry_after {
+                headers.insert(RETRY_AFTER, value);
             }
         },
     )

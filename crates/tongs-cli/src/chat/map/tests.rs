@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use tongs_core::engine::{CallId, ServerError};
 use tongs_core::entry::{Ended, ErrorName, NoteKind};
-use tongs_core::events::{CallOutcome, Event, Refusal, TurnEnd, Wait};
+use tongs_core::events::{CallOutcome, Event, Refusal, RetryCause, TurnEnd, Wait};
 use tongs_core::ids::EntryId;
 use tongs_core::mcp::{McpToolName, ServerName};
 use tongs_core::outcome::{Reused, Usage, Verdict};
@@ -12,11 +12,11 @@ use tongs_core::tools::{
 };
 use tongs_core::units::{Millis, Tokens as CoreTokens, UnixMillis};
 use tongs_tui::{
-    Ask, Config, Depth, KeptTurn, Keys, Mono, Motion, Msg, Stop as UiStop, Theme, Tokens,
+    Ask, Config, Depth, KeptTurn, Keys, Mono, Motion, Msg, RetryWhy, Stop as UiStop, Theme, Tokens,
     ToolOutcome, Ui, UiEvent, UiImage, UiVerdict, WaitKind,
 };
 
-use super::{IMAGE_REFUSALS, Mapper, Now, Reader, Running, failed};
+use super::{IMAGE_REFUSALS, Mapper, Now, Reader, Running, failed, retry_why};
 use crate::chat::tests::fixtures::{
     asked, asked_file, finished, output, planned, planned_file, refusal, reported, tool, turn_ended,
 };
@@ -176,17 +176,34 @@ fn a_wait_starts_where_the_core_stamped_it_and_names_what_it_waits_for() {
         map(
             &mut mapper,
             &wait(Wait::Retry {
-                attempt: 1,
-                after: Millis::new(500),
-                why: Refusal::of(&"busy: the server is busy — wait")
+                attempt: 2,
+                of: 5,
+                after: Millis::new(4_000),
+                cause: RetryCause::Status(429),
+                why: Refusal::of(&"rate_limited: the server limits its clients — wait")
             })
         )[0],
         UiEvent::Wait {
-            kind: WaitKind::Retry { attempt: 2 },
+            kind: WaitKind::Retry {
+                attempt: 2,
+                of: 5,
+                after_ms: 4_000,
+                why: RetryWhy::RateLimited
+            },
             since: Mono(NOW.mono.0 - 250)
         },
-        "the first retry is the second attempt"
+        "the second retry of five, after 4 s, for a rate limit"
     );
+    for (cause, why) in [
+        (RetryCause::Status(429), RetryWhy::RateLimited),
+        (RetryCause::Status(529), RetryWhy::RateLimited),
+        (RetryCause::Status(503), RetryWhy::Unavailable),
+        (RetryCause::Status(502), RetryWhy::Unavailable),
+        (RetryCause::Status(504), RetryWhy::Unavailable),
+        (RetryCause::Connect, RetryWhy::NoAnswer),
+    ] {
+        assert_eq!(retry_why(cause), why, "{cause:?}");
+    }
 }
 
 #[test]
@@ -820,6 +837,41 @@ fn drawn(events: Vec<UiEvent>, cols: u16, rows: u16) -> String {
     let mut screen = Screen::new(cols, rows);
     screen.feed(&ui.render());
     screen.text()
+}
+
+#[test]
+fn a_retry_wait_is_the_status_row_the_person_reads_from_the_core_event_to_the_screen() {
+    let mut mapper = Mapper::new(None);
+    let mut wait = |cause, attempt, after| {
+        map(
+            &mut mapper,
+            &Event::Waiting {
+                wait: Wait::Retry {
+                    attempt,
+                    of: 5,
+                    after: Millis::new(after),
+                    cause,
+                    why: Refusal::of(&"rate_limited: the server limits its clients — wait"),
+                },
+                since: UnixMillis::new(NOW.unix),
+            },
+        )
+    };
+    let text = drawn(wait(RetryCause::Status(429), 2, 4_000), 80, 8);
+    assert!(
+        text.contains("waiting: rate limited · retry 2 of 5 in 4s (0s)"),
+        "the row for the second retry of five:\n{text}"
+    );
+    let text = drawn(wait(RetryCause::Status(503), 1, 1_100), 80, 8);
+    assert!(
+        text.contains("waiting: server unavailable · retry 1 of 5 in 1s (0s)"),
+        "a busy server is not a rate limit, and 1.1 s is shown as 1s:\n{text}"
+    );
+    let text = drawn(wait(RetryCause::Connect, 3, 4_000), 80, 8);
+    assert!(
+        text.contains("waiting: no answer · retry 3 of 5 in 4s (0s)"),
+        "a lost connection says so:\n{text}"
+    );
 }
 
 #[test]

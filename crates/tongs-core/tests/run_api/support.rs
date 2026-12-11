@@ -15,7 +15,7 @@ use tongs_core::clock::{Clock, FixedClock};
 use tongs_core::digest::PrefixDigest;
 use tongs_core::engine::{
     Answer, Call, CallId, CancellationToken, Completion, Delta, Engine, EngineError, EngineId,
-    ModelName, ServerError, Sink, ToolName,
+    ModelName, RetryAfter, ServerError, Sink, ToolName,
 };
 use tongs_core::entry::{Entry, EntryBody};
 use tongs_core::events::{Event, EventStream};
@@ -25,8 +25,8 @@ use tongs_core::journal::Journal;
 use tongs_core::outcome::{Counts, TimingCounts, Usage, UsageCounts};
 use tongs_core::projection::Projection;
 use tongs_core::run::{
-    FixedTimer, Harness, HarnessConfig, Limits, Session, SessionSpec, Stop, Timer, Toolset,
-    UserInput,
+    FixedJitter, FixedTimer, Harness, HarnessConfig, Jitter, Limits, Session, SessionSpec, Stop,
+    Timer, Toolset, UserInput,
 };
 use tongs_core::sight::Declared;
 use tongs_core::store::{Durability, FactStore, MemStore, Store, StoreError, StoreLock, StoreOp};
@@ -186,12 +186,21 @@ impl Step {
     }
 }
 
-/// An `Http` refusal with `status`, an error `type` and a `Retry-After`.
+/// An `Http` refusal with `status`, an error `type` and a `Retry-After` of this many milliseconds.
 pub(crate) fn http(status: u16, kind: &str, retry_after: Option<u64>) -> EngineError {
+    http_hint(
+        status,
+        kind,
+        retry_after.map(|ms| RetryAfter::Delay(Millis::new(ms))),
+    )
+}
+
+/// An `Http` refusal with `status`, an error `type` and a `Retry-After` as the engine read it.
+pub(crate) fn http_hint(status: u16, kind: &str, retry_after: Option<RetryAfter>) -> EngineError {
     EngineError::Http {
         status,
         error: server_error(kind, "refused"),
-        retry_after: retry_after.map(Millis::new),
+        retry_after,
     }
 }
 
@@ -700,6 +709,7 @@ pub(crate) struct RigBuilder {
     fact_store: Option<Arc<dyn FactStore>>,
     limits: Limits,
     timer: Option<Arc<dyn Timer>>,
+    jitter: Option<Arc<dyn Jitter>>,
     tools: Option<Toolset>,
     ids: Option<Arc<dyn Ids>>,
     vision: Option<bool>,
@@ -745,6 +755,12 @@ impl RigBuilder {
         self
     }
 
+    /// The jitter seat a retry's wait is spread from; the middle of the spread (no move) when none is given.
+    pub(crate) fn jitter(mut self, jitter: Arc<dyn Jitter>) -> Self {
+        self.jitter = Some(jitter);
+        self
+    }
+
     /// The built-in tools, approved by `approver`, commands on a local executor with a test environment.
     pub(crate) fn tools(mut self, approver: Arc<dyn Approver>) -> Self {
         self.tools = Some(toolset(approver));
@@ -773,6 +789,10 @@ impl RigBuilder {
             .timer(
                 self.timer
                     .unwrap_or_else(|| Arc::clone(&timer) as Arc<dyn Timer>),
+            )
+            .jitter(
+                self.jitter
+                    .unwrap_or_else(|| Arc::new(FixedJitter::middle()) as Arc<dyn Jitter>),
             )
             .engine(Arc::clone(&engine) as Arc<dyn Engine>)
             .limits(self.limits);
@@ -805,6 +825,7 @@ pub(crate) fn rig() -> RigBuilder {
         fact_store: None,
         limits: Limits::default(),
         timer: None,
+        jitter: None,
         tools: None,
         ids: None,
         vision: None,

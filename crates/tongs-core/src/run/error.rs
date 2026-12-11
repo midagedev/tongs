@@ -1,8 +1,9 @@
 //! The run's errors (R3): a configuration a harness refuses, a session that cannot be made or opened, a run that
 //! failed or was refused. Each `Display` is `<name>: <what> — <next step>` (design §12).
 
+use super::retry::GaveUp;
 use crate::compaction::Relief;
-use crate::engine::{EngineError, EngineId, ServerError};
+use crate::engine::{EngineError, EngineId, ServerError, kind_suffix};
 use crate::entry::{CommandEntry, HeadName, Kind, NameError};
 use crate::ids::{EntryId, SessionId};
 use crate::journal::JournalError;
@@ -182,6 +183,26 @@ pub enum RunError {
     /// The engine failed; a stream that began left a `partial` entry holding what arrived.
     #[error(transparent)]
     Engine(EngineError),
+    /// The server limited its clients (an `Http` 429 or 529) and kept on after the retries the run makes, or asked to wait
+    /// longer than the run waits (design §6.3). The last refusal is as the engine sent it; nothing was journaled for any
+    /// attempt, so the session stands as before the request and a later prompt sends it again.
+    #[error("rate_limited: {}", refused(.error, .gave_up, Trouble::Limits))]
+    RateLimited {
+        /// The last refusal.
+        error: Box<EngineError>,
+        /// Why no retry followed it.
+        gave_up: GaveUp,
+    },
+    /// The server failed for now (an `Http` 502, 503 or 504, or no response after the run was answered) and kept on after the
+    /// retries the run makes, or asked to wait longer than the run waits (design §6.3). As [`RunError::RateLimited`], the
+    /// session stands as before the request.
+    #[error("engine_unavailable: {}", refused(.error, .gave_up, Trouble::Failed))]
+    EngineUnavailable {
+        /// The last refusal.
+        error: Box<EngineError>,
+        /// Why no retry followed it.
+        gave_up: GaveUp,
+    },
     /// The engine refused (400) a request that carried images, in words that do not say images are the cause
     /// ([`crate::engine::image_words`]): the engine's own error, as it came, and one hint that says what to try when the
     /// engine takes no images. A server believed to take images that says so in its own words is
@@ -411,7 +432,123 @@ pub enum CommandError {
     },
 }
 
+/// The characters of a server's message a refusal quotes; the rest is cut.
+// PIN(2026-12-12): a rate limit's message names the limit and the plan in a sentence or two,
+// and an HTML page's start says what it is, so 200 characters hold it and a row stays one line.
+const QUOTED_CHARS: usize = 200;
+
+/// Which next step a refusal gets: the server is limiting its clients, or it failed.
+#[derive(Clone, Copy)]
+enum Trouble {
+    /// A 429 or 529: wait, or send fewer requests at once.
+    Limits,
+    /// Any other: the server failed for now.
+    Failed,
+}
+
+/// `text` in double quotes, cut at [`QUOTED_CHARS`] characters with `…` where it was.
+fn quoted(text: &str) -> String {
+    let text = text.trim();
+    let mut kept: String = text.chars().take(QUOTED_CHARS).collect();
+    if text.chars().count() > QUOTED_CHARS {
+        kept.push('…');
+    }
+    format!("\"{kept}\"")
+}
+
+/// `1 retry`, `5 retries`.
+fn retries_words(retries: u32) -> String {
+    if retries == 1 {
+        "1 retry".to_owned()
+    } else {
+        format!("{retries} retries")
+    }
+}
+
+/// What a request that was retried no more leaves to say, for the middle and the end of [`RunError::RateLimited`] and
+/// [`RunError::EngineUnavailable`]: what the server answered, how it ended, and the next step.
+fn refused(error: &EngineError, gave_up: &GaveUp, trouble: Trouble) -> String {
+    let what = match error {
+        EngineError::Http { status, error, .. } => format!(
+            "the server answered {status}{}: {}",
+            kind_suffix(error),
+            quoted(&error.message)
+        ),
+        EngineError::Connect { url, detail } => format!("no response from {url} ({detail})"),
+        EngineError::StreamError { .. }
+        | EngineError::StreamCut { .. }
+        | EngineError::FirstTokenTimeout { .. }
+        | EngineError::Cancelled { .. }
+        | EngineError::Malformed { .. } => error.to_string(),
+    };
+    let spent = match *gave_up {
+        GaveUp::Exhausted { retries: 0, .. } => "no retry was allowed".to_owned(),
+        GaveUp::Exhausted { retries, waited } => {
+            format!("after {} over {}", retries_words(retries), waited.words())
+        }
+        GaveUp::Asked {
+            asked,
+            cap,
+            retries: 0,
+            ..
+        } => format!(
+            "it asked to wait {}, and a run waits at most {}",
+            asked.words(),
+            cap.words()
+        ),
+        GaveUp::Asked {
+            asked,
+            cap,
+            retries,
+            waited,
+        } => format!(
+            "after {} over {}, it asked to wait {}, and a run waits at most {}",
+            retries_words(retries),
+            waited.words(),
+            asked.words(),
+            cap.words()
+        ),
+    };
+    let step = match (trouble, gave_up) {
+        (Trouble::Limits, GaveUp::Exhausted { .. }) => {
+            "wait a while and run again, or lower the number of requests the server takes at once"
+                .to_owned()
+        }
+        (Trouble::Failed, GaveUp::Exhausted { .. }) => {
+            "the server failed for now: run again once it is back, or look at its log".to_owned()
+        }
+        (Trouble::Limits, GaveUp::Asked { asked, .. }) => format!(
+            "run again after the {} it asked, or lower the number of requests the server takes at once",
+            asked.words()
+        ),
+        (Trouble::Failed, GaveUp::Asked { asked, .. }) => format!(
+            "run again after the {} it asked, or look at the server's log",
+            asked.words()
+        ),
+    };
+    format!("{what} ({spent}) — {step}")
+}
+
 impl RunError {
+    /// The error a request that was retried no more ends the run with: [`RunError::RateLimited`] for a 429 or 529, and
+    /// [`RunError::EngineUnavailable`] for the rest (a 502, 503 or 504, or no response). `error` is the last refusal as the
+    /// engine sent it.
+    #[must_use]
+    pub(crate) fn gave_up(error: EngineError, gave_up: GaveUp) -> Self {
+        let error = Box::new(error);
+        if matches!(
+            *error,
+            EngineError::Http {
+                status: 429 | 529,
+                ..
+            }
+        ) {
+            Self::RateLimited { error, gave_up }
+        } else {
+            Self::EngineUnavailable { error, gave_up }
+        }
+    }
+
     /// What can follow a refusal as too long, when this is one ([`Relief`]); `None` for every other error.
     #[must_use]
     pub const fn relief(&self) -> Option<Relief> {

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use hyper::header::{CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER};
 
+use super::super::units::UnixMillis;
 use super::*;
 
 /// What a test connector does when called.
@@ -104,28 +105,44 @@ fn retry_header(value: &'static str) -> HeaderMap {
 }
 
 #[test]
-fn retry_after_is_seconds_in_milliseconds_and_anything_else_is_no_hint() {
+fn retry_after_is_seconds_in_milliseconds_or_a_date_and_anything_else_is_no_hint() {
     assert_eq!(
         retry_after(&retry_header("2")),
-        Some(Millis::new(2000)),
+        Some(RetryAfter::Delay(Millis::new(2000))),
         "delta-seconds"
     );
     assert_eq!(
         retry_after(&retry_header(" 30 ")),
-        Some(Millis::new(30_000)),
+        Some(RetryAfter::Delay(Millis::new(30_000))),
         "spaces around it"
     );
     assert_eq!(
         retry_after(&retry_header("0")),
-        Some(Millis::new(0)),
+        Some(RetryAfter::Delay(Millis::new(0))),
         "zero is a hint to retry at once"
     );
     assert_eq!(
         retry_after(&retry_header("18446744073709551615")),
-        Some(Millis::new(u64::MAX)),
+        Some(RetryAfter::Delay(Millis::new(u64::MAX))),
         "a delay too long for a count is the longest one"
     );
-    for odd in ["Wed, 21 Oct 2015 07:28:00 GMT", "soon", "-1", "1.5", ""] {
+    // RE-PIN 2026-12-12: the HTTP-date form was in this list of values that are no hint, because reading it needs a clock
+    // and the wire layer had none to give; it is read now as the instant it names and the run (which holds the clock
+    // seat) turns it into a wait. FAIL-first: with the date still in the list below, this line failed
+    // on `Some(At(..))`.
+    assert_eq!(
+        retry_after(&retry_header("Wed, 21 Oct 2015 07:28:00 GMT")),
+        Some(RetryAfter::At(UnixMillis::new(1_445_412_480_000))),
+        "an HTTP-date is the instant it names"
+    );
+    for odd in [
+        "soon",
+        "-1",
+        "1.5",
+        "",
+        "Wednesday, 21-Oct-15 07:28:00 GMT",
+        "Wed Oct 21 07:28:00 2015",
+    ] {
         assert_eq!(retry_after(&retry_header(odd)), None, "{odd:?} is no hint");
     }
     assert_eq!(retry_after(&HeaderMap::new()), None, "no header, no hint");

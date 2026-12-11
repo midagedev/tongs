@@ -5,7 +5,7 @@
 //! colour climbing the heat scale and falling back; with reduced motion it is a steady ember and the elapsed counter
 //! alone says time is passing.
 
-use crate::event::{Mono, WaitKind};
+use crate::event::{Mono, RetryWhy, WaitKind};
 use crate::meter::format_tokens;
 use crate::style::{EMBER_HEAT, Palette, Role, Style, breath};
 use crate::text::Line;
@@ -144,6 +144,22 @@ pub(crate) fn elapsed(ms: u64) -> String {
     }
 }
 
+/// A retry in words, the row's and `tongs run`'s: `rate limited · retry 2 of 5 in 4s`. The wait is shown to the nearest
+/// second, and never as `0s` for a wait that is not none: `Retry-After: 0` is the only `0s`.
+#[must_use]
+pub fn retry_words(why: RetryWhy, attempt: u32, of: u32, after_ms: u64) -> String {
+    let shown = if after_ms == 0 {
+        0
+    } else {
+        after_ms.saturating_add(500).max(1_000) / 1_000 * 1_000
+    };
+    format!(
+        "{} · retry {attempt} of {of} in {}",
+        why.words(),
+        elapsed(shown)
+    )
+}
+
 /// What the status line says the turn waits for: something the core named, or the person's decision on the card up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Awaited<'a> {
@@ -170,7 +186,12 @@ pub(crate) fn wait_what(awaited: Awaited<'_>) -> String {
             format!("engine re-reading {} tokens", format_tokens(*reread))
         }
         Awaited::Core(WaitKind::Tool { name }) => format!("tool {name}"),
-        Awaited::Core(WaitKind::Retry { attempt }) => format!("retry, attempt {attempt}"),
+        Awaited::Core(WaitKind::Retry {
+            attempt,
+            of,
+            after_ms,
+            why,
+        }) => retry_words(*why, *attempt, *of, *after_ms),
         Awaited::Core(WaitKind::Summary) => "summary".to_owned(),
         Awaited::Decision(Shown::OnCard) => "approval".to_owned(),
         Awaited::Decision(Shown::Here(what)) => format!("approval ({what})"),
@@ -477,6 +498,85 @@ mod tests {
             text, "refused: context_full — compact, or branch earlier",
             "refused: <reason> — <next step>"
         );
+    }
+
+    #[test]
+    fn a_retry_wait_says_why_which_retry_of_how_many_and_in_how_long() {
+        let retry = |why, attempt, after_ms| {
+            let kind = WaitKind::Retry {
+                attempt,
+                of: 5,
+                after_ms,
+                why,
+            };
+            wait_line(
+                Awaited::Core(&kind),
+                2_400,
+                Pulse::Breathing,
+                Mono(0),
+                Motion::Full,
+                80,
+                palette(),
+            )
+            .plain()
+        };
+        assert_eq!(
+            retry(RetryWhy::RateLimited, 2, 4_000),
+            "∙ waiting: rate limited · retry 2 of 5 in 4s (2s)",
+            "waiting: <why> · retry <n> of <of> in <wait> (<elapsed>)"
+        );
+        assert_eq!(
+            retry(RetryWhy::Unavailable, 1, 1_000),
+            "∙ waiting: server unavailable · retry 1 of 5 in 1s (2s)"
+        );
+        assert_eq!(
+            retry(RetryWhy::NoAnswer, 5, 16_000),
+            "∙ waiting: no answer · retry 5 of 5 in 16s (2s)"
+        );
+        let narrow = |width| {
+            let kind = WaitKind::Retry {
+                attempt: 2,
+                of: 5,
+                after_ms: 4_000,
+                why: RetryWhy::RateLimited,
+            };
+            wait_line(
+                Awaited::Core(&kind),
+                2_400,
+                Pulse::Breathing,
+                Mono(0),
+                Motion::Full,
+                width,
+                palette(),
+            )
+            .plain()
+        };
+        assert_eq!(
+            narrow(26),
+            "∙ waiting: retry (2s)",
+            "a row too narrow for the whole says the word"
+        );
+    }
+
+    #[test]
+    fn a_wait_shows_to_the_nearest_second_and_only_a_wait_of_none_is_0s() {
+        let shown = |after_ms| retry_words(RetryWhy::RateLimited, 1, 5, after_ms);
+        for (after_ms, want) in [
+            (0, "0s"),
+            (1, "1s"),
+            (800, "1s"),
+            (1_200, "1s"),
+            (1_500, "2s"),
+            (4_800, "5s"),
+            (19_200, "19s"),
+            (60_000, "1m00s"),
+        ] {
+            assert_eq!(
+                shown(after_ms),
+                format!("rate limited · retry 1 of 5 in {want}"),
+                "{after_ms} ms"
+            );
+        }
     }
 
     #[test]

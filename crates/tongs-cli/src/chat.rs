@@ -69,7 +69,7 @@ pub(crate) use context::{Context, Window, unlisted_row};
 pub(crate) use controller::{Finish, Unworked};
 pub(crate) use engines::{Placed, Unplaced};
 pub(crate) use keys::KEYS;
-pub(crate) use map::{Mapper, Now, Running, under_home};
+pub(crate) use map::{Mapper, Now, Running, retry_why, under_home};
 pub(crate) use term::is_terminal;
 
 use self::context::info_rows;

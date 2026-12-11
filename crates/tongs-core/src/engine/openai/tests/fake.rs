@@ -7,7 +7,7 @@ use tongs_fake::{
     ToolCallReply,
 };
 
-use super::super::{Delta, Millis, OpenAiError, Retry, Reused, Tokens, Transport};
+use super::super::{Delta, Millis, OpenAiError, Retry, RetryAfter, Reused, Tokens, Transport};
 use super::super::{Sink, Timeouts};
 use super::support::{GENEROUS, Recorder, Res, ask, chat_body, transport, transport_with};
 
@@ -184,7 +184,7 @@ async fn a_503_with_retry_after_is_transient_with_the_delay() -> Res<()> {
         status: StatusCode::SERVICE_UNAVAILABLE,
         error: ErrorObject::new("unavailable_error", "model is loading")
             .with_code(ErrorCode::Number(503)),
-        retry_after: Some(Duration::from_secs(2)),
+        retry_after: Some(Duration::from_secs(2).into()),
     }])
     .await?;
     let error = transport(&fake.url())?
@@ -208,13 +208,13 @@ async fn a_503_with_retry_after_is_transient_with_the_delay() -> Res<()> {
     assert_eq!(server.message, "model is loading", "the message");
     assert_eq!(
         *retry_after,
-        Some(Millis::new(2000)),
+        Some(RetryAfter::Delay(Millis::new(2000))),
         "the delay in milliseconds"
     );
     assert_eq!(
         error.retryable(),
         Retry::Transient {
-            retry_after: Some(Millis::new(2000))
+            retry_after: Some(RetryAfter::Delay(Millis::new(2000)))
         },
         "a 503 is transient and carries the delay"
     );

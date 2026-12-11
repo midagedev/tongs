@@ -36,7 +36,7 @@ use std::path::Path;
 use tongs_core::compaction::{Kept, Relief};
 use tongs_core::engine::{CallId, ServerError};
 use tongs_core::entry::note_said;
-use tongs_core::events::{CallOutcome, Event, Refusal, TurnEnd, Wait};
+use tongs_core::events::{CallOutcome, Event, Refusal, RetryCause, TurnEnd, Wait};
 use tongs_core::image::{ImageRef, SizeText};
 use tongs_core::mcp::{ShowingArguments, ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
@@ -47,8 +47,8 @@ use tongs_core::tools::{
 use tongs_core::units::Millis;
 use tongs_core::workfolder::WorkPath;
 use tongs_tui::{
-    ApprovalMode as UiMode, Ask, KeptTurn, Mono, MoveKind, Stop, Tokens, ToolOutcome, UiEvent,
-    UiImage, UiVerdict, WaitKind,
+    ApprovalMode as UiMode, Ask, KeptTurn, Mono, MoveKind, RetryWhy, Stop, Tokens, ToolOutcome,
+    UiEvent, UiImage, UiVerdict, WaitKind,
 };
 
 use super::change::{self, Change, NoDiff};
@@ -389,9 +389,17 @@ impl Mapper {
                 None => WaitKind::FirstToken,
             },
             Wait::Summary => WaitKind::Summary,
-            // The core counts retries from 1; the UI names the attempt about to be made, counted from 2.
-            Wait::Retry { attempt, .. } => WaitKind::Retry {
-                attempt: attempt.saturating_add(1),
+            Wait::Retry {
+                attempt,
+                of,
+                after,
+                cause,
+                ..
+            } => WaitKind::Retry {
+                attempt: *attempt,
+                of: *of,
+                after_ms: after.get(),
+                why: retry_why(*cause),
             },
             // The card says what the call would do, and the UI times the wait from the card: one form, `approval (15s)`.
             Wait::Approval { .. } => return None,
@@ -399,6 +407,15 @@ impl Mapper {
                 name: self.call(call)?.tool.clone(),
             },
         })
+    }
+}
+
+/// What refused an attempt, in the UI's words: a server limiting its clients, one that failed, or none that answered.
+pub(crate) const fn retry_why(cause: RetryCause) -> RetryWhy {
+    match cause {
+        RetryCause::Connect => RetryWhy::NoAnswer,
+        RetryCause::Status(_) if cause.limits() => RetryWhy::RateLimited,
+        RetryCause::Status(_) => RetryWhy::Unavailable,
     }
 }
 

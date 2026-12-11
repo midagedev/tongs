@@ -3,8 +3,10 @@
 use std::time::Duration;
 
 use hyper::StatusCode;
+use hyper::header::{HeaderValue, InvalidHeaderValue};
 
 use crate::answer::{Answer, ToolCallReply};
+use crate::http_date;
 
 /// How an error names its `code`: a string (OpenAI's `"rate_limit_exceeded"`) or a number (bloomery sends the HTTP
 /// status, `503`).
@@ -14,6 +16,44 @@ pub enum ErrorCode {
     Text(String),
     /// A JSON number.
     Number(u16),
+}
+
+/// The `Retry-After` header a scripted refusal carries, in either of the two forms a server sends (RFC 9110, section
+/// 10.2.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryAfter {
+    /// A delay, written in whole seconds, rounded up: a delay with a fraction is not one a header can say.
+    Seconds(Duration),
+    /// An instant, given as the time since the Unix epoch and written as an HTTP-date in the preferred form (`Sun, 06 Nov
+    /// 1994 08:49:37 GMT`). A date has whole seconds: a fraction is cut.
+    Date(Duration),
+}
+
+impl From<Duration> for RetryAfter {
+    /// A delay.
+    fn from(delay: Duration) -> Self {
+        Self::Seconds(delay)
+    }
+}
+
+impl RetryAfter {
+    /// The header's value.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidHeaderValue`] when the text is not one a header holds (neither form writes such text; the case is a type's
+    /// to name, not a panic).
+    pub(crate) fn header(self) -> Result<HeaderValue, InvalidHeaderValue> {
+        match self {
+            // Whole seconds, rounded up. Saturating, so an absurd `Retry-After` is a long wait and not an overflow.
+            Self::Seconds(after) => Ok(HeaderValue::from(
+                after
+                    .as_secs()
+                    .saturating_add(u64::from(after.subsec_nanos() > 0)),
+            )),
+            Self::Date(at) => HeaderValue::from_str(&http_date::preferred(at.as_secs())),
+        }
+    }
 }
 
 /// The `error` object of an answer that failed, as an engine writes it: `{"error": {"message", "type", "code"}}` and
@@ -109,8 +149,8 @@ pub enum Reply {
         status: StatusCode,
         /// The body's `error` object.
         error: ErrorObject,
-        /// The `Retry-After` header, in whole seconds, rounded up.
-        retry_after: Option<Duration>,
+        /// The `Retry-After` header.
+        retry_after: Option<RetryAfter>,
     },
 }
 

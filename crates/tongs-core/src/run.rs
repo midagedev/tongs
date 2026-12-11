@@ -68,22 +68,31 @@
 //!
 //! # Retries (design §6.3)
 //!
-//! A refused attempt is sent again when no stream began: [`crate::engine::EngineError::Connect`], or `Http` 502,
-//! 503 or 504. A retry waits the server's `Retry-After`, capped, else the next of [`Retries::after`] (1 s, then
-//! 4 s); each is a [`crate::events::Wait::Retry`] event, and the wait is on the [`Timer`] seat, so a test waits no
-//! wall time. An `Http` 400 of type `exceed_context_size_error` is [`RunError::ContextFull`]; every other failure ends
-//! the run with its named error, a stream that began having journaled what arrived as a `partial` entry.
+//! A refused attempt is sent again when no stream began: `Http` 429 or 529 (the server limits its clients) and 502, 503
+//! or 504 (it failed for now), and [`crate::engine::EngineError::Connect`] once an earlier request of the run was
+//! answered. Nothing else is: not another status, and nothing once a delta of the stream arrived. A request gets at
+//! most as many retries as [`Retries::after`] has waits (5, after 1, 2, 4, 8 and 16 s, each moved up to 20 % by the
+//! [`Jitter`] seat), or waits the server's `Retry-After`, in seconds or as a date, when it is no longer than
+//! [`Retries::retry_after_cap`] (60 s); a longer one is not waited for. Each retry is a [`crate::events::Wait::Retry`]
+//! event, and the wait is on the [`Timer`] seat, so a test waits no wall time. A request that is retried no more ends
+//! [`RunError::RateLimited`] (429, 529) or [`RunError::EngineUnavailable`] (the rest) and writes no entry: a refused
+//! attempt is never journaled, and the retried request is byte for byte the one first sent, so the entries of a run that
+//! got through after retries are those of one that did not retry, their `at` apart. An `Http` 400 of type `exceed_context_size_error`
+//! is [`RunError::ContextFull`]; every other failure ends the run with its named error, a stream that began having
+//! journaled what arrived as a `partial` entry.
 //!
 //! An answer the engine could not read (an error that [`Retries::unreadable`] marks, as an `Http` 500 or in the
 //! stream) is kept off the path as a `refused` entry, its turn ending [`crate::events::TurnEnd::Refused`], and the
 //! request is sent once more: with `tool_choice: "required"` when the engine can constrain a call to every listed
 //! tool, else after one context note, a user entry. A second in a row is [`RunError::Unreadable`] (design §6.3).
 
+mod attempts;
 mod calls;
 mod compact;
 mod error;
 mod harness;
 mod input;
+mod jitter;
 mod price;
 mod repeats;
 mod requests;
@@ -97,8 +106,9 @@ mod turn;
 pub use error::{CommandError, ConfigError, RunError, SessionError, SwitchError};
 pub use harness::{EventCapacity, Harness, HarnessConfig, Limits, SessionSpec, Toolset};
 pub use input::{RunEnd, Stop, UserInput};
+pub use jitter::{FixedJitter, Jitter, RandomJitter};
 pub use price::{Cached, Price, price, prices};
-pub use retry::{Retries, UnreadableMark};
+pub use retry::{GaveUp, Retries, UnreadableMark};
 pub use session::{Moved, Session, Snapshot, Unrecorded};
 pub use timer::{FixedTimer, Timer, TokioTimer};
 pub use told::PathNotes;

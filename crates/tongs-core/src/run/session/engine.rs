@@ -83,12 +83,9 @@ impl Session {
                 seats,
                 events: &self.inner.events,
             };
-            Run {
-                state: &mut state,
-                ctx: &ctx,
-            }
-            .append_side(EntryBody::Engine(on.clone()))
-            .await?;
+            Run::new(&mut state, &ctx)
+                .append_side(EntryBody::Engine(on.clone()))
+                .await?;
         }
         let fields = RequestFields {
             model: on.engine.served_model.clone(),

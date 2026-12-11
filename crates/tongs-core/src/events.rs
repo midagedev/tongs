@@ -308,9 +308,13 @@ pub enum Wait {
     Retry {
         /// The retry, counted from 1.
         attempt: u32,
+        /// How many retries the rule allows a request: this is `attempt` of `of`.
+        of: u32,
         /// How long the run waits before it.
         after: Millis,
-        /// What refused the attempt.
+        /// What refused the attempt: a status, or no response.
+        cause: RetryCause,
+        /// The refusal's text.
         why: Refusal,
     },
     /// The host decides a call (design §7.3); [`Event::ApprovalDecided`] ends the wait.
@@ -323,6 +327,32 @@ pub enum Wait {
         /// The call.
         call: CallId,
     },
+}
+
+/// What refused an attempt that is sent again: the answer it got before any stream began, or none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetryCause {
+    /// An HTTP answer with this status: 429 or 529 (the server limits its clients), or 502, 503 or 504 (it failed for now).
+    Status(u16),
+    /// No answer: the connection was refused or reset after the run had been answered before.
+    Connect,
+}
+
+impl RetryCause {
+    /// The HTTP status, when there was an answer.
+    #[must_use]
+    pub const fn status(self) -> Option<u16> {
+        match self {
+            Self::Status(status) => Some(status),
+            Self::Connect => None,
+        }
+    }
+
+    /// Whether the server is limiting its clients (429, 529) and not failing: a person's next step differs.
+    #[must_use]
+    pub const fn limits(self) -> bool {
+        matches!(self, Self::Status(429 | 529))
+    }
 }
 
 /// How a model turn's answer ended.

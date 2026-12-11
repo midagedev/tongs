@@ -9,13 +9,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::attempts::Phase;
 use super::calls::{Answering, Halt, Open, TurnCalls};
 use super::error::RunError;
 use super::input::{RunEnd, Stop, UserInput};
 use super::price;
 use super::repeats::Repeats;
 use super::requests::{ThisRequest, reported};
-use super::retry::{self, Next};
+use super::retry::{Earlier, GaveUp, Tries};
 use super::session::{Seats, State};
 use super::timer::Timer;
 use crate::BoxFuture;
@@ -30,7 +31,7 @@ use crate::entry::{
     AssistantEntry, Class, CutEntry, Ended, Entry, EntryBody, NOTE_LEAD, NoteEntry, NoteKind,
     Origin, PartialEntry, PolicyEntry, PolicyEvent, RefusedEntry, Sent, UserEntry,
 };
-use crate::events::{Channel, Event, Refusal, TurnEnd, Wait};
+use crate::events::{Channel, Event, TurnEnd, Wait};
 use crate::facts::EngineFacts;
 use crate::ids::EntryId;
 use crate::journal::JournalError;
@@ -74,7 +75,7 @@ pub(crate) async fn drive(
     input: Option<UserInput>,
     cancel: &CancellationToken,
 ) -> Result<RunEnd, RunError> {
-    let mut run = Run { state, ctx };
+    let mut run = Run::new(state, ctx);
     let ended = run.turns(input, cancel).await;
     run.end(ended).await
 }
@@ -196,8 +197,16 @@ const HINTED: u16 = 400;
 pub(super) enum Sending {
     /// The engine answered.
     Answered(Box<Completion>),
-    /// The engine refused or failed, after the retries it gets.
+    /// The engine refused or failed, with no retry the policy gives that failure.
     Failed(EngineError),
+    /// The engine refused in a way the run retries, and the retries are over (design §6.3): the last refusal as the engine
+    /// sent it, and why it was the last.
+    GaveUp {
+        /// The refusal of the last attempt.
+        error: EngineError,
+        /// Why no retry followed it.
+        why: GaveUp,
+    },
     /// The engine could not read the model's call (design §6.3).
     Unreadable {
         /// The engine's error, as sent.
@@ -254,9 +263,21 @@ pub(super) struct Run<'s, 'c> {
     pub(super) state: &'s mut State,
     /// What the run reads besides.
     pub(super) ctx: &'c Ctx<'c>,
+    /// Whether the engine has answered a request of this run yet: a connection lost after that is a server that went away,
+    /// and before it a server that was never there (design §6.3).
+    pub(super) earlier: Earlier,
 }
 
-impl Run<'_, '_> {
+impl<'s, 'c> Run<'s, 'c> {
+    /// A run over `state` that the engine has not answered yet.
+    pub(super) fn new(state: &'s mut State, ctx: &'c Ctx<'c>) -> Self {
+        Self {
+            state,
+            ctx,
+            earlier: Earlier::NoAnswer,
+        }
+    }
+
     /// The run from its input to its end, before the closing sync: the input appended, then turn after turn until an
     /// answer without calls, a limit, the token or a failure.
     async fn turns(
@@ -313,6 +334,7 @@ impl Run<'_, '_> {
                 Sending::Answered(completion) => {
                     self.answered(turns, &request, sent, *completion).await?
                 }
+                Sending::GaveUp { error, why } => return Err(RunError::gave_up(error, why)),
                 Sending::Failed(error) => {
                     let partial = self.partial(turns, sent, &error).await?;
                     if let EngineError::Cancelled { .. } = error {
@@ -347,10 +369,7 @@ impl Run<'_, '_> {
                     ask = next;
                     continue;
                 }
-                Sending::ContextFull(error) => {
-                    let relief = Relief::of(self.state.projection.path());
-                    return Err(RunError::ContextFull { error, relief });
-                }
+                Sending::ContextFull(error) => return Err(self.context_full(error)),
                 Sending::Cancelled => break Stop::Cancelled,
             };
             ask = ask.after_readable();
@@ -606,6 +625,12 @@ impl Run<'_, '_> {
         RunError::Engine(error)
     }
 
+    /// The refusal of a request the engine took as too long for its context: with the relief the path allows.
+    fn context_full(&self, error: ServerError) -> RunError {
+        let relief = Relief::of(self.state.projection.path());
+        RunError::ContextFull { error, relief }
+    }
+
     /// What the journal records of `request`.
     pub(super) fn sent(&self, request: &ChatRequest) -> Sent {
         Sent {
@@ -616,7 +641,9 @@ impl Run<'_, '_> {
         }
     }
 
-    /// Sends `request`, with the retries design §6.3 gives a refusal before any stream began.
+    /// Sends `request`, with the retries design §6.3 gives a refusal before any stream began: attempt it, and when it is
+    /// refused wait the policy's wait and attempt it again, until it is answered, the policy gives up or the token fires.
+    /// The run's [`Run::earlier`] decides whether a lost connection is waited for.
     pub(super) async fn complete(
         &self,
         request: &ChatRequest,
@@ -624,68 +651,88 @@ impl Run<'_, '_> {
         asking: Asking,
     ) -> Sending {
         let seats = self.ctx.seats;
-        let engine = Arc::clone(&self.state.engine);
-        let mut retried: usize = 0;
+        let rule = &seats.limits.retries;
+        let of = u32::try_from(rule.after.len()).unwrap_or(u32::MAX);
         let reread_estimate = match asking {
             Asking::Turn => self.reread_estimate(),
             Asking::Summary => None,
         };
         let limit = first_token_limit(request, &self.state.facts);
+        let mut phase = Phase::Attempting(Tries::NONE);
         loop {
-            let since = seats.clock.now();
-            self.ctx.events.send(Event::Waiting {
-                wait: match asking {
-                    Asking::Turn => Wait::RequestSent {
-                        reread_estimate,
-                        first_token_limit: limit,
-                    },
-                    Asking::Summary => Wait::Summary,
-                },
-                since,
-            });
-            let arrived = AtomicBool::new(false);
-            let mut sink = Events {
-                channel: self.ctx.events,
-                clock: seats.clock.as_ref(),
-                since,
-                first: true,
-                arrived: &arrived,
-                asking,
-            };
-            let call = engine.complete(request, &mut sink, cancel);
-            let answered = match limit {
-                None => call.await,
-                Some(limit) => {
-                    first_token_within(call, &arrived, seats.timer.sleep(limit), limit).await
-                }
-            };
-            let error = match answered {
-                Ok(completion) => return Sending::Answered(Box::new(completion)),
-                Err(error) => error,
-            };
-            let after = match retry::next(&error, retried, &seats.limits.retries) {
-                Next::Retry(after) => after,
-                Next::ContextFull(error) => return Sending::ContextFull(error),
-                Next::Unreadable(sent) => {
-                    return Sending::Unreadable {
-                        answer: error.partial().cloned().unwrap_or_default(),
-                        error: sent,
+            phase = match phase {
+                Phase::Attempting(tries) => {
+                    let sent = self
+                        .send_once(request, cancel, asking, reread_estimate, limit)
+                        .await;
+                    let error = match sent {
+                        Ok(completion) => return Sending::Answered(Box::new(completion)),
+                        Err(error) => error,
                     };
+                    let refused = Phase::refused(
+                        error,
+                        tries,
+                        self.earlier,
+                        seats.clock.now(),
+                        seats.jitter.as_ref(),
+                        rule,
+                    );
+                    match refused {
+                        Ok(phase) => phase,
+                        Err(over) => return *over,
+                    }
                 }
-                Next::Fail => return Sending::Failed(error),
+                Phase::Waiting(waiting) => {
+                    self.ctx.events.send(Event::Waiting {
+                        wait: waiting.event(of),
+                        since: seats.clock.now(),
+                    });
+                    match retry_wait(seats.timer.as_ref(), waiting.after(), cancel).await {
+                        Waited::Elapsed => waiting.elapsed(),
+                        Waited::Cancelled => return Sending::Cancelled,
+                    }
+                }
+                Phase::GaveUp { error, why } => return Sending::GaveUp { error, why },
             };
-            retried = retried.saturating_add(1);
-            self.ctx.events.send(Event::Waiting {
-                wait: Wait::Retry {
-                    attempt: u32::try_from(retried).unwrap_or(u32::MAX),
-                    after,
-                    why: Refusal::of(&error),
+        }
+    }
+
+    /// One attempt of `request`: announced as a wait, streamed as events, and bounded by the first-token `limit`.
+    async fn send_once(
+        &self,
+        request: &ChatRequest,
+        cancel: &CancellationToken,
+        asking: Asking,
+        reread_estimate: Option<Tokens>,
+        limit: Option<Millis>,
+    ) -> Result<Completion, EngineError> {
+        let seats = self.ctx.seats;
+        let engine = Arc::clone(&self.state.engine);
+        let since = seats.clock.now();
+        self.ctx.events.send(Event::Waiting {
+            wait: match asking {
+                Asking::Turn => Wait::RequestSent {
+                    reread_estimate,
+                    first_token_limit: limit,
                 },
-                since: seats.clock.now(),
-            });
-            match retry_wait(seats.timer.as_ref(), after, cancel).await {
-                Waited::Elapsed => {}
-                Waited::Cancelled => return Sending::Cancelled,
+                Asking::Summary => Wait::Summary,
+            },
+            since,
+        });
+        let arrived = AtomicBool::new(false);
+        let mut sink = Events {
+            channel: self.ctx.events,
+            clock: seats.clock.as_ref(),
+            since,
+            first: true,
+            arrived: &arrived,
+            asking,
+        };
+        let call = engine.complete(request, &mut sink, cancel);
+        match limit {
+            None => call.await,
+            Some(limit) => {
+                first_token_within(call, &arrived, seats.timer.sleep(limit), limit).await
             }
         }
     }
@@ -698,6 +745,7 @@ impl Run<'_, '_> {
         sent: Sent,
         completion: Completion,
     ) -> Result<Decided, RunError> {
+        self.earlier = Earlier::Answered;
         let Completion {
             answer,
             usage,

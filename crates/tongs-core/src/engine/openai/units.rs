@@ -1,4 +1,4 @@
-//! The two counts this layer reads off the wire, as types (R7).
+//! The counts and the instant this layer reads off the wire, as types (R7).
 //!
 //! These are the adapter's layer's own: the core's newtypes of the same names replace them when the adapter maps this
 //! layer onto the engine contract (design §4.1), and nothing else changes at the call sites.
@@ -66,6 +66,30 @@ impl Millis {
 impl fmt::Display for Millis {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ms", self.0)
+    }
+}
+
+/// An instant a server named: milliseconds since the Unix epoch (the date of a `Retry-After`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UnixMillis(u64);
+
+impl UnixMillis {
+    /// The instant `count` milliseconds after the epoch.
+    #[must_use]
+    pub const fn new(count: u64) -> Self {
+        Self(count)
+    }
+
+    /// The count.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for UnixMillis {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ms since the epoch", self.0)
     }
 }
 

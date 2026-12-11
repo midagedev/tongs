@@ -1349,7 +1349,7 @@ impl Mode {
 mod tests {
     use super::*;
     use crate::approval::ARM_MS;
-    use crate::event::Ask;
+    use crate::event::{Ask, RetryWhy};
     use crate::style::{Depth, Theme};
 
     fn card(id: u64) -> Approval {
@@ -1701,7 +1701,12 @@ mod tests {
         for kind in [
             WaitKind::FirstToken,
             WaitKind::Engine { reread: Tokens(9) },
-            WaitKind::Retry { attempt: 2 },
+            WaitKind::Retry {
+                attempt: 2,
+                of: 5,
+                after_ms: 2_000,
+                why: RetryWhy::RateLimited,
+            },
         ] {
             let mode = waiting(kind.clone()).thought("hm", Mono(2));
             assert!(

@@ -61,16 +61,13 @@ impl Session {
             seats,
             events: &self.inner.events,
         };
-        Run {
-            state: &mut state,
-            ctx: &ctx,
-        }
-        .append_path_as(EntryBody::Command(entry.clone()), Durability::Synced)
-        .await
-        .map_err(|error| CommandError::NotRecorded {
-            entry: Box::new(entry.clone()),
-            error,
-        })?;
+        Run::new(&mut state, &ctx)
+            .append_path_as(EntryBody::Command(entry.clone()), Durability::Synced)
+            .await
+            .map_err(|error| CommandError::NotRecorded {
+                entry: Box::new(entry.clone()),
+                error,
+            })?;
         Ok(entry)
     }
 }

@@ -6,7 +6,7 @@ use std::fmt;
 use serde_json::Value;
 
 use super::answer::Answer;
-use super::units::Millis;
+use super::units::{Millis, UnixMillis};
 
 /// The `type` of the 400 a server sends when the prompt does not fit its context (design §6.3, bloomery
 /// `docs/serving.md:1507`).
@@ -175,14 +175,25 @@ fn tls_of<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a rustls
 /// The detail of an `https` address whose server answered in plain text.
 const NOT_TLS: &str = "the server did not answer with TLS; is the scheme https right? An address of a server without TLS is written http://";
 
+/// A `Retry-After` as the server wrote it (RFC 9110, section 10.2.3): a number of seconds, or the date after which to ask
+/// again. The date stays the instant it names: turning it into a wait needs the clock, which is the run's seat, so this
+/// layer never does (R18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetryAfter {
+    /// Seconds from the answer, as milliseconds.
+    Delay(Millis),
+    /// An HTTP-date: the instant the server named.
+    At(UnixMillis),
+}
+
 /// What design §6.3 does with a failure: the class a caller's retry loop reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retry {
-    /// Send the same request again: a connect failure, or a 502, 503 or 504. After `retry_after` when the server named
-    /// a delay, else after the caller's own back-off (design: 1 s and 4 s, a named delay capped at 30 s).
+    /// Send the same request again: a connect failure, or a 429, 502, 503, 504 or 529. After `retry_after` when the
+    /// server named one, else after the caller's own back-off (the run's rule: `run::Retries`).
     Transient {
         /// The server's `Retry-After`.
-        retry_after: Option<Millis>,
+        retry_after: Option<RetryAfter>,
     },
     /// Never retried on its own. The partial answer is kept and the host may resume with an exact repeat of the
     /// request: a cut stream, or an error event after the stream began.
@@ -215,8 +226,8 @@ pub enum OpenAiError {
         status: u16,
         /// The error object, or the start of the body.
         error: ServerError,
-        /// `Retry-After` in whole seconds, as milliseconds; the HTTP-date form is not read (it needs the clock seat).
-        retry_after: Option<Millis>,
+        /// `Retry-After`, in either of its forms; a value that is neither is no hint.
+        retry_after: Option<RetryAfter>,
     },
     /// An `error` event after the stream began; no `[DONE]` follows it.
     StreamError {
@@ -260,7 +271,7 @@ impl OpenAiError {
                 error,
                 retry_after,
             } => match *status {
-                502..=504 => Retry::Transient {
+                429 | 502..=504 | 529 => Retry::Transient {
                     retry_after: *retry_after,
                 },
                 400 if error.kind.as_deref() == Some(CONTEXT_FULL_TYPE) => Retry::ContextFull,
@@ -314,8 +325,8 @@ fn http_next_step(status: u16) -> &'static str {
     match status {
         401 | 403 => "check the credential the endpoint needs",
         404 => "check the endpoint's address and path",
-        429 => {
-            "the server is rate limiting; wait before asking again (this layer does not retry it)"
+        429 | 529 => {
+            "the server is rate limiting; wait before asking again (this layer does not retry it; the run does)"
         }
         500..=599 => "the server failed; ask again, or look at its log",
         _ => "the server will not take this request as it is",

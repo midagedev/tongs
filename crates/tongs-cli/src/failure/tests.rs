@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use tongs_core::engine::openai::{
     ConnectError, Endpoint, Millis as WireMillis, ServerError as WireError, SetupError,
 };
-use tongs_core::engine::{EngineError, ServerError};
+use tongs_core::engine::{EngineError, RetryAfter, ServerError};
 use tongs_core::entry::{HeadName, Kind, NameError};
 use tongs_core::facts::ReuseModel;
 use tongs_core::ids::{EntryId, IdsError, SessionId};
 use tongs_core::journal::JournalError;
-use tongs_core::run::{ConfigError, RunError, SessionError, Stop};
+use tongs_core::run::{ConfigError, GaveUp, RunError, SessionError, Stop};
 use tongs_core::tools::{ToolError, Unavailable};
 use tongs_core::units::{Bytes, Millis};
 use tongs_core::workfolder::{RootFault, WorkFolderError};
@@ -783,6 +783,59 @@ fn http_statuses_split_into_key_retry_and_give_up() {
 }
 
 #[test]
+fn a_request_the_retries_did_not_get_past_is_try_again_and_a_server_never_reached_is_unavailable() {
+    let refused = |status| EngineError::Http {
+        status,
+        error: server_error(),
+        retry_after: None,
+    };
+    let gave_up = GaveUp::Exhausted {
+        retries: 5,
+        waited: Millis::new(31_000),
+    };
+    let limited = |status| RunError::RateLimited {
+        error: Box::new(refused(status)),
+        gave_up,
+    };
+    let unavailable = |error| RunError::EngineUnavailable {
+        error: Box::new(error),
+        gave_up,
+    };
+    for (error, want) in [
+        (limited(429), "rate_limited: "),
+        (limited(529), "rate_limited: "),
+        (unavailable(refused(503)), "engine_unavailable: "),
+        (
+            unavailable(EngineError::Connect {
+                url: "u".to_owned(),
+                detail: "d".to_owned(),
+            }),
+            "engine_unavailable: ",
+        ),
+    ] {
+        let failure = play(PlayError::Run {
+            at: Place::Prompt,
+            error,
+        });
+        assert_eq!(failure.exit(), Exit::TryAgain, "{failure}");
+        assert!(failure.to_string().contains(want), "{failure}");
+    }
+    let never = EngineError::Connect {
+        url: "u".to_owned(),
+        detail: "d".to_owned(),
+    };
+    assert_eq!(
+        play(PlayError::Run {
+            at: Place::Prompt,
+            error: RunError::Engine(never)
+        })
+        .exit(),
+        Exit::Unavailable,
+        "a connection refused before the run was ever answered is not retried and keeps its own exit"
+    );
+}
+
+#[test]
 fn every_engine_error_has_an_exit_code() {
     let partial = || Box::new(tongs_core::engine::Answer::default());
     let cases = [
@@ -805,7 +858,7 @@ fn every_engine_error_has_an_exit_code() {
             EngineError::Http {
                 status: 429,
                 error: server_error(),
-                retry_after: Some(Millis::new(1)),
+                retry_after: Some(RetryAfter::Delay(Millis::new(1))),
             },
             Exit::TryAgain,
         ),

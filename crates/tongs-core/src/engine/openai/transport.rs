@@ -40,7 +40,8 @@ use tower_service::Service;
 
 use super::answer::Answer;
 use super::endpoint::{Bearer, Endpoint, SetupError};
-use super::error::{OpenAiError, ServerError, chain, connect_detail};
+use super::error::{OpenAiError, RetryAfter, ServerError, chain, connect_detail};
+use super::http_date;
 use super::stream::ChatStream;
 use super::tls;
 use super::units::Millis;
@@ -608,19 +609,17 @@ fn http_error(head: &Parts, body: &[u8]) -> OpenAiError {
     }
 }
 
-/// `Retry-After` as milliseconds, from its delta-seconds form (design §4.1: seconds).
-fn retry_after(headers: &HeaderMap) -> Option<Millis> {
-    // R4 reason: the header is a hint. The HTTP-date form needs the clock seat and is not read; a value that is not a
-    // number of seconds is no hint, and the caller's own back-off applies.
-    let seconds: u64 = headers
-        .get(RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
-    // A delay too long for a count is the longest one.
-    Some(Millis::new(seconds.saturating_mul(1000)))
+/// `Retry-After` in the form the server wrote it: a number of seconds, as milliseconds, or an HTTP-date, as the instant it
+/// names (RFC 9110, section 10.2.3). Turning a date into a wait needs the clock, so that is the run's.
+fn retry_after(headers: &HeaderMap) -> Option<RetryAfter> {
+    // R4 reason: the header is a hint. A value that is neither a number of seconds nor an HTTP-date in its preferred form
+    // (`http_date` says why the others are not read) is no hint, and the run's own back-off applies.
+    let text = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(seconds) = text.parse::<u64>() {
+        // A delay too long for a count is the longest one.
+        return Some(RetryAfter::Delay(Millis::new(seconds.saturating_mul(1000))));
+    }
+    http_date::instant(text).map(RetryAfter::At)
 }
 
 #[cfg(test)]

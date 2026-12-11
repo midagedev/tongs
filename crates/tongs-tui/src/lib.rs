@@ -130,8 +130,8 @@ pub use composer::{HISTORY_LIMIT, KeyUse, is_interrupt_key, key_use, opens_edito
 pub use esc::{Keys, Newline, Surface, copy_to_clipboard, fresh_line, scrub, setup, teardown};
 pub use event::{
     Ask, Cut, Edited, Engine, FileListing, Held, KeptTurn, LeftOut, McpCard, McpListing, McpState,
-    Mono, MoveKind, NodeId, Price, SessionCard, SessionId, ShellEnd, SkippedTool, Stop, Tokens,
-    ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiImage, UiVerdict, WaitKind,
+    Mono, MoveKind, NodeId, Price, RetryWhy, SessionCard, SessionId, ShellEnd, SkippedTool, Stop,
+    Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiImage, UiVerdict, WaitKind,
 };
 pub use log::{LogError, decode, encode};
 pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg, Notice, Notify};
@@ -143,6 +143,7 @@ pub use settle::SETTLE_MS;
 pub use slash::words as slash_words;
 pub use state::{Config, State, Ticked, commit, reduce, reduce_at};
 pub use status::Motion;
+pub use status::retry_words;
 pub use style::{Attrs, Color, Depth, Palette, Role, Style, Theme};
 pub use text::{Line, Span};
 pub use ui::Ui;
