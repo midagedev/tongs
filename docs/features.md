@@ -73,4 +73,4 @@ Size: S is a day or less, M a few days, L a project.
 | Repo map | compact map of the repo in the prompt | 1 | no | L |
 | Auto-commit | commit after each edit | 1 | no | M |
 
-63 rows: 26 yes, 10 partial, 0 in progress, 27 no.
+63 rows: 26 yes, 11 partial, 0 in progress, 26 no.
