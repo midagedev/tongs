@@ -17,6 +17,7 @@ mod config;
 mod eventlog;
 mod exit;
 mod failure;
+mod headless;
 mod help;
 mod lines;
 mod mcp;

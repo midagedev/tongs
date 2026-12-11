@@ -12,16 +12,16 @@ Size: S is a day or less, M a few days, L a project.
 | Config file | user and project settings file | 7 | partial (a user file; no project file) | M |
 | Project instruction file | repo file the agent reads first (AGENTS.md, CLAUDE.md, GEMINI.md, CONVENTIONS.md) | 7 | yes (AGENTS.md only, a new session's system text) | - |
 | Switch model mid-session | change model without leaving the chat | 7 | yes (`/model NAME` moves the session to another engine of the config file between turns; a reopened session continues on it) | - |
-| Compaction | summarize old history to free context | 7 | yes (`/compact`, also after `context_full`, where it keeps the unfinished last turn whole; and by itself between turns when the engine's `context` is named in the config file; the status line shows the last prompt's count; not in `tongs run`) | - |
+| Compaction | summarize old history to free context | 7 | yes (`/compact`, also after `context_full`, where it keeps the unfinished last turn whole; and by itself between turns when the engine's `context` is named in the config file; the status line shows the last prompt's count; `tongs run PROMPT` compacts by the same policy after a whole answer; not in `tongs run -p` or `--script`) | - |
 | Resume a session | reopen an earlier session | 7 | yes (a session belongs to the folder it was started in; `--here` opens another's) | - |
 | External editor for the prompt | open `$EDITOR` for a long prompt | 7 | yes (`Ctrl-G` or `/edit`: `$VISUAL`, then `$EDITOR`; the saved text comes back to the composer and is sent only by Enter) | - |
-| One-shot headless prompt | run one prompt, print, exit | 7 | yes (`tongs run -p`) | - |
+| One-shot headless prompt | run one prompt, print, exit | 7 | yes (`tongs run -p` with no tools; `tongs run PROMPT` with the chat's tools, permission modes that refuse by name where the chat would ask, `--max-turns`, `--timeout`, documented exit codes) | - |
 | Login and provider keys | sign in or set a key per provider | 7 | partial | M |
 | Themes | colour theme choice | 7 | partial | S |
 | Notifications | alert when a turn ends or needs approval | 7 | yes (a bell or an OSC 9 notification, only while the window is out of focus and the terminal reports focus: none does not ring, and tmux needs `focus-events on` and drops OSC 9, so `bell` there; `notify` in the config file, `off` silences it) | - |
 | Logs and debug | a debug log or flag to find what went wrong | 7 | partial | S |
 | Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/quit`, one typed table; no commands from files or skills) | M |
-| MCP client | use tools from MCP servers | 6 | yes (chat only; `tongs run` has no tools yet: stdio servers listed under `mcpServers` in the config file, started with the chat, each call approved; Streamable HTTP, OAuth, resources, prompts and sampling are not supported; `docs/mcp.md`) | - |
+| MCP client | use tools from MCP servers | 6 | yes (`tongs chat` and `tongs run PROMPT`: stdio servers listed under `mcpServers` in the config file, started with the chat, each call approved; Streamable HTTP, OAuth, resources, prompts and sampling are not supported; `docs/mcp.md`) | - |
 | Clear or new conversation | start empty context in place | 6 | yes (`/new`: a session in this folder, here; the one open stays saved) | - |
 | Continue the last session | one flag resumes the most recent | 6 | yes (`tongs chat -c`, the last one of this folder) | - |
 | Approval before effect | prompt before a write or a command | 6 | yes | - |
@@ -43,7 +43,7 @@ Size: S is a day or less, M a few days, L a project.
 | Custom key bindings | rebind keys in a file | 5 | no | M |
 | IDE integration | editor companion or context sharing | 5 | no | L |
 | Auto-update | binary updates itself or notifies | 5 | no | M |
-| JSON or stream output | machine-readable output of a run | 5 | partial | S |
+| JSON or stream output | machine-readable output of a run | 5 | yes (`tongs run PROMPT --json`: one event a line on stdout and a last `result`; `--events` on stderr for `-p` and `--script`) | - |
 | Git awareness | uses the repo state: diff, branch, ignore | 4 | no | M |
 | Web fetch | read a URL | 4 | no | S |
 | Web search | search the web | 4 | no | M |
@@ -73,4 +73,4 @@ Size: S is a day or less, M a few days, L a project.
 | Repo map | compact map of the repo in the prompt | 1 | no | L |
 | Auto-commit | commit after each edit | 1 | no | M |
 
-63 rows: 25 yes, 10 partial, 0 in progress, 28 no.
+63 rows: 26 yes, 9 partial, 0 in progress, 28 no.

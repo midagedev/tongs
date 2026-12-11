@@ -59,7 +59,7 @@ const EVENT_KINDS: [&str; 23] = [
 ];
 
 /// Exit codes by number and name.
-const EXITS: [(u8, &str); 16] = [
+const EXITS: [(u8, &str); 19] = [
     (0, "ok"),
     (64, "usage"),
     (65, "bad_script"),
@@ -72,6 +72,10 @@ const EXITS: [(u8, &str); 16] = [
     (76, "protocol"),
     (77, "no_permission"),
     (78, "config"),
+    (79, "incomplete"),
+    // 2026-12-11: the two codes of `tongs run PROMPT` (spec tongs122).
+    (80, "refused"),
+    (81, "timed_out"),
     (129, "hung_up"),
     (130, "interrupted"),
     (143, "terminated"),
@@ -116,8 +120,11 @@ fn run_help_names_every_flag_and_marks_none_as_required() {
         "the address may come from the environment or an engine, and the row says so: {endpoint}"
     );
     let script = row_of("--script FILE");
+    // 2026-12-11: a PROMPT word is a third way to say what to run (spec tongs122), so the row says one of the three.
     assert!(
-        script.contains("--prompt") && script.contains("not both"),
+        script.contains("--prompt")
+            && script.contains("PROMPT")
+            && script.contains("one of the three"),
         "the script's row says it excludes the prompt: {script}"
     );
 }

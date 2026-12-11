@@ -5,9 +5,12 @@ use std::path::PathBuf;
 
 use tongs_core::tools::AllPermit;
 
+use tongs_core::tools::ApprovalMode;
+
 use super::{
-    ArgError, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, McpUse, Opening, Placing, ProjectFile,
-    RUN_FLAGS, RunArgs, RunSource, Topic, Verb, missing_endpoint, parse,
+    Agent, ArgError, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, McpUse, Opening, Output, Placing,
+    ProjectFile, RUN_FLAGS, RunArgs, RunSource, Said, Tooling, Topic, Verb, missing_endpoint,
+    parse,
 };
 
 fn words(line: &str) -> Vec<OsString> {
@@ -18,6 +21,15 @@ fn run(line: &str) -> Result<RunArgs, ArgError> {
     match parse(&words(line)) {
         Ok(Command::Run(args)) => Ok(args),
         Ok(other) => panic!("{line}: not a run: {other:?}"),
+        Err(error) => Err(error),
+    }
+}
+
+/// `tongs run PROMPT` as the command line reads it.
+fn agent(line: &str) -> Result<Agent, ArgError> {
+    match parse(&words(line)) {
+        Ok(Command::Agent(agent)) => Ok(*agent),
+        Ok(other) => panic!("{line}: not an agent run: {other:?}"),
         Err(error) => Err(error),
     }
 }
@@ -105,7 +117,19 @@ fn the_flag_table_and_the_parser_agree() {
             "--key-env",
             "--show",
             "--events",
-            "--no-project-file"
+            "--no-project-file",
+            // 2026-12-11: the flags of `tongs run PROMPT` (spec tongs122), in the order `--help` lists them.
+            "--mode",
+            "--max-turns",
+            "--timeout",
+            "--json",
+            "--quiet",
+            "--work",
+            "--session",
+            "--here",
+            "--continue",
+            "--no-tools",
+            "--no-mcp"
         ]
     );
     let switches: Vec<&str> = RUN_FLAGS
@@ -115,7 +139,19 @@ fn the_flag_table_and_the_parser_agree() {
         .collect();
     assert_eq!(
         switches,
-        ["--exclusive", "--show", "--events", "--no-project-file"]
+        [
+            "--exclusive",
+            "--show",
+            "--events",
+            "--no-project-file",
+            // 2026-12-11: the switches of `tongs run PROMPT` (spec tongs122).
+            "--json",
+            "--quiet",
+            "--here",
+            "--continue",
+            "--no-tools",
+            "--no-mcp"
+        ]
     );
 }
 
@@ -148,7 +184,13 @@ fn a_one_letter_form_is_a_dash_and_one_letter_and_belongs_to_one_flag_of_a_comma
     }
     assert_eq!(
         shorts,
-        [("run", "--prompt", "-p"), ("chat", "--continue", "-c")],
+        // 2026-12-11: `tongs run PROMPT` continues a session as the chat does (spec tongs122, behaviour 1), so `-c` is
+        // run's too, with the same word.
+        [
+            ("run", "--prompt", "-p"),
+            ("run", "--continue", "-c"),
+            ("chat", "--continue", "-c")
+        ],
         "the one-letter forms there are"
     );
 }
@@ -251,29 +293,39 @@ fn a_switch_with_a_value_a_repeated_flag_and_an_unknown_flag_are_refused() {
 }
 
 #[test]
-fn a_prompt_where_a_flag_belongs_points_to_the_prompt_flag_and_the_script() {
-    let error = run("run hello").unwrap_err();
-    assert_eq!(error.name(), "unexpected_argument");
+fn one_word_that_is_not_a_flag_is_the_prompt_and_a_second_one_points_to_quoting_and_the_other_ways()
+{
+    // 2026-12-11: `tongs run PROMPT` is the chat's tool loop with no terminal, so the one word that is not a flag is its
+    // prompt, and a bare dash reads it from standard input. Both were `unexpected_argument` while `tongs run` had no tools
+    // (the test was `a_prompt_where_a_flag_belongs_points_to_the_prompt_flag_and_the_script`); what is still refused is a
+    // second word, an unquoted sentence, and the next step names the quoting and the other two ways.
+    let said = |line: &str| match agent(line) {
+        Ok(agent) => agent.said,
+        Err(error) => panic!("{line}: {error}"),
+    };
+    assert_eq!(
+        said("run --endpoint http://h:1 hello"),
+        Said::Text("hello".to_owned())
+    );
+    assert_eq!(said("run --endpoint http://h:1 -"), Said::Stdin);
+    let error = parse(&words("run fix the build")).unwrap_err();
+    assert_eq!(error.name(), "several_prompts");
     let text = error.to_string();
     assert!(
-        text.contains("`hello`")
-            && text.contains("`-p TEXT`")
-            && text.contains("`user TEXT`")
-            && text.contains("--script FILE"),
+        text.contains("`fix`")
+            && text.contains("`the`")
+            && text.contains("3 words")
+            && text.contains("quotes")
+            && text.contains("`-p TEXT`"),
         "{text}"
     );
     let long = "x".repeat(300);
-    let error = run(&format!("run {long}")).unwrap_err();
+    let error = parse(&words(&format!("run a {long}"))).unwrap_err();
     assert!(
-        error.to_string().len() < 300,
+        error.to_string().len() < 400,
         "a long argument is quoted at its start only: {error}"
     );
     assert!(error.to_string().contains('…'), "and says it was cut");
-    assert_eq!(
-        run("run -").unwrap_err().name(),
-        "unexpected_argument",
-        "a bare dash is not a flag"
-    );
 }
 
 #[test]
@@ -775,13 +827,12 @@ fn a_one_letter_form_belongs_to_its_own_command() {
         }),
         "the prompt is run's"
     );
+    // 2026-12-11: continuing is a flag of `run PROMPT` as well (spec tongs122, behaviour 1); next to a script it has
+    // no prompt to continue with, and says so by name.
     assert_eq!(
         parse_words(&["run", "--script", "s.txt", "-c"]),
-        Err(ArgError::UnknownFlag {
-            verb: Verb::Run,
-            flag: "-c".to_owned()
-        }),
-        "continuing is chat's"
+        Err(ArgError::NeedsPrompt { flag: "--continue" }),
+        "continuing needs a prompt run"
     );
     assert_eq!(
         parse_words(&["run", "-pp", "x"]),
@@ -976,7 +1027,7 @@ fn allow_all_is_a_switch_of_chat_only_and_the_chat_withholds_mode_all_without_it
 }
 
 #[test]
-fn no_mcp_is_a_switch_of_chat_only_and_the_servers_start_by_default() {
+fn no_mcp_is_a_switch_of_chat_and_of_a_prompt_run_and_the_servers_start_by_default() {
     let mcp = |words: &[&str]| match parse_words(words) {
         Ok(Command::Chat(args)) => args.mcp,
         other => panic!("{words:?}: {other:?}"),
@@ -991,12 +1042,196 @@ fn no_mcp_is_a_switch_of_chat_only_and_the_servers_start_by_default() {
         parse_words(&["chat", "--no-mcp=1"]).is_err(),
         "a switch takes no value: a `--no-mcp=0` is not read as `on`"
     );
+    // 2026-12-11: was `UnknownFlag`, "`tongs run` has no tools, so it starts no server and has no flag to turn them
+    // off". A `tongs run PROMPT` has tools and the flag; a `-p` run still has none, and the flag is refused by its name.
     assert_eq!(
         parse_words(&["run", "-p", "x", "--no-mcp"]),
-        Err(ArgError::UnknownFlag {
-            verb: Verb::Run,
-            flag: "--no-mcp".to_owned()
-        }),
-        "`tongs run` has no tools, so it starts no server and has no flag to turn them off: the flag is refused by its name"
+        Err(ArgError::NeedsPrompt { flag: "--no-mcp" }),
+        "a -p run has no tools, so it starts no server and has nothing for the flag to turn off: refused by its name"
+    );
+}
+
+const PROMPT: &str = "run --endpoint http://h:1 do-it";
+
+#[test]
+fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_defaults() {
+    let args = agent(PROMPT).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        args,
+        Agent {
+            endpoint: Some("http://h:1".to_owned()),
+            engine: None,
+            config: None,
+            model: None,
+            reuse: None,
+            exclusive: false,
+            state_dir: None,
+            key_env: None,
+            said: Said::Text("do-it".to_owned()),
+            mode: ApprovalMode::Ask,
+            max_turns: None,
+            timeout: None,
+            output: Output::Human,
+            opening: Opening::New,
+            work: None,
+            tooling: Tooling::Listed,
+            project: ProjectFile::Read,
+        }
+    );
+}
+
+#[test]
+fn every_flag_of_a_prompt_run_is_read() {
+    let args = agent(
+        "run --endpoint http://h:1 - --mode edits --max-turns 5 --timeout 30 --json --work /w \
+         --session 0a --here --no-mcp --no-project-file",
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        args,
+        Agent {
+            endpoint: Some("http://h:1".to_owned()),
+            engine: None,
+            config: None,
+            model: None,
+            reuse: None,
+            exclusive: false,
+            state_dir: None,
+            key_env: None,
+            said: Said::Stdin,
+            mode: ApprovalMode::Edits,
+            max_turns: std::num::NonZeroU32::new(5),
+            timeout: std::num::NonZeroU64::new(30),
+            output: Output::Json,
+            opening: Opening::Resume {
+                id: "0a".to_owned(),
+                placing: Placing::HereAnyway
+            },
+            work: Some(PathBuf::from("/w")),
+            tooling: Tooling::Builtin,
+            project: ProjectFile::Skip,
+        }
+    );
+    let quiet = agent("run --endpoint http://h:1 x -c --quiet --no-tools")
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        (quiet.output, quiet.opening, quiet.tooling),
+        (Output::Quiet, Opening::Continue, Tooling::Off)
+    );
+    for word in ApprovalMode::WORDS {
+        let parsed = agent(&format!("{PROMPT} --mode {word}")).map(|agent| agent.mode.word());
+        assert_eq!(parsed, Ok(word), "every mode the chat has is a --mode");
+    }
+}
+
+#[test]
+fn a_value_a_flag_does_not_take_is_refused_by_the_flag_the_value_and_what_is_wanted() {
+    for (line, flag, given) in [
+        ("--mode yolo", "--mode", "yolo"),
+        ("--mode ALL", "--mode", "ALL"),
+        ("--max-turns 0", "--max-turns", "0"),
+        ("--max-turns -3", "--max-turns", "-3"),
+        ("--max-turns many", "--max-turns", "many"),
+        ("--timeout 0", "--timeout", "0"),
+        ("--timeout 1.5", "--timeout", "1.5"),
+    ] {
+        let error = agent(&format!("{PROMPT} {line}")).unwrap_err();
+        assert_eq!(error.name(), "bad_value", "{line}");
+        let text = error.to_string();
+        assert!(
+            text.contains(flag) && text.contains(&format!("`{given}`")),
+            "{line}: {text}"
+        );
+    }
+}
+
+#[test]
+fn flags_that_exclude_each_other_or_belong_to_the_other_kind_of_run_are_named_errors() {
+    for (line, first, second) in [
+        ("--json --quiet", "--json", "--quiet"),
+        ("--no-tools --no-mcp", "--no-tools", "--no-mcp"),
+        ("--no-tools --mode all", "--no-tools", "--mode"),
+        ("--session 0a -c", "--continue", "--session"),
+    ] {
+        assert_eq!(
+            agent(&format!("{PROMPT} {line}")),
+            Err(ArgError::ConflictingFlags { first, second }),
+            "{line}"
+        );
+    }
+    for flag in ["--show", "--events"] {
+        assert_eq!(
+            agent(&format!("{PROMPT} {flag}")),
+            Err(ArgError::PromptRefuses { flag }),
+            "{flag}: the measuring runs' flag"
+        );
+    }
+    assert_eq!(
+        parse(&words("run --endpoint http://h:1 --script s.txt hello")),
+        Err(ArgError::ConflictingFlags {
+            first: "--script",
+            second: "PROMPT"
+        })
+    );
+    assert_eq!(
+        parse(&words("run --endpoint http://h:1 -p hi hello")),
+        Err(ArgError::ConflictingFlags {
+            first: "--prompt",
+            second: "PROMPT"
+        })
+    );
+}
+
+#[test]
+fn a_flag_only_a_prompt_run_has_is_refused_by_name_on_a_script_or_a_p_run() {
+    for flag in super::AGENT_ONLY {
+        let more = RUN_FLAGS
+            .iter()
+            .find(|candidate| candidate.name == flag)
+            .map_or_else(
+                || panic!("{flag} is not a flag of tongs run"),
+                |found| match found.value {
+                    Some("MODE") => format!("{flag} all"),
+                    Some(_) => format!("{flag} 7"),
+                    None => flag.to_owned(),
+                },
+            );
+        for base in [
+            "run --endpoint http://h:1 --script s.txt",
+            "run --endpoint http://h:1 -p x",
+        ] {
+            assert_eq!(
+                parse(&words(&format!("{base} {more}"))),
+                Err(ArgError::NeedsPrompt { flag }),
+                "{base} {more}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_flag_of_run_is_for_both_kinds_of_run_or_named_for_one() {
+    // A flag of the table that neither list names is for every kind of run: this is the whole of those.
+    let both: Vec<&str> = RUN_FLAGS
+        .iter()
+        .map(|flag| flag.name)
+        .filter(|name| !super::AGENT_ONLY.contains(name) && !super::MEASURE_ONLY.contains(name))
+        .collect();
+    assert_eq!(
+        both,
+        [
+            "--endpoint",
+            "--script",
+            "--prompt",
+            "--engine",
+            "--config",
+            "--model",
+            "--reuse",
+            "--exclusive",
+            "--state-dir",
+            "--key-env",
+            "--no-project-file"
+        ],
+        "a new flag of tongs run is named for one kind or listed here on purpose"
     );
 }

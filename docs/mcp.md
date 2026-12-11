@@ -4,12 +4,15 @@ tongs-core is an MCP client over stdio (`tongs_core::mcp`). A host starts a serv
 the server lists becomes a tool of the session. There is no MCP SDK: the wire is newline-delimited JSON-RPC 2.0 over the
 child's stdin and stdout, written with serde_json and tokio.
 
-## In `tongs chat`
+## In `tongs chat` and `tongs run PROMPT`
 
-`tongs chat` starts the servers the config file's `mcpServers` lists (README, "The config file"). The rest of this page is
-the client in `tongs-core` that it uses; this section is what the binary does with it. `tongs run` has no tools yet, so it
-starts no server and has no `--no-mcp`; tools for `run` (the built-in ones, and MCP behind an explicit allow flag) are a
-follow-up.
+`tongs chat` and `tongs run PROMPT` start the servers the config file's `mcpServers` lists (README, "The config file"). The
+rest of this page is the client in `tongs-core` that they use; this section is what the binary does with it. `tongs run -p`
+and `--script` have no tools, so they start no server. A prompt run starts them as the chat does (before its session, all
+at once, in the work folder) and ends them when the run is over, also after a signal or `--timeout`: it leaves no server
+behind. Nobody can answer an MCP call's approval, so under `--mode ask` and `edits` a call to an MCP tool is refused by
+name (`needs_approval: … run with --mode all or an allow rule for mcp__NAME__TOOL`) unless an allow rule of the config
+file covers it; `--no-mcp` starts none.
 
 **Where servers come from.** Only from the config file the person named (`--config`, `$TONGS_CONFIG`, or the platform's
 default place). Never from the work folder (a `.mcp.json` there is not read), never from a project file (`AGENTS.md`), never

@@ -206,7 +206,7 @@ and owned there, and the chat adds nothing to it.
     same way at the end of every turn. `/compact` still asks.
   Your own `/compact` failing changes none of this, and a new session starts armed. With no `context`, nothing compacts by
   itself.
-- **Not in `tongs run`.** A script has no compaction.
+- **In `tongs run`.** A script has no compaction, and neither has `-p`. `tongs run PROMPT` does what the chat does by itself: after a whole answer, when the engine's `context` is named and the last prompt is at least `compact_at` percent of the window, it compacts before it exits. A compaction that gives no summary is in the `result`'s `compaction` field and does not change the exit.
 - **Without a test.** The refusal when `/compact` reaches the chat while a move or an opening is out
   (`compaction_not_started`) has none: the terminal's keys are held back while either is out, so only a draft the UI
   held reaches it.

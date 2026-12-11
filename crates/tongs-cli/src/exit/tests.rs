@@ -15,7 +15,7 @@ fn every_variant_is_listed_once_with_its_own_code_and_name() {
 }
 
 #[test]
-fn the_numbers_are_the_ones_sysexits_names_and_79_for_the_one_case_it_has_no_word_for() {
+fn the_numbers_are_the_ones_sysexits_names_and_79_to_81_for_the_cases_it_has_no_word_for() {
     let expected = [
         (Exit::Ok, 0),
         (Exit::Usage, 64),
@@ -33,8 +33,11 @@ fn the_numbers_are_the_ones_sysexits_names_and_79_for_the_one_case_it_has_no_wor
         (Exit::Interrupted, 130),
         (Exit::Terminated, 143),
         (Exit::Quit, 131),
-        // `sysexits.h` ends at 78: an answer that is not whole is the next number.
+        // `sysexits.h` ends at 78: an answer that is not whole is the next number, then a run with a refused call, then
+        // a run that timed out (2026-12-11: the headless `tongs run`).
         (Exit::Incomplete, 79),
+        (Exit::Refused, 80),
+        (Exit::TimedOut, 81),
     ];
     assert_eq!(
         expected.len(),

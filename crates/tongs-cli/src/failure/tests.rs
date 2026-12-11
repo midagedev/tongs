@@ -1,6 +1,7 @@
 //! Every failure: its text has the refusal shape, and its exit code is the one the design table gives.
 
 use std::io;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use tongs_core::engine::openai::{
@@ -289,6 +290,12 @@ fn session_failures() -> Vec<(Failure, Exit)> {
             Exit::Internal,
         ),
         (Failure::SessionTooLarge(too_large()), Exit::CantCreate),
+        (
+            Failure::TimedOut {
+                seconds: NonZeroU64::MIN,
+            },
+            Exit::TimedOut,
+        ),
     ]
 }
 

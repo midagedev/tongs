@@ -1,5 +1,6 @@
 //! The `--events` log: one JSON object a line on standard error, one line an [`Event`] of the core, in the order the
-//! session sent them. Keys are sorted, so a line is the same bytes each time; a line is never longer than the event.
+//! session sent them. `tongs run PROMPT --json` writes the same lines on standard output, then a `result` object (its keys
+//! are `headless::RESULT`). Keys are sorted, so a line is the same bytes each time; a line is never longer than the event.
 //!
 //! Every line has `event`, the kind. [`EVENTS`] is the schema, one row a kind: the same table `tongs run --help`
 //! prints, so the documentation and the code that names the kinds cannot part.

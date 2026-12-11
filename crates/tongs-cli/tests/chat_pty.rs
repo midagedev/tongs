@@ -6147,3 +6147,115 @@ fn a_shell_line_and_a_move_work_in_plan_mode_which_still_refuses_the_models_writ
     quit(&mut chat)?;
     Ok(())
 }
+
+// ---- `tongs run PROMPT` shares the chat's sessions (spec tongs122) ----------------------------------------------------
+
+/// `tongs run` on `prompt` in `dir`'s work folder and state, against `url`, with `flags` before the prompt; its standard
+/// input is empty.
+fn headless(url: &str, dir: &Path, flags: &[&str], prompt: &str) -> Res<std::process::Output> {
+    let mut lines = vec![
+        format!("cwd={}", dir.display()),
+        "arg=run".to_owned(),
+        "arg=--endpoint".to_owned(),
+        format!("arg={url}"),
+        "arg=--state-dir".to_owned(),
+        format!("arg={}", dir.join("state").display()),
+        "arg=--work".to_owned(),
+        format!("arg={}", dir.join("work").display()),
+    ];
+    lines.extend(flags.iter().map(|flag| format!("arg={flag}")));
+    lines.push(format!("arg={prompt}"));
+    Ok(chat_command(&lines)?.stdin(Stdio::null()).output()?)
+}
+
+/// The `messages` of a request body, each as the bytes it was sent in.
+fn messages_in(body: &str) -> Res<Vec<String>> {
+    let top: std::collections::HashMap<&str, &serde_json::value::RawValue> =
+        serde_json::from_str(body)?;
+    let raw = top.get("messages").ok_or("the body has no `messages`")?;
+    let each: Vec<&serde_json::value::RawValue> = serde_json::from_str(raw.get())?;
+    Ok(each
+        .iter()
+        .map(|message| message.get().to_owned())
+        .collect())
+}
+
+#[test]
+fn a_run_then_the_chat_continuing_it_then_a_run_continuing_that_keep_one_prefix_and_one_tool_list()
+-> Res<()> {
+    let dir = Tmp::new("run-chat-run")?;
+    fs::write(dir.0.join("work").join("a.txt"), "alpha\n")?;
+    let (_runtime, server) = fake(vec![
+        Reply::tool_call(ToolCallReply::new("c1", "read", r#"{"path":"a.txt"}"#)),
+        Reply::text("First."),
+        Reply::text("Second."),
+        Reply::text("Third."),
+    ])?;
+    // A prompt run with the chat's tools: one session, two requests.
+    let first = headless(&server.url(), &dir.0, &[], "one")?;
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    // The chat goes on from it with `-c`, and sees what the run did.
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["-c"],
+            ..PLAIN
+        },
+    )?;
+    chat.until("the run's transcript replayed", |text| {
+        text.contains("› one") && text.contains("First.")
+    })?;
+    // The line is sent once the composer shows it, and the quit once the turn is over: a key typed on the answer's text
+    // alone could land on a turn that still runs.
+    chat.command("two")?;
+    chat.expect("Second.")?;
+    chat.turn_over()?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    // And a run goes on from the chat's turn.
+    let third = headless(&server.url(), &dir.0, &["-c"], "three")?;
+    assert_eq!(
+        third.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&third.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&third.stdout), "Third.\n");
+    let requests = chat_requests(&server);
+    assert_eq!(
+        requests.len(),
+        4,
+        "the run's two, the chat's one, the run's one"
+    );
+    let each: Vec<Vec<String>> = requests
+        .iter()
+        .map(|request| messages_in(&request.body))
+        .collect::<Res<_>>()?;
+    for (at, pair) in each.windows(2).enumerate() {
+        let [prev, next] = pair else { continue };
+        assert!(
+            next.len() > prev.len() && next.get(..prev.len()) == Some(prev.as_slice()),
+            "request {} extends request {at} byte for byte",
+            at + 1
+        );
+    }
+    let tools: Vec<serde_json::Value> = requests
+        .iter()
+        .map(|request| {
+            serde_json::from_str::<serde_json::Value>(&request.body)
+                .map(|body| body["tools"].clone())
+        })
+        .collect::<Result<_, _>>()?;
+    assert!(
+        tools.first().is_some_and(serde_json::Value::is_array)
+            && tools.iter().all(|list| Some(list) == tools.first()),
+        "the run and the chat send one tool list"
+    );
+    Ok(())
+}

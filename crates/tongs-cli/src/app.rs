@@ -37,7 +37,7 @@ use crate::failure::{Asker, Failure, KeyError};
 use crate::player::{self, Lines, Printer};
 use crate::script::{self, Script};
 use crate::state_dir::{self, Os};
-use crate::{chat, eventlog, help, sessions};
+use crate::{chat, eventlog, headless, help, sessions};
 
 /// The version line and the version in the help texts.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -144,6 +144,7 @@ fn command(
         Command::Run(args) => {
             return run(&args, env, here, process, input, out, err).map(|()| Exit::Ok);
         }
+        Command::Agent(args) => return headless::run(&args, env, here, process, input, out, err),
         Command::Chat(args) => return chat::chat(&args, env, here, process, out, err),
         Command::Sessions(args) => return sessions::list(&args, env, here, process, out),
         Command::Config(args) => return config::show(&args, env, here, process.os, out),

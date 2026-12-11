@@ -127,11 +127,49 @@ $ tongs chat --endpoint http://127.0.0.1:8080
 - **A project file.** A new session reads `AGENTS.md` from the work folder and makes it the system text; see "The
   first hour" below.
 - **Stop anywhere.** `Esc` stops a run; the partial answer stays in the journal and the next message goes on from it.
-- **`tongs run`**: the same loop from a script file, one line of counts and a verdict per model turn, for checking
-  a server's cache behaviour. `tongs run -p "TEXT"` runs one prompt with no script, for a shell pipeline.
+- **`tongs run`**: `tongs run "PROMPT"` runs one task with the chat's tools and nobody to ask, for scripts and CI (see
+  "Scripts and CI" below). `tongs run --script FILE` runs a script, one line of counts and a verdict per model turn, for
+  checking a server's cache behaviour, and `tongs run -p "TEXT"` runs one prompt with no tools.
 - **A config file.** Name your servers once and pick one with `--engine NAME`; see "The config file" below.
 
 Checked against llama.cpp's `llama-server` and [bloomery](https://github.com/midagedev/bloomery)'s `bloomery-serve`.
+
+## Scripts and CI
+
+`tongs run "PROMPT"` (or `-` for a prompt on standard input) runs one task with the same tools, config, MCP servers,
+journal and sessions as the chat, and nobody to ask. The session it writes opens in `tongs chat -c`, and `tongs run -c
+"PROMPT"` goes on in it.
+
+```
+$ tongs run --endpoint http://127.0.0.1:8080 --mode edits "fix the failing test in src/lib.rs"
+✓ read src/lib.rs  N ms
+✓ edit src/lib.rs  N ms
+⊘ shell cargo test  needs approval
+<the model's final text>
+stop end_turn · turns 4 · tool calls 3 · refusals 1 (needs_approval 1) · tokens prompt P, cached C, completion K · cache met 3 · session ID
+$ echo $?
+80
+```
+
+Each row is a mark, the tool, its argument, the outcome and the time; the last line is the totals (P, C and K are token
+counts, `-` where the server reported none).
+
+- **Nobody to ask.** A call that would ask in the chat is not run and not waited for: the model reads
+  `needs_approval: … — run with --mode edits, --mode all, or an allow rule for <rule>` as its result, the run goes on,
+  and the summary counts it. `--mode ask` (the default) asks for everything but reading, `edits` lets file writes and
+  moves inside the work folder run, `plan` runs nothing that changes anything, `all` runs everything; a write into
+  `.git`, the config file or the state directory is refused in every mode but `all`. The config file's allow and deny
+  rules judge first, as in the chat (`docs/permissions.md`).
+- **Output.** Stdout is the final text and nothing else; stderr is one row a tool call and a last line of totals.
+  `--json` makes stdout one JSON object a line, the events of the run and a last `result` object (`tongs run --help`
+  lists its keys); `--quiet` prints the final text alone. Both together are refused.
+- **Bounds.** `--max-turns N` (default 24, the harness's own limit) and `--timeout SECONDS` for the whole run; the
+  repeat and slip guards stop a model that loops. SIGINT and SIGTERM cancel the request and any running tool (its whole
+  process group), write what happened to the journal and exit with their own code. No MCP server or tool process is
+  left behind.
+- **Exit codes.** 0 when the answer is whole and no call was refused; 80 (`refused`) when it is whole and a call was
+  refused, so a script can tell work it did not do; 79 (`incomplete`) at a bound or an answer that is cut or empty; 81
+  (`timed_out`); 130, 143, 129 and 131 for the signals; the rest as `tongs run --help` lists them.
 
 ## The first hour
 
@@ -241,8 +279,8 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   path a server takes as `.` is that folder. The model sees each tool as `mcp__NAME__TOOL`, and every call asks unless the mode or a rule of the config file decides it first (`docs/permissions.md`).
   A server's name is 1 to 32 of `a-z`, `0-9` and `_` (it becomes part of a tool name, so no `-`). `--no-mcp` starts
   none and says nothing; `--no-tools` starts none either. A server that fails to start is named (`mcp_start_failed`)
-  and the chat goes on without it. `tongs chat` only: `tongs run` has no tools yet, so it starts no server. Details,
-  including how the servers are ended, are in `docs/mcp.md`.
+  and the chat goes on without it. `tongs chat` and `tongs run PROMPT` start them; `tongs run -p` and `--script` have no
+  tools. Details, including how the servers are ended, are in `docs/mcp.md`.
 
 ## What does not exist yet
 

@@ -185,7 +185,8 @@ impl<'a> Printer<'a> {
             | Event::RunFailed { .. }
             | Event::JournalRepaired { .. }
             // The line is one a model turn (design §11.2), so a call's own events print nothing; `--events` has
-            // them (above). `tongs run` registers no tools in M0, so none comes today.
+            // them (above). `tongs run -p` and `--script` register no tools, so none comes here; `tongs run PROMPT` has its own
+            // output (`headless`).
             | Event::CallPlanned { .. }
             | Event::ApprovalRequested { .. }
             | Event::ApprovalDecided { .. }

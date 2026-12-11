@@ -205,14 +205,16 @@ async fn help_is_complete_on_stdout_and_exits_zero() -> Res<()> {
         .collect();
     // 2026-12-11: 17, not 16. SIGQUIT while the editor is out ends the chat with 131 (`quit`), as SIGTERM ends it with 143:
     // the 16 codes the table had plus that one (`Exit::ALL` and the table in `exit/tests.rs` say the same).
-    assert_eq!(named.len(), 17, "{named:?}");
+    // 2026-12-11: 19, not 17. The headless `tongs run PROMPT` has two cases no code named: a whole answer with a call
+    // refused (80, `refused`) and `--timeout` run out (81, `timed_out`); `Exit::ALL` and `exit/tests.rs` say the same.
+    assert_eq!(named.len(), 19, "{named:?}");
     assert_eq!(
         named
             .iter()
             .map(|(code, _)| code)
             .collect::<BTreeSet<_>>()
             .len(),
-        17,
+        19,
         "distinct numbers"
     );
     assert_eq!(
@@ -221,7 +223,7 @@ async fn help_is_complete_on_stdout_and_exits_zero() -> Res<()> {
             .map(|(_, name)| name)
             .collect::<BTreeSet<_>>()
             .len(),
-        17,
+        19,
         "distinct names"
     );
     Ok(())

@@ -273,12 +273,30 @@ pub enum ToolOutcome {
     DeniedByRule,
     /// The chat was in plan mode, which runs nothing that changes anything: it never ran, and nobody was asked.
     PlanMode,
+    /// The call would have asked and nobody could answer (a headless run, which has no one to ask): it never ran, and the
+    /// model was told by name which mode or rule would let it.
+    NeedsApproval,
     /// It was cancelled before it finished (the turn was stopped).
     Cancelled,
     /// It was stopped part-way by something other than the person.
     Interrupted,
     /// It never ran (an earlier call failed, or the turn ended first).
     NotRun,
+}
+
+impl ToolOutcome {
+    /// Whether the call ran, so that its time is one worth showing: a call that was refused or never reached is not.
+    #[must_use]
+    pub const fn ran(&self) -> bool {
+        match self {
+            Self::Done { .. } | Self::Failed { .. } | Self::Cancelled | Self::Interrupted => true,
+            Self::Rejected
+            | Self::DeniedByRule
+            | Self::PlanMode
+            | Self::NeedsApproval
+            | Self::NotRun => false,
+        }
+    }
 }
 
 /// How a command the person ran (`!cmd`) ended.

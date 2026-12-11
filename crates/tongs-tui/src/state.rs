@@ -701,13 +701,7 @@ impl State {
     fn tool_finished(&mut self, id: u64, outcome: ToolOutcome, took_ms: Option<u64>) {
         let (mode, started) = mem::take(&mut self.mode).tool_finished(id);
         self.mode = mode;
-        let ran = !matches!(
-            outcome,
-            ToolOutcome::Rejected
-                | ToolOutcome::DeniedByRule
-                | ToolOutcome::PlanMode
-                | ToolOutcome::NotRun
-        );
+        let ran = outcome.ran();
         let line = if let Some(tool) = started {
             let time = match took_ms {
                 _ if !ran => Took::None,

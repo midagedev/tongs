@@ -332,7 +332,7 @@ impl Start {
 ///
 /// One that worked is none of these: a compaction that works arms the policy by its own event, whoever asked for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Unworked {
+pub(crate) enum Unworked {
     /// The history held nothing before the kept turn yet (`nothing_to_compact`): a later turn's end may find something,
     /// so this is "not yet", not a failure, and no row says otherwise.
     NotYet,
@@ -346,7 +346,7 @@ pub(super) enum Unworked {
 
 impl Unworked {
     /// What became of a compaction run that `finish` ended; `None` when it worked.
-    pub(super) fn of(finish: &Finish<Result<RunEnd, RunError>>) -> Option<Self> {
+    pub(crate) fn of(finish: &Finish<Result<RunEnd, RunError>>) -> Option<Self> {
         match finish {
             Finish::Returned(Ok(end)) => match end.stop {
                 CoreStop::Compacted => None,

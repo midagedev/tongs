@@ -11,6 +11,7 @@ use crate::chat::KEYS;
 use crate::config::{ENGINE, LINES, MCP_SERVER, MOTION_WORDS, PERMISSIONS, Shape, TOP};
 use crate::eventlog::EVENTS;
 use crate::exit::Exit;
+use crate::headless::RESULT;
 use crate::script::DIRECTIVES;
 
 /// The `--reuse` forms and what each says about the server: the grammar of `tongs_core::facts::ReuseModel`.
@@ -173,8 +174,8 @@ fn project_file(out: &mut String, command: Commands) {
     let (name, limit) = (project::NAME, project::LIMIT);
     let (when, folder, then) = match command {
         Commands::Run => (
-            "tongs run -p starts its session",
-            "the current directory: tongs run has no --work",
+            "tongs run -p or tongs run PROMPT starts its session",
+            "the current directory, or --work DIR for a PROMPT",
             "A script run (--script) never reads it: a script measures, so what it sends must not depend on the folder it is run from, and --no-project-file changes nothing for it; a script that wants a system text writes a `system` line.",
         ),
         Commands::Chat => (
@@ -227,10 +228,12 @@ pub(crate) fn top(version: &str) -> String {
 /// `tongs run --help`.
 pub(crate) fn run(version: &str) -> String {
     let mut out = format!(
-        "tongs {version} run: run a script against an OpenAI-compatible server, one outcome line a model turn\n\n"
+        "tongs {version} run: run a prompt with the chat's tools and nobody to ask, or a script or one prompt with no tools, against an OpenAI-compatible server\n\n"
     );
-    out.push_str("usage: tongs run (--script FILE | -p TEXT) [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME]\n");
-    out.push_str("                 [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events] [--no-project-file]\n\n");
+    out.push_str("usage: tongs run (PROMPT | - | -p TEXT | --script FILE) [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME]\n");
+    out.push_str("                 [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events] [--no-project-file]\n");
+    out.push_str("                 [--mode MODE] [--max-turns N] [--timeout SECONDS] [--json | --quiet] [--work DIR] [-c | --session ID [--here]]\n");
+    out.push_str("                 [--no-tools] [--no-mcp]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &RUN_FLAGS);
     out.push('\n');
@@ -241,6 +244,7 @@ pub(crate) fn run(version: &str) -> String {
         ),
     );
     project_file(&mut out, Commands::Run);
+    agent_run(&mut out);
 
     out.push_str("script: one directive a line; blank lines and # lines are skipped; the text runs to the line's end,\n");
     out.push_str("with \\n for a newline and \\\\ for a backslash:\n");
@@ -283,6 +287,39 @@ pub(crate) fn run(version: &str) -> String {
     config_file(&mut out);
     exit_codes(&mut out);
     out
+}
+
+/// The help of `tongs run PROMPT`: what it is, who answers an ask, what bounds it, what it prints and what it exits with.
+fn agent_run(out: &mut String) {
+    paragraph(
+        out,
+        &format!(
+            "run PROMPT: `tongs run \"fix the failing test\"` (or `-` to read the prompt from standard input, up to {STDIN_LIMIT} bytes) runs one user turn with the chat's tools (read, list, grep, write, edit, move, shell and the MCP servers of the config file) in the work folder (--work DIR, else the current directory), by the same loop, config, journal and session store as `tongs chat`: the session it writes opens in `tongs chat -c`, and `tongs run -c PROMPT` (--session ID [--here] for another) goes on in the last one, its next request carrying the same prefix. --no-tools gives the model none, --no-mcp starts no MCP server. A prompt given as an argument never reads standard input. --show and --events belong to -p and --script, and the flags of this paragraph to PROMPT: a flag that does not belong is refused by name (exit 64)."
+        ),
+    );
+    paragraph(
+        out,
+        "asks: nobody is there to answer, so a call that would ask in the chat is not run and not waited for: the model reads `needs_approval: <what it would do> asks, and `tongs run` has no one to ask — run with --mode edits, --mode all, or an allow rule for <the rule's text>` as that call's result, after the word `rejected:` the wire puts before a host's reason (the ways that would not let it run are left out), the run goes on, and the summary counts it; the calls after it in the same turn are not run, as after a rejection in the chat. One decision serves the chat and this: --mode ask (the default: the config file has no mode key) asks for everything but reading; edits lets a file write or move inside the work folder run, and a command and an MCP call are refused; plan runs nothing that changes anything (the call is answered plan_mode); all runs every call. A write into .git, the config file or the state directory is refused in every mode but all. The config file's permissions rules judge first, as in the chat: a deny rule refuses (denied_by_rule), an allow rule lets its call run in any mode but plan.",
+    );
+    paragraph(
+        out,
+        "bounds: --max-turns N is the most model turns the run takes (default 24, the limit the harness has for every client: a model that cannot finish in 24 turns of calls is looping, and the session is saved to continue from); the run stops as turn_limit. --timeout SECONDS bounds the whole run, counted from when the run begins: when it ends the request and the running tool are cancelled (a tool's whole process group) and the run is journaled, exit 81. The repeat guard stops a model that repeats one call after its result was given twice (repeat_limit), and the slip guard one that sends no usable call twice in a row (slip_limit). SIGINT, SIGTERM and SIGHUP cancel the same way and exit with their own code; a second one ends the run at once. The result reports every bound. No MCP server and no tool process is left behind.",
+    );
+    paragraph(
+        out,
+        "output: stdout is the final text alone, and stderr one row a tool call (a mark, the tool, its argument, the outcome and its time, as the chat's rows) and last one line with the turns, tool calls, refusals, tokens and cache verdicts. --json: stdout is one JSON object a line and nothing else: the session line, then the events as --events writes them (the kinds below), then a last `result` object; --quiet: only the final text, and a refusal's line when the exit is not 0; --json with --quiet is refused (exit 64). A refusal before the first request (a flag, the config file, the prompt, the work folder, a server that cannot be reached, a session that cannot be made) is its named line on stderr and its exit, with nothing on stdout; from the first request on, the last line of stdout is the result, also when a signal, --timeout or an engine failure ended the run (not when stdout cannot be written, or the events fell behind, which is a defect). Compaction: after a whole answer, when the policy of the config file says the prompt reached its share of the window, as in the chat; a compaction that fails is in the result's `compaction` and changes no exit.",
+    );
+    out.push_str("result (the last --json line):\n");
+    let rows: Vec<(String, String)> = RESULT
+        .iter()
+        .map(|(key, text)| ((*key).to_owned(), (*text).to_owned()))
+        .collect();
+    columns(out, "  ", &rows);
+    out.push('\n');
+    paragraph(
+        out,
+        "exit of a PROMPT run: 0 when the model ended its turn with an answer and no call was refused; 80 (refused) when it did, and at least one call was refused, so a script can tell a task it did not do; 79 (incomplete) at turn_limit, repeat_limit, slip_limit, an answer cut by the length limit or an empty one; 81 (timed_out); 130, 143, 129 or 131 for the signal; the other codes below as for any run (a failed engine is 69 or 75, a bad config 78).",
+    );
 }
 
 /// `tongs chat --help`.

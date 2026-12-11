@@ -165,7 +165,8 @@ config_bad_rule: /…/config.json: `permissions.allow[1]` is not a rule — rule
 ```
 
 `tongs config` prints the counts and the rules as written (`allow_rules`, `deny_rules`, `allow.N`, `deny.N`). `tongs
-run` has no tools and uses no rule, but it reads the same file, so a bad rule is refused there too.
+run -p` and `--script` have no tools and use no rule, but they read the same file, so a bad rule is refused there too;
+`tongs run PROMPT` uses the rules as the chat does.
 
 ## The order
 
@@ -191,6 +192,32 @@ A refused call is the model's next input, not the end of the turn. The call's ev
 In `tongs chat` a card offers `y` (allow once), `a` (allow always, when the call has one) and `n` (reject this call);
 the `n` is for this call only. A "reject always" is an answer a program that embeds `tongs-core` can give; the chat's
 card has no key for it, so step 4 matters to library hosts.
+
+## Headless: `tongs run PROMPT`
+
+`tongs run PROMPT` has the same gate, the same four modes (`--mode ask|edits|plan|all`; the default is `ask`, as the
+config file has no mode key and a script that does more than it was told is the worse failure) and the same rules, and
+step 8 is the only difference: **nobody is asked**. A call that would reach step 8 is not run and not held; the host's
+approver answers a rejection that carries the refusal, and the model reads it as the call's result, after the word
+`rejected:` that the wire puts before a host's reason:
+
+```text
+needs_approval: write notes.txt asks, and `tongs run` has no one to ask — run with --mode edits, --mode all, or an allow rule for write
+```
+
+The text names the ways that would let that call run, and leaves out the ones that would not: `--mode edits` only for a
+call the mode covers (a file write or move, not a command), an allow rule only where one can match (a command with an
+operator has none; `shell(<command>)` is the exact form for one that has), and for a call at a protected path or of a
+host effect only `--mode all`. The run goes on. As after a rejection in the chat, the calls after it in the same turn are
+not run. The summary line and the `result` object count what was refused, by kind: `needs_approval`, `rejected_before`,
+`denied_by_rule` and `plan_mode`. A deny rule and plan mode refuse by their own names (`denied_by_rule`, `plan_mode`)
+exactly as in the chat, and a protected path asks in every mode but `all`, so under `--mode edits` it is refused as
+`needs_approval` with `(protected: .git)` in the text.
+
+`all` is permitted by `--mode all` itself: the person who typed it is the one who would have typed `--allow-all`. A
+session's recorded mode is not read: a run does what its command line says. The exit is 0 when the answer is whole and
+nothing was refused, and 80 (`refused`) when it is whole and at least one call was refused: the answer may speak of work
+that was not done.
 
 ## Protected paths
 

@@ -1,0 +1,705 @@
+//! `tongs run PROMPT` (design §11.2): the chat's tool loop with no terminal and nobody to ask.
+//!
+//! It is the same loop, built from the same owners: the work folder, the protected places, the tools and the MCP servers
+//! come from the functions of [`crate::chat`], the session is made or reopened as the chat's is, and the run is the core's
+//! [`Session::prompt`] with its events read beside it. What differs is only what a terminal gave the chat:
+//!
+//! - **Who answers an ask.** The core's gate decides which calls run, are refused or ask, in the chat and here alike; the
+//!   chat answers an ask with a card, this answers with a named refusal ([`unattended`]), so the run goes on.
+//! - **What is shown.** The final text on stdout; one row a tool call on stderr, made by the chat's own row text
+//!   ([`tongs_tui::tool_row`]); one summary line; or with `--json` every event on stdout ([`eventlog`]) and a `result`;
+//!   or with `--quiet` the text alone ([`report`]).
+//! - **What bounds it.** `--max-turns` and the core's repeat and slip guards end the run by name; `--timeout`, SIGINT and
+//!   SIGTERM cancel the engine's request and any tool running, and the run is journaled and exits with its code. A second
+//!   signal drops the run at once; the servers' and the tools' process groups end with their handles, so no child is
+//!   left behind.
+//!
+//! ```text
+//!   argv ─▶ settings ─▶ prompt ─▶ work folder ─▶ tools ─▶ session (new | -c | --session)
+//!                                                               │
+//!        signals / --timeout ─▶ CancellationToken ─▶ Session::prompt ─▶ events ─▶ Tally ─▶ Sink (stdout/stderr)
+//!                                                               │
+//!                                   compaction when the policy says ─▶ servers ended ─▶ exit
+//! ```
+
+mod report;
+mod tally;
+mod unattended;
+
+use std::future::Future;
+use std::io::Write;
+use std::num::{NonZeroU32, NonZeroU64};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::select;
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep_until};
+use tongs_core::engine::openai::{OpenAi, OpenAiConfig};
+use tongs_core::engine::{CancellationToken, Engine, EngineId};
+use tongs_core::events::{Event, EventStream};
+use tongs_core::facts::EngineFacts;
+use tongs_core::ids::RandomIds;
+use tongs_core::run::{Harness, HarnessConfig, Limits, RunEnd, RunError, Session, Stop, UserInput};
+use tongs_core::store::{DirStore, Holder};
+use tongs_core::tools::{AllPermit, ApprovalMode, Reopened};
+use tongs_tui::{ToolOutcome, UiEvent};
+
+pub(crate) use self::report::RESULT;
+use self::report::{Bounds, Cause, Compaction, Ended, Report, exit_of};
+use self::tally::{Refusal, Tally};
+use self::unattended::Unattended;
+use crate::app::input::{Input, Prompt};
+use crate::app::{Env, Here, Process, SESSIONS, engine_config};
+use crate::args::{Agent, ArgError, Output, Said};
+use crate::chat::{self, Context, Finish, Mapper, Mcp, Now, Running, Start, Tools, Unworked};
+use crate::config::{self, Resolved};
+use crate::exit::Exit;
+use crate::failure::Failure;
+use crate::mcp::{InSession, Servers, Shutdown, Started};
+use crate::player::{Incomplete, PlayError};
+use crate::script::Place;
+use crate::signals::Signals;
+use crate::{eventlog, state_dir};
+
+/// The widest a progress row is drawn, in cells: a row is one line in a log, so a long command is cut with an ellipsis.
+// PIN(2026-12-11): design value [d], not measured: wide enough for a path and a short command, narrow enough that a row is
+// one line in a CI log; a reader that wants a command whole has `--json` and the journal.
+const ROW_WIDTH: u16 = 100;
+
+/// The refusal of a prompt the run cannot make: the text is blank, or `-` found nothing on standard input.
+fn prompt_of(said: &Said, input: Input<'_>) -> Result<Prompt, Failure> {
+    match said {
+        Said::Text(text) => Prompt::compose(text, Input::Terminal),
+        Said::Stdin => Prompt::compose("", input),
+    }
+    .map_err(Failure::Prompt)
+}
+
+/// The limits the run goes under: the harness's own, with `--max-turns` where given.
+fn limits_of(agent: &Agent) -> Limits {
+    let defaults = Limits::default();
+    Limits {
+        turns: agent.max_turns.map_or(defaults.turns, NonZeroU32::get),
+        ..defaults
+    }
+}
+
+/// Runs `tongs run PROMPT`: refuses what it can before the network, cheapest first (the flags were read; then the config
+/// file, the endpoint, the prompt, the work folder, the engine's settings, the state directory, how the session starts),
+/// then runs the prompt and writes what the output mode says.
+///
+/// # Errors
+///
+/// A [`Failure`] naming what was refused before the run began. A run that began never fails here: what ended it is its
+/// exit, with the named line on stderr and the result.
+pub(crate) fn run(
+    args: &Agent,
+    env: Env<'_>,
+    here: Here<'_>,
+    process: Process,
+    input: Input<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<Exit, Failure> {
+    let Process { os, holder } = process;
+    let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
+        .map_err(Failure::ConfigFile)?;
+    if settings.endpoint.is_none() {
+        return Err(Failure::Args(crate::args::missing_endpoint()));
+    }
+    let prompt = prompt_of(&args.said, input)?;
+    let chosen = chat::work_folder(args.work.as_deref(), here)?;
+    let work = chosen.folder().clone();
+    let root = work.roots().into_iter().next().unwrap_or_default();
+    let (facts, config) = engine_config(&settings, env)?;
+    let state =
+        state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
+    let protected = chat::protected_of(&work, settings.config_path.as_deref(), &state, here)?;
+    let permit = match args.mode {
+        ApprovalMode::All => AllPermit::Granted,
+        ApprovalMode::Ask | ApprovalMode::Edits | ApprovalMode::Plan => AllPermit::Withheld,
+    };
+    let (tools, mcp) = chat::tools_of(
+        permit,
+        args.tooling.mcp(),
+        args.tooling.no_tools(),
+        &settings,
+        env,
+        Path::new(&root),
+        protected,
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(Failure::Runtime)?;
+    let journal = state.join(SESSIONS);
+    let start = chat::start(
+        &args.opening,
+        args.project,
+        &work,
+        Path::new(&root),
+        &journal,
+        holder,
+        &runtime,
+    )?;
+    let limits = limits_of(args);
+    let afloat = Afloat {
+        agent: args,
+        settings: &settings,
+        facts,
+        journal,
+        holder,
+        start,
+        prompt: prompt.into_text(),
+        bounds: Bounds {
+            max_turns: limits.turns,
+            timeout: args.timeout,
+            repeats: limits.repeats,
+            slips: limits.slips,
+        },
+        limits,
+    };
+    let sailed = runtime.block_on(sail(config, &mcp, tools, afloat, out, err));
+    chat::end_runtime(runtime, chat::BLOCKING_GRACE);
+    sailed
+}
+
+/// What was settled before the network, for the part that runs once the servers are up.
+struct Afloat<'a> {
+    agent: &'a Agent,
+    settings: &'a Resolved,
+    facts: EngineFacts,
+    journal: PathBuf,
+    holder: Holder,
+    start: Start,
+    prompt: String,
+    bounds: Bounds,
+    limits: Limits,
+}
+
+/// The part that needs the runtime: the engine's connect, the servers' start, the run and the servers' end, with the
+/// signals listened for through all of it. A signal before the session exists ends the command with its exit (and, with
+/// `--json`, a `result` that says nothing ran).
+///
+/// # Errors
+///
+/// A [`Failure`] from the connect, the servers' names, the harness or the session; the servers that started are ended
+/// first.
+async fn sail(
+    config: OpenAiConfig,
+    mcp: &Mcp,
+    tools: Tools,
+    afloat: Afloat<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<Exit, Failure> {
+    let mut signals =
+        Signals::new().map_err(|error| Failure::Chat(chat::ChatError::Signals(error)))?;
+    let (output, bounds) = (afloat.agent.output, afloat.bounds);
+    let nothing = |exit: Exit, out: &mut dyn Write| -> Result<Exit, Failure> {
+        let tally = Tally::default();
+        let report = Report {
+            session: None,
+            ended: Ended::NotStarted,
+            cause: Some(Cause::Signal(exit)),
+            exit,
+            bounds,
+            compaction: Compaction::NotDue,
+            error: None,
+            tally: &tally,
+        };
+        match output {
+            Output::Json => writeln!(out, "{}", report.result_json()).map_err(Failure::Output)?,
+            Output::Human | Output::Quiet => {}
+        }
+        Ok(exit)
+    };
+    let engine = match signals.or_exit(OpenAi::connect(config)).await {
+        Ok(connected) => connected.map_err(Failure::Connect)?,
+        Err(exit) => return nothing(exit, out),
+    };
+    let servers = match mcp.start_quietly(&mut signals).await? {
+        Started::Ready(servers) => servers,
+        Started::Ended(exit) => return nothing(exit, out),
+    };
+    // From here the servers run, and every way out of this block ends them gracefully: the part that can fail returns its
+    // result, whatever it is, and the shutdown follows it. (A panic ends them as their handles are dropped.)
+    let ran = afloat
+        .go(tools, engine, &servers, &mut signals, out, err)
+        .await;
+    let quiet = output == Output::Quiet;
+    let shutdown = servers
+        .shutdown_until(&mut signals, |waiting| {
+            let names: Vec<&str> = waiting.iter().map(|name| name.as_str()).collect();
+            if !quiet {
+                // R4 reason: a courtesy line; a standard error that is gone has nowhere to take it, and the second step
+                // of the shutdown runs all the same.
+                writeln!(err, "{}", crate::mcp::ending_line(&names, ROW_WIDTH)).ok();
+            }
+        })
+        .await;
+    match (ran?, shutdown) {
+        // A signal that cut the shutdown short is the exit of a run that otherwise ended: the person asked to stop.
+        (_, Shutdown::Cut(signal)) => Ok(signal),
+        (exit, Shutdown::Finished) => Ok(exit),
+    }
+}
+
+/// How a driven task came back.
+enum Driven {
+    /// The task returned.
+    Ended(Result<RunEnd, RunError>),
+    /// A second signal came after the first had cancelled the run: the task was dropped, and this is the signal's exit.
+    Forced(Exit),
+}
+
+/// What is written where, as the events go by.
+struct Sink<'a> {
+    out: &'a mut dyn Write,
+    err: &'a mut dyn Write,
+    output: Output,
+    /// The chat's mapping of events to its rows: only the rows of tool calls are read from it.
+    mapper: Mapper,
+    /// The calls whose rows are open: the tool, and the short argument its row shows.
+    open: Vec<(u64, String, Option<String>)>,
+}
+
+impl Sink<'_> {
+    /// A line on stdout, flushed: a reader of a pipe sees each event when it happens.
+    fn stdout_line(&mut self, line: &str) -> Result<(), PlayError> {
+        writeln!(self.out, "{line}")
+            .and_then(|()| self.out.flush())
+            .map_err(PlayError::Output)
+    }
+
+    /// A line on stderr, flushed: unless the output is `--quiet`.
+    fn stderr_line(&mut self, line: &str) -> Result<(), PlayError> {
+        match self.output {
+            Output::Quiet => Ok(()),
+            Output::Human | Output::Json => writeln!(self.err, "{line}")
+                .and_then(|()| self.err.flush())
+                .map_err(PlayError::Output),
+        }
+    }
+
+    /// One event: a JSON line on stdout with `--json`, a row on stderr when it ends a tool call in the default output.
+    fn event(&mut self, event: &Event, refusal: Option<Refusal>) -> Result<(), PlayError> {
+        match self.output {
+            Output::Json => self.stdout_line(&eventlog::line(event)),
+            Output::Quiet => Ok(()),
+            Output::Human => self.rows(event, refusal),
+        }
+    }
+
+    /// The row of the tool call `event` ends, if it ends one, from the chat's mapping and the chat's row text.
+    fn rows(&mut self, event: &Event, refusal: Option<Refusal>) -> Result<(), PlayError> {
+        // The mapping reads the file a write would change, for the card of an approval; nobody is shown a card here.
+        if matches!(event, Event::ApprovalRequested { .. }) {
+            return Ok(());
+        }
+        let mut mapped = Vec::new();
+        self.mapper.map(
+            event,
+            Running::Turns,
+            Now {
+                mono: tongs_tui::Mono(0),
+                unix: 0,
+            },
+            &mut mapped,
+        );
+        for ui in mapped {
+            if let UiEvent::ToolStarted { id, name, command } = &ui {
+                self.open.push((*id, name.clone(), command.clone()));
+            } else if let UiEvent::ToolFinished {
+                id,
+                outcome,
+                took_ms,
+            } = ui
+            {
+                let Some(at) = self.open.iter().position(|(open, _, _)| *open == id) else {
+                    continue;
+                };
+                let (_, name, command) = self.open.remove(at);
+                // The chat says "rejected" for a call the person turned down; a call nobody could be asked about is said
+                // by its own words.
+                let outcome = match (outcome, refusal) {
+                    (ToolOutcome::Rejected, Some(Refusal::NeedsApproval)) => {
+                        ToolOutcome::NeedsApproval
+                    }
+                    (outcome, _) => outcome,
+                };
+                let row =
+                    tongs_tui::tool_row(&name, command.as_deref(), &outcome, took_ms, ROW_WIDTH);
+                self.stderr_line(&row)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The run being driven: the events read from the session, what they add up to, where they go, and what bounds it.
+struct Driver<'a> {
+    events: EventStream,
+    tally: Tally,
+    sink: Sink<'a>,
+    signals: &'a mut Signals,
+    cancel: CancellationToken,
+    /// `--timeout`: when the whole run must end, and the seconds it was given.
+    deadline: Option<(Instant, NonZeroU64)>,
+    cause: Option<Cause>,
+}
+
+impl Driver<'_> {
+    /// Runs `task` (a prompt or a compaction of the session whose events are read) to its end while its events are read, the first signal and
+    /// `--timeout` cancel it, and a second signal drops it. The events still in the ring when it ends are read too.
+    ///
+    /// # Errors
+    ///
+    /// A [`PlayError`] when an output cannot be written, the reader fell behind, or the task did not come back.
+    async fn drive(
+        &mut self,
+        task: impl Future<Output = Result<RunEnd, RunError>> + Send + 'static,
+        place: Place,
+    ) -> Result<Driven, PlayError> {
+        let mut tasks = JoinSet::new();
+        tasks.spawn(task);
+        let mut open = true;
+        let joined = loop {
+            let armed = self.deadline.filter(|_| self.cause.is_none());
+            select! {
+                biased;
+                exit = self.signals.next() => {
+                    if self.cause.is_some() {
+                        return Ok(Driven::Forced(exit));
+                    }
+                    self.cause = Some(Cause::Signal(exit));
+                    self.cancel.cancel();
+                }
+                () = sleep_until(armed.map_or_else(Instant::now, |(at, _)| at)), if armed.is_some() => {
+                    self.cause = armed.map(|(_, seconds)| Cause::Timeout(seconds));
+                    self.cancel.cancel();
+                }
+                event = self.events.next(), if open => match event {
+                    Some(event) => self.see(&event)?,
+                    None => open = false,
+                },
+                joined = tasks.join_next() => break joined,
+            }
+        };
+        // The run is over: what it sent before returning is still in the ring.
+        while let Some(event) = self.events.try_next() {
+            self.see(&event)?;
+        }
+        joined
+            .ok_or(PlayError::RunVanished { at: place })?
+            .map(Driven::Ended)
+            .map_err(PlayError::Task)
+    }
+
+    /// Counts one event and writes what it means.
+    fn see(&mut self, event: &Event) -> Result<(), PlayError> {
+        if let Event::Lagged { dropped } = event {
+            return Err(PlayError::Lagged { dropped: *dropped });
+        }
+        let refusal = self.tally.see(event);
+        self.sink.event(event, refusal)
+    }
+}
+
+impl Afloat<'_> {
+    /// The harness the run goes under: the engine, the facts, the bounds, and unless `--no-tools` the chat's tools with the
+    /// unattended approver in the mode the command line gave; with the tools' names and the engine's id for the session.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Ids`], [`Failure::Tools`] and [`Failure::Config`] as the chat's harness refuses; [`Failure::Args`] when
+    /// the mode is one the seat will not take (cannot happen: the seat's permit is made from the mode).
+    fn harness(
+        &self,
+        tools: Tools,
+        engine: OpenAi,
+        servers: &Servers,
+    ) -> Result<(Harness, Vec<String>, EngineId), Failure> {
+        let agent = self.agent;
+        let engine_id = engine.id().clone();
+        let store = Arc::new(DirStore::new(&self.journal, self.holder));
+        let ids = RandomIds::new().map_err(Failure::Ids)?;
+        let config = HarnessConfig::new(Arc::clone(&store) as _, Arc::new(ids))
+            .engine(Arc::new(engine))
+            .facts(engine_id.clone(), self.facts.clone())
+            .fact_store(store)
+            .limits(self.limits.clone());
+        let (config, names) = if agent.tooling.no_tools() {
+            (config, Vec::new())
+        } else {
+            let (config, names, seat) =
+                chat::with_tools(config, tools, Arc::new(Unattended), servers)?;
+            // The mode is the command line's, never the session's recorded one: a run does what it was told to do.
+            if let Reopened::Downgraded { .. } = seat.reopen(agent.mode) {
+                return Err(Failure::Args(ArgError::BadValue {
+                    flag: "--mode",
+                    given: agent.mode.word().to_owned(),
+                    expected: "a mode this run permits",
+                }));
+            }
+            (config, names)
+        };
+        let harness = Harness::new(config).map_err(Failure::Config)?;
+        Ok((harness, names, engine_id))
+    }
+
+    /// The harness, the session, the run, the compaction when the policy says, and what is written of them.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Ids`], [`Failure::Tools`], [`Failure::Config`] for the harness; what [`chat::new_session`] refuses for a
+    /// new session, [`Failure::Open`] for a saved one; [`Failure::Play`] when an output cannot be written or the reader
+    /// fell behind. A run that began and ended is not a failure here.
+    async fn go(
+        self,
+        tools: Tools,
+        engine: OpenAi,
+        servers: &Servers,
+        signals: &mut Signals,
+        out: &mut dyn Write,
+        err: &mut dyn Write,
+    ) -> Result<Exit, Failure> {
+        let agent = self.agent;
+        let (harness, names, engine_id) = self.harness(tools, engine, servers)?;
+        let mut notes = servers.start_rows();
+        if !agent.tooling.no_tools() {
+            notes.extend(servers.rule_rows(&self.settings.rules, &names));
+        }
+        let session =
+            open_session(&harness, &engine_id, names, self.start, servers, &mut notes).await?;
+        let id = session.id();
+        let mut driver = Driver {
+            events: session.events(),
+            tally: Tally::default(),
+            sink: Sink {
+                out,
+                err,
+                output: agent.output,
+                mapper: Mapper::new(None),
+                open: Vec::new(),
+            },
+            signals,
+            cancel: CancellationToken::new(),
+            deadline: agent
+                .timeout
+                .map(|seconds| (Instant::now() + Duration::from_secs(seconds.get()), seconds)),
+            cause: None,
+        };
+        let play = |error: PlayError| Failure::Play(Box::new(error));
+        if agent.output == Output::Json {
+            driver
+                .sink
+                .stdout_line(&eventlog::session_line(&id, &self.journal))
+                .map_err(play)?;
+        }
+        for note in &notes {
+            driver.sink.stderr_line(note).map_err(play)?;
+        }
+        let prompt = {
+            let (session, cancel) = (session.clone(), driver.cancel.clone());
+            let input = UserInput::typed(self.prompt);
+            async move { session.prompt(input, cancel).await }
+        };
+        let (ended, whole, failed) =
+            match driver.drive(prompt, Place::Prompt).await.map_err(play)? {
+                Driven::Forced(exit) => {
+                    driver.cause = Some(Cause::Signal(exit));
+                    (
+                        Ended::Stopped(Stop::Cancelled),
+                        Err(Incomplete::Stopped(Stop::Cancelled)),
+                        None,
+                    )
+                }
+                Driven::Ended(Err(error)) => {
+                    let failure = Failure::Play(Box::new(PlayError::Run {
+                        at: Place::Prompt,
+                        error,
+                    }));
+                    (Ended::Failed, Ok(()), Some(failure))
+                }
+                Driven::Ended(Ok(end)) => {
+                    (Ended::Stopped(end.stop), Incomplete::of_end(&end), None)
+                }
+            };
+        let compaction = if failed.is_none()
+            && driver.cause.is_none()
+            && ended == Ended::Stopped(Stop::EndTurn)
+            && whole.is_ok()
+        {
+            compacted(&mut driver, &session, self.settings)
+                .await
+                .map_err(play)?
+        } else {
+            Compaction::NotDue
+        };
+        let cause = driver.cause;
+        let Verdict { exit, line } =
+            verdict(failed.as_ref(), cause, &whole, driver.tally.refusals());
+        let report = Report {
+            session: Some(id),
+            ended,
+            cause,
+            exit,
+            bounds: self.bounds,
+            compaction,
+            error: line.clone(),
+            tally: &driver.tally,
+        };
+        finish(&mut driver.sink, &report, line.as_deref()).map_err(play)?;
+        Ok(exit)
+    }
+}
+
+/// The session the run goes on in: a new one, with the tools' names the harness listed, or the saved one `-c` or
+/// `--session` named, reopened with the folder it was admitted for; what the servers say of a reopened session's tools goes
+/// to `notes`.
+///
+/// # Errors
+///
+/// What [`chat::new_session`] refuses for a new session, [`Failure::Open`] for a saved one.
+async fn open_session(
+    harness: &Harness,
+    engine_id: &EngineId,
+    names: Vec<String>,
+    start: Start,
+    servers: &Servers,
+    notes: &mut Vec<String>,
+) -> Result<Session, Failure> {
+    match start {
+        Start::New(project, work) => {
+            chat::new_session(harness, engine_id, names, &project, work).await
+        }
+        Start::Reopen(admitted) => {
+            let session = harness
+                .open_session_with(&admitted.session(), admitted.work().clone())
+                .await
+                .map_err(Failure::Open)?;
+            let tools = InSession::new(
+                session.tool_names().map_err(Failure::Open)?,
+                session.changed_tools().map_err(Failure::Open)?,
+                session.unavailable_tools().map_err(Failure::Open)?,
+            );
+            notes.extend(servers.session_rows(&tools));
+            Ok(session)
+        }
+    }
+}
+
+/// The compaction the policy asks for after a whole answer, as the chat's own: when the window is known, the policy is armed
+/// and the last request's prompt reached the share, between turns and never inside the tool loop. A compaction that gives no
+/// summary changes nothing and not the exit; it is said in the result.
+///
+/// # Errors
+///
+/// A [`PlayError`] when an output cannot be written or the reader fell behind.
+async fn compacted(
+    driver: &mut Driver<'_>,
+    session: &Session,
+    settings: &Resolved,
+) -> Result<Compaction, PlayError> {
+    let context = Context::of(settings.context, settings.compact_at);
+    if !driver
+        .tally
+        .last_prompt()
+        .is_some_and(|tokens| context.due(tokens))
+    {
+        return Ok(Compaction::NotDue);
+    }
+    let task = {
+        let (session, cancel) = (session.clone(), driver.cancel.clone());
+        let limit = context.limit();
+        async move { session.compact(limit, cancel).await }
+    };
+    let finish = match driver.drive(task, Place::Prompt).await? {
+        Driven::Ended(result) => Finish::Returned(result),
+        Driven::Forced(exit) => {
+            driver.cause = Some(Cause::Signal(exit));
+            Finish::Dropped
+        }
+    };
+    // What the chat makes of a compaction that did not work is its own to say ([`Unworked`]): "not yet" is no failure.
+    Ok(match (Unworked::of(&finish), finish) {
+        (None, _) => Compaction::Done,
+        (Some(Unworked::NotYet), _) => Compaction::NotDue,
+        (Some(Unworked::Unanswered | Unworked::Unusable), Finish::Returned(Err(error))) => {
+            Compaction::Failed(error.to_string())
+        }
+        (Some(Unworked::Unanswered | Unworked::Unusable), Finish::Returned(Ok(end))) => {
+            Compaction::Failed(format!(
+                "the compaction stopped at {} before it wrote a summary",
+                end.stop.name()
+            ))
+        }
+        (Some(Unworked::Unanswered | Unworked::Unusable), Finish::Dropped) => {
+            Compaction::Failed("a second signal ended it".to_owned())
+        }
+    })
+}
+
+/// How a run that began is said to have ended: its exit, and the one named line for a failure, a timeout or an answer that
+/// is not whole (none for success, a signal, or a finish with refusals, which the summary and the result count).
+struct Verdict {
+    exit: Exit,
+    line: Option<String>,
+}
+
+/// The verdict: a failed run is its failure; otherwise [`exit_of`] reads the table, and the line is the named refusal of the
+/// two ways a run ends that no signal asked for.
+fn verdict(
+    failed: Option<&Failure>,
+    cause: Option<Cause>,
+    whole: &Result<(), Incomplete>,
+    refused: u32,
+) -> Verdict {
+    if let Some(failure) = failed {
+        return Verdict {
+            exit: failure.exit(),
+            line: Some(failure.to_string()),
+        };
+    }
+    let line = match (cause, whole) {
+        (Some(Cause::Timeout(seconds)), _) => Some(Failure::TimedOut { seconds }.to_string()),
+        (None, Err(incomplete)) => {
+            Some(Failure::Play(Box::new(PlayError::Incomplete(incomplete.clone()))).to_string())
+        }
+        (Some(Cause::Signal(_)), _) | (None, Ok(())) => None,
+    };
+    Verdict {
+        exit: exit_of(cause, whole, refused),
+        line,
+    }
+}
+
+/// Writes what ends the run: the named line for a refusal (on stderr, even with `--quiet`), the final text, and the summary
+/// line or the `result`.
+fn finish(
+    sink: &mut Sink<'_>,
+    report: &Report<'_>,
+    refusal: Option<&str>,
+) -> Result<(), PlayError> {
+    if let Some(line) = refusal {
+        // R4 reason: the line names why the exit is not 0; a standard error that is gone has nowhere to take it.
+        writeln!(sink.err, "tongs: {line}").ok();
+    }
+    match sink.output {
+        Output::Json => sink.stdout_line(&report.result_json())?,
+        Output::Human | Output::Quiet => {
+            let text = report.tally.text();
+            if !text.is_empty() {
+                let end = if text.ends_with('\n') { "" } else { "\n" };
+                write!(sink.out, "{text}{end}")
+                    .and_then(|()| sink.out.flush())
+                    .map_err(PlayError::Output)?;
+            }
+            sink.stderr_line(&report.summary())?;
+        }
+    }
+    Ok(())
+}

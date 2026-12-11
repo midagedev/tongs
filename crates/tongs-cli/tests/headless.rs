@@ -1,0 +1,1137 @@
+#![cfg(test)]
+#![cfg(unix)]
+//! `tongs run PROMPT` end to end through the real binary against the fake server: the chat's tool loop with nobody to
+//! ask. What decides each test is what the fake recorded of the requests (the tool result the model read) and what the
+//! disk and the process table hold afterwards, never a line the binary printed alone.
+//!
+//! The commands the fake model sends to the `shell` tool are this file's own, run in a temporary work folder. The
+//! `--timeout` and signal tests start a `sleep` and check, by the pids the command wrote, that none of the process group
+//! is left.
+
+#[expect(
+    dead_code,
+    reason = "every test binary of the crate shares this module and uses a part of it"
+)]
+mod common;
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+use serde_json::{Value, json};
+use tokio::process::Command;
+use tokio::time::timeout;
+use tongs_fake::{Answer, FakeServer, Reply, ToolCallReply};
+
+use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
+
+/// How the fake MCP server's pid and the shell's pids are read: waited for until the file holds a whole number.
+#[path = "../../../tests/mcp/numbers.rs"]
+#[expect(
+    dead_code,
+    reason = "the tests of two crates share this module and each uses a part of it"
+)]
+mod numbers;
+
+/// How long a process that was asked to end may take to be gone: a hang's bound, never a speed.
+// PIN(2026-12-11): the bound the chat's own tests give a step (`STEP` in chat_pty.rs).
+const GONE: Duration = Duration::from_secs(20);
+
+/// The exits of `tongs run PROMPT`, by number (the table in `tongs run --help`).
+const OK: i32 = 0;
+const INCOMPLETE: i32 = 79;
+const REFUSED: i32 = 80;
+const TIMED_OUT: i32 = 81;
+const TERMINATED: i32 = 143;
+
+/// A work folder with two files, and a state directory beside it.
+struct Rig {
+    tmp: Tmp,
+}
+
+impl Rig {
+    fn new() -> Res<Self> {
+        let tmp = Tmp::new()?;
+        fs::create_dir(tmp.path().join("work"))?;
+        fs::write(tmp.path().join("work").join("a.txt"), "alpha\n")?;
+        fs::write(tmp.path().join("work").join("b.txt"), "beta\n")?;
+        fs::write(tmp.path().join("work").join("c.txt"), "gamma\n")?;
+        Ok(Self { tmp })
+    }
+
+    fn work(&self) -> PathBuf {
+        self.tmp.path().join("work")
+    }
+
+    fn state(&self) -> String {
+        self.tmp.path().join("state").display().to_string()
+    }
+
+    /// The arguments of `tongs run` against `url`, then `flags`, then `prompt`.
+    fn words<'a>(url: &'a str, state: &'a str, flags: &[&'a str], prompt: &'a str) -> Vec<&'a str> {
+        let mut words = vec!["run", "--endpoint", url, "--state-dir", state];
+        words.extend_from_slice(flags);
+        words.push(prompt);
+        words
+    }
+
+    /// `tongs run FLAGS PROMPT` in the work folder.
+    async fn run(&self, url: &str, flags: &[&str], prompt: &str) -> Res<Ran> {
+        self.run_with(url, flags, prompt, None).await
+    }
+
+    /// [`Rig::run`] with `stdin` as the standard input.
+    async fn run_with(
+        &self,
+        url: &str,
+        flags: &[&str],
+        prompt: &str,
+        stdin: Option<&[u8]>,
+    ) -> Res<Ran> {
+        let state = self.state();
+        let words = Self::words(url, &state, flags, prompt);
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let work = self.work();
+        tongs_with(
+            DEADLINE,
+            &args,
+            &[],
+            Setup {
+                dir: Some(&work),
+                stdin,
+            },
+        )
+        .await
+    }
+
+    /// `tongs run FLAGS PROMPT` in the work folder with the server named by the config file `config` (its default engine),
+    /// not by `--endpoint`: an address given by hand is an engine of its own, with none of the file's other keys.
+    async fn run_engine(&self, config: &Path, flags: &[&str], prompt: &str) -> Res<Ran> {
+        let (state, config) = (self.state(), config.display().to_string());
+        let mut words = vec!["run", "--state-dir", &state, "--config", &config];
+        words.extend_from_slice(flags);
+        words.push(prompt);
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let work = self.work();
+        tongs_with(
+            DEADLINE,
+            &args,
+            &[],
+            Setup {
+                dir: Some(&work),
+                stdin: None,
+            },
+        )
+        .await
+    }
+
+    /// `tongs run` started and left running: the child, to be signalled and waited for.
+    fn spawn(&self, url: &str, flags: &[&str], prompt: &str) -> Res<tokio::process::Child> {
+        let state = self.state();
+        let words = Self::words(url, &state, flags, prompt);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
+        command
+            .args(&words)
+            .env_remove("HOME")
+            .env_remove("TONGS_ENDPOINT")
+            .env_remove("TONGS_CONFIG")
+            .current_dir(self.work())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        Ok(command.spawn()?)
+    }
+}
+
+/// A fake server answering with `replies`, in order.
+async fn fake(replies: Vec<Reply>) -> Res<FakeServer> {
+    Ok(FakeServer::start(replies).await?)
+}
+
+/// The chat requests the fake received, in order.
+fn chats(server: &FakeServer) -> Vec<tongs_fake::RecordedRequest> {
+    server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .collect()
+}
+
+/// The body of the first chat request the fake received.
+fn first_body(server: &FakeServer) -> Res<String> {
+    Ok(chats(server).first().ok_or("no chat request")?.body.clone())
+}
+
+/// The call of `tool` with `arguments`, as the fake model sends it.
+fn call(id: &str, tool: &str, arguments: &Value) -> Reply {
+    Reply::tool_call(ToolCallReply::new(id, tool, arguments.to_string()))
+}
+
+/// The last `tool` message the model was sent in request `n`: what the model read as the result of its last call.
+fn tool_result(server: &FakeServer, n: usize) -> Res<String> {
+    let body: Value = serde_json::from_str(&chats(server).get(n).ok_or("no such request")?.body)?;
+    let messages = body["messages"].as_array().ok_or("no messages")?;
+    let last = messages
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "tool")
+        .ok_or("no tool message")?;
+    Ok(last["content"].as_str().ok_or("no content")?.to_owned())
+}
+
+/// The lines of `text` that parse as JSON objects, or the first line that does not.
+fn objects(text: &str) -> Result<Vec<Value>, String> {
+    text.lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line)
+                .ok()
+                .filter(Value::is_object)
+                .ok_or_else(|| format!("not a JSON object: {line:?}"))
+        })
+        .collect()
+}
+
+/// `event` of every object.
+fn kinds(lines: &[Value]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(|line| line["event"].as_str().unwrap_or_default())
+        .collect()
+}
+
+/// The position of the first line of `kind` at or after `from`.
+fn position(lines: &[Value], kind: &str, from: usize) -> Res<usize> {
+    lines
+        .iter()
+        .enumerate()
+        .skip(from)
+        .find(|(_, line)| line["event"] == kind)
+        .map(|(at, _)| at)
+        .ok_or_else(|| format!("no `{kind}` after line {from}: {:?}", kinds(lines)).into())
+}
+
+/// The pid in `file`, waited for until it holds a number.
+fn pid_in(file: &Path) -> Res<Pid> {
+    let number = numbers::number_in(file, || std::thread::sleep(Duration::from_millis(5)))?;
+    Pid::from_raw(number).ok_or_else(|| format!("{} holds no pid", file.display()).into())
+}
+
+/// Fails unless the process whose pid `file` holds has ended; one the run left behind is reaped by init, so the wait is
+/// for that fact, and bounded.
+fn gone(file: &Path) -> Res<()> {
+    let pid = pid_in(file)?;
+    let until = Instant::now() + GONE;
+    while test_kill_process(pid).is_ok() {
+        if Instant::now() >= until {
+            return Err(format!(
+                "the process in {} ({pid:?}) is still running",
+                file.display()
+            )
+            .into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+/// The shell command that starts a `sleep` in the background, writes its pid and its own to the work folder, and waits.
+fn sleeper() -> Value {
+    json!({"command": "/bin/sleep 300 & echo $! > child.pid; echo $$ > sh.pid; wait"})
+}
+
+// ---- the loop: the output ------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn two_tools_then_the_answer_stdout_is_the_final_text_and_nothing_else() -> Res<()> {
+    let rig = Rig::new()?;
+    // The first two answers say something beside their calls: none of it is the answer.
+    let server = fake(vec![
+        Reply::Answer(
+            Answer::text("Looking at the file.").with_call(ToolCallReply::new(
+                "c1",
+                "read",
+                r#"{"path":"a.txt"}"#,
+            )),
+        ),
+        Reply::Answer(
+            Answer::text("And the folder.").with_call(ToolCallReply::new("c2", "list", "{}")),
+        ),
+        Reply::text("a.txt holds alpha."),
+    ])
+    .await?;
+    let ran = rig.run(&server.url(), &[], "what is in a.txt").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(ran.stdout, "a.txt holds alpha.\n", "the final text alone");
+    let rows: Vec<&str> = ran.stderr.lines().collect();
+    assert_eq!(
+        rows.len(),
+        3,
+        "a row a call and the totals line: {}",
+        ran.stderr
+    );
+    assert!(
+        rows[0].starts_with("✓ read") && rows[0].contains("a.txt") && rows[0].contains("ms"),
+        "{}",
+        rows[0]
+    );
+    assert!(rows[1].starts_with("✓ list"), "{}", rows[1]);
+    assert!(
+        rows[2].starts_with("stop end_turn · turns 3 · tool calls 2 · refusals 0 · tokens"),
+        "the summary line: {}",
+        rows[2]
+    );
+    assert_eq!(chats(&server).len(), 3, "one request a turn");
+    // The model read the file's text as the first call's result.
+    assert!(
+        tool_result(&server, 1)?.contains("alpha"),
+        "{}",
+        tool_result(&server, 1)?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn json_is_one_object_a_line_request_calls_results_answer_and_a_last_result() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call("c1", "read", &json!({"path": "a.txt"})),
+        Reply::text("alpha."),
+    ])
+    .await?;
+    let ran = rig.run(&server.url(), &["--json"], "read a.txt").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(ran.stderr, "", "--json leaves stderr empty on a clean run");
+    let lines = objects(&ran.stdout)?;
+    assert_eq!(
+        lines.first().map(|line| &line["event"]),
+        Some(&json!("session")),
+        "the session line first"
+    );
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(result["event"], "result", "the result last");
+    assert_eq!(
+        kinds(&lines)
+            .iter()
+            .filter(|kind| **kind == "result")
+            .count(),
+        1,
+        "one result"
+    );
+    // request, calls, results, answer, end, result.
+    let started = position(&lines, "turn_started", 0)?;
+    let planned = position(&lines, "call_planned", started)?;
+    let finished = position(&lines, "call_finished", planned)?;
+    let second = position(&lines, "turn_started", finished)?;
+    let text = position(&lines, "text_delta", second)?;
+    let ended = position(&lines, "run_ended", text)?;
+    assert_eq!(
+        ended + 1,
+        lines.len() - 1,
+        "the run's end, then the result: {:?}",
+        kinds(&lines)
+    );
+    assert_eq!(result["stop"], "end_turn");
+    assert_eq!(result["exit"], "ok");
+    assert_eq!(result["code"], 0);
+    assert_eq!(result["text"], "alpha.");
+    assert_eq!(result["turns"], 2);
+    assert_eq!(result["tool_calls"], 1);
+    assert_eq!(result["refusals"]["total"], 0);
+    assert_eq!(
+        result["bounds"]["max_turns"], 24,
+        "the default bound is reported"
+    );
+    assert_eq!(result["bounds"]["timeout_seconds"], Value::Null);
+    Ok(())
+}
+
+#[tokio::test]
+async fn quiet_is_the_final_text_alone_and_json_with_quiet_is_refused_by_name() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call("c1", "list", &json!({})),
+        Reply::text("two files."),
+    ])
+    .await?;
+    let ran = rig.run(&server.url(), &["--quiet"], "list").await?;
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (Some(OK), "two files.\n", "")
+    );
+    let refused = rig
+        .run(&server.url(), &["--json", "--quiet"], "list")
+        .await?;
+    assert_eq!(refused.code, Some(64), "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("--json") && refused.stderr.contains("--quiet"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(refused.stdout, "");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_prompt_of_dash_is_read_from_standard_input() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![Reply::text("ok.")]).await?;
+    let ran = rig
+        .run_with(&server.url(), &[], "-", Some(b"summarize the folder\n"))
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let body = first_body(&server)?;
+    assert!(
+        body.contains("summarize the folder"),
+        "the model got the piped text: {body}"
+    );
+    // A prompt given as an argument never reads standard input.
+    let server = fake(vec![Reply::text("ok.")]).await?;
+    rig.run_with(
+        &server.url(),
+        &[],
+        "from the argument",
+        Some(b"from the pipe"),
+    )
+    .await?;
+    let body = first_body(&server)?;
+    assert!(
+        body.contains("from the argument") && !body.contains("from the pipe"),
+        "{body}"
+    );
+    Ok(())
+}
+
+// ---- the permission modes -----------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn under_ask_a_write_is_refused_by_name_and_the_model_reads_the_refusal_in_its_next_request()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call("c1", "write", &json!({"path": "out.txt", "content": "x"})),
+        Reply::text("I could not write it."),
+    ])
+    .await?;
+    let ran = rig.run(&server.url(), &[], "write out.txt").await?;
+    assert_eq!(
+        ran.code,
+        Some(REFUSED),
+        "a whole answer with a refused call: {}",
+        ran.stderr
+    );
+    assert_eq!(ran.stdout, "I could not write it.\n");
+    assert!(
+        !rig.work().join("out.txt").exists(),
+        "the refused call did not run"
+    );
+    let read = tool_result(&server, 1)?;
+    assert!(
+        read.contains("needs_approval: ")
+            && read.contains("out.txt")
+            && read.contains("run with --mode edits, --mode all, or an allow rule for write"),
+        "the refusal the model read: {read}"
+    );
+    assert_eq!(chats(&server).len(), 2, "the run went on after the refusal");
+    let rows: Vec<&str> = ran.stderr.lines().collect();
+    assert!(
+        rows[0].starts_with("⊘ write") && rows[0].contains("needs approval"),
+        "{}",
+        rows[0]
+    );
+    assert!(
+        rows.last()
+            .is_some_and(|line| line.contains("refusals 1 (needs_approval 1)")),
+        "the summary counts it: {}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn under_edits_a_write_runs_and_a_command_is_refused_with_the_rule_that_would_allow_it()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call(
+            "c1",
+            "write",
+            &json!({"path": "out.txt", "content": "written"}),
+        ),
+        call("c2", "shell", &json!({"command": "echo hi > shell.txt"})),
+        Reply::text("done."),
+    ])
+    .await?;
+    let ran = rig
+        .run(&server.url(), &["--mode", "edits"], "do both")
+        .await?;
+    assert_eq!(ran.code, Some(REFUSED), "stderr: {}", ran.stderr);
+    assert_eq!(
+        fs::read_to_string(rig.work().join("out.txt"))?,
+        "written",
+        "the write ran"
+    );
+    assert!(
+        !rig.work().join("shell.txt").exists(),
+        "the command did not run"
+    );
+    let read = tool_result(&server, 2)?;
+    assert!(
+        read.contains("needs_approval: ")
+            && read.contains("echo hi > shell.txt")
+            && read.ends_with("run with --mode all"),
+        "a command with a redirection has no allow rule to offer, and edits does not cover it: {read}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn under_all_both_run_and_nothing_is_refused() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call(
+            "c1",
+            "write",
+            &json!({"path": "out.txt", "content": "written"}),
+        ),
+        call("c2", "shell", &json!({"command": "echo hi > shell.txt"})),
+        Reply::text("done."),
+    ])
+    .await?;
+    let ran = rig
+        .run(&server.url(), &["--mode", "all"], "do both")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(fs::read_to_string(rig.work().join("out.txt"))?, "written");
+    assert_eq!(fs::read_to_string(rig.work().join("shell.txt"))?, "hi\n");
+    assert!(ran.stderr.contains("refusals 0"), "{}", ran.stderr);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_protected_path_is_refused_under_edits_and_names_the_place() -> Res<()> {
+    let rig = Rig::new()?;
+    fs::create_dir(rig.work().join(".git"))?;
+    let server = fake(vec![
+        call(
+            "c1",
+            "write",
+            &json!({"path": ".git/hook.txt", "content": "x"}),
+        ),
+        Reply::text("could not."),
+    ])
+    .await?;
+    let ran = rig
+        .run(&server.url(), &["--mode", "edits"], "write into .git")
+        .await?;
+    assert_eq!(ran.code, Some(REFUSED), "stderr: {}", ran.stderr);
+    assert!(
+        !rig.work().join(".git").join("hook.txt").exists(),
+        "the protected write did not run"
+    );
+    let read = tool_result(&server, 1)?;
+    assert!(
+        read.contains("(protected: .git)") && read.ends_with("run with --mode all"),
+        "edits does not cover a protected place, and no rule can: {read}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_refuses_a_write_as_the_chat_does_and_a_deny_rule_by_its_name_and_both_count()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let config = rig.tmp.path().join("config.json");
+    fs::write(
+        &config,
+        json!({"permissions": {"deny": ["read"]}}).to_string(),
+    )?;
+    let config = config.display().to_string();
+    let server = fake(vec![
+        call("c1", "write", &json!({"path": "out.txt", "content": "x"})),
+        call("c2", "read", &json!({"path": "a.txt"})),
+        Reply::text("neither."),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "plan", "--config", &config],
+            "try",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(REFUSED), "stderr: {}", ran.stderr);
+    assert!(!rig.work().join("out.txt").exists());
+    assert!(
+        tool_result(&server, 1)?.contains("plan_mode"),
+        "{}",
+        tool_result(&server, 1)?
+    );
+    assert!(
+        tool_result(&server, 2)?.contains("denied_by_rule"),
+        "{}",
+        tool_result(&server, 2)?
+    );
+    assert!(
+        ran.stderr
+            .contains("refusals 2 (denied_by_rule 1, plan_mode 1)"),
+        "{}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_allow_rule_of_the_config_file_lets_the_exact_command_run_under_ask() -> Res<()> {
+    let rig = Rig::new()?;
+    let config = rig.tmp.path().join("config.json");
+    fs::write(
+        &config,
+        json!({"permissions": {"allow": ["shell(printf ok)"]}}).to_string(),
+    )?;
+    let config = config.display().to_string();
+    let server = fake(vec![
+        call("c1", "shell", &json!({"command": "printf ok"})),
+        Reply::text("ran."),
+    ])
+    .await?;
+    let ran = rig
+        .run(&server.url(), &["--config", &config], "run it")
+        .await?;
+    assert_eq!(
+        ran.code,
+        Some(OK),
+        "the rule is the chat's rule, so it runs: {}",
+        ran.stderr
+    );
+    assert!(
+        tool_result(&server, 1)?.contains("ok"),
+        "{}",
+        tool_result(&server, 1)?
+    );
+    Ok(())
+}
+
+// ---- the bounds ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn max_turns_stops_the_run_by_name_with_its_exit_and_the_result_says_what_bound_it() -> Res<()>
+{
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call("c1", "read", &json!({"path": "a.txt"})),
+        call("c2", "read", &json!({"path": "b.txt"})),
+        call("c3", "read", &json!({"path": "c.txt"})),
+        Reply::text("never reached."),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--max-turns", "2", "--json"],
+            "read them all",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(INCOMPLETE), "stderr: {}", ran.stderr);
+    assert_eq!(chats(&server).len(), 2, "two turns and no third request");
+    assert!(
+        ran.stderr.contains("incomplete_answer: ")
+            && ran.stderr.contains("turn_limit")
+            && ran.stderr.contains("--max-turns"),
+        "the named refusal on stderr: {}",
+        ran.stderr
+    );
+    let lines = objects(&ran.stdout)?;
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(result["event"], "result");
+    assert_eq!(result["stop"], "turn_limit");
+    assert_eq!(result["exit"], "incomplete");
+    assert_eq!(result["bounds"]["max_turns"], 2);
+    assert_eq!(result["turns"], 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn timeout_ends_a_sleeping_command_and_its_process_group_and_the_session_reopens() -> Res<()>
+{
+    let rig = Rig::new()?;
+    let server = fake(vec![call("c1", "shell", &sleeper())]).await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "all", "--timeout", "2", "--json"],
+            "sleep",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(TIMED_OUT), "stderr: {}", ran.stderr);
+    assert!(
+        ran.stderr.contains("timed_out: ") && ran.stderr.contains("--timeout 2"),
+        "{}",
+        ran.stderr
+    );
+    gone(&rig.work().join("sh.pid"))?;
+    gone(&rig.work().join("child.pid"))?;
+    let lines = objects(&ran.stdout)?;
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(
+        (&result["cause"], &result["exit"], &result["code"]),
+        (&json!("timeout"), &json!("timed_out"), &json!(81))
+    );
+    assert_eq!(result["bounds"]["timeout_seconds"], 2);
+    // The journal holds what happened: the session goes on from it.
+    let id = lines[0]["session"]
+        .as_str()
+        .ok_or("no session id")?
+        .to_owned();
+    let again = fake(vec![Reply::text("back.")]).await?;
+    let ran = rig
+        .run(&again.url(), &["--session", &id], "are you there")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "the session reopens: {}", ran.stderr);
+    let body = first_body(&again)?;
+    assert!(
+        body.contains("sleep") && body.contains("are you there"),
+        "the old prompt and the new one: {body}"
+    );
+    Ok(())
+}
+
+// The test thread waits on files the command writes, so the fake serves from other threads.
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_in_the_middle_of_a_tool_leaves_no_child_and_a_journal_that_reopens() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![call("c1", "shell", &sleeper())]).await?;
+    let child = rig.spawn(&server.url(), &["--mode", "all", "--json"], "sleep")?;
+    let tongs = Pid::from_raw(i32::try_from(child.id().ok_or("no pid")?)?).ok_or("a pid of 0")?;
+    // The command has written both pids: the tool is running.
+    let (shell, grandchild) = (rig.work().join("sh.pid"), rig.work().join("child.pid"));
+    pid_in(&shell)?;
+    pid_in(&grandchild)?;
+    kill_process(tongs, Signal::TERM)?;
+    let out = timeout(DEADLINE, child.wait_with_output()).await??;
+    assert_eq!(
+        out.status.code(),
+        Some(TERMINATED),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    gone(&shell)?;
+    gone(&grandchild)?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let lines = objects(&stdout)?;
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(
+        (&result["cause"], &result["exit"]),
+        (&json!("signal"), &json!("terminated"))
+    );
+    let id = lines[0]["session"]
+        .as_str()
+        .ok_or("no session id")?
+        .to_owned();
+    let again = fake(vec![Reply::text("back.")]).await?;
+    let ran = rig
+        .run(&again.url(), &["--session", &id], "still there")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "the journal reopens: {}", ran.stderr);
+    Ok(())
+}
+
+// The test thread waits for the request to reach the fake, so the fake serves from other threads.
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_while_the_model_is_still_answering_ends_the_request_and_the_session_reopens()
+-> Res<()> {
+    let rig = Rig::new()?;
+    // The model says a few words and goes silent: the run is waiting for the rest of an answer.
+    let server = fake(vec![Reply::stall(Answer::text(
+        "a long answer that never ends",
+    ))])
+    .await?;
+    let child = rig.spawn(&server.url(), &["--json"], "talk")?;
+    let tongs = Pid::from_raw(i32::try_from(child.id().ok_or("no pid")?)?).ok_or("a pid of 0")?;
+    let until = Instant::now() + GONE;
+    while chats(&server).is_empty()
+        || chats(&server)
+            .iter()
+            .all(|request| request.deltas_sent == 0)
+    {
+        assert!(
+            Instant::now() < until,
+            "the request never reached the server"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    kill_process(tongs, Signal::TERM)?;
+    let out = timeout(DEADLINE, child.wait_with_output()).await??;
+    assert_eq!(
+        out.status.code(),
+        Some(TERMINATED),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let lines = objects(&stdout)?;
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(
+        (&result["cause"], &result["stop"]),
+        (&json!("signal"), &json!("cancelled"))
+    );
+    // The request was ended, not left open: the server saw the client leave.
+    let left = Instant::now() + GONE;
+    while chats(&server)
+        .iter()
+        .all(|request| request.client_left_at.is_none())
+    {
+        assert!(
+            Instant::now() < left,
+            "the client never left the stalled request"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let id = lines[0]["session"]
+        .as_str()
+        .ok_or("no session id")?
+        .to_owned();
+    let again = fake(vec![Reply::text("back.")]).await?;
+    let ran = rig
+        .run(&again.url(), &["--session", &id], "still there")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "the journal reopens: {}", ran.stderr);
+    Ok(())
+}
+
+// ---- the chat's own lines mean nothing in a prompt -----------------------------------------------------------
+
+/// The `content` of the last `user` message of the first chat request the fake received: the prompt as the model got it.
+fn typed_in(server: &FakeServer) -> Res<String> {
+    let body: Value = serde_json::from_str(&first_body(server)?)?;
+    let messages = body["messages"].as_array().ok_or("no messages")?;
+    let last = messages
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "user")
+        .ok_or("no user message")?;
+    Ok(last["content"].as_str().ok_or("no content")?.to_owned())
+}
+
+/// Every entry of every session journal under the rig's state directory.
+fn journal_entries(rig: &Rig) -> Res<Vec<Value>> {
+    let mut entries = Vec::new();
+    for session in fs::read_dir(rig.tmp.path().join("state").join("sessions"))? {
+        let journal = session?.path().join("journal.jsonl");
+        if !journal.is_file() {
+            continue;
+        }
+        for line in fs::read_to_string(&journal)?.lines() {
+            entries.push(serde_json::from_str(line)?);
+        }
+    }
+    Ok(entries)
+}
+
+#[tokio::test]
+async fn a_prompt_that_starts_with_a_bang_or_a_slash_is_plain_text_nothing_runs_and_no_engine_moves()
+-> Res<()> {
+    // 2026-12-11: the chat reads `!cmd` (a command the person runs) and `/model NAME` (a move to another engine) off its
+    // composer. `tongs run PROMPT` has no composer: the prompt is a message, whatever its first character is.
+    let rig = Rig::new()?;
+    let prompts = [
+        "!touch banged.txt",
+        "/model other",
+        "/mode all",
+        "/compact",
+        "/quit",
+    ];
+    for prompt in prompts {
+        let server = fake(vec![Reply::text("ok.")]).await?;
+        let ran = rig.run(&server.url(), &[], prompt).await?;
+        assert_eq!(ran.code, Some(OK), "{prompt:?}: {}", ran.stderr);
+        assert_eq!(ran.stdout, "ok.\n", "{prompt:?}: the model's answer alone");
+        assert_eq!(
+            typed_in(&server)?,
+            prompt,
+            "the model was sent the line as it was given, not a command's output or the rest of it"
+        );
+    }
+    assert!(
+        !rig.work().join("banged.txt").exists(),
+        "a `!` line of a prompt is not run as a command"
+    );
+    let entries = journal_entries(&rig)?;
+    // The sessions' directories are read in no order, so the prompts are compared sorted.
+    let mut typed: Vec<&str> = entries
+        .iter()
+        .filter(|entry| entry["kind"] == "user")
+        .filter_map(|entry| entry["text"].as_str())
+        .collect();
+    typed.sort_unstable();
+    let mut given = prompts;
+    given.sort_unstable();
+    assert_eq!(
+        typed, given,
+        "each prompt is one `user` entry of a session of its own, as it was given"
+    );
+    let kinds: Vec<&str> = entries
+        .iter()
+        .filter_map(|entry| entry["kind"].as_str())
+        .filter(|kind| matches!(*kind, "command" | "engine"))
+        .collect();
+    assert!(
+        kinds.is_empty(),
+        "no `command` entry (a `!` line) and no `engine` entry (a `/model` move) was written: {kinds:?}"
+    );
+    Ok(())
+}
+
+// ---- the sessions it shares with the chat -------------------------------------------------------------------
+
+/// The `messages` of a request body, each as the bytes it was sent in.
+fn messages_of(body: &str) -> Res<Vec<String>> {
+    let top: std::collections::HashMap<&str, &serde_json::value::RawValue> =
+        serde_json::from_str(body)?;
+    let raw = top.get("messages").ok_or("the body has no `messages`")?;
+    let each: Vec<&serde_json::value::RawValue> = serde_json::from_str(raw.get())?;
+    Ok(each
+        .iter()
+        .map(|message| message.get().to_owned())
+        .collect())
+}
+
+#[tokio::test]
+async fn a_run_continued_by_c_and_by_session_extends_one_prefix_with_the_same_tools_every_request()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call("c1", "read", &json!({"path": "a.txt"})),
+        Reply::text("First."),
+        Reply::text("Second."),
+        Reply::text("Third."),
+    ])
+    .await?;
+    let first = rig.run(&server.url(), &[], "one").await?;
+    assert_eq!(first.code, Some(OK), "{}", first.stderr);
+    let second = rig.run(&server.url(), &["-c"], "two").await?;
+    assert_eq!(second.code, Some(OK), "{}", second.stderr);
+    let third = rig.run(&server.url(), &["--continue"], "three").await?;
+    assert_eq!(third.code, Some(OK), "{}", third.stderr);
+    let requests = chats(&server);
+    assert_eq!(requests.len(), 4);
+    let each: Vec<Vec<String>> = requests
+        .iter()
+        .map(|r| messages_of(&r.body))
+        .collect::<Res<_>>()?;
+    for (at, pair) in each.windows(2).enumerate() {
+        let [prev, next] = pair else { continue };
+        assert!(
+            next.len() > prev.len(),
+            "request {} is longer than request {at}",
+            at + 1
+        );
+        assert_eq!(
+            &next[..prev.len()],
+            prev.as_slice(),
+            "request {} extends request {at} byte for byte",
+            at + 1
+        );
+    }
+    // The tools are in the header of the session: every request lists the same ones.
+    let tools: Vec<Value> = requests
+        .iter()
+        .map(|r| serde_json::from_str::<Value>(&r.body).map(|body| body["tools"].clone()))
+        .collect::<Result<_, _>>()?;
+    assert!(
+        tools[0].is_array() && tools.iter().all(|t| *t == tools[0]),
+        "one tool list in every request"
+    );
+    Ok(())
+}
+
+// ---- compaction ----------------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn after_a_whole_answer_the_policy_compacts_as_the_chat_does_and_one_turn_is_not_yet_a_failure()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        Reply::text("First."),
+        Reply::text("Second."),
+        Reply::text("A summary of the talk."),
+    ])
+    .await?;
+    // A window the first request already fills past the share: 1 percent of 1000 tokens.
+    let config = rig.tmp.path().join("config.json");
+    fs::write(
+        &config,
+        json!({"default": "fake", "engines": {"fake": {"endpoint": server.url(), "context": 1000, "compact_at": 1}}})
+            .to_string(),
+    )?;
+    // One turn: due, but the history holds nothing before the kept turn yet. No failure, no request for a summary.
+    let first = rig.run_engine(&config, &["--json"], "one").await?;
+    assert_eq!(first.code, Some(OK), "stderr: {}", first.stderr);
+    let lines = objects(&first.stdout)?;
+    assert_eq!(
+        lines.last().ok_or("no lines")?["compaction"],
+        Value::Null,
+        "nothing to compact is not a failure"
+    );
+    assert_eq!(chats(&server).len(), 1, "no summary was asked for");
+    // Two turns: the policy is due after the answer, and the summary is written.
+    let second = rig.run_engine(&config, &["--json", "-c"], "two").await?;
+    assert_eq!(second.code, Some(OK), "stderr: {}", second.stderr);
+    let lines = objects(&second.stdout)?;
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(result["compaction"]["outcome"], "done", "{result}");
+    assert_eq!(
+        result["text"], "Second.",
+        "the answer is the run's, not the summary"
+    );
+    assert_eq!(
+        chats(&server).len(),
+        3,
+        "the third request is the summary's"
+    );
+    assert!(
+        kinds(&lines).contains(&"compacted"),
+        "the compaction's event is in the stream: {:?}",
+        kinds(&lines)
+    );
+    Ok(())
+}
+
+// ---- the MCP servers -----------------------------------------------------------------------------------------
+
+/// The fake MCP server's script.
+fn fake_mcp() -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/mcp/fake-server.sh")
+        .display()
+        .to_string()
+}
+
+/// A config file in `dir` listing the fake MCP server as `fake`, with its transcript at `<dir>/fake.log`; it starts a
+/// grandchild of its own (`<dir>/fake.log.child`), as a server that runs a helper does.
+fn mcp_config(dir: &Path) -> Res<String> {
+    let log = dir.join("fake.log").display().to_string();
+    let path = dir.join("mcp-config.json");
+    fs::write(
+        &path,
+        json!({"mcpServers": {"fake": {"command": "/bin/sh", "args": [fake_mcp(), log], "env": {"FAKE_START": "grandchild"}}}}).to_string(),
+    )?;
+    Ok(path.display().to_string())
+}
+
+/// Fails unless the process whose pid `file` holds is gone at this very moment: the run waited for it, so nothing is left
+/// to be reaped by init a moment after the run is over.
+fn gone_now(file: &Path) -> Res<()> {
+    let pid = pid_in(file)?;
+    match test_kill_process(pid) {
+        Err(_) => Ok(()),
+        Ok(()) => Err(format!(
+            "the process in {} ({pid:?}) outlived the run",
+            file.display()
+        )
+        .into()),
+    }
+}
+
+/// The calls the fake MCP server logged for `tool`.
+fn logged_calls(dir: &Path, tool: &str) -> usize {
+    let log = fs::read_to_string(dir.join("fake.log")).unwrap_or_default();
+    let wanted = format!("\"name\":\"{tool}\"");
+    log.lines()
+        .filter(|line| line.contains("\"method\":\"tools/call\"") && line.contains(&wanted))
+        .count()
+}
+
+#[tokio::test]
+async fn an_mcp_tool_call_works_and_the_server_is_ended_gracefully_when_the_run_is_over() -> Res<()>
+{
+    let rig = Rig::new()?;
+    let config = mcp_config(rig.tmp.path())?;
+    let server = fake(vec![
+        call("c1", "mcp__fake__echo", &json!({"x": 1})),
+        Reply::text("echoed."),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "all", "--config", &config],
+            "echo",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        logged_calls(rig.tmp.path(), "echo"),
+        1,
+        "the server got the call"
+    );
+    assert!(
+        tool_result(&server, 1)?.contains("echo ok"),
+        "{}",
+        tool_result(&server, 1)?
+    );
+    assert!(
+        ran.stderr
+            .lines()
+            .any(|line| line.contains("mcp__fake__echo")),
+        "its row: {}",
+        ran.stderr
+    );
+    // Both are gone when the run is over, not a moment after: the run waited for the server, and its helper went with it.
+    assert!(
+        rig.tmp.path().join("fake.log.eof").exists(),
+        "the server was asked to end by the end of its input, not killed"
+    );
+    gone_now(&rig.tmp.path().join("fake.log.pid"))?;
+    gone_now(&rig.tmp.path().join("fake.log.child"))?;
+    // The same call under ask is refused by name, with the rule that would allow it.
+    let server = fake(vec![
+        call("c1", "mcp__fake__echo", &json!({})),
+        Reply::text("no."),
+    ])
+    .await?;
+    let ran = rig
+        .run(&server.url(), &["--config", &config], "echo")
+        .await?;
+    assert_eq!(ran.code, Some(REFUSED), "stderr: {}", ran.stderr);
+    assert!(
+        tool_result(&server, 1)?.contains("an allow rule for mcp__fake__echo"),
+        "{}",
+        tool_result(&server, 1)?
+    );
+    Ok(())
+}
+
+// The test thread waits on files the command writes, so the fake serves from other threads.
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_while_an_mcp_call_is_waiting_leaves_no_server_behind() -> Res<()> {
+    let rig = Rig::new()?;
+    let config = mcp_config(rig.tmp.path())?;
+    // `slow` never answers: the run waits on the server until it is stopped.
+    let server = fake(vec![call("c1", "mcp__fake__slow", &json!({}))]).await?;
+    let child = rig.spawn(
+        &server.url(),
+        &["--mode", "all", "--config", &config],
+        "wait",
+    )?;
+    let tongs = Pid::from_raw(i32::try_from(child.id().ok_or("no pid")?)?).ok_or("a pid of 0")?;
+    let pid = rig.tmp.path().join("fake.log.pid");
+    pid_in(&pid)?;
+    while logged_calls(rig.tmp.path(), "slow") == 0 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    kill_process(tongs, Signal::TERM)?;
+    let out = timeout(DEADLINE, child.wait_with_output()).await??;
+    assert_eq!(
+        out.status.code(),
+        Some(TERMINATED),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    gone_now(&pid)?;
+    gone_now(&rig.tmp.path().join("fake.log.child"))?;
+    Ok(())
+}

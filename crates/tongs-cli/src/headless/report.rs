@@ -1,0 +1,255 @@
+//! How a headless run ended, said once: the exit code it gets, the `result` object `--json` ends with and the summary line
+//! of the default output. Both are made from the same [`Report`], which is made from the run's [`Tally`], so they cannot
+//! disagree with each other or with the events that came before them.
+//!
+//! The exit is decided by one total match ([`exit_of`]); the table, in order of what outranks what:
+//!
+//! | what happened | exit |
+//! |---|---|
+//! | a signal stopped the run | the signal's (130, 143, 129, 131) |
+//! | `--timeout` ran out | `timed_out` (81) |
+//! | the run stopped before the model ended its turn (`--max-turns`, the slip and repeat guards, the length limit), or ended with no text | `incomplete` (79) |
+//! | the answer is whole, and a call was refused | `refused` (80) |
+//! | the answer is whole, and nothing was refused | `ok` (0) |
+//! | the engine, the journal or the output failed | that failure's own code, before any of these |
+
+use std::num::NonZeroU64;
+
+use serde_json::{Value, json};
+use tongs_core::ids::SessionId;
+use tongs_core::run::Stop;
+
+use super::tally::{Refusal, Sum, Tally};
+use crate::exit::Exit;
+use crate::player::Incomplete;
+
+/// What stopped a run that the run did not stop itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cause {
+    /// A signal, with its exit.
+    Signal(Exit),
+    /// `--timeout`, with the seconds it was given.
+    Timeout(NonZeroU64),
+}
+
+/// How the run's own part ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// No run began: a signal came while the engine was being reached or the servers started.
+    NotStarted,
+    /// The run returned, stopped as the core says.
+    Stopped(Stop),
+    /// The run failed (the engine, the journal): its failure is the exit.
+    Failed,
+}
+
+impl Ended {
+    /// The word the result and the summary line use.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::NotStarted => "not_started",
+            Self::Stopped(stop) => stop.name(),
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// The exit of a run that ended without failing: `cause` is what stopped it, if anything did; `whole` is the check of its
+/// answer ([`Incomplete::of_end`]); `refused` is how many calls were refused.
+pub(crate) fn exit_of(cause: Option<Cause>, whole: &Result<(), Incomplete>, refused: u32) -> Exit {
+    match (cause, whole, refused) {
+        (Some(Cause::Signal(exit)), _, _) => exit,
+        (Some(Cause::Timeout(_)), _, _) => Exit::TimedOut,
+        (None, Err(incomplete), _) => incomplete.exit(),
+        (None, Ok(()), 0) => Exit::Ok,
+        (None, Ok(()), 1..) => Exit::Refused,
+    }
+}
+
+/// The keys of the `result` object `--json` ends with and what each holds: `tongs run --help` prints them, and a test holds
+/// the table to the object [`Report::result_json`] writes, so the help cannot say what the object does not.
+pub(crate) const RESULT: [(&str, &str); 15] = [
+    ("event", "always `result`"),
+    (
+        "stop",
+        "how the run ended: end_turn, length, turn_limit, slip_limit, repeat_limit, cancelled, failed, or not_started (a signal came before the run began)",
+    ),
+    (
+        "cause",
+        "null, or `timeout` or `signal` when the run was stopped from outside",
+    ),
+    ("exit", "the exit's name; its number is `code`"),
+    ("code", "the process's exit code"),
+    ("session", "the session id, null when none was made"),
+    ("text", "the final text: the last turn's, as stdout has it"),
+    ("turns", "model turns taken"),
+    ("tool_calls", "calls that ended, run or not"),
+    (
+        "refusals",
+        "calls refused: total, needs_approval, rejected_before, denied_by_rule, plan_mode",
+    ),
+    (
+        "tokens",
+        "prompt, cached and completion, summed over the requests that reported them, null where none did",
+    ),
+    ("cache", "how many requests each cache verdict named got"),
+    (
+        "bounds",
+        "max_turns, timeout_seconds (null when not given), repeat_limit, slip_limit",
+    ),
+    (
+        "compaction",
+        "null, or the automatic compaction after the run: `outcome` done or failed, and `error`",
+    ),
+    (
+        "error",
+        "the named line of the failure or refusal that ended the run, or null",
+    ),
+];
+
+/// The bounds a run ran under, reported whether or not it reached them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Bounds {
+    /// `--max-turns`, or the harness's own limit.
+    pub(crate) max_turns: u32,
+    /// `--timeout`, in seconds, when given.
+    pub(crate) timeout: Option<NonZeroU64>,
+    /// How many identical results of one call end the run's patience with it (the repeat guard).
+    pub(crate) repeats: u32,
+    /// How many turns in a row with no usable call end the run (the slip guard).
+    pub(crate) slips: u32,
+}
+
+/// What the automatic compaction after the run did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Compaction {
+    /// It was not asked for: the policy is off, the window is not known, the prompt is under the share, the run did not
+    /// end with a whole answer, or the history held nothing before the kept turn yet (no failure, as in the chat).
+    NotDue,
+    /// The summary was written.
+    Done,
+    /// It was asked for and did not give a summary: the refusal's text. The run's exit does not change.
+    Failed(String),
+}
+
+/// Everything the result and the summary line say.
+pub(crate) struct Report<'a> {
+    pub(crate) session: Option<SessionId>,
+    pub(crate) ended: Ended,
+    pub(crate) cause: Option<Cause>,
+    pub(crate) exit: Exit,
+    pub(crate) bounds: Bounds,
+    pub(crate) compaction: Compaction,
+    /// The failure's text, when the run failed or ended by a named refusal.
+    pub(crate) error: Option<String>,
+    pub(crate) tally: &'a Tally,
+}
+
+impl Report<'_> {
+    /// The word for what stopped the run beyond the run itself: `timeout`, `signal`, or none.
+    const fn cause_name(&self) -> Option<&'static str> {
+        match self.cause {
+            Some(Cause::Timeout(_)) => Some("timeout"),
+            Some(Cause::Signal(_)) => Some("signal"),
+            None => None,
+        }
+    }
+
+    /// The `result` object `--json` ends with: one line, keys sorted.
+    pub(crate) fn result_json(&self) -> String {
+        let tally = self.tally;
+        let kinds: serde_json::Map<String, Value> = Refusal::ALL
+            .iter()
+            .map(|kind| (kind.name().to_owned(), json!(tally.refused(*kind))))
+            .chain([("total".to_owned(), json!(tally.refusals()))])
+            .collect();
+        let cache: serde_json::Map<String, Value> = tally
+            .verdicts()
+            .map(|(name, count)| (name.to_owned(), json!(count)))
+            .collect();
+        let compaction = match &self.compaction {
+            Compaction::NotDue => Value::Null,
+            Compaction::Done => json!({"outcome": "done"}),
+            Compaction::Failed(error) => json!({"outcome": "failed", "error": error}),
+        };
+        json!({
+            "event": "result",
+            "stop": self.ended.name(),
+            "cause": self.cause_name(),
+            "exit": self.exit.name(),
+            "code": self.exit.code(),
+            "session": self.session.map(|id| id.to_string()),
+            "text": tally.text(),
+            "turns": tally.turns(),
+            "tool_calls": tally.calls(),
+            "refusals": kinds,
+            "tokens": {
+                "prompt": tally.prompt().get(),
+                "cached": tally.cached().get(),
+                "completion": tally.completion().get(),
+            },
+            "cache": cache,
+            "bounds": {
+                "max_turns": self.bounds.max_turns,
+                "timeout_seconds": self.bounds.timeout.map(NonZeroU64::get),
+                "repeat_limit": self.bounds.repeats,
+                "slip_limit": self.bounds.slips,
+            },
+            "compaction": compaction,
+            "error": self.error,
+        })
+        .to_string()
+    }
+
+    /// The summary line of the default output, the last line on stderr: what the run did and what it cost, in words a
+    /// `grep` finds.
+    pub(crate) fn summary(&self) -> String {
+        let tally = self.tally;
+        let mut parts = vec![match self.cause {
+            Some(Cause::Timeout(seconds)) => {
+                format!("stop {} (timeout {seconds} s)", self.ended.name())
+            }
+            Some(Cause::Signal(exit)) => format!("stop {} ({})", self.ended.name(), exit.name()),
+            None => format!("stop {}", self.ended.name()),
+        }];
+        parts.push(format!("turns {}", tally.turns()));
+        parts.push(format!("tool calls {}", tally.calls()));
+        parts.push(if tally.refusals() == 0 {
+            "refusals 0".to_owned()
+        } else {
+            let kinds: Vec<String> = Refusal::ALL
+                .iter()
+                .filter(|kind| tally.refused(**kind) > 0)
+                .map(|kind| format!("{} {}", kind.name(), tally.refused(*kind)))
+                .collect();
+            format!("refusals {} ({})", tally.refusals(), kinds.join(", "))
+        });
+        parts.push(format!(
+            "tokens prompt {}, cached {}, completion {}",
+            shown(tally.prompt()),
+            shown(tally.cached()),
+            shown(tally.completion())
+        ));
+        let verdicts: Vec<String> = tally
+            .verdicts()
+            .map(|(name, count)| format!("{name} {count}"))
+            .collect();
+        parts.push(if verdicts.is_empty() {
+            "cache -".to_owned()
+        } else {
+            format!("cache {}", verdicts.join(", "))
+        });
+        if let Some(id) = self.session {
+            parts.push(format!("session {id}"));
+        }
+        parts.join(" · ")
+    }
+}
+
+/// A summed count, or `-` where no request reported it.
+fn shown(sum: Sum) -> String {
+    sum.get().map_or_else(|| "-".to_owned(), |n| n.to_string())
+}
+
+#[cfg(test)]
+mod tests;

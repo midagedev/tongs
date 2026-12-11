@@ -70,7 +70,7 @@ pub(crate) const TOP: Shape = Shape {
         ),
         (
             "mcpServers",
-            "named MCP servers: NAME is a server (1 to 32 of a-z, 0-9 and `_`, no `-`), with the keys of an MCP server below; started by tongs chat (--no-mcp starts none); tongs run has no tools and starts none",
+            "named MCP servers: NAME is a server (1 to 32 of a-z, 0-9 and `_`, no `-`), with the keys of an MCP server below; started by tongs chat and by tongs run PROMPT (--no-mcp starts none); tongs run -p and --script have no tools and start none",
         ),
         (
             "permissions",
@@ -124,11 +124,11 @@ pub(crate) const ENGINE: Shape = Shape {
         ),
         (
             "context",
-            "the server's context window in tokens (a whole number from 1 to 1000000000), for tongs chat: it shows how full the context is and lets it compact on its own; with none named, it shows the count alone and never compacts on its own",
+            "the server's context window in tokens (a whole number from 1 to 1000000000), for tongs chat and tongs run PROMPT: tongs chat shows how full the context is and lets either compact on its own; with none named, it shows the count alone and never compacts on its own",
         ),
         (
             "compact_at",
-            "the share of `context` (a whole number from 1 to 99, in percent) at which tongs chat compacts on its own between turns, or \"off\"; 75 when it says nothing; needs `context`",
+            "the share of `context` (a whole number from 1 to 99, in percent) at which tongs chat compacts on its own between turns, and tongs run PROMPT after a whole answer, or \"off\"; 75 when it says nothing; needs `context`",
         ),
     ],
 };

@@ -4,6 +4,7 @@
 
 use std::fmt;
 use std::io;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use tongs_core::engine::EngineError;
@@ -94,9 +95,9 @@ pub(crate) enum Failure {
     Config(ConfigError),
     /// The session could not be made.
     Session(SessionError),
-    /// A chat's new session could not be made because its header would be longer than a store reads
-    /// ([`JournalError::HeaderTooLarge`]): the chat's tools are in it, so the MCP servers are a way out the text names, as
-    /// `tongs run`, which starts none, does not have.
+    /// A new session could not be made by the chat or by `tongs run PROMPT` because its header would be longer than a store
+    /// reads ([`JournalError::HeaderTooLarge`]): the tools are in it, so the MCP servers are a way out the text names, as
+    /// `tongs run -p`, which lists no tool, does not have.
     SessionTooLarge(SessionError),
     /// The standard input or the text of `--prompt` makes no prompt to run.
     Prompt(input::Error),
@@ -161,13 +162,15 @@ pub(crate) enum Failure {
     DumbTerminal { term: Option<String> },
     /// The chat failed after it took the terminal.
     Chat(ChatError),
+    /// `tongs run PROMPT` was still going when `--timeout` (`seconds`) ran out, and stopped.
+    TimedOut { seconds: NonZeroU64 },
 }
 
 /// The command that needed the current directory, so that a refusal offers what that command can do: not every one has
 /// a `--work`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Asker {
-    /// `tongs chat`: `--work DIR` names another folder.
+    /// `tongs chat`, `tongs run PROMPT`: `--work DIR` names another folder.
     Chat,
     /// `tongs run -p`: `--no-project-file` leaves the folder's project file unread.
     Prompt,
@@ -390,7 +393,7 @@ impl Failure {
             Self::ProjectFile(error) => error.exit(),
             Self::Endpoint { error, .. } => of_setup(error),
             Self::Connect(error) => of_connect(error),
-            // The spec `tongs run` builds lists no tools, so a tool list that cannot be made is a defect in tongs, and so
+            // The spec `tongs run -p` builds lists no tools, so a tool list that cannot be made is a defect in tongs, and so
             // is a built-in tool whose spec stopped passing its checks; it runs one run on a session it just made, so
             // a busy one is the same; and it records no facts, so a missing fact store is too.
             Self::Ids(_)
@@ -421,6 +424,7 @@ impl Failure {
             Self::Output(_) => Exit::Output,
             Self::Open(error) => of_open(error),
             Self::Chat(error) => error.exit(),
+            Self::TimedOut { .. } => Exit::TimedOut,
         }
     }
 }
@@ -507,6 +511,30 @@ fn output_failed(error: &io::Error) -> String {
     )
 }
 
+/// The text of [`Failure::Theme`]: the config file's key and path when the theme came from there, else the flag's value.
+fn bad_theme(f: &mut fmt::Formatter<'_>, given: &str, origin: &Origin) -> fmt::Result {
+    match origin {
+        Origin::File(at) => write!(
+            f,
+            "bad_theme: `{}` of {} is not a theme — use dark or light",
+            at.key,
+            at.path.display()
+        ),
+        Origin::Flag | Origin::Env(_) => write!(
+            f,
+            "bad_theme: --theme {given} is not a theme — use dark or light"
+        ),
+    }
+}
+
+/// The text of [`Failure::TimedOut`].
+fn timed_out(f: &mut fmt::Formatter<'_>, seconds: NonZeroU64) -> fmt::Result {
+    write!(
+        f,
+        "timed_out: the run was still going after --timeout {seconds} s, so it was stopped, and so was the tool it had running — the session is saved up to there: raise --timeout, or `tongs run -c PROMPT` goes on from it"
+    )
+}
+
 impl fmt::Display for Failure {
     /// `<name>: <what> — <next step>` (R3, design §11.2, §12): the line `tongs: ` is printed before.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -538,7 +566,7 @@ impl fmt::Display for Failure {
             Self::Session(error) | Self::Open(error) => error.fmt(f),
             Self::SessionTooLarge(error) => write!(
                 f,
-                "{error}; the tools of the MCP servers are in it: start the chat with --no-mcp, or list fewer servers under mcpServers in the config file"
+                "{error}; the tools of the MCP servers are in it: pass --no-mcp, or list fewer servers under mcpServers in the config file"
             ),
             Self::List(error) => write!(f, "{error} — check the state directory (--state-dir)"),
             Self::Prompt(error) => error.fmt(f),
@@ -602,18 +630,7 @@ impl fmt::Display for Failure {
                 f,
                 "no_endpoint: no server to talk to — pass --endpoint URL, export {ENDPOINT_VAR}=URL, or name an engine of the config file with --engine NAME (`tongs config --init` writes a starter file)"
             ),
-            Self::Theme { given, origin } => match origin {
-                Origin::File(at) => write!(
-                    f,
-                    "bad_theme: `{}` of {} is not a theme — use dark or light",
-                    at.key,
-                    at.path.display()
-                ),
-                Origin::Flag | Origin::Env(_) => write!(
-                    f,
-                    "bad_theme: --theme {given} is not a theme — use dark or light"
-                ),
-            },
+            Self::Theme { given, origin } => bad_theme(f, given, origin),
             Self::SessionId(error) => f.write_str(&with_flag(&error.to_string(), "--session")),
             Self::CurrentDir { error, asker } => write!(
                 f,
@@ -629,6 +646,7 @@ impl fmt::Display for Failure {
             ),
             Self::DumbTerminal { term } => dumb_terminal(f, term.as_deref()),
             Self::Chat(error) => error.fmt(f),
+            Self::TimedOut { seconds } => timed_out(f, *seconds),
         }
     }
 }

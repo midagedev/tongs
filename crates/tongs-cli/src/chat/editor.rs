@@ -306,7 +306,9 @@ impl Passed {
             | Exit::NoPermission
             | Exit::Config
             | Exit::Interrupted
-            | Exit::Incomplete => None,
+            | Exit::Incomplete
+            | Exit::Refused
+            | Exit::TimedOut => None,
         }
     }
 }

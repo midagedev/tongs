@@ -105,10 +105,10 @@ use tongs_tui::{
     copy_to_clipboard, opens_editor,
 };
 
+pub(crate) use self::job::Unworked;
 use self::job::{
     Behind, By, Cancel, Doing, Draw, Edit, Errand, ForList, Hold, Job, Keyed, Leaving, List, Move,
-    Out, Owed, Question, Reads, Recording, Request, Run, Shows, Start, Taking, Then, Unworked,
-    Waiting, Want,
+    Out, Owed, Question, Reads, Recording, Request, Run, Shows, Start, Taking, Then, Waiting, Want,
 };
 use self::job::{Drafted, Place, Typed, drafted};
 pub(crate) use self::lending::Written;

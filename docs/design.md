@@ -669,7 +669,8 @@ no global state, reads no environment variable and takes every path from the hos
 
 | command | does | from |
 |---|---|---|
-| `tongs run --endpoint URL [--model M] [--reuse MODEL] [--exclusive] (--script FILE \| PROMPT)` | one session; one line a model turn | M0 |
+| `tongs run --endpoint URL [--model M] [--reuse MODEL] [--exclusive] (--script FILE \| -p TEXT)` | one session; one line a model turn, no tools | M0 |
+| `tongs run --endpoint URL [--mode ask\|edits\|plan\|all] [--max-turns N] [--timeout S] [--json \| --quiet] [-c] PROMPT` | one task with the chat's tools and nobody to ask; the session is the chat's | M1 |
 | `tongs probe --endpoint URL [--model M] [--reuse]` | the EngineId and each fact with its source; `--reuse` sends a base, its exact repeat and extensions that diverge at set depths, counted with `render_probe` where served | M1 |
 | `tongs chat [--session ID]`; `tongs sessions (list \| show ID \| tree ID)` | a chat with slash commands (built: `/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/quit`, in `docs/commands.md`; named here and not built: `/branch`, `/switch`); journals read without their lock | M1 |
 | `tongs job classify --labels A,B,X --items DIR`; `tongs acp` | a job (§10); the ACP agent on stdio | M3; M2b |
@@ -683,7 +684,41 @@ no global state, reads no environment variable and takes every path from the hos
   `$HOME/.local/share/tongs`; on macOS `$HOME/Library/Application Support/tongs`; on Windows `%LOCALAPPDATA%\tongs`. A
   variable that is unset, empty or not an absolute path is skipped; none left is `no_state_dir`. No directory crate:
   the common ones pull an MPL-2.0 dependency (`option-ext`, under `dirs-sys`).
-- **Exit codes** come from one enum, each named in `--help`; a refusal prints `tongs: <name>: <what> — <next step>`.
+- **Exit codes** come from one enum, each named in `--help`; a refusal prints `tongs: <name>: <what> — <next step>`. The
+  numbers are `sysexits.h`'s where it has a name for the case, and the next free ones after its block (79, 80, 81) where
+  it has none:
+
+  | code | name | meaning |
+  |---:|---|---|
+  | 0 | `ok` | the script ran to its end, the chat was quit, or the prompt's answer was whole and no call was refused |
+  | 64 | `usage` | the command line was not accepted, or asks for nothing |
+  | 65 | `bad_script` | the script has an error; for a prompt, standard input too large or not UTF-8 |
+  | 66 | `no_script` | the script file or the prompt's standard input cannot be read |
+  | 69 | `unavailable` | the server is not there, or will not take the request as it is |
+  | 70 | `internal` | tongs failed inside: a defect |
+  | 73 | `cant_create` | the state directory or the starter config file cannot be written |
+  | 74 | `output` | the output cannot be written |
+  | 75 | `try_again` | the server failed for now, or the session is open elsewhere |
+  | 76 | `protocol` | the server sent bytes that are not an OpenAI chat stream |
+  | 77 | `no_permission` | the server refused the key |
+  | 78 | `config` | a setting does not fit: state directory, key, model, config or project file, terminal |
+  | 79 | `incomplete` | `tongs run`: the answer is not whole (cut, empty, not a normal stop) or the run stopped at its own bound (`--max-turns`, the slip and repeat guards) |
+  | 80 | `refused` | `tongs run PROMPT`: the answer is whole, but a call was refused (it would have asked, a deny rule, plan mode) |
+  | 81 | `timed_out` | `tongs run PROMPT`: `--timeout` ran out; the run and the tool it had running were stopped |
+  | 129 | `hung_up` | SIGHUP: the chat or the run was cancelled first |
+  | 130 | `interrupted` | SIGINT, likewise |
+  | 131 | `quit` | SIGQUIT, likewise |
+  | 143 | `terminated` | SIGTERM, likewise |
+
+  A signal outranks the rest; a timeout outranks an incomplete answer; 80 is only for a whole answer, since a run that
+  stopped at a bound did not finish the work whatever it refused (`headless::report`, one total match).
+- **`tongs run PROMPT`** (M1): the chat's tool loop with no terminal. The same owners build it (the work folder, the
+  protected places, the tools, the MCP servers, the session and the compaction policy: `chat.rs` hands them over), and the
+  loop is the core's `Session::prompt`; what a terminal gave the chat is replaced: the approver answers every ask with the
+  named refusal `needs_approval` (§7.4's gate is the one decision for both), output is the final text on stdout and one
+  row a call on stderr (or `--json`, the events and a `result`), and the run is bounded by `--max-turns` (24, the
+  harness's limit), `--timeout`, the guards and the signals. The session it writes is the chat's, so `tongs chat -c`
+  and `tongs run -c` go on from it with one prefix (a test pins it).
 - **`tongs chat`** (M1): `--endpoint` or `TONGS_ENDPOINT`; the v0 tools over `--work DIR`, asked in the terminal.
   Ctrl-O lists the other saved sessions, priced against the chat's engine; Enter opens one in the chat's place.
   A `write` or `edit` approval shows the file as it is against what the call would leave, as a unified diff.
@@ -711,7 +746,7 @@ review, `client.rs:135-147`, `:693-694`]; to others a refused MCP server is an `
 `compact`, `job/start`, `job/status`, `cache/view`, `caps`, and the notification `_tongs/outcome`.
 
 MCP servers: `tongs chat` starts the servers the person's config file lists and gives their tools to the
-session (`docs/mcp.md`, "In `tongs chat`"; `tongs run` has no tools yet), as the client in `tongs-core` (`tongs_core::mcp`) allows.
+session (`docs/mcp.md`, "In `tongs chat` and `tongs run PROMPT`"), as the client in `tongs-core` (`tongs_core::mcp`) allows.
 Servers come only from that file. The `mcpServers` of ACP's `session/new` stay not connected: there is no `tongs acp`
 command yet, and a server a client hands over would be a program started on the client's say-so, which needs its own
 decision about who may start what.

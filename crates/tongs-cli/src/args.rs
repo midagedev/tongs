@@ -6,6 +6,9 @@
 //! tongs run (--script FILE | -p TEXT) [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME]
 //!           [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events]
 //!           [--no-project-file]
+//! tongs run (PROMPT | -) [--mode MODE] [--max-turns N] [--timeout SECONDS] [--json | --quiet] [--work DIR]
+//!           [--session ID [--here] | -c] [--no-tools] [--no-mcp] [--endpoint URL] [--engine NAME] [--config FILE]
+//!           [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-project-file]
 //! tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]
 //!            [--no-tools] [--theme NAME] [--reduced-motion] [--model NAME] [--reuse SPEC] [--exclusive]
 //!            [--state-dir DIR] [--key-env NAME] [--no-project-file] [--no-mcp] [--allow-all]
@@ -19,9 +22,10 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::PathBuf;
 
-use tongs_core::tools::AllPermit;
+use tongs_core::tools::{AllPermit, ApprovalMode};
 
 use crate::config::Flags;
 
@@ -73,7 +77,7 @@ pub(crate) struct Flag {
 }
 
 /// Every flag of `tongs run`, in the order `--help` lists them.
-pub(crate) const RUN_FLAGS: [Flag; 13] = [
+pub(crate) const RUN_FLAGS: [Flag; 24] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -84,13 +88,13 @@ pub(crate) const RUN_FLAGS: [Flag; 13] = [
         name: "--script",
         short: None,
         value: Some("FILE"),
-        about: "the file of directives to run (format below); give this or --prompt, one of the two, not both",
+        about: "the file of directives to run (format below); give this, --prompt or a PROMPT, one of the three",
     },
     Flag {
         name: "--prompt",
         short: Some("-p"),
         value: Some("TEXT"),
-        about: "run this one user turn, with no script file (rules below): the answer goes to stdout and the outcome line to stderr; standard input, when it is not a terminal, is read to its end and put after the text",
+        about: "run this one user turn with no tools and no script file (rules below): the answer goes to stdout and the outcome line to stderr; standard input, when it is not a terminal, is read to its end and put after the text. `tongs run PROMPT` is the same turn with the chat's tools",
     },
     Flag {
         name: "--engine",
@@ -150,7 +154,73 @@ pub(crate) const RUN_FLAGS: [Flag; 13] = [
         name: "--no-project-file",
         short: None,
         value: None,
-        about: "with -p, do not read the project file (rules below); a script run never reads it, so with --script this changes nothing",
+        about: "with -p or a PROMPT, do not read the project file (rules below); a script run never reads it, so with --script this changes nothing",
+    },
+    Flag {
+        name: "--mode",
+        short: None,
+        value: Some("MODE"),
+        about: "with a PROMPT: how much a call may do without asking, one of ask (the default), edits, plan or all (as the chat's /mode; `all` asks about nothing); a call that would ask is not run, and the model is told by name",
+    },
+    Flag {
+        name: "--max-turns",
+        short: None,
+        value: Some("N"),
+        about: "with a PROMPT: the most model turns the run takes before it stops as turn_limit (exit 79); default 24, the harness's own limit",
+    },
+    Flag {
+        name: "--timeout",
+        short: None,
+        value: Some("SECONDS"),
+        about: "with a PROMPT: stop the whole run after this many seconds, counted from the first request (the MCP servers' start has its own bound): the request and the tool running are stopped, and the exit is 81; default none",
+    },
+    Flag {
+        name: "--json",
+        short: None,
+        value: None,
+        about: "with a PROMPT: one JSON object a line on stdout for every event (schema below), the last a `result`; stderr keeps only refusals",
+    },
+    Flag {
+        name: "--quiet",
+        short: None,
+        value: None,
+        about: "with a PROMPT: write the final text to stdout and nothing else (no progress rows, no summary line); a refusal still prints",
+    },
+    Flag {
+        name: "--work",
+        short: None,
+        value: Some("DIR"),
+        about: "with a PROMPT: the folder the tools may read and change; without it, the current directory",
+    },
+    Flag {
+        name: "--session",
+        short: None,
+        value: Some("ID"),
+        about: "with a PROMPT: go on in this session, as `tongs chat --session ID` would reopen it (a session of another folder is refused unless --here is given); the prompt extends its prefix",
+    },
+    Flag {
+        name: "--here",
+        short: None,
+        value: None,
+        about: "with --session: open a session of another folder (or one with no recorded folder) in this one, on purpose",
+    },
+    Flag {
+        name: "--continue",
+        short: Some("-c"),
+        value: None,
+        about: "with a PROMPT: go on in the session of this folder used last, as `tongs chat -c` would",
+    },
+    Flag {
+        name: "--no-tools",
+        short: None,
+        value: None,
+        about: "with a PROMPT: list no tools: the model only talks (no MCP server is started either); the run is then one request",
+    },
+    Flag {
+        name: "--no-mcp",
+        short: None,
+        value: None,
+        about: "with a PROMPT: start none of the MCP servers the config file lists; the built-in tools stay",
     },
 ];
 
@@ -340,7 +410,8 @@ impl ProjectFile {
     }
 }
 
-/// Whether `tongs chat` starts the MCP servers the config file lists (`tongs run` has no tools, so it starts none).
+/// Whether `tongs chat` and `tongs run PROMPT` start the MCP servers the config file lists (`tongs run -p` and `--script` have
+/// no tools, so they start none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum McpUse {
     /// The file's servers are started (the default).
@@ -373,6 +444,83 @@ pub(crate) enum RunSource {
     Prompt { text: String, project: ProjectFile },
 }
 
+/// Where the prompt of `tongs run PROMPT` comes from: the one word typed after the flags.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Said {
+    /// The word is the prompt. Standard input is not read, so a script that has none to give cannot hang on it.
+    Text(String),
+    /// The word is `-`: the prompt is standard input, read to its end.
+    Stdin,
+}
+
+/// What `tongs run PROMPT` writes where: the text, the rows beside it, or the events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Output {
+    /// The final text on stdout; one row a tool call and a summary line on stderr (the default).
+    Human,
+    /// `--json`: every event as a JSON line on stdout, the last the `result`; stderr holds refusals only.
+    Json,
+    /// `--quiet`: the final text on stdout and nothing else.
+    Quiet,
+}
+
+/// Which tools `tongs run PROMPT` lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tooling {
+    /// `--no-tools`: none, and no MCP server is started.
+    Off,
+    /// `--no-mcp`: the built-in tools only.
+    Builtin,
+    /// The built-in tools and the config file's MCP servers (the default).
+    Listed,
+}
+
+impl Tooling {
+    /// Whether no tool is listed.
+    pub(crate) const fn no_tools(self) -> bool {
+        matches!(self, Self::Off)
+    }
+
+    /// What this says of the MCP servers: started unless `--no-mcp` or `--no-tools` said not to.
+    pub(crate) const fn mcp(self) -> McpUse {
+        match self {
+            Self::Off | Self::Builtin => McpUse::Off,
+            Self::Listed => McpUse::Listed,
+        }
+    }
+}
+
+/// `tongs run PROMPT`: the chat's tool loop with nobody to ask. What the command line says of it, checked for shape; the
+/// values are checked where they are used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Agent {
+    /// `--endpoint`, when given; the environment or the chosen engine may give it instead.
+    pub(crate) endpoint: Option<String>,
+    pub(crate) engine: Option<String>,
+    pub(crate) config: Option<PathBuf>,
+    pub(crate) model: Option<String>,
+    pub(crate) reuse: Option<String>,
+    pub(crate) exclusive: bool,
+    pub(crate) state_dir: Option<PathBuf>,
+    pub(crate) key_env: Option<String>,
+    /// The prompt, or that it is standard input.
+    pub(crate) said: Said,
+    /// `--mode`: what runs without asking; `ask` when not given.
+    pub(crate) mode: ApprovalMode,
+    /// `--max-turns`; `None` is the harness's own limit.
+    pub(crate) max_turns: Option<NonZeroU32>,
+    /// `--timeout`, in seconds; `None` is no bound.
+    pub(crate) timeout: Option<NonZeroU64>,
+    pub(crate) output: Output,
+    /// A new session, or the one `--session` or `-c` names.
+    pub(crate) opening: Opening,
+    /// `--work`, when given.
+    pub(crate) work: Option<PathBuf>,
+    pub(crate) tooling: Tooling,
+    /// What a new session's system text reads of the project file.
+    pub(crate) project: ProjectFile,
+}
+
 /// The arguments of `tongs run`, checked for shape; their values are checked where they are used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RunArgs {
@@ -391,6 +539,21 @@ pub(crate) struct RunArgs {
 }
 
 impl RunArgs {
+    /// What the run's flags say of the settings.
+    pub(crate) fn flags(&self) -> Flags<'_> {
+        Flags {
+            engine: self.engine.as_deref(),
+            endpoint: self.endpoint.as_deref(),
+            model: self.model.as_deref(),
+            reuse: self.reuse.as_deref(),
+            exclusive: self.exclusive,
+            key_env: self.key_env.as_deref(),
+            ..Flags::default()
+        }
+    }
+}
+
+impl Agent {
     /// What the run's flags say of the settings.
     pub(crate) fn flags(&self) -> Flags<'_> {
         Flags {
@@ -489,8 +652,10 @@ pub(crate) enum Command {
     Version,
     /// Print a help text.
     Help(Topic),
-    /// Run a script, or one prompt.
+    /// Run a script, or one prompt with no tools.
     Run(RunArgs),
+    /// Run one prompt with the chat's tools and nobody to ask.
+    Agent(Box<Agent>),
     /// Chat in the terminal.
     Chat(ChatArgs),
     /// List the sessions.
@@ -525,8 +690,24 @@ pub(crate) enum ArgError {
     RepeatedFlag { flag: &'static str },
     /// A word that is not a flag where the command takes only flags.
     UnexpectedArgument { verb: Verb, given: String },
-    /// `tongs run` was given neither `--script` nor `--prompt`.
+    /// `tongs run` was given neither `--script`, `--prompt` nor a PROMPT.
     NothingToRun,
+    /// `tongs run` was given more than one word that is not a flag: `first` and `extra`, `count` words in all.
+    SeveralPrompts {
+        first: String,
+        extra: String,
+        count: usize,
+    },
+    /// A flag whose value is not one the flag takes.
+    BadValue {
+        flag: &'static str,
+        given: String,
+        expected: &'static str,
+    },
+    /// A flag of `tongs run PROMPT` given to a `--script` or `-p` run, which has no tools to bound or permit.
+    NeedsPrompt { flag: &'static str },
+    /// A flag of the measuring runs (`--show`, `--events`) given with a PROMPT.
+    PromptRefuses { flag: &'static str },
     /// Two flags that exclude each other were both given.
     ConflictingFlags {
         first: &'static str,
@@ -556,6 +737,10 @@ impl ArgError {
             Self::RepeatedFlag { .. } => "repeated_flag",
             Self::UnexpectedArgument { .. } => "unexpected_argument",
             Self::NothingToRun => "nothing_to_run",
+            Self::SeveralPrompts { .. } => "several_prompts",
+            Self::BadValue { .. } => "bad_value",
+            Self::NeedsPrompt { .. } => "needs_prompt",
+            Self::PromptRefuses { .. } => "prompt_refuses_flag",
             Self::ConflictingFlags { .. } => "conflicting_flags",
             Self::NeedsFlag { .. } => "needs_flag",
             Self::TooManyArguments { .. } => "too_many_arguments",
@@ -613,7 +798,7 @@ impl fmt::Display for ArgError {
                 given,
             } => write!(
                 f,
-                "`{}` is not a flag, and `tongs run` takes flags only — give a prompt as `-p TEXT`, or put it in a script file (a `user TEXT` line) and pass `--script FILE`",
+                "`{}` is not a flag — `tongs run` takes flags and one prompt: write the prompt as one quoted argument, as `-p TEXT`, or in a script file (a `user TEXT` line) with `--script FILE`",
                 quoted(given)
             ),
             Self::UnexpectedArgument {
@@ -641,7 +826,30 @@ impl fmt::Display for ArgError {
                 quoted(given)
             ),
             Self::NothingToRun => f.write_str(
-                "`tongs run` was given neither --script nor --prompt — pass `--script FILE` to run a script, or `-p TEXT` (`--prompt TEXT`) to run one prompt; standard input only goes with a prompt",
+                "`tongs run` was given neither --script nor --prompt nor a prompt — pass `--script FILE` to run a script, `-p TEXT` (`--prompt TEXT`) to run one prompt with no tools, or a PROMPT (`tongs run \"fix the failing test\"`, or `-` to read it from standard input) for the chat's tools; standard input only goes with a prompt",
+            ),
+            Self::SeveralPrompts {
+                first,
+                extra,
+                count,
+            } => write!(
+                f,
+                "`tongs run` takes one prompt, and {count} words were given (`{}` and `{}`…) — put the prompt in quotes as one argument, or give it as `-p TEXT`, or `-` to read it from standard input",
+                quoted(first),
+                quoted(extra)
+            ),
+            Self::BadValue {
+                flag,
+                given,
+                expected,
+            } => write!(f, "{flag} takes {expected}, not `{}` — write it as `{flag} VALUE`", quoted(given)),
+            Self::NeedsPrompt { flag } => write!(
+                f,
+                "{flag} only goes with a prompt (`tongs run PROMPT`), whose tools it is about — a --script or -p run has no tools; add the prompt, or leave {flag} out"
+            ),
+            Self::PromptRefuses { flag } => write!(
+                f,
+                "{flag} is of --script and -p runs, which print outcome lines — a `tongs run PROMPT` has --json for every event; leave {flag} out"
             ),
             Self::ConflictingFlags { first, second } => {
                 write!(f, "{first} and {second} exclude each other — give one of them")
@@ -668,6 +876,8 @@ impl std::error::Error for ArgError {}
 #[derive(Default)]
 struct Given {
     entries: Vec<(&'static Flag, Option<OsString>)>,
+    /// The words that are not flags, in order: only `tongs run` takes any (its PROMPT, or `-` for standard input).
+    words: Vec<String>,
 }
 
 /// The flag of `verb` with this name.
@@ -746,6 +956,10 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
             });
         };
         if !text.starts_with('-') || text == "-" {
+            if verb == Verb::Run {
+                given.words.push(text.to_owned());
+                continue;
+            }
             return Err(ArgError::UnexpectedArgument {
                 verb,
                 given: text.to_owned(),
@@ -774,24 +988,155 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
     Ok(given)
 }
 
+/// The flags only `tongs run PROMPT` has, which a script or `-p` run refuses by name.
+const AGENT_ONLY: [&str; 11] = [
+    "--mode",
+    "--max-turns",
+    "--timeout",
+    "--json",
+    "--quiet",
+    "--work",
+    "--session",
+    "--here",
+    "--continue",
+    "--no-tools",
+    "--no-mcp",
+];
+
+/// The flags only a script or `-p` run has, which `tongs run PROMPT` refuses by name.
+const MEASURE_ONLY: [&str; 2] = ["--show", "--events"];
+
+/// A number flag's value: a whole number of at least 1, or the refusal that names the flag, what was given and what is
+/// wanted.
+fn count<T: std::str::FromStr>(
+    given: &Given,
+    flag: &'static str,
+    expected: &'static str,
+) -> Result<Option<T>, ArgError> {
+    let Some(text) = given.text(flag)? else {
+        return Ok(None);
+    };
+    text.parse::<T>().map(Some).map_err(|_| ArgError::BadValue {
+        flag,
+        given: text,
+        expected,
+    })
+}
+
+/// What `tongs run PROMPT` is, from the one word and the flags.
+fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
+    if let Some(flag) = MEASURE_ONLY.iter().find(|flag| given.has(flag)) {
+        return Err(ArgError::PromptRefuses { flag });
+    }
+    if given.has("--json") && given.has("--quiet") {
+        return Err(ArgError::ConflictingFlags {
+            first: "--json",
+            second: "--quiet",
+        });
+    }
+    let tooling = match (given.has("--no-tools"), given.has("--no-mcp")) {
+        (true, true) => {
+            return Err(ArgError::ConflictingFlags {
+                first: "--no-tools",
+                second: "--no-mcp",
+            });
+        }
+        (true, false) => Tooling::Off,
+        (false, true) => Tooling::Builtin,
+        (false, false) => Tooling::Listed,
+    };
+    if tooling == Tooling::Off && given.has("--mode") {
+        return Err(ArgError::ConflictingFlags {
+            first: "--no-tools",
+            second: "--mode",
+        });
+    }
+    let mode = match given.text("--mode")? {
+        None => ApprovalMode::Ask,
+        Some(word) => ApprovalMode::parse(&word).ok_or(ArgError::BadValue {
+            flag: "--mode",
+            given: word,
+            expected: "one of ask, edits, plan or all",
+        })?,
+    };
+    let output = match (given.has("--json"), given.has("--quiet")) {
+        (true, _) => Output::Json,
+        (false, true) => Output::Quiet,
+        (false, false) => Output::Human,
+    };
+    Ok(Agent {
+        endpoint: given.text("--endpoint")?,
+        engine: given.text("--engine")?,
+        config: given.value("--config").map(PathBuf::from),
+        model: given.text("--model")?,
+        reuse: given.text("--reuse")?,
+        exclusive: given.has("--exclusive"),
+        state_dir: given.value("--state-dir").map(PathBuf::from),
+        key_env: given.text("--key-env")?,
+        said,
+        mode,
+        max_turns: count(given, "--max-turns", "a whole number of turns, 1 or more")?,
+        timeout: count(given, "--timeout", "a whole number of seconds, 1 or more")?,
+        output,
+        opening: opening(given)?,
+        work: given.value("--work").map(PathBuf::from),
+        tooling,
+        project: ProjectFile::of(given),
+    })
+}
+
 /// Reads the arguments after `tongs run`.
-fn parse_run(args: &[OsString]) -> Result<RunArgs, ArgError> {
+fn parse_run(args: &[OsString]) -> Result<Command, ArgError> {
     let given = parse_flags(Verb::Run, args)?;
-    let source = match (given.value("--script"), given.text("--prompt")?) {
-        (Some(path), None) => RunSource::Script(PathBuf::from(path)),
-        (None, Some(text)) => RunSource::Prompt {
+    let source = match (
+        given.value("--script"),
+        given.text("--prompt")?,
+        given.words.as_slice(),
+    ) {
+        (_, _, [first, extra, ..]) => {
+            return Err(ArgError::SeveralPrompts {
+                first: first.clone(),
+                extra: extra.clone(),
+                count: given.words.len(),
+            });
+        }
+        (Some(_), _, [_]) => {
+            return Err(ArgError::ConflictingFlags {
+                first: "--script",
+                second: "PROMPT",
+            });
+        }
+        (None, Some(_), [_]) => {
+            return Err(ArgError::ConflictingFlags {
+                first: "--prompt",
+                second: "PROMPT",
+            });
+        }
+        (None, None, [word]) => {
+            let said = if word == "-" {
+                Said::Stdin
+            } else {
+                Said::Text(word.clone())
+            };
+            return parse_agent(&given, said).map(|agent| Command::Agent(Box::new(agent)));
+        }
+        (Some(path), None, []) => RunSource::Script(PathBuf::from(path)),
+        (None, Some(text), []) => RunSource::Prompt {
             text,
             project: ProjectFile::of(&given),
         },
-        (Some(_), Some(_)) => {
+        (Some(_), Some(_), []) => {
             return Err(ArgError::ConflictingFlags {
                 first: "--script",
                 second: "--prompt",
             });
         }
-        (None, None) => return Err(ArgError::NothingToRun),
+        (None, None, []) => return Err(ArgError::NothingToRun),
     };
-    Ok(RunArgs {
+    if let Some(flag) = AGENT_ONLY.iter().find(|flag| given.has(flag)) {
+        return Err(ArgError::NeedsPrompt { flag });
+    }
+    Ok(Command::Run(RunArgs {
         endpoint: given.text("--endpoint")?,
         source,
         engine: given.text("--engine")?,
@@ -803,39 +1148,43 @@ fn parse_run(args: &[OsString]) -> Result<RunArgs, ArgError> {
         key_env: given.text("--key-env")?,
         show: given.has("--show"),
         events: given.has("--events"),
-    })
+    }))
 }
 
-/// Reads the arguments after `tongs chat`.
-fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
-    let given = parse_flags(Verb::Chat, args)?;
+/// Which session a command opens: a new one, or the one `--session` or `--continue` names (with `--here` for a session of
+/// another folder). `tongs run` has no `--new`: it is the default.
+fn opening(given: &Given) -> Result<Opening, ArgError> {
     let conflict = |first, second| Err(ArgError::ConflictingFlags { first, second });
     let placing = if given.has("--here") {
         Placing::HereAnyway
     } else {
         Placing::OnlyHere
     };
-    let opening = match (
+    match (
         given.text("--session")?,
         given.has("--new"),
         given.has("--continue"),
         placing,
     ) {
-        (Some(id), false, false, placing) => Opening::Resume { id, placing },
-        (None, false | true, false, Placing::OnlyHere) => Opening::New,
-        (None, false, true, Placing::OnlyHere) => Opening::Continue,
-        (Some(_), true, _, _) => return conflict("--session", "--new"),
-        (Some(_), false, true, _) => return conflict("--continue", "--session"),
-        (None, true, true, _) => return conflict("--continue", "--new"),
-        (None, true, false, Placing::HereAnyway) => return conflict("--new", "--here"),
-        (None, false, true, Placing::HereAnyway) => return conflict("--continue", "--here"),
-        (None, false, false, Placing::HereAnyway) => {
-            return Err(ArgError::NeedsFlag {
-                flag: "--here",
-                needs: "--session",
-            });
-        }
-    };
+        (Some(id), false, false, placing) => Ok(Opening::Resume { id, placing }),
+        (None, false | true, false, Placing::OnlyHere) => Ok(Opening::New),
+        (None, false, true, Placing::OnlyHere) => Ok(Opening::Continue),
+        (Some(_), true, _, _) => conflict("--session", "--new"),
+        (Some(_), false, true, _) => conflict("--continue", "--session"),
+        (None, true, true, _) => conflict("--continue", "--new"),
+        (None, true, false, Placing::HereAnyway) => conflict("--new", "--here"),
+        (None, false, true, Placing::HereAnyway) => conflict("--continue", "--here"),
+        (None, false, false, Placing::HereAnyway) => Err(ArgError::NeedsFlag {
+            flag: "--here",
+            needs: "--session",
+        }),
+    }
+}
+
+/// Reads the arguments after `tongs chat`.
+fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
+    let given = parse_flags(Verb::Chat, args)?;
+    let opening = opening(&given)?;
     Ok(ChatArgs {
         endpoint: given.text("--endpoint")?,
         engine: given.text("--engine")?,
@@ -912,7 +1261,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, ArgError> {
         "run" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
             Ok(Command::Help(Topic::Run))
         }
-        "run" => parse_run(rest).map(Command::Run),
+        "run" => parse_run(rest),
         "chat" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
             Ok(Command::Help(Topic::Chat))
         }

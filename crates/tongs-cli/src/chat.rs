@@ -54,14 +54,16 @@ use tongs_core::journal::JournalError;
 use tongs_core::run::{Harness, HarnessConfig, Session, SessionError, SessionSpec, Toolset};
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{
-    AllPermit, LocalExecutor, ModeSeat, Protected, Rules, SchemaSubset, ShellConfig, ShellEnv,
-    Toolbox,
+    AllPermit, Approver, LocalExecutor, ModeSeat, Protected, Rules, SchemaSubset, ShellConfig,
+    ShellEnv, Toolbox,
 };
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{Held, Motion, Notify, Theme};
 
+pub(crate) use context::Context;
+pub(crate) use controller::{Finish, Unworked};
 pub(crate) use keys::KEYS;
-pub(crate) use map::under_home;
+pub(crate) use map::{Mapper, Now, Running, under_home};
 
 use self::engines::{Basis, Engaged};
 use self::resume::{Placement, Resume};
@@ -100,7 +102,7 @@ const ASKS: usize = 4;
 /// Ends `runtime`, waiting at most `grace` for what it still has on the blocking pool: a walk or a write that does not
 /// end (a directory read that hangs) does not keep a quit from ending. What is still out when `grace` runs out ends
 /// with the process.
-fn end_runtime(runtime: tokio::runtime::Runtime, grace: Duration) {
+pub(crate) fn end_runtime(runtime: tokio::runtime::Runtime, grace: Duration) {
     runtime.shutdown_timeout(grace);
 }
 
@@ -111,7 +113,7 @@ fn end_runtime(runtime: tokio::runtime::Runtime, grace: Duration) {
 // PIN(2026-12-11): design value, not measured. The history write has had its own wait ([`runtime::HISTORY_FLUSH`]) by
 // the time this runs, and the walk stops at its next name when its future is dropped, so this is only for a call that
 // never returns.
-const BLOCKING_GRACE: Duration = Duration::from_secs(1);
+pub(crate) const BLOCKING_GRACE: Duration = Duration::from_secs(1);
 
 /// The folder of the state directory the editor's files are made in.
 const EDITOR_DIR: &str = "tmp";
@@ -205,10 +207,11 @@ pub(crate) fn home(env: Env<'_>) -> Option<String> {
         .filter(|home| !home.is_empty())
 }
 
-/// The folder the chat works in, and whether the person named it. What the line the chat ends with repeats is read off
-/// the variant ([`Chosen::named`]), so a folder the person did not name cannot be written as a `--work` they typed.
+/// The folder the chat (or `tongs run PROMPT`) works in, and whether the person named it. What the line the chat ends
+/// with repeats is read off the variant ([`Chosen::named`]), so a folder the person did not name cannot be written as a
+/// `--work` they typed.
 #[derive(Debug)]
-enum Chosen {
+pub(crate) enum Chosen {
     /// `--work` named it.
     Named(WorkFolder),
     /// It is the current directory, which a command typed there finds again by itself.
@@ -217,7 +220,7 @@ enum Chosen {
 
 impl Chosen {
     /// The folder, granted.
-    const fn folder(&self) -> &WorkFolder {
+    pub(crate) const fn folder(&self) -> &WorkFolder {
         match self {
             Self::Named(work) | Self::Current(work) => work,
         }
@@ -239,7 +242,7 @@ impl Chosen {
 ///
 /// [`Failure::Work`] when `--work` names a folder that cannot be granted; for the current directory, what
 /// [`Current::required`] refuses.
-fn work_folder(given: Option<&Path>, here: Here<'_>) -> Result<Chosen, Failure> {
+pub(crate) fn work_folder(given: Option<&Path>, here: Here<'_>) -> Result<Chosen, Failure> {
     if let Some(path) = given {
         return WorkFolder::new([path])
             .map(Chosen::Named)
@@ -253,8 +256,9 @@ fn work_folder(given: Option<&Path>, here: Here<'_>) -> Result<Chosen, Failure> 
     Ok(Chosen::Current(work.clone()))
 }
 
-/// How the chat's session begins, with what that needs, settled before the terminal is taken.
-enum Start {
+/// How the chat's session begins, with what that needs, settled before the terminal is taken. `tongs run PROMPT` begins
+/// its session the same way.
+pub(crate) enum Start {
     /// A new session in the work folder, whose header's system text the project file may give.
     New(Project, WorkFolder),
     /// A session saved before, admitted to the work folder: its header is in its journal and is not made again, so no
@@ -272,7 +276,7 @@ enum Start {
 /// is not one; [`Failure::OtherFolder`] or [`Failure::FolderNotRecorded`] for a saved session that was not started in
 /// `work`'s folder, unless `--here` says to open it anyway, and [`Failure::Open`] for one whose journal cannot be read;
 /// [`Failure::List`] or [`Failure::NoSessionToContinue`] for `--continue`.
-fn start(
+pub(crate) fn start(
     opening: &Opening,
     project: ProjectFile,
     work: &WorkFolder,
@@ -347,17 +351,7 @@ impl Start {
     ) -> Result<(Session, restore::Replay, Began), Failure> {
         match self {
             Self::New(project, work) => {
-                let mut spec = SessionSpec::new()
-                    .engine(engine.clone())
-                    .tools(tools)
-                    .work(work);
-                if let Some(system) = project.system_text() {
-                    spec = spec.system(system);
-                }
-                let session = harness
-                    .new_session(spec)
-                    .await
-                    .map_err(new_session_failure)?;
+                let session = new_session(harness, engine, tools, &project, work).await?;
                 Ok((session, restore::Replay::default(), Began::New))
             }
             Self::Reopen(admitted) => {
@@ -371,6 +365,29 @@ impl Start {
             }
         }
     }
+}
+
+/// A new session on `harness` in `work`, listing `tools`, whose header's system text the project file gives: the one way a
+/// session is made, for the chat's first and `/new` and for `tongs run PROMPT`.
+///
+/// # Errors
+///
+/// [`Failure::Session`], or [`Failure::SessionTooLarge`] when the header would be longer than a store reads.
+pub(crate) async fn new_session(
+    harness: &Harness,
+    engine: &EngineId,
+    tools: Vec<String>,
+    project: &Project,
+    work: WorkFolder,
+) -> Result<Session, Failure> {
+    let mut spec = SessionSpec::new()
+        .engine(engine.clone())
+        .tools(tools)
+        .work(work);
+    if let Some(system) = project.system_text() {
+        spec = spec.system(system);
+    }
+    harness.new_session(spec).await.map_err(new_session_failure)
 }
 
 /// The failure of a new session that could not be made: a header too large for a store to read is the chat's own
@@ -520,7 +537,15 @@ pub(crate) fn chat(
     let seam = term::Seam::new(env(term::SEAM_VAR));
     let editing = editing_of(env, &state, holder);
     let protected = protected_of(&work, settings.config_path.as_deref(), &state, here)?;
-    let (tools, mcp) = tools_of(args, settings, env, Path::new(&root), protected);
+    let (tools, mcp) = tools_of(
+        args.all,
+        args.mcp,
+        args.no_tools,
+        settings,
+        env,
+        Path::new(&root),
+        protected,
+    );
     let afloat = Afloat {
         args,
         engaged: &engaged,
@@ -577,7 +602,7 @@ pub(crate) fn chat(
 /// [`Failure::CurrentDir`] when a relative path needs the current directory and it cannot be read;
 /// [`Failure::Protect`] when a place that might lie inside the work folder cannot be placed there: the chat does not
 /// start with a protection it could not make.
-fn protected_of(
+pub(crate) fn protected_of(
     work: &WorkFolder,
     config: Option<&Path>,
     state: &Path,
@@ -763,7 +788,7 @@ fn editing_of(env: Env<'_>, state: &Path, holder: Holder) -> editor::Editing {
 
 /// What the chat's tools are given besides their registry: the `shell` tool's configuration, whether mode `all` can be
 /// chosen, the config file's rules, and the places a write asks about whatever the mode and the rules say.
-struct Tools {
+pub(crate) struct Tools {
     shell: ShellConfig,
     all: AllPermit,
     rules: Rules,
@@ -771,9 +796,12 @@ struct Tools {
 }
 
 /// The tools' configuration and the MCP servers to start (in `work`): the variables a `shell` command gets are the ones
-/// an MCP server gets beside its own.
-fn tools_of(
-    args: &ChatArgs,
+/// an MCP server gets beside its own. `all` says whether mode `all` can be chosen; `mcp` and `no_tools` say which servers
+/// start ([`Mcp::of`]).
+pub(crate) fn tools_of(
+    all: AllPermit,
+    mcp: McpUse,
+    no_tools: bool,
     settings: &Resolved,
     env: Env<'_>,
     work: &Path,
@@ -786,11 +814,11 @@ fn tools_of(
     };
     let tools = Tools {
         shell,
-        all: args.all,
+        all,
         rules: settings.rules.clone(),
         protected,
     };
-    (tools, Mcp::of(args, settings, allowed, work))
+    (tools, Mcp::of(mcp, no_tools, settings, allowed, work))
 }
 
 /// What [`harness_of`] makes: the harness, the store its journals are in, the names of the tools every session of the chat
@@ -830,20 +858,22 @@ fn harness_of(
     let (harness, names, mode) = if no_tools {
         (harness, Vec::new(), None)
     } else {
-        let (harness, names, mode) = with_tools(harness, tools, asks_sent, servers)?;
+        let approver = Arc::new(approver::TerminalApprover::new(asks_sent));
+        let (harness, names, mode) = with_tools(harness, tools, approver, servers)?;
         (harness, names, Some(mode))
     };
     let harness = Harness::new(harness).map_err(Failure::Config)?;
     Ok((harness, store, names, asks, mode))
 }
 
-/// `harness` with the built-in tools and then the MCP servers' (in the order of the servers' names), whose approvals the
-/// person answers through `asks`, the tools' names (the list every session of the chat is made with), and the seat of
-/// the permission mode that every session's gate reads, with the config's rules judging first.
-fn with_tools(
+/// `harness` with the built-in tools and then the MCP servers' (in the order of the servers' names), whose approvals
+/// `approver` answers (the chat's asks the person through the terminal, `tongs run`'s has nobody to ask), the tools' names
+/// (the list every session is made with), and the seat of the permission mode that every session's gate reads, with the
+/// config's rules judging first.
+pub(crate) fn with_tools(
     harness: HarnessConfig,
     tools: Tools,
-    asks: mpsc::Sender<approver::Ask>,
+    approver: Arc<dyn Approver>,
     servers: &Servers,
 ) -> Result<(HarnessConfig, Vec<String>, Arc<ModeSeat>), Failure> {
     let mut registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).map_err(Failure::Tools)?;
@@ -865,21 +895,17 @@ fn with_tools(
         protected,
     } = tools;
     let seat = Arc::new(ModeSeat::new(all));
-    let toolset = Toolset::new(
-        registry,
-        Arc::new(approver::TerminalApprover::new(asks)),
-        Arc::new(LocalExecutor::default()),
-    )
-    .shell(shell)
-    .mode(Arc::clone(&seat))
-    .rules(rules)
-    .protected(protected);
+    let toolset = Toolset::new(registry, approver, Arc::new(LocalExecutor::default()))
+        .shell(shell)
+        .mode(Arc::clone(&seat))
+        .rules(rules)
+        .protected(protected);
     Ok((harness.tools(toolset), names, seat))
 }
 
 /// What the chat starts MCP servers from: a flag that turns them off, or the servers the config file lists, the
 /// variables they get beside their own and the folder they start in.
-enum Mcp {
+pub(crate) enum Mcp {
     /// A flag says none is started: nothing is read or started, and nothing is said of the servers beyond the flag.
     Off(Off),
     /// The file's servers (possibly none).
@@ -893,12 +919,12 @@ enum Mcp {
 }
 
 impl Mcp {
-    /// What `args` and the config file say of the servers: a flag turns them off (`--no-mcp` first, since it names itself;
-    /// `--no-tools` lists no tool at all, so no server's either), else the file's are listed, to start in `work`.
-    fn of(args: &ChatArgs, settings: &Resolved, env: ShellEnv, work: &Path) -> Self {
-        if args.mcp == McpUse::Off {
+    /// What the flags and the config file say of the servers: `--no-mcp` turns them off first, since it names itself;
+    /// `--no-tools` lists no tool at all, so no server's either; else the file's are listed, to start in `work`.
+    fn of(mcp: McpUse, no_tools: bool, settings: &Resolved, env: ShellEnv, work: &Path) -> Self {
+        if mcp == McpUse::Off {
             Self::Off(Off::NoMcp)
-        } else if args.no_tools {
+        } else if no_tools {
             Self::Off(Off::NoTools)
         } else {
             Self::Listed {
@@ -906,6 +932,22 @@ impl Mcp {
                 env,
                 cwd: work.to_path_buf(),
             }
+        }
+    }
+
+    /// Starts the servers with nothing written, for a command that has no terminal ([`started`] is the chat's, which says
+    /// on its terminal which servers it is starting). The first SIGINT cancels the starts under way; any other signal ends
+    /// the command ([`Servers::start_until`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::McpName`] for a listed name the MCP client refuses.
+    pub(crate) async fn start_quietly(&self, signals: &mut Signals) -> Result<Started, Failure> {
+        match self {
+            Self::Off(why) => Ok(Started::Ready(Servers::off(*why))),
+            Self::Listed { servers, env, cwd } => Servers::start_until(servers, env, cwd, signals)
+                .await
+                .map_err(Failure::McpName),
         }
     }
 }

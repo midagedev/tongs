@@ -1,0 +1,203 @@
+//! What a headless run counts as its events go by: model turns, tool calls, the calls that were refused and why, the
+//! tokens the engine reported and the cache verdicts, and the text of the last model turn (the run's answer). Read off the
+//! core's events and nothing else, so the summary line, the `--json` result and the journal cannot disagree.
+
+use std::collections::BTreeMap;
+
+use tongs_core::events::{CallOutcome, Event};
+use tongs_core::outcome::{Reused, Usage};
+use tongs_core::tools::Bar;
+use tongs_core::units::Tokens;
+
+use super::unattended::NEEDS_APPROVAL;
+
+/// Why a call did not run, among the ways the run itself refuses one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// It would have asked, and a headless run has no one to ask ([`Unattended`](super::unattended::Unattended)).
+    NeedsApproval,
+    /// A "reject always" kept in the session's journal covers it.
+    Remembered,
+    /// A deny rule of the config file matches it.
+    DeniedByRule,
+    /// The mode is `plan`, which runs nothing that changes anything.
+    PlanMode,
+}
+
+impl Refusal {
+    /// The refusals, in the order the result lists them.
+    pub(crate) const ALL: [Self; 4] = [
+        Self::NeedsApproval,
+        Self::Remembered,
+        Self::DeniedByRule,
+        Self::PlanMode,
+    ];
+
+    /// The name the result gives the kind: the model's own for the three the core names.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::NeedsApproval => NEEDS_APPROVAL,
+            Self::Remembered => "rejected_before",
+            Self::DeniedByRule => Bar::DENIED_BY_RULE,
+            Self::PlanMode => Bar::PLAN_MODE,
+        }
+    }
+
+    /// The kind of refusal an event is, when it is the end of a refused call.
+    fn of(event: &Event) -> Option<Self> {
+        let Event::CallFinished { outcome, .. } = event else {
+            return None;
+        };
+        match outcome {
+            CallOutcome::Rejected { why, .. } if why.starts_with(NEEDS_APPROVAL) => {
+                Some(Self::NeedsApproval)
+            }
+            CallOutcome::Rejected { .. } => Some(Self::Remembered),
+            CallOutcome::Failed { error, .. } => match error.as_str() {
+                Bar::DENIED_BY_RULE => Some(Self::DeniedByRule),
+                Bar::PLAN_MODE => Some(Self::PlanMode),
+                _ => None,
+            },
+            CallOutcome::Output { .. } | CallOutcome::Cancelled { .. } | CallOutcome::NotRun => {
+                None
+            }
+        }
+    }
+}
+
+/// A token count summed over the requests that reported it: `None` while none did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Sum(Option<u64>);
+
+impl Sum {
+    fn add(&mut self, tokens: Tokens) {
+        self.0 = Some(self.0.unwrap_or(0).saturating_add(tokens.get()));
+    }
+
+    /// The total, when any request reported the count.
+    pub(crate) const fn get(self) -> Option<u64> {
+        self.0
+    }
+}
+
+/// What the run has counted so far.
+#[derive(Debug, Default)]
+pub(crate) struct Tally {
+    turns: u32,
+    calls: u32,
+    refused: [u32; Refusal::ALL.len()],
+    prompt: Sum,
+    cached: Sum,
+    completion: Sum,
+    /// The last request's prompt tokens, which the compaction policy reads.
+    last_prompt: Option<Tokens>,
+    verdicts: BTreeMap<&'static str, u32>,
+    /// The text the current model turn has streamed: the answer when it is the last.
+    text: String,
+}
+
+impl Tally {
+    /// Counts `event`; the refusal when it ends a call that was refused.
+    pub(crate) fn see(&mut self, event: &Event) -> Option<Refusal> {
+        match event {
+            Event::TurnStarted { .. } => {
+                self.turns = self.turns.saturating_add(1);
+                self.text.clear();
+            }
+            Event::TextDelta { text } => self.text.push_str(text),
+            Event::TurnEnded { usage, verdict, .. } => {
+                self.usage(usage);
+                if let Reused::Reported { prompt, .. } = usage.reused {
+                    self.last_prompt = Some(prompt);
+                }
+                let count = self.verdicts.entry(verdict.name()).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+            Event::Compacted { usage, .. } => self.usage(usage),
+            Event::CallFinished { .. } => self.calls = self.calls.saturating_add(1),
+            Event::RunStarted { .. }
+            | Event::Waiting { .. }
+            | Event::FirstToken { .. }
+            | Event::ThoughtDelta { .. }
+            | Event::CallStart { .. }
+            | Event::CallArgs { .. }
+            | Event::Slip { .. }
+            | Event::CallPlanned { .. }
+            | Event::ApprovalRequested { .. }
+            | Event::ApprovalDecided { .. }
+            | Event::CallStarted { .. }
+            | Event::RepeatBlocked { .. }
+            | Event::RunEnded { .. }
+            | Event::RunFailed { .. }
+            | Event::JournalRepaired { .. }
+            | Event::Branched { .. }
+            | Event::HeadSwitched { .. }
+            | Event::Lagged { .. } => {}
+        }
+        let refusal = Refusal::of(event);
+        if let Some(kind) = refusal
+            && let Some(count) = self.refused.get_mut(kind as usize)
+        {
+            *count = count.saturating_add(1);
+        }
+        refusal
+    }
+
+    fn usage(&mut self, usage: &Usage) {
+        if let Reused::Reported { prompt, cached } = usage.reused {
+            self.prompt.add(prompt);
+            self.cached.add(cached);
+        }
+        if let Some(completion) = usage.completion {
+            self.completion.add(completion);
+        }
+    }
+
+    pub(crate) const fn turns(&self) -> u32 {
+        self.turns
+    }
+
+    pub(crate) const fn calls(&self) -> u32 {
+        self.calls
+    }
+
+    /// How many calls were refused for `kind`.
+    pub(crate) fn refused(&self, kind: Refusal) -> u32 {
+        self.refused.get(kind as usize).copied().unwrap_or(0)
+    }
+
+    /// How many calls were refused in all.
+    pub(crate) fn refusals(&self) -> u32 {
+        self.refused.iter().fold(0, |sum, n| sum.saturating_add(*n))
+    }
+
+    pub(crate) const fn prompt(&self) -> Sum {
+        self.prompt
+    }
+
+    pub(crate) const fn cached(&self) -> Sum {
+        self.cached
+    }
+
+    pub(crate) const fn completion(&self) -> Sum {
+        self.completion
+    }
+
+    /// The prompt tokens of the last request the engine counted.
+    pub(crate) const fn last_prompt(&self) -> Option<Tokens> {
+        self.last_prompt
+    }
+
+    /// The verdicts by name with how many turns got each, in the order of the names.
+    pub(crate) fn verdicts(&self) -> impl Iterator<Item = (&'static str, u32)> + '_ {
+        self.verdicts.iter().map(|(name, count)| (*name, *count))
+    }
+
+    /// The text of the last model turn.
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+#[cfg(test)]
+mod tests;
