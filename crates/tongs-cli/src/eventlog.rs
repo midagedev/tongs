@@ -13,7 +13,7 @@ use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, RunStart, Wait};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::outcome::Usage;
 use tongs_core::run::Price;
-use tongs_core::tools::{Allowance, ApprovalRequest, Effect, Guard, Millis};
+use tongs_core::tools::{Allowance, ApprovalRequest, Effect, Guard, MemoryAct, Millis};
 use tongs_core::units::Tokens;
 
 use crate::lines;
@@ -166,6 +166,21 @@ fn effect_json(effect: &Effect) -> Value {
         Effect::Mcp { server, tool } => {
             json!({"kind": "mcp", "server": server.as_str(), "tool": tool.as_str()})
         }
+        Effect::Memory {
+            act,
+            scope,
+            file,
+            text,
+        } => json!({
+            "kind": "memory",
+            "act": match act {
+                MemoryAct::Save => "save",
+                MemoryAct::Forget => "forget",
+            },
+            "scope": scope.word(),
+            "file": file,
+            "text": text,
+        }),
     }
 }
 

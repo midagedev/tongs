@@ -67,7 +67,9 @@ impl Step {
         let mut steps: Vec<Self> = Vec::new();
         for effect in effects {
             let step = match (tool, effect) {
-                (_, Effect::Read(_)) => continue,
+                // A read changes nothing, and a note is the person's own file outside the work folder: the run changed nothing
+                // in the folder.
+                (_, Effect::Read(_) | Effect::Memory { .. }) => continue,
                 (WRITE, Effect::Write(path)) => Self::Writes(path.shown().to_owned()),
                 (EDIT, Effect::Write(path)) => Self::Edits(path.shown().to_owned()),
                 (MOVE, Effect::Move { from, to }) => Self::Moves(Move {

@@ -102,6 +102,10 @@ pub(crate) const LINES: &[(&str, &str)] = &[
         "on or off, for tongs chat: whether the prompts you send are kept in the project's history file (the file's history; on when it says nothing)",
     ),
     (
+        "memory",
+        "on or off, for tongs chat and tongs run PROMPT: whether a new session is told the notes earlier sessions saved and lists the remember and forget tools (the file's memory; on when it says nothing)",
+    ),
+    (
         "sandbox",
         "work-folder or off, as --sandbox or the file's `sandbox` wrote it, for tongs chat; - when neither did, which is work-folder where this machine can enforce it",
     ),
@@ -510,6 +514,7 @@ fn report(
     );
     line(&mut out, "notify", resolved.notify.name());
     line(&mut out, "history", resolved.history.name());
+    line(&mut out, "memory", resolved.memory.name());
     sandbox_lines(&mut out, resolved, probe, kept);
     rule_lines(&mut out, &resolved.rules);
     line(

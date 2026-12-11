@@ -6,7 +6,9 @@
 
 mod approval;
 mod files;
+mod memory;
 mod modes;
+mod notebook;
 mod protected;
 mod read_images;
 mod registry;

@@ -100,6 +100,20 @@ fn history_is_on_or_off_and_the_file_keeps_which() {
 }
 
 #[test]
+fn memory_is_on_or_off_and_the_file_keeps_which() {
+    use crate::config::Memory;
+    for word in ["on", "off"] {
+        let file = parse(&format!(r#"{{"memory": "{word}"}}"#)).expect("a word of the setting");
+        assert_eq!(
+            file.memory.map(Memory::name),
+            Some(word),
+            "{word}: kept as the setting it names"
+        );
+    }
+    assert_eq!(parse("{}").expect("an empty file").memory, None);
+}
+
+#[test]
 fn an_empty_object_is_a_file_with_nothing_set() {
     for text in ["{}", " \n{ }\n"] {
         let file = parse(text).unwrap_or_else(|error| panic!("{error}"));
@@ -299,6 +313,10 @@ fn a_value_that_cannot_be_used_names_its_key_and_why() {
         (r#"{"history": ""}"#, "history", "is empty"),
         (r#"{"history": "yes"}"#, "history", "is not on or off"),
         (r#"{"history": "On"}"#, "history", "is not on or off"),
+        // 2026-12-12 (tongs152): the `memory` key is the same two words, and a wrong one names the key.
+        (r#"{"memory": ""}"#, "memory", "is empty"),
+        (r#"{"memory": "yes"}"#, "memory", "is not on or off"),
+        (r#"{"memory": "Off"}"#, "memory", "is not on or off"),
         (
             r#"{"notify": "Bell"}"#,
             "notify",

@@ -6,7 +6,17 @@ use std::fmt;
 
 use super::name::ToolName;
 use crate::mcp::{McpToolName, ServerName};
+use crate::memory::Scope;
 use crate::workfolder::WorkPath;
+
+/// What a call of the memory tools does to a notes file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryAct {
+    /// Adds one line (`remember`).
+    Save,
+    /// Removes one line (`forget`).
+    Forget,
+}
 
 /// One thing a call will do. Paths are [`WorkPath`]s, so each was resolved under a granted root before the plan existed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +57,19 @@ pub enum Effect {
         /// The tool's own name on it.
         tool: McpToolName,
     },
+    /// Adds a line to a notes file, or removes one: a file outside the work folder that the person owns and that later
+    /// sessions start with (design §7.7). It is a write for the modes (`edits` lets it through, `plan` bars it) and it
+    /// offers no "always": the call names its file and its line, and the person answers each.
+    Memory {
+        /// Whether the call adds or removes.
+        act: MemoryAct,
+        /// Which notes file.
+        scope: Scope,
+        /// The file as a person reads it.
+        file: String,
+        /// The note's text, as sent: at most [`crate::memory::LINE_MAX`] bytes.
+        text: String,
+    },
 }
 
 impl Effect {
@@ -61,6 +84,18 @@ impl Effect {
             Self::Process { command, cwd } => format!("run {command:?} in {}", cwd.shown()),
             Self::Host { class } => format!("host action {class}"),
             Self::Mcp { server, tool } => format!("call {tool} on MCP server {server}"),
+            Self::Memory {
+                act: MemoryAct::Save,
+                scope,
+                file,
+                text,
+            } => format!("save the note {text:?} in the notes {scope} ({file})"),
+            Self::Memory {
+                act: MemoryAct::Forget,
+                scope,
+                file,
+                text,
+            } => format!("remove the note {text:?} from the notes {scope} ({file})"),
         }
     }
 
@@ -75,7 +110,8 @@ impl Effect {
             | Self::Network { .. }
             | Self::Process { .. }
             | Self::Host { .. }
-            | Self::Mcp { .. } => true,
+            | Self::Mcp { .. }
+            | Self::Memory { .. } => true,
         }
     }
 
@@ -115,6 +151,8 @@ impl Effect {
                 server: server.clone(),
                 tool: tool.clone(),
             }],
+            // No part: each call names its file and its line, so an "always" would cover lines nobody read.
+            Self::Memory { .. } => Vec::new(),
         }
     }
 }

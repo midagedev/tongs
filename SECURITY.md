@@ -56,6 +56,12 @@ can write, and nothing more. Read this before you point it at a folder or a mode
 - **Prompt history** is plain text too: every prompt you send is kept in `<state>/sessions/history/<key>.jsonl` for the
   folder (`history` in the config file turns it off), with a `.1` file and a `.lock` file beside it. The directory is
   made 0700 and the files 0600.
+- **Notes** are plain text too: what the model saved for later sessions (`remember`) is in
+  `<state>/memory/user.md` and `<state>/memory/projects/<key>.md`, one line each, and the next session in the folder is
+  shown the lines as a note. The directories are made 0700 and the files 0600. A file you can read is a file you can
+  check: `tongs memory` prints them, `tongs memory --edit` opens one, `"memory": "off"` keeps none. A model that read
+  hostile text can save a line that repeats it, and a later session reads that line as a note; under `ask` the card
+  shows the line first.
 - **API keys** are read from the environment variable that `key_env` names. The config file holds that name, not the
   key, and the `Authorization` header's value is redacted wherever it would be printed.
 - **`--events`** writes the session's events to standard error as JSON lines, with tool arguments, command text and the

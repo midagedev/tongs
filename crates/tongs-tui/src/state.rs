@@ -41,7 +41,7 @@ use crate::sessions::SessionsModel;
 use crate::settle::{Settle, Settling};
 use crate::shell::shell_rows;
 use crate::slash;
-use crate::slash::rows::{engine_rows, mcp_rows};
+use crate::slash::rows::{engine_rows, mcp_rows, memory_rows};
 use crate::status::{Motion, TICK_MS};
 use crate::stream::{Layout, Stream};
 use crate::style::{Depth, Palette, Theme};
@@ -1189,6 +1189,9 @@ impl State {
             UiEvent::McpListed { listing } => {
                 let rows = mcp_rows(&listing, self.cols, self.palette);
                 self.put_notice(rows);
+            }
+            UiEvent::MemoryListed { text } => {
+                self.put_notice(memory_rows(&text, self.cols, self.palette));
             }
             UiEvent::FilesListed { listing } => self.files_listed(listing),
             UiEvent::FilesFailed { reason } => self.files_arrived(Arrival::failed(&reason)),
@@ -4982,6 +4985,7 @@ mod tests {
     mod editor;
     mod leftover;
     mod mcp;
+    mod memory;
     mod mention;
     mod modes;
     mod sandbox;

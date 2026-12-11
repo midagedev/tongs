@@ -6,6 +6,7 @@ use crate::engine::{EngineError, EngineId, ServerError};
 use crate::entry::{CommandEntry, HeadName, Kind, NameError};
 use crate::ids::{EntryId, SessionId};
 use crate::journal::JournalError;
+use crate::memory::MemoryError;
 use crate::sight::Sight;
 use crate::tools::ToolError;
 
@@ -200,6 +201,10 @@ pub enum RunError {
     /// The journal could not be read or written; the session's next call repairs it before it runs.
     #[error(transparent)]
     Journal(#[from] JournalError),
+    /// A notes file that a new session is to be told of cannot be used (over its bound, not text, not readable): the
+    /// host read it when it made the session's notes, and nothing was written or sent.
+    #[error(transparent)]
+    Memory(#[from] MemoryError),
     /// A run is on in this session; the call was refused, not queued.
     #[error("busy: a run is on in session {session} — wait for run_ended, or cancel the run")]
     Busy {

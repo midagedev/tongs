@@ -127,7 +127,8 @@ impl Protected {
             | Effect::Network { .. }
             | Effect::Process { .. }
             | Effect::Host { .. }
-            | Effect::Mcp { .. } => None,
+            | Effect::Mcp { .. }
+            | Effect::Memory { .. } => None,
         }
     }
 

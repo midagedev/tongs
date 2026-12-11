@@ -35,6 +35,8 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   came to, `--init` writes a starter file and `--system` prints the system text a new session would send.
 - `tongs` alone on a terminal is `tongs chat`; piped, it is refused by name (`no_command`, exit 64). `tongs help COMMAND`
   prints that command's help.
+- `tongs memory` prints the notes earlier sessions saved (the paths of the two files and their lines), `tongs memory
+  --edit [--user]` opens one in `$VISUAL` or `$EDITOR`, and `/memory` in a chat shows them in the transcript.
 - Named exit codes, listed in every `--help`.
 
 ### Chat
@@ -87,6 +89,11 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   session has a tool, the date in UTC, whether the folder is in a git repository), once, and whether a person is there
   to ask, when that changes. A journal that holds a note is not read by a tongs that does not know the `note` kind: it
   refuses it by name (`unknown_kind`) and asks for an upgrade.
+- Memory across sessions, in plain text files you own: what a later session in a folder (or in every folder) should
+  know, one line a note. A new session is told the lines once, in a `memory` note after the place note and before its
+  first message, when a line exists; a note a session saves is seen from the next session on. A line is at most 400 bytes
+  and a file 8 KiB, and a save over the bound is refused by name with the three oldest lines, never trimmed. `"memory":
+  "off"` in the config file or `--no-memory` turns it off: no note, no tool, no file read or written.
 
 ### Tools, approval and the sandbox
 
@@ -104,6 +111,8 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 - MCP servers over stdio, listed under `mcpServers` in the config file and started with the chat or the run, each call
   approved unless a mode or a rule decides it first. Streamable HTTP, OAuth, resources, prompts and sampling are not
   supported (`docs/mcp.md`).
+- `remember` and `forget`, when memory is on: the model saves one line a later session will need, or removes one by its
+  exact text. Both ask as a file edit does (`edits` and `all` let them through, `plan` refuses them), with no "always".
 
 ### Build and release
 
@@ -122,3 +131,6 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   are the state directory and its `sessions/` directory when tongs makes them. A directory or file that already exists
   keeps its mode: sessions made by a build before this one stay as they were, and `chmod -R go-rwx` on the state
   directory closes them.
+  name and renamed over the file, readable by their owner alone, and changed by the model's tools, your editor and
+  nothing else (a command the model runs cannot write them).
+

@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use crate::app::input::STDIN_LIMIT;
 use crate::app::project;
-use crate::args::{CHAT_FLAGS, CONFIG_FLAGS, Flag, RUN_FLAGS, SESSIONS_FLAGS};
+use crate::args::{CHAT_FLAGS, CONFIG_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SESSIONS_FLAGS};
 use crate::chat::KEYS;
 use crate::config::{ENGINE, LINES, MCP_SERVER, MOTION_WORDS, PERMISSIONS, Shape, TOP};
 use crate::eventlog::EVENTS;
@@ -14,6 +14,7 @@ use crate::exit::Exit;
 use crate::headless::RESULT;
 use crate::script::DIRECTIVES;
 use crate::system;
+use tongs_core::memory::{FILE_MAX, LINE_MAX};
 use tongs_core::run::Limits;
 
 /// The `--reuse` forms and what each says about the server: the grammar of `tongs_core::facts::ReuseModel`.
@@ -239,6 +240,10 @@ pub(crate) fn top(version: &str) -> String {
         (
             "tongs sessions [list] [--state-dir DIR]",
             "the sessions, one line each (tongs sessions --help)",
+        ),
+        (
+            "tongs memory [--edit [--user]] [--work DIR]",
+            "the notes earlier sessions saved, and the files they are in; --edit opens one in your editor (tongs memory --help)",
         ),
         (
             "tongs config [--init] [--engine NAME]",
@@ -468,6 +473,34 @@ output: one line a session, in the order they were made:
     out.push_str("a session whose journal cannot be read is listed with why; `tongs chat --session ID` opens one.
 
 ");
+    exit_codes(&mut out);
+    out
+}
+
+/// `tongs memory --help`.
+pub(crate) fn memory(version: &str) -> String {
+    let mut out = format!(
+        "tongs {version} memory: what earlier sessions saved for later ones, in plain text files you own\n\n"
+    );
+    out.push_str("usage: tongs memory [--work DIR] [--state-dir DIR]\n");
+    out.push_str("       tongs memory --edit [--user] [--work DIR] [--state-dir DIR]\n\n");
+    out.push_str("flags (a value is the next argument or follows `=`):\n");
+    flag_rows(&mut out, &MEMORY_FLAGS);
+    out.push('\n');
+    paragraph(
+        &mut out,
+        "files: DIR/memory/user.md holds the notes for every folder, and DIR/memory/projects/<key>.md the notes of one work folder, where DIR is the state directory and the key is the one that names the folder's prompt history. A note is one line, `- YYYY-MM-DD text`; a person may write, change and delete lines by hand. A file that is not there holds no notes.",
+    );
+    paragraph(
+        &mut out,
+        &format!(
+            "use: a new session in a folder is told the lines of both files once, as a note before its first message, when at least one line exists; what a session saves is read from the next session on, never by the one that saved it. The model saves a note with the remember tool and removes one with forget; both ask as a file edit does (mode edits lets them through). A line holds at most {LINE_MAX} bytes and a file at most {FILE_MAX}; a file that is over, or not UTF-8 text, is refused by name when a session starts, and `tongs chat --no-memory` starts without reading it."
+        ),
+    );
+    paragraph(
+        &mut out,
+        "output: each file's path, then its lines, or `no notes` when it has none; `--edit` prints nothing and runs the editor named by $VISUAL, else $EDITOR, on the file (words split like a shell's, no shell run), refusing by name (no_editor) when neither is set. Memory is off with the config file's `memory` set to `off`, or for one command with --no-memory on `tongs chat` and `tongs run PROMPT`; `tongs memory` itself reads and edits the files whatever the setting says.",
+    );
     exit_codes(&mut out);
     out
 }

@@ -686,6 +686,7 @@ impl ToolError {
             | Self::Approval(_)
             | Self::Exec(_)
             | Self::Mcp(_)
+            | Self::Memory(_)
             | Self::Rejected { .. }
             | Self::Barred(_)
             | Self::NotFound { .. }

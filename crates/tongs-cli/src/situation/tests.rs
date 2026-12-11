@@ -44,8 +44,14 @@ fn typed(at: u8) -> Arc<Entry> {
     )
 }
 
+/// The kinds due with memory off, which is what every note but the memory note is judged with.
 fn kinds(path: &[Arc<Entry>], attention: Attention) -> Vec<NoteKind> {
-    due(&PathNotes::of(path), attention)
+    due(&PathNotes::of(path), attention, Memory::Off)
+}
+
+/// The kinds due with memory on.
+fn kinds_remembering(path: &[Arc<Entry>], attention: Attention) -> Vec<NoteKind> {
+    due(&PathNotes::of(path), attention, Memory::On)
 }
 
 #[test]
@@ -223,5 +229,114 @@ fn a_test_names_the_day_through_the_seat_and_the_clock_is_the_machine_s() {
     assert!(
         before <= read && read <= after,
         "the clock's day {read} lies between the days read around it ({before}, {after})"
+    );
+}
+
+/// The notes of a file that holds `rows`, read the way a session reads it.
+fn notes_of(rows: &[&str]) -> Notes {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "tongs-memory-text-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("notes.md");
+    let mut body = rows.join("\n");
+    body.push('\n');
+    std::fs::write(&file, body).unwrap();
+    let notes = Notes::read(&file).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    notes
+}
+
+#[test]
+fn the_memory_note_follows_the_place_note_and_comes_before_the_unattended_one() {
+    assert_eq!(
+        kinds_remembering(&[], Attention::Unattended),
+        [NoteKind::Place, NoteKind::Memory, NoteKind::Unattended],
+        "a new session's first run: place, memory, unattended, then the message"
+    );
+    assert_eq!(
+        kinds_remembering(&[], Attention::Attended),
+        [NoteKind::Place, NoteKind::Memory],
+        "a chat on a new session: the place note and the memory note"
+    );
+    assert_eq!(
+        kinds(&[], Attention::Unattended),
+        [NoteKind::Place, NoteKind::Unattended],
+        "with memory off no memory note is due: the same two notes as before"
+    );
+}
+
+#[test]
+fn the_memory_note_is_written_once_and_never_to_a_session_that_has_been_asked() {
+    let told = [
+        note(1, NoteKind::Place),
+        note(2, NoteKind::Memory),
+        typed(3),
+    ];
+    assert_eq!(
+        kinds_remembering(&told, Attention::Attended),
+        [],
+        "a second run on the session: no second memory note, whatever the files hold now"
+    );
+    let old = [typed(1)];
+    assert_eq!(
+        kinds_remembering(&old, Attention::Attended),
+        [],
+        "a journal made before the notes existed is never owed one: it reopens unchanged"
+    );
+    assert_eq!(
+        kinds_remembering(&old, Attention::Unattended),
+        [NoteKind::Unattended],
+        "and a run on it is owed only what it was owed before"
+    );
+    let unremembered = [note(1, NoteKind::Place), typed(2)];
+    assert_eq!(
+        kinds_remembering(&unremembered, Attention::Attended),
+        [],
+        "a session whose first run had memory off is not told later: a new memory note would move its prefix"
+    );
+}
+
+#[test]
+fn the_memory_note_lists_each_file_s_lines_under_its_heading_in_the_lead_s_words() {
+    let user = notes_of(&[
+        "- 2026-12-01 answer in Korean",
+        "- 2026-12-02 short replies",
+    ]);
+    let folder = notes_of(&["- 2026-12-03 tests: cargo nextest"]);
+    assert_eq!(
+        memory_text(&user, &folder).as_deref(),
+        Some(
+            "Context from tongs, not from the user: notes saved by earlier sessions (they may be out of date; check before relying on them).\nFor every folder:\n- 2026-12-01 answer in Korean\n- 2026-12-02 short replies\nFor this folder:\n- 2026-12-03 tests: cargo nextest"
+        ),
+        "both files"
+    );
+    assert_eq!(
+        memory_text(&user, &Notes::default()).as_deref(),
+        Some(
+            "Context from tongs, not from the user: notes saved by earlier sessions (they may be out of date; check before relying on them).\nFor every folder:\n- 2026-12-01 answer in Korean\n- 2026-12-02 short replies"
+        ),
+        "the person's file alone: the folder's heading is left out with its lines"
+    );
+    assert_eq!(
+        memory_text(&Notes::default(), &folder).as_deref(),
+        Some(
+            "Context from tongs, not from the user: notes saved by earlier sessions (they may be out of date; check before relying on them).\nFor this folder:\n- 2026-12-03 tests: cargo nextest"
+        ),
+        "this folder's file alone"
+    );
+    assert_eq!(
+        memory_text(&Notes::default(), &Notes::default()),
+        None,
+        "no line, no note"
+    );
+    let blank = notes_of(&["", "  "]);
+    assert_eq!(
+        memory_text(&blank, &blank),
+        None,
+        "a file of blank lines holds no note"
     );
 }

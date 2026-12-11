@@ -12,11 +12,11 @@ use std::path::Path;
 
 /// That a directory's names were made durable: returned by [`sync_dir`] and by nothing else.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Durable(());
+pub(crate) struct Durable(());
 
 /// Syncs a directory, so a rename or a new file in it survives a crash. Windows has no directory handle to sync; there a
 /// rename is durable once `MoveFileEx` returns, and the proof is given without a sync.
-pub(super) fn sync_dir(path: &Path) -> io::Result<Durable> {
+pub(crate) fn sync_dir(path: &Path) -> io::Result<Durable> {
     if cfg!(unix) {
         File::open(path)?.sync_all()?;
     }

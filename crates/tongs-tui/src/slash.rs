@@ -154,6 +154,9 @@ table! {
     Mcp: "mcp", Shape::NoArgument,
         "the MCP servers of the config file and how each started",
         "the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript";
+    Memory: "memory", Shape::NoArgument,
+        "the notes earlier sessions saved, and the files they are in",
+        "the notes files read now: the chat answers with each file's path and lines, in the transcript";
     Quit: "quit", Shape::NoArgument,
         "leave the chat (Ctrl-D)",
         "the chat ended, as Ctrl-D on an empty composer ends it";
@@ -209,6 +212,8 @@ pub(crate) enum Command {
     Mode(Option<Word>),
     /// `/mcp`.
     Mcp,
+    /// `/memory`.
+    Memory,
     /// `/quit`.
     Quit,
 }
@@ -226,6 +231,7 @@ impl Command {
             Name::Model => Command::Model(argument.map(|word| Word(word.to_owned()))),
             Name::Mode => Command::Mode(argument.map(|word| Word(word.to_owned()))),
             Name::Mcp => Command::Mcp,
+            Name::Memory => Command::Memory,
             Name::Quit => Command::Quit,
         }
     }

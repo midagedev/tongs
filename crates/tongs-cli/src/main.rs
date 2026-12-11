@@ -23,6 +23,7 @@ mod headless;
 mod help;
 mod lines;
 mod mcp;
+mod memory;
 mod player;
 mod printed;
 mod script;

@@ -116,6 +116,7 @@ reduced_motion false
 reduced_motion_source -
 notify bell
 history on
+memory on
 sandbox -
 sandbox_source -
 sandbox_state work-folder, enforced by landlock ABI 3
@@ -158,7 +159,7 @@ fn notify_is_the_files_word_and_the_bell_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "reduced_motion_source -\nnotify {shown_word}\nhistory on\nsandbox -"
+                "reduced_motion_source -\nnotify {shown_word}\nhistory on\nmemory on\nsandbox -"
             )),
             "{text}: the line follows the motion's:\n{out}"
         );
@@ -174,10 +175,38 @@ fn history_is_the_files_word_and_on_when_the_file_says_nothing() {
     ] {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
-            out.contains(&format!("notify bell\nhistory {shown_word}\nsandbox -")),
+            out.contains(&format!(
+                "notify bell\nhistory {shown_word}\nmemory on\nsandbox -"
+            )),
             "{text}: the line follows notify's:\n{out}"
         );
     }
+}
+
+// 2026-12-12 (tongs152): every report gains one line, `memory`, after `history`: the setting did not exist before, and no
+// other line moved.
+#[test]
+fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns_it_off() {
+    for (text, shown_word) in [
+        (r#"{"memory": "off"}"#, "off"),
+        (r#"{"memory": "on"}"#, "on"),
+        ("{}", "on"),
+    ] {
+        let out = shown(text, &Flags::default(), &[]);
+        assert!(
+            out.contains(&format!("history on\nmemory {shown_word}\nsandbox -")),
+            "{text}: the line follows history's:\n{out}"
+        );
+    }
+    let flagged = Flags {
+        no_memory: true,
+        ..Flags::default()
+    };
+    let out = shown(r#"{"memory": "on"}"#, &flagged, &[]);
+    assert!(
+        out.contains("history on\nmemory off\nsandbox -"),
+        "--no-memory wins over the file:\n{out}"
+    );
 }
 
 #[test]
@@ -293,6 +322,7 @@ reduced_motion false
 reduced_motion_source -
 notify bell
 history on
+memory on
 sandbox -
 sandbox_source -
 sandbox_state work-folder, enforced by landlock ABI 3

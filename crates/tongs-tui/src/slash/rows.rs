@@ -8,7 +8,7 @@ use crate::cards::wrap_pieces;
 use crate::event::{Engine, McpCard, McpListing, McpState};
 use crate::style::{Palette, Role, Style};
 use crate::text::Line;
-use crate::width::{display_width, wrap_words};
+use crate::width::{clean, display_width, wrap_words};
 
 /// A row of `/help` that is a rule of the line, not a command: what the escape does.
 const ESCAPE: (&str, &str) = ("//WORD", "send /WORD as a message, not as a command");
@@ -197,6 +197,26 @@ pub(crate) fn mcp_rows(listing: &McpListing, width: u16, palette: Palette) -> Ve
                     );
                 }
             }
+        }
+    }
+    rows
+}
+
+/// `/memory`'s answer: the text the host read of the two notes files, a row a line, set in as the other answers are, each
+/// line wrapped and cleaned (a note is a person's or a model's text). Nothing is cut.
+pub(crate) fn memory_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
+    let tone = palette.style(Role::Text);
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let words = flat(&clean(line));
+        if words.is_empty() {
+            rows.push(Line::new());
+            continue;
+        }
+        for row in wrap_pieces(&[(words, tone)], width.saturating_sub(INDENT)) {
+            let mut indented = Line::styled(&" ".repeat(usize::from(INDENT)), Style::DEFAULT);
+            indented.append(&row);
+            rows.push(indented);
         }
     }
     rows

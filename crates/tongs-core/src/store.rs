@@ -22,7 +22,7 @@
 //! lands after an operation on the same session that started after the drop, so a repair that reads the journal reads
 //! every byte a dropped write will ever add.
 
-mod dir;
+pub(crate) mod dir;
 mod holder;
 mod mem;
 

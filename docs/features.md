@@ -25,7 +25,7 @@ written for it.
 | Themes | colour theme choice | 7 | partial | S |
 | Notifications | alert when a turn ends or needs approval | 7 | yes (a bell or an OSC 9 notification, only while the window is out of focus and the terminal reports focus (a terminal that reports none never rings), and tmux needs `focus-events on` and drops OSC 9, so `bell` there; `notify` in the config file, `off` silences it) | - |
 | Logs and debug | a debug log or flag to find what went wrong | 7 | partial | S |
-| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/quit`, one typed table; no commands from files or skills) | M |
+| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/memory`, `/quit`, one typed table; no commands from files or skills) | M |
 | MCP client | use tools from MCP servers | 6 | yes (`tongs chat` and `tongs run PROMPT`: stdio servers listed under `mcpServers` in the config file, started with the chat or the run, each call asks unless the mode or a rule decides it first, and a `tongs run PROMPT` refuses a call that would ask, by name; Streamable HTTP, OAuth, resources, prompts and sampling are not supported; `docs/mcp.md`) | - |
 | Clear or new conversation | start empty context in place | 6 | yes (`/new`: a session in this folder, here; the one open stays saved) | - |
 | Continue the last session | one flag resumes the most recent | 6 | yes (`tongs chat -c`, the last one of this folder) | - |
@@ -63,7 +63,7 @@ written for it.
 | Custom provider endpoint | any OpenAI-style server | 3 | yes | - |
 | Documented exit codes | named process exit codes | 3 | yes | - |
 | Ignore file | keep files out of context | 3 | no | S |
-| Memory across sessions | the agent keeps notes | 3 | no | M |
+| Memory across sessions | the agent keeps notes | 3 | yes (plain text files you own, one line a note, for every folder and for one folder; a new session is told them once, in a note before its first message; the model saves and removes a note with `remember` and `forget`, which ask as a file edit does; `tongs memory` and `/memory` show them, `tongs memory --edit` opens one in your editor; `memory` in the config file or `--no-memory` turns it off; a line is 400 bytes and a file 8 KiB at most; README, "Memory"; `docs/design.md` §7.7) | - |
 | Project trust | ask before loading project config | 3 | no | S |
 | OS sandbox | the OS limits what a command can touch | 3 | partial (the `shell` tool's writes in `tongs chat` and `tongs run PROMPT`, by Landlock on Linux or `sandbox-exec` on macOS; not the network, reads, MCP servers or `!` lines) | L |
 | Vim mode | vi keys in the composer | 3 | no | M |
@@ -78,4 +78,4 @@ written for it.
 | Repo map | compact map of the repo in the prompt | 1 | no | L |
 | Auto-commit | commit after each edit | 1 | no | M |
 
-66 rows: 29 yes, 11 partial, 0 in progress, 26 no.
+66 rows: 30 yes, 11 partial, 0 in progress, 25 no.

@@ -17,6 +17,7 @@ fails by name when one of them disagrees with it.
 | `/model [NAME]` | the model and engine in use; a name switches to another engine of the config | nothing for the bare command: it is answered from what the screen holds; a name connects to that engine of the config file and moves the session onto it, between turns |
 | `/mode [NAME]` | how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles) | the mode asked for, once the chat has switched to it: the status line shows it, and without a name the modes are listed |
 | `/mcp` | the MCP servers of the config file and how each started | the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript |
+| `/memory` | the notes earlier sessions saved, and the files they are in | the notes files read now: the chat answers with each file's path and lines, in the transcript |
 | `/quit` | leave the chat (Ctrl-D) | the chat ended, as Ctrl-D on an empty composer ends it |
 
 - `/sessions` and `/tree` are Ctrl-O and Ctrl-T: the same request, by the same rule. With a turn running, Ctrl-O rings
@@ -170,6 +171,12 @@ fails by name when one of them disagrees with it.
   whose tools the session's header does not all list adds `this session has N`. With no server listed it says so and
   where they are configured, and with `--no-mcp` or `--no-tools` it names the flag. Nothing is sent to the model or
   journaled (`docs/mcp.md`).
+- `/memory` shows the two notes files as they are when it is typed: for each, `notes for every folder` or `notes for this
+  folder`, its path, and its lines as the file holds them, or `no notes`. It is the listing `tongs memory` prints, read on
+  a blocking thread and drawn in the transcript; nothing is sent to the model or journaled. With memory off (the config
+  file's `memory`, or `--no-memory`) it says so and shows no file. A file that cannot be read shows its reason by name.
+  What the model was told of these files is what they held when the session was created; `/memory` shows what they hold
+  now (README, "Memory").
 - `/quit` ends the chat as Ctrl-D does on an empty composer, including the line that names the command which opens the
   session again.
 

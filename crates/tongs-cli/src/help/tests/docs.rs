@@ -3,7 +3,7 @@
 //! slash commands are held the same way, by the table in `tongs-tui`'s `slash` module (its tests read the README and
 //! `docs/commands.md`).
 
-use crate::args::{CHAT_FLAGS, CONFIG_FLAGS, Flag, RUN_FLAGS, SESSIONS_FLAGS, Verb};
+use crate::args::{CHAT_FLAGS, CONFIG_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SESSIONS_FLAGS, Verb};
 use crate::config::{ENGINE, MCP_SERVER, PERMISSIONS, Shape, TOP};
 use crate::exit::Exit;
 
@@ -52,7 +52,13 @@ const FOREIGN: [(&str, &str); 6] = [
     ),
 ];
 
-const VERBS: [Verb; 4] = [Verb::Run, Verb::Chat, Verb::Sessions, Verb::Config];
+const VERBS: [Verb; 5] = [
+    Verb::Run,
+    Verb::Chat,
+    Verb::Sessions,
+    Verb::Memory,
+    Verb::Config,
+];
 
 /// The flags of a command, in the table `--help` is written from. No wildcard: a new command is a compile error here.
 fn flags_of(verb: Verb) -> &'static [Flag] {
@@ -60,6 +66,7 @@ fn flags_of(verb: Verb) -> &'static [Flag] {
         Verb::Run => &RUN_FLAGS,
         Verb::Chat => &CHAT_FLAGS,
         Verb::Sessions => &SESSIONS_FLAGS,
+        Verb::Memory => &MEMORY_FLAGS,
         Verb::Config => &CONFIG_FLAGS,
     }
 }

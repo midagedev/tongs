@@ -14,6 +14,7 @@ use super::seam::Bytes;
 use super::shell::ExecError;
 use crate::image::{ImageError, ImageMedia, ImagesFull, SizeText};
 use crate::mcp::McpError;
+use crate::memory::MemoryError;
 use crate::sight::Sight;
 use crate::workfolder::WorkFolderError;
 
@@ -129,6 +130,9 @@ pub enum ToolError {
     /// An MCP server failed, or one of its tools reported an error.
     #[error(transparent)]
     Mcp(#[from] McpError),
+    /// A note was refused, or a notes file cannot be used (`remember`, `forget`).
+    #[error(transparent)]
+    Memory(#[from] MemoryError),
     /// The host or the user refused the call.
     #[error(
         "rejected: the call to {tool} was not allowed ({why}) — do not repeat it; ask the user or choose another way"
@@ -334,6 +338,7 @@ impl ToolError {
             Self::Approval(error) => error.name(),
             Self::Exec(error) => error.name(),
             Self::Mcp(error) => error.name(),
+            Self::Memory(error) => error.name(),
             Self::Rejected { .. } => "rejected",
             Self::Barred(bar) => bar.name(),
             Self::NotFound { .. } => "not_found",
@@ -388,6 +393,7 @@ impl ToolError {
             Self::Approval(error) => error.for_model(),
             Self::Exec(error) => error.for_model(),
             Self::Mcp(error) => error.for_model(),
+            Self::Memory(error) => error.for_model(),
             Self::Rejected { tool, why } => format!(
                 "{name}: the user did not allow this call to {tool} ({why}); do not repeat it, ask the user or choose another way."
             ),

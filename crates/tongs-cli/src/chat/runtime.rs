@@ -47,6 +47,7 @@ use tongs_core::entry::CommandEntry;
 use tongs_core::events::{EventStream, Refusal};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::JournalError;
+use tongs_core::memory::{MemoryError, Notebook};
 use tongs_core::run::{
     CommandError, Harness, RunEnd, RunError, Session, SessionError, Snapshot, UserInput,
 };
@@ -68,6 +69,7 @@ use super::editor::{self, CommandLine, Editing, Outcome, Spawn, Word};
 use super::engines::{self, Connected, Engines, Placed};
 use super::listing::{Listing, listing};
 use super::map::Now;
+use super::memory::shown;
 use super::restore::{self, Replay};
 #[cfg(debug_assertions)]
 use super::term::Seam;
@@ -176,6 +178,8 @@ pub(crate) struct Fixed {
     pub(crate) reasoning: ReasoningRule,
     /// Whether the prompts sent are kept in the project's history file.
     pub(crate) history: History,
+    /// The notes files, when memory is on: a new session's first message reads them into a note.
+    pub(crate) memory: Option<Arc<Notebook>>,
 }
 
 impl Fixed {
@@ -188,6 +192,7 @@ impl Fixed {
         root: String,
         names: Vec<String>,
         today: Today,
+        memory: Option<Arc<Notebook>>,
     ) -> Self {
         Self {
             project: args.project,
@@ -199,11 +204,23 @@ impl Fixed {
             context: Context::of(window.tokens(), settings.compact_at),
             reasoning: settings.reasoning,
             history: settings.history,
+            memory,
         }
     }
 }
 
 impl Saved {
+    /// What the notes of a new session's first message are made from: the folder, the day, whether there are tools, and the
+    /// notes files when memory is on.
+    fn place(&self) -> Where {
+        Where {
+            folder: self.fixed.root.clone(),
+            today: self.fixed.today,
+            listing: system::Listing::of(&self.fixed.tools),
+            memory: self.fixed.memory.clone(),
+        }
+    }
+
     /// Whose prompt history this chat keeps: the work folder's root, as the chat names it.
     fn history_key(&self) -> HistoryKey {
         HistoryKey::of_folder(&self.fixed.root)
@@ -305,6 +322,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         context: _,
         reasoning,
         history: _,
+        memory: _,
     } = &saved.fixed;
     let (project, system, root, tools, reasoning) = (
         *project,
@@ -420,6 +438,8 @@ enum Done {
     Listed(Result<Listing, SessionError>),
     /// The work folder's files, walked for the `@` mention.
     Files(Result<WorkFiles, ToolError>),
+    /// The notes files, read for `/memory`.
+    Memory(Result<String, MemoryError>),
     /// The project's prompt history, read.
     History(Result<Recalled, StoreError>),
     /// A write of prompts to the project's history ended: how many were over the bound and not written.
@@ -708,16 +728,15 @@ async fn chat(
                     Some(Ok(Done::Refresh(result))) => controller.wake(Wake::Refreshed(result.map(|refreshed| *refreshed)), now),
                     Some(Ok(Done::Listed(result))) => controller.wake(Wake::Listed(result), now),
                     Some(Ok(Done::Files(result))) => controller.wake(Wake::Files(result), now),
+                    Some(Ok(Done::Memory(result))) => controller.wake(Wake::Memory(result), now),
                     Some(Ok(Done::History(result))) => controller.wake(Wake::History(result), now),
                     Some(Ok(Done::Remembered(result))) => controller.wake(Wake::Remembered(result), now),
                     Some(Ok(Done::Opened(result))) => controller.wake(Wake::Opened(result.map(|(opened, replay, held)| {
-                        *session = opened;
-                        events = session.events();
+                        events = adopt(session, opened);
                         (session.id(), replay, held)
                     })), now),
                     Some(Ok(Done::Made(result))) => controller.wake(Wake::Made(result.map(|(made, replay)| {
-                        *session = made;
-                        events = session.events();
+                        events = adopt(session, made);
                         (session.id(), replay)
                     })), now),
                     Some(Ok(Done::Edited(outcome))) => {
@@ -758,6 +777,13 @@ async fn chat(
     (ended.and_then(|exit| given.map(|()| exit)), history)
 }
 
+/// Puts `taken` (the session a move opened or made) in the chat's place, and gives the stream of its events, which the loop
+/// reads from now on.
+fn adopt(session: &mut Session, taken: Session) -> EventStream {
+    *session = taken;
+    session.events()
+}
+
 /// The error the chat ends with: `ended`, unless it is only the consequence of a panic. A panic gives the terminal back
 /// from its hook, so the loop's next write is refused ([`ChatError::is_given_back`]); that refusal can come before the
 /// loop has read the panicked task's end, and it would then be printed in place of the cause. When a task has panicked,
@@ -786,11 +812,7 @@ fn act(
             // request of a compaction is one of them: the engine that wrote the summary is the one the journal names.
             Action::Prompt { text, cancel } => {
                 let (session, placed) = (session.clone(), saved.placed.clone());
-                let here = Where {
-                    folder: saved.fixed.root.clone(),
-                    today: saved.fixed.today,
-                    listing: system::Listing::of(&saved.fixed.tools),
-                };
+                let here = saved.place();
                 tasks.spawn(async move {
                     let run = async {
                         placed.keep(&session).await?;
@@ -875,6 +897,10 @@ fn act(
                             .await,
                     )
                 });
+            }
+            Action::Memory => {
+                let notebook = saved.fixed.memory.clone();
+                tasks.spawn_blocking(move || Done::Memory(shown(notebook.as_deref())));
             }
             Action::ReadHistory => {
                 let (store, key) = (Arc::clone(&saved.store), saved.history_key());

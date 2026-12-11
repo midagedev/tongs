@@ -13,6 +13,7 @@ mod cx;
 mod error;
 mod files;
 mod guard;
+mod memory;
 mod mode;
 mod name;
 mod output;
@@ -37,10 +38,11 @@ pub use files::{
     list_work_files,
 };
 pub use guard::{Guard, Protected};
+pub use memory::{ForgetTool, RememberTool};
 pub use mode::{AllPermit, ApprovalMode, ModeError, ModeSeat, Recorded, Reopened, recorded_mode};
 pub use name::ToolName;
 pub use output::ToolOutput;
-pub use plan::{AlwaysKey, Effect, KeyPart, Plan};
+pub use plan::{AlwaysKey, Effect, KeyPart, MemoryAct, Plan};
 pub use registry::{Registry, Tool};
 pub use rules::{BUILTIN, BadRule, RULE_MAX_CHARS, Rule, RuleError, Rules, Sense, Subject};
 pub use schema::{Schema, SchemaSubset};

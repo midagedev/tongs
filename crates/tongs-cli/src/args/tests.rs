@@ -10,9 +10,9 @@ use crate::system;
 use tongs_core::tools::ApprovalMode;
 
 use super::{
-    Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, McpUse, Opening, Output,
-    Placing, ProjectFile, RUN_FLAGS, RunArgs, RunSource, Said, Tooling, Topic, Verb,
-    commands_in_words, missing_endpoint, parse,
+    Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, McpUse, MemoryArgs,
+    MemoryUse, Opening, Output, Placing, ProjectFile, RUN_FLAGS, RunArgs, RunSource, Said, Tooling,
+    Topic, Verb, commands_in_words, missing_endpoint, parse,
 };
 
 fn words(line: &str) -> Vec<OsString> {
@@ -136,6 +136,8 @@ fn the_flag_table_and_the_parser_agree() {
             "--continue",
             "--no-tools",
             "--no-mcp",
+            // 2026-12-12: the memory switch of `tongs run PROMPT`, beside the other switch of what is listed.
+            "--no-memory",
             // 2026-12-11: the sandbox level, the one flag a prompt run took from the chat's table.
             "--sandbox"
         ]
@@ -158,7 +160,8 @@ fn the_flag_table_and_the_parser_agree() {
             "--here",
             "--continue",
             "--no-tools",
-            "--no-mcp"
+            "--no-mcp",
+            "--no-memory"
         ]
     );
 }
@@ -166,7 +169,7 @@ fn the_flag_table_and_the_parser_agree() {
 #[test]
 fn a_one_letter_form_is_a_dash_and_one_letter_and_belongs_to_one_flag_of_a_command() {
     let mut shorts = Vec::new();
-    for verb in [Verb::Run, Verb::Chat, Verb::Sessions, Verb::Config] {
+    for verb in Verb::ALL {
         let mut of_verb = Vec::new();
         for flag in verb.flags() {
             if let Some(short) = flag.short {
@@ -356,7 +359,7 @@ fn no_arguments_and_an_unknown_command_say_what_to_type() {
     );
     assert!(
         unknown.to_string().contains(
-            "the commands are `run`, `chat`, `sessions` and `config`; type `tongs --help`, or `tongs help COMMAND` for one"
+            "the commands are `run`, `chat`, `sessions`, `memory` and `config`; type `tongs --help`, or `tongs help COMMAND` for one"
         ),
         "the refusal lists the commands the table has (2026-12-11: it named two of the four): {unknown}"
     );
@@ -525,6 +528,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
             work: None,
             no_tools: false,
             mcp: McpUse::Listed,
+            memory: MemoryUse::Config,
             all: AllPermit::Withheld,
             theme: None,
             reduced_motion: false,
@@ -544,7 +548,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
 #[test]
 fn every_chat_flag_is_read() {
     let args = chat(
-        "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --no-mcp --allow-all --theme light \
+        "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --no-mcp --no-memory --allow-all --theme light \
          --reduced-motion --sandbox work-folder --model m --reuse whole --exclusive --state-dir /st --key-env KEY --no-project-file --system ./sys.md",
     )
     .unwrap_or_else(|error| panic!("{error}"));
@@ -561,6 +565,7 @@ fn every_chat_flag_is_read() {
             work: Some(PathBuf::from("/w")),
             no_tools: true,
             mcp: McpUse::Off,
+            memory: MemoryUse::Off,
             all: AllPermit::Granted,
             theme: Some("light".to_owned()),
             reduced_motion: true,
@@ -589,6 +594,8 @@ fn every_chat_flag_is_read() {
             "--work",
             "--no-tools",
             "--no-mcp",
+            // 2026-12-12 (tongs152): the memory switch, beside the other switch of what is listed.
+            "--no-memory",
             "--allow-all",
             "--no-project-file",
             "--system",
@@ -648,6 +655,100 @@ fn chat_refuses_a_session_and_new_together_and_a_prompt_on_the_command_line() {
         Ok(Command::Help(Topic::Chat)),
         "chat has its own help"
     );
+}
+
+fn memory(line: &str) -> Result<MemoryArgs, ArgError> {
+    match parse(&words(line), Attached::Elsewhere) {
+        Ok(Command::Memory(args)) => Ok(args),
+        Ok(other) => panic!("{line}: not memory: {other:?}"),
+        Err(error) => Err(error),
+    }
+}
+
+// 2026-12-12 (tongs152): `tongs memory` and the switch that turns memory off.
+#[test]
+fn memory_shows_the_files_and_edit_with_or_without_user_opens_one_and_user_alone_needs_edit() {
+    assert_eq!(memory("memory"), Ok(MemoryArgs::default()));
+    assert_eq!(
+        memory("memory --edit"),
+        Ok(MemoryArgs {
+            edit: true,
+            ..MemoryArgs::default()
+        })
+    );
+    assert_eq!(
+        memory("memory --edit --user --work /w --state-dir=/s"),
+        Ok(MemoryArgs {
+            edit: true,
+            user: true,
+            work: Some("/w".into()),
+            state_dir: Some("/s".into()),
+        }),
+        "a value follows its flag as the next argument or after `=`"
+    );
+    assert_eq!(
+        memory("memory --user"),
+        Err(ArgError::NeedsFlag {
+            flag: "--user",
+            needs: "--edit"
+        })
+    );
+    assert_eq!(
+        parse(&words("memory --help"), Attached::Elsewhere),
+        Ok(Command::Help(Topic::Memory)),
+        "memory has its own help"
+    );
+    assert_eq!(
+        parse(&words("help memory"), Attached::Elsewhere),
+        Ok(Command::Help(Topic::Memory))
+    );
+    assert!(
+        matches!(
+            parse(&words("memory extra"), Attached::Elsewhere),
+            Err(ArgError::UnexpectedArgument {
+                verb: Verb::Memory,
+                ..
+            })
+        ),
+        "a word that is no flag is refused by name"
+    );
+    assert!(
+        parse(&words("memory --no-memory"), Attached::Elsewhere).is_err(),
+        "the switch belongs to the commands that start a session"
+    );
+}
+
+#[test]
+fn no_memory_is_a_switch_of_chat_and_of_a_prompt_run_and_nothing_else() {
+    assert_eq!(chat("chat").unwrap().memory, MemoryUse::Config);
+    assert_eq!(chat("chat --no-memory").unwrap().memory, MemoryUse::Off);
+    assert!(chat("chat --no-memory").unwrap().memory.is_off());
+    assert!(
+        parse(&words("chat --no-memory=1"), Attached::Elsewhere).is_err(),
+        "a switch takes no value"
+    );
+    assert_eq!(
+        agent("run --endpoint http://h:1 do-it").unwrap().memory,
+        MemoryUse::Config
+    );
+    assert_eq!(
+        agent("run --endpoint http://h:1 --no-memory do-it")
+            .unwrap()
+            .memory,
+        MemoryUse::Off
+    );
+    for line in [
+        "run --endpoint http://h:1 -p hi --no-memory",
+        "run --endpoint http://h:1 --script s.txt --no-memory",
+    ] {
+        assert_eq!(
+            parse(&words(line), Attached::Elsewhere),
+            Err(ArgError::NeedsPrompt {
+                flag: "--no-memory"
+            }),
+            "{line}: a script and `-p` write no notes and have no tools, so there is nothing to turn off"
+        );
+    }
 }
 
 fn config(line: &str) -> Result<ConfigArgs, ArgError> {
@@ -1113,6 +1214,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
             opening: Opening::New,
             work: None,
             tooling: Tooling::Listed,
+            memory: MemoryUse::Config,
             sandbox: None,
             project: ProjectFile::Read,
             system: None,
@@ -1124,7 +1226,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
 fn every_flag_of_a_prompt_run_is_read() {
     let args = agent(
         "run --endpoint http://h:1 - --mode edits --max-turns 5 --timeout 30 --json --work /w \
-         --session 0a --here --no-mcp --sandbox work-folder --no-project-file --system none",
+         --session 0a --here --no-mcp --no-memory --sandbox work-folder --no-project-file --system none",
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
@@ -1149,6 +1251,7 @@ fn every_flag_of_a_prompt_run_is_read() {
             },
             work: Some(PathBuf::from("/w")),
             tooling: Tooling::Builtin,
+            memory: MemoryUse::Off,
             sandbox: Some("work-folder".to_owned()),
             project: ProjectFile::Skip,
             system: Some(system::Source::None),

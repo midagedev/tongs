@@ -23,7 +23,8 @@ pub enum ApprovalMode {
     /// Every effect asks but a read inside a granted root (design §7.3). The default.
     #[default]
     Ask,
-    /// A file write or move, inside the work folder, runs without asking; a command, an MCP call and the rest ask.
+    /// A file write or move, inside the work folder, and a note saved or forgotten run without asking; a command, an MCP
+    /// call and the rest ask.
     Edits,
     /// Nothing that changes anything runs: such a call is answered to the model with a named refusal and the person is
     /// not asked. A read runs as it does under `ask`.
@@ -75,7 +76,7 @@ impl ApprovalMode {
             Self::Ask | Self::Plan => true,
             Self::All => false,
             Self::Edits => match effect {
-                Effect::Write(_) | Effect::Move { .. } => false,
+                Effect::Write(_) | Effect::Move { .. } | Effect::Memory { .. } => false,
                 Effect::Read(_)
                 | Effect::Network { .. }
                 | Effect::Process { .. }

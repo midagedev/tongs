@@ -191,7 +191,8 @@ impl ApprovalPolicy {
             | Effect::Network { .. }
             | Effect::Process { .. }
             | Effect::Host { .. }
-            | Effect::Mcp { .. } => true,
+            | Effect::Mcp { .. }
+            | Effect::Memory { .. } => true,
         }
     }
 }
@@ -591,8 +592,12 @@ impl ApprovalGate {
             })
     }
 
-    /// Whether earlier "always" answers cover every part of `key`.
+    /// Whether earlier "always" answers cover every part of `key`. A key with no part covers nothing: a call whose effects
+    /// offer no "always" (a note saved or forgotten) is asked every time, never granted by the vacuous case of `all`.
     fn remembered_grant(&self, key: &AlwaysKey) -> bool {
+        if key.is_empty() {
+            return false;
+        }
         let grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
         key.parts().all(|part| grants.allowed.contains(part))
     }

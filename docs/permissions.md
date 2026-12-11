@@ -27,6 +27,32 @@ refused as `outside_work_folder` in every mode, before any of this.
 In `plan` mode the call gets a named refusal as its result, `plan_mode`, which tells the model to describe what it
 would do and wait. The turn goes on; the transcript row for the call reads `plan mode`.
 
+## Notes: `remember` and `forget`
+
+When memory is on (the default; the README's "Memory"), the model has two more tools, `remember` and `forget`, which add
+and remove one line of a notes file under the state directory. Each call is one effect of its own kind, a note saved or
+removed, and the modes judge it as a file write:
+
+| mode | a call to `remember` or `forget` |
+|---|---|
+| `ask` | asks: the card shows the line and the file |
+| `edits` | runs without asking, as a file edit does |
+| `plan` | refused as `plan_mode`, nothing written |
+| `all` | runs |
+
+- **No "always".** The card offers `y` and `n` alone: each call names its own line, so an "always" would cover lines
+  nobody read.
+- **No rule.** The names `remember` and `forget` are not names an allow or a deny rule may use (the built-in tools'
+  names are the ones a rule can name); the mode decides. In `tongs run PROMPT` a call that would ask is refused as
+  `needs_approval`, and the refusal names `--mode edits` and `--mode all` as the ways.
+- **Not a change of the folder.** The files are outside the work folder, so a note is not in the `changed` list of a
+  run's summary or result; the events carry it as an effect of kind `memory` (`act`, `scope`, `file`, `text`).
+- **Who can write the files.** The model's commands cannot: the sandbox lets a command write the work folder and its
+  temp folder only, and the state directory is not in either; the file tools reach only the work folder
+  (`outside_work_folder`). Where the state directory lies inside the work folder it is a protected place (`tongs
+  state`), and the sandbox cannot keep a place there read-only (`sandbox_protected_inside_write_root`, below). The
+  notes are read once, when a session is created: a line a model saves reaches the next session, not its own.
+
 ## Switching
 
 - **Shift-Tab** cycles `ask`, `edits`, `plan`, `ask`. It never enters `all`; from `all` it goes to `ask`. It is the

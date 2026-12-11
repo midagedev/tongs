@@ -1256,6 +1256,7 @@ reduced_motion false
 reduced_motion_source -
 notify bell
 history on
+memory on
 sandbox -
 sandbox_source -
 allow_rules 0
@@ -1613,4 +1614,246 @@ async fn a_run_starts_no_mcp_server_and_lists_no_tool_whatever_the_config_file_l
     );
     server.shutdown().await?;
     Ok(())
+}
+
+// ---- `tongs memory` (spec tongs152, design §7.7) -------------------------------------------------------------------
+
+mod memory {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    use super::common::Setup;
+    use tongs_core::store::HistoryKey;
+
+    /// A work folder and a state directory side by side in a temporary folder.
+    struct Place {
+        tmp: Tmp,
+    }
+
+    impl Place {
+        fn new() -> Res<Self> {
+            let tmp = Tmp::new()?;
+            std::fs::create_dir(tmp.path().join("work"))?;
+            Ok(Self { tmp })
+        }
+
+        fn work(&self) -> PathBuf {
+            self.tmp.path().join("work")
+        }
+
+        fn state(&self) -> PathBuf {
+            self.tmp.path().join("state")
+        }
+
+        /// This work folder's notes file: named by the key of its prompt history, the SHA-256 of the folder's own path.
+        fn folder_file(&self) -> Res<PathBuf> {
+            let work = std::fs::canonicalize(self.work())?;
+            let key = HistoryKey::of_folder(&work.display().to_string());
+            Ok(self
+                .state()
+                .join("memory")
+                .join("projects")
+                .join(format!("{}.md", key.as_str())))
+        }
+
+        fn user_file(&self) -> PathBuf {
+            self.state().join("memory").join("user.md")
+        }
+
+        /// `tongs memory ARGS` in the work folder, with `vars` added and no editor named unless `vars` names one.
+        async fn run(&self, args: &[&str], vars: &[(&str, &str)]) -> Res<Ran> {
+            let state = self.state().display().to_string();
+            let mut words: Vec<&str> = vec!["memory", "--state-dir", &state];
+            words.extend_from_slice(args);
+            let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+            let mut all = vec![("VISUAL", ""), ("EDITOR", "")];
+            all.extend_from_slice(vars);
+            let work = self.work();
+            tongs_with(
+                DEADLINE,
+                &words,
+                &all,
+                Setup {
+                    dir: Some(&work),
+                    ..Setup::default()
+                },
+            )
+            .await
+        }
+    }
+
+    fn seed(file: &Path, text: &str) -> Res<()> {
+        std::fs::create_dir_all(file.parent().ok_or("no parent")?)?;
+        std::fs::write(file, text)?;
+        Ok(())
+    }
+
+    /// An editor that appends `line` to the file it is given, as a script file of the folder, made executable.
+    fn editor_writing(place: &Place, name: &str, line: &str) -> Res<String> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = place.tmp.path().join(name);
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\nprintf '%s\\n' '{line}' >> \"$1\"\n"),
+        )?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(path.display().to_string())
+    }
+
+    #[tokio::test]
+    async fn the_command_prints_each_file_s_path_and_lines_and_says_when_it_has_none() -> Res<()> {
+        let place = Place::new()?;
+        let (user, folder) = (place.user_file(), place.folder_file()?);
+        let (user_path, folder_path) = (user.display().to_string(), folder.display().to_string());
+        let none = place.run(&[], &[]).await?;
+        assert_eq!(none.code, Some(0), "stderr: {}", none.stderr);
+        assert_eq!(
+            none.stdout,
+            format!(
+                "notes for every folder: {user_path}\nno notes\n\nnotes for this folder: {folder_path}\nno notes\n"
+            ),
+            "no file, no notes: said so, and the paths are where a note would go"
+        );
+        assert_eq!(none.stderr, "");
+        assert!(
+            !place.state().join("memory").exists(),
+            "listing makes nothing on the disk"
+        );
+        seed(
+            &user,
+            "- 2026-12-01 answer in Korean\n- 2026-12-02 short replies\n",
+        )?;
+        let one = place.run(&[], &[]).await?;
+        assert_eq!(
+            one.stdout,
+            format!(
+                "notes for every folder: {user_path}\n- 2026-12-01 answer in Korean\n- 2026-12-02 short replies\n\nnotes for this folder: {folder_path}\nno notes\n"
+            ),
+            "one file: its lines as the file holds them"
+        );
+        seed(&folder, "- 2026-12-03 tests: just test\n")?;
+        let both = place.run(&[], &[]).await?;
+        assert_eq!(
+            both.stdout,
+            format!(
+                "notes for every folder: {user_path}\n- 2026-12-01 answer in Korean\n- 2026-12-02 short replies\n\nnotes for this folder: {folder_path}\n- 2026-12-03 tests: just test\n"
+            ),
+            "both files"
+        );
+        let other = place.tmp.path().join("other");
+        std::fs::create_dir(&other)?;
+        let elsewhere = place
+            .run(&["--work", &other.display().to_string()], &[])
+            .await?;
+        assert!(
+            elsewhere.stdout.contains("- 2026-12-01 answer in Korean")
+                && !elsewhere.stdout.contains("just test"),
+            "another work folder has the person's file and a file of its own: {}",
+            elsewhere.stdout
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_not_text_ends_the_command_by_name_with_the_config_exit() -> Res<()> {
+        let place = Place::new()?;
+        std::fs::create_dir_all(place.state().join("memory"))?;
+        std::fs::write(place.user_file(), [0xff_u8, 0xfe])?;
+        let ran = place.run(&[], &[]).await?;
+        let said = refusal(&ran, 78, "memory_not_text");
+        assert!(said.contains("user.md"), "{said}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn edit_with_neither_variable_set_is_refused_by_name_and_makes_nothing() -> Res<()> {
+        let place = Place::new()?;
+        let ran = place.run(&["--edit"], &[]).await?;
+        let said = refusal(&ran, 78, "no_editor");
+        assert!(said.contains("neither VISUAL nor EDITOR is set"), "{said}");
+        assert!(
+            !place.state().join("memory").exists(),
+            "no editor, no folder made for it"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn edit_runs_the_editor_on_this_folder_s_file_or_with_user_on_the_person_s() -> Res<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let place = Place::new()?;
+        let visual = editor_writing(&place, "visual.sh", "- from visual")?;
+        let editor = editor_writing(&place, "editor.sh", "- from editor")?;
+        let ran = place
+            .run(&["--edit"], &[("VISUAL", &visual), ("EDITOR", &editor)])
+            .await?;
+        assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+        assert_eq!(ran.stdout, "", "an editor session prints nothing");
+        assert_eq!(
+            std::fs::read_to_string(place.folder_file()?)?,
+            "- from visual\n",
+            "VISUAL names the editor before EDITOR, and the file is this folder's"
+        );
+        assert_eq!(
+            std::fs::metadata(place.state().join("memory").join("projects"))?
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700,
+            "the folder the editor saves into is the person's alone"
+        );
+        let ran = place
+            .run(&["--edit", "--user"], &[("EDITOR", &editor)])
+            .await?;
+        assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+        assert_eq!(
+            std::fs::read_to_string(place.user_file())?,
+            "- from editor\n",
+            "EDITOR when VISUAL is empty, and --user is the file for every folder"
+        );
+        // The editor's words are split as a shell's, and no shell runs: a program and an argument, then the file.
+        let script = editor_writing(&place, "args.sh", "- through sh")?;
+        let with_words = format!("/bin/sh {script}");
+        let ran = place.run(&["--edit"], &[("EDITOR", &with_words)]).await?;
+        assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+        assert_eq!(
+            std::fs::read_to_string(place.folder_file()?)?,
+            "- from visual\n- through sh\n"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_editor_that_cannot_start_or_ends_in_failure_is_named_and_the_file_is_as_it_was_left()
+    -> Res<()> {
+        let place = Place::new()?;
+        let ran = place
+            .run(&["--edit"], &[("EDITOR", "/no/such/tongs-editor")])
+            .await?;
+        let said = refusal(&ran, 78, "editor_failed");
+        assert!(said.contains("could not be started"), "{said}");
+        let ran = place.run(&["--edit"], &[("EDITOR", "/bin/false")]).await?;
+        let said = refusal(&ran, 78, "editor_failed");
+        assert!(
+            said.contains("ended with") && said.contains("run `tongs memory` to read it"),
+            "{said}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn user_without_edit_is_a_usage_error_and_help_names_the_command() -> Res<()> {
+        let place = Place::new()?;
+        let ran = place.run(&["--user"], &[]).await?;
+        let said = refusal(&ran, 64, "needs_flag");
+        assert!(said.contains("--user") && said.contains("--edit"), "{said}");
+        let help = place.run(&["--help"], &[]).await?;
+        assert_eq!(help.code, Some(0));
+        assert!(
+            help.stdout.contains("usage: tongs memory") && help.stdout.contains("remember"),
+            "{}",
+            help.stdout
+        );
+        Ok(())
+    }
 }

@@ -195,6 +195,7 @@ impl Rig {
                 | Action::Open { .. }
                 | Action::New
                 | Action::Files
+                | Action::Memory
                 | Action::ReadHistory
                 | Action::Remember { .. }
                 | Action::Edit { .. }
@@ -3332,6 +3333,7 @@ fn branched_at(actions: &[Action]) -> Option<EntryId> {
         | Action::Edit { .. }
         | Action::Tell(_)
         | Action::Files
+        | Action::Memory
         | Action::ReadHistory
         | Action::Remember { .. }
         | Action::New => None,
@@ -4586,6 +4588,7 @@ mod editing {
                 | Action::Open { .. }
                 | Action::New
                 | Action::Files
+                | Action::Memory
                 | Action::ReadHistory
                 | Action::Remember { .. }
                 | Action::Tell(_)
@@ -5067,6 +5070,7 @@ mod held {
             | Action::Open { .. }
             | Action::New
             | Action::Files
+            | Action::Memory
             | Action::ReadHistory
             | Action::Remember { .. }
             | Action::Edit { .. }

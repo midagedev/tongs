@@ -66,6 +66,7 @@ use crate::config::{self, Resolved};
 use crate::exit::Exit;
 use crate::failure::Failure;
 use crate::mcp::{InSession, Servers, Shutdown, Started};
+use crate::memory::notebook_of;
 use crate::player::{Incomplete, PlayError};
 use crate::script::Place;
 use crate::signals::Signals;
@@ -174,6 +175,10 @@ pub(crate) fn run(
         Path::new(&root),
         protected,
     )?;
+    // Memory on gives the run a notebook: `remember` and `forget` save into it, and a new session's first message reads it
+    // into a note. `--no-memory` and the file's `memory` set to `off` give none.
+    let memory = notebook_of(basis.settings.memory, &state, &root, today);
+    let tools = tools.remembering(memory.clone());
     // `work-folder` asked for by name and not available: no command may run unconfined, so the run ends here, with
     // nothing sent. Nothing asked is no refusal: the state is said below and the run goes on.
     let sandboxing =
@@ -198,6 +203,7 @@ pub(crate) fn run(
             } else {
                 Listing::Tools
             },
+            memory,
         },
         bounds: Bounds {
             max_turns: limits.turns,

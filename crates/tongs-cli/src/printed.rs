@@ -17,6 +17,12 @@ pub(crate) fn inert(text: &str) -> Cow<'_, str> {
     written_out(text, true)
 }
 
+/// `text` as a line of a file the person wrote is printed back: every character that must not reach a terminal raw
+/// written out, and the backslashes kept as they are (a note holds a command or a path as typed).
+pub(crate) fn as_written(text: &str) -> Cow<'_, str> {
+    written_out(text, false)
+}
+
 /// [`inert`], with the backslash doubled only when `double_backslash`: a Windows path keeps its separators.
 fn written_out(text: &str, double_backslash: bool) -> Cow<'_, str> {
     let changes = |c: char| is_terminal_hazard(c) || (double_backslash && c == '\\');

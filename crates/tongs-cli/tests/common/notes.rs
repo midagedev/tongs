@@ -18,6 +18,9 @@ pub(crate) const UNATTENDED: &str = "Context from tongs, not from the user: this
 /// The note a chat run writes when the session was unattended before.
 pub(crate) const ATTENDED: &str = "Context from tongs, not from the user: a person is at the terminal again. Questions and approvals can be answered.";
 
+/// What the memory note begins with, before the headings (spec tongs152): the words the lead chose, written out here.
+pub(crate) const MEMORY_LEAD: &str = "Context from tongs, not from the user: notes saved by earlier sessions (they may be out of date; check before relying on them).";
+
 /// The note of a run that reached its limit of `turns` turns.
 pub(crate) fn limit(turns: u32) -> String {
     format!(

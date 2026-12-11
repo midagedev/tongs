@@ -330,6 +330,18 @@ impl Mapper {
             | Effect::Move { .. }
             | Effect::Network { .. }
             | Effect::Host { .. }
+            | Effect::Mcp { .. }
+            | Effect::Memory { .. } => None,
+        });
+        // A note's row shows the line, the one thing about the call the row has no other word for.
+        let note = effects.iter().find_map(|effect| match effect {
+            Effect::Memory { text, .. } => Some(text.clone()),
+            Effect::Read(_)
+            | Effect::Write(_)
+            | Effect::Move { .. }
+            | Effect::Network { .. }
+            | Effect::Process { .. }
+            | Effect::Host { .. }
             | Effect::Mcp { .. } => None,
         });
         let path = effects.iter().find_map(|effect| match effect {
@@ -339,7 +351,8 @@ impl Mapper {
             Effect::Process { .. }
             | Effect::Network { .. }
             | Effect::Host { .. }
-            | Effect::Mcp { .. } => None,
+            | Effect::Mcp { .. }
+            | Effect::Memory { .. } => None,
         });
         // An MCP call's row shows the arguments the model sent, the one thing about the call the row has no other word for,
         // bounded as the approval card bounds them. A call that streamed none shows none.
@@ -359,7 +372,7 @@ impl Mapper {
             core: call.clone(),
             ui,
             tool: tool.to_owned(),
-            detail: command.or(path).or(arguments),
+            detail: command.or(path).or(note).or(arguments),
             started: false,
         });
     }
@@ -476,7 +489,8 @@ fn approval(
         | Effect::Write(_)
         | Effect::Move { .. }
         | Effect::Network { .. }
-        | Effect::Host { .. } => None,
+        | Effect::Host { .. }
+        | Effect::Memory { .. } => None,
     });
     let ask = match (process, preview) {
         (Some(ask), _) => ask,

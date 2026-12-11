@@ -486,7 +486,8 @@ impl Rule {
                 | Effect::Move { .. }
                 | Effect::Network { .. }
                 | Effect::Host { .. }
-                | Effect::Mcp { .. } => None,
+                | Effect::Mcp { .. }
+                | Effect::Memory { .. } => None,
             })
             .collect();
         match self.sense {

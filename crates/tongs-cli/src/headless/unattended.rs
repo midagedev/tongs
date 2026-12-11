@@ -70,7 +70,8 @@ fn rule_for(request: &ApprovalRequest) -> Option<String> {
             | Effect::Move { .. }
             | Effect::Network { .. }
             | Effect::Host { .. }
-            | Effect::Mcp { .. } => None,
+            | Effect::Mcp { .. }
+            | Effect::Memory { .. } => None,
         })?
     } else {
         request.tool().as_str().to_owned()

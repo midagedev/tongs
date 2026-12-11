@@ -16,6 +16,7 @@
 //!   "reduced_motion": false,
 //!   "notify": "bell",
 //!   "history": "on",
+//!   "memory": "on",
 //!   "sandbox": "work-folder"
 //! }
 //! ```
@@ -34,6 +35,7 @@ use tongs_tui::Notify;
 use super::error::Error;
 use super::history::History;
 use super::json;
+use super::memory::Memory;
 use super::percent::Percent;
 use super::resolve::Pick;
 use crate::system;
@@ -96,6 +98,10 @@ pub(crate) const TOP: Shape = Shape {
         (
             "history",
             "on (the default) or off, for tongs chat: on keeps each prompt you send, in plain text, in a history file of the project's folder under the state directory, and Up and Ctrl-R reach the earlier ones; off reads and writes no file",
+        ),
+        (
+            "memory",
+            "on (the default) or off, for tongs chat and tongs run PROMPT: on tells a new session the notes earlier sessions saved (plain text files you can read and edit, `tongs memory` lists them) and lists the remember and forget tools; off writes no note into the session, lists no tool, and reads and writes no notes file; --no-memory turns it off for one command",
         ),
         (
             "sandbox",
@@ -341,6 +347,8 @@ pub(crate) struct File {
     pub(crate) notify: Option<Notify>,
     /// Whether the chat keeps the prompts sent; `None` when the file says nothing, which is on.
     pub(crate) history: Option<History>,
+    /// Whether sessions read and save notes; `None` when the file says nothing, which is on.
+    pub(crate) memory: Option<Memory>,
     /// How far the model's shell commands are confined; `None` when the file says nothing, which is on where the machine
     /// can enforce it.
     pub(crate) sandbox: Option<Sandbox>,
@@ -352,7 +360,7 @@ impl File {
     /// # Errors
     ///
     /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `theme`, `reduced_motion`, `notify`, `history`, `sandbox`, the first key that is unknown, of the wrong
+    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `theme`, `reduced_motion`, `notify`, `history`, `memory`, `sandbox`, the first key that is unknown, of the wrong
     /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         // A byte order mark is what some Windows editors put before UTF-8 text.
@@ -552,6 +560,13 @@ impl Reader<'_> {
                     .ok_or_else(|| self.bad(&root_key.child("history"), "is not on or off"))
             })
             .transpose()?;
+        let memory = self.optional_text(map, "memory", &root_key)?;
+        let memory = memory
+            .map(|word| {
+                Memory::word(&word)
+                    .ok_or_else(|| self.bad(&root_key.child("memory"), "is not on or off"))
+            })
+            .transpose()?;
         let sandbox = self.optional_text(map, "sandbox", &root_key)?;
         let sandbox = sandbox
             .map(|word| {
@@ -570,6 +585,7 @@ impl Reader<'_> {
             reduced_motion,
             notify,
             history,
+            memory,
             sandbox,
         })
     }

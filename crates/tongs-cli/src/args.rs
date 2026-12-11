@@ -9,11 +9,12 @@
 //! tongs run (PROMPT | -) [--mode MODE] [--max-turns N] [--timeout SECONDS] [--json | --quiet] [--work DIR]
 //!           [--session ID [--here] | -c] [--no-tools] [--no-mcp] [--sandbox NAME] [--endpoint URL] [--engine NAME]
 //!           [--config FILE] [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME]
-//!           [--no-project-file] [--system SETTING]
+//!           [--no-project-file] [--system SETTING] [--no-memory]
 //! tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]
 //!            [--no-tools] [--theme NAME] [--reduced-motion] [--sandbox NAME] [--model NAME] [--reuse SPEC]
 //!            [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-project-file] [--system SETTING] [--no-mcp]
-//!            [--allow-all]
+//!            [--allow-all] [--no-memory]
+//! tongs memory [--edit [--user]] [--work DIR] [--state-dir DIR]
 //! tongs config [--config FILE] [--engine NAME] [--init | --system [--no-tools]]
 //! tongs --help | -h | help        tongs --version | -V        tongs run --help        tongs chat --help
 //! ```
@@ -41,6 +42,8 @@ pub(crate) enum Verb {
     Chat,
     /// `tongs sessions list`.
     Sessions,
+    /// `tongs memory`.
+    Memory,
     /// `tongs config`.
     Config,
 }
@@ -59,7 +62,13 @@ pub(crate) enum Attached {
 impl Verb {
     /// Every command that takes flags, in the order the texts list them: the one table the parser, `tongs help
     /// COMMAND`, the refusal of an unknown command and the top help read.
-    pub(crate) const ALL: [Self; 4] = [Self::Run, Self::Chat, Self::Sessions, Self::Config];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Run,
+        Self::Chat,
+        Self::Sessions,
+        Self::Memory,
+        Self::Config,
+    ];
 
     /// The command typed as `word`, if there is one.
     fn named(word: &str) -> Option<Self> {
@@ -72,6 +81,7 @@ impl Verb {
             Self::Run => Topic::Run,
             Self::Chat => Topic::Chat,
             Self::Sessions => Topic::Sessions,
+            Self::Memory => Topic::Memory,
             Self::Config => Topic::Config,
         }
     }
@@ -82,6 +92,7 @@ impl Verb {
             Self::Run => "run",
             Self::Chat => "chat",
             Self::Sessions => "sessions",
+            Self::Memory => "memory",
             Self::Config => "config",
         }
     }
@@ -92,6 +103,7 @@ impl Verb {
             Self::Run => &RUN_FLAGS,
             Self::Chat => &CHAT_FLAGS,
             Self::Sessions => &SESSIONS_FLAGS,
+            Self::Memory => &MEMORY_FLAGS,
             Self::Config => &CONFIG_FLAGS,
         }
     }
@@ -110,7 +122,7 @@ pub(crate) struct Flag {
 }
 
 /// Every flag of `tongs run`, in the order `--help` lists them.
-pub(crate) const RUN_FLAGS: [Flag; 26] = [
+pub(crate) const RUN_FLAGS: [Flag; 27] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -262,6 +274,12 @@ pub(crate) const RUN_FLAGS: [Flag; 26] = [
         about: "with a PROMPT: start none of the MCP servers the config file lists; the built-in tools stay",
     },
     Flag {
+        name: "--no-memory",
+        short: None,
+        value: None,
+        about: "with a PROMPT: do not tell the session the notes earlier sessions saved, list no remember or forget tool, and read and write no notes file (the config file's `memory` is `off` for the one command)",
+    },
+    Flag {
         name: "--sandbox",
         short: None,
         value: Some("NAME"),
@@ -270,7 +288,7 @@ pub(crate) const RUN_FLAGS: [Flag; 26] = [
 ];
 
 /// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
-pub(crate) const CHAT_FLAGS: [Flag; 21] = [
+pub(crate) const CHAT_FLAGS: [Flag; 22] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -330,6 +348,12 @@ pub(crate) const CHAT_FLAGS: [Flag; 21] = [
         short: None,
         value: None,
         about: "start none of the MCP servers the config file lists, and say nothing of them; the built-in tools stay",
+    },
+    Flag {
+        name: "--no-memory",
+        short: None,
+        value: None,
+        about: "do not tell a new session the notes earlier sessions saved, list no remember or forget tool, and read and write no notes file (the config file's `memory` is `off` for this chat)",
     },
     Flag {
         name: "--allow-all",
@@ -407,6 +431,34 @@ pub(crate) const SESSIONS_FLAGS: [Flag; 1] = [Flag {
     about: "where the journals live (default as for tongs run)",
 }];
 
+/// The flags of `tongs memory`.
+pub(crate) const MEMORY_FLAGS: [Flag; 4] = [
+    Flag {
+        name: "--edit",
+        short: None,
+        value: None,
+        about: "open the notes file of this folder in $VISUAL or $EDITOR (the one named first that is set); with --user, the file of every folder",
+    },
+    Flag {
+        name: "--user",
+        short: None,
+        value: None,
+        about: "with --edit: the notes file for every folder, not this folder's",
+    },
+    Flag {
+        name: "--work",
+        short: None,
+        value: Some("DIR"),
+        about: "the folder whose notes are shown; without it, the current directory",
+    },
+    Flag {
+        name: "--state-dir",
+        short: None,
+        value: Some("DIR"),
+        about: "where the notes live, under DIR/memory (default as for tongs run)",
+    },
+];
+
 /// The flags of `tongs config`.
 pub(crate) const CONFIG_FLAGS: [Flag; 5] = [
     Flag {
@@ -456,6 +508,19 @@ pub(crate) struct ConfigArgs {
     pub(crate) no_tools: bool,
 }
 
+/// The arguments of `tongs memory`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MemoryArgs {
+    /// `--edit`: open a notes file in the person's editor.
+    pub(crate) edit: bool,
+    /// `--user`: with `--edit`, the file of every folder.
+    pub(crate) user: bool,
+    /// `--work`.
+    pub(crate) work: Option<PathBuf>,
+    /// `--state-dir`.
+    pub(crate) state_dir: Option<PathBuf>,
+}
+
 /// The arguments of `tongs sessions list`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SessionsArgs {
@@ -501,6 +566,31 @@ impl McpUse {
         } else {
             Self::Listed
         }
+    }
+}
+
+/// Whether `tongs chat` and `tongs run PROMPT` leave memory to the config file or turn it off for this one command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MemoryUse {
+    /// The config file's `memory` decides, and it is on when the file says nothing (the default).
+    Config,
+    /// `--no-memory`: no note, no tool, and no notes file read or written, whatever the file says.
+    Off,
+}
+
+impl MemoryUse {
+    /// What the switch `--no-memory` says: given, memory is off for this command.
+    fn of(given: &Given) -> Self {
+        if given.has("--no-memory") {
+            Self::Off
+        } else {
+            Self::Config
+        }
+    }
+
+    /// Whether the command line turned memory off: the one fact the settings' resolution reads of it.
+    pub(crate) const fn is_off(self) -> bool {
+        matches!(self, Self::Off)
     }
 }
 
@@ -590,6 +680,8 @@ pub(crate) struct Agent {
     /// `--work`, when given.
     pub(crate) work: Option<PathBuf>,
     pub(crate) tooling: Tooling,
+    /// `--no-memory`: no notes in, no memory tools, no notes file read or written.
+    pub(crate) memory: MemoryUse,
     /// `--sandbox`, as written; its word is checked where it is used.
     pub(crate) sandbox: Option<String>,
     /// What a new session's system text reads of the project file.
@@ -645,6 +737,7 @@ impl Agent {
             key_env: self.key_env.as_deref(),
             sandbox: self.sandbox.as_deref(),
             system: self.system.as_ref(),
+            no_memory: self.memory.is_off(),
             ..Flags::default()
         }
     }
@@ -684,6 +777,8 @@ pub(crate) struct ChatArgs {
     pub(crate) no_tools: bool,
     /// Whether the config file's MCP servers are started.
     pub(crate) mcp: McpUse,
+    /// `--no-memory`: no notes in, no memory tools, no notes file read or written.
+    pub(crate) memory: MemoryUse,
     /// `--allow-all`: whether `/mode all` can be chosen in this chat.
     pub(crate) all: AllPermit,
     pub(crate) theme: Option<String>,
@@ -714,6 +809,7 @@ impl ChatArgs {
             theme: self.theme.as_deref(),
             reduced_motion: self.reduced_motion,
             sandbox: self.sandbox.as_deref(),
+            no_memory: self.memory.is_off(),
         }
     }
 }
@@ -729,6 +825,8 @@ pub(crate) enum Topic {
     Chat,
     /// `tongs sessions --help`.
     Sessions,
+    /// `tongs memory --help`.
+    Memory,
     /// `tongs config --help`.
     Config,
 }
@@ -748,6 +846,8 @@ pub(crate) enum Command {
     Chat(ChatArgs),
     /// List the sessions.
     Sessions(SessionsArgs),
+    /// Show the notes earlier sessions saved, or open a notes file in the person's editor.
+    Memory(MemoryArgs),
     /// Show the config file and the settings it gives, or write a starter.
     Config(ConfigArgs),
 }
@@ -904,6 +1004,14 @@ impl fmt::Display for ArgError {
             } => write!(
                 f,
                 "`{}` is not `list` or a flag — `tongs sessions list` lists the sessions, and `tongs chat --session ID` opens one",
+                quoted(given)
+            ),
+            Self::UnexpectedArgument {
+                verb: Verb::Memory,
+                given,
+            } => write!(
+                f,
+                "`{}` is not a flag, and `tongs memory` takes flags only — `tongs memory` shows the notes, and `tongs memory --edit` opens this folder's file in your editor",
                 quoted(given)
             ),
             Self::UnexpectedArgument {
@@ -1078,7 +1186,7 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
 }
 
 /// The flags only `tongs run PROMPT` has, which a script or `-p` run refuses by name.
-const AGENT_ONLY: [&str; 12] = [
+const AGENT_ONLY: [&str; 13] = [
     "--mode",
     "--max-turns",
     "--timeout",
@@ -1090,6 +1198,7 @@ const AGENT_ONLY: [&str; 12] = [
     "--continue",
     "--no-tools",
     "--no-mcp",
+    "--no-memory",
     "--sandbox",
 ];
 
@@ -1171,6 +1280,7 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         opening: opening(given)?,
         work: given.value("--work").map(PathBuf::from),
         tooling,
+        memory: MemoryUse::of(given),
         sandbox: given.text("--sandbox")?,
         project: ProjectFile::of(given),
         system: system_of(given)?,
@@ -1306,6 +1416,7 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         work: given.value("--work").map(PathBuf::from),
         no_tools: given.has("--no-tools"),
         mcp: McpUse::of(&given),
+        memory: MemoryUse::of(&given),
         all: if given.has("--allow-all") {
             AllPermit::Granted
         } else {
@@ -1340,6 +1451,23 @@ fn system_of(given: &Given) -> Result<Option<system::Source>, ArgError> {
             })
         })
         .transpose()
+}
+
+/// Reads the arguments after `tongs memory`.
+fn parse_memory(args: &[OsString]) -> Result<MemoryArgs, ArgError> {
+    let given = parse_flags(Verb::Memory, args)?;
+    if given.has("--user") && !given.has("--edit") {
+        return Err(ArgError::NeedsFlag {
+            flag: "--user",
+            needs: "--edit",
+        });
+    }
+    Ok(MemoryArgs {
+        edit: given.has("--edit"),
+        user: given.has("--user"),
+        work: given.value("--work").map(PathBuf::from),
+        state_dir: given.value("--state-dir").map(PathBuf::from),
+    })
 }
 
 /// Reads the arguments after `tongs config`.
@@ -1433,6 +1561,10 @@ pub(crate) fn parse(args: &[OsString], attached: Attached) -> Result<Command, Ar
                 state_dir: given.value("--state-dir").map(PathBuf::from),
             }))
         }
+        "memory" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
+            Ok(Command::Help(Topic::Memory))
+        }
+        "memory" => parse_memory(rest).map(Command::Memory),
         "config" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
             Ok(Command::Help(Topic::Config))
         }

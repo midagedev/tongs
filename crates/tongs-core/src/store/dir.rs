@@ -12,8 +12,8 @@
 //! dropped, and the next operation on that session waits for it. So a dropped append is whole before any later
 //! read, append or truncate begins, or it never started.
 
-mod durable;
-mod history;
+pub(crate) mod durable;
+pub(crate) mod history;
 
 pub use history::{Appended, ENTRY_MAX, FILE_MAX, HistoryKey, Recalled};
 use std::collections::BTreeMap;
@@ -139,7 +139,7 @@ fn io_error(
 /// journal holds every message, the files a tool read and the output of every command. A directory that is already
 /// there is left as it is, its mode included: a person who made it wider meant it, and tongs does not change it.
 #[cfg(unix)]
-fn private_dir(path: &Path, recursive: bool) -> io::Result<()> {
+pub(crate) fn private_dir(path: &Path, recursive: bool) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt as _;
     fs::DirBuilder::new()
         .recursive(recursive)
@@ -148,7 +148,7 @@ fn private_dir(path: &Path, recursive: bool) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn private_dir(path: &Path, recursive: bool) -> io::Result<()> {
+pub(crate) fn private_dir(path: &Path, recursive: bool) -> io::Result<()> {
     if recursive {
         fs::create_dir_all(path)
     } else {
@@ -159,7 +159,7 @@ fn private_dir(path: &Path, recursive: bool) -> io::Result<()> {
 /// Makes the new file `path`, readable and writable by its owner alone (mode 0600) where the platform has such modes,
 /// and refuses a path that is already there. A file that exists is never opened by this, so its mode is left as it is.
 #[cfg(unix)]
-fn create_private(path: &Path) -> io::Result<File> {
+pub(crate) fn create_private(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
     OpenOptions::new()
         .write(true)
@@ -169,7 +169,7 @@ fn create_private(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(not(unix))]
-fn create_private(path: &Path) -> io::Result<File> {
+pub(crate) fn create_private(path: &Path) -> io::Result<File> {
     File::create_new(path)
 }
 

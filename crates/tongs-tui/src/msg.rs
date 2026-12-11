@@ -264,6 +264,9 @@ pub enum Effect {
     /// The person asked for the MCP servers with `/mcp`: the host reads how each stands now and answers with
     /// [`UiEvent::McpListed`], which the UI draws.
     ListMcp,
+    /// The person asked for the notes earlier sessions saved with `/memory`: the host reads both files and answers with
+    /// [`UiEvent::MemoryListed`], which the UI draws.
+    ListMemory,
     /// The person chose a session to resume.
     Resume {
         /// The session.

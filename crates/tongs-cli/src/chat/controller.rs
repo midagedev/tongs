@@ -94,6 +94,7 @@ use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{CommandEntry, HeadName};
 use tongs_core::events::{CallOutcome, Event, Refusal};
 use tongs_core::ids::{EntryId, SessionId};
+use tongs_core::memory::MemoryError;
 use tongs_core::outcome::Reused;
 use tongs_core::run::{CommandError, RunEnd, RunError, SessionError, Stop as CoreStop};
 use tongs_core::store::{Recalled, StoreError};
@@ -125,6 +126,7 @@ use super::map::{
     Chat, Mapper, Now, Running, core_mode, mode_not_recorded, mode_refused, mode_reopened,
     move_read_event, note_of, refusal_of, ui_mode,
 };
+use super::memory::memory_event;
 use super::restore::{Replay, shell_ran_event};
 use super::tree::{Moved, PathImages, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
 use crate::config::History;
@@ -241,6 +243,8 @@ pub(crate) enum Action {
     New,
     /// Walk the work folder's files for the `@` mention, off the loop's thread; its end is [`Wake::Files`].
     Files,
+    /// Read the two notes files for `/memory`, off the loop's thread; its end is [`Wake::Memory`].
+    Memory,
     /// Read the project's prompt history, once, at the chat's start; its end is [`Wake::History`].
     ReadHistory,
     /// Append these prompts to the project's history file, in the order they were sent, each after the write asked
@@ -284,6 +288,7 @@ impl Action {
             | Action::Open { .. }
             | Action::New
             | Action::Files
+            | Action::Memory
             | Action::ReadHistory
             | Action::Remember { .. }
             | Action::Bytes(_)
@@ -500,6 +505,8 @@ pub(crate) enum Wake {
     Made(Result<(SessionId, Replay), Refusal>),
     /// The walk of the work folder's files ended.
     Files(Result<WorkFiles, ToolError>),
+    /// The read of the notes files for `/memory` ended: the text to show, or why a file could not be read.
+    Memory(Result<String, MemoryError>),
     /// The read of the project's prompt history ended.
     History(Result<Recalled, StoreError>),
     /// A write of prompts to the history ended: how many were not kept for their length, or why the write failed.
@@ -534,6 +541,7 @@ impl Wake {
             | Wake::Opened(_)
             | Wake::Made(_)
             | Wake::Files(_)
+            | Wake::Memory(_)
             | Wake::History(_)
             | Wake::Remembered(_)
             | Wake::Edited { .. }
@@ -860,6 +868,7 @@ impl Controller {
             Wake::Opened(result) => self.opened(result),
             Wake::Made(result) => self.made(result),
             Wake::Files(result) => self.told([files_event(result)]),
+            Wake::Memory(result) => self.told([memory_event(result)]),
             Wake::History(result) => self.told(history_events(result)),
             Wake::Remembered(result) => self.told(kept_event(result)),
             Wake::Edited { outcome, size } => self.edited(outcome, size),
@@ -2481,6 +2490,7 @@ impl Controller {
                 Effect::SwitchTo { node } => self.go_to(node),
                 Effect::ListSessions => self.list(),
                 Effect::ListFiles => self.actions.push(Action::Files),
+                Effect::ListMemory => self.actions.push(Action::Memory),
                 Effect::ListMcp => self.show(UiEvent::McpListed {
                     listing: self.servers.listing(&self.here.tools),
                 }),

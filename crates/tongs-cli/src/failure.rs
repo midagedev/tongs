@@ -24,6 +24,7 @@ use crate::args::ArgError;
 use crate::chat::{ChatError, Unplaced};
 use crate::config::{self, ENDPOINT_VAR, Origin};
 use crate::exit::Exit;
+use crate::memory;
 use crate::player::PlayError;
 use crate::printed::{Shell, argument, inert};
 use crate::script::ScriptError;
@@ -138,6 +139,8 @@ pub(crate) enum Failure {
     /// A place the tools are kept out of (the config file, the state directory) might lie inside the work folder and
     /// cannot be placed there, so the chat cannot promise to ask before a write to it.
     Protect(WorkFolderError),
+    /// The notes files cannot be used by `tongs memory`: a file that cannot be read or made, or an editor that cannot run.
+    Memory(memory::Failed),
     /// The built-in tools could not be made.
     Tools(ToolError),
     /// A server of the config file has a name the core's MCP client refuses: the file's rule and the client's are the
@@ -344,6 +347,8 @@ fn of_run(error: &RunError) -> Exit {
         // The chat, and `tongs run PROMPT`, put a session on their engine before a request, and a journal that cannot say
         // so is the journal's failure; `tongs run -p` and `--script` never do it.
         RunError::Journal(_) | RunError::EngineNotRecorded { .. } => Exit::CantCreate,
+        // A notes file the person can mend (`tongs memory --edit`) or skip (`--no-memory`): a setting that does not fit.
+        RunError::Memory(_) => Exit::Config,
         RunError::NothingToResume { .. }
         | RunError::ContextFull { .. }
         | RunError::ImagesNeedSight { .. }
@@ -398,6 +403,7 @@ impl Failure {
             | Self::CurrentDir { .. }
             | Self::SessionEngine(_)
             | Self::NotATerminal
+            | Self::Memory(_)
             | Self::DumbTerminal { .. } => Exit::Config,
             Self::ScriptRead { .. } => Exit::NoScript,
             // A step that names a place the tree lacks cannot run where it stands, as `NothingToResume` cannot;
@@ -733,6 +739,7 @@ impl fmt::Display for Failure {
             ),
             Self::Work { error, asker } => f.write_str(&inert(&work_refusal(error, *asker))),
             Self::Protect(error) => f.write_str(&protect_refusal(error)),
+            Self::Memory(error) => error.fmt(f),
             Self::Tools(error) => write!(f, "internal: the built-in tools could not be made: {error} — this is a defect in tongs; report it"),
             Self::McpName(error) => mcp_name(f, error),
             Self::NotATerminal => f.write_str(

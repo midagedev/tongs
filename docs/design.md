@@ -71,7 +71,7 @@ are never on a path, so no branch reaches one.
 | `user` | path | text parts; `origin`: typed, attachment, note; an attachment may hold one `image` (below) |
 | `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; floor and verdict |
 | `command` | path | a command a person ran themselves with `!` in the chat: the line, how it ended (`exited` with a code, `signaled`, `timed_out`, `cancelled`) and the output as the `shell` tool bounded it; the next request carries it as a user-side note before the prompt, the output enclosed between two lines the note owns (it is no call and no `tool` entry) |
-| `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `unattended`, `attended`, `limit` (a closed enum, §7.6), and `text`, the note exactly as stored and sent; the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn) |
+| `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `memory`, `unattended`, `attended`, `limit` (a closed enum, §7.6), and `text`, the note exactly as stored and sent; the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn) |
 | `cut` | path | an answer the person stopped with `Esc`, carried into their next message: the text and reasoning that arrived exactly as they arrived, no calls, `partial`, the entry of the `partial` it repeats, and `calls`, how many tool calls the stopped answer had begun. Written by the next `prompt`, before its `user` entry, only when the journal's last entry that is not a side entry is that `partial` (cancelled, with non-blank text, hanging off the path's tip); the next request carries it as an assistant message and a user-side note of the person's own (§3.4). It is a copy, so the `partial` stays where it was and `resume_run` still repeats the stopped request |
 | `engine` | side | the engine the session runs on from here: its name in the config file (or `addressed` for a chat started with an address alone) and its `EngineId`; written by `/model NAME` and before the first request a chat sends in a session whose last entry says another engine; the last one in journal order is where the session was left, and the requests after it go to that engine (the header's wire profile is not changed) |
 | `tool` | path | a call id and one of: output, exit status and the output's `images`; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
@@ -795,17 +795,80 @@ enum `NoteKind`, never a free text.
 | kind | written | text |
 |---|---|---|
 | `place` | once per session, by its first run, before the first user message (a session that already has a user message is not given one) | `Context from tongs, not from the user: the work folder is {absolute path}; the system is {os} {arch}; commands run with sh; today is {YYYY-MM-DD} (UTC); {the work folder is inside a git repository, or is not in a git repository}.` The date is the UTC date, computed from the clock by arithmetic: no timezone source exists without a dependency, and the label keeps the text true. A session with no tool has no shell, so its note leaves out `commands run with sh; ` and the rest is the same words. It is the date of the run that wrote the note and is never refreshed. The git clause is a `.git` entry in the folder or a parent; no git command runs |
+| `memory` | once per session, by its first run, after the `place` note and before the first user message, when memory is on and at least one line exists in the two notes files (§7.7); never to a session that already has a user message | `Context from tongs, not from the user: notes saved by earlier sessions (they may be out of date; check before relying on them).` then, for each file that holds a line, `For every folder:` (the person's file) and `For this folder:`, each followed by its lines, one to a line, as the file holds them. A file with no line is left out with its heading. Read when the session is created and never again |
 | `unattended` | at the start of a `tongs run` whose path's last `unattended` or `attended` note is not `unattended` | `Context from tongs, not from the user: this run is unattended. Nobody can answer a question or approve a step. Do not ask: decide, go on, and state what you assumed in your last message. A call that would need approval is refused; go on without it and say so.` |
 | `attended` | at the start of a chat run whose path's last such note is `unattended` (a path with none gets nothing) | `Context from tongs, not from the user: a person is at the terminal again. Questions and approvals can be answered.` |
 | `limit` | by the core, at the last turn (§6.2) | `Context from tongs, not from the user: this run has reached its limit of {N} turns. Do not call a tool. Say what is done, what is not, and the next step.` |
 
-A note a compaction summarised is written again when it is due (the `place` note is not: a session that has a summary
-has a user message). `tongs run -p` and `--script` write no notes: a script is the measuring tool, and its bytes do not
+A note a compaction summarised is written again when it is due (the `place` and `memory` notes are not: a session that
+has a summary has a user message, so a summary stands for the memory note and a session is never told the files twice). `tongs run -p` and `--script` write no notes: a script is the measuring tool, and its bytes do not
 depend on the run. The chat shows a note as one dim row, `--json` and `--events` carry a `noted` event with the kind,
 the entry's id and the text. The session tree and its breadcrumb skip a note: it is tongs's word and not a step a person took, so it stays in the journal and as the dim row of the transcript and is no node (a head that is a note, a run that stopped before its request, is shown at the nearest entry above it that is a node). A reopened session keeps its header and gets
 no place note it did not have (a test reopens a journal written before this change). The unknown-tool refusal lists the
 tools the session has and ends: "If the task needs something none of these does, say so in your answer instead of
 looking for another way."
+
+### 7.7 Memory: what a later session should know (spec tongs152)
+
+A session cannot know what an earlier one learned: the decision and its reason, the person's preference, the command
+that must be used, the trap. Memory keeps those as **plain text the person owns**, read to a session once, in its
+`memory` note (§7.6), so the prefix never moves and a person can read, correct and delete every line.
+
+- **The files.** `<state>/memory/user.md` (every folder) and `<state>/memory/projects/<key>.md` (one work folder; the
+  key is `HistoryKey::of_folder(root)`, the SHA-256 in hex that names the folder's prompt history). A line is
+  `- YYYY-MM-DD text`; a line a person wrote by hand is whatever they wrote, and its text for a `forget` is what follows a
+  leading `- ` (and a date, when it has one). A file that is not there holds no notes. Nothing else is stored.
+- **When it is read.** When a session is created, with its first message (§7.6): both files, whole, once. A session never
+  re-reads them, so a note the model saves is seen from the next session on (the tool's result says so), and a note a
+  session was told stays in its journal as it was told. A session reopened gets no memory note it did not have, and a
+  session made with memory off is not told later (a note written later would move its prefix).
+- **The tools.** `remember {text, scope}` and `forget {text, scope}` (`scope` `folder`, the default, or `user`) are
+  registered only when memory is on, after the built-in tools and before an MCP server's. Each call is planned as one
+  `Effect::Memory` (the act, the scope, the file and the line), which the modes judge as a write: `ask` asks (the card
+  shows the line and the file), `edits` and `all` let it through, `plan` refuses it. It offers no "always" (each call
+  names its line), and no allow or deny rule can name it (the rules' names are the built-in tools'). The text is
+  checked when the call is planned, before any card: one line, no control character but a tab, not empty, at most
+  400 bytes. `remember` stamps today's UTC date from the host's day seat; the same text already in the file is
+  `already_saved` and writes nothing; `forget` removes the one line that says exactly the text, and names the notes that
+  may be meant when none does, and how many when several do (none removed).
+- **The bounds** are pinned values: a line of 400 bytes is about 100 tokens and a file of 8 KiB about 2,000 tokens at 4
+  bytes a token [d], so the first request of a session carries at most about 4,000 tokens of notes [d], and a person
+  reads a file in one screen or two. A save that would pass the bound is refused as `memory_full`, naming the three oldest
+  lines, and nothing is trimmed: the model, or the person, chooses what to forget. A file over the bound is refused by
+  name when a session starts (`memory_file_too_large`), never cut, because a note cut short would hide what it holds.
+  Measured on the first request of a `tongs run` against the fake engine, with one line in each file [m]: the two tool
+  definitions are 727 and 480 bytes of the `tools` array, and the memory note is 226 bytes (its lead, both headings
+  and the two lines `- 2026-12-01 answer in Korean` and `- 2026-12-03 tests: cargo nextest`).
+- **The writes.** A save or a forget reads the file, changes it in memory and writes all of it again under a temporary
+  name in the same folder, synced, then renamed over the file, then the folder synced, so a reader sees the file before
+  or after and never half of it; files and folders are readable by their owner alone on Unix. One lock file in the
+  memory folder orders two writers (two chats, or a chat and a run) and a reader takes none. The editor of `tongs memory
+  --edit` and the person's own tools are outside this: the person is trusted with their file, and a line they break is
+  refused by name when it is next read.
+- **The failures are named** (`MemoryError`, each with a sentence for the person and one for the model): `memory_line_empty`,
+  `memory_line_break`, `memory_control_character`, `memory_line_too_long`, `memory_full`, `memory_no_such_note`,
+  `memory_several_notes`, `memory_no_date`, `memory_file_too_large`, `memory_not_text` and `memory_io_error`. A file that
+  cannot be used at session start ends the first message by name (exit 78 in `tongs run`; the chat shows the row), with
+  `--no-memory` and `tongs memory --edit` as the ways out.
+- **Switching it off.** The config key `memory` (`on`, `off`) and `--no-memory` of `tongs chat` and `tongs run PROMPT`:
+  off, no note, no tool, nothing read or written. `tongs run -p` and `--script` write no notes and have no tools, so they
+  take no flag. `tongs config` shows the state.
+- **Seeing it.** `tongs memory` prints each file's path and lines (`no notes` for none), `tongs memory --edit [--user]`
+  runs `$VISUAL`, else `$EDITOR`, on a file (split into words as a shell does, no shell run; `no_editor` when neither is
+  set), and `/memory` in a chat draws the same listing in the transcript.
+- **Who can write the files.** The model's `shell` commands cannot: the sandbox lets a command write the work folder and
+  its temp folder only (permissions, "The sandbox"), and the state directory is in neither unless the person put it inside
+  the work folder, where it is a protected place; the file tools reach only the work folder. A note is not a change of
+  the work folder, so `changed` does not list it.
+- **A line is data, and the risk that stays.** tongs follows no instruction in a line, and the note names its lines as
+  notes that may be out of date. A model that has read a hostile file can still ask `remember` to save a line that says
+  what the file said, and a later session reads it as a note, one role above the tool message it came from. Under `ask`
+  the card shows the line before it is written; under `edits` and `all` it is written without asking, and the person's
+  defence is that the files are plain text they can read (`tongs memory`, `/memory`) and delete. This is the same shape
+  as a compaction summary (§8), and nothing in tongs checks that a saved line is not an instruction.
+- **Not built.** A refresh of the note inside a session (it would move the prefix); a note after a compaction (the summary
+  stands for the one the session was told); allow and deny rules for the two tools; a file for a team or a repository
+  (`AGENTS.md` is that).
 
 ## 8. Compaction (M2b)
 
@@ -897,8 +960,9 @@ no global state, reads no environment variable and takes every path from the hos
 | `tongs run --endpoint URL [--model M] [--reuse SPEC] [--exclusive] (--script FILE \| -p TEXT)` | one session; one line a model turn, no tools | yes (M0) |
 | `tongs run --endpoint URL [--mode ask\|edits\|plan\|all] [--max-turns N] [--timeout S] [--json \| --quiet] [-c] PROMPT` | one task with the chat's tools and nobody to ask; the session is the chat's | yes (M1) |
 | `tongs probe --endpoint URL [--model M] [--reuse]` | the EngineId and each fact with its source; `--reuse` sends a base, its exact repeat and extensions that diverge at set depths, counted with `render_probe` where served | no (M1) |
-| `tongs chat [--session ID]`; `tongs sessions [list]` | a chat with slash commands (built: `/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/quit`, in `docs/commands.md`; named here and not built: `/branch`, `/switch`); journals read without their lock | yes (M1) |
+| `tongs chat [--session ID]`; `tongs sessions [list]` | a chat with slash commands (built: `/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/memory`, `/quit`, in `docs/commands.md`; named here and not built: `/branch`, `/switch`); journals read without their lock | yes (M1) |
 | `tongs sessions show ID`, `tongs sessions tree ID` | one session's entries, its tree | no |
+| `tongs memory [--edit [--user]] [--work DIR]` | the notes files earlier sessions saved, their paths and lines; `--edit` opens one in `$VISUAL` or `$EDITOR` (§7.7) | yes (spec tongs152) |
 | `tongs config [--init]` | the config file and the settings it gives (`docs/commands.md`, `README.md`) | yes (added after the first design) |
 | `tongs job classify --labels A,B,X --items DIR`; `tongs acp` | a job (§10); the ACP agent on stdio | no (M3; M2b) |
 

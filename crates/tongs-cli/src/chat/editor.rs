@@ -220,9 +220,20 @@ impl Editor {
     ///
     /// [`Edited::Kept`] with the words: no editor is set, or the variable that is cannot be read as a command line.
     pub(crate) fn line(&self) -> Result<&CommandLine, Edited> {
+        self.command()
+            .map_err(|Refusal { reason, next_step }| Edited::Kept { reason, next_step })
+    }
+
+    /// The command line to run, or the words of the refusal: why there is none, and how to set one. The chat keeps its
+    /// composer on a refusal; `tongs memory --edit` ends with it.
+    ///
+    /// # Errors
+    ///
+    /// A [`Refusal`]: no editor is set, or the variable that is cannot be read as a command line.
+    pub(crate) fn command(&self) -> Result<&CommandLine, Refusal> {
         match self {
             Editor::Set(_, line) => Ok(line),
-            Editor::Unset => Err(kept(
+            Editor::Unset => Err(Refusal::of(
                 "no_editor: neither VISUAL nor EDITOR is set",
                 "set one to your editor's command (EDITOR=nano, or VISUAL='code --wait') and start tongs again",
             )),
@@ -231,7 +242,7 @@ impl Editor {
                     Unusable::NotText => "its value is not text".to_owned(),
                     Unusable::Unclosed(unclosed) => unclosed.to_string(),
                 };
-                Err(kept(
+                Err(Refusal::of(
                     &format!(
                         "editor_unusable: {} cannot be read as a command: {what}",
                         variable.name()
@@ -242,6 +253,25 @@ impl Editor {
                     ),
                 ))
             }
+        }
+    }
+}
+
+/// The words of a refusal to run an editor: what is wrong, by name, and what the person can do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    /// What is wrong, by name.
+    pub(crate) reason: String,
+    /// What the person can do about it.
+    pub(crate) next_step: String,
+}
+
+impl Refusal {
+    /// The refusal with these words.
+    fn of(reason: &str, next_step: &str) -> Self {
+        Self {
+            reason: reason.to_owned(),
+            next_step: next_step.to_owned(),
         }
     }
 }

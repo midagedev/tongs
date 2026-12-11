@@ -410,6 +410,10 @@ pub enum NoteKind {
     /// Where the session works and when its first run began: the work folder, the system, the shell, the date in UTC and
     /// whether the folder is in a git repository. Once per session, before its first user message.
     Place,
+    /// What earlier sessions saved in the notes files (design §7.7): the person's notes for every folder and the notes of
+    /// this work folder, once per session, after the place note and before its first user message, and only when a file
+    /// holds a line.
+    Memory,
     /// The run has nobody to answer or approve (`tongs run`). Written when the last attended or unattended note the
     /// model is told of is not this one.
     Unattended,
@@ -421,13 +425,20 @@ pub enum NoteKind {
 
 impl NoteKind {
     /// Every kind, in the order a run writes them.
-    pub const ALL: [Self; 4] = [Self::Place, Self::Unattended, Self::Attended, Self::Limit];
+    pub const ALL: [Self; 5] = [
+        Self::Place,
+        Self::Memory,
+        Self::Unattended,
+        Self::Attended,
+        Self::Limit,
+    ];
 
     /// The name the entry's `note` field and an event's carry.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Place => "place",
+            Self::Memory => "memory",
             Self::Unattended => "unattended",
             Self::Attended => "attended",
             Self::Limit => "limit",
@@ -436,12 +447,12 @@ impl NoteKind {
 }
 
 impl NoteKind {
-    /// Whether the note is written before a prompt and belongs to the turn that prompt opens (`place`, `unattended`,
-    /// `attended`), as against one written in the middle of a turn (`limit`).
+    /// Whether the note is written before a prompt and belongs to the turn that prompt opens (`place`, `memory`,
+    /// `unattended`, `attended`), as against one written in the middle of a turn (`limit`).
     #[must_use]
     pub const fn precedes_prompt(self) -> bool {
         match self {
-            Self::Place | Self::Unattended | Self::Attended => true,
+            Self::Place | Self::Memory | Self::Unattended | Self::Attended => true,
             Self::Limit => false,
         }
     }

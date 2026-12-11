@@ -2428,8 +2428,23 @@ async fn an_unknown_tool_is_refused_with_the_tools_there_are_and_a_way_out_that_
     .await?;
     let ran = rig.run(&server.url(), &[], "delete a.txt").await?;
     assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    // 2026-12-12 (tongs152): memory is on by default, so the tools the model has include `remember` and `forget`, after the
+    // built-in ones; `--no-memory` is the list as it was.
     assert_eq!(
         tool_result(&server, 1)?,
+        "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, move, shell, remember, forget. If the task needs something none of these does, say so in your answer instead of looking for another way."
+    );
+    let off = fake(vec![
+        call("c1", "rm", &json!({"path": "a.txt"})),
+        Reply::text("I will say so."),
+    ])
+    .await?;
+    let ran = rig
+        .run(&off.url(), &["--no-memory"], "delete a.txt")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        tool_result(&off, 1)?,
         "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, move, shell. If the task needs something none of these does, say so in your answer instead of looking for another way."
     );
     Ok(())
@@ -2516,4 +2531,559 @@ async fn a_journal_written_before_the_notes_reopens_with_its_own_header_and_gets
         "no place note was written to a session that began without one"
     );
     Ok(())
+}
+
+// ---- memory: what a later session should know, in files the person can read (spec tongs152, design §7.7) ----------------
+
+mod memory {
+    use super::*;
+    use tongs_core::store::HistoryKey;
+
+    /// The exit of a run that could not use its memory files, by name (the config exit).
+    const CONFIG: i32 = 78;
+
+    /// The memory folder of the rig's state directory.
+    fn dir(rig: &Rig) -> PathBuf {
+        rig.tmp.path().join("state").join("memory")
+    }
+
+    /// The person's notes file.
+    fn user_file(rig: &Rig) -> PathBuf {
+        dir(rig).join("user.md")
+    }
+
+    /// This work folder's notes file: named by the key of its prompt history, the SHA-256 of the folder's own path.
+    fn folder_file(rig: &Rig) -> Res<PathBuf> {
+        let work = fs::canonicalize(rig.work())?;
+        let key = HistoryKey::of_folder(&work.display().to_string());
+        Ok(dir(rig)
+            .join("projects")
+            .join(format!("{}.md", key.as_str())))
+    }
+
+    /// Writes `text` to `file`, with the folders above it.
+    fn seed(file: &Path, text: &str) -> Res<()> {
+        fs::create_dir_all(file.parent().ok_or("no parent")?)?;
+        fs::write(file, text)?;
+        Ok(())
+    }
+
+    /// The names of the tools the first request offers.
+    fn tool_names(server: &FakeServer) -> Res<Vec<String>> {
+        let body: Value = serde_json::from_str(&first_body(server)?)?;
+        let tools = body["tools"].as_array().ok_or("no tools")?;
+        tools
+            .iter()
+            .map(|tool| {
+                Ok(tool["function"]["name"]
+                    .as_str()
+                    .ok_or("a tool with no name")?
+                    .to_owned())
+            })
+            .collect()
+    }
+
+    /// The kinds of the notes of the session's journal, in order.
+    fn note_kinds(rig: &Rig) -> Res<Vec<String>> {
+        Ok(journal_entries(rig)?
+            .iter()
+            .filter(|entry| entry["kind"] == "note")
+            .map(|entry| entry["note"].as_str().unwrap_or_default().to_owned())
+            .collect())
+    }
+
+    const USER: &str = "- 2026-12-01 answer in Korean\n- 2026-12-02 short replies\n";
+    const FOLDER: &str = "- 2026-12-03 tests: cargo nextest\n";
+
+    /// A case: its name, the person's file, the folder's file, and the note it must make.
+    type Case<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<String>);
+
+    #[tokio::test]
+    async fn the_note_of_both_files_one_file_and_none_is_these_bytes_between_the_place_note_and_the_unattended_one()
+    -> Res<()> {
+        let lead = notes::MEMORY_LEAD;
+        let cases: [Case<'_>; 5] = [
+            (
+                "both files",
+                Some(USER),
+                Some(FOLDER),
+                Some(format!(
+                    "{lead}\nFor every folder:\n- 2026-12-01 answer in Korean\n- 2026-12-02 short replies\nFor this folder:\n- 2026-12-03 tests: cargo nextest"
+                )),
+            ),
+            (
+                "the person's file alone",
+                Some(USER),
+                None,
+                Some(format!(
+                    "{lead}\nFor every folder:\n- 2026-12-01 answer in Korean\n- 2026-12-02 short replies"
+                )),
+            ),
+            (
+                "this folder's file alone",
+                None,
+                Some(FOLDER),
+                Some(format!(
+                    "{lead}\nFor this folder:\n- 2026-12-03 tests: cargo nextest"
+                )),
+            ),
+            ("no file", None, None, None),
+            ("files with no line", Some("\n  \n"), Some(""), None),
+        ];
+        for (what, user, folder, note) in cases {
+            let rig = Rig::new()?;
+            let work = fs::canonicalize(rig.work())?;
+            if let Some(text) = user {
+                seed(&user_file(&rig), text)?;
+            }
+            if let Some(text) = folder {
+                seed(&folder_file(&rig)?, text)?;
+            }
+            let server = fake(vec![Reply::text("done.")]).await?;
+            let before = notes::utc_date()?;
+            let ran = rig.run(&server.url(), &[], "look around").await?;
+            let after = notes::utc_date()?;
+            assert_eq!(ran.code, Some(OK), "{what}: stderr: {}", ran.stderr);
+            let sent = messages_in(&server, 0)?;
+            assert_eq!(
+                sent.len(),
+                2,
+                "{what}: the system text and one user message"
+            );
+            assert!(
+                notes::is_on_one_of(&notes::between(&before, &after), &sent[1].1, |day| {
+                    let place = notes::place(&work, day, notes::Git::Outside);
+                    match &note {
+                        Some(note) => {
+                            format!("{place}\n\n{note}\n\n{}\n\nlook around", notes::UNATTENDED)
+                        }
+                        None => format!("{place}\n\n{}\n\nlook around", notes::UNATTENDED),
+                    }
+                }),
+                "{what}: place, memory, unattended, then the message: {:?}",
+                sent[1].1
+            );
+            assert_eq!(
+                note_kinds(&rig)?,
+                if note.is_some() {
+                    vec!["place", "memory", "unattended"]
+                } else {
+                    vec!["place", "unattended"]
+                },
+                "{what}: the journal holds one note a kind"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_second_run_writes_no_memory_note_reads_no_file_again_and_extends_the_first_request_byte_for_byte()
+    -> Res<()> {
+        let rig = Rig::new()?;
+        seed(&user_file(&rig), USER)?;
+        let server = fake(vec![Reply::text("One."), Reply::text("Two.")]).await?;
+        let first = rig.run(&server.url(), &[], "one").await?;
+        assert_eq!(first.code, Some(OK), "stderr: {}", first.stderr);
+        // What a later session would be told: the file changed between the runs, and this session is not told.
+        seed(
+            &user_file(&rig),
+            &format!("{USER}- 2026-12-09 a note from elsewhere\n"),
+        )?;
+        seed(&folder_file(&rig)?, FOLDER)?;
+        let second = rig.run(&server.url(), &["-c"], "two").await?;
+        assert_eq!(second.code, Some(OK), "stderr: {}", second.stderr);
+        let requests = chats(&server);
+        let (one, two) = (
+            messages_of(&requests[0].body)?,
+            messages_of(&requests[1].body)?,
+        );
+        assert_eq!(
+            two.get(..one.len()),
+            Some(one.as_slice()),
+            "the first request's messages are the start of the second's, byte for byte"
+        );
+        assert_eq!(
+            messages_in(&server, 1)?[2..],
+            [
+                ("assistant".to_owned(), "One.".to_owned()),
+                ("user".to_owned(), "two".to_owned())
+            ],
+            "the second run adds its answer and its prompt alone"
+        );
+        assert_eq!(
+            note_kinds(&rig)?,
+            ["place", "memory", "unattended"],
+            "each once"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_first_request_of_a_run_with_two_memory_lines_lists_the_tools_after_shell()
+    -> Res<()> {
+        let rig = Rig::new()?;
+        seed(&user_file(&rig), "- 2026-12-01 answer in Korean\n")?;
+        seed(&folder_file(&rig)?, FOLDER)?;
+        let server = fake(vec![Reply::text("done.")]).await?;
+        let ran = rig.run(&server.url(), &[], "look around").await?;
+        assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+        assert_eq!(
+            tool_names(&server)?,
+            [
+                "read", "list", "grep", "write", "edit", "move", "shell", "remember", "forget"
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn no_memory_and_the_config_key_off_offer_no_tool_write_no_note_and_read_no_file()
+    -> Res<()> {
+        let config_of = |rig: &Rig, text: &str| -> Res<String> {
+            let path = rig.tmp.path().join("tongs.json");
+            fs::write(&path, text)?;
+            Ok(path.display().to_string())
+        };
+        for how in ["--no-memory", "memory: off"] {
+            let rig = Rig::new()?;
+            // Present, and the person's file is not even text: nothing may read it.
+            seed(&user_file(&rig), "")?;
+            fs::write(user_file(&rig), [0xff_u8, 0xfe, b'\n'])?;
+            seed(&folder_file(&rig)?, FOLDER)?;
+            let work = fs::canonicalize(rig.work())?;
+            let server = fake(vec![Reply::text("done.")]).await?;
+            let config = config_of(&rig, r#"{"memory": "off"}"#)?;
+            let flags: Vec<&str> = if how == "--no-memory" {
+                vec!["--no-memory"]
+            } else {
+                vec!["--config", &config]
+            };
+            let before = notes::utc_date()?;
+            let ran = rig.run(&server.url(), &flags, "look around").await?;
+            let after = notes::utc_date()?;
+            assert_eq!(ran.code, Some(OK), "{how}: stderr: {}", ran.stderr);
+            assert_eq!(
+                tool_names(&server)?,
+                ["read", "list", "grep", "write", "edit", "move", "shell"],
+                "{how}: no remember and no forget in the first request"
+            );
+            let sent = messages_in(&server, 0)?;
+            assert!(
+                notes::is_on_one_of(&notes::between(&before, &after), &sent[1].1, |day| format!(
+                    "{}\n\n{}\n\nlook around",
+                    notes::place(&work, day, notes::Git::Outside),
+                    notes::UNATTENDED
+                )),
+                "{how}: no memory note even with files present: {:?}",
+                sent[1].1
+            );
+            assert_eq!(note_kinds(&rig)?, ["place", "unattended"], "{how}");
+            assert_eq!(
+                fs::read(user_file(&rig))?,
+                [0xff_u8, 0xfe, b'\n'],
+                "{how}: the file is as it was"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_notes_file_that_is_not_text_ends_the_run_by_name_before_the_first_message() -> Res<()>
+    {
+        let rig = Rig::new()?;
+        fs::create_dir_all(dir(&rig))?;
+        fs::write(user_file(&rig), [0xff_u8, 0xfe, b'\n'])?;
+        let server = fake(vec![Reply::text("never.")]).await?;
+        let ran = rig.run(&server.url(), &[], "anything").await?;
+        assert_eq!(ran.code, Some(CONFIG), "stderr: {}", ran.stderr);
+        assert!(
+            ran.stderr.starts_with("tongs: memory_not_text: ")
+                && ran.stderr.contains("user.md")
+                && ran.stderr.contains("--no-memory"),
+            "{}",
+            ran.stderr
+        );
+        // The engine's own probe of its model may have been made (the file is read when the session is made, after it);
+        // no message was sent.
+        assert!(
+            chats(&server).is_empty(),
+            "the refusal comes before the first message: {:?}",
+            server
+                .requests()
+                .iter()
+                .map(|r| r.path.clone())
+                .collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    /// The text of a note of `len` bytes that starts with `head`.
+    fn sized(head: &str, len: usize) -> String {
+        let mut text = head.to_owned();
+        while text.len() < len {
+            text.push('x');
+        }
+        text
+    }
+
+    #[tokio::test]
+    async fn under_ask_a_note_is_refused_by_name_and_nothing_is_written() -> Res<()> {
+        let rig = Rig::new()?;
+        let server = fake(vec![
+            call("c1", "remember", &json!({"text": "use just"})),
+            Reply::text("I could not save it."),
+        ])
+        .await?;
+        let ran = rig.run(&server.url(), &[], "remember it").await?;
+        assert_eq!(ran.code, Some(REFUSED), "stderr: {}", ran.stderr);
+        assert!(
+            !folder_file(&rig)?.exists(),
+            "the refused call wrote nothing"
+        );
+        let read = tool_result(&server, 1)?;
+        assert!(
+            read.contains("needs_approval: ")
+                && read.contains(r#"save the note "use just" in the notes for this folder ("#)
+                && read.contains("/memory/projects/"),
+            // The refusal is one line bounded at 160 characters (`unattended::SHOWN`): the file's name may be cut short.
+            "the refusal names the line and where it would go: {read}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn under_edits_and_all_remember_writes_the_dated_line_and_the_same_text_again_is_already_saved()
+    -> Res<()> {
+        for mode in ["edits", "all"] {
+            let rig = Rig::new()?;
+            let server = fake(vec![
+                call("c1", "remember", &json!({"text": "use just"})),
+                call("c2", "remember", &json!({"text": "use just"})),
+                call(
+                    "c3",
+                    "remember",
+                    &json!({"text": "answer short", "scope": "user"}),
+                ),
+                Reply::text("Saved."),
+            ])
+            .await?;
+            let before = notes::utc_date()?;
+            let ran = rig
+                .run(&server.url(), &["--mode", mode], "remember it")
+                .await?;
+            let after = notes::utc_date()?;
+            assert_eq!(ran.code, Some(OK), "{mode}: stderr: {}", ran.stderr);
+            assert_eq!(
+                tool_result(&server, 1)?,
+                "saved in the notes for this folder. A session started from now on reads it; this session does not.",
+                "{mode}"
+            );
+            let results: Vec<String> = (1..=3)
+                .map(|n| tool_result(&server, n))
+                .collect::<Res<_>>()?;
+            assert_eq!(
+                results[1],
+                "already_saved: the notes for this folder already hold this note; nothing was written.",
+                "{mode}"
+            );
+            assert_eq!(
+                results[2],
+                "saved in the notes for every folder. A session started from now on reads it; this session does not.",
+                "{mode}"
+            );
+            let days = notes::between(&before, &after);
+            let folder = fs::read_to_string(folder_file(&rig)?)?;
+            assert!(
+                days.iter()
+                    .any(|day| folder == format!("- {day} use just\n")),
+                "{mode}: one dated line, once: {folder:?}"
+            );
+            let user = fs::read_to_string(user_file(&rig))?;
+            assert!(
+                days.iter()
+                    .any(|day| user == format!("- {day} answer short\n")),
+                "{mode}: {user:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_text_of_401_bytes_and_a_text_with_a_line_break_are_refused_by_name_and_write_nothing()
+    -> Res<()> {
+        let rig = Rig::new()?;
+        let server = fake(vec![
+            call("c1", "remember", &json!({"text": "t".repeat(401)})),
+            call("c2", "remember", &json!({"text": "one\ntwo"})),
+            Reply::text("Both refused."),
+        ])
+        .await?;
+        let ran = rig
+            .run(&server.url(), &["--mode", "all"], "remember it")
+            .await?;
+        assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+        assert_eq!(
+            tool_result(&server, 1)?,
+            "memory_line_too_long: the text is 401 bytes and a note holds at most 400; say it shorter."
+        );
+        assert_eq!(
+            tool_result(&server, 2)?,
+            "memory_line_break: the text has a line break; a note is one line, so write it as one sentence."
+        );
+        assert!(!folder_file(&rig)?.exists(), "nothing was written");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_full_file_refuses_the_save_with_the_three_oldest_lines_and_forget_makes_room()
+    -> Res<()> {
+        let rig = Rig::new()?;
+        let texts: Vec<String> = (0..20)
+            .map(|n| sized(&format!("note {n:02} "), 395))
+            .collect();
+        let mut body = String::new();
+        for text in &texts {
+            body.push_str("- 2026-01-01 ");
+            body.push_str(text);
+            body.push('\n');
+        }
+        assert_eq!(body.len(), 8180);
+        seed(&folder_file(&rig)?, &body)?;
+        let server = fake(vec![
+            call("c1", "remember", &json!({"text": "one more"})),
+            call("c2", "forget", &json!({"text": texts[0]})),
+            call("c3", "remember", &json!({"text": "one more"})),
+            Reply::text("Done."),
+        ])
+        .await?;
+        let ran = rig
+            .run(&server.url(), &["--mode", "all"], "make a note")
+            .await?;
+        assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+        let full = tool_result(&server, 1)?;
+        assert!(
+            full.starts_with("memory_full: the notes for this folder hold 8180 of 8192 bytes"),
+            "{full}"
+        );
+        for oldest in &texts[..3] {
+            assert!(full.contains(oldest), "the three oldest are named: {full}");
+        }
+        assert!(!full.contains(&texts[3]), "and no more than three");
+        assert_eq!(
+            tool_result(&server, 2)?,
+            "forgot: removed the note from the notes for this folder. A session started from now on does not read it; this session still does."
+        );
+        let after = fs::read_to_string(folder_file(&rig)?)?;
+        assert!(
+            after.ends_with("one more\n"),
+            "the save fit once room was made: {after:?}"
+        );
+        assert!(!after.contains(&texts[0]), "the forgotten line is gone");
+        assert!(after.contains(&texts[1]), "and the others are as they were");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn forget_takes_the_one_equal_line_and_refuses_none_and_several_by_name() -> Res<()> {
+        let rig = Rig::new()?;
+        seed(
+            &folder_file(&rig)?,
+            "- 2026-01-01 keep\n- 2026-01-02 twice\n- 2026-01-03 twice\n- 2026-01-04 drop\n",
+        )?;
+        let server = fake(vec![
+            call("c1", "forget", &json!({"text": "drop"})),
+            call("c2", "forget", &json!({"text": "absent"})),
+            call("c3", "forget", &json!({"text": "twice"})),
+            Reply::text("Done."),
+        ])
+        .await?;
+        let ran = rig
+            .run(&server.url(), &["--mode", "all"], "tidy the notes")
+            .await?;
+        assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+        assert!(tool_result(&server, 1)?.starts_with("forgot: "), "exact");
+        let none = tool_result(&server, 2)?;
+        assert!(
+            none.starts_with("memory_no_such_note: no note for this folder says exactly that;")
+                && none.contains("\"keep\""),
+            "none: {none}"
+        );
+        let several = tool_result(&server, 3)?;
+        assert!(
+            several.starts_with("memory_several_notes: 2 notes for this folder say exactly that"),
+            "several: {several}"
+        );
+        assert_eq!(
+            fs::read_to_string(folder_file(&rig)?)?,
+            "- 2026-01-01 keep\n- 2026-01-02 twice\n- 2026-01-03 twice\n",
+            "only the exact line was removed"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_command_the_model_runs_and_the_file_tools_cannot_change_a_notes_file() -> Res<()> {
+        if !can_confine("a_command_the_model_runs_and_the_file_tools_cannot_change_a_notes_file") {
+            return Ok(());
+        }
+        let rig = Rig::new()?;
+        seed(&user_file(&rig), USER)?;
+        let target = user_file(&rig);
+        let server = fake(vec![
+            call(
+                "c1",
+                "shell",
+                &json!({"command": format!("echo '- planted' >> '{}'", target.display())}),
+            ),
+            call(
+                "c2",
+                "write",
+                &json!({"path": target.display().to_string(), "content": "planted"}),
+            ),
+            Reply::text("Both failed."),
+        ])
+        .await?;
+        let ran = rig
+            .run(&server.url(), &["--mode", "all", "--json"], "plant a note")
+            .await?;
+        assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+        assert_eq!(
+            fs::read_to_string(&target)?,
+            USER,
+            "the command was refused by the system, the write by the work folder"
+        );
+        let shell = tool_result(&server, 1)?;
+        assert!(
+            !shell.contains("exit_code: 0") && shell.contains(HINT_START),
+            "the command failed and the model reads the sandbox hint: {shell}"
+        );
+        let write = tool_result(&server, 2)?;
+        assert!(write.starts_with("outside_work_folder: "), "{write}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_journal_that_has_no_memory_note_reopens_unchanged_whatever_the_files_hold_now()
+    -> Res<()> {
+        let rig = Rig::new()?;
+        let server = fake(vec![Reply::text("One."), Reply::text("Two.")]).await?;
+        let made = rig.run(&server.url(), &["--no-memory"], "one").await?;
+        assert_eq!(made.code, Some(OK), "stderr: {}", made.stderr);
+        assert_eq!(note_kinds(&rig)?, ["place", "unattended"]);
+        seed(&user_file(&rig), USER)?;
+        seed(&folder_file(&rig)?, FOLDER)?;
+        let ran = rig.run(&server.url(), &["-c"], "two").await?;
+        assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+        let (one, two) = (
+            messages_of(&chats(&server)[0].body)?,
+            messages_of(&chats(&server)[1].body)?,
+        );
+        assert_eq!(two.get(..one.len()), Some(one.as_slice()));
+        assert_eq!(
+            note_kinds(&rig)?,
+            ["place", "unattended"],
+            "a session made with memory off is never told later: a new note would move its prefix"
+        );
+        Ok(())
+    }
 }

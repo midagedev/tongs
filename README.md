@@ -219,6 +219,7 @@ says; tongs does not start or stop one.
   | `/model [NAME]` | the model and engine in use; a name switches to another engine of the config |
   | `/mode [NAME]` | how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles) |
   | `/mcp` | the MCP servers of the config file and how each started |
+  | `/memory` | the notes earlier sessions saved, and the files they are in |
   | `/quit` | leave the chat (Ctrl-D) |
 
 - **Compaction and the context meter.** The status line shows the prompt the server counted for the last request
@@ -399,10 +400,39 @@ model what is true only now. In a folder with no `AGENTS.md`, that text is all t
   of the run that wrote it, never refreshed) and whether the folder is in a git repository. The `unattended` note at the
   start of a `tongs run` whose session's last attention note is not `unattended`: nobody can answer, decide and say what
   you assumed. The `attended` note at the start of a chat run when the last one was `unattended`: a person is back. The
+  `memory` note, after the place note and before the unattended one, when a notes file holds a line (see "Memory"). The
   `limit` note at the last turn. The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
   with the kind, the entry and the text. A session opened again keeps its header and gets no place note it did not have.
   A `tongs` older than this reads a journal with notes as an entry of a kind it does not know and refuses it by name,
   asking for an upgrade.
+
+## Memory
+
+What a later session should know, in two plain text files you own. A new session in a folder starts knowing them, so
+you do not say again that the tests run with `just test`, or that replies are to be short.
+
+- **The files.** `STATE/memory/user.md` holds notes for every folder, and `STATE/memory/projects/KEY.md` the notes of
+  one work folder (`KEY` is the one that names the folder's prompt history). A note is one line, `- YYYY-MM-DD text`;
+  you may write, change and delete lines by hand, with any editor (`tongs memory --edit`, or `--edit --user`, opens
+  one in `$VISUAL` or `$EDITOR`). A file that is not there holds no notes. The files are as private as the journals.
+- **What a session is told.** When a session is created, and only then, one note before its first message holds the
+  lines of both files, under `For every folder:` and `For this folder:`, with a first sentence that says they may be out
+  of date. No line, no note. It is read once, so what a session saves is seen from the next session on, and the prefix
+  a server has cached never moves; a session you reopen keeps the note it had, or none.
+- **What the model can do.** `remember` adds one line (`scope` `folder`, the default, or `user`), dated with today's
+  date in UTC; `forget` removes the one line that says exactly that. The same text again is `already_saved` and writes
+  nothing. Both are writes for the modes: `ask` shows a card with the line and the file and waits, `edits` and `all`
+  let them through, `plan` refuses. In `tongs run PROMPT` a call that would ask is refused by name, as any write is.
+- **The bounds.** A line is at most 400 bytes and one line (a line break is refused by name), and a file at most
+  8192 bytes (`memory_full`, naming the three oldest lines: nothing is cut for you). A file over the bound, or one that
+  is not UTF-8, is refused by name when a session starts, with the way out; `tongs memory --edit` fixes it.
+- **Seeing it.** `tongs memory` prints both files' paths and lines, `no notes` where there are none; `/memory` in a chat
+  shows the same in the transcript.
+- **Off.** `"memory": "off"` in the config file, or `--no-memory` on `tongs chat` and `tongs run PROMPT`: no note, no
+  `remember` or `forget`, and no notes file read or written.
+- **Who can write them.** The model's commands cannot: the state directory is one of the places the sandbox keeps a
+  command out of, and the file tools reach only the work folder. A line is only text the model reads: tongs
+  runs nothing from it. Your own `!` commands and your editor are yours.
 
 ## Commands and flags
 
@@ -416,6 +446,7 @@ argument or after `=`.
 | `tongs chat` | a terminal chat with tools in a work folder |
 | `tongs run` | one task with the chat's tools and nobody to ask (`PROMPT`); or a script, or one prompt with no tools, with an outcome line per model turn (`--script`, `-p`) |
 | `tongs sessions` | the sessions in the state directory, one line each (`tongs sessions list` is the same) |
+| `tongs memory` | the notes earlier sessions saved: where the two files are and what they hold; `--edit` opens one in your editor |
 | `tongs config` | the config file and the settings it gives; `--init` writes a starter file |
 | `tongs --help` | the help text (`-h` and `tongs help` print it too) |
 | `tongs --version` | the version (`-V`) |
@@ -439,6 +470,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--work DIR` | the folder the tools may read and change; default the current directory |
 | `--no-tools` | no tools: the model only talks, and no MCP server starts |
 | `--no-mcp` | start none of the config file's MCP servers |
+| `--no-memory` | tell a new session none of the notes earlier sessions saved, give the model no `remember` or `forget`, and read and write no notes file |
 | `--allow-all` | let `/mode all` be chosen in this chat |
 | `--no-project-file` | do not read `AGENTS.md` into a new session |
 | `--system SETTING` | the system text of a new session: `default`, `none` or the path of a text file that replaces the default text |
@@ -481,6 +513,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `-c, --continue` | with a PROMPT: go on in the session of this folder used last |
 | `--no-tools` | with a PROMPT: no tools, so the model only talks and no MCP server starts; not with `--mode` |
 | `--no-mcp` | with a PROMPT: start none of the config file's MCP servers |
+| `--no-memory` | with a PROMPT: as `tongs chat --no-memory` |
 | `--sandbox NAME` | with a PROMPT: `work-folder` or `off`, as `tongs chat --sandbox`; `work-folder` asked for by name where this machine cannot enforce it ends the run before its first request (exit 78) |
 | `-h, --help` | the help text |
 
@@ -489,6 +522,16 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | flag | what it does |
 |---|---|
 | `--state-dir DIR` | where the journals are kept |
+| `-h, --help` | the help text |
+
+### `tongs memory`
+
+| flag | what it does |
+|---|---|
+| `--edit` | open the notes file of this folder in `$VISUAL` or `$EDITOR`, whichever is set first; nothing is printed |
+| `--user` | with `--edit`: the notes file for every folder |
+| `--work DIR` | the folder whose notes are shown; default the current directory |
+| `--state-dir DIR` | where the notes files are kept (in `memory/` below it) |
 | `-h, --help` | the help text |
 
 ### `tongs config`
@@ -563,6 +606,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `sandbox` | `work-folder` or `off`: whether a command the model runs may write only in the work folder and a temp folder (`tongs chat` and `tongs run PROMPT`; `--sandbox` wins) |
 | `notify` | `bell` (the default), `osc9` or `off`: how the chat calls you back to a window you left |
 | `history` | `on` (the default) or `off`: whether the chat keeps the prompts you send |
+| `memory` | `on` (the default) or `off`: whether a new session is told the notes earlier sessions saved and the model can save and remove notes (`tongs chat` and `tongs run PROMPT`; `--no-memory` wins) |
 
 ### Keys of an engine
 
@@ -596,6 +640,9 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 - **`history`** is `on` (the default) or `off`: whether `tongs chat` keeps the prompts you send, in plain text, in a
   history file of the folder under the state directory and reads them back in the next chat of the folder. Another word
   is refused by key path. `tongs config` prints the value as `history`.
+- **`memory`** is `on` (the default) or `off`: `off` is `--no-memory` for every command: no note, no `remember` or
+  `forget` tool, and no notes file read or written. Another word is refused by key path. `tongs config` prints the
+  value as `memory`. See "Memory" above.
 - **`notify`** is `bell` (the default), `osc9` or `off`: how `tongs chat` calls you back to a window you left. `osc9`
   writes `ESC ] 9 ; <text> BEL` with the fixed text `tongs: turn ended` or `tongs: approval needed`, for terminals
   that show it as a desktop notification; tongs does not detect the terminal. Another word is refused by key path.
@@ -662,6 +709,8 @@ empty or not an absolute path is skipped).
 STATE/sessions/ID/journal.jsonl   the session: one JSON object a line, only ever appended to
 STATE/sessions/ID/lock            held while a chat or a run has the session open
 STATE/sessions/history/           the prompt history, a file for each work folder
+STATE/memory/user.md              the notes for every folder (plain text, yours to edit)
+STATE/memory/projects/KEY.md      the notes of one work folder; KEY names the folder as its prompt history's does
 STATE/tmp/                        the files of your editor while Ctrl-G or /edit has it
 ```
 
@@ -673,7 +722,7 @@ STATE/tmp/                        the files of your editor while Ctrl-G or /edit
 - `tongs sessions` prints one line for each session, in the order they were made: `ID LAST-ACTIVITY (UTC) TURNS HEADS
   LAST-VERDICT FOLDER TITLE`. A journal that cannot be read is listed with the reason.
 - The journals hold every message, every file the model read and the output of every command, as plain text; so does
-  the history. `SECURITY.md` says who can read them and what that means.
+  the history, and so do the notes files. `SECURITY.md` says who can read them and what that means.
 
 ## What does not exist yet
 

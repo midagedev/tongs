@@ -5,6 +5,7 @@
 //! - [`json`]: JSON text read to a value, refusing a key given twice (pure).
 //! - [`mod@file`]: the value walked into typed settings; every refusal names its key (pure).
 //! - [`history`]: the `history` setting, on or off.
+//! - [`memory`]: the `memory` setting, on or off.
 //! - [`load`]: the file read from disk, and `--init`'s starter written.
 //! - [`percent`]: the share of the context window at which the chat compacts, checked in one place (pure).
 //! - [`resolve`]: the one rule that combines flags, environment and the chosen engine (pure).
@@ -17,6 +18,7 @@ mod file;
 mod history;
 mod json;
 mod load;
+mod memory;
 mod path;
 mod percent;
 mod resolve;
@@ -30,6 +32,7 @@ pub(crate) use command::{LINES, show};
 pub(crate) use error::Error;
 pub(crate) use file::{CompactAt, ENGINE, MCP_SERVER, McpServer, PERMISSIONS, Shape, TOP};
 pub(crate) use history::History;
+pub(crate) use memory::Memory;
 pub(crate) use percent::Percent;
 pub(crate) use resolve::{ENDPOINT_VAR, Flags, MOTION_WORDS, Origin, Resolved, Setting};
 // Only the tests of other modules name a variable; the code reads one off an `Origin`.

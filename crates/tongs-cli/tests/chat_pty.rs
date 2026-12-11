@@ -7479,3 +7479,162 @@ fn a_chat_goes_on_in_a_session_left_on_an_address_silently_at_the_same_engine_an
     assert!(chat.text().contains("no_endpoint"), "{}", chat.text());
     Ok(())
 }
+
+// ---- memory (spec tongs152, design §7.7) ---------------------------------------------------------------------------
+
+/// The person's notes file of a chat started under `dir`.
+fn notes_of_the_person(dir: &Path) -> PathBuf {
+    dir.join("state").join("memory").join("user.md")
+}
+
+#[test]
+fn slash_memory_lists_the_files_and_a_chat_started_with_no_memory_says_it_is_off() -> Res<()> {
+    let dir = Tmp::new("memory-list")?;
+    fs::create_dir_all(dir.0.join("work"))?;
+    fs::create_dir_all(dir.0.join("state").join("memory"))?;
+    fs::write(
+        notes_of_the_person(&dir.0),
+        "- 2026-12-01 answer in Korean\n",
+    )?;
+    let (_runtime, server) = fake(vec![Reply::text("never")])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    chat.command("/memory")?;
+    chat.expect("notes for every folder:")?;
+    chat.expect("- 2026-12-01 answer in Korean")?;
+    chat.expect("notes for this folder:")?;
+    chat.expect("no notes")?;
+    assert!(
+        chat_requests(&server).is_empty(),
+        "a command is not a message: no chat request reached the engine"
+    );
+    quit(&mut chat)?;
+    drop(chat);
+    // Started with --no-memory the same file is not read, and the command says why.
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-memory"],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.command("/memory")?;
+    chat.expect("memory is off")?;
+    assert!(
+        !chat.text().contains("answer in Korean"),
+        "an off chat reads no file:\n{}",
+        chat.text()
+    );
+    quit(&mut chat)?;
+    Ok(())
+}
+
+#[test]
+fn the_first_message_of_a_chat_carries_the_note_and_the_tools_and_no_memory_carries_neither()
+-> Res<()> {
+    let dir = Tmp::new("memory-note")?;
+    fs::create_dir_all(dir.0.join("work"))?;
+    fs::create_dir_all(dir.0.join("state").join("memory"))?;
+    fs::write(
+        notes_of_the_person(&dir.0),
+        "- 2026-12-01 answer in Korean\n",
+    )?;
+    let (_runtime, server) = fake(vec![Reply::text("One."), Reply::text("Two.")])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    chat.keys(b"hello\r")?;
+    chat.expect("One.")?;
+    chat.turn_over()?;
+    quit(&mut chat)?;
+    drop(chat);
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-memory", "--new"],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.keys(b"hello\r")?;
+    chat.expect("Two.")?;
+    chat.turn_over()?;
+    quit(&mut chat)?;
+    let sent = bodies(&server);
+    let [with, without] = sent.as_slice() else {
+        return Err(format!("two requests were made, not {}", sent.len()).into());
+    };
+    assert!(
+        with.contains("notes saved by earlier sessions")
+            && with.contains("- 2026-12-01 answer in Korean")
+            && with.contains(r#""name":"remember""#)
+            && with.contains(r#""name":"forget""#),
+        "memory on: the note and both tools are in the first request: {with}"
+    );
+    assert!(
+        !without.contains("notes saved by earlier sessions")
+            && !without.contains("answer in Korean")
+            && !without.contains(r#""name":"remember""#)
+            && !without.contains(r#""name":"forget""#),
+        "memory off: neither, though the file is there: {without}"
+    );
+    Ok(())
+}
+
+#[test]
+fn remember_under_ask_shows_the_line_and_the_file_waits_and_writes_only_when_allowed() -> Res<()> {
+    let dir = Tmp::new("memory-ask")?;
+    fs::create_dir_all(dir.0.join("work"))?;
+    let call = r#"{"text":"tests run with just test","scope":"user"}"#;
+    let (_runtime, server) = fake(vec![
+        Reply::tool_call(ToolCallReply::new("c1", "remember", call)),
+        Reply::text("Not saved."),
+        Reply::tool_call(ToolCallReply::new("c2", "remember", call)),
+        Reply::text("Saved."),
+    ])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    chat.keys(b"note it\r")?;
+    chat.expect("y allow once")?;
+    let card = chat.text();
+    assert!(
+        card.contains("remember wants to") && card.contains("tests run with just test"),
+        "the card names the tool and shows the line:\n{card}"
+    );
+    assert!(
+        !dir.0.join("state").join("memory").exists(),
+        "nothing is written while the card waits"
+    );
+    answer(&mut chat, b"n")?;
+    chat.expect("Not saved.")?;
+    chat.turn_over()?;
+    assert!(
+        !notes_of_the_person(&dir.0).exists(),
+        "a rejected note writes nothing"
+    );
+    chat.keys(b"again\r")?;
+    chat.expect("y allow once")?;
+    answer(&mut chat, b"y")?;
+    chat.expect("Saved.")?;
+    chat.turn_over()?;
+    let written = fs::read_to_string(notes_of_the_person(&dir.0))?;
+    // `- YYYY-MM-DD text`: the date is the day the note was saved, so the test reads its shape and not the day.
+    let text = "tests run with just test";
+    let day = written
+        .strip_prefix("- ")
+        .and_then(|rest| rest.strip_suffix(&format!(" {text}\n")))
+        .ok_or_else(|| format!("not one dated line: {written:?}"))?;
+    let digits: Vec<bool> = day.bytes().map(|byte| byte.is_ascii_digit()).collect();
+    assert!(
+        day.len() == 10
+            && day.as_bytes().get(4) == Some(&b'-')
+            && day.as_bytes().get(7) == Some(&b'-')
+            && digits.iter().filter(|digit| **digit).count() == 8,
+        "the date is YYYY-MM-DD: {written:?}"
+    );
+    assert_eq!(written.lines().count(), 1, "{written:?}");
+    quit(&mut chat)?;
+    Ok(())
+}

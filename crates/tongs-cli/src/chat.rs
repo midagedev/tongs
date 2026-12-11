@@ -22,12 +22,13 @@ mod change;
 mod composing;
 mod context;
 mod controller;
-mod editor;
+pub(crate) mod editor;
 mod engines;
 mod facts;
 mod keys;
 mod listing;
 mod map;
+mod memory;
 mod notes;
 mod restore;
 mod resume;
@@ -52,11 +53,12 @@ use tongs_core::entry::EngineEntry;
 use tongs_core::facts::EngineFacts;
 use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::journal::JournalError;
+use tongs_core::memory::Notebook;
 use tongs_core::run::{Harness, HarnessConfig, Session, SessionError, SessionSpec, Toolset};
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{
-    AllPermit, Approver, LocalExecutor, ModeSeat, Protected, Rules, SchemaSubset, ShellConfig,
-    ShellEnv, Toolbox,
+    AllPermit, Approver, ForgetTool, LocalExecutor, ModeSeat, Protected, RememberTool, Rules,
+    SchemaSubset, ShellConfig, ShellEnv, Toolbox,
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::WorkFolder;
@@ -81,6 +83,7 @@ use crate::config::{self, McpServer, Resolved, Setting};
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
 use crate::mcp::{self, Off, Servers, Shutdown, Started};
+use crate::memory::notebook_of;
 use crate::printed::Shell;
 use crate::sessions::{self, Admitted};
 use crate::signals::Signals;
@@ -579,6 +582,9 @@ pub(crate) fn chat(
         Path::new(&root),
         protected,
     )?;
+    // Memory on gives the session a notebook: its tools save into it, and the first message reads it into a note.
+    let memory = notebook_of(settings.memory, &state, &root, today);
+    let tools = tools.remembering(memory.clone());
     let afloat = Afloat {
         sandbox_row: sandbox.row(),
         sandbox_shown: sandbox.shown(),
@@ -597,6 +603,7 @@ pub(crate) fn chat(
         root,
         start,
         today,
+        memory,
     };
     let sailed = runtime.block_on(sail(&mcp, afloat, out));
     end_runtime(runtime, BLOCKING_GRACE);
@@ -682,6 +689,8 @@ struct Afloat<'a> {
     start: Start,
     /// Where the date of a new session's place note comes from.
     today: Today,
+    /// The notes files, when memory is on.
+    memory: Option<Arc<Notebook>>,
 }
 
 impl Afloat<'_> {
@@ -768,6 +777,7 @@ impl Afloat<'_> {
                     self.root,
                     names,
                     self.today,
+                    self.memory,
                 ),
                 servers: Arc::clone(servers),
                 mode,
@@ -862,6 +872,16 @@ pub(crate) struct Tools {
     all: AllPermit,
     rules: Rules,
     protected: Protected,
+    /// The notes files the `remember` and `forget` tools reach; none when memory is off, and then neither tool is listed.
+    memory: Option<Arc<Notebook>>,
+}
+
+impl Tools {
+    /// These tools with the notebook of a session (`None` when memory is off): `remember` and `forget` are registered
+    /// after the built-in tools, before the MCP servers' tools.
+    pub(crate) fn remembering(self, memory: Option<Arc<Notebook>>) -> Self {
+        Self { memory, ..self }
+    }
 }
 
 /// The tools' configuration and the MCP servers to start (in `work`): the variables a `shell` command gets are the ones
@@ -897,6 +917,7 @@ pub(crate) fn tools_of(
         all,
         rules: settings.rules.clone(),
         protected,
+        memory: None,
     };
     Ok((
         tools,
@@ -988,7 +1009,26 @@ pub(crate) fn with_tools(
     approver: Arc<dyn Approver>,
     servers: &Servers,
 ) -> Result<(HarnessConfig, Vec<String>, Arc<ModeSeat>), Failure> {
+    let Tools {
+        shell,
+        all,
+        rules,
+        protected,
+        memory,
+    } = tools;
     let mut registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).map_err(Failure::Tools)?;
+    // The memory tools follow the built-in ones, so that the header's tool order is the same with memory off and on up to
+    // their place, and precede the servers' tools.
+    if let Some(book) = &memory {
+        let remember = RememberTool::new(Arc::clone(book)).map_err(Failure::Tools)?;
+        let forget = ForgetTool::new(Arc::clone(book)).map_err(Failure::Tools)?;
+        registry
+            .register(Arc::new(remember))
+            .map_err(Failure::Tools)?;
+        registry
+            .register(Arc::new(forget))
+            .map_err(Failure::Tools)?;
+    }
     // The servers' tools have unique registered names ([`Servers`] leaves out the tool of the later server when two make
     // one name, and says so), and no MCP name is a built-in's: a refusal here is a defect in tongs.
     for tool in servers.tools() {
@@ -1000,12 +1040,6 @@ pub(crate) fn with_tools(
         .specs()
         .map(|spec| spec.name().as_str().to_owned())
         .collect();
-    let Tools {
-        shell,
-        all,
-        rules,
-        protected,
-    } = tools;
     let seat = Arc::new(ModeSeat::new(all));
     let toolset = Toolset::new(registry, approver, Arc::new(LocalExecutor::default()))
         .shell(shell)

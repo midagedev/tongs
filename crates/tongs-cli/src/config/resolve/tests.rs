@@ -982,3 +982,34 @@ fn history_is_the_files_word_or_on_and_no_flag_or_variable_sets_it() {
         "no other setting turns it back on"
     );
 }
+
+// 2026-12-12 (tongs152): the `memory` setting resolves as the history does: the file's word, on when it says nothing, and
+// a flag can only turn it off.
+#[test]
+fn memory_is_the_files_word_on_when_it_says_nothing_and_the_flag_only_turns_it_off() {
+    use crate::config::Memory;
+    let memory = |text: &str, flags: &Flags<'_>| {
+        resolve(&loaded(text), flags, &env(&[]))
+            .unwrap_or_else(|error| panic!("{error}"))
+            .memory
+    };
+    let off = Flags {
+        no_memory: true,
+        ..Flags::default()
+    };
+    assert_eq!(memory("{}", &Flags::default()), Memory::On, "no word: on");
+    let none = resolve(&Loaded::default(), &Flags::default(), &env(&[]))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(none.memory, Memory::On, "no file");
+    assert_eq!(
+        memory(r#"{"memory": "off"}"#, &Flags::default()),
+        Memory::Off
+    );
+    assert_eq!(memory(r#"{"memory": "on"}"#, &Flags::default()), Memory::On);
+    assert_eq!(
+        memory(r#"{"memory": "on"}"#, &off),
+        Memory::Off,
+        "--no-memory turns it off for the command whatever the file says"
+    );
+    assert_eq!(memory("{}", &off), Memory::Off);
+}

@@ -21,6 +21,7 @@ use super::error::Error;
 use super::file::{CompactAt, Engine, McpServer, Name};
 use super::history::History;
 use super::load::Loaded;
+use super::memory::Memory;
 use crate::app::Env;
 use crate::failure::Failure;
 use crate::system;
@@ -115,6 +116,8 @@ pub(crate) struct Flags<'a> {
     pub(crate) reduced_motion: bool,
     /// `--sandbox`.
     pub(crate) sandbox: Option<&'a str>,
+    /// `--no-memory`; a switch can only turn the setting off.
+    pub(crate) no_memory: bool,
 }
 
 /// Where a setting's value came from, so a refusal names the place to change.
@@ -220,6 +223,8 @@ pub(crate) struct Resolved {
     pub(crate) vision: Option<bool>,
     /// Whether the chat keeps the prompts sent: the file's `history`, else on. No flag or variable sets it.
     pub(crate) history: History,
+    /// Whether sessions read and save notes (design §7.7): off for `--no-memory`, else the file's `memory`, else on.
+    pub(crate) memory: Memory,
     /// The servers the file lists, for the harness's MCP client; nothing on the command line changes them.
     pub(crate) mcp_servers: Vec<McpServer>,
     /// The allow and deny rules the file lists, parsed; nothing on the command line changes them.
@@ -478,9 +483,11 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut reasoning = ReasoningRule::default();
     let mut vision = None;
     let mut history = History::default();
+    let mut memory = Memory::default();
     if let Some((place, file)) = loaded.found() {
         notify = file.notify.unwrap_or_default();
         history = file.history.unwrap_or_default();
+        memory = file.memory.unwrap_or_default();
         if let Some((picked, listed)) = chosen {
             context = listed.context;
             compact_at = listed.compact_at.unwrap_or(CompactAt::DEFAULT);
@@ -525,6 +532,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         reasoning,
         vision,
         history,
+        memory: if flags.no_memory { Memory::Off } else { memory },
         mcp_servers,
         rules,
         endpoint_var_ignored,

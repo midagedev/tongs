@@ -583,6 +583,12 @@ pub enum UiEvent {
         /// What the command lists.
         listing: McpListing,
     },
+    /// The notes files as they stand now, answering [`crate::Effect::ListMemory`]: the UI draws the lines in the
+    /// transcript, as rows nothing else sees. Absent from a log made before the command existed.
+    MemoryListed {
+        /// What the command lists: each file's words and path, then its lines, one to a line of the text.
+        text: String,
+    },
     /// The host's walk of the work folder ended, answering [`crate::Effect::ListFiles`]: the `@` mention offers these
     /// files. Without a walk out the event does nothing.
     FilesListed {

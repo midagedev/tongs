@@ -159,9 +159,9 @@ fn read_files(files: &Files, newest: usize) -> Result<Recalled, StoreError> {
     })
 }
 
-/// The lock on a project's history lock file, exclusive for a write and shared for a read, let go by name when this drops
-/// (a child forked meanwhile may hold a copy of the descriptor until its `exec`).
-struct Held(File);
+/// The lock on a lock file (a project's history lock file, or the memory folder's), exclusive for a write and shared for a
+/// read, let go by name when this drops (a child forked meanwhile may hold a copy of the descriptor until its `exec`).
+pub(crate) struct Held(pub(crate) File);
 
 impl Drop for Held {
     fn drop(&mut self) {

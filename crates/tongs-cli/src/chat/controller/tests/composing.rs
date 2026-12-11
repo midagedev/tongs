@@ -53,6 +53,7 @@ fn remembered(actions: &[Action]) -> Vec<Vec<String>> {
             | Action::Open { .. }
             | Action::New
             | Action::Files
+            | Action::Memory
             | Action::ReadHistory
             | Action::Bytes(_)
             | Action::Tell(_)
@@ -126,6 +127,50 @@ fn a_walk_that_failed_is_a_row_and_the_next_at_walks_again() {
         count_of(&asked(&mut rig), is_files),
         1,
         "a failed list is asked again"
+    );
+}
+
+#[test]
+fn the_memory_command_asks_the_runtime_to_read_the_files_and_the_answer_is_a_listing_or_a_reason() {
+    use tongs_core::memory::MemoryError;
+    let mut rig = Rig::new();
+    rig.typed("/memory");
+    rig.key(Key::plain(KeyCode::Enter));
+    let asks = asked(&mut rig);
+    assert_eq!(
+        asks.iter()
+            .filter(|action| matches!(action, Action::Memory))
+            .count(),
+        1,
+        "the command asks for one read of the files, off the controller's thread: {asks:?}"
+    );
+    assert!(
+        asks.iter()
+            .all(|action| !matches!(action, Action::Prompt { .. })),
+        "and sends nothing to the model"
+    );
+    wake(
+        &mut rig,
+        Wake::Memory(Ok(
+            "notes for this folder: /state/memory/p.md\n- 2026-12-12 use just\n".to_owned(),
+        )),
+    );
+    let screen = rig.draw();
+    assert!(
+        screen.contains("notes for this folder: /state/memory/p.md")
+            && screen.contains("- 2026-12-12 use just"),
+        "the listing is in the transcript: {screen}"
+    );
+    wake(
+        &mut rig,
+        Wake::Memory(Err(MemoryError::NotText {
+            file: "/state/memory/user.md".to_owned(),
+        })),
+    );
+    let screen = rig.draw();
+    assert!(
+        screen.contains("memory_not_text") && screen.contains("tongs memory --edit"),
+        "a file that cannot be read is a row that names it and the way out: {screen}"
     );
 }
 

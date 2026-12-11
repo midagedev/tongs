@@ -16,9 +16,9 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   /model [NAME]  the model and engine in use; a name switches to another engine of the config
   /mode [NAME]   how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles)
   /mcp           the MCP servers of the config file and how each started
+  /memory        the notes earlier sessions saved, and the files they are in
   /quit          leave the chat (Ctrl-D)
   //WORD         send /WORD as a message, not as a command
-
 
 
 
@@ -51,8 +51,9 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 12: [17..93) ash
 13: [17..100) ash
 14: [17..72) ash
-15: [17..40) ash
-16: [17..58) ash
+15: [17..76) ash
+16: [17..40) ash
+17: [17..58) ash
 27: [0..100) faint
 28: [0..2) accent+bold
 29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash
@@ -74,8 +75,9 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 12: [17..93) ash
 13: [17..100) ash
 14: [17..72) ash
-15: [17..40) ash
-16: [17..58) ash
+15: [17..76) ash
+16: [17..40) ash
+17: [17..58) ash
 27: [0..100) faint
 28: [0..2) accent+bold
 29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash

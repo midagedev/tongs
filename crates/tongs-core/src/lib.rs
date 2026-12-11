@@ -57,6 +57,7 @@ pub mod image;
 pub mod jobs;
 pub mod journal;
 pub mod mcp;
+pub mod memory;
 pub mod outcome;
 pub mod projection;
 pub mod run;
