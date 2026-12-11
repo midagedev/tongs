@@ -327,7 +327,7 @@ fn an_offer_with_no_name_that_starts_it_is_the_nearest_or_nothing() {
 #[test]
 fn a_near_name_is_offered_from_three_letters_and_never_from_one_or_two() {
     // 2026-12-11: `/e` left this list: `/edit` is a command, so `/e` starts a name and offers it (the limit below is on
-    // guesses, not on prefixes). `/x` is the one letter that starts no command that took its place. 2026-12-12 (tongs152):
+    // guesses, not on prefixes). `/x` is the one letter that starts no command that took its place. 2026-12-12:
     // `/me` left it the same way, for `/memory`; `/mx` takes its place: two letters, near `/mcp` and `/mode`, that start no
     // command.
     for typed in ["/x", "/w", "/mx", "/hx", "/zz"] {

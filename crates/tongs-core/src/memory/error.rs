@@ -11,7 +11,7 @@ use super::{FILE_MAX, LINE_MAX, Scope};
 
 /// How many notes a refusal names so the model can pick one: the oldest ones of a full file, the likeliest ones of a
 /// `forget` that found nothing.
-// PIN(2026-12-12): design value (spec tongs152 M3: "the three oldest lines"). Three notes of at most 400 bytes are about 300
+// PIN(2026-12-12): design value. Three notes of at most 400 bytes are about 300
 // tokens at 4 bytes a token [d], which is enough to pick one and little enough that a refusal does not fill the context.
 pub(crate) const NAMED: usize = 3;
 

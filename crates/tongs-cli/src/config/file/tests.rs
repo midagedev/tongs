@@ -313,7 +313,7 @@ fn a_value_that_cannot_be_used_names_its_key_and_why() {
         (r#"{"history": ""}"#, "history", "is empty"),
         (r#"{"history": "yes"}"#, "history", "is not on or off"),
         (r#"{"history": "On"}"#, "history", "is not on or off"),
-        // 2026-12-12 (tongs152): the `memory` key is the same two words, and a wrong one names the key.
+        // 2026-12-12: the `memory` key is the same two words, and a wrong one names the key.
         (r#"{"memory": ""}"#, "memory", "is empty"),
         (r#"{"memory": "yes"}"#, "memory", "is not on or off"),
         (r#"{"memory": "Off"}"#, "memory", "is not on or off"),

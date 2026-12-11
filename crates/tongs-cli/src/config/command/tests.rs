@@ -183,7 +183,7 @@ fn history_is_the_files_word_and_on_when_the_file_says_nothing() {
     }
 }
 
-// 2026-12-12 (tongs152): every report gains one line, `memory`, after `history`: the setting did not exist before, and no
+// 2026-12-12: every report gains one line, `memory`, after `history`: the setting did not exist before, and no
 // other line moved.
 #[test]
 fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns_it_off() {

@@ -808,7 +808,7 @@ no place note it did not have (a test reopens a journal written before this chan
 tools the session has and ends: "If the task needs something none of these does, say so in your answer instead of
 looking for another way."
 
-### 7.7 Memory: what a later session should know (spec tongs152)
+### 7.7 Memory: what a later session should know
 
 A session cannot know what an earlier one learned: the decision and its reason, the person's preference, the command
 that must be used, the trap. Memory keeps those as **plain text the person owns**, read to a session once, in its
@@ -962,7 +962,7 @@ no global state, reads no environment variable and takes every path from the hos
 | `tongs probe --endpoint URL [--model M] [--reuse]` | the EngineId and each fact with its source; `--reuse` sends a base, its exact repeat and extensions that diverge at set depths, counted with `render_probe` where served | no (M1) |
 | `tongs chat [--session ID]`; `tongs sessions [list]` | a chat with slash commands (built: `/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/memory`, `/quit`, in `docs/commands.md`; named here and not built: `/branch`, `/switch`); journals read without their lock | yes (M1) |
 | `tongs sessions show ID`, `tongs sessions tree ID` | one session's entries, its tree | no |
-| `tongs memory [--edit [--user]] [--work DIR]` | the notes files earlier sessions saved, their paths and lines; `--edit` opens one in `$VISUAL` or `$EDITOR` (§7.7) | yes (spec tongs152) |
+| `tongs memory [--edit [--user]] [--work DIR]` | the notes files earlier sessions saved, their paths and lines; `--edit` opens one in `$VISUAL` or `$EDITOR` (§7.7) | yes |
 | `tongs config [--init]` | the config file and the settings it gives (`docs/commands.md`, `README.md`) | yes (added after the first design) |
 | `tongs job classify --labels A,B,X --items DIR`; `tongs acp` | a job (§10); the ACP agent on stdio | no (M3; M2b) |
 

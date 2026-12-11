@@ -277,7 +277,7 @@ impl Placed {
             .expect("a state folder in the work folder");
         std::fs::create_dir_all(base.join("elsewhere/state"))
             .expect("a state folder outside the work folder");
-        // 2026-12-12, tongs153: a place is where its path leads ([`Protected::new`] follows links), and the system's temp
+        // 2026-12-12: a place is where its path leads ([`Protected::new`] follows links), and the system's temp
         // folder leads elsewhere on macOS (`/var/folders/…` is `/private/var/folders/…`, which is also the name the
         // profile matches). So the expectations are built on the folder's own path, as the product's places are.
         let base = std::fs::canonicalize(&base).expect("the folder's own path");

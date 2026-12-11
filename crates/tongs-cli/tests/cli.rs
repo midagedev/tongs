@@ -1616,7 +1616,7 @@ async fn a_run_starts_no_mcp_server_and_lists_no_tool_whatever_the_config_file_l
     Ok(())
 }
 
-// ---- `tongs memory` (spec tongs152, design §7.7) -------------------------------------------------------------------
+// ---- `tongs memory` -------------------------------------------------------------------
 
 mod memory {
     use super::*;

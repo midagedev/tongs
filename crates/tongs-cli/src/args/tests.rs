@@ -594,7 +594,7 @@ fn every_chat_flag_is_read() {
             "--work",
             "--no-tools",
             "--no-mcp",
-            // 2026-12-12 (tongs152): the memory switch, beside the other switch of what is listed.
+            // 2026-12-12: the memory switch, beside the other switch of what is listed.
             "--no-memory",
             "--allow-all",
             "--no-project-file",
@@ -665,7 +665,7 @@ fn memory(line: &str) -> Result<MemoryArgs, ArgError> {
     }
 }
 
-// 2026-12-12 (tongs152): `tongs memory` and the switch that turns memory off.
+// 2026-12-12: `tongs memory` and the switch that turns memory off.
 #[test]
 fn memory_shows_the_files_and_edit_with_or_without_user_opens_one_and_user_alone_needs_edit() {
     assert_eq!(memory("memory"), Ok(MemoryArgs::default()));

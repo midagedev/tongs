@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize};
 use super::error::MemoryError;
 
 /// The most bytes of one note's text.
-// PIN(2026-12-12): design value (spec tongs152 M3). A fact worth a line is a sentence or two; 400 bytes is about 100 tokens
+// PIN(2026-12-12): design value. A fact worth a line is a sentence or two; 400 bytes is about 100 tokens
 // at 4 bytes a token [d], so the model is pushed to write what a later session needs and not what happened.
 pub const LINE_MAX: usize = 400;
 
 /// The most bytes of one notes file.
-// PIN(2026-12-12): design value (spec tongs152 M3). 8 KiB is about 2,000 tokens at 4 bytes a token [d]: the two files'
+// PIN(2026-12-12): design value. 8 KiB is about 2,000 tokens at 4 bytes a token [d]: the two files'
 // notes cost at most about 4,000 tokens in the first request of a session that starts with them, and a person can read
 // either in one screen or two.
 pub const FILE_MAX: usize = 8 * 1024;

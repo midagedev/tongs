@@ -6480,7 +6480,7 @@ fn a_shell_line_writes_outside_the_work_folder_and_the_models_call_in_the_same_c
     let dir = Tmp::new("bang-sandbox")?;
     // The work folder is `<dir>/work`: both files go to `<dir>`, beside it. The person's line names its file from the work
     // folder (`../person.txt`, where a `!` line runs): the composer shows a typed line whole only while it fits the
-    // terminal's 80 columns, and the absolute path of a temp folder does not on macOS (2026-12-12, tongs153: the CI run's
+    // terminal's 80 columns, and the absolute path of a temp folder does not on macOS (2026-12-12: the CI run's
     // line was 109 characters, wrapped on the screen), so the wait for the line never saw it. The model's call is not typed.
     let (person, model) = (dir.0.join("person.txt"), dir.0.join("model.txt"));
     let (_runtime, server) = fake(vec![
@@ -7480,7 +7480,7 @@ fn a_chat_goes_on_in_a_session_left_on_an_address_silently_at_the_same_engine_an
     Ok(())
 }
 
-// ---- memory (spec tongs152, design §7.7) ---------------------------------------------------------------------------
+// ---- memory ---------------------------------------------------------------------------
 
 /// The person's notes file of a chat started under `dir`.
 fn notes_of_the_person(dir: &Path) -> PathBuf {

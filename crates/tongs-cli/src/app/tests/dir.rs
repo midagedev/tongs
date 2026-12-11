@@ -11,7 +11,7 @@ pub(crate) struct TempDir(PathBuf);
 impl TempDir {
     /// A new, empty folder for the test `name`, with its links resolved.
     ///
-    /// 2026-12-12, tongs153: the chat places a path where it leads (the work folder, the kept places), and the system's
+    /// 2026-12-12: the chat places a path where it leads (the work folder, the kept places), and the system's
     /// temp folder leads elsewhere on macOS (`/var/folders/…` is `/private/var/folders/…`, the name a sandbox profile
     /// matches). A test that compares what the chat placed with the folder it made must be given the folder's own path.
     pub(crate) fn new(name: &str) -> Self {

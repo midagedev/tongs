@@ -942,7 +942,7 @@ fn a_refused_line_given_back_is_run_by_enter_once_the_refusal_no_longer_holds() 
 
 #[test]
 fn a_near_name_is_offered_only_from_three_letters_and_the_refusal_after_enter_still_suggests() {
-    // 2026-12-11: `/e` left this list (it starts `/edit` now, which the row offers); `/x` replaces it. 2026-12-12 (tongs152):
+    // 2026-12-11: `/e` left this list (it starts `/edit` now, which the row offers); `/x` replaces it. 2026-12-12:
     // `/me` left it for `/memory`; `/mx` replaces it.
     for text in ["/x", "/w", "/mx", "/hx"] {
         let mut s = opened_state(100, 24);

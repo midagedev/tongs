@@ -2428,7 +2428,7 @@ async fn an_unknown_tool_is_refused_with_the_tools_there_are_and_a_way_out_that_
     .await?;
     let ran = rig.run(&server.url(), &[], "delete a.txt").await?;
     assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
-    // 2026-12-12 (tongs152): memory is on by default, so the tools the model has include `remember` and `forget`, after the
+    // 2026-12-12: memory is on by default, so the tools the model has include `remember` and `forget`, after the
     // built-in ones; `--no-memory` is the list as it was.
     assert_eq!(
         tool_result(&server, 1)?,
@@ -2533,7 +2533,7 @@ async fn a_journal_written_before_the_notes_reopens_with_its_own_header_and_gets
     Ok(())
 }
 
-// ---- memory: what a later session should know, in files the person can read (spec tongs152, design §7.7) ----------------
+// ---- memory: what a later session should know, in files the person can read ----------------
 
 mod memory {
     use super::*;

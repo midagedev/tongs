@@ -983,7 +983,7 @@ fn history_is_the_files_word_or_on_and_no_flag_or_variable_sets_it() {
     );
 }
 
-// 2026-12-12 (tongs152): the `memory` setting resolves as the history does: the file's word, on when it says nothing, and
+// 2026-12-12: the `memory` setting resolves as the history does: the file's word, on when it says nothing, and
 // a flag can only turn it off.
 #[test]
 fn memory_is_the_files_word_on_when_it_says_nothing_and_the_flag_only_turns_it_off() {
