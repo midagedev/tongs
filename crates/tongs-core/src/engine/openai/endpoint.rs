@@ -17,6 +17,17 @@ pub enum SetupError {
         /// What is wrong with it.
         why: &'static str,
     },
+    /// The URL is a route of the API, not a base: it ends in a route tongs adds to the base itself, as when the URL of a
+    /// documentation's example request is pasted. A new case because the next step is not the general one: the base to
+    /// give is known.
+    Route {
+        /// The URL as given.
+        value: String,
+        /// The route it ends in.
+        route: &'static str,
+        /// The base the URL stands for: the same address without the route.
+        base: String,
+    },
     /// The bearer token cannot be a header value.
     Token {
         /// What is wrong with it; the token itself is never repeated.
@@ -37,6 +48,10 @@ impl fmt::Display for SetupError {
                 f,
                 "bad_endpoint: {value} is not usable: {why} — give an absolute http or https URL such as http://127.0.0.1:8080"
             ),
+            Self::Route { value, route, base } => write!(
+                f,
+                "bad_endpoint: {value} is not usable: it ends in {route}, which tongs adds itself — give {base} instead"
+            ),
             Self::Token { why } => write!(
                 f,
                 "bad_token: the bearer token is not usable: {why} — pass the token alone, without a `Bearer ` prefix"
@@ -50,6 +65,9 @@ impl fmt::Display for SetupError {
 }
 
 impl std::error::Error for SetupError {}
+
+/// The routes tongs adds to a base, which a base therefore does not end in.
+const ROUTES: [&str; 2] = ["/chat/completions", "/models"];
 
 /// An absolute `http` or `https` base URL: scheme, authority and an optional path prefix, with no credentials, query
 /// or fragment. The API's routes follow it: `{base}/v1/chat/completions`, or `{base}/chat/completions` when the base
@@ -73,7 +91,7 @@ impl Endpoint {
     /// # Errors
     ///
     /// [`SetupError::Endpoint`] when `base` is not a URL, has no `http` or `https` scheme, has no host, or carries
-    /// credentials, a query or a fragment.
+    /// credentials, a query or a fragment; [`SetupError::Route`] when it ends in a route of the API.
     pub fn parse(base: &str) -> Result<Self, SetupError> {
         let refuse = |why: &'static str| SetupError::Endpoint {
             value: base.to_owned(),
@@ -99,10 +117,21 @@ impl Endpoint {
         if uri.query().is_some() || base.contains('#') {
             return Err(refuse("it has a query or a fragment"));
         }
+        let prefix = uri.path().trim_end_matches('/');
+        if let Some((route, stem)) = ROUTES
+            .iter()
+            .find_map(|route| prefix.strip_suffix(route).map(|stem| (*route, stem)))
+        {
+            return Err(SetupError::Route {
+                value: base.to_owned(),
+                route,
+                base: format!("{scheme}://{authority}{stem}"),
+            });
+        }
         Ok(Self {
             scheme,
             authority,
-            prefix: uri.path().trim_end_matches('/').to_owned(),
+            prefix: prefix.to_owned(),
         })
     }
 

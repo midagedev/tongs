@@ -230,6 +230,11 @@ pub(crate) fn refusal_rows(
     )
 }
 
+/// A fact the host tells the person, in the transcript: dim, with no refusal's label, wrapped (a fact is read, never cut).
+pub(crate) fn info_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
+    wrap_pieces(&[(text.to_owned(), palette.style(Role::Dim))], width)
+}
+
 /// What the second row of the fork rule says beside the turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ForkNote {

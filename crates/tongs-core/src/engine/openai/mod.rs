@@ -52,7 +52,7 @@ mod tls;
 mod transport;
 mod units;
 
-pub use adapter::{ConnectError, OpenAi, OpenAiConfig};
+pub use adapter::{ConnectError, NoList, OpenAi, OpenAiConfig};
 pub use answer::{Answer, Call, Completion, Delta, Reused, Sink};
 pub use endpoint::{Bearer, Endpoint, SetupError};
 pub use error::{OpenAiError, Retry, ServerError};

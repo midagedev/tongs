@@ -622,6 +622,13 @@ pub enum UiEvent {
         /// What the person can do about it.
         next_step: String,
     },
+    /// The host tells the person a fact that is neither a turn's nor a refusal (the window the server declares, what a
+    /// server could not tell): dim rows, wrapped whole, beside whatever runs. It ends no turn and is neither journaled nor
+    /// sent. Absent from a log made before the host said such things.
+    Info {
+        /// What the person is told, as a sentence.
+        text: String,
+    },
     /// The saved sessions of this folder, newest first: the session list opens with them.
     SessionsListed {
         /// The sessions.

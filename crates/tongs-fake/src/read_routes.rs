@@ -4,7 +4,7 @@
 use bytes::Bytes;
 use serde_json::{Value, json};
 
-use crate::config::PropsRoute;
+use crate::config::{ModelsRoute, PropsRoute};
 use crate::dialect::{Dialect, Health, N_CTX};
 use crate::wire::CREATED;
 
@@ -27,10 +27,15 @@ pub(crate) fn health_json(dialect: Dialect) -> Option<Bytes> {
 /// The body of `GET /props`, or `None` where the route is absent (the default) or the dialect has no captured document.
 ///
 /// It holds what a client reads to identify the server and to know whether it takes images (`model_alias`, the model's
-/// path or facts, `modalities`), in the keys of the captured documents (`tests/shapes/*/03-props.body`) [m]; every other
+/// path or facts, `modalities`, and the window when a test gives one), in the keys of the captured documents (`tests/shapes/*/03-props.body`) [m]; every other
 /// key of a captured document is left out, and the fake has no template to send, so no `chat_template`. The numbers that
 /// describe a real model are 0 and the strings empty, as in [`models_json`].
-pub(crate) fn props_json(dialect: Dialect, route: PropsRoute, model: &str) -> Option<Bytes> {
+pub(crate) fn props_json(
+    dialect: Dialect,
+    route: PropsRoute,
+    model: &str,
+    window: Option<u64>,
+) -> Option<Bytes> {
     let vision = match route {
         PropsRoute::Absent => return None,
         PropsRoute::Sees => Some(true),
@@ -57,10 +62,32 @@ pub(crate) fn props_json(dialect: Dialect, route: PropsRoute, model: &str) -> Op
             },
         }),
     };
-    if let (Some(modalities), Some(document)) = (modalities, body.as_object_mut()) {
-        document.insert("modalities".to_owned(), modalities);
+    if let Some(document) = body.as_object_mut() {
+        if let Some(modalities) = modalities {
+            document.insert("modalities".to_owned(), modalities);
+        }
+        if let Some(window) = window {
+            document.insert(
+                "default_generation_settings".to_owned(),
+                json!({"n_ctx": window}),
+            );
+        }
     }
     Some(Bytes::from(body.to_string()))
+}
+
+/// The body `GET /v1/models` answers with 200 as `route` says, or `None` where the route is absent: the 404 of a server
+/// that has no list. [`ModelsRoute::Unreadable`] answers an array, which no dialect's list is.
+pub(crate) fn models_body(
+    dialect: Dialect,
+    route: ModelsRoute,
+    models: &[String],
+) -> Option<Bytes> {
+    match route {
+        ModelsRoute::Listed => Some(models_json(dialect, models)),
+        ModelsRoute::Absent => None,
+        ModelsRoute::Unreadable => Some(Bytes::from_static(b"[]")),
+    }
 }
 
 /// The body of `GET /v1/models`: the models the server lists. The numbers that describe a real model (its vocabulary,

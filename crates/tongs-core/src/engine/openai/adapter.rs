@@ -19,7 +19,7 @@ use bytes::Bytes;
 use super::convert;
 use super::endpoint::{Bearer, Endpoint, SetupError};
 use super::error::{OpenAiError, ServerError};
-use super::identity::{IdentityError, identify};
+use super::identity::{IdentityError, identify, identify_unlisted};
 use super::props::Props;
 use super::stream::{Cancelled, already_read};
 use super::transport::{Timeouts, Transport};
@@ -65,7 +65,8 @@ impl OpenAiConfig {
         self
     }
 
-    /// Asks for `model`, which the server must list.
+    /// Asks for `model`. A server that lists its models must list it; a server whose list cannot be read has the model
+    /// used as named ([`OpenAi::unlisted`]).
     #[must_use]
     pub fn model(mut self, model: ModelName) -> Self {
         self.model = Some(model);
@@ -132,6 +133,60 @@ impl From<IdentityError> for ConnectError {
     }
 }
 
+/// Why the server's model list was not read when the person named the model, so the session goes on with the model as
+/// named. A new case beside [`ConnectError`] because it is not a failure: the list is how a client learns what a server
+/// serves, and a person who names the model has said it, but what the list would have told (that the name is served)
+/// is unchecked, and a host says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoList {
+    /// The list route answered with a status other than 200: a server that has none (404), keeps it to itself (401, 403)
+    /// or failed (5xx).
+    Refused {
+        /// The status.
+        status: u16,
+    },
+    /// It answered, but not with a model list.
+    NotAList,
+}
+
+impl NoList {
+    /// The case a refusal of the model list is, or `None` for one a named model does not excuse: a server that did not
+    /// answer, or sent nothing in the first-byte limit, would meet the first request the same way.
+    fn of(refusal: &ConnectError) -> Option<Self> {
+        match refusal {
+            ConnectError::Refused { status, .. } => Some(Self::Refused { status: *status }),
+            ConnectError::NotOpenAi { .. } => Some(Self::NotAList),
+            ConnectError::Setup(_)
+            | ConnectError::Unreachable { .. }
+            | ConnectError::TimedOut { .. }
+            | ConnectError::Identity(_) => None,
+        }
+    }
+}
+
+/// The name the refusal of the list has, as a person reads it: `http_404`, `not_openai`.
+impl fmt::Display for NoList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused { status } => write!(f, "http_{status}"),
+            Self::NotAList => f.write_str("not_openai"),
+        }
+    }
+}
+
+/// What the attach knows of the models: the ids the server lists, or the model the person named with why no list.
+enum Known {
+    /// The server's list.
+    Listed(Vec<String>),
+    /// No list was read, and this model was named.
+    Unlisted {
+        /// The model named.
+        model: ModelName,
+        /// Why there is no list.
+        why: NoList,
+    },
+}
+
 impl ConnectError {
     /// A failure of the model list request at `endpoint`. Every variant of the wire error is named, as in `convert::error`.
     fn of_models(endpoint: &Endpoint, failure: OpenAiError) -> Self {
@@ -164,7 +219,7 @@ fn refused_step(status: u16) -> &'static str {
             "the server wants a credential: put the key in an environment variable and name it (tongs run --key-env NAME)"
         }
         404 => {
-            "give a server's address alone (tongs asks it for /v1/models and /v1/chat/completions), or a hosted API's base as its documentation gives it, ending in its version (https://host/api/v4)"
+            "give a server's address alone (tongs asks it for /v1/models and /v1/chat/completions), or a hosted API's base as its documentation gives it, ending in its version (https://host/api/v4); a server that has no model list needs the model named (tongs run --model NAME)"
         }
         500..=599 => "the server failed; ask again, or look at its log",
         _ => "the server will not take this request as it is",
@@ -195,7 +250,7 @@ impl fmt::Display for ConnectError {
             ),
             Self::NotOpenAi { endpoint, what } => write!(
                 f,
-                "not_openai: {endpoint} did not answer the request for its model list with one: {what} — check that the URL is an OpenAI-compatible server's"
+                "not_openai: {endpoint} did not answer the request for its model list with one: {what} — check that the URL is an OpenAI-compatible server's; a server whose model list cannot be read needs the model named (tongs run --model NAME)"
             ),
             Self::Identity(error) => error.fmt(f),
         }
@@ -216,6 +271,8 @@ pub struct OpenAi {
     context: Option<Tokens>,
     /// What the server declared of taking images at `/props`, read when it attached.
     vision: Option<Declared>,
+    /// Why the model list was not read, when the model was named and used as named without it.
+    unlisted: Option<NoList>,
 }
 
 impl OpenAi {
@@ -223,11 +280,17 @@ impl OpenAi {
     /// from them (design §4.2). A server without a `/props` route is the baseline case, not a failure: its backend and
     /// fingerprint are `unknown`.
     ///
+    /// A hosted API often has no model list (`/v1/models` is a 404, or a document that is no list). With the model
+    /// named in `config`, that is no failure: the model is used as named, the engine is the one of that name (as for a
+    /// server that lists none and declares nothing), and [`OpenAi::unlisted`] says why the list is missing, so a host can
+    /// say what it could not learn. A server that did not answer at all is refused whether or not a model is named.
+    ///
     /// # Errors
     ///
-    /// [`ConnectError::Setup`] for an endpoint, token or TLS set-up that is not usable; [`ConnectError::Unreachable`],
-    /// [`ConnectError::Refused`], [`ConnectError::TimedOut`] and [`ConnectError::NotOpenAi`] for the model list; and
-    /// [`ConnectError::Identity`] when the model asked for is not served or none can be chosen.
+    /// [`ConnectError::Setup`] for an endpoint, token or TLS set-up that is not usable; [`ConnectError::Unreachable`]
+    /// and [`ConnectError::TimedOut`] for a server that did not answer the model list, whatever is named;
+    /// [`ConnectError::Refused`] and [`ConnectError::NotOpenAi`] for a model list that is not there or not a list, when
+    /// no model is named; and [`ConnectError::Identity`] when the model asked for is not served or none can be chosen.
     ///
     /// # Cancel safety
     ///
@@ -240,12 +303,23 @@ impl OpenAi {
             timeouts,
         } = config;
         let transport = Transport::new(&endpoint, bearer, timeouts)?;
-        let listed = transport
-            .models()
-            .await
-            .map_err(|failure| ConnectError::of_models(&endpoint, failure))?;
+        let known = match transport.models().await {
+            Ok(listed) => Known::Listed(listed),
+            Err(failure) => {
+                let refusal = ConnectError::of_models(&endpoint, failure);
+                match (model.clone(), NoList::of(&refusal)) {
+                    (Some(model), Some(why)) => Known::Unlisted { model, why },
+                    (Some(_) | None, None) | (None, Some(_)) => return Err(refusal),
+                }
+            }
+        };
         let props = Self::props(&transport, &endpoint).await?;
-        let id = identify(model.as_ref(), &listed, props.as_ref())?;
+        let (id, unlisted) = match known {
+            Known::Listed(listed) => (identify(model.as_ref(), &listed, props.as_ref())?, None),
+            Known::Unlisted { model, why } => {
+                (identify_unlisted(&model, props.as_ref()), Some(why))
+            }
+        };
         let context = props.as_ref().and_then(Props::context);
         let vision = props.as_ref().and_then(Props::vision);
         Ok(Self {
@@ -253,7 +327,15 @@ impl OpenAi {
             transport,
             context,
             vision,
+            unlisted,
         })
+    }
+
+    /// Why the model list was not read, when it was not and the model named was used as named; `None` for a server
+    /// whose list was read. What the list would have told (that the name is served) is unchecked until the first request.
+    #[must_use]
+    pub const fn unlisted(&self) -> Option<NoList> {
+        self.unlisted
     }
 
     /// The context window in tokens the server declared when this attached (`default_generation_settings.n_ctx` of its
@@ -295,6 +377,7 @@ impl OpenAi {
             transport: self.transport.with_first_byte(limit),
             context: self.context,
             vision: self.vision,
+            unlisted: self.unlisted,
         }
     }
 }

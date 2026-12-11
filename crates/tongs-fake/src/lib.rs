@@ -6,7 +6,8 @@
 //! # A test in five steps
 //!
 //! 1. **Pick a profile** ([`Profile`]) and override what the test is about: [`FakeServer::builder`], then
-//!    [`reuse`](FakeBuilder::reuse), [`counts`](FakeBuilder::counts), [`echo`](FakeBuilder::echo).
+//!    [`reuse`](FakeBuilder::reuse), [`counts`](FakeBuilder::counts), [`echo`](FakeBuilder::echo), and
+//!    [`models_route`](FakeBuilder::models_route) for a hosted API that has no model list.
 //! 2. **Script the replies**, one per chat request ([`FakeBuilder::replies`]): [`Reply::text`], an [`Answer`] with
 //!    reasoning or calls, [`Reply::cut`], [`Reply::stall`], [`Reply::stream_error`], an HTTP [`Reply::Error`].
 //! 3. **Start** it and point the client at [`FakeServer::url`].
@@ -194,7 +195,7 @@ mod units;
 mod wire;
 
 pub use answer::{Answer, Finish, ToolCallReply};
-pub use config::{CountsMode, Echo, ImageInput, PastReasoning, Profile, PropsRoute};
+pub use config::{CountsMode, Echo, ImageInput, ModelsRoute, PastReasoning, Profile, PropsRoute};
 pub use dead_port::DeadPort;
 pub use error::FakeError;
 pub use hyper::StatusCode;

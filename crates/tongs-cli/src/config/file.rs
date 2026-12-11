@@ -80,7 +80,7 @@ pub(crate) const TOP: Shape = Shape {
         ),
         (
             "permissions",
-            "rules that settle a tool call before the mode and the person do, for tongs chat: allow and deny lists, with the keys below (rules in `tongs chat --help`)",
+            "rules that settle a tool call before the mode and the person do, for tongs chat and tongs run PROMPT (which has no one to ask, so a call no rule allows and the mode does not run is refused and the model is told): allow and deny lists, with the keys below (rules in `tongs chat --help` and `tongs run --help`)",
         ),
         (
             "system",
@@ -105,7 +105,7 @@ pub(crate) const TOP: Shape = Shape {
         ),
         (
             "sandbox",
-            "work-folder or off: for tongs chat, work-folder lets a command the model runs write only in the work folder and the session's temp folder ($TMPDIR), and reads, the network, MCP servers and your own `!` lines are not confined; without the key it is on where this machine can enforce it, and where it cannot the chat starts and says so, while a `work-folder` written here runs no command there; off confines nothing. tongs run has no tools yet and reads the key for one thing: a `work-folder` written here ends a run before its first model turn where this machine cannot enforce it, or where on Linux the run's folder holds tongs's own config file or state directory (exit 78)",
+            "work-folder or off: work-folder lets a command the model runs write only in the work folder and the session's temp folder ($TMPDIR), in tongs chat and in tongs run PROMPT; reads, the network, MCP servers and your own `!` lines are not confined; without the key it is on where this machine can enforce it, and where it cannot the chat and the run start and say so, while a `work-folder` written here runs no command there; off confines nothing. A `work-folder` written here also ends tongs run PROMPT, and tongs run -p and --script (which have no tools to confine), before the first model turn where this machine cannot enforce it, or where on Linux the run's folder holds tongs's own config file or state directory (exit 78)",
         ),
     ],
 };

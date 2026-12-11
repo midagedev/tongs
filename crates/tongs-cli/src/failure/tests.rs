@@ -20,7 +20,7 @@ use tongs_core::workfolder::{RootFault, WorkFolderError};
 use super::{Asker, Failure, KeyError, attributed, of_engine, of_run, of_status, with_flag};
 use crate::app::{input, project};
 use crate::args::ArgError;
-use crate::config::{self, Origin, Var};
+use crate::config::{self, Address, Origin, Pick, Var};
 use crate::exit::Exit;
 use crate::player::{Incomplete, PlayError};
 use crate::script::{self, Place, ScriptError, ScriptLine};
@@ -194,31 +194,145 @@ fn setup_failures() -> Vec<(Failure, Exit)> {
     ]
 }
 
+/// A refusal of the connect whose address is not said to come from anywhere.
+fn connect(error: ConnectError) -> Failure {
+    Failure::Connect { error, from: None }
+}
+
+/// A server nothing answers at.
+fn dead() -> ConnectError {
+    ConnectError::Unreachable {
+        endpoint: "http://127.0.0.1:8080".to_owned(),
+        detail: "refused".to_owned(),
+    }
+}
+
+#[test]
+fn a_refusal_of_the_connect_says_where_the_address_came_from_and_what_to_do_about_it() {
+    let said = |from| {
+        Failure::Connect {
+            error: dead(),
+            from: Some(Box::new(from)),
+        }
+        .to_string()
+    };
+    let bare = connect(dead()).to_string();
+    assert!(
+        bare.starts_with("connect: no response from http://127.0.0.1:8080 (refused) — check that")
+            && !bare.contains("The address"),
+        "no address known: the refusal as the core words it: {bare}"
+    );
+    let default = said(Address::Engine {
+        name: "local".to_owned(),
+        pick: Pick::Default,
+        file: PathBuf::from("/p/config.json"),
+    });
+    assert!(
+        default.starts_with(&bare)
+            && default.ends_with(". The address is the `endpoint` of engine `local` in /p/config.json, the file's default: start the server there, or choose another engine with --engine NAME or an address with --endpoint URL"),
+        "{default}"
+    );
+    let named = said(Address::Engine {
+        name: "local".to_owned(),
+        pick: Pick::Flag,
+        file: PathBuf::from("/p/config.json"),
+    });
+    assert!(
+        named.contains(
+            "engine `local` in /p/config.json, named with --engine: start the server there"
+        ) && !named.contains("default"),
+        "{named}"
+    );
+    assert!(said(Address::Flag).ends_with(
+        ". The address was given with --endpoint: start a server there, or fix the address"
+    ),);
+    assert!(
+        said(Address::Env(Var::Endpoint)).ends_with(
+            ". The address is the value of $TONGS_ENDPOINT: start a server there, or change or unset the variable"
+        ),
+    );
+    // A server that answered with no list route, or with what is not a list, is a server at some address that may not be
+    // its base: the step is to fix the address, not to start a server.
+    let answered = ConnectError::Refused {
+        endpoint: "http://h".to_owned(),
+        status: 404,
+        error: tongs_core::engine::openai::ServerError {
+            kind: None,
+            code: None,
+            message: "no route".to_owned(),
+        },
+    };
+    let text = Failure::Connect {
+        error: answered.clone(),
+        from: Some(Box::new(Address::Flag)),
+    }
+    .to_string();
+    assert!(
+        text.ends_with(
+            ". The address was given with --endpoint: fix it if it is not the server's base"
+        ) && !text.contains("start a server"),
+        "{text}"
+    );
+    // A refusal that is not about the address says nothing of where it came from: a key, a limit, a fault of its own.
+    for status in [401, 429, 503] {
+        let ConnectError::Refused {
+            endpoint, error, ..
+        } = answered.clone()
+        else {
+            panic!("built as a refusal");
+        };
+        let error = ConnectError::Refused {
+            endpoint,
+            status,
+            error,
+        };
+        let text = Failure::Connect {
+            error: error.clone(),
+            from: Some(Box::new(Address::Flag)),
+        }
+        .to_string();
+        assert_eq!(text, error.to_string(), "status {status}");
+    }
+    for error in [
+        ConnectError::Setup(SetupError::Tls {
+            detail: "d".to_owned(),
+        }),
+        ConnectError::Identity(tongs_core::engine::openai::IdentityError::NoModels),
+    ] {
+        let text = Failure::Connect {
+            error: error.clone(),
+            from: Some(Box::new(Address::Flag)),
+        }
+        .to_string();
+        assert_eq!(text, error.to_string(), "{error:?}");
+    }
+}
+
 /// The failures of attaching to the server.
 fn connect_failures() -> Vec<(Failure, Exit)> {
     vec![
         (
-            Failure::Connect(ConnectError::Setup(SetupError::Tls {
+            connect(ConnectError::Setup(SetupError::Tls {
                 detail: "d".to_owned(),
             })),
             Exit::Config,
         ),
         (
-            Failure::Connect(ConnectError::Unreachable {
+            connect(ConnectError::Unreachable {
                 endpoint: "e".to_owned(),
                 detail: "d".to_owned(),
             }),
             Exit::Unavailable,
         ),
         (
-            Failure::Connect(ConnectError::NotOpenAi {
+            connect(ConnectError::NotOpenAi {
                 endpoint: "e".to_owned(),
                 what: "w".to_owned(),
             }),
             Exit::Unavailable,
         ),
         (
-            Failure::Connect(ConnectError::Refused {
+            connect(ConnectError::Refused {
                 endpoint: "e".to_owned(),
                 status: 401,
                 error: wire_error(),
@@ -226,7 +340,7 @@ fn connect_failures() -> Vec<(Failure, Exit)> {
             Exit::NoPermission,
         ),
         (
-            Failure::Connect(ConnectError::Refused {
+            connect(ConnectError::Refused {
                 endpoint: "e".to_owned(),
                 status: 503,
                 error: wire_error(),
@@ -234,7 +348,7 @@ fn connect_failures() -> Vec<(Failure, Exit)> {
             Exit::TryAgain,
         ),
         (
-            Failure::Connect(ConnectError::Refused {
+            connect(ConnectError::Refused {
                 endpoint: "e".to_owned(),
                 status: 404,
                 error: wire_error(),
@@ -242,7 +356,7 @@ fn connect_failures() -> Vec<(Failure, Exit)> {
             Exit::Unavailable,
         ),
         (
-            Failure::Connect(ConnectError::TimedOut {
+            connect(ConnectError::TimedOut {
                 endpoint: "e".to_owned(),
                 waited: WireMillis::new(5),
             }),
@@ -965,8 +1079,12 @@ fn an_engines_400_with_the_images_hint_exits_as_the_engines_400_does() {
     );
 }
 
+// RE-PIN(2026-12-12, tongs155): this test said `(the prompt)` after a prompt run's failure, which a person reads as a
+// placeholder that leaked into the message (the first-run audit, tongs151). A prompt run has one place, so the message
+// names none; a script, which has many, still names its file and line, and the text that names a place as a subject
+// (`the run at the prompt vanished`) is unchanged.
 #[test]
-fn a_run_of_a_prompt_says_the_prompt_where_a_script_says_its_file_and_line() {
+fn a_run_of_a_prompt_names_no_place_where_a_script_names_its_file_and_line() {
     let text = play(PlayError::Run {
         at: Place::Prompt,
         error: RunError::Engine(EngineError::Http {
@@ -977,15 +1095,40 @@ fn a_run_of_a_prompt_says_the_prompt_where_a_script_says_its_file_and_line() {
     })
     .to_string();
     assert!(
-        text.starts_with("http_401: the server refused the key: m (the prompt)"),
+        text.starts_with("http_401: the server refused the key: m — set the variable"),
         "{text}"
     );
+    assert!(!text.contains("(the prompt)"), "no placeholder: {text}");
     let text = play(PlayError::Run {
         at: Place::Prompt,
         error: RunError::Busy { session: session() },
     })
     .to_string();
-    assert!(text.ends_with("(the prompt)"), "{text}");
+    assert!(!text.contains("the prompt"), "{text}");
+    let text = play(PlayError::Run {
+        at: line(2),
+        error: RunError::Busy { session: session() },
+    })
+    .to_string();
+    assert!(
+        text.ends_with("(script s.txt, line 2)"),
+        "a script run names its place: {text}"
+    );
+    let text = play(PlayError::Run {
+        at: line(2),
+        error: RunError::Engine(EngineError::Http {
+            status: 403,
+            error: server_error(),
+            retry_after: None,
+        }),
+    })
+    .to_string();
+    assert!(
+        text.starts_with(
+            "http_403: the server refused the key: m (script s.txt, line 2) — set the variable"
+        ),
+        "the refused key of a script run keeps its place: {text}"
+    );
     assert!(
         play(PlayError::RunVanished { at: Place::Prompt })
             .to_string()

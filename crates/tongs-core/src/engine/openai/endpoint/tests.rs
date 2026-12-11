@@ -123,6 +123,54 @@ fn a_url_that_is_not_an_absolute_http_or_https_base_is_refused_with_the_reason()
 }
 
 #[test]
+fn a_url_that_ends_in_a_route_of_the_api_is_refused_with_the_base_to_give() {
+    for (given, route, base) in [
+        (
+            "http://h:8080/v1/chat/completions",
+            "/chat/completions",
+            "http://h:8080/v1",
+        ),
+        (
+            "http://h:8080/chat/completions/",
+            "/chat/completions",
+            "http://h:8080",
+        ),
+        (
+            "https://host/api/v4/chat/completions",
+            "/chat/completions",
+            "https://host/api/v4",
+        ),
+        ("http://h:8080/v1/models", "/models", "http://h:8080/v1"),
+    ] {
+        let error = Endpoint::parse(given).expect_err(given);
+        assert_eq!(
+            error,
+            SetupError::Route {
+                value: given.to_owned(),
+                route,
+                base: base.to_owned(),
+            },
+            "{given}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "bad_endpoint: {given} is not usable: it ends in {route}, which tongs adds itself — give {base} instead"
+            ),
+            "{given}: name, what, next step"
+        );
+    }
+    for given in [
+        "http://h/v1",
+        "http://h/api/v4",
+        "http://h/modelsx",
+        "http://h/chat",
+    ] {
+        assert!(Endpoint::parse(given).is_ok(), "{given} is a base");
+    }
+}
+
+#[test]
 fn a_url_with_credentials_is_refused_and_not_repeated() {
     let error = Endpoint::parse("https://user:secret@host/v1").expect_err("credentials");
     let text = error.to_string();

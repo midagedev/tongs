@@ -790,7 +790,7 @@ mod yours {
             served_by: "api.z.ai".to_owned(),
             context: Context::Unknown,
             reasoning: tongs_core::wire::ReasoningRule::Send,
-            note: None,
+            info: Vec::new(),
         })
     }
 

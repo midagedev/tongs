@@ -754,6 +754,7 @@ fn opening(began: Began) -> Opening {
         began,
         home: None,
         replay: Replay::default(),
+        info: Vec::new(),
         notes: Vec::new(),
     }
 }
@@ -5736,7 +5737,7 @@ mod model_switch {
             served_by: "api.z.ai".to_owned(),
             context: Context::Unknown,
             reasoning: ReasoningRule::Send,
-            note: None,
+            info: Vec::new(),
         })
     }
 
@@ -5788,31 +5789,38 @@ mod model_switch {
         drop(rig.send("and now?"));
     }
 
-    /// The row a move says about the window it found is a note beside the turn, not a refusal that ends it: the line the
-    /// person typed while the engine connected goes out when the move ends, as after a move that said nothing.
+    /// What a move says about the window it found is information beside the turn, not a refusal that ends it: the line
+    /// the person typed while the engine connected goes out when the move ends, as after a move that said nothing.
+    // RE-PIN(2026-12-12, tongs155): the row was a refusal-grammar `context: …` note drawn as `refused:`; it is a sentence
+    // drawn as dim information (the first-run audit, tongs151). What stays true is what this pins: no turn ends, the
+    // queued line goes.
     #[test]
-    fn the_row_a_move_says_about_the_servers_window_ends_no_turn_and_the_queued_line_goes() {
-        let note = "context: 8192 is the server's window, declared at /props; the config file names none — write `context` in the engine's entry to name another";
-        for note in [None, Some(note)] {
+    fn what_a_move_says_about_the_servers_window_ends_no_turn_and_the_queued_line_goes() {
+        let info = "the server declares a context window of 8192 tokens (at /props) and the config file names none, so the meter counts against it and the chat compacts on its own at 75 % of it — write `context` in the engine's entry to name another";
+        for info in [None, Some(info)] {
             let (mut rig, _cancel) = connecting();
             rig.typed("and then this");
             rig.key(Key::plain(KeyCode::Enter));
             let Connected::Moved(mut moved) = moved() else {
                 panic!("moved() is a move");
             };
-            moved.note = note.map(str::to_owned);
+            moved.info = info.map(str::to_owned).into_iter().collect();
             rig.chat
                 .connected(Finish::Returned(Connected::Moved(moved)));
             let text = rig.draw();
-            assert!(text.contains("now on zai"), "{note:?}: {text}");
-            if note.is_some() {
-                assert!(text.contains("declared at /props"), "{text}");
+            assert!(text.contains("now on zai"), "{info:?}: {text}");
+            if info.is_some() {
+                assert!(text.contains("declares a context window of 8192"), "{text}");
+                assert!(
+                    !text.contains("refused"),
+                    "information, not a refusal: {text}"
+                );
             }
             let sent: Vec<String> = rig.prompts().into_iter().map(|(text, _)| text).collect();
             assert_eq!(
                 sent,
                 ["and then this"],
-                "{note:?}: the line queued behind the move is sent, not handed back to the composer"
+                "{info:?}: the line queued behind the move is sent, not handed back to the composer"
             );
         }
     }

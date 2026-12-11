@@ -370,7 +370,11 @@ out the wasm32-only `webpki-root-certs` under the platform verifier; the licence
 
 The `OpenAi` adapter is the baseline for any server: the served model is the configured name, else the one id `GET
 /v1/models` lists (several, none configured: `ConfigError::ModelAmbiguous`); backend and fingerprint come from the
-engine profile, else `unknown`. A server profile reads more where the server declares it, never from the URL.
+engine profile, else `unknown`. A server whose model list is missing or is not a list (a hosted API with no `/v1/models`)
+is the same baseline engine for the model the person named: the name given, `unknown` where nothing is declared, and the
+adapter says why the list is missing (`OpenAi::unlisted`) so a host can say what it could not learn; with no model named
+it is refused (`http_404` or `not_openai`, with `--model NAME` as the step). A server that did not answer is refused
+either way. A server profile reads more where the server declares it, never from the URL.
 **bloomery**: served model `/props` `model_alias`; fingerprint the SHA-256 of `engine.model` (format, arch, quant,
 bytes, files) and `chat_template` (`crates/serve/src/api.rs:2909-2932`, `:3037-3050`), never `engine.args` or
 `engine.server_pid`, which change each launch (`:2993-3017`); backend from the profile, since CUDA and Metal answer one

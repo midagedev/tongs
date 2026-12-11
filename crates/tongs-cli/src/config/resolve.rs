@@ -185,6 +185,26 @@ pub(crate) struct Chosen {
     pub(crate) pick: Pick,
 }
 
+/// Where the address of the server came from: the place to change when the address is wrong or nothing answers there.
+/// A new type beside [`Origin`] because a refusal of a connect needs more than the key: which engine of the file the
+/// address belongs to, and whether the person chose it or the file's `default` did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Address {
+    /// `--endpoint`.
+    Flag,
+    /// An environment variable.
+    Env(Var),
+    /// The `endpoint` of an engine of the config file.
+    Engine {
+        /// The engine's name in the file.
+        name: String,
+        /// How the engine was chosen.
+        pick: Pick,
+        /// The config file.
+        file: PathBuf,
+    },
+}
+
 /// The settings, each as the rule above leaves it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Resolved {
@@ -241,6 +261,24 @@ pub(crate) struct Resolved {
 }
 
 impl Resolved {
+    /// Where the server's address came from, or `None` when there is none (no address is set, so nothing connects).
+    /// The engine of a file's address is the engine that was chosen: the file gives an address only through one.
+    pub(crate) fn address(&self) -> Option<Address> {
+        let setting = self.endpoint.as_ref()?;
+        match &setting.origin {
+            Origin::Flag => Some(Address::Flag),
+            Origin::Env(var) => Some(Address::Env(*var)),
+            Origin::File(at) => {
+                let chosen = self.engine.as_ref()?;
+                Some(Address::Engine {
+                    name: chosen.name.as_str().to_owned(),
+                    pick: chosen.pick,
+                    file: at.path.clone(),
+                })
+            }
+        }
+    }
+
     /// The level the sandbox was asked for at, or [`SandboxChoice::Default`] when neither `--sandbox` nor the file said.
     ///
     /// # Errors

@@ -4,7 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use super::{Chosen, Flags, Origin, Pick, Resolved, Setting, Var, resolve};
+use super::{Address, Chosen, Flags, Origin, Pick, Resolved, Setting, Var, resolve};
 use crate::config::Error;
 use crate::config::file::{File, Name};
 use crate::config::load::Loaded;
@@ -170,6 +170,54 @@ fn the_flag_wins_over_the_variable_when_no_engine_is_named() {
         "the flag over the variable"
     );
     assert!(!settled(&Flags::default(), &vars).endpoint_var_ignored);
+}
+
+#[test]
+fn the_address_says_where_it_came_from_the_flag_the_variable_or_the_engine_that_was_chosen() {
+    let vars = [("TONGS_ENDPOINT", "http://env:1")];
+    let local = |pick| Address::Engine {
+        name: "local".to_owned(),
+        pick,
+        file: PathBuf::from(PATH),
+    };
+    assert_eq!(
+        settled(&Flags::default(), &[]).address(),
+        Some(local(Pick::Default)),
+        "the file's default engine"
+    );
+    assert_eq!(
+        settled(
+            &Flags {
+                engine: Some("local"),
+                ..Flags::default()
+            },
+            &[]
+        )
+        .address(),
+        Some(local(Pick::Flag)),
+        "the engine the person named"
+    );
+    assert_eq!(
+        settled(&Flags::default(), &vars).address(),
+        Some(Address::Env(Var::Endpoint))
+    );
+    assert_eq!(
+        settled(
+            &Flags {
+                endpoint: Some("http://flag:1"),
+                ..Flags::default()
+            },
+            &vars
+        )
+        .address(),
+        Some(Address::Flag),
+        "the flag over the variable"
+    );
+    assert_eq!(
+        Resolved::default().address(),
+        None,
+        "no address, nothing connects"
+    );
 }
 
 #[test]

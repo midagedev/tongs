@@ -47,6 +47,7 @@ use tongs_core::engine::{CancellationToken, Engine, EngineId};
 use tongs_core::entry::EngineEntry;
 use tongs_core::events::{Event, EventStream};
 use tongs_core::run::{Harness, Limits, RunEnd, RunError, Session, Stop, UserInput};
+use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{AllPermit, ApprovalMode, Reopened};
 use tongs_core::wire::ReasoningRule;
@@ -60,7 +61,8 @@ use crate::app::input::{Input, Prompt};
 use crate::app::{Env, Here, Process, SESSIONS};
 use crate::args::{Agent, ArgError, Output, Said};
 use crate::chat::{
-    self, Basis, Context, Finish, Mapper, Mcp, Now, Placed, Running, Served, Start, Tools, Unworked,
+    self, Basis, Context, Finish, Mapper, Mcp, Now, Placed, Running, Served, Start, Tools,
+    Unworked, Window, unlisted_row,
 };
 use crate::config::{self, Resolved};
 use crate::exit::Exit;
@@ -279,7 +281,9 @@ async fn sail(
         Ok(exit)
     };
     let engine = match signals.or_exit(OpenAi::connect(config)).await {
-        Ok(connected) => connected.map_err(Failure::Connect)?,
+        Ok(connected) => {
+            connected.map_err(|error| Failure::connect(error, &afloat.basis.settings))?
+        }
         Err(exit) => return nothing(exit, out),
     };
     let servers = match mcp.start_quietly(&mut signals).await? {
@@ -527,6 +531,19 @@ impl Afloat<'_> {
         Ok((harness, names, engine_id))
     }
 
+    /// What the run could not learn of a server whose model list was not read, said once with the run's other rows; none
+    /// for a server whose list was read. The window it names unknown is the one tongs has from the file or `/props`.
+    fn unlisted_row(&self, engine: &OpenAi) -> Option<String> {
+        engine.unlisted().map(|why| {
+            unlisted_row(
+                &engine.id().served_model,
+                why,
+                Window::settle(self.basis.settings.context, engine.context_window()),
+                Sight::decide(self.basis.settings.vision, engine.declared_vision()),
+            )
+        })
+    }
+
     /// The harness, the session, the run, the compaction when the policy says, and what is written of them.
     ///
     /// # Errors
@@ -544,6 +561,7 @@ impl Afloat<'_> {
         err: &mut dyn Write,
     ) -> Result<Exit, Failure> {
         let agent = self.agent;
+        let unlisted = self.unlisted_row(&engine);
         let (harness, names, engine_id) = self.harness(tools, engine, servers)?;
         if let Some(unplaced) = self
             .basis
@@ -551,7 +569,8 @@ impl Afloat<'_> {
         {
             return Err(Failure::SessionEngine(unplaced));
         }
-        let mut notes = servers.start_rows();
+        let mut notes: Vec<String> = unlisted.into_iter().collect();
+        notes.extend(servers.start_rows());
         if !agent.tooling.no_tools() {
             notes.extend(servers.rule_rows(&self.basis.settings.rules, &names));
         }

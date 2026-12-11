@@ -141,6 +141,40 @@ pub(super) fn chain(error: &dyn std::error::Error) -> String {
     text
 }
 
+/// What a person is told when no response came: the causes ([`chain`]), except for a server that answered a TLS client in
+/// plain text, which is told as the one thing that is wrong. rustls reports that as a corrupt message of a content type it
+/// does not know, a variant name that says nothing to the person who typed `https://` at an `http` server.
+pub(super) fn connect_detail(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut link: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(cause) = link {
+        if matches!(
+            tls_of(cause),
+            Some(rustls::Error::InvalidMessage(
+                rustls::InvalidMessage::InvalidContentType
+            ))
+        ) {
+            return NOT_TLS.to_owned();
+        }
+        link = cause.source();
+    }
+    chain(error)
+}
+
+/// The rustls error `error` is or holds. It sits inside `io::Error`s, which wrap what they hold and whose own `source`
+/// skips it (the connector wraps the handshake's `io::Error` in another), so each is asked for the error inside it.
+fn tls_of<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a rustls::Error> {
+    let mut held = error;
+    loop {
+        if let Some(tls) = held.downcast_ref::<rustls::Error>() {
+            return Some(tls);
+        }
+        held = held.downcast_ref::<std::io::Error>()?.get_ref()?;
+    }
+}
+
+/// The detail of an `https` address whose server answered in plain text.
+const NOT_TLS: &str = "the server did not answer with TLS; is the scheme https right? An address of a server without TLS is written http://";
+
 /// What design §6.3 does with a failure: the class a caller's retry loop reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retry {

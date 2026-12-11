@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tongs_core::engine::CancellationToken;
@@ -138,6 +138,9 @@ impl Clash {
 /// The servers of this process.
 pub(crate) struct Servers {
     mode: Mode,
+    /// The config file the servers were listed in, which a row about a server that did not start names; none when no file
+    /// was in force or the servers were not started from one.
+    file: Option<PathBuf>,
     /// The tools of the running servers that are offered, in the order of the servers' names and each one's own order,
     /// built once when the servers were started and never again: the list a session's header freezes is this one for
     /// every session of the process (`/new`, a session chosen in the list), whatever a server does afterwards.
@@ -155,6 +158,7 @@ impl fmt::Debug for Servers {
         };
         f.debug_struct("Servers")
             .field("mode", &mode)
+            .field("file", &self.file)
             .field("tools", &self.tools.len())
             .field("clashes", &self.clashes.len())
             .finish()
@@ -166,6 +170,7 @@ impl Servers {
     pub(crate) fn off(why: Off) -> Self {
         Self {
             mode: Mode::Off(why),
+            file: None,
             tools: Vec::new(),
             clashes: Vec::new(),
         }
@@ -190,6 +195,7 @@ impl Servers {
         listed: &[Listed],
         env: &ShellEnv,
         cwd: &Path,
+        file: Option<&Path>,
         cancel: &CancellationToken,
     ) -> Result<Self, McpError> {
         let mut specs = Vec::with_capacity(listed.len());
@@ -215,7 +221,10 @@ impl Servers {
                 outcome: Outcome::of(result),
             })
             .collect();
-        Ok(Self::listed(entries))
+        Ok(Self {
+            file: file.map(Path::to_path_buf),
+            ..Self::listed(entries)
+        })
     }
 
     /// [`start`](Self::start) with the signals listened for: the first SIGINT cancels the starts under way (they are
@@ -234,10 +243,11 @@ impl Servers {
         listed: &[Listed],
         env: &ShellEnv,
         cwd: &Path,
+        file: Option<&Path>,
         signals: &mut Signals,
     ) -> Result<Started, McpError> {
         let cancel = CancellationToken::new();
-        let start = Self::start(listed, env, cwd, &cancel);
+        let start = Self::start(listed, env, cwd, file, &cancel);
         tokio::pin!(start);
         let mut phase = Starting::Under;
         loop {
@@ -287,6 +297,7 @@ impl Servers {
         }
         Self {
             mode: Mode::Listed(entries),
+            file: None,
             tools,
             clashes,
         }
@@ -310,12 +321,15 @@ impl Servers {
             .iter()
             .filter_map(|entry| match &entry.outcome {
                 Outcome::Running(_) => None,
-                Outcome::Failed(error) => Some(rows::start_failed(&entry.name, error)),
+                Outcome::Failed(error) => {
+                    Some(rows::start_failed(&entry.name, error, self.file.as_deref()))
+                }
                 Outcome::Cancelled => Some(rows::start_failed(
                     &entry.name,
                     &McpError::StartCancelled {
                         server: entry.name.clone(),
                     },
+                    self.file.as_deref(),
                 )),
             })
             .collect();

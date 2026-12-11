@@ -1,6 +1,9 @@
 //! The rows a person reads about the MCP servers, each in the refusal grammar `<name>: <what> — <next step>` (design §12)
 //! so the chat draws them as it draws every other named row. Pure: text from names and errors.
 
+use std::io;
+use std::path::Path;
+
 use tongs_core::mcp::{ListedText, McpError, ServerName, is_mcp_tool};
 use tongs_core::tools::{Rule, Sense};
 
@@ -78,8 +81,35 @@ fn named_line(head: &str, names: &[&str], tail: &str, cols: u16) -> String {
 }
 
 /// The row for a server whose start ended with `error`: the server by name, then the error as the core words it, name and
-/// way out included.
-pub(super) fn start_failed(server: &ServerName, error: &McpError) -> String {
+/// way out included. A command that could not be started is said by the command and the place the server is configured
+/// (`file` is the config file, when one is in force): the core's own text repeats the server's name and names the
+/// operating system's `entity not found`, which says neither which command nor where it is written.
+pub(super) fn start_failed(server: &ServerName, error: &McpError, file: Option<&Path>) -> String {
+    if let McpError::Spawn { command, kind, .. } = error {
+        let place = file.map_or_else(
+            || "the config file".to_owned(),
+            |file| file.display().to_string(),
+        );
+        let (what, step) = if *kind == io::ErrorKind::NotFound {
+            (
+                format!("the command `{command}` was not found"),
+                "install it, give its full path, or remove the server",
+            )
+        } else if *kind == io::ErrorKind::PermissionDenied {
+            (
+                format!("the command `{command}` cannot be run (permission denied)"),
+                "make it executable, give another command, or remove the server",
+            )
+        } else {
+            (
+                format!("the command `{command}` could not be started ({kind})"),
+                "check that it runs by hand, or remove the server",
+            )
+        };
+        return format!(
+            "mcp_start_failed: {server}: {what} — it is the command of `mcpServers.{server}` in {place}: {step}"
+        );
+    }
     format!("mcp_start_failed: {server}: {error}")
 }
 

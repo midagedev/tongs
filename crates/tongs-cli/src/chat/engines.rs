@@ -27,11 +27,12 @@ use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
 use tongs_core::mcp::ListedText;
 use tongs_core::run::{Harness, RunError, Session, Unrecorded};
+use tongs_core::sight::Sight;
 use tongs_core::store::Store;
 use tongs_core::wire::ReasoningRule;
 use tongs_tui::is_terminal_hazard;
 
-use super::context::{Context, Window};
+use super::context::{Context, Window, info_rows};
 use super::served_by;
 use crate::app::{Env, engine_config};
 use crate::args::ChatArgs;
@@ -612,8 +613,10 @@ pub(crate) struct Moved {
     /// The engine's context window (its entry's, or the server's) and compaction share (armed: a move is another
     /// engine's history of answers).
     pub(crate) context: Context,
-    /// The row that says where the window came from, when it is the server's or differs from the file's.
-    pub(crate) note: Option<String>,
+    /// What the person is told of the engine the chat moved to, as sentences drawn as information: where the window came
+    /// from when it is the server's or differs from the file's, and what a server without a readable model list left
+    /// unknown.
+    pub(crate) info: Vec<String>,
     /// Whether a new session on it sends reasoning back, as its entry in the config file says.
     pub(crate) reasoning: ReasoningRule,
 }
@@ -710,6 +713,12 @@ pub(crate) async fn switch(
     };
     let id = engine.id().clone();
     let window = Window::settle(prepared.window, engine.context_window());
+    let info = info_rows(
+        window,
+        prepared.compact_at,
+        engine.unlisted().map(|why| (&id.served_model, why)),
+        Sight::decide(prepared.vision, engine.declared_vision()),
+    );
     let held: Arc<dyn Engine> = Arc::new(engine);
     harness.adopt(held, prepared.facts.clone(), prepared.vision);
     let on = EngineEntry {
@@ -726,7 +735,7 @@ pub(crate) async fn switch(
             name: name.to_owned(),
             served_by: served_by(&id.backend, &prepared.endpoint),
             context: Context::of(window.tokens(), prepared.compact_at),
-            note: window.note(),
+            info,
             reasoning: prepared.reasoning,
             engine: id,
         }),

@@ -55,6 +55,7 @@ use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::journal::JournalError;
 use tongs_core::memory::Notebook;
 use tongs_core::run::{Harness, HarnessConfig, Session, SessionError, SessionSpec, Toolset};
+use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{
     AllPermit, Approver, ForgetTool, LocalExecutor, ModeSeat, Protected, RememberTool, Rules,
@@ -64,14 +65,14 @@ use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{Held, Motion, Notify, SandboxShown, Theme};
 
-pub(crate) use context::Context;
+pub(crate) use context::{Context, Window, unlisted_row};
 pub(crate) use controller::{Finish, Unworked};
 pub(crate) use engines::{Placed, Unplaced};
 pub(crate) use keys::KEYS;
 pub(crate) use map::{Mapper, Now, Running, under_home};
 pub(crate) use term::is_terminal;
 
-use self::context::Window;
+use self::context::info_rows;
 pub(crate) use self::engines::Basis;
 use self::engines::Engaged;
 use self::resume::{Placement, Resume};
@@ -710,6 +711,12 @@ impl Afloat<'_> {
         let engine_id = engine.id().clone();
         // Read once, at the connect that made `engine`: what the server declared of its window.
         let window = Window::settle(self.engaged.basis.settings.context, engine.context_window());
+        let info = info_rows(
+            window,
+            self.engaged.basis.settings.compact_at,
+            engine.unlisted().map(|why| (&engine_id.served_model, why)),
+            Sight::decide(self.engaged.basis.settings.vision, engine.declared_vision()),
+        );
         let served = Served {
             engine,
             facts: self.engaged.basis.facts.clone(),
@@ -737,7 +744,6 @@ impl Afloat<'_> {
         let mut notes = notes::wide_folder(&self.work, self.home.as_deref(), mode.as_deref())
             .into_iter()
             .collect::<Vec<_>>();
-        notes.extend(window.note());
         notes.extend(self.sandbox_row);
         notes.extend(servers.start_rows());
         if !self.args.no_tools {
@@ -756,6 +762,7 @@ impl Afloat<'_> {
                 began,
                 home: self.home,
                 replay,
+                info,
                 notes: self.engaged.notes(&engine_id, notes),
             },
             session,
@@ -817,7 +824,9 @@ async fn sail(mcp: &Mcp, afloat: Afloat<'_>, out: &mut dyn Write) -> Result<Ran,
         .or_exit(OpenAi::connect(afloat.engaged.basis.config.clone()))
         .await
     {
-        Ok(connected) => connected.map_err(Failure::Connect)?,
+        Ok(connected) => {
+            connected.map_err(|error| Failure::connect(error, &afloat.engaged.basis.settings))?
+        }
         Err(exit) => return Ok(Ran::Signalled(exit)),
     };
     let Up { started, erased } = started(mcp, cols, &mut signals, out).await?;
@@ -1061,6 +1070,8 @@ pub(crate) enum Mcp {
         env: ShellEnv,
         /// The folder the chat works in, which every server starts in.
         cwd: PathBuf,
+        /// The config file in force, which the servers were read from and a row about one that did not start names.
+        file: Option<PathBuf>,
     },
 }
 
@@ -1077,6 +1088,7 @@ impl Mcp {
                 servers: settings.mcp_servers.clone(),
                 env,
                 cwd: work.to_path_buf(),
+                file: settings.config_path.clone(),
             }
         }
     }
@@ -1091,7 +1103,12 @@ impl Mcp {
     pub(crate) async fn start_quietly(&self, signals: &mut Signals) -> Result<Started, Failure> {
         match self {
             Self::Off(why) => Ok(Started::Ready(Servers::off(*why))),
-            Self::Listed { servers, env, cwd } => Servers::start_until(servers, env, cwd, signals)
+            Self::Listed {
+                servers,
+                env,
+                cwd,
+                file,
+            } => Servers::start_until(servers, env, cwd, file.as_deref(), signals)
                 .await
                 .map_err(Failure::McpName),
         }
@@ -1178,18 +1195,23 @@ async fn started(
     signals: &mut Signals,
     out: &mut dyn Write,
 ) -> Result<Up, Failure> {
-    let (listed, env, cwd) = match mcp {
+    let (listed, env, cwd, file) = match mcp {
         Mcp::Off(why) => {
             return Ok(Up {
                 started: Started::Ready(Servers::off(*why)),
                 erased: Ok(()),
             });
         }
-        Mcp::Listed { servers, env, cwd } => (servers, env, cwd),
+        Mcp::Listed {
+            servers,
+            env,
+            cwd,
+            file,
+        } => (servers, env, cwd, file.as_deref()),
     };
     if listed.is_empty() {
         // Nothing to start, so nothing was said and nothing is erased.
-        let started = Servers::start_until(listed, env, cwd, signals).await;
+        let started = Servers::start_until(listed, env, cwd, file, signals).await;
         return Ok(Up {
             started: started.map_err(Failure::McpName)?,
             erased: Ok(()),
@@ -1199,7 +1221,7 @@ async fn started(
     write!(out, "{}", mcp::starting_line(&names, cols))
         .and_then(|()| out.flush())
         .map_err(Failure::Output)?;
-    let started = Servers::start_until(listed, env, cwd, signals).await;
+    let started = Servers::start_until(listed, env, cwd, file, signals).await;
     // Back to the line's start and the line cleared: the terminal is a terminal (the chat refused any other before this),
     // and the cursor is where the line left it, on the line.
     let erased = write!(out, "{}", mcp::STARTING_ERASED).and_then(|()| out.flush());

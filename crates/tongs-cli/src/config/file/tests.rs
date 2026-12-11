@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::{Engine, File, McpServer, Name};
+use super::{ENGINE, Engine, File, MCP_SERVER, McpServer, Name, PERMISSIONS, TOP};
 use crate::config::Error;
 use crate::config::resolve::Pick;
 
@@ -737,4 +737,44 @@ fn a_window_or_a_share_out_of_range_names_its_key_and_the_rule() {
         shown,
         "config_bad_value: c.json: `engines.a.compact_at` is a share of `context`, which this engine does not name: add `context`, or use \"off\" — change it"
     );
+}
+
+/// What the file's help says of `key` at the top level.
+fn top_help(key: &str) -> &'static str {
+    TOP.keys.iter().find(|(name, _)| *name == key).map_or_else(
+        || panic!("the top level has no key `{key}`"),
+        |(_, what)| *what,
+    )
+}
+
+#[test]
+fn the_help_of_the_keys_tongs_run_prompt_reads_says_so_and_none_says_a_run_has_no_tools() {
+    // `tongs run PROMPT` has the chat's tools, the file's rules and the sandbox (tongs155: the first-run audit found the
+    // help calling the run toolless and the rules the chat's alone, which the code does not).
+    let permissions = top_help("permissions");
+    assert!(
+        permissions.contains("tongs run PROMPT"),
+        "the rules judge a prompt run's calls too, and the help says so: {permissions}"
+    );
+    let sandbox = top_help("sandbox");
+    for wanted in [
+        "tongs run PROMPT",
+        "-p and --script",
+        "work-folder",
+        "exit 78",
+    ] {
+        assert!(
+            sandbox.contains(wanted),
+            "the sandbox help names `{wanted}`: {sandbox}"
+        );
+    }
+    for shape in [&TOP, &PERMISSIONS, &ENGINE, &MCP_SERVER] {
+        for (key, what) in shape.keys {
+            assert!(
+                !what.contains("no tools yet"),
+                "`{key}` of {}: a run of a prompt has tools: {what}",
+                shape.of
+            );
+        }
+    }
 }

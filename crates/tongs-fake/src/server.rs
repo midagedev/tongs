@@ -19,7 +19,9 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::answer::Answer;
 use crate::api_error::ApiError;
 use crate::body::ScriptedBody;
-use crate::config::{Config, CountsMode, DEFAULT_MODEL, Echo, ImageInput, Profile, PropsRoute};
+use crate::config::{
+    Config, CountsMode, DEFAULT_MODEL, Echo, ImageInput, ModelsRoute, Profile, PropsRoute,
+};
 use crate::delivery::{self, Ending};
 use crate::dialect::Dialect;
 use crate::error::FakeError;
@@ -94,9 +96,24 @@ impl FakeBuilder {
         self
     }
 
+    /// Has `GET /props` declare a context window of `tokens` (`default_generation_settings.n_ctx`, where llama-server and
+    /// bloomery declare it), so a client's meter and compaction can be tested against a server that says its window.
+    /// Takes effect only where the route is served ([`FakeBuilder::props`]).
+    pub fn props_window(mut self, tokens: u64) -> Self {
+        self.config.props_window = Some(tokens);
+        self
+    }
+
     /// Lists these model ids at `GET /v1/models`, instead of the one default.
     pub fn models(mut self, ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.config.models = ids.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Answers `GET /v1/models` as `route` says: the list (the default), no such route (the 404 of a hosted API that has no
+    /// model list), or a body that is no list. The chat route is not touched.
+    pub fn models_route(mut self, route: ModelsRoute) -> Self {
+        self.config.models_route = route;
         self
     }
 
@@ -129,7 +146,7 @@ impl FakeBuilder {
             return Err(FakeError::NoRefusalWords);
         }
         if self.config.props != PropsRoute::Absent
-            && read_routes::props_json(self.config.dialect, self.config.props, "").is_none()
+            && read_routes::props_json(self.config.dialect, self.config.props, "", None).is_none()
         {
             return Err(FakeError::NoPropsDocument);
         }
@@ -360,14 +377,15 @@ fn serve_request(
     let dialect = config.dialect;
     match path {
         CHAT_PATH if method == Method::POST => chat(shared, state, departure, body, tap),
-        MODELS_PATH if method == Method::GET => Served::of(delivery::json_ok(
-            read_routes::models_json(dialect, &config.models),
-            dialect,
-            tap,
-        )),
+        MODELS_PATH if method == Method::GET => {
+            match read_routes::models_body(dialect, config.models_route, &config.models) {
+                Some(models) => Served::of(delivery::json_ok(models, dialect, tap)),
+                None => refuse(&ApiError::not_found(path), dialect, tap),
+            }
+        }
         PROPS_PATH if method == Method::GET => {
             let model = config.models.first().map_or(DEFAULT_MODEL, String::as_str);
-            match read_routes::props_json(dialect, config.props, model) {
+            match read_routes::props_json(dialect, config.props, model, config.props_window) {
                 Some(props) => Served::of(delivery::json_ok(props, dialect, tap)),
                 None => refuse(&ApiError::not_found(path), dialect, tap),
             }
@@ -381,7 +399,7 @@ fn serve_request(
             dialect,
             tap,
         ),
-        MODELS_PATH => refuse(
+        MODELS_PATH if config.models_route != ModelsRoute::Absent => refuse(
             &ApiError::method_not_allowed(method.as_str(), "GET"),
             dialect,
             tap,

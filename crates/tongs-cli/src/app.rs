@@ -208,9 +208,12 @@ fn key(setting: Option<&Setting>, env: Env<'_>) -> Result<Option<Bearer>, Failur
             name: name.clone(),
             why,
         }),
-        other @ (SetupError::Endpoint { .. } | SetupError::Tls { .. }) => {
-            Failure::Connect(ConnectError::Setup(other))
-        }
+        other @ (SetupError::Endpoint { .. }
+        | SetupError::Route { .. }
+        | SetupError::Tls { .. }) => Failure::Connect {
+            error: ConnectError::Setup(other),
+            from: None,
+        },
     })
 }
 
@@ -290,7 +293,8 @@ fn load_source(
     }
 }
 
-/// The sandbox's one rule for `tongs run`, which has no tools yet and so confines nothing: when the config file's
+/// The sandbox's one rule for `tongs run -p` and `--script`, which have no tools and so confine nothing (`tongs run
+/// PROMPT` settles its sandbox where it makes its tools, [`chat::tools_of`]): when the config file's
 /// `sandbox` says `work-folder` and this machine cannot give it (no engine, or a place of tongs's own inside the folder
 /// that the engine cannot keep read-only), the run does not start, because nothing may run unconfined on a level asked
 /// for by name. The state is settled by the function a chat settles its own with, so a run and a chat in one folder
@@ -388,7 +392,9 @@ fn run(
     let (show, lines) = layout(args);
     let mut printer = Printer::new(out, err, show, args.events, lines);
     runtime.block_on(async {
-        let engine = OpenAi::connect(config).await.map_err(Failure::Connect)?;
+        let engine = OpenAi::connect(config)
+            .await
+            .map_err(|error| Failure::connect(error, &settings))?;
         let id = engine.id().clone();
         let journal = state.join(SESSIONS);
         // One directory holds the journals, the facts a probe records and the images of a session; the run reads all

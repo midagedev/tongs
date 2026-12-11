@@ -21,7 +21,7 @@ use self::lent::{Lent, Put};
 use self::window::Window;
 use crate::approval::{Approval, Arm, CardView};
 use crate::cards::{
-    ForkNote, MoveRead, SPLASH_COLS, Took, ToolEnd, compaction_rows, fork_rows, header,
+    ForkNote, MoveRead, SPLASH_COLS, Took, ToolEnd, compaction_rows, fork_rows, header, info_rows,
     move_read_row, note_row, prompt_echo, reasoning_done, refusal_rows, resume_card, splash,
     stopped_line, switched_line, tool_done,
 };
@@ -1109,6 +1109,13 @@ impl State {
         self.push_lines([row]);
     }
 
+    /// A fact the host tells the person: dim rows beside whatever runs, as a refusal's are placed but with no refusal's
+    /// label, wrapped whole.
+    fn informed(&mut self, text: &str) {
+        let rows = info_rows(text, self.cols, self.palette);
+        self.put_notice(rows);
+    }
+
     /// A message of the person's, restored into the transcript below whatever streamed before it.
     fn restore_message(&mut self, text: &str) {
         self.flush_reasoning();
@@ -1203,6 +1210,7 @@ impl State {
                 let rows = refusal_rows(&reason, &next_step, self.cols, self.palette);
                 self.put_notice(rows);
             }
+            UiEvent::Info { text } => self.informed(&text),
             UiEvent::SessionsListed { sessions, left_out } => {
                 return self.open_overlay(Overlay::Sessions(
                     SessionsModel::new(sessions).left_out(left_out),
@@ -3718,6 +3726,38 @@ mod tests {
             noted[0]
         );
         assert_eq!(noted[1].as_str(), "· note: this run is unattended.");
+    }
+
+    #[test]
+    fn an_information_row_is_dim_wrapped_whole_and_no_refusal() {
+        let mut s = state(40, 20);
+        let text = "the server declares a context window of 8192 tokens (at /props), and the chat compacts on its own at 75 % of it";
+        event(
+            &mut s,
+            UiEvent::Info {
+                text: text.to_owned(),
+            },
+        );
+        let lines: Vec<Line> = commit(&mut s)
+            .into_iter()
+            .filter(|line| !line.plain().is_empty())
+            .collect();
+        let rows: Vec<String> = lines.iter().map(Line::plain).collect();
+        assert!(rows.len() >= 3, "wrapped to the width: {rows:?}");
+        assert!(
+            rows.iter().all(|row| row.chars().count() <= 40),
+            "no row is wider than the screen: {rows:?}"
+        );
+        assert_eq!(rows.join(" "), text, "nothing is cut or labelled");
+        let dim = Palette::new(Theme::Dark, Depth::TrueColor).style(crate::style::Role::Dim);
+        for line in &lines {
+            for span in line.spans() {
+                assert!(
+                    span.text().trim().is_empty() || span.style() == dim,
+                    "every word is dim: {span:?}"
+                );
+            }
+        }
     }
 
     #[test]

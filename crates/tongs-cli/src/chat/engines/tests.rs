@@ -7,7 +7,7 @@ use tongs_core::run::{HarnessConfig, SessionSpec, UserInput};
 use tongs_core::sight::Sight;
 use tongs_core::store::Store;
 use tongs_core::store::{DirStore, Holder};
-use tongs_fake::{FakeServer, Profile, Reply};
+use tongs_fake::{FakeServer, ModelsRoute, Profile, Reply};
 
 use super::*;
 use crate::app::tests::dir::TempDir;
@@ -309,7 +309,7 @@ fn one_transition_moves_the_chat_and_every_reading_of_where_it_is_follows() {
         served_by: "host".to_owned(),
         context: Context::Unknown,
         reasoning: ReasoningRule::Send,
-        note: None,
+        info: Vec::new(),
     });
     assert_eq!(
         (
@@ -651,6 +651,67 @@ async fn a_move_onto_an_engine_the_file_says_takes_images_gives_the_session_that
     assert!(
         session.sight().expect("a sight").sees().is_some(),
         "on the second engine the file's `vision: true` is the session's sight"
+    );
+}
+
+/// A move onto an engine whose server has no model list, with the model named in its entry, is a move: the model is used as
+/// named, and what the move says about it is information (what the list would have told is unknown, said once), never a
+/// refusal that leaves the chat where it was. An engine with no model named is refused by the connect, as a start is.
+#[tokio::test]
+async fn a_move_onto_an_engine_with_no_model_list_goes_with_the_model_named_and_says_what_it_does_not_know()
+ {
+    let (harness, session, _one, dir) = session_on_a_fake().await;
+    let hosted = FakeServer::builder(Profile::Hosted)
+        .models_route(ModelsRoute::Absent)
+        .replies([Reply::text("two")])
+        .start()
+        .await
+        .expect("a fake server");
+    let file = dir.write(
+        "unlisted.json",
+        format!(
+            r#"{{"default": "first", "engines": {{"first": {{"endpoint": "http://unused.test"}}, "hosted": {{"endpoint": "{}", "model": "hosted-model"}}, "bare": {{"endpoint": "{}"}}}}}}"#,
+            hosted.url(),
+            hosted.url()
+        ),
+    );
+    let held = held_of("chat", &file);
+    let moved = switch(
+        &held,
+        &harness,
+        &session,
+        "hosted",
+        "first",
+        &CancellationToken::new(),
+    )
+    .await;
+    let Connected::Moved(moved) = moved else {
+        panic!("not moved: {moved:?}");
+    };
+    assert_eq!(moved.engine.served_model.as_str(), "hosted-model");
+    assert_eq!(
+        moved.info,
+        [
+            "the server's list of its models could not be read (GET /v1/models: http_404), so hosted-model is used as named and was not checked against the server. The context window and whether it takes images are unknown here — write `context` and `vision` in the engine's entry to say them"
+        ]
+    );
+    let refused = switch(
+        &held,
+        &harness,
+        &session,
+        "bare",
+        "first",
+        &CancellationToken::new(),
+    )
+    .await;
+    let Connected::Failed(refusal) = refused else {
+        panic!("a move with no model named and no list is refused: {refused:?}");
+    };
+    assert_eq!(refusal.name(), Some("connect_failed"));
+    assert!(
+        refusal.text().contains("http_404:") && refusal.text().contains("--model NAME"),
+        "{}",
+        refusal.text()
     );
 }
 

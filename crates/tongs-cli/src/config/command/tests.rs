@@ -949,3 +949,22 @@ fn the_system_setting_is_shown_with_where_it_came_from_and_the_flag_wins_over_th
         "the flag, and what it chose: {flag}"
     );
 }
+
+#[test]
+fn the_sandbox_line_says_it_holds_a_prompt_run_s_commands_as_well_as_the_chat_s() {
+    let (_, what) = LINES
+        .iter()
+        .find(|(key, _)| *key == "sandbox")
+        .copied()
+        .unwrap_or_else(|| panic!("`tongs config` has no sandbox line"));
+    assert!(
+        what.contains("tongs run PROMPT"),
+        "a prompt run's commands are held by it too: {what}"
+    );
+    for (key, what) in LINES {
+        assert!(
+            !what.contains("no tools yet"),
+            "`{key}`: a run of a prompt has tools: {what}"
+        );
+    }
+}

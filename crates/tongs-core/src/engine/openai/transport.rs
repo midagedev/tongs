@@ -40,7 +40,7 @@ use tower_service::Service;
 
 use super::answer::Answer;
 use super::endpoint::{Bearer, Endpoint, SetupError};
-use super::error::{OpenAiError, ServerError, chain};
+use super::error::{OpenAiError, ServerError, chain, connect_detail};
 use super::stream::ChatStream;
 use super::tls;
 use super::units::Millis;
@@ -480,7 +480,7 @@ impl Transport {
             Ok(response) => Ok(response.into_parts()),
             Err(failed) => Err(OpenAiError::Connect {
                 url: url.to_string(),
-                detail: chain(&failed),
+                detail: connect_detail(&failed),
             }),
         }
     }

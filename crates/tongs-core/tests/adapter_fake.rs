@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use tongs_core::clock::{Clock, FixedClock};
 use tongs_core::engine::openai::{ConnectError, Endpoint, IdentityError, OpenAi, OpenAiConfig};
-use tongs_core::engine::{CancellationToken, Delta, Engine, EngineError, ModelName, Sink};
+use tongs_core::engine::{
+    CancellationToken, Delta, Engine, EngineError, EngineId, ModelName, Sink,
+};
 use tongs_core::entry::{Entry, EntryBody, Folder, HeaderEntry, Origin, UserEntry, Why};
 use tongs_core::ids::{Ids, SeqIds};
 use tongs_core::outcome::Reused;
@@ -17,8 +19,8 @@ use tongs_core::projection::Projection;
 use tongs_core::units::{Tokens, UnixMillis};
 use tongs_core::wire::{ChatRequest, RequestFields, WireProfile};
 use tongs_fake::{
-    Answer as Scripted, CountsMode, ErrorCode, ErrorObject, FakeServer, Profile, Reply, StatusCode,
-    ToolCallReply,
+    Answer as Scripted, CountsMode, ErrorCode, ErrorObject, FakeServer, ModelsRoute, Profile,
+    Reply, StatusCode, ToolCallReply,
 };
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -385,6 +387,124 @@ async fn the_served_model_is_the_one_listed_or_the_one_named() -> Res<()> {
         engine.id().served_model.as_str(),
         "tongs-fake",
         "the one listed model"
+    );
+    Ok(())
+}
+
+/// What a hosted API that has no model list, or one this client cannot read, answers `GET /v1/models` with.
+const NO_LIST: [ModelsRoute; 2] = [ModelsRoute::Absent, ModelsRoute::Unreadable];
+
+#[tokio::test]
+async fn a_named_model_is_used_as_named_when_the_server_has_no_model_list_or_one_that_cannot_be_read()
+-> Res<()> {
+    for route in NO_LIST {
+        let fake = FakeServer::builder(Profile::Hosted)
+            .models_route(route)
+            .replies([Reply::text("ok")])
+            .start()
+            .await?;
+        let url = Endpoint::parse(&fake.url())?;
+        let engine = OpenAi::connect(OpenAiConfig::new(url).model(ModelName::new("hosted-model")))
+            .await
+            .map_err(|error| format!("{route:?}: {error}"))?;
+        // The engine with no list is the baseline engine of a server that declares nothing: the name the person gave,
+        // and `unknown` where nothing was declared. The URL is no part of it (design §4.2).
+        assert_eq!(
+            engine.id(),
+            &EngineId {
+                backend: "unknown".to_owned(),
+                served_model: ModelName::new("hosted-model"),
+                fingerprint: "unknown".to_owned(),
+            },
+            "{route:?}: identified by the model named, as a server without /props is"
+        );
+        let (seen, done) = turn(&engine, &request("s", "hi", "hosted-model")?).await;
+        assert!(done.is_ok(), "{route:?}: the turn runs: {done:?}");
+        assert_eq!(seen.text, "ok", "{route:?}");
+        let asked: Vec<(String, String)> = fake
+            .requests()
+            .into_iter()
+            .map(|r| (r.method, r.path))
+            .collect();
+        assert_eq!(
+            asked
+                .iter()
+                .filter(|(_, path)| path == "/v1/models")
+                .count(),
+            1,
+            "{route:?}: the list is asked for once, at connect: {asked:?}"
+        );
+        assert_eq!(chats(&fake).len(), 1, "{route:?}: and the turn is sent");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_model_named_and_no_model_list_is_a_refusal_that_says_to_pass_the_model() -> Res<()> {
+    for (route, name) in [
+        (ModelsRoute::Absent, "http_404"),
+        (ModelsRoute::Unreadable, "not_openai"),
+    ] {
+        let fake = FakeServer::builder(Profile::Hosted)
+            .models_route(route)
+            .start()
+            .await?;
+        let url = Endpoint::parse(&fake.url())?;
+        let error = OpenAi::connect(OpenAiConfig::new(url))
+            .await
+            .err()
+            .ok_or_else(|| format!("{route:?}: connect succeeded with no model to ask for"))?;
+        let text = error.to_string();
+        assert!(
+            text.starts_with(&format!("{name}: ")),
+            "{route:?}: the refusal keeps its name: {text}"
+        );
+        assert!(
+            text.contains("--model NAME"),
+            "{route:?}: the next step says to name the model, which is what a server with no list needs: {text}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_does_not_answer_is_refused_whether_or_not_a_model_is_named() -> Res<()> {
+    let fake = FakeServer::start([]).await?;
+    let url = Endpoint::parse(&fake.url())?;
+    fake.shutdown().await?;
+    let error = OpenAi::connect(OpenAiConfig::new(url).model(ModelName::new("m")))
+        .await
+        .err()
+        .ok_or("connect succeeded against a server that is gone")?;
+    assert!(
+        matches!(error, ConnectError::Unreachable { .. }),
+        "a missing list is no excuse for a missing server: {error:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_https_base_that_answers_in_plain_http_is_named_as_a_server_that_does_not_speak_tls()
+-> Res<()> {
+    let fake = FakeServer::start([]).await?;
+    let https = fake.url().replacen("http://", "https://", 1);
+    let url = Endpoint::parse(&https)?;
+    let error = OpenAi::connect(OpenAiConfig::new(url).model(ModelName::new("m")))
+        .await
+        .err()
+        .ok_or("connect succeeded over TLS against a server that speaks none")?;
+    let text = error.to_string();
+    assert!(
+        matches!(error, ConnectError::Unreachable { .. }),
+        "still unreachable, by its name: {text}"
+    );
+    assert!(
+        text.contains("did not answer with TLS") && text.contains("scheme https"),
+        "the detail says what the bytes were and what to look at, not rustls's own words: {text}"
+    );
+    assert!(
+        !text.contains("InvalidContentType") && !text.contains("InvalidMessage"),
+        "no raw rustls variant name reaches the person: {text}"
     );
     Ok(())
 }

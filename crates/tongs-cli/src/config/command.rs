@@ -107,7 +107,7 @@ pub(crate) const LINES: &[(&str, &str)] = &[
     ),
     (
         "sandbox",
-        "work-folder or off, as --sandbox or the file's `sandbox` wrote it, for tongs chat; - when neither did, which is work-folder where this machine can enforce it",
+        "work-folder or off, as --sandbox or the file's `sandbox` wrote it, for tongs chat and tongs run PROMPT; - when neither did, which is work-folder where this machine can enforce it",
     ),
     (
         "sandbox_source",

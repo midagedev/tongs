@@ -25,7 +25,9 @@ use rustix::io::{Errno, FdFlags, fcntl_setfd};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
-use tongs_fake::{Answer, FakeServer, Profile, RecordedRequest, Reply, ToolCallReply};
+use tongs_fake::{
+    Answer, FakeServer, ModelsRoute, Profile, PropsRoute, RecordedRequest, Reply, ToolCallReply,
+};
 
 /// How a test reads the numbers the fake MCP server writes to files: waited for until they hold a whole number.
 #[path = "../../../tests/mcp/numbers.rs"]
@@ -1043,6 +1045,84 @@ fn a_dead_endpoint_is_refused_by_name_before_the_terminal_is_taken() -> Res<()> 
         "the terminal was never taken"
     );
     assert!(chat.cooked()?, "and is still cooked");
+    Ok(())
+}
+
+#[test]
+fn a_window_the_server_declares_is_said_as_information_on_the_first_row_and_not_as_a_refusal()
+-> Res<()> {
+    let dir = Tmp::new("window-info")?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    // A server that declares its window at /props, as llama-server and bloomery do.
+    let server = runtime.block_on(
+        FakeServer::builder(Profile::Slot)
+            .props(PropsRoute::Sees)
+            .props_window(16_384)
+            .replies([Reply::text("Fine.")])
+            .start(),
+    )?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    let screen = one_line(&chat.text());
+    assert!(
+        !screen.contains("refused"),
+        "a fact about the window is not a refusal, and the person asked for nothing that was refused:\n{screen}"
+    );
+    for wanted in [
+        "the server declares a context window of 16384 tokens",
+        "compacts on its own at 75 % of it",
+        "`context`",
+    ] {
+        assert!(
+            screen.contains(wanted),
+            "the row says `{wanted}`:\n{screen}"
+        );
+    }
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    Ok(())
+}
+
+#[test]
+fn a_server_with_no_model_list_opens_the_chat_for_a_named_model_and_says_once_what_it_does_not_know()
+-> Res<()> {
+    let dir = Tmp::new("no-list")?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let server = runtime.block_on(
+        FakeServer::builder(Profile::Hosted)
+            .models_route(ModelsRoute::Absent)
+            .replies([Reply::text("Fine.")])
+            .start(),
+    )?;
+    let how = Start {
+        more: &["--model", "hosted-model"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    let screen = one_line(&chat.text());
+    assert!(
+        screen.contains("hosted-model")
+            && screen.contains("The context window and whether it takes images are unknown here")
+            && screen.contains("(GET /v1/models: http_404)")
+            && !screen.contains("refused"),
+        "the chat opened, and says as information what the list would have told:\n{screen}"
+    );
+    chat.keys(b"hello\r")?;
+    chat.expect("Fine.")?;
+    let sent = bodies(&server).first().cloned().ok_or("no request")?;
+    assert!(
+        sent.contains(r#""model":"hosted-model""#),
+        "the request names the model the person gave: {sent}"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
     Ok(())
 }
 
@@ -3809,10 +3889,12 @@ fn mcp_server_that_cannot_start_is_a_named_row_before_the_first_prompt_and_the_o
     chat.expect("send")?;
     let screen = one_line(&chat.text());
     assert!(
-        screen.contains(
-            "mcp_start_failed: bad: mcp_spawn_failed: bad: /no/such/mcp-server could not be started"
-        ) && screen.contains("check the server's command and that it is installed"),
-        "the failed server is named in the transcript with the client's own error, before any prompt:\n{screen}"
+        screen.contains("mcp_start_failed: bad: the command `/no/such/mcp-server` was not found")
+            && screen.contains("of `mcpServers.bad` in ")
+            && screen.contains("mixed.json")
+            && screen.contains("install it, give its full path, or remove the server")
+            && !screen.contains("entity not found"),
+        "the failed server is named once, with the command that was not found and where it is configured, before any prompt:\n{screen}"
     );
     assert!(
         !screen.contains("mcp_start_failed: good"),
@@ -4536,7 +4618,7 @@ fn a_reopened_session_whose_header_lists_mcp_tools_not_here_now_says_which_by_se
     chat.expect("send")?;
     let screen = one_line(&chat.text());
     assert!(
-        screen.contains("mcp_start_failed: fake: mcp_spawn_failed")
+        screen.contains("mcp_start_failed: fake: the command `/no/such/mcp-server` was not found")
             && screen.contains("mcp_tools_unavailable: 17 tools of the MCP server fake are not here now (mcp__fake__echo, mcp__fake__fail,")
             && screen.contains("and 9 more) — it failed to start")
             && screen.contains("a call to one fails as unknown_tool"),

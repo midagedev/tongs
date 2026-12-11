@@ -92,7 +92,20 @@ pub(crate) fn identify(
         }
         None => settled(listed, props)?,
     };
-    Ok(EngineId {
+    Ok(engine(served, props))
+}
+
+/// The engine of a server whose model list could not be read, for the model the person named: the name given is all
+/// there is of the model, and the software and the fingerprint are what `/props` declares or `unknown`, exactly as for a
+/// server that lists its models and declares nothing. Nothing here reads the URL, so the facts a session keeps under
+/// this id follow the model across launches and addresses as they do for a server with a list.
+pub(crate) fn identify_unlisted(model: &ModelName, props: Option<&Props>) -> EngineId {
+    engine(model.clone(), props)
+}
+
+/// The engine serving `served`, as `props` declares its software and fingerprint.
+fn engine(served: ModelName, props: Option<&Props>) -> EngineId {
+    EngineId {
         backend: props
             .and_then(Props::software)
             .unwrap_or(UNKNOWN)
@@ -101,7 +114,7 @@ pub(crate) fn identify(
         fingerprint: props
             .and_then(Props::fingerprint)
             .unwrap_or_else(|| UNKNOWN.to_owned()),
-    })
+    }
 }
 
 /// The model nothing named: the one a server that declares its software says it serves, else the only one listed.

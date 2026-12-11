@@ -90,6 +90,19 @@ pub enum PropsRoute {
     Silent,
 }
 
+/// Whether the server lists its models at `GET /v1/models`, and what the answer is. Many hosted OpenAI-compatible APIs
+/// have no such route, and a client that asks them for the list is told so by a status or by a body that is no list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModelsRoute {
+    /// The route lists the builder's models (the default).
+    #[default]
+    Listed,
+    /// No such route: the 404 a server without it answers, for every method.
+    Absent,
+    /// The route answers 200 with a JSON array, which is no model list (the list is an object with a `data` array).
+    Unreadable,
+}
+
 /// How an answer sent back renders for the server (design §4.3, the `echo` fact).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Echo {
@@ -119,12 +132,17 @@ pub(crate) struct Config {
     pub(crate) counts: CountsMode,
     pub(crate) echo: Echo,
     pub(crate) models: Vec<String>,
+    /// Whether `GET /v1/models` is served, and what it answers.
+    pub(crate) models_route: ModelsRoute,
     /// How the profile writes what it sends.
     pub(crate) dialect: Dialect,
     /// Whether image parts are read or refused.
     pub(crate) images: ImageInput,
     /// Whether `GET /props` is served, and what it declares.
     pub(crate) props: PropsRoute,
+    /// The context window `GET /props` declares in `default_generation_settings.n_ctx`; none by default, as the fake has
+    /// no window of its own to declare.
+    pub(crate) props_window: Option<u64>,
 }
 
 /// The model id `GET /v1/models` lists, and the name an answer carries when its request names none.
@@ -168,9 +186,11 @@ impl Config {
             counts,
             echo,
             models: vec![DEFAULT_MODEL.to_owned()],
+            models_route: ModelsRoute::Listed,
             dialect: Dialect::of(profile),
             images: ImageInput::Read,
             props: PropsRoute::Absent,
+            props_window: None,
         }
     }
 }

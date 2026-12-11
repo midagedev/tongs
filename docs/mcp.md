@@ -53,7 +53,8 @@ names each of them (see "A reopened session").
 
 **A server that fails to start.** It does not end the chat: its tools are not offered, and the transcript opens with one
 named row before the first prompt, `mcp_start_failed: NAME: <the client's error>` (name and way out included, as the table
-below words it). The other servers serve as usual.
+below words it; a command that was not found is said by the command and the place it is written, `mcpServers.NAME` of the
+config file). The other servers serve as usual.
 
 **What a call does.** Every MCP call asks, unless the chat's mode or a rule of the config file decides it first
 (`docs/permissions.md`: mode `plan` and a deny rule refuse it before anyone is asked, an allow rule or mode `all` lets

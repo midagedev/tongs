@@ -22,12 +22,12 @@ use tongs_core::workfolder::WorkFolderError;
 use crate::app::{input, project};
 use crate::args::ArgError;
 use crate::chat::{ChatError, Unplaced};
-use crate::config::{self, ENDPOINT_VAR, Origin};
+use crate::config::{self, Address, ENDPOINT_VAR, Origin, Pick, Resolved};
 use crate::exit::Exit;
 use crate::memory;
 use crate::player::PlayError;
 use crate::printed::{Shell, argument, inert};
-use crate::script::ScriptError;
+use crate::script::{Place, ScriptError};
 use crate::state_dir::NoStateDir;
 use crate::system;
 
@@ -89,8 +89,13 @@ pub(crate) enum Failure {
     Key(KeyError),
     /// The endpoint is not a usable URL; `origin` is the flag, variable or config key it came from.
     Endpoint { error: SetupError, origin: Origin },
-    /// The server could not be attached to.
-    Connect(ConnectError),
+    /// The server could not be attached to; `from` is where its address came from, which the refusal names so the person
+    /// knows which place to change (none when no address is set, and then nothing connects).
+    Connect {
+        error: ConnectError,
+        /// Boxed: a failure is returned by most functions of the crate, and the address would make every one larger.
+        from: Option<Box<Address>>,
+    },
     /// The id seat could not start.
     Ids(IdsError),
     /// The harness refused its configuration.
@@ -313,6 +318,84 @@ fn attributed(text: &str, origin: &Origin, flag: &str) -> String {
     }
 }
 
+/// A refusal of the connect, and where the address it tried came from when the refusal is about the address: nothing
+/// answered there, or what answered was not the server's base (no model list route, or no list in what it sent). A
+/// refusal of a server that answered and refused the person (a key, a limit, a fault of its own) says nothing of it.
+fn connect_text(
+    error: &ConnectError,
+    from: Option<&Address>,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    fmt::Display::fmt(error, f)?;
+    match (error, from) {
+        (ConnectError::Unreachable { .. } | ConnectError::TimedOut { .. }, Some(from)) => {
+            write!(f, ". {}", address_sentence(from, Heard::Nothing))
+        }
+        (
+            ConnectError::Refused { status: 404, .. } | ConnectError::NotOpenAi { .. },
+            Some(from),
+        ) => write!(f, ". {}", address_sentence(from, Heard::Another)),
+        (ConnectError::Refused { .. } | ConnectError::Setup(_) | ConnectError::Identity(_), _)
+        | (
+            ConnectError::Unreachable { .. }
+            | ConnectError::TimedOut { .. }
+            | ConnectError::NotOpenAi { .. },
+            None,
+        ) => Ok(()),
+    }
+}
+
+/// What came back from the address, which decides the step: nothing did (start the server), or something that is not the
+/// server's base did (the address is wrong).
+#[derive(Clone, Copy)]
+enum Heard {
+    Nothing,
+    Another,
+}
+
+/// Where the address came from and what to do about it, as one sentence.
+fn address_sentence(from: &Address, heard: Heard) -> String {
+    match from {
+        Address::Flag => match heard {
+            Heard::Nothing => {
+                "The address was given with --endpoint: start a server there, or fix the address"
+            }
+            Heard::Another => {
+                "The address was given with --endpoint: fix it if it is not the server's base"
+            }
+        }
+        .to_owned(),
+        Address::Env(var) => {
+            let name = var.name();
+            match heard {
+                Heard::Nothing => format!(
+                    "The address is the value of ${name}: start a server there, or change or unset the variable"
+                ),
+                Heard::Another => format!(
+                    "The address is the value of ${name}: change or unset the variable if it is not the server's base"
+                ),
+            }
+        }
+        Address::Engine { name, pick, file } => {
+            let file = file.display();
+            match (pick, heard) {
+                (Pick::Default, Heard::Nothing) => format!(
+                    "The address is the `endpoint` of engine `{name}` in {file}, the file's default: start the server there, or choose another engine with --engine NAME or an address with --endpoint URL"
+                ),
+                (Pick::Default, Heard::Another) => format!(
+                    "The address is the `endpoint` of engine `{name}` in {file}, the file's default: fix it there if it is not the server's base, or choose another engine with --engine NAME or an address with --endpoint URL"
+                ),
+                (Pick::Flag, Heard::Nothing) => format!(
+                    "The address is the `endpoint` of engine `{name}` in {file}, named with --engine: start the server there, or change its `endpoint` in the file"
+                ),
+                (Pick::Flag, Heard::Another) => format!(
+                    "The address is the `endpoint` of engine `{name}` in {file}, named with --engine: change its `endpoint` in the file if it is not the server's base"
+                ),
+            }
+        }
+    }
+}
+
 /// The exit code for an HTTP status the server refused with.
 const fn of_status(status: u16) -> Exit {
     match status {
@@ -324,7 +407,7 @@ const fn of_status(status: u16) -> Exit {
 
 fn of_setup(error: &SetupError) -> Exit {
     match error {
-        SetupError::Endpoint { .. } => Exit::Usage,
+        SetupError::Endpoint { .. } | SetupError::Route { .. } => Exit::Usage,
         SetupError::Token { .. } | SetupError::Tls { .. } => Exit::Config,
     }
 }
@@ -381,6 +464,14 @@ fn of_connect(error: &ConnectError) -> Exit {
 }
 
 impl Failure {
+    /// A refusal of the connect, with where the address it tried came from (`settings` gave it).
+    pub(crate) fn connect(error: ConnectError, settings: &Resolved) -> Self {
+        Self::Connect {
+            error,
+            from: settings.address().map(Box::new),
+        }
+    }
+
     /// The exit code of this failure.
     pub(crate) fn exit(&self) -> Exit {
         match self {
@@ -421,7 +512,7 @@ impl Failure {
             Self::ProjectFile(error) => error.exit(),
             Self::SystemFile(error) => error.exit(),
             Self::Endpoint { error, .. } => of_setup(error),
-            Self::Connect(error) => of_connect(error),
+            Self::Connect { error, .. } => of_connect(error),
             // The spec `tongs run -p` builds lists no tools, so a tool list that cannot be made is a defect in tongs, and so
             // is a built-in tool whose spec stopped passing its checks; it runs one run on a session it just made, so
             // a busy one is the same; and it records no facts, so a missing fact store is too.
@@ -619,6 +710,15 @@ fn timed_out(f: &mut fmt::Formatter<'_>, seconds: NonZeroU64) -> fmt::Result {
     )
 }
 
+/// ` (script FILE, line N)` after the failure of a script's run, which has many places; nothing after the failure of a
+/// prompt's, which has one: `(the prompt)` there read as a placeholder that leaked into the message.
+fn where_it_ran(at: &Place) -> String {
+    match at {
+        Place::Line(line) => format!(" ({line})"),
+        Place::Prompt => String::new(),
+    }
+}
+
 /// The text of [`Failure::Play`]: the run that ended badly, or the output that could not be written.
 fn play_failed(f: &mut fmt::Formatter<'_>, error: &PlayError) -> fmt::Result {
     match error {
@@ -632,10 +732,11 @@ fn play_failed(f: &mut fmt::Formatter<'_>, error: &PlayError) -> fmt::Result {
                 }),
         } => write!(
             f,
-            "http_{status}: the server refused the key: {} ({}) — set the variable that holds the key and pass its name with --key-env NAME",
-            error.message, at
+            "http_{status}: the server refused the key: {}{} — set the variable that holds the key and pass its name with --key-env NAME",
+            error.message,
+            where_it_ran(at)
         ),
-        PlayError::Run { at, error } => write!(f, "{error} ({at})"),
+        PlayError::Run { at, error } => write!(f, "{error}{}", where_it_ran(at)),
         PlayError::Output(error) => f.write_str(&output_failed(error)),
         PlayError::Lagged { dropped } => write!(
             f,
@@ -682,7 +783,7 @@ impl fmt::Display for Failure {
             Self::Endpoint { error, origin } => {
                 f.write_str(&attributed(&error.to_string(), origin, "--endpoint"))
             }
-            Self::Connect(error) => error.fmt(f),
+            Self::Connect { error, from } => connect_text(error, from.as_deref(), f),
             Self::Ids(error) => error.fmt(f),
             Self::Config(error) => error.fmt(f),
             Self::Session(error) | Self::Open(error) => error.fmt(f),

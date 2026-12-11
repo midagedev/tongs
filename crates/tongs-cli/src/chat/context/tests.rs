@@ -255,19 +255,24 @@ fn the_window_comes_from_the_file_or_the_server_and_a_difference_is_named_and_no
     assert_eq!(Window::settle(None, None).tokens(), None);
 }
 
+// RE-PIN(2026-12-12, tongs155): these rows were `context: N is the server's window…` in the refusal grammar, which the
+// chat drew as `refused: context: …` before the first prompt: a fact about the window read as a refusal (the first-run
+// audit, tongs151). The facts are the same numbers, now said as sentences that say what they mean for the person (the
+// window the server declares, what the meter counts against, and where compaction is armed), and drawn as information.
 #[test]
 fn the_row_says_where_the_window_came_from_only_when_the_file_did_not_say_it_alone() {
     let tokens = Tokens::new;
-    assert_eq!(Window::Unnamed.note(), None);
+    let armed = CompactAt::DEFAULT;
+    assert_eq!(Window::Unnamed.note(armed), None);
     assert_eq!(
-        Window::File(tokens(8_192)).note(),
+        Window::File(tokens(8_192)).note(armed),
         None,
         "the person wrote it"
     );
     assert_eq!(
-        Window::Server(tokens(16_384)).note().as_deref(),
+        Window::Server(tokens(16_384)).note(armed).as_deref(),
         Some(
-            "context: 16384 tokens is the server's window, declared at /props; the config file names none — write `context` in the engine's entry to name another"
+            "the server declares a context window of 16384 tokens (at /props) and the config file names none, so the meter counts against it and the chat compacts on its own at 75 % of it — write `context` in the engine's entry to name another"
         )
     );
     assert_eq!(
@@ -275,12 +280,81 @@ fn the_row_says_where_the_window_came_from_only_when_the_file_did_not_say_it_alo
             file: tokens(8_192),
             server: tokens(16_384)
         }
-        .note()
+        .note(armed)
         .as_deref(),
         Some(
-            "context: the config file names 8192 tokens and the server declares 16384 tokens at /props — the chat uses the file's 8192 tokens; fix `context` in the engine's entry, or remove it to use the server's"
+            "the config file names a context window of 8192 tokens and the server declares 16384 tokens (at /props): the chat uses the file's 8192 tokens, and compacts on its own at 75 % of it — fix `context` in the engine's entry, or remove it to use the server's"
         ),
         "both numbers, and which is used"
+    );
+}
+
+#[test]
+fn the_row_says_where_compaction_is_armed_or_that_it_is_off() {
+    let server = Window::Server(Tokens::new(8_192));
+    let row = |compact| server.note(compact).unwrap_or_default();
+    assert!(
+        row(CompactAt::Percent(Percent::DEFAULT)).contains("compacts on its own at 75 % of it"),
+        "the default share"
+    );
+    let ninety = Percent::new(90).map_or(CompactAt::Off, CompactAt::Percent);
+    assert!(
+        row(ninety).contains("compacts on its own at 90 % of it"),
+        "the file's share"
+    );
+    let off = row(CompactAt::Off);
+    assert!(
+        off.contains("does not compact on its own") && !off.contains(" % "),
+        "{off}"
+    );
+}
+
+#[test]
+fn the_row_of_an_unread_model_list_names_what_it_leaves_unknown_and_only_that() {
+    let model = ModelName::new("hosted-model");
+    let blind = Sight::decide(None, None);
+    let both = unlisted_row(
+        &model,
+        NoList::Refused { status: 404 },
+        Window::Unnamed,
+        blind,
+    );
+    assert_eq!(
+        both,
+        "the server's list of its models could not be read (GET /v1/models: http_404), so hosted-model is used as named and was not checked against the server. The context window and whether it takes images are unknown here — write `context` and `vision` in the engine's entry to say them"
+    );
+    let window_known = unlisted_row(
+        &model,
+        NoList::NotAList,
+        Window::File(Tokens::new(8_192)),
+        blind,
+    );
+    assert!(
+        window_known.contains("(GET /v1/models: not_openai)")
+            && window_known.ends_with(". Whether it takes images is unknown here — write `vision` in the engine's entry to say it"),
+        "{window_known}"
+    );
+    let sight_known = unlisted_row(
+        &model,
+        NoList::Refused { status: 500 },
+        Window::Unnamed,
+        Sight::decide(Some(false), None),
+    );
+    assert!(
+        sight_known.ends_with(
+            ". The context window is unknown here — write `context` in the engine's entry to say it"
+        ),
+        "{sight_known}"
+    );
+    let nothing = unlisted_row(
+        &model,
+        NoList::Refused { status: 404 },
+        Window::Server(Tokens::new(8_192)),
+        Sight::decide(Some(true), None),
+    );
+    assert!(
+        nothing.ends_with("was not checked against the server") && !nothing.contains("unknown"),
+        "what is known is not called unknown: {nothing}"
     );
 }
 

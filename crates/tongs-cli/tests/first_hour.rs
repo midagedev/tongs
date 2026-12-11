@@ -717,7 +717,7 @@ async fn a_prompt_that_is_empty_in_both_places_is_a_usage_error() -> Res<()> {
 }
 
 #[tokio::test]
-async fn a_failure_of_a_prompt_names_the_prompt_where_a_script_names_its_line_and_exits_as_a_script_does()
+async fn a_failure_of_a_prompt_names_no_place_where_a_script_names_its_line_and_exits_as_a_script_does()
 -> Res<()> {
     let server =
         FakeServer::start([Reply::error(StatusCode::UNAUTHORIZED, "invalid api key")]).await?;
@@ -731,8 +731,9 @@ async fn a_failure_of_a_prompt_names_the_prompt_where_a_script_names_its_line_an
     );
     assert_eq!(ran.stdout, "", "nothing was answered");
     assert_eq!(ran.stderr.lines().count(), 1, "{}", ran.stderr);
+    // RE-PIN(2026-12-12, tongs155): this said `(the prompt)`, a placeholder the first-run audit read as a leak.
     assert!(
-        ran.stderr.starts_with("tongs: http_401: ") && ran.stderr.contains("(the prompt)"),
+        ran.stderr.starts_with("tongs: http_401: ") && !ran.stderr.contains("(the prompt)"),
         "{}",
         ran.stderr
     );

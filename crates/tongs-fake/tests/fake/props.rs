@@ -140,3 +140,35 @@ async fn only_a_get_reads_the_route() -> Res<()> {
     server.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn the_window_is_declared_only_when_a_test_gives_one() -> Res<()> {
+    for profile in [Profile::Slot, Profile::Bloomery] {
+        let bare = FakeServer::builder(profile)
+            .props(PropsRoute::Sees)
+            .start()
+            .await?;
+        let body = call(bare.addr(), "GET", "/props", "").await?.json()?;
+        assert!(
+            body.get("default_generation_settings").is_none(),
+            "{profile:?}: the fake has no window of its own to declare: {body}"
+        );
+        bare.shutdown().await?;
+        let sized = FakeServer::builder(profile)
+            .props(PropsRoute::Silent)
+            .props_window(8192)
+            .start()
+            .await?;
+        let body = call(sized.addr(), "GET", "/props", "").await?.json()?;
+        assert_eq!(
+            body["default_generation_settings"]["n_ctx"], 8192,
+            "{profile:?}: the window, where llama-server and bloomery declare it"
+        );
+        assert!(
+            body.get("modalities").is_none(),
+            "{profile:?}: and nothing else changed"
+        );
+        sized.shutdown().await?;
+    }
+    Ok(())
+}

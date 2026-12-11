@@ -124,7 +124,7 @@ use super::keys::{self, Facts, Picked, Route, TreeKey};
 use super::listing::Listing;
 use super::map::{
     Chat, Mapper, Now, Running, core_mode, mode_not_recorded, mode_refused, mode_reopened,
-    move_read_event, note_of, refusal_of, ui_mode,
+    move_read_event, refusal_of, ui_mode,
 };
 use super::memory::memory_event;
 use super::restore::{Replay, shell_ran_event};
@@ -408,6 +408,9 @@ pub(crate) struct Opening {
     pub(crate) home: Option<String>,
     /// A reopened session's transcript; empty for a new one.
     pub(crate) replay: Replay,
+    /// What the person is told before the first prompt as information, each a sentence: where the engine's window came
+    /// from, what a server without a model list left unknown. Drawn before `notes`.
+    pub(crate) info: Vec<String>,
     /// Named rows the chat says before the first prompt, each as `<name>: <what> — <next step>`: the MCP servers that
     /// could not start.
     pub(crate) notes: Vec<String>,
@@ -691,6 +694,9 @@ impl Controller {
             Mono(0),
             Entry::First,
         );
+        for text in opening.info {
+            self.show(UiEvent::Info { text });
+        }
         for row in &opening.notes {
             self.show(refusal_of(&Refusal::of(row)));
         }
@@ -2687,10 +2693,10 @@ impl Controller {
                     model: moved.engine.served_model.as_str().to_owned(),
                     engine: moved.served_by,
                 });
-                // A note beside the turn: a refusal here would end the move's turn, and the line queued behind it would
-                // go back to the composer.
-                if let Some(note) = &moved.note {
-                    self.show(note_of(&Refusal::of(note), "the chat goes on"));
+                // Information beside the turn: a refusal here would end the move's turn, and the line queued behind it
+                // would go back to the composer.
+                for text in moved.info {
+                    self.show(UiEvent::Info { text });
                 }
                 self.show(UiEvent::TurnEnded { stop: Stop::Done });
             }

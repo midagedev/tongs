@@ -29,7 +29,10 @@
 //! history before it past `W - I - L` in one go overflows the summary request itself: that compaction fails by name
 //! (`summary_too_long`) and the chat does not try again on its own until a `/compact` has worked.
 
+use tongs_core::engine::ModelName;
+use tongs_core::engine::openai::NoList;
 use tongs_core::image::IMAGES_PER_REQUEST;
+use tongs_core::sight::Sight;
 use tongs_core::units::Tokens;
 
 use crate::config::{CompactAt, Percent};
@@ -104,20 +107,91 @@ impl Window {
         }
     }
 
-    /// The row the chat says about where the window came from, when the person did not write it alone: the server's
-    /// number, or a difference between the two. `None` for a window the file names (the server agrees or says nothing)
+    /// What the chat tells the person about where the window came from, when the person did not write it alone: the
+    /// server's number, or a difference between the two, and what the number means for the chat (the meter counts against
+    /// it, and compaction is armed at `compact`'s share of it). A fact, said as a sentence: it is drawn as information,
+    /// and a real refusal keeps the refusal row. `None` for a window the file names (the server agrees or says nothing)
     /// and for none at all.
-    pub(crate) fn note(self) -> Option<String> {
+    pub(crate) fn note(self, compact: CompactAt) -> Option<String> {
+        let upkeep = match compact {
+            CompactAt::Percent(share) => {
+                format!("compacts on its own at {} % of it", share.get())
+            }
+            CompactAt::Off => {
+                "does not compact on its own (`compact_at` is off in the file)".to_owned()
+            }
+        };
         match self {
             Self::Unnamed | Self::File(_) => None,
             Self::Server(server) => Some(format!(
-                "context: {server} is the server's window, declared at /props; the config file names none — write `context` in the engine's entry to name another"
+                "the server declares a context window of {server} (at /props) and the config file names none, so the meter counts against it and the chat {upkeep} — write `context` in the engine's entry to name another"
             )),
             Self::Differ { file, server } => Some(format!(
-                "context: the config file names {file} and the server declares {server} at /props — the chat uses the file's {file}; fix `context` in the engine's entry, or remove it to use the server's"
+                "the config file names a context window of {file} and the server declares {server} (at /props): the chat uses the file's {file}, and {upkeep} — fix `context` in the engine's entry, or remove it to use the server's"
             )),
         }
     }
+}
+
+/// What the person is told as information when an engine has connected: where its window came from ([`Window::note`]),
+/// and, when the server's model list could not be read (`unlisted`: the model used as named and why), what that leaves
+/// unknown. One owner for the chat's start, the chat's `/model` move and `tongs run PROMPT`, so they say it alike.
+pub(crate) fn info_rows(
+    window: Window,
+    compact: CompactAt,
+    unlisted: Option<(&ModelName, NoList)>,
+    sight: Sight,
+) -> Vec<String> {
+    window
+        .note(compact)
+        .into_iter()
+        .chain(unlisted.map(|(model, why)| unlisted_row(model, why, window, sight)))
+        .collect()
+}
+
+/// The sentence that says the server's list of its models could not be read and the model named is used as named: what
+/// that leaves unknown is told by name, once, and each fact only when no other source (the file, `/props`) gave it. The
+/// first request is what finds out that the name is served; `why` is the answer the list route gave.
+pub(crate) fn unlisted_row(model: &ModelName, why: NoList, window: Window, sight: Sight) -> String {
+    let mut unknown: Vec<(&str, &str)> = Vec::new();
+    if window == Window::Unnamed {
+        unknown.push(("the context window", "context"));
+    }
+    if sight == Sight::Unknown {
+        unknown.push(("whether it takes images", "vision"));
+    }
+    let head = format!(
+        "the server's list of its models could not be read (GET /v1/models: {why}), so {} is used as named and was not checked against the server",
+        model.as_str()
+    );
+    let (names, keys): (Vec<&str>, Vec<&str>) = unknown.into_iter().unzip();
+    let tail = match (names.as_slice(), keys.as_slice()) {
+        ([], _) | (_, []) => String::new(),
+        ([name], [key]) => {
+            format!(
+                ". {} is unknown here — write `{key}` in the engine's entry to say it",
+                capital(name)
+            )
+        }
+        (names, keys) => format!(
+            ". {} are unknown here — write {} in the engine's entry to say them",
+            capital(&names.join(" and ")),
+            keys.iter()
+                .map(|key| format!("`{key}`"))
+                .collect::<Vec<_>>()
+                .join(" and ")
+        ),
+    };
+    format!("{head}{tail}")
+}
+
+/// `text` with its first letter capital: it begins a sentence.
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
 }
 
 /// What the chat knows of the engine's context window.

@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{IdentityError, identify};
+use super::{IdentityError, identify, identify_unlisted};
 use crate::engine::ModelName;
 use crate::engine::openai::props::Props;
 use crate::engine::openai::tests::shapes::read;
@@ -157,6 +157,30 @@ fn a_named_model_must_be_one_the_server_lists() -> Res<()> {
 fn a_named_model_is_taken_as_it_is_when_the_server_lists_none() -> Res<()> {
     let id = identify(Some(&name("m")), &[], None)?;
     assert_eq!(id.served_model.as_str(), "m");
+    Ok(())
+}
+
+#[test]
+fn a_model_with_no_list_is_the_engine_of_the_name_given_and_what_props_declares() -> Res<()> {
+    let bare = identify_unlisted(&name("m"), None);
+    assert_eq!(
+        (
+            bare.backend.as_str(),
+            bare.served_model.as_str(),
+            bare.fingerprint.as_str()
+        ),
+        ("unknown", "m", "unknown"),
+        "no list and no /props: the name, and `unknown` for what nothing declared"
+    );
+    assert_eq!(
+        bare,
+        identify(Some(&name("m")), &[], None)?,
+        "the same engine as a server that lists none and declares nothing"
+    );
+    let declared = identify_unlisted(&name("m"), Some(&props("bloomery")?));
+    assert_eq!(declared.backend, "bloomery", "the software /props declares");
+    assert_ne!(declared.fingerprint, "unknown", "and its fingerprint");
+    assert_eq!(declared.served_model.as_str(), "m", "under the name given");
     Ok(())
 }
 

@@ -41,7 +41,7 @@ fn a_server_that_did_not_start_is_one_named_row_and_the_rows_follow_the_order_of
     assert_eq!(
         two_that_did_not_start().start_rows(),
         [
-            "mcp_start_failed: files: mcp_spawn_failed: files: /no/such/program could not be started (entity not found) — check the server's command and that it is installed",
+            "mcp_start_failed: files: the command `/no/such/program` was not found — it is the command of `mcpServers.files` in the config file: install it, give its full path, or remove the server",
             "mcp_start_failed: notes: mcp_start_cancelled: starting notes was cancelled — nothing of it is left running",
         ],
         "a failure says its server and the core's own error, name and way out included; a cancel says the same by name"
@@ -273,21 +273,20 @@ async fn a_program_that_is_not_there_is_a_failed_start_by_name_and_the_others_ar
         ],
         &ShellEnv::new([("PATH", "/usr/bin:/bin")]),
         Path::new("."),
+        Some(Path::new("/p/config.json")),
         &CancellationToken::new(),
     )
     .await
     .expect("both names are server names");
     let rows = servers.start_rows();
     assert_eq!(rows.len(), 2, "each server's outcome is its own: {rows:?}");
-    assert!(
-        rows[0].starts_with("mcp_start_failed: one: mcp_spawn_failed: one: /no/such/program-one"),
-        "{}",
-        rows[0]
+    assert_eq!(
+        rows[0],
+        "mcp_start_failed: one: the command `/no/such/program-one` was not found — it is the command of `mcpServers.one` in /p/config.json: install it, give its full path, or remove the server"
     );
-    assert!(
-        rows[1].starts_with("mcp_start_failed: two: mcp_spawn_failed: two: /no/such/program-two"),
-        "{}",
-        rows[1]
+    assert_eq!(
+        rows[1],
+        "mcp_start_failed: two: the command `/no/such/program-two` was not found — it is the command of `mcpServers.two` in /p/config.json: install it, give its full path, or remove the server"
     );
 }
 
@@ -302,6 +301,7 @@ async fn a_name_the_client_refuses_is_named_and_starts_nothing() {
         }],
         &ShellEnv::new([("PATH", "/usr/bin:/bin")]),
         Path::new("."),
+        Some(Path::new("/p/config.json")),
         &CancellationToken::new(),
     )
     .await;
