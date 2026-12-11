@@ -14,7 +14,7 @@ use serde_json::value::RawValue;
 
 use super::{
     AssistantEntry, CommandEntry, CutEntry, EngineEntry, Entry, EntryBody, FactEntry, HeadEntry,
-    HeaderEntry, Kind, Origin, PartialEntry, PolicyEntry, RESERVED_KINDS, RefusedEntry,
+    HeaderEntry, Kind, NoteEntry, Origin, PartialEntry, PolicyEntry, RESERVED_KINDS, RefusedEntry,
     StartedEntry, ToolEntry, UserEntry,
 };
 use crate::ids::EntryId;
@@ -221,6 +221,7 @@ fn entry_rule(parent: Option<EntryId>, body: &EntryBody) -> Result<(), &'static 
         | EntryBody::Tool(_)
         | EntryBody::Command(_)
         | EntryBody::Cut(_)
+        | EntryBody::Note(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Head(_)
@@ -240,6 +241,7 @@ fn declared_fields(kind: Kind) -> &'static [&'static str] {
         Kind::Tool => fields_of::<ToolEntry>(),
         Kind::Command => fields_of::<CommandEntry>(),
         Kind::Cut => fields_of::<CutEntry>(),
+        Kind::Note => fields_of::<NoteEntry>(),
         Kind::Partial => fields_of::<PartialEntry>(),
         Kind::Refused => fields_of::<RefusedEntry>(),
         Kind::Head => fields_of::<HeadEntry>(),
@@ -286,6 +288,7 @@ impl<'a> TopFields<'a> {
             Kind::Tool => EntryBody::Tool(self.read_as()?),
             Kind::Command => EntryBody::Command(self.read_as()?),
             Kind::Cut => EntryBody::Cut(self.read_as()?),
+            Kind::Note => EntryBody::Note(self.read_as()?),
             Kind::Partial => EntryBody::Partial(self.read_as()?),
             Kind::Refused => EntryBody::Refused(self.read_as()?),
             Kind::Head => EntryBody::Head(self.read_as()?),

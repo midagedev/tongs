@@ -547,6 +547,15 @@ pub(crate) fn move_read_row(read: MoveRead, width: u16, palette: Palette) -> Lin
     .unwrap_or_else(|| build(None, None).truncated(width))
 }
 
+/// The row for a note tongs wrote for the model (`· note: the work folder is /w; …`): dim, one row, cut to the width with
+/// an ellipsis. A note is context, not an event of the turn: it is quiet, and the full text is in the journal.
+pub(crate) fn note_row(text: &str, width: u16, palette: Palette) -> Line {
+    let mut line = Line::styled("· ", palette.style(Role::Faint));
+    line.push_text("note: ", palette.style(Role::Dim));
+    line.push_text(&clean(text), palette.style(Role::Dim));
+    line.truncated(width)
+}
+
 /// The card shown when a session is opened again: what was restored, what the engine keeps, what it reads again, and
 /// from the two whether it is warm ([`Price::held`], the one rule; the session list and the opening picture read it too).
 /// Both numbers are said whatever the word, so the word never stands for a number it does not show.

@@ -217,8 +217,8 @@ The server's address is `--endpoint`, `$TONGS_ENDPOINT`, or the `endpoint` of an
   transcript and the chat goes on without it; `/mcp` shows how each one started. Servers come only from your config
   file, never from a folder you open. `--no-mcp` starts none. `tongs run PROMPT` starts them too. See `docs/mcp.md` and
   "The config file" below.
-- **A project file.** A new session reads `AGENTS.md` from the work folder and makes it the system text; see "The
-  first hour" below.
+- **A project file.** A new session reads `AGENTS.md` from the work folder and adds it to the system text, after the
+  built-in text; see "What the model is told" and "The first hour" below.
 - **Stop anywhere.** `Esc` stops a run. The text that had arrived stays in the journal, and your next message carries it:
   the model reads the answer as far as it got, a line saying you stopped it, and your message. `r` on the node in
   `/tree` sends the stopped request again instead. A tool call the stopped answer had begun is not carried; the model is
@@ -285,8 +285,11 @@ none; with no `--reuse` every verdict is `no_floor`).
   it changed in the work folder so far: `tongs: partial_result: as far as it got, the run wrote out.txt; edited a.txt;
   moved b.txt to c.txt — …`, read from its own tool calls and not from a scan of the folder (a shell command or an MCP
   call is counted, not listed). `--json` carries it as the `changed` key of `result`. The exit code does not change.
-- **Bounds.** `--max-turns N` (default 24, the harness's own limit) and `--timeout SECONDS`, counted from the first
-  request; the repeat and slip guards stop a model that loops. A signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT) or the
+- **Bounds.** `--max-turns N` (default 100, the harness's own limit; before this change it was 24) and `--timeout
+  SECONDS`, counted from the first request; the repeat and slip guards stop a model that loops. When the last turn
+  still called tools, those calls run and the model is asked once more, with no call allowed, to say what is done, what
+  is not and the next step: that answer is the run's last message, the run ends at its limit (exit 79), and its summary
+  line counts that request, so a run that reached the limit shows N + 1 turns. A signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT) or the
   timeout cancels the request and any running tool (its whole process group), writes what happened to the journal and
   exits with its own code. No MCP server or tool process is left behind.
 - **Exit codes.** Exit 0 when the answer is whole and no call was refused; exit 80 (`refused`) when it is whole and a
@@ -304,8 +307,8 @@ $ tongs config                                       # its last line says whethe
 ```
 
 - **`AGENTS.md`.** When `tongs chat`, `tongs run PROMPT` or `tongs run -p` starts a new session it reads `AGENTS.md`
-  from the work folder's root (`--work` for the chat and a PROMPT, the current folder for `run -p`) and makes its text
-  the session's system text, as it is. It is read once: a reopened session (`--session`, `-c`) keeps the system text its
+  from the work folder's root (`--work` for the chat and a PROMPT, the current folder for `run -p`) and adds its text,
+  as it is, to the session's system text, after the text `system` chose (see "What the model is told"). It is read once: a reopened session (`--session`, `-c`) keeps the system text its
   journal holds, even if the file has changed. Only that one name is read: no `CLAUDE.md`, no file in a parent folder,
   no file in your home folder. The name may be a link, which is read through. A link to nothing, a name that is not a
   file, a file over 32768 bytes and one that is not UTF-8 are refused by name (exit 78), never cut; no file is no
@@ -334,6 +337,40 @@ $ tongs config                                       # its last line says whethe
   folder (or pass `--work FOLDER`), or pass `--here` to open it in this folder on purpose, with this folder's tools.
   A session written before folders were recorded is refused the same way (`session_folder_not_recorded`) and opens
   with `--here`. `--here` does not change the folder a journal records.
+
+## What the model is told
+
+Before this change a new session started with no system text of its own: the model was told only what `AGENTS.md`
+held, and in a folder without one, nothing (in one measured long task, 0 characters of system text; the model never
+ended its own run in 3 of 3 attempts and spent 26 % of the wall time after its work was written on checks it could not
+perform). Now a new session's header carries a short text on how to work with the tools, check the work and finish, and
+notes tell the model what is true only now.
+
+- **The system text** is fixed for the life of a session and kept in its header, so it stays in the cached prefix. It is
+  the chosen text, then, when the folder has an `AGENTS.md`, a blank line, the heading `# Project instructions (from
+  AGENTS.md)`, a blank line and the file's text. The chosen text is the built-in one for a session with tools, a
+  shorter one for a session with none (`--no-tools`, and `tongs run -p`), or what `system` says. `tongs config --system`
+  prints exactly the text a new session started in this folder would send, and one line a part on stderr with its source
+  and byte length; with `--no-tools` it prints the text of a session with none. The built-in text is 2374 bytes for a
+  session with tools and 727 for one with none, as sent (a trailing newline is not sent), in the header once.
+- **Replace it or switch it off.** `--system SETTING` (the config file's `system`; the flag wins) is `default`, `none`
+  or the path of a text file. `none` is no text of its own: the project file alone, or no system message at all. A path
+  replaces the built-in text with the file's, read once when the session starts, from the folder `tongs` was started
+  in: at most 16384 bytes and UTF-8. A file that is not there, is not a file, cannot be read, is too long or is not UTF-8
+  is refused by name (exit 78) before any request, never cut and never replaced by the default. Exactly `default` and
+  `none` are the words; a file called `none` is written `./none`. A script run (`--script`) refuses the flag and ignores
+  the key: a script writes its own `system` line.
+- **Notes** tell what is true only now, as a message of their own written before the message of the run that needs it,
+  never in the system text, so the prefix a server has cached never moves. The `place` note, once per session when its
+  first run starts: the work folder, the platform, commands run with `sh` (a session with no tool has no shell, so the
+  note leaves that out), today's date in UTC (a timezone needs a dependency, so the note says UTC and the date is that
+  of the run that wrote it, never refreshed) and whether the folder is in a git repository. The `unattended` note at the
+  start of a `tongs run` whose session's last attention note is not `unattended`: nobody can answer, decide and say what
+  you assumed. The `attended` note at the start of a chat run when the last one was `unattended`: a person is back. The
+  `limit` note at the last turn. The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
+  with the kind, the entry and the text. A session opened again keeps its header and gets no place note it did not have.
+  A `tongs` older than this reads a journal with notes as an entry of a kind it does not know and refuses it by name,
+  asking for an upgrade.
 
 ## Commands and flags
 
@@ -372,6 +409,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--no-mcp` | start none of the config file's MCP servers |
 | `--allow-all` | let `/mode all` be chosen in this chat |
 | `--no-project-file` | do not read `AGENTS.md` into a new session |
+| `--system SETTING` | the system text of a new session: `default`, `none` or the path of a text file that replaces the default text |
 | `--theme NAME` | `dark` or `light` |
 | `--reduced-motion` | nothing moves on screen |
 | `--sandbox NAME` | `work-folder` or `off`: whether a command the model runs may write only in the work folder and a temp folder; default the file's `sandbox`, else `work-folder` where this machine can enforce it |
@@ -399,8 +437,9 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--show` | also print the answer's text to stdout (with `-p` it is always on); not with a PROMPT |
 | `--events` | also print every event as a JSON line to stderr; not with a PROMPT |
 | `--no-project-file` | with `-p` or a PROMPT: do not read `AGENTS.md` |
+| `--system SETTING` | with `-p` or a PROMPT: `default`, `none` or the path of a text file for the system text; not with `--script` |
 | `--mode MODE` | with a PROMPT: `ask` (the default), `edits`, `plan` or `all`; a call that would ask is refused by name |
-| `--max-turns N` | with a PROMPT: the most model turns before it stops (exit 79); default 24 |
+| `--max-turns N` | with a PROMPT: the most model turns before it stops (exit 79); default 100 |
 | `--timeout SECONDS` | with a PROMPT: stop the run after this long, counted from the first request (exit 81); default none |
 | `--json` | with a PROMPT: every event as a JSON line on stdout and a last `result`; not with `--quiet` |
 | `--quiet` | with a PROMPT: the final text alone, no rows and no summary line; a refusal and a `no sandbox` line still print |
@@ -427,6 +466,8 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--config FILE` | the config file to read, or with `--init` to write |
 | `--engine NAME` | show the settings of this engine instead of the file's `default` |
 | `--init` | write a starter config file where the config goes, only if there is none |
+| `--system` | print the system text a new session started here would send, to stdout and nothing else |
+| `--no-tools` | with `--system`: the text of a session with no tools |
 | `-h, --help` | the help text |
 
 ## The config file
@@ -484,6 +525,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `engines` | named engines, each with the keys of an engine below |
 | `mcpServers` | named MCP servers, each with the keys of an MCP server below (`tongs chat` and `tongs run PROMPT`) |
 | `permissions` | the `allow` and `deny` lists of rules (`tongs chat` and `tongs run PROMPT`) |
+| `system` | `default`, `none` or the path of a text file: the system text of a new session of `tongs chat` and `tongs run` (`--system` wins) |
 | `theme` | `dark` or `light`, for `tongs chat` |
 | `reduced_motion` | `true` turns `--reduced-motion` on, for `tongs chat` |
 | `sandbox` | `work-folder` or `off`: whether a command the model runs may write only in the work folder and a temp folder (`tongs chat` and `tongs run PROMPT`; `--sandbox` wins) |

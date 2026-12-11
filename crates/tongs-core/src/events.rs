@@ -51,7 +51,7 @@ use std::sync::Arc;
 
 use crate::compaction::Kept;
 use crate::engine::{CallId, EngineId, ServerError, ToolName};
-use crate::entry::{Ended, ErrorName, HeadName};
+use crate::entry::{Ended, ErrorName, HeadName, NoteKind};
 use crate::ids::EntryId;
 use crate::journal::RepairedCall;
 use crate::outcome::{Usage, Verdict};
@@ -74,6 +74,16 @@ pub enum Event {
         how: RunStart,
         /// The engine its requests go to.
         engine: EngineId,
+    },
+    /// A `note` entry was written (design §7.6): context tongs says to the model, as a user-side message of its own. It
+    /// comes after [`Event::RunStarted`] and before the turn whose request carries it.
+    Noted {
+        /// The `note` entry.
+        entry: EntryId,
+        /// Which note it is.
+        note: NoteKind,
+        /// The text, as stored and sent.
+        text: Arc<str>,
     },
     /// A model turn began: its request is being made.
     TurnStarted {
@@ -190,8 +200,8 @@ pub enum Event {
         /// What became of it.
         outcome: CallOutcome,
     },
-    /// An identical call whose result came back twice in a row was not run again, and the model was told so once
-    /// (design §6.2); the next identical call ends the run [`Stop::RepeatLimit`].
+    /// An identical call whose result came back [`crate::run::Limits::repeats`] times in a row was not run again, and
+    /// the model was told so once (design §6.2); the next identical call ends the run [`Stop::RepeatLimit`].
     RepeatBlocked {
         /// The call.
         call: CallId,

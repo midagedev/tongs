@@ -23,6 +23,7 @@ use super::history::History;
 use super::load::Loaded;
 use crate::app::Env;
 use crate::failure::Failure;
+use crate::system;
 
 /// The variable that names the server's address when `--endpoint` is not given.
 pub(crate) const ENDPOINT_VAR: &str = "TONGS_ENDPOINT";
@@ -106,6 +107,8 @@ pub(crate) struct Flags<'a> {
     pub(crate) exclusive: bool,
     /// `--key-env`.
     pub(crate) key_env: Option<&'a str>,
+    /// `--system`, parsed where the command line is.
+    pub(crate) system: Option<&'a system::Source>,
     /// `--theme`.
     pub(crate) theme: Option<&'a str>,
     /// `--reduced-motion`; a switch can only turn the setting on.
@@ -149,6 +152,13 @@ pub(crate) struct Setting {
     pub(crate) origin: Origin,
 }
 
+/// The `system` setting and where it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SystemSetting {
+    pub(crate) value: system::Source,
+    pub(crate) origin: Origin,
+}
+
 /// A switch some source set, on or off, and where it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Switch {
@@ -181,6 +191,8 @@ pub(crate) struct Resolved {
     pub(crate) reuse: Option<Setting>,
     pub(crate) exclusive: bool,
     pub(crate) key_env: Option<Setting>,
+    /// The system text's setting: the flag, else the file's `system`; `None` when neither says, which is the default text.
+    pub(crate) system: Option<SystemSetting>,
     pub(crate) theme: Option<Setting>,
     /// How far the model's shell commands are confined, as `--sandbox` or the file's `sandbox` wrote it: `None` when
     /// neither did, which is on where the machine can enforce it. The flag's word is checked where it is used.
@@ -240,6 +252,13 @@ impl Resolved {
                 }),
         }
     }
+
+    /// The choice of the system text: what the flag or the file's `system` says, else the default.
+    pub(crate) fn system_source(&self) -> system::Source {
+        self.system
+            .as_ref()
+            .map_or(system::Source::Default, |setting| setting.value.clone())
+    }
 }
 
 /// What one source sets; [`Layer::over`] puts them in the order of the rule.
@@ -250,6 +269,7 @@ struct Layer {
     reuse: Option<Setting>,
     exclusive: bool,
     key_env: Option<Setting>,
+    system: Option<SystemSetting>,
     theme: Option<Setting>,
     sandbox: Option<Setting>,
     reduced_motion: Option<Switch>,
@@ -264,6 +284,7 @@ impl Layer {
             reuse: self.reuse.or(lower.reuse),
             exclusive: self.exclusive || lower.exclusive,
             key_env: self.key_env.or(lower.key_env),
+            system: self.system.or(lower.system),
             theme: self.theme.or(lower.theme),
             sandbox: self.sandbox.or(lower.sandbox),
             reduced_motion: self.reduced_motion.or(lower.reduced_motion),
@@ -284,6 +305,10 @@ impl Layer {
             reuse: given(flags.reuse),
             exclusive: flags.exclusive,
             key_env: given(flags.key_env),
+            system: flags.system.map(|value| SystemSetting {
+                value: value.clone(),
+                origin: Origin::Flag,
+            }),
             theme: given(flags.theme),
             sandbox: given(flags.sandbox),
             reduced_motion: flags.reduced_motion.then_some(Switch {
@@ -328,12 +353,17 @@ impl Layer {
 
     /// What the file's top level sets, apart from its engines.
     fn of_top(
+        system: Option<&system::Source>,
         theme: Option<&String>,
         sandbox: Option<Sandbox>,
         reduced_motion: bool,
         path: &Path,
     ) -> Self {
         Self {
+            system: system.map(|value| SystemSetting {
+                value: value.clone(),
+                origin: Origin::file(path, "system".to_owned()),
+            }),
             theme: theme.map(|theme| Setting {
                 value: theme.clone(),
                 origin: Origin::file(path, "theme".to_owned()),
@@ -460,6 +490,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
             engine = Some(picked);
         }
         layer = layer.over(Layer::of_top(
+            file.system.as_ref(),
             file.theme.as_ref(),
             file.sandbox,
             file.reduced_motion,
@@ -480,6 +511,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         reuse: layer.reuse,
         exclusive: layer.exclusive,
         key_env: layer.key_env,
+        system: layer.system,
         theme: layer.theme,
         sandbox: layer.sandbox,
         reduced_motion: layer

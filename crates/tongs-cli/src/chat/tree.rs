@@ -179,6 +179,7 @@ fn images_of(entry: &Entry) -> usize {
         | EntryBody::Assistant(_)
         | EntryBody::Command(_)
         | EntryBody::Cut(_)
+        | EntryBody::Note(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Head(_)
@@ -211,6 +212,7 @@ pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
             | EntryBody::Tool(_)
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
+            | EntryBody::Note(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
             | EntryBody::Head(_)
@@ -240,6 +242,7 @@ pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
             | EntryBody::Tool(_)
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
+            | EntryBody::Note(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
             | EntryBody::Head(_)
@@ -278,6 +281,7 @@ pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<CoreTokens> {
         },
         EntryBody::User(_)
         | EntryBody::Command(_)
+        | EntryBody::Note(_)
         | EntryBody::Cut(_)
         | EntryBody::Tool(_)
         | EntryBody::Partial(_)
@@ -402,7 +406,11 @@ const fn listed(node: &Node, continued: bool) -> bool {
         Kind::Header => true,
         // A cut answer is listed as an answer is: the turn it ends, a place to write on from.
         Kind::User | Kind::Command | Kind::Cut | Kind::Assistant | Kind::Tool => !continued,
-        Kind::Partial
+        // A context note is tongs's, not a step a person took: the overlay and its breadcrumb skip it, as they skip a
+        // `partial`. It stays in the journal and as the dim row of the transcript. A head that is a note (a run that
+        // stopped before its request) is shown at the nearest listed entry above it.
+        Kind::Note
+        | Kind::Partial
         | Kind::Refused
         | Kind::Head
         | Kind::Started
@@ -410,6 +418,18 @@ const fn listed(node: &Node, continued: bool) -> bool {
         | Kind::Policy
         | Kind::Engine => false,
     }
+}
+
+/// The nearest ancestor of `node` that is not a note: its parent, or the parent's parent when that is a note, and so on.
+fn above_notes<'a>(node: &Node, by_id: &BTreeMap<EntryId, &'a Node>) -> Option<&'a Node> {
+    let mut at = node.parent;
+    while let Some(parent) = at.and_then(|id| by_id.get(&id).copied()) {
+        if parent.kind != Kind::Note {
+            return Some(parent);
+        }
+        at = parent.parent;
+    }
+    None
 }
 
 /// A turn's typed messages, oldest first, walked up from `from` while the turn lasts.
@@ -448,12 +468,15 @@ pub(crate) fn shown(view: &TreeView, prices: &[(EntryId, Price)]) -> Shown {
         .iter()
         .map(|node| (node.id, (node.parent, node.turn)))
         .collect();
-    // The entries a path child goes on from in the same turn.
+    // The entries a path child goes on from in the same turn. A note is no step (see [`listed`]), so a child that follows
+    // one goes on from the entry above the note, and a note itself goes on from nothing.
+    let by_id: BTreeMap<EntryId, &Node> = nodes.iter().map(|node| (node.id, node)).collect();
     let continued: std::collections::BTreeSet<EntryId> = nodes
         .iter()
+        .filter(|node| node.kind != Kind::Note)
         .filter_map(|node| {
-            let parent = node.parent?;
-            (parents.get(&parent).map(|&(_, turn)| turn) == Some(node.turn)).then_some(parent)
+            let above = above_notes(node, &by_id)?;
+            (above.turn == node.turn).then_some(above.id)
         })
         .collect();
     let mut shown = Shown {

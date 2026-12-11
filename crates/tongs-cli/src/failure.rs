@@ -28,6 +28,7 @@ use crate::player::PlayError;
 use crate::printed::{Shell, argument, inert};
 use crate::script::ScriptError;
 use crate::state_dir::NoStateDir;
+use crate::system;
 
 /// Why the key named by `--key-env` cannot be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,6 +104,8 @@ pub(crate) enum Failure {
     Prompt(input::Error),
     /// The project's instruction file is there and cannot be used.
     ProjectFile(project::Error),
+    /// A file the `system` setting names is not there or cannot be used.
+    SystemFile(system::FileError),
     /// The script, or the prompt, stopped before its last run ended, or the prompt's run did not end in a whole answer.
     Play(Box<PlayError>),
     /// The output cannot be written.
@@ -410,6 +413,7 @@ impl Failure {
             Self::ConfigFile(error) => error.exit(),
             Self::Prompt(error) => error.exit(),
             Self::ProjectFile(error) => error.exit(),
+            Self::SystemFile(error) => error.exit(),
             Self::Endpoint { error, .. } => of_setup(error),
             Self::Connect(error) => of_connect(error),
             // The spec `tongs run -p` builds lists no tools, so a tool list that cannot be made is a defect in tongs, and so
@@ -609,6 +613,44 @@ fn timed_out(f: &mut fmt::Formatter<'_>, seconds: NonZeroU64) -> fmt::Result {
     )
 }
 
+/// The text of [`Failure::Play`]: the run that ended badly, or the output that could not be written.
+fn play_failed(f: &mut fmt::Formatter<'_>, error: &PlayError) -> fmt::Result {
+    match error {
+        PlayError::Run {
+            at,
+            error:
+                RunError::Engine(EngineError::Http {
+                    status: status @ (401 | 403),
+                    error,
+                    ..
+                }),
+        } => write!(
+            f,
+            "http_{status}: the server refused the key: {} ({}) — set the variable that holds the key and pass its name with --key-env NAME",
+            error.message, at
+        ),
+        PlayError::Run { at, error } => write!(f, "{error} ({at})"),
+        PlayError::Output(error) => f.write_str(&output_failed(error)),
+        PlayError::Lagged { dropped } => write!(
+            f,
+            "events_lagged: {dropped} events were dropped before they were written, so the output may lack turns — read the journal under the state directory, and send the output somewhere that keeps up"
+        ),
+        PlayError::CancelNotReached { at, after, seen } => write!(
+            f,
+            "cancel_not_reached: {at}: the run ended after {seen} deltas, before `cancel {after}` fired — use a smaller count, or a prompt with a longer answer"
+        ),
+        PlayError::Task(error) => write!(
+            f,
+            "internal: the run's task failed: {error} — this is a defect in tongs; report it"
+        ),
+        PlayError::RunVanished { at } => write!(
+            f,
+            "internal: the run at {at} vanished before it ended — this is a defect in tongs; report it"
+        ),
+        PlayError::Incomplete(why) => fmt::Display::fmt(why, f),
+    }
+}
+
 impl fmt::Display for Failure {
     /// `<name>: <what> — <next step>` (R3, design §11.2, §12): the line `tongs: ` is printed before.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -645,6 +687,7 @@ impl fmt::Display for Failure {
             Self::List(error) => write!(f, "{error} — check the state directory (--state-dir)"),
             Self::Prompt(error) => error.fmt(f),
             Self::ProjectFile(error) => f.write_str(&error.says(project::Asker::CommandLine)),
+            Self::SystemFile(error) => f.write_str(&error.says()),
             Self::NoSessionToContinue {
                 elsewhere,
                 unrecorded,
@@ -662,40 +705,7 @@ impl fmt::Display for Failure {
             ),
             Self::FirstLineTooLong { session, bound } => first_line_too_long(f, *session, *bound),
             Self::SessionEngine(unplaced) => session_engine(f, unplaced),
-            Self::Play(error) => match &**error {
-                PlayError::Run {
-                    at,
-                    error:
-                        RunError::Engine(EngineError::Http {
-                            status: status @ (401 | 403),
-                            error,
-                            ..
-                        }),
-                } => write!(
-                    f,
-                    "http_{status}: the server refused the key: {} ({}) — set the variable that holds the key and pass its name with --key-env NAME",
-                    error.message, at
-                ),
-                PlayError::Run { at, error } => write!(f, "{error} ({at})"),
-                PlayError::Output(error) => f.write_str(&output_failed(error)),
-                PlayError::Lagged { dropped } => write!(
-                    f,
-                    "events_lagged: {dropped} events were dropped before they were written, so the output may lack turns — read the journal under the state directory, and send the output somewhere that keeps up"
-                ),
-                PlayError::CancelNotReached { at, after, seen } => write!(
-                    f,
-                    "cancel_not_reached: {at}: the run ended after {seen} deltas, before `cancel {after}` fired — use a smaller count, or a prompt with a longer answer"
-                ),
-                PlayError::Task(error) => write!(
-                    f,
-                    "internal: the run's task failed: {error} — this is a defect in tongs; report it"
-                ),
-                PlayError::RunVanished { at } => write!(
-                    f,
-                    "internal: the run at {at} vanished before it ended — this is a defect in tongs; report it"
-                ),
-                PlayError::Incomplete(why) => fmt::Display::fmt(why, f),
-            },
+            Self::Play(error) => play_failed(f, error),
             Self::Output(error) => f.write_str(&output_failed(error)),
             Self::Runtime(error) => write!(
                 f,

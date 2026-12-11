@@ -395,7 +395,7 @@ fn both_helps_state_the_project_file_rules_with_the_name_and_limit_the_code_runs
         let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
         for rule in [
             "tongs reads AGENTS.md from the root of the work folder",
-            "makes its text the system text, as it is",
+            "adds its text, as it is, to the system text after the chosen text and the heading `# Project instructions (from AGENTS.md)`",
             "Only that one name is read: no CLAUDE.md, no parent folder's file, no file in your home folder",
             "The name may be a link, which is read through. A link to nothing, a name that is not a file, a file over 32768 bytes, and one that is not UTF-8 are refused by name (exit 78) and never cut",
             "no file is no refusal",
@@ -422,6 +422,56 @@ fn both_helps_state_the_project_file_rules_with_the_name_and_limit_the_code_runs
             "Only a new session reads it: --session and --continue keep the system text their journal holds"
         ),
         "a reopened session does not read it"
+    );
+}
+
+#[test]
+fn both_helps_state_the_system_text_and_note_rules_with_the_limit_the_code_runs_on() {
+    for (name, text) in [("run", run("0.0.0")), ("chat", chat("0.0.0"))] {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for rule in [
+            "--system SETTING (the config file's key `system`; the flag wins)",
+            "`default` is the built-in text",
+            "`none` is no text of its own",
+            "is the path of a text file (at most 16384 bytes, UTF-8, read once when the session starts, from the folder tongs was started in) that replaces the default text",
+            "Exactly `default` and `none` are the words, so a file called none is written ./none",
+            "is refused by name (exit 78) before any request, and never cut or replaced by the default",
+            "`tongs config --system` prints to stdout exactly what a new session started in this folder would send",
+            "A session that is opened again keeps the header it was made with",
+            "the date in UTC",
+            "the place note once per session",
+            "the unattended note at the start of a `tongs run`",
+            "the attended note at the start of a chat run",
+            "the limit note at the last turn",
+            "A tongs older than this reads a journal with notes as an entry of a kind it does not know and refuses it by name",
+        ] {
+            assert!(
+                flat.contains(rule),
+                "`tongs {name} --help` lacks `{rule}`:\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_run_help_states_the_turn_limit_the_harness_runs_on_and_what_happens_at_it() {
+    let flat = run("0.0.0")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for rule in [
+        "--max-turns N is the most model turns the run takes (default 100,",
+        "asks the model once more, with the tool list unchanged and no call allowed",
+        "is answered turn_limit",
+        "shows N + 1",
+        "sends one call, with the same arguments, 2 times after its result was given (repeat_limit)",
+        "sends no usable call 2 times in a row (slip_limit)",
+    ] {
+        assert!(flat.contains(rule), "`tongs run --help` lacks `{rule}`");
+    }
+    assert!(
+        !flat.contains("is looping"),
+        "the stale sentence is gone: the limit says what it is"
     );
 }
 

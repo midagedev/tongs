@@ -141,6 +141,7 @@ impl Run<'_, '_> {
                 EntryBody::Header(header) => Some(header),
                 EntryBody::User(_)
                 | EntryBody::Command(_)
+                | EntryBody::Note(_)
                 | EntryBody::Cut(_)
                 | EntryBody::Assistant(_)
                 | EntryBody::Tool(_)

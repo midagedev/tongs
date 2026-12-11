@@ -1,0 +1,315 @@
+use tongs_core::digest::PrefixDigest;
+use tongs_core::wire::WireVersion;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::*;
+use crate::app::project::{Presence, Project};
+use crate::args::ProjectFile;
+
+/// The digest a pin below holds: the prefix chain's root over the text's bytes as the header (a SHA-256 with the chain's
+/// domain tag), so a byte moved anywhere in a text moves it.
+fn digest(text: &str) -> String {
+    PrefixDigest::root(WireVersion::V1, text.as_bytes()).to_string()
+}
+
+// PIN(2026-12-12): the built-in texts are the lead's (round tongs146), written once. A deliberate edit changes these four
+// numbers in the same commit, with a new dated line here and the reason; an edit by accident fails here.
+// RE-PIN(2026-12-12, the lead's addendum A2 of tongs146): core.md gained one line under "# Finishing" ("If one part is
+// blocked, finish the parts that are not, then say what blocked it."; source: the corpus synthesis, tongsprompt
+// SYNTHESIS.md §7). Derivation: 2292 + 83 = 2375 bytes (`wc -c` of the file as the lead wrote it), under the 2,600
+// ceiling. FAIL-first: the old pins read `left: 2375 right: 2292` and then, with the length moved, the digest
+// `left: "b942a0ca…" right: "066a50fa…"` against the new text; no_tools.md is unchanged (728, same digest).
+#[test]
+fn the_built_in_texts_are_the_ones_pinned_by_length_and_digest() {
+    assert_eq!(CORE.len(), 2375, "core.md's bytes");
+    assert_eq!(
+        digest(CORE),
+        "b942a0ca668196dbd24276a6f0f5405d6d130e801eef9c2ae06d32ab94bd8f28",
+        "core.md's digest"
+    );
+    assert_eq!(NO_TOOLS.len(), 728, "no_tools.md's bytes");
+    assert_eq!(
+        digest(NO_TOOLS),
+        "cf81bc1a2d36f0cce5a649670665c8a7071fced22e3db176987ccf314339196a",
+        "no_tools.md's digest"
+    );
+}
+
+#[test]
+fn the_default_text_for_sessions_with_tools_stays_under_its_ceiling() {
+    // PIN(2026-12-12): design value (the lead's, tongs146). The text is in the header of every request of every session,
+    // read once per session and kept warm in the prefix; 2,600 bytes is about 650 tokens at 4 bytes a token [u].
+    const CORE_CEILING: usize = 2_600;
+    assert!(
+        CORE.len() < CORE_CEILING,
+        "core.md is {} bytes; the ceiling is {CORE_CEILING}, and every session carries it in its prefix",
+        CORE.len()
+    );
+}
+
+#[test]
+fn the_built_in_texts_end_in_a_newline_and_hold_no_carriage_return() {
+    for (name, text) in [("core.md", CORE), ("no_tools.md", NO_TOOLS)] {
+        assert!(
+            text.ends_with('\n'),
+            "{name} ends with the newline the join trims"
+        );
+        assert!(!text.contains('\r'), "{name} has no carriage return");
+    }
+}
+
+/// A scratch folder of its own, so tests that run side by side never share one.
+fn folder(name: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "tongs-system-{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The project file of a folder whose `AGENTS.md` holds `text`, as a new session reads it.
+fn found(text: &str) -> Project {
+    let dir = folder("project");
+    std::fs::write(dir.join("AGENTS.md"), text).unwrap();
+    Project::read(ProjectFile::Read, &dir).unwrap()
+}
+
+/// A project file that is not there.
+fn absent() -> Project {
+    let dir = folder("absent");
+    let project = Project::read(ProjectFile::Read, &dir).unwrap();
+    assert!(matches!(project, Project::Looked(Presence::Absent { .. })));
+    project
+}
+
+fn parts(source: &Source, project: Project) -> Parts {
+    Parts::new(Base::read(source).unwrap(), project)
+}
+
+#[test]
+fn the_default_text_is_core_with_tools_and_no_tools_text_without_either_trimmed_of_its_newline() {
+    let parts = parts(&Source::Default, Project::Skipped);
+    assert_eq!(
+        parts.text(Listing::Tools).as_deref(),
+        Some(CORE.trim_end_matches('\n')),
+        "a session with a tool gets core.md"
+    );
+    assert_eq!(
+        parts.text(Listing::NoTools).as_deref(),
+        Some(NO_TOOLS.trim_end_matches('\n')),
+        "a session with none gets no_tools.md"
+    );
+    assert_ne!(parts.text(Listing::Tools), parts.text(Listing::NoTools));
+}
+
+#[test]
+fn a_session_has_a_tool_when_it_lists_one_name() {
+    assert_eq!(Listing::of(&[]), Listing::NoTools);
+    assert_eq!(Listing::of(&["read".to_owned()]), Listing::Tools);
+}
+
+#[test]
+fn the_project_file_follows_the_default_text_after_the_heading_exactly_as_written() {
+    let text = parts(&Source::Default, found("Use tabs.\n")).text(Listing::Tools);
+    assert_eq!(
+        text,
+        Some(format!(
+            "{}\n\n# Project instructions (from AGENTS.md)\n\nUse tabs.\n",
+            CORE.trim_end_matches('\n')
+        )),
+        "the chosen text, a blank line, the heading, a blank line, the file as it is (its own newline kept)"
+    );
+}
+
+#[test]
+fn a_blank_project_file_and_a_missing_one_add_no_heading() {
+    for project in [found("  \n\n"), absent(), Project::Skipped] {
+        assert_eq!(
+            parts(&Source::Default, project)
+                .text(Listing::Tools)
+                .as_deref(),
+            Some(CORE.trim_end_matches('\n')),
+            "the default text alone"
+        );
+    }
+}
+
+#[test]
+fn none_is_the_project_file_alone_as_before_the_default_text_and_nothing_without_one() {
+    assert_eq!(
+        parts(&Source::None, found("Use tabs.\n"))
+            .text(Listing::Tools)
+            .as_deref(),
+        Some("Use tabs.\n"),
+        "no heading, no default text: the file as it is"
+    );
+    assert_eq!(
+        parts(&Source::None, Project::Skipped).text(Listing::Tools),
+        None,
+        "nothing at all: the session has no system message"
+    );
+}
+
+#[test]
+fn a_file_replaces_the_default_text_and_the_project_file_follows_it() {
+    let dir = folder("file");
+    let path = dir.join("mine.md");
+    std::fs::write(&path, "Be a pirate.\n\n").unwrap();
+    let source = Source::File(path);
+    assert_eq!(
+        parts(&source, Project::Skipped)
+            .text(Listing::Tools)
+            .as_deref(),
+        Some("Be a pirate."),
+        "the file's text, its trailing newlines cut, whether the session has tools or not"
+    );
+    assert_eq!(
+        parts(&source, found("Use tabs."))
+            .text(Listing::NoTools)
+            .as_deref(),
+        Some("Be a pirate.\n\n# Project instructions (from AGENTS.md)\n\nUse tabs."),
+        "the same join"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_blank_replacement_file_is_no_text_of_its_own() {
+    let dir = folder("blank");
+    let path = dir.join("blank.md");
+    std::fs::write(&path, " \n\n").unwrap();
+    let source = Source::File(path);
+    assert_eq!(parts(&source, Project::Skipped).text(Listing::Tools), None);
+    assert_eq!(
+        parts(&source, found("Use tabs."))
+            .text(Listing::Tools)
+            .as_deref(),
+        Some("Use tabs."),
+        "as `none` is: the project file alone"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_pieces_add_up_to_the_text_and_name_where_each_comes_from() {
+    let project = found("Use tabs.\n");
+    let at = project.path().unwrap().display().to_string();
+    let parts = parts(&Source::Default, project);
+    let pieces = parts.pieces(Listing::Tools);
+    let total: usize = pieces.iter().map(|piece| piece.bytes).sum();
+    assert_eq!(
+        Some(total),
+        parts.text(Listing::Tools).map(|text| text.len())
+    );
+    let froms: Vec<&str> = pieces.iter().map(|piece| piece.from.as_str()).collect();
+    assert_eq!(
+        froms,
+        [
+            "default text (built in, for a session with tools)",
+            "project heading (built in)",
+            format!("project file {at}").as_str()
+        ]
+    );
+    assert_eq!(
+        pieces.iter().map(|piece| piece.bytes).collect::<Vec<_>>(),
+        [CORE.len() - 1, PROJECT_JOIN.len(), "Use tabs.\n".len()],
+        "the default text's length without its newline, the heading's, the file's"
+    );
+    assert!(
+        Parts::new(Base::Nothing, Project::Skipped)
+            .pieces(Listing::Tools)
+            .is_empty()
+    );
+}
+
+#[test]
+fn only_the_two_words_are_words_and_anything_else_is_a_path() {
+    assert_eq!(Source::parse("default"), Ok(Source::Default));
+    assert_eq!(Source::parse("none"), Ok(Source::None));
+    for path in [
+        "./none", "none.md", "None", "DEFAULT", "default ", " none", "a/b.md", "/etc/x",
+    ] {
+        assert_eq!(
+            Source::parse(path),
+            Ok(Source::File(PathBuf::from(path))),
+            "{path:?} is a path"
+        );
+    }
+    assert_eq!(
+        Source::parse(""),
+        Err(EmptySource),
+        "the empty value names nothing"
+    );
+    assert_eq!(Source::File(PathBuf::from("./none")).to_string(), "./none");
+    assert_eq!(Source::Default.to_string(), "default");
+}
+
+#[test]
+fn a_file_that_is_missing_is_refused_by_name_with_the_exit_for_a_bad_setting() {
+    let dir = folder("missing");
+    let error = Base::read(&Source::File(dir.join("nope.md"))).unwrap_err();
+    assert_eq!(error.name(), "system_file_missing");
+    assert_eq!(error.exit(), Exit::Config);
+    let says = error.says();
+    assert!(
+        says.starts_with("system_file_missing: ") && says.contains("nope.md is not there"),
+        "{says}"
+    );
+    assert!(says.contains("— "), "a next step follows: {says}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_folder_a_file_over_the_limit_and_a_file_that_is_not_utf8_are_refused_by_name() {
+    let dir = folder("bad");
+    let error = Base::read(&Source::File(dir.clone())).unwrap_err();
+    assert_eq!(error.name(), "system_file_not_a_file");
+    let big = dir.join("big.md");
+    std::fs::write(&big, vec![b'a'; usize::try_from(FILE_LIMIT).unwrap() + 1]).unwrap();
+    let error = Base::read(&Source::File(big)).unwrap_err();
+    assert_eq!(
+        error.name(),
+        "system_file_too_large",
+        "one byte over the limit"
+    );
+    let exact = dir.join("exact.md");
+    std::fs::write(&exact, vec![b'a'; usize::try_from(FILE_LIMIT).unwrap()]).unwrap();
+    assert!(
+        Base::read(&Source::File(exact)).is_ok(),
+        "a file of exactly the limit is read"
+    );
+    let latin = dir.join("latin.md");
+    std::fs::write(&latin, b"caf\xe9").unwrap();
+    let error = Base::read(&Source::File(latin)).unwrap_err();
+    assert_eq!(error.name(), "system_file_not_utf8");
+    assert!(error.says().contains("offset 3"), "{}", error.says());
+    for error in [
+        FileError::Missing {
+            path: PathBuf::new(),
+        },
+        FileError::NotAFile {
+            path: PathBuf::new(),
+        },
+        FileError::TooLarge {
+            path: PathBuf::new(),
+        },
+    ] {
+        assert_eq!(error.exit(), Exit::Config, "{}", error.name());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_word_settings_read_no_file() {
+    assert_eq!(Base::read(&Source::Default).unwrap(), Base::Default);
+    assert_eq!(Base::read(&Source::None).unwrap(), Base::Nothing);
+    let skipped = ProjectFile::Skip;
+    assert_eq!(
+        Project::read(skipped, Path::new("/nowhere")).unwrap(),
+        Project::Skipped
+    );
+}

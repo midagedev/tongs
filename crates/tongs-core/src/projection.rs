@@ -164,6 +164,7 @@ impl OpenCalls {
             | EntryBody::User(_)
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
+            | EntryBody::Note(_)
             | EntryBody::Assistant(_) => {
                 if !self.waiting.is_empty() {
                     return Err(ProjectionError::UnansweredCalls {
@@ -234,6 +235,7 @@ fn last_compaction(path: &[Arc<Entry>]) -> Option<(usize, EntryId)> {
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
             | EntryBody::Command(_)
+            | EntryBody::Note(_)
             | EntryBody::Cut(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
@@ -285,6 +287,8 @@ pub struct Projection {
     unsendable: Option<Lost>,
     /// The images the request carries: how many, and the entry at which the first joined it.
     images: PathImages,
+    /// Where in `path` the entries the model is told of begin: after the root, or at a compaction's kept tail.
+    told_from: usize,
 }
 
 /// The images a projection sends: what the engine must take for the request to be answered, and what the chat's
@@ -305,8 +309,9 @@ enum Piece {
     Entry(Arc<Entry>),
     /// The label a tool's image was stored with, read before it.
     Label(String),
-    /// The note of a person's command (`!cmd`) or of a cut turn, rendered once when the entry was taken in: what the
-    /// model reads for it, as its own text.
+    /// The note of a person's command (`!cmd`), of a cut turn, or a context note (`note` entry: the place, an
+    /// unattended or attended run, the turn limit), rendered once when the entry was taken in: what the model reads for
+    /// it, as its own text. The one mechanism of every note, so each joins the user run the same way.
     Note(String),
     /// An image whose bytes were checked against their hash.
     Image(SentImage),
@@ -415,6 +420,7 @@ impl Projection {
             unsendable: None,
             images: PathImages::default(),
             path: Vec::new(),
+            told_from: 1,
         };
         if !h.system.is_empty() {
             projection.close(WireMessage::system(&h.system));
@@ -433,6 +439,7 @@ impl Projection {
                 projection.calls.observe(summary)?;
                 projection.open.push(Piece::Entry(Arc::clone(summary)));
             }
+            projection.told_from = tail;
             (
                 before.get(tail..).unwrap_or_default(),
                 path.get(c + 1..).unwrap_or_default(),
@@ -565,8 +572,9 @@ impl Projection {
                     pieces.push(Piece::Image(sent));
                 }
             }
-            // A person's command is rendered once, here, into the text the model reads (design §3.4).
+            // A person's command and a context note are rendered once, here, into the text the model reads (design §3.4).
             EntryBody::Command(command) => pieces.push(Piece::Note(command.note())),
+            EntryBody::Note(note) => pieces.push(Piece::Note(note.text.clone())),
             EntryBody::Tool(_) => {
                 for shown in calls.release() {
                     if let Some(sent) = resolve(&shown.image())? {
@@ -600,7 +608,9 @@ impl Projection {
             self.images.first.get_or_insert(entry.id);
         }
         match &entry.body {
-            EntryBody::User(_) | EntryBody::Command(_) => self.open.extend(pieces),
+            EntryBody::User(_) | EntryBody::Command(_) | EntryBody::Note(_) => {
+                self.open.extend(pieces);
+            }
             EntryBody::Assistant(assistant) => {
                 self.close_open();
                 self.close(WireMessage::assistant(
@@ -658,6 +668,7 @@ impl Projection {
                     EntryBody::Assistant(_)
                     | EntryBody::Tool(_)
                     | EntryBody::Command(_)
+                    | EntryBody::Note(_)
                     | EntryBody::Cut(_)
                     | EntryBody::Partial(_)
                     | EntryBody::Refused(_)
@@ -799,6 +810,14 @@ impl Projection {
     #[must_use]
     pub fn path(&self) -> &[Arc<Entry>] {
         &self.path
+    }
+
+    /// The entries of the path the model is told of, in order: all after the root, or with a compaction the kept tail
+    /// and what follows the compaction's header. What the summary stands for is not among them, so a note it covers is
+    /// not one the model reads any more.
+    #[must_use]
+    pub fn told(&self) -> &[Arc<Entry>] {
+        self.path.get(self.told_from..).unwrap_or_default()
     }
 
     /// The closed messages, system message first, as every later request sends them.

@@ -14,6 +14,7 @@
 mod app;
 mod args;
 mod chat;
+mod civil;
 mod config;
 mod eventlog;
 mod exit;
@@ -27,7 +28,9 @@ mod printed;
 mod script;
 mod sessions;
 mod signals;
+mod situation;
 mod state_dir;
+mod system;
 
 use std::ffi::OsString;
 use std::io;

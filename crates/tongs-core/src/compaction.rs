@@ -320,6 +320,7 @@ fn kept_by(path: &[Arc<Entry>]) -> Option<Kept> {
         }
         EntryBody::Header(_)
         | EntryBody::Command(_)
+        | EntryBody::Note(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Head(_)
@@ -350,6 +351,7 @@ fn floor(path: &[Arc<Entry>]) -> usize {
             },
             EntryBody::User(_)
             | EntryBody::Command(_)
+            | EntryBody::Note(_)
             | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
@@ -364,22 +366,24 @@ fn floor(path: &[Arc<Entry>]) -> usize {
         .unwrap_or(0)
 }
 
-/// The indexes in `path[from..to]` of the entries that open a turn.
+/// The indexes in `path[from..to]` of the entries that open a turn. A turn opens at its prompt, or at the first of the
+/// notes written before it ([`crate::entry::NoteKind::precedes_prompt`]), so a cut keeps them with the prompt they were written for.
 fn turn_starts(path: &[Arc<Entry>], from: usize, to: usize) -> Vec<usize> {
     path.iter()
         .enumerate()
         .take(to)
         .skip(from)
-        .filter(|&(at, entry)| match &entry.body {
+        .filter_map(|(at, entry)| match &entry.body {
             EntryBody::User(user) => {
                 let before = at
                     .checked_sub(1)
                     .and_then(|earlier| path.get(earlier))
                     .map(|earlier| earlier.kind());
-                opens_turn(user.origin, before)
+                opens_turn(user.origin, before).then(|| noted_from(path, from, at))
             }
             EntryBody::Header(_)
             | EntryBody::Command(_)
+            | EntryBody::Note(_)
             | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
@@ -389,10 +393,25 @@ fn turn_starts(path: &[Arc<Entry>], from: usize, to: usize) -> Vec<usize> {
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
-            | EntryBody::Policy(_) => false,
+            | EntryBody::Policy(_) => None,
         })
-        .map(|(at, _)| at)
         .collect()
+}
+
+/// Where the turn whose prompt is at `at` begins: the first of the notes written just before it, never before `from`.
+fn noted_from(path: &[Arc<Entry>], from: usize, at: usize) -> usize {
+    let mut start = at;
+    while start > from
+        && start
+            .checked_sub(1)
+            .and_then(|earlier| path.get(earlier))
+            .is_some_and(|earlier| {
+                matches!(&earlier.body, EntryBody::Note(note) if note.note.precedes_prompt())
+            })
+    {
+        start -= 1;
+    }
+    start
 }
 
 #[cfg(test)]

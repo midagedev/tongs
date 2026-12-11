@@ -36,7 +36,9 @@ use crate::exit::Exit;
 use crate::failure::{Asker, Failure, KeyError};
 use crate::player::{self, Lines, Printer};
 use crate::script::{self, Script};
+use crate::situation::Today;
 use crate::state_dir::{self, Os};
+use crate::system::{self, Base, Listing, Parts};
 use crate::{chat, eventlog, headless, help, sessions};
 
 /// The version line and the version in the help texts.
@@ -82,6 +84,8 @@ pub(crate) struct Process {
     pub(crate) holder: Holder,
     /// Whether a person is at a terminal: what `tongs` typed alone means.
     pub(crate) attached: Attached,
+    /// Where the date of a place note comes from: the clock (what a test through the binary measures by `date -u`).
+    pub(crate) today: Today,
 }
 
 impl Process {
@@ -91,6 +95,7 @@ impl Process {
             os,
             holder,
             attached,
+            today: Today::CLOCK,
         }
     }
 }
@@ -153,7 +158,7 @@ fn command(
         Command::Agent(args) => return headless::run(&args, env, here, process, input, out, err),
         Command::Chat(args) => return chat::chat(&args, env, here, process, out, err),
         Command::Sessions(args) => return sessions::list(&args, env, here, process, out),
-        Command::Config(args) => return config::show(&args, env, here, process.os, out),
+        Command::Config(args) => return config::show(&args, env, here, process.os, out, err),
     };
     out.write_all(text.as_bytes()).map_err(Failure::Output)?;
     Ok(Exit::Ok)
@@ -246,7 +251,7 @@ pub(crate) fn engine_config(
 
 /// The project file as a new session of `policy` meets it: not looked for, or what the current directory's root holds
 /// under its name. A directory that cannot be used is a failure only when the file is looked for.
-fn read_project(policy: ProjectFile, cwd: &Current) -> Result<Project, Failure> {
+pub(crate) fn read_project(policy: ProjectFile, cwd: &Current) -> Result<Project, Failure> {
     match policy {
         ProjectFile::Skip => Ok(Project::Skipped),
         ProjectFile::Read => {
@@ -258,7 +263,14 @@ fn read_project(policy: ProjectFile, cwd: &Current) -> Result<Project, Failure> 
     }
 }
 
-fn load_source(source: &RunSource, input: Input<'_>, cwd: &Current) -> Result<Script, Failure> {
+/// The run's script: the file a script run names, or the one turn of `-p`, whose system text is what `system` chooses for a
+/// session with no tools and the folder's project file (a script's own `system` line is its text, whatever the setting).
+fn load_source(
+    source: &RunSource,
+    system: &system::Source,
+    input: Input<'_>,
+    cwd: &Current,
+) -> Result<Script, Failure> {
     match source {
         RunSource::Script(path) => load_script(path),
         RunSource::Prompt {
@@ -266,8 +278,12 @@ fn load_source(source: &RunSource, input: Input<'_>, cwd: &Current) -> Result<Sc
             project: policy,
         } => {
             let prompt = Prompt::compose(text, input).map_err(Failure::Prompt)?;
+            let base = Base::read(system).map_err(Failure::SystemFile)?;
             let file = read_project(*policy, cwd)?;
-            Ok(Script::prompt(prompt.into_text(), file.system_text()))
+            Ok(Script::prompt(
+                prompt.into_text(),
+                Parts::new(base, file).text(Listing::NoTools),
+            ))
         }
     }
 }
@@ -358,7 +374,7 @@ fn run(
     if settings.endpoint.is_none() {
         return Err(Failure::Args(args::missing_endpoint()));
     }
-    let script = load_source(&args.source, input, &cwd)?;
+    let script = load_source(&args.source, &settings.system_source(), input, &cwd)?;
     let (facts, config) = engine_config(&settings, env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;

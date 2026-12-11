@@ -25,6 +25,7 @@ use crate::app::current::Current;
 use crate::app::{Env, Here, Process, SESSIONS};
 use crate::args::SessionsArgs;
 use crate::chat;
+use crate::civil::Date;
 use crate::exit::Exit;
 use crate::failure::Failure;
 use crate::printed::inert;
@@ -236,28 +237,12 @@ fn folder_cell(folder: &Folder, viewpoint: &Viewpoint<'_>) -> String {
     }
 }
 
-/// `YYYY-MM-DD HH:MMZ` of milliseconds since the epoch (the civil date of a day count, proleptic Gregorian).
+/// `YYYY-MM-DD HH:MMZ` of milliseconds since the epoch ([`Date`]: the civil date in UTC).
 fn utc(millis: u64) -> String {
-    let seconds = millis / 1000;
-    let days = seconds / 86_400;
-    let minute = seconds % 86_400 / 60;
-    // Days since 0000-03-01, in eras of 400 years (146 097 days).
-    let shifted = days + 719_468;
-    let era = shifted / 146_097;
-    let day_of_era = shifted % 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    let minute = millis / 1000 % 86_400 / 60;
     format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}Z",
+        "{} {:02}:{:02}Z",
+        Date::of_unix_millis(millis),
         minute / 60,
         minute % 60
     )

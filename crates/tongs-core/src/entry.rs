@@ -17,6 +17,7 @@
 //! | `tool` | path | [`ToolEntry`] |
 //! | `command` | path | [`CommandEntry`] |
 //! | `cut` | path | [`CutEntry`] |
+//! | `note` | path | [`NoteEntry`] |
 //! | `partial` | off-path | [`PartialEntry`] |
 //! | `refused` | off-path | [`RefusedEntry`] |
 //! | `head` | side | [`HeadEntry`] |
@@ -88,6 +89,8 @@ pub enum EntryBody {
     Command(CommandEntry),
     /// A `cut` answer: what the person stopped, carried into the next request.
     Cut(CutEntry),
+    /// A `note`: context tongs says to the model, as a user-side message of its own.
+    Note(NoteEntry),
     /// A `partial` answer: cancelled or cut.
     Partial(PartialEntry),
     /// A `refused` answer: one tongs could not use.
@@ -115,6 +118,7 @@ impl EntryBody {
             Self::Tool(_) => Kind::Tool,
             Self::Command(_) => Kind::Command,
             Self::Cut(_) => Kind::Cut,
+            Self::Note(_) => Kind::Note,
             Self::Partial(_) => Kind::Partial,
             Self::Refused(_) => Kind::Refused,
             Self::Head(_) => Kind::Head,
@@ -142,6 +146,8 @@ pub enum Kind {
     Command,
     /// `cut`
     Cut,
+    /// `note`
+    Note,
     /// `partial`
     Partial,
     /// `refused`
@@ -163,13 +169,14 @@ pub const RESERVED_KINDS: &[&str] = &["job", "item", "cache"];
 
 impl Kind {
     /// Every kind, in the table's order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Header,
         Self::User,
         Self::Assistant,
         Self::Tool,
         Self::Command,
         Self::Cut,
+        Self::Note,
         Self::Partial,
         Self::Refused,
         Self::Head,
@@ -189,6 +196,7 @@ impl Kind {
             Self::Tool => "tool",
             Self::Command => "command",
             Self::Cut => "cut",
+            Self::Note => "note",
             Self::Partial => "partial",
             Self::Refused => "refused",
             Self::Head => "head",
@@ -214,7 +222,8 @@ impl Kind {
             | Self::Assistant
             | Self::Tool
             | Self::Command
-            | Self::Cut => Class::Path,
+            | Self::Cut
+            | Self::Note => Class::Path,
             Self::Partial | Self::Refused => Class::OffPath,
             Self::Head | Self::Started | Self::Fact | Self::Policy | Self::Engine => Class::Side,
         }
@@ -230,7 +239,7 @@ impl std::fmt::Display for Kind {
 /// Where an entry sits in the tree (design §3.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Class {
-    /// Makes paths and renders: `header`, `user`, `assistant`, `tool`, `command`.
+    /// Makes paths and renders: `header`, `user`, `assistant`, `tool`, `command`, `cut`, `note`.
     Path,
     /// Hangs off the last path entry of its request and never renders: `partial`, `refused`.
     OffPath,
@@ -365,6 +374,83 @@ pub enum Origin {
     Attachment,
     /// A context note tongs added (a grant, a repeat warning).
     Note,
+}
+
+/// What every `note` entry's text begins with: the model is told whose words these are, so a note is never read as the
+/// person's.
+pub const NOTE_LEAD: &str = "Context from tongs, not from the user: ";
+
+/// What a note says, without the lead every note starts with ([`NOTE_LEAD`]): what a screen shows of it. A text that
+/// does not start with the lead (a journal another build wrote) is shown whole.
+#[must_use]
+pub fn note_said(text: &str) -> &str {
+    text.strip_prefix(NOTE_LEAD).unwrap_or(text)
+}
+
+/// A `note` entry: context tongs says to the model that is true now and so is not in the system text (design §7.6).
+/// It renders as a user-side message and joins the user run it sits in, like a command's note (design §3.4); its text
+/// is stored as sent, so the bytes sent are the bytes stored and the prefix never moves.
+///
+/// A note is a kind of its own, never a `user` entry of origin `note`: a build that does not know the kind refuses the
+/// journal by name (`unknown_kind`), where an origin it did not know would read as a damaged line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoteEntry {
+    /// Which note it is.
+    pub note: NoteKind,
+    /// The text, as sent.
+    pub text: String,
+}
+
+/// Which note a `note` entry is: a closed set, so a new meaning is a new variant and the compiler finds every match
+/// (R14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    /// Where the session works and when its first run began: the work folder, the system, the shell, the date in UTC and
+    /// whether the folder is in a git repository. Once per session, before its first user message.
+    Place,
+    /// The run has nobody to answer or approve (`tongs run`). Written when the last attended or unattended note the
+    /// model is told of is not this one.
+    Unattended,
+    /// A person is at the terminal again (a chat on a session whose last such note is `unattended`).
+    Attended,
+    /// The run has made its turns and is asked once more to say where it stands.
+    Limit,
+}
+
+impl NoteKind {
+    /// Every kind, in the order a run writes them.
+    pub const ALL: [Self; 4] = [Self::Place, Self::Unattended, Self::Attended, Self::Limit];
+
+    /// The name the entry's `note` field and an event's carry.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Place => "place",
+            Self::Unattended => "unattended",
+            Self::Attended => "attended",
+            Self::Limit => "limit",
+        }
+    }
+}
+
+impl NoteKind {
+    /// Whether the note is written before a prompt and belongs to the turn that prompt opens (`place`, `unattended`,
+    /// `attended`), as against one written in the middle of a turn (`limit`).
+    #[must_use]
+    pub const fn precedes_prompt(self) -> bool {
+        match self {
+            Self::Place | Self::Unattended | Self::Attended => true,
+            Self::Limit => false,
+        }
+    }
+}
+
+impl std::fmt::Display for NoteKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// The request an answer came from: its digest and message count, the engine that answered it, and its own fields.

@@ -5,15 +5,16 @@
 //! ```text
 //! tongs run (--script FILE | -p TEXT) [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME]
 //!           [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events]
-//!           [--no-project-file]
+//!           [--no-project-file] [--system SETTING]
 //! tongs run (PROMPT | -) [--mode MODE] [--max-turns N] [--timeout SECONDS] [--json | --quiet] [--work DIR]
 //!           [--session ID [--here] | -c] [--no-tools] [--no-mcp] [--sandbox NAME] [--endpoint URL] [--engine NAME]
 //!           [--config FILE] [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME]
-//!           [--no-project-file]
+//!           [--no-project-file] [--system SETTING]
 //! tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]
 //!            [--no-tools] [--theme NAME] [--reduced-motion] [--sandbox NAME] [--model NAME] [--reuse SPEC]
-//!            [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-project-file] [--no-mcp] [--allow-all]
-//! tongs config [--config FILE] [--engine NAME] [--init]
+//!            [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-project-file] [--system SETTING] [--no-mcp]
+//!            [--allow-all]
+//! tongs config [--config FILE] [--engine NAME] [--init | --system [--no-tools]]
 //! tongs --help | -h | help        tongs --version | -V        tongs run --help        tongs chat --help
 //! ```
 //!
@@ -29,6 +30,7 @@ use std::path::PathBuf;
 use tongs_core::tools::{AllPermit, ApprovalMode};
 
 use crate::config::Flags;
+use crate::system;
 
 /// A command that takes flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,7 +110,7 @@ pub(crate) struct Flag {
 }
 
 /// Every flag of `tongs run`, in the order `--help` lists them.
-pub(crate) const RUN_FLAGS: [Flag; 25] = [
+pub(crate) const RUN_FLAGS: [Flag; 26] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -188,6 +190,12 @@ pub(crate) const RUN_FLAGS: [Flag; 25] = [
         about: "with -p or a PROMPT, do not read the project file (rules below); a script run never reads it, so with --script this changes nothing",
     },
     Flag {
+        name: "--system",
+        short: None,
+        value: Some("SETTING"),
+        about: "with -p or a PROMPT, the system text of the new session (rules below): default, none, or the path of a text file that replaces the default text; without it, the config file's `system`, else default; a script writes its own `system` line, so with --script this is refused",
+    },
+    Flag {
         name: "--mode",
         short: None,
         value: Some("MODE"),
@@ -197,7 +205,7 @@ pub(crate) const RUN_FLAGS: [Flag; 25] = [
         name: "--max-turns",
         short: None,
         value: Some("N"),
-        about: "with a PROMPT: the most model turns the run takes before it stops as turn_limit (exit 79); default 24, the harness's own limit",
+        about: "with a PROMPT: the most model turns the run takes before it stops as turn_limit (exit 79); default 100, the harness's own limit; at the limit the model is asked once more, with no call allowed (bounds below)",
     },
     Flag {
         name: "--timeout",
@@ -262,7 +270,7 @@ pub(crate) const RUN_FLAGS: [Flag; 25] = [
 ];
 
 /// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
-pub(crate) const CHAT_FLAGS: [Flag; 20] = [
+pub(crate) const CHAT_FLAGS: [Flag; 21] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -336,6 +344,12 @@ pub(crate) const CHAT_FLAGS: [Flag; 20] = [
         about: "do not read the project file (rules below) into a new session's system text",
     },
     Flag {
+        name: "--system",
+        short: None,
+        value: Some("SETTING"),
+        about: "the system text of a new session (rules below): default, none, or the path of a text file that replaces the default text; without it, the config file's `system`, else default",
+    },
+    Flag {
         name: "--theme",
         short: None,
         value: Some("NAME"),
@@ -394,7 +408,7 @@ pub(crate) const SESSIONS_FLAGS: [Flag; 1] = [Flag {
 }];
 
 /// The flags of `tongs config`.
-pub(crate) const CONFIG_FLAGS: [Flag; 3] = [
+pub(crate) const CONFIG_FLAGS: [Flag; 5] = [
     Flag {
         name: "--config",
         short: None,
@@ -413,6 +427,18 @@ pub(crate) const CONFIG_FLAGS: [Flag; 3] = [
         value: None,
         about: "write a starter config file where the config goes, only if there is none",
     },
+    Flag {
+        name: "--system",
+        short: None,
+        value: None,
+        about: "print the system text a new session started here would send, to stdout and nothing else (one line a part, with its source and byte length, goes to stderr); it reads the config file's `system` and this folder's project file",
+    },
+    Flag {
+        name: "--no-tools",
+        short: None,
+        value: None,
+        about: "with --system: the text of a session with no tools (the one `tongs chat --no-tools` and `tongs run -p` start with)",
+    },
 ];
 
 /// The arguments of `tongs config`.
@@ -424,6 +450,10 @@ pub(crate) struct ConfigArgs {
     pub(crate) engine: Option<String>,
     /// `--init`.
     pub(crate) init: bool,
+    /// `--system`: print the system text a new session would send.
+    pub(crate) system: bool,
+    /// `--no-tools`: for that text, a session with no tools.
+    pub(crate) no_tools: bool,
 }
 
 /// The arguments of `tongs sessions list`.
@@ -564,6 +594,8 @@ pub(crate) struct Agent {
     pub(crate) sandbox: Option<String>,
     /// What a new session's system text reads of the project file.
     pub(crate) project: ProjectFile,
+    /// `--system`, when given: the config file's `system` and then the default stand behind it.
+    pub(crate) system: Option<system::Source>,
 }
 
 /// The arguments of `tongs run`, checked for shape; their values are checked where they are used.
@@ -581,6 +613,8 @@ pub(crate) struct RunArgs {
     pub(crate) key_env: Option<String>,
     pub(crate) show: bool,
     pub(crate) events: bool,
+    /// `--system`, when given; only a `-p` run has it (a script writes its own `system` line).
+    pub(crate) system: Option<system::Source>,
 }
 
 impl RunArgs {
@@ -593,6 +627,7 @@ impl RunArgs {
             reuse: self.reuse.as_deref(),
             exclusive: self.exclusive,
             key_env: self.key_env.as_deref(),
+            system: self.system.as_ref(),
             ..Flags::default()
         }
     }
@@ -609,6 +644,7 @@ impl Agent {
             exclusive: self.exclusive,
             key_env: self.key_env.as_deref(),
             sandbox: self.sandbox.as_deref(),
+            system: self.system.as_ref(),
             ..Flags::default()
         }
     }
@@ -660,6 +696,8 @@ pub(crate) struct ChatArgs {
     pub(crate) state_dir: Option<PathBuf>,
     pub(crate) key_env: Option<String>,
     pub(crate) project: ProjectFile,
+    /// `--system`, when given.
+    pub(crate) system: Option<system::Source>,
 }
 
 impl ChatArgs {
@@ -672,6 +710,7 @@ impl ChatArgs {
             reuse: self.reuse.as_deref(),
             exclusive: self.exclusive,
             key_env: self.key_env.as_deref(),
+            system: self.system.as_ref(),
             theme: self.theme.as_deref(),
             reduced_motion: self.reduced_motion,
             sandbox: self.sandbox.as_deref(),
@@ -1134,6 +1173,7 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         tooling,
         sandbox: given.text("--sandbox")?,
         project: ProjectFile::of(given),
+        system: system_of(given)?,
     })
 }
 
@@ -1188,6 +1228,13 @@ fn parse_run(args: &[OsString]) -> Result<Command, ArgError> {
     if let Some(flag) = AGENT_ONLY.iter().find(|flag| given.has(flag)) {
         return Err(ArgError::NeedsPrompt { flag });
     }
+    // A script writes its own `system` line, and what it sends must not depend on the setting: refused, not ignored.
+    if matches!(source, RunSource::Script(_)) && given.has("--system") {
+        return Err(ArgError::ConflictingFlags {
+            first: "--script",
+            second: "--system",
+        });
+    }
     Ok(Command::Run(RunArgs {
         endpoint: given.text("--endpoint")?,
         source,
@@ -1200,6 +1247,7 @@ fn parse_run(args: &[OsString]) -> Result<Command, ArgError> {
         key_env: given.text("--key-env")?,
         show: given.has("--show"),
         events: given.has("--events"),
+        system: system_of(&given)?,
     }))
 }
 
@@ -1272,7 +1320,26 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         state_dir: given.value("--state-dir").map(PathBuf::from),
         key_env: given.text("--key-env")?,
         project: ProjectFile::of(&given),
+        system: system_of(&given)?,
     })
+}
+
+/// The `--system` flag's value as a choice, when given.
+///
+/// # Errors
+///
+/// [`ArgError::BadValue`] for an empty value, which names no choice.
+fn system_of(given: &Given) -> Result<Option<system::Source>, ArgError> {
+    given
+        .text("--system")?
+        .map(|text| {
+            system::Source::parse(&text).map_err(|system::EmptySource| ArgError::BadValue {
+                flag: "--system",
+                given: text,
+                expected: "default, none, or the path of a text file",
+            })
+        })
+        .transpose()
 }
 
 /// Reads the arguments after `tongs config`.
@@ -1284,10 +1351,24 @@ fn parse_config(args: &[OsString]) -> Result<ConfigArgs, ArgError> {
             second: "--engine",
         });
     }
+    if given.has("--init") && given.has("--system") {
+        return Err(ArgError::ConflictingFlags {
+            first: "--init",
+            second: "--system",
+        });
+    }
+    if given.has("--no-tools") && !given.has("--system") {
+        return Err(ArgError::NeedsFlag {
+            flag: "--no-tools",
+            needs: "--system",
+        });
+    }
     Ok(ConfigArgs {
         config: given.value("--config").map(PathBuf::from),
         engine: given.text("--engine")?,
         init: given.has("--init"),
+        system: given.has("--system"),
+        no_tools: given.has("--no-tools"),
     })
 }
 

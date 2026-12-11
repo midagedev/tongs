@@ -301,6 +301,7 @@ fn session_failures() -> Vec<(Failure, Exit)> {
         (
             Failure::Session(SessionError::Tools(ToolError::UnknownTool {
                 name: "x".to_owned(),
+                known: Vec::new(),
             })),
             Exit::Internal,
         ),

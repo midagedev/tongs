@@ -13,6 +13,8 @@ use crate::eventlog::EVENTS;
 use crate::exit::Exit;
 use crate::headless::RESULT;
 use crate::script::DIRECTIVES;
+use crate::system;
+use tongs_core::run::Limits;
 
 /// The `--reuse` forms and what each says about the server: the grammar of `tongs_core::facts::ReuseModel`.
 pub(crate) const REUSE_FORMS: [(&str, &str); 5] = [
@@ -176,9 +178,29 @@ enum Commands {
     Chat,
 }
 
+/// The rules of the system text and of the notes, from the constants the code runs on: what is in a new session's header,
+/// how to see it, change it and switch it off, and what is said to the model beside it.
+fn system_text(out: &mut String, command: Commands) {
+    let limit = system::FILE_LIMIT;
+    let (who, script) = match command {
+        Commands::Run => (
+            "tongs run -p or tongs run PROMPT",
+            " A script run (--script) refuses --system and ignores the config file's `system`: a script writes its own `system` line.",
+        ),
+        Commands::Chat => ("tongs chat", ""),
+    };
+    paragraph(
+        out,
+        &format!(
+            "system text: a new session of {who} starts with a system text that never changes in the session and is kept in its header: the chosen text, and the project file after it. --system SETTING (the config file's key `system`; the flag wins) chooses the chosen text: `default` is the built-in text (one for a session with tools, a shorter one for a session with none: --no-tools, and `tongs run -p`); `none` is no text of its own, so the project file alone, or nothing; anything else is the path of a text file (at most {limit} bytes, UTF-8, read once when the session starts, from the folder tongs was started in) that replaces the default text. Exactly `default` and `none` are the words, so a file called none is written ./none. A file that is not there, is not a file, cannot be read, is longer than {limit} bytes or is not UTF-8 is refused by name (exit 78) before any request, and never cut or replaced by the default.{script} `tongs config --system` prints to stdout exactly what a new session started in this folder would send (`--no-tools` for a session with no tools), and one line a part on stderr with its source and byte length; `tongs config` prints the `system` and `system_source` lines. A session that is opened again keeps the header it was made with. What is true only now (the work folder, the platform, the date in UTC, whether the folder is in a git repository; that nobody is at the terminal, or that a person is back; that the run has used its turns) is never in the system text: tongs writes it as a note, a message of its own, to the journal before the message of the run that needs it, once and never again: the place note once per session, the date being that of the session's first run and never refreshed; the unattended note at the start of a `tongs run` whose session's last such note is not `unattended`; the attended note at the start of a chat run whose session's last such note is `unattended`; the limit note at the last turn. The chat shows each as one dim row; --json and --events name its kind and entry. A tongs older than this reads a journal with notes as an entry of a kind it does not know and refuses it by name, asking for an upgrade."
+        ),
+    );
+}
+
 /// The project file's rules, from the constants the code runs on.
 fn project_file(out: &mut String, command: Commands) {
     let (name, limit) = (project::NAME, project::LIMIT);
+    let heading = system::PROJECT_JOIN.trim();
     let (when, folder, then) = match command {
         Commands::Run => (
             "tongs run -p or tongs run PROMPT starts its session",
@@ -194,7 +216,7 @@ fn project_file(out: &mut String, command: Commands) {
     paragraph(
         out,
         &format!(
-            "project file: when {when}, tongs reads {name} from the root of the work folder ({folder}) and makes its text the system text, as it is. {then} Only that one name is read: no CLAUDE.md, no parent folder's file, no file in your home folder. The name may be a link, which is read through. A link to nothing, a name that is not a file, a file over {limit} bytes, and one that is not UTF-8 are refused by name (exit 78) and never cut; no file is no refusal. --no-project-file does not look for it. `tongs config` prints a `project_file` line for the current directory."
+            "project file: when {when}, tongs reads {name} from the root of the work folder ({folder}) and adds its text, as it is, to the system text after the chosen text and the heading `{heading}` (with `system` set to none it is the system text alone, as it is). {then} Only that one name is read: no CLAUDE.md, no parent folder's file, no file in your home folder. The name may be a link, which is read through. A link to nothing, a name that is not a file, a file over {limit} bytes, and one that is not UTF-8 are refused by name (exit 78) and never cut; no file is no refusal. --no-project-file does not look for it. `tongs config` prints a `project_file` line for the current directory."
         ),
     );
 }
@@ -262,6 +284,7 @@ pub(crate) fn run(version: &str) -> String {
         ),
     );
     project_file(&mut out, Commands::Run);
+    system_text(&mut out, Commands::Run);
     agent_run(&mut out);
 
     out.push_str("script: one directive a line; blank lines and # lines are skipped; the text runs to the line's end,\n");
@@ -320,9 +343,15 @@ fn agent_run(out: &mut String) {
         out,
         "asks: nobody is there to answer, so a call that would ask in the chat is not run and not waited for: the model reads `needs_approval: <what it would do> asks, and `tongs run` has no one to ask — run with --mode edits, --mode all, or an allow rule for <the rule's text>` as that call's result, after the word `rejected:` the wire puts before a host's reason (the ways that would not let it run are left out), the run goes on, and the summary counts it; the calls after it in the same turn are not run, as after a rejection in the chat. One decision serves the chat and this: --mode ask (the default: the config file has no mode key) asks for everything but reading; edits lets a file write or move inside the work folder run, and a command and an MCP call are refused; plan runs nothing that changes anything (the call is answered plan_mode); all runs every call. A write into .git, the config file or the state directory is refused in every mode but all. The config file's permissions rules judge first, as in the chat: a deny rule refuses (denied_by_rule), an allow rule lets its call run in any mode but plan.",
     );
+    let limits = Limits::default();
     paragraph(
         out,
-        "bounds: --max-turns N is the most model turns the run takes (default 24, the limit the harness has for every client: a model that cannot finish in 24 turns of calls is looping, and the session is saved to continue from); the run stops as turn_limit. --timeout SECONDS bounds the whole run, counted from when the run begins: when it ends the request and the running tool are cancelled (a tool's whole process group) and the run is journaled, exit 81. The repeat guard stops a model that repeats one call after its result was given twice (repeat_limit), and the slip guard one that sends no usable call twice in a row (slip_limit). SIGINT, SIGTERM and SIGHUP cancel the same way and exit with their own code; a second one ends the run at once. The result reports every bound. No MCP server and no tool process is left behind.",
+        &format!(
+            "bounds: --max-turns N is the most model turns the run takes (default {turns}, the limit the harness has for every client; the session is saved to continue from). When the last of them still called tools, those calls run, then tongs writes a note that the run has reached its limit and asks the model once more, with the tool list unchanged and no call allowed: its answer is the run's last message, and a call it makes anyway is not run and is answered turn_limit. The run then stops as turn_limit (exit 79, whichever the answer was), and its summary counts that extra request among its turns, so a run that stopped at the limit shows N + 1. --timeout SECONDS bounds the whole run, counted from when the run begins: when it ends the request and the running tool are cancelled (a tool's whole process group) and the run is journaled, exit 81. The repeat guard stops a model that sends one call, with the same arguments, {repeats} times after its result was given (repeat_limit): it catches identical calls only, not a model that varies them, which the turn limit bounds. The slip guard stops one that sends no usable call {slips} times in a row (slip_limit). SIGINT, SIGTERM and SIGHUP cancel the same way and exit with their own code; a second one ends the run at once. The result reports every bound. No MCP server and no tool process is left behind.",
+            turns = limits.turns,
+            repeats = limits.repeats,
+            slips = limits.slips,
+        ),
     );
     paragraph(
         out,
@@ -371,6 +400,7 @@ pub(crate) fn chat(version: &str) -> String {
         "session folder: --session ID opens a session in the folder it was started in. From another folder, or for a session whose journal records no folder, it is refused before the terminal is taken (session_in_another_folder or session_folder_not_recorded, exit 64), naming both folders: run it from its folder (or pass --work FOLDER), or pass --here to open it in this folder on purpose, with this folder's tools. --here goes only with --session (exit 64 otherwise) and does not change the folder the journal records.",
     );
     project_file(&mut out, Commands::Chat);
+    system_text(&mut out, Commands::Chat);
     paragraph(
         &mut out,
         "terminal: colours follow the environment. NO_COLOR set and not empty means none: bold and underline mark what must be noticed, and every state is also in its words. Else COLORTERM=truecolor or 24bit gives 24-bit colour, a TERM that names 256color gives 256, else 16. TERM unset, empty or `dumb` names a terminal that cannot move the cursor the live region is drawn with: the chat is refused as dumb_terminal (exit 78), and `tongs run -p` is the way there. Shift-Enter adds a line only where the terminal speaks the kitty keyboard protocol, which the chat asks once when it starts (the standard query, then the device attributes query every terminal answers; a terminal that answers neither is taken as not speaking it); Alt-Enter and Ctrl-J work everywhere.",

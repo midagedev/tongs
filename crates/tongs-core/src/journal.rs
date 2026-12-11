@@ -309,6 +309,7 @@ const fn floor(kind: Kind) -> Durability {
         | Kind::Assistant
         | Kind::Tool
         | Kind::Cut
+        | Kind::Note
         | Kind::Partial
         | Kind::Refused
         | Kind::Fact => Durability::Written,
@@ -800,6 +801,7 @@ impl Journal {
             | EntryBody::Assistant(_)
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
+            | EntryBody::Note(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
             | EntryBody::Head(_)

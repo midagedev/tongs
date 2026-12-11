@@ -248,6 +248,7 @@ impl Ledger {
                 }
             }
             Event::RunStarted { .. }
+            | Event::Noted { .. }
             | Event::Waiting { .. }
             | Event::TurnStarted { .. }
             | Event::FirstToken { .. }

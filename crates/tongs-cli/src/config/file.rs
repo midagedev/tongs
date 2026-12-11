@@ -11,6 +11,7 @@
 //!   "engines": { "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true } },
 //!   "mcpServers": { "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "TOKEN": "x" } } },
 //!   "permissions": { "allow": ["read", "shell(git status)", "shell(cargo test *)"], "deny": ["shell(rm *)", "mcp__files__*"] },
+//!   "system": "default",
 //!   "theme": "dark",
 //!   "reduced_motion": false,
 //!   "notify": "bell",
@@ -35,6 +36,7 @@ use super::history::History;
 use super::json;
 use super::percent::Percent;
 use super::resolve::Pick;
+use crate::system;
 
 /// The keys a place in the file may hold with what each is, and what the place is called in a refusal. The table also
 /// writes `--help`, so a key exists in the parser and in the help text or in neither.
@@ -77,6 +79,10 @@ pub(crate) const TOP: Shape = Shape {
         (
             "permissions",
             "rules that settle a tool call before the mode and the person do, for tongs chat: allow and deny lists, with the keys below (rules in `tongs chat --help`)",
+        ),
+        (
+            "system",
+            "the system text of a new session, for tongs chat and tongs run (not --script): default (the built-in text, printed by `tongs config --system`), none (no text of its own: the project file alone, if there is one) or the path of a text file that replaces the default text; --system wins; exactly `default` and `none` are the words, any other value is a path, read from the folder tongs is started in, so a file named none is `./none`",
         ),
         ("theme", "dark or light, for tongs chat"),
         (
@@ -327,6 +333,8 @@ pub(crate) struct File {
     pub(crate) mcp_servers: Vec<McpServer>,
     /// The allow and deny rules, parsed; none when the file says nothing.
     pub(crate) rules: Rules,
+    /// The `system` setting; `None` when the file says nothing, which is the default text.
+    pub(crate) system: Option<system::Source>,
     pub(crate) theme: Option<String>,
     pub(crate) reduced_motion: bool,
     /// How the chat calls the person back; `None` when the file says nothing, which is the bell.
@@ -344,7 +352,7 @@ impl File {
     /// # Errors
     ///
     /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `permissions`, `theme`, `reduced_motion`, `notify`, `history`, `sandbox`, the first key that is unknown, of the wrong
+    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `theme`, `reduced_motion`, `notify`, `history`, `sandbox`, the first key that is unknown, of the wrong
     /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         // A byte order mark is what some Windows editors put before UTF-8 text.
@@ -517,6 +525,13 @@ impl Reader<'_> {
             Some(value) => self.permissions(value, &root_key.child("permissions"))?,
             None => Rules::none(),
         };
+        let system = self
+            .optional_text(map, "system", &root_key)?
+            .map(|text| {
+                system::Source::parse(&text)
+                    .map_err(|system::EmptySource| self.bad(&root_key.child("system"), "is empty"))
+            })
+            .transpose()?;
         let theme = self.optional_text(map, "theme", &root_key)?;
         let reduced_motion = map
             .get("reduced_motion")
@@ -550,6 +565,7 @@ impl Reader<'_> {
             engines,
             mcp_servers,
             rules,
+            system,
             theme,
             reduced_motion,
             notify,

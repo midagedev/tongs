@@ -140,6 +140,10 @@ impl Registry {
             .find(|tool| tool.spec().name().as_str() == name)
             .ok_or_else(|| ToolError::UnknownTool {
                 name: name.to_owned(),
+                known: self
+                    .specs()
+                    .map(|spec| spec.name().as_str().to_owned())
+                    .collect(),
             })
     }
 

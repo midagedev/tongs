@@ -314,6 +314,7 @@ impl Pass {
             EntryBody::Header(_)
             | EntryBody::User(_)
             | EntryBody::Command(_)
+            | EntryBody::Note(_)
             | EntryBody::Cut(_)
             | EntryBody::Head(_)
             | EntryBody::Fact(_)
@@ -355,6 +356,7 @@ fn node(entry: &Arc<Entry>, parent: Option<&Node>) -> Node {
         // the person stopped: it opens none either, and holds no count (the `partial` it repeats reported none).
         EntryBody::Header(_)
         | EntryBody::Command(_)
+        | EntryBody::Note(_)
         | EntryBody::Cut(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
@@ -445,6 +447,8 @@ fn label(entry: &Entry) -> String {
         },
         EntryBody::Command(command) => cap(&format!("ran {}", first_line(&command.command))),
         EntryBody::Cut(cut) => cap(first_line(&cut.answer.text)),
+        // Tongs' own word for the note, not its text: the person reads what it is, not the paragraph the model reads.
+        EntryBody::Note(note) => cap(&format!("note: {}", note.note)),
         EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Head(_)

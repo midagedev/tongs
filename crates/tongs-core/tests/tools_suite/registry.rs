@@ -256,14 +256,14 @@ async fn a_host_tool_registers_beside_the_built_in_ones_and_goes_through_the_sam
 }
 
 #[test]
-fn an_unknown_tool_and_bad_arguments_are_named_with_one_sentence() {
+fn an_unknown_tool_lists_the_tools_that_exist_and_bad_arguments_are_named_with_one_sentence() {
     let dir = TempDir::new("registry_args");
     let toolbox = toolbox(cx_over(&[dir.path()]));
     let unknown = toolbox.prepare("rm", "{}").err().expect("no such tool");
     assert_eq!(
         unknown.for_model(),
-        r#"unknown_tool: there is no tool named "rm"; call one of the tools you were given."#,
-        "the name asked, and what to do"
+        r#"unknown_tool: there is no tool named "rm". The tools are: read, list, grep, write, edit, move, shell. If the task needs something none of these does, say so in your answer instead of looking for another way."#,
+        "the name asked, the tools that exist in the session's order, and the way out: say so in the answer"
     );
     for (tool, args, want) in [
         ("read", "not json", "the arguments are not valid JSON"),
@@ -323,12 +323,13 @@ fn the_first_problem_is_the_same_whichever_order_the_json_lists_its_members() {
 }
 
 #[test]
-fn every_error_text_for_the_model_is_one_sentence_led_by_its_name() {
+fn every_error_text_for_the_model_is_one_line_ending_in_a_full_stop_led_by_its_name() {
     use tongs_core::tools::{ApprovalError, Bytes, ExecError};
     use tongs_core::workfolder::WorkFolderError;
     let errors = [
         ToolError::UnknownTool {
             name: "x".to_owned(),
+            known: vec!["read".to_owned(), "list".to_owned()],
         },
         ToolError::DuplicateTool {
             name: "x".to_owned(),
@@ -409,7 +410,7 @@ fn every_error_text_for_the_model_is_one_sentence_led_by_its_name() {
         );
         assert!(
             text.ends_with('.') && !text.contains('\n'),
-            "one sentence on one line: {text:?}"
+            "one line ending in a full stop: {text:?}"
         );
         assert!(
             !error.to_string().is_empty(),

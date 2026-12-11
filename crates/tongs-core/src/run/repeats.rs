@@ -124,6 +124,11 @@ impl Repeats {
         }
     }
 
+    /// The identical results in a row the rule lets pass before it blocks a call.
+    pub(crate) const fn limit(&self) -> u32 {
+        self.limit
+    }
+
     /// What to do with `call`. [`Check::Block`] is given once per streak: the caller tells the model, and the same
     /// call once more is [`Check::Stop`].
     pub(crate) fn check(&mut self, call: &Call) -> Check {

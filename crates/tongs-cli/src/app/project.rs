@@ -18,8 +18,9 @@
 //!   run from): `tongs run -p` and `tongs chat` do. The choice is carried by `RunSource` in `crate::args`, so no run
 //!   holds both a script file's `system` line and a project file's text.
 //!
-//! The file is the system text as it is, with no wrapper of ours around it: what reaches the wire is what the project
-//! wrote.
+//! The file's text goes into the system text as it is, after the chosen text and the heading `crate::system` puts
+//! between them (with the setting `system = none`, the file is the system text alone, as it is): what reaches the wire is
+//! what the project wrote.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -124,8 +125,16 @@ impl Project {
         }
     }
 
-    /// The system text of a new session: the file's text as it is. A file that is only blank space adds nothing, and
-    /// neither does a missing or skipped one: with no text there is no system message at all.
+    /// The file's path, when one was found.
+    pub(crate) fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Looked(Presence::Found(found)) => Some(&found.path),
+            Self::Looked(Presence::Absent { .. }) | Self::Skipped => None,
+        }
+    }
+
+    /// The file's part of a new session's system text ([`crate::system`] joins it after the chosen text): the file's text
+    /// as it is. A file that is only blank space adds nothing, and neither does a missing or skipped one.
     pub(crate) fn system_text(&self) -> Option<String> {
         match self {
             Self::Looked(Presence::Found(found)) if !found.text.trim().is_empty() => {

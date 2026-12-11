@@ -90,6 +90,7 @@ mod requests;
 mod retry;
 mod session;
 mod timer;
+mod told;
 mod tools;
 mod turn;
 
@@ -100,3 +101,4 @@ pub use price::{Cached, Price, price, prices};
 pub use retry::{Retries, UnreadableMark};
 pub use session::{Moved, Session, Snapshot, Unrecorded};
 pub use timer::{FixedTimer, Timer, TokioTimer};
+pub use told::PathNotes;

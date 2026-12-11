@@ -433,6 +433,7 @@ pub fn images_named_by(entries: &[Arc<Entry>]) -> Vec<(BlobHash, Bytes)> {
             | EntryBody::Assistant(_)
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
+            | EntryBody::Note(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
             | EntryBody::Head(_)

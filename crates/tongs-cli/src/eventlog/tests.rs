@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::{Value, json as literal};
 use tongs_core::compaction::Kept;
 use tongs_core::engine::{CallId, EngineId, ModelName, ToolName};
-use tongs_core::entry::{Capability, Ended, ErrorName, HeadName, ToolResult};
+use tongs_core::entry::{Capability, Ended, ErrorName, HeadName, NoteKind, ToolResult};
 use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, Refusal, RunStart, TurnEnd, Wait};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::image::{BlobHash, ImageMedia, ImageRef, Unavailability};
@@ -66,6 +66,29 @@ fn switched(price: Price) -> Event {
     }
 }
 
+/// The end of turn 1: answered, with the counts the engine reported and a verdict that met its floor.
+fn turn_ended() -> Event {
+    Event::TurnEnded {
+        turn: 1,
+        entry: EntryId::from_bytes([1; 16]),
+        end: TurnEnd::Answered {
+            finish: Some("stop".to_owned()),
+        },
+        usage: Usage {
+            reused: Reused::Reported {
+                prompt: Tokens::new(80),
+                cached: Tokens::new(75),
+            },
+            completion: Some(Tokens::new(9)),
+        },
+        reread: Some(Tokens::new(5)),
+        verdict: Verdict::Met {
+            floor: Tokens::new(70),
+            cached: Tokens::new(75),
+        },
+    }
+}
+
 /// One event of every variant of the core's [`Event`].
 fn one_of_each() -> Vec<Event> {
     let engine = EngineId {
@@ -81,6 +104,11 @@ fn one_of_each() -> Vec<Event> {
         Event::RunStarted {
             how: RunStart::Prompt,
             engine,
+        },
+        Event::Noted {
+            entry: EntryId::from_bytes([2; 16]),
+            note: NoteKind::Unattended,
+            text: Arc::from("Context from tongs, not from the user: x"),
         },
         Event::TurnStarted { turn: 1 },
         Event::Waiting {
@@ -108,22 +136,7 @@ fn one_of_each() -> Vec<Event> {
             index: 0,
             piece: Arc::from("{\"p\""),
         },
-        Event::TurnEnded {
-            turn: 1,
-            entry: EntryId::from_bytes([1; 16]),
-            end: TurnEnd::Answered {
-                finish: Some("stop".to_owned()),
-            },
-            usage: Usage {
-                reused,
-                completion: Some(Tokens::new(9)),
-            },
-            reread: Some(Tokens::new(5)),
-            verdict: Verdict::Met {
-                floor: Tokens::new(70),
-                cached: Tokens::new(75),
-            },
-        },
+        turn_ended(),
         Event::Slip {
             call: CallId::new("c1"),
             tool: ToolName::new("read"),
@@ -214,6 +227,27 @@ fn every_event_has_a_kind_in_the_table_and_the_table_has_no_other() {
 }
 
 #[test]
+fn a_note_line_names_its_kind_and_entry_and_holds_no_more_than_the_text() {
+    let event = Event::Noted {
+        entry: EntryId::from_bytes([2; 16]),
+        note: NoteKind::Limit,
+        text: Arc::from(
+            "Context from tongs, not from the user: this run has reached its limit of 2 turns.",
+        ),
+    };
+    assert_eq!(
+        json(&event),
+        literal!({
+            "event": "noted",
+            "entry": EntryId::from_bytes([2; 16]).to_string(),
+            "note": "limit",
+            "text": "Context from tongs, not from the user: this run has reached its limit of 2 turns.",
+        }),
+        "exactly the keys the table names: the entry, the kind, the text as sent"
+    );
+}
+
+#[test]
 fn every_line_is_one_json_object_whose_event_is_its_kind() {
     for event in one_of_each() {
         let text = line(&event);
@@ -245,8 +279,9 @@ fn keys_are_sorted_so_a_line_is_the_same_bytes_each_time() {
 #[test]
 fn the_documented_fields_are_the_fields_a_line_has() {
     // The schema in `EVENTS` is prose; this pins the keys of the lines a reader parses.
-    let expect: [(&str, &[&str]); 23] = [
+    let expect: [(&str, &[&str]); 24] = [
         ("run_started", &["engine", "event", "how"]),
+        ("noted", &["entry", "event", "note", "text"]),
         ("turn_started", &["event", "turn"]),
         ("waiting", &["event", "since", "wait"]),
         ("first_token", &["event", "waited_ms"]),

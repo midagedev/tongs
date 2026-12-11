@@ -70,7 +70,8 @@ impl Default for EventCapacity {
 /// How far a run may go, and how the event stream and retries behave (design §6.2, §6.3, §12).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Model turns a run may take before it ends [`super::Stop::TurnLimit`].
+    /// Model turns a run may take before it ends [`super::Stop::TurnLimit`]. When the last of them still called tools,
+    /// the run asks once more, after a `limit` note and with no call allowed, so it takes one request past this.
     pub turns: u32,
     /// Turns in a row with no usable call where one was due before the run ends [`super::Stop::SlipLimit`].
     pub slips: u32,
@@ -83,16 +84,18 @@ pub struct Limits {
     pub retries: Retries,
 }
 
-/// PIN(2026-12-09): 24 turns, 2 slips, 2 repeats — the desktop app's limits (`desktop: crates/bot/src/job.rs:43-73`),
-/// design §6.2.
-const TURNS: u32 = 24;
-/// See [`TURNS`].
+/// PIN(2026-12-12): 100 turns, design value (design §6.2). The survey of 21 harnesses (round tongs138) found the finite
+/// defaults at 100 (gemini-cli, qwen-code), 200 (nanocoder headless), 500 (openhands) and 1000 (goose, kimi-cli,
+/// mistral-vibe); none was near the 24 this had been, which was the desktop app's own bound for a job. At the limit a
+/// run asks the model once more with no tool call allowed ([`super::Stop::TurnLimit`]), as three of the 21 do.
+const TURNS: u32 = 100;
+/// PIN(2026-12-09): 2 slips, the desktop app's limit (`desktop: crates/bot/src/job.rs:43-73`), design §6.2.
 const SLIPS: u32 = 2;
-/// See [`TURNS`].
+/// PIN(2026-12-09): 2 repeats, the desktop app's limit (`desktop: crates/bot/src/job.rs:43-73`), design §6.2.
 const REPEATS: u32 = 2;
 
 impl Default for Limits {
-    /// Design §6.2's limits (24 turns, 2 slips, 2 repeats), 4096 events and §6.3's retries.
+    /// Design §6.2's limits (100 turns, 2 slips, 2 repeats), 4096 events and §6.3's retries.
     fn default() -> Self {
         Self {
             turns: TURNS,

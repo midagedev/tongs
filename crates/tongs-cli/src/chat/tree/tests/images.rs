@@ -7,25 +7,26 @@ use tongs_core::clock::Clock;
 use tongs_core::digest::PrefixDigest;
 use tongs_core::engine::{Answer, Call, CallId, EngineId, ModelName, ToolName};
 use tongs_core::entry::{
-    AssistantEntry, Compaction, Entry, EntryBody, Folder, HeaderEntry, Kind, Origin, Sent,
-    ToolEntry, ToolResult, UserEntry, Why,
+    AssistantEntry, Compaction, Entry, EntryBody, Folder, HeaderEntry, Kind, NoteEntry, NoteKind,
+    Origin, Sent, ToolEntry, ToolResult, UserEntry, Why,
 };
 use tongs_core::ids::{EntryId, Ids, SeqIds};
 use tongs_core::image::{BlobHash, CheckedImage, ImageMedia, ImageRef, ToolImage};
 use tongs_core::outcome::{Reused, Usage, Verdict};
+use tongs_core::tree::{Tree, TreeView};
 use tongs_core::units::{Bytes, Tokens, UnixMillis};
 use tongs_core::wire::{RequestFields, WireProfile};
 
 use crate::chat::tree::{PathImages, path_images, resume_card};
 
 /// A path under construction: each entry's parent is the one before.
-struct Path {
+pub(super) struct Path {
     ids: SeqIds,
     entries: Vec<Arc<Entry>>,
 }
 
 impl Path {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut path = Self {
             ids: SeqIds::new(),
             entries: Vec::new(),
@@ -34,7 +35,7 @@ impl Path {
         path
     }
 
-    fn push(&mut self, body: EntryBody) -> EntryId {
+    pub(super) fn push(&mut self, body: EntryBody) -> EntryId {
         let id = self.ids.entry();
         let parent = self.entries.last().map(|entry| entry.id);
         self.entries.push(Arc::new(Entry {
@@ -46,7 +47,7 @@ impl Path {
         id
     }
 
-    fn user(&mut self) -> EntryId {
+    pub(super) fn user(&mut self) -> EntryId {
         self.push(EntryBody::User(UserEntry {
             text: "Hello.".into(),
             origin: Origin::Typed,
@@ -55,7 +56,7 @@ impl Path {
     }
 
     /// An answer whose request the engine counted (`reported`) or did not.
-    fn answer(&mut self, reported: bool) {
+    pub(super) fn answer(&mut self, reported: bool) {
         self.answer_counting(reported, None);
     }
 
@@ -118,7 +119,7 @@ impl Path {
     }
 
     /// An answer that calls `read` as `c1`, with no counts.
-    fn call(&mut self) {
+    pub(super) fn call(&mut self) {
         self.push(EntryBody::Assistant(AssistantEntry {
             answer: Answer {
                 text: String::new(),
@@ -161,6 +162,37 @@ impl Path {
                 )],
             },
         }));
+    }
+
+    /// The tool entry that answers call `c1` with text only.
+    pub(super) fn reply(&mut self) {
+        self.push(EntryBody::Tool(ToolEntry {
+            call: CallId::new("c1"),
+            result: ToolResult::Output {
+                text: "ok".into(),
+                exit: None,
+                images: Vec::new(),
+            },
+        }));
+    }
+
+    /// A context note of `kind`, written as the host writes one.
+    pub(super) fn note(&mut self, kind: NoteKind) -> EntryId {
+        self.push(EntryBody::Note(NoteEntry {
+            note: kind,
+            text: format!("note {kind}"),
+        }))
+    }
+
+    /// The tree of the entries so far, as the journal's tree holds them, and the view the overlay reads.
+    pub(super) fn view(&self) -> TreeView {
+        let mut entries = self.entries.iter();
+        let root = entries.next().expect("a path has its header");
+        let mut tree = Tree::new(Arc::clone(root)).unwrap();
+        for entry in entries {
+            tree.push(Arc::clone(entry)).unwrap();
+        }
+        TreeView::new(self.ids.session(), tree, Bytes::new(0))
     }
 
     fn images(&self) -> PathImages {

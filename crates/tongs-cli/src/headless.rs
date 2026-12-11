@@ -69,6 +69,8 @@ use crate::mcp::{InSession, Servers, Shutdown, Started};
 use crate::player::{Incomplete, PlayError};
 use crate::script::Place;
 use crate::signals::Signals;
+use crate::situation::{self, Attention, Where};
+use crate::system::{Choice, Listing};
 use crate::{eventlog, state_dir};
 
 /// The widest a progress row is drawn, in cells: a row is one line in a log, so a long command is cut with an ellipsis.
@@ -111,7 +113,9 @@ pub(crate) fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Exit, Failure> {
-    let Process { os, holder, .. } = process;
+    let Process {
+        os, holder, today, ..
+    } = process;
     let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
         .map_err(Failure::ConfigFile)?;
     if settings.endpoint.is_none() {
@@ -136,7 +140,10 @@ pub(crate) fn run(
     let journal = state.join(SESSIONS);
     let start = chat::start(
         &args.opening,
-        args.project,
+        Choice {
+            project: args.project,
+            system: &basis.settings.system_source(),
+        },
         &work,
         Path::new(&root),
         &journal,
@@ -182,6 +189,16 @@ pub(crate) fn run(
         prompt: prompt.into_text(),
         sandbox: sandboxing,
         sandbox_row: sandbox.row(),
+        place: Where {
+            folder: root,
+            today,
+            // The harness lists no tool exactly when `--no-tools` is given, which is also what picks the system text.
+            listing: if args.tooling.no_tools() {
+                Listing::NoTools
+            } else {
+                Listing::Tools
+            },
+        },
         bounds: Bounds {
             max_turns: limits.turns,
             timeout: args.timeout,
@@ -211,6 +228,8 @@ struct Afloat<'a> {
     sandbox: Sandboxing,
     /// The row that says it when this machine could not give the sandbox, said once before the first request.
     sandbox_row: Option<String>,
+    /// Where the work folder is and where the date comes from, for the place note of a new session.
+    place: Where,
     bounds: Bounds,
     limits: Limits,
 }
@@ -576,12 +595,17 @@ impl Afloat<'_> {
         }
         let prompt = {
             let (session, cancel) = (session.clone(), driver.cancel.clone());
-            let input = UserInput::typed(self.prompt);
+            let (prompt, place) = (self.prompt, self.place);
             // The journal is made to name the engine the request goes to first, as the chat's is; one that cannot be
             // written sends nothing and ends the run as any run's journal failure does.
             async move {
                 placed.keep(&session).await?;
-                session.prompt(input, cancel).await
+                // Nobody is there to answer: the notes the path is owed (the place of a new session, and that this run is
+                // unattended) go before the prompt.
+                let notes = situation::notes(&session, &place, Attention::Unattended).await?;
+                session
+                    .prompt(UserInput::typed(prompt).noted(notes), cancel)
+                    .await
             }
         };
         let (ended, whole, failed) =
@@ -652,8 +676,8 @@ async fn open_session(
     notes: &mut Vec<String>,
 ) -> Result<Session, Failure> {
     match start {
-        Start::New(project, work) => {
-            chat::new_session(harness, engine_id, names, reasoning, &project, work).await
+        Start::New(parts, work) => {
+            chat::new_session(harness, engine_id, names, reasoning, &parts, work).await
         }
         Start::Reopen(admitted) => {
             let session = harness

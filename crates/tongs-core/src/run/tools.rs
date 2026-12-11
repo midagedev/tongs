@@ -58,6 +58,7 @@ impl SessionTools {
         let Some(seat) = seat else {
             return Err(ToolError::UnknownTool {
                 name: first.clone(),
+                known: Vec::new(),
             });
         };
         let mut registry = Registry::new(seat.set.registry().subset());
@@ -246,6 +247,7 @@ fn header_specs(tree: &Tree) -> Vec<(String, Box<RawValue>)> {
             EntryBody::Header(header) => Some(header.tools.clone()),
             EntryBody::User(_)
             | EntryBody::Command(_)
+            | EntryBody::Note(_)
             | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)

@@ -37,8 +37,9 @@ similar = { version = "2.7", default-features = false, features = ["text"] }
 # tokio: MIT. The runtime `main` builds (current thread: the run is one task and its reader), the task that holds the
 # run beside the events it is read from, and `select!` over the two; `signal` lets `tongs chat` hear SIGINT, SIGTERM and
 # SIGHUP and give the terminal back before it ends; `process` starts the person's editor and waits for it beside the rest
-# (a feature of tokio already enabled in the tree by tongs-core, so no crate is added).
-tokio = { workspace = true, features = ["macros", "process", "rt", "signal", "sync", "time"] }
+# (a feature of tokio already enabled in the tree by tongs-core, so no crate is added); `fs` looks for a `.git` entry in the
+# work folder and its parents (the place note, R19: no `std::fs` in async code), a feature with no crate of its own.
+tokio = { workspace = true, features = ["fs", "macros", "process", "rt", "signal", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 # rustix: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (taken as MIT); already in the tree under crossterm. The

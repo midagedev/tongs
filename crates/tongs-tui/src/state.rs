@@ -22,8 +22,8 @@ use self::window::Window;
 use crate::approval::{Approval, Arm, CardView};
 use crate::cards::{
     ForkNote, MoveRead, SPLASH_COLS, Took, ToolEnd, compaction_rows, fork_rows, header,
-    move_read_row, prompt_echo, reasoning_done, refusal_rows, resume_card, splash, stopped_line,
-    switched_line, tool_done,
+    move_read_row, note_row, prompt_echo, reasoning_done, refusal_rows, resume_card, splash,
+    stopped_line, switched_line, tool_done,
 };
 use crate::composer::{
     Composer, Earlier, KeyUse, Outcome, is_interrupt_key, key_use, opens_editor,
@@ -1102,6 +1102,13 @@ impl State {
         self.crumb = Crumb::Cool;
     }
 
+    /// A note tongs wrote for the model: one dim row, below whatever streamed before it, as a card is.
+    fn noted(&mut self, text: &str) {
+        self.card_follows();
+        let row = note_row(text, self.cols, self.palette);
+        self.push_lines([row]);
+    }
+
     /// A message of the person's, restored into the transcript below whatever streamed before it.
     fn restore_message(&mut self, text: &str) {
         self.flush_reasoning();
@@ -1287,6 +1294,7 @@ impl State {
             }
             UiEvent::TurnEnded { stop } => return self.turn_ended(&stop),
             UiEvent::UserMessage { text } => self.restore_message(&text),
+            UiEvent::Noted { text } => self.noted(&text),
         }
         Vec::new()
     }
@@ -3676,6 +3684,37 @@ mod tests {
             "the tree read after the run is no second move"
         );
         assert!(crumb(&s).ends_with("start › fix parser please with nom ─"));
+    }
+
+    #[test]
+    fn a_note_is_one_quiet_row_cut_to_the_width_and_a_second_is_a_second_row() {
+        let mut s = state(40, 20);
+        event(
+            &mut s,
+            UiEvent::Noted {
+                text: "the work folder is /work; the system is linux x86_64; commands run with sh"
+                    .to_owned(),
+            },
+        );
+        event(
+            &mut s,
+            UiEvent::Noted {
+                text: "this run is unattended.".to_owned(),
+            },
+        );
+        // A row of the transcript goes to the scrollback, above the live region.
+        let rows = committed(&mut s);
+        let noted: Vec<&String> = rows
+            .iter()
+            .filter(|row| row.starts_with("· note: "))
+            .collect();
+        assert_eq!(noted.len(), 2, "one row each: {rows:?}");
+        assert!(
+            noted[0].ends_with('…') && noted[0].chars().count() <= 40,
+            "a long note is cut to the width with an ellipsis: {:?}",
+            noted[0]
+        );
+        assert_eq!(noted[1].as_str(), "· note: this run is unattended.");
     }
 
     #[test]

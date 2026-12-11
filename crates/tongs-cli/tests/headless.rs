@@ -29,6 +29,14 @@ use tongs_fake::{Answer, FakeServer, ImageInput, Profile, Reply, ToolCallReply};
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
 
+/// The notes `tongs` writes, as the tests expect them (design §7.6).
+#[path = "common/notes.rs"]
+#[expect(
+    dead_code,
+    reason = "the tests of several binaries share this module and each uses a part of it"
+)]
+mod notes;
+
 /// How the fake MCP server's pid and the shell's pids are read: waited for until the file holds a whole number.
 #[path = "../../../tests/mcp/numbers.rs"]
 #[expect(
@@ -342,8 +350,9 @@ async fn json_is_one_object_a_line_request_calls_results_answer_and_a_last_resul
     assert_eq!(result["turns"], 2);
     assert_eq!(result["tool_calls"], 1);
     assert_eq!(result["refusals"]["total"], 0);
+    // 2026-12-12 (spec tongs146): the default is 100 turns (the harness's `Limits`, PIN 2026-12-12 with the survey); it was 24.
     assert_eq!(
-        result["bounds"]["max_turns"], 24,
+        result["bounds"]["max_turns"], 100,
         "the default bound is reported"
     );
     assert_eq!(result["bounds"]["timeout_seconds"], Value::Null);
@@ -625,8 +634,7 @@ async fn max_turns_stops_the_run_by_name_with_its_exit_and_the_result_says_what_
     let server = fake(vec![
         call("c1", "read", &json!({"path": "a.txt"})),
         call("c2", "read", &json!({"path": "b.txt"})),
-        call("c3", "read", &json!({"path": "c.txt"})),
-        Reply::text("never reached."),
+        Reply::text("Read a.txt and b.txt; c.txt is left."),
     ])
     .await?;
     let ran = rig
@@ -637,7 +645,13 @@ async fn max_turns_stops_the_run_by_name_with_its_exit_and_the_result_says_what_
         )
         .await?;
     assert_eq!(ran.code, Some(INCOMPLETE), "stderr: {}", ran.stderr);
-    assert_eq!(chats(&server).len(), 2, "two turns and no third request");
+    // 2026-12-12 (spec tongs146): a run that reached its limit with calls pending asks once more, with a note and no call
+    // allowed (design §7.6); it was "two turns and no third request".
+    assert_eq!(
+        chats(&server).len(),
+        3,
+        "two turns, then the one more request of the last turn"
+    );
     assert!(
         ran.stderr.contains("incomplete_answer: ")
             && ran.stderr.contains("turn_limit")
@@ -651,7 +665,14 @@ async fn max_turns_stops_the_run_by_name_with_its_exit_and_the_result_says_what_
     assert_eq!(result["stop"], "turn_limit");
     assert_eq!(result["exit"], "incomplete");
     assert_eq!(result["bounds"]["max_turns"], 2);
-    assert_eq!(result["turns"], 2);
+    assert_eq!(
+        result["turns"], 3,
+        "the last turn's request is counted: N + 1"
+    );
+    assert_eq!(
+        result["text"], "Read a.txt and b.txt; c.txt is left.",
+        "the answer of the last turn is the run's last message"
+    );
     Ok(())
 }
 
@@ -845,15 +866,24 @@ async fn a_prompt_that_starts_with_a_bang_or_a_slash_is_plain_text_nothing_runs_
         "/compact",
         "/quit",
     ];
+    let work = fs::canonicalize(rig.work())?;
     for prompt in prompts {
         let server = fake(vec![Reply::text("ok.")]).await?;
+        let before = notes::utc_date()?;
         let ran = rig.run(&server.url(), &[], prompt).await?;
+        let after = notes::utc_date()?;
         assert_eq!(ran.code, Some(OK), "{prompt:?}: {}", ran.stderr);
         assert_eq!(ran.stdout, "ok.\n", "{prompt:?}: the model's answer alone");
-        assert_eq!(
-            typed_in(&server)?,
-            prompt,
-            "the model was sent the line as it was given, not a command's output or the rest of it"
+        // 2026-12-12 (spec tongs146): the user message now opens with the two notes a new unattended run writes (design
+        // §7.6); the prompt itself is what follows them, as it was given.
+        let sent = typed_in(&server)?;
+        assert!(
+            notes::is_on_one_of(&notes::between(&before, &after), &sent, |day| format!(
+                "{}\n\n{}\n\n{prompt}",
+                notes::place(&work, day, notes::Git::Outside),
+                notes::UNATTENDED
+            )),
+            "{prompt:?}: the model was sent the line as it was given after the notes, not a command's output or the rest of it: {sent:?}"
         );
     }
     assert!(
@@ -1372,7 +1402,7 @@ async fn quiet_still_names_the_partial_result_and_a_path_is_written_inert() -> R
             "write",
             &json!({"path": "evil\u{1b}[31m.txt", "content": "x"}),
         ),
-        Reply::text("never reached."),
+        Reply::text("Wrote it."),
     ])
     .await?;
     let ran = rig
@@ -1388,7 +1418,13 @@ async fn quiet_still_names_the_partial_result_and_a_path_is_written_inert() -> R
         line.contains("wrote ") && !line.contains('\u{1b}'),
         "the path is shown without the escape byte: {line:?}"
     );
-    assert_eq!(ran.stdout, "", "the text alone: the cut turn had none");
+    // 2026-12-12 (spec tongs146): the limit's last turn answers in text, and the text is the run's last message, so it is
+    // what `--quiet` prints; the cut turn before it had none. FAIL-first: the first full run on the changed code read
+    // `left: "never reached.\n"` against the old `""`.
+    assert_eq!(
+        ran.stdout, "Wrote it.\n",
+        "the text alone: the answer of the last turn"
+    );
     Ok(())
 }
 
@@ -1905,4 +1941,579 @@ mod place_in_the_folder {
         assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
         Ok(())
     }
+}
+
+// ---- the system text and the notes (spec tongs146, design §7.6) ---------------------------------------------------
+
+/// The built-in system text of a session with tools and of one with none, as the binary embeds them.
+const CORE: &str = include_str!("../src/system/core.md");
+const NO_TOOLS: &str = include_str!("../src/system/no_tools.md");
+
+/// What goes between the chosen system text and the project file's.
+const PROJECT_HEADING: &str = "\n\n# Project instructions (from AGENTS.md)\n\n";
+
+/// The text the first message says when the chosen text is `text`: without its trailing newlines.
+fn trimmed(text: &str) -> &str {
+    text.trim_end_matches('\n')
+}
+
+/// The `(role, content)` of every message of the chat request `n` the fake received.
+fn messages_in(server: &FakeServer, n: usize) -> Res<Vec<(String, String)>> {
+    let body: Value = serde_json::from_str(&chats(server).get(n).ok_or("no such request")?.body)?;
+    body["messages"]
+        .as_array()
+        .ok_or("no messages")?
+        .iter()
+        .map(|message| {
+            Ok((
+                message["role"].as_str().ok_or("no role")?.to_owned(),
+                message["content"].as_str().unwrap_or_default().to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// The system message of request 0, or `None` when it has none.
+fn system_in(server: &FakeServer) -> Res<Option<String>> {
+    Ok(messages_in(server, 0)?
+        .into_iter()
+        .next()
+        .and_then(|(role, content)| (role == "system").then_some(content)))
+}
+
+/// `tongs config ARGS` in the rig's work folder: the binary's own answer.
+async fn config_in(rig: &Rig, words: &[&str]) -> Res<Ran> {
+    let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    let work = rig.work();
+    tongs_with(
+        DEADLINE,
+        &args,
+        &[],
+        Setup {
+            dir: Some(&work),
+            stdin: None,
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_new_run_sends_the_system_text_then_one_user_message_of_the_place_note_the_unattended_note_and_the_prompt()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let work = fs::canonicalize(rig.work())?;
+    let server = fake(vec![Reply::text("done.")]).await?;
+    let before = notes::utc_date()?;
+    let ran = rig.run(&server.url(), &[], "look around").await?;
+    let after = notes::utc_date()?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let sent = messages_in(&server, 0)?;
+    assert_eq!(
+        sent.len(),
+        2,
+        "the system text and one user message: {sent:?}"
+    );
+    assert_eq!(
+        sent[0],
+        ("system".to_owned(), trimmed(CORE).to_owned()),
+        "a session with tools starts with the built-in text of such a session, and no project file adds to it"
+    );
+    assert_eq!(sent[1].0, "user");
+    assert!(
+        notes::is_on_one_of(&notes::between(&before, &after), &sent[1].1, |day| format!(
+            "{}\n\n{}\n\nlook around",
+            notes::place(&work, day, notes::Git::Outside),
+            notes::UNATTENDED
+        )),
+        "the place note, the unattended note and the prompt, in that order, joined by blank lines: {:?}",
+        sent[1].1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_second_run_on_the_session_writes_no_second_note_and_the_first_request_is_a_prefix_of_it()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![Reply::text("One."), Reply::text("Two.")]).await?;
+    let first = rig.run(&server.url(), &[], "one").await?;
+    assert_eq!(first.code, Some(OK), "stderr: {}", first.stderr);
+    let second = rig.run(&server.url(), &["-c"], "two").await?;
+    assert_eq!(second.code, Some(OK), "stderr: {}", second.stderr);
+    let requests = chats(&server);
+    let (one, two) = (
+        messages_of(&requests[0].body)?,
+        messages_of(&requests[1].body)?,
+    );
+    assert_eq!(one.len(), 2, "the system text and the first user message");
+    assert_eq!(
+        two.get(..one.len()),
+        Some(one.as_slice()),
+        "the first request's messages are the start of the second's, byte for byte"
+    );
+    assert_eq!(
+        messages_in(&server, 1)?[2..],
+        [
+            ("assistant".to_owned(), "One.".to_owned()),
+            ("user".to_owned(), "two".to_owned())
+        ],
+        "the second run adds its answer and its prompt alone: the session is placed and already unattended"
+    );
+    let entries = journal_entries(&rig)?;
+    let notes_written: Vec<&str> = entries
+        .iter()
+        .filter(|entry| entry["kind"] == "note")
+        .map(|entry| entry["note"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        notes_written,
+        ["place", "unattended"],
+        "each once in the journal"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_system_setting_chooses_the_text_by_a_word_a_path_or_the_config_key_and_the_flag_wins()
+-> Res<()> {
+    let rig = Rig::new()?;
+    fs::write(rig.work().join("mine.md"), "Be a pirate.\n\n")?;
+    fs::write(rig.work().join("none"), "A file that is called none.\n")?;
+    let agents = rig.work().join("AGENTS.md");
+    let server = fake(vec![
+        Reply::text("a"),
+        Reply::text("b"),
+        Reply::text("c"),
+        Reply::text("d"),
+        Reply::text("e"),
+        Reply::text("f"),
+    ])
+    .await?;
+    // `none` with no project file: no system message at all, and the first message is the user's.
+    let ran = rig.run(&server.url(), &["--system", "none"], "p0").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(system_in(&server)?, None, "none: no text of its own");
+    assert_eq!(messages_in(&server, 0)?[0].0, "user");
+    // A file replaces the default text; its trailing newlines are not sent.
+    let ran = rig
+        .run(&server.url(), &["--system", "mine.md"], "p1")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let sent = messages_in(&server, 1)?;
+    assert_eq!(sent[0], ("system".to_owned(), "Be a pirate.".to_owned()));
+    // The project file follows the file's text, under its heading, as it is.
+    fs::write(&agents, "Use tabs.\n")?;
+    let ran = rig
+        .run(&server.url(), &["--system", "mine.md"], "p2")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        messages_in(&server, 2)?[0],
+        (
+            "system".to_owned(),
+            format!("Be a pirate.{PROJECT_HEADING}Use tabs.\n")
+        ),
+        "the chosen text, the heading, the project file as it is"
+    );
+    // `none` leaves the project file alone, as it is; `--no-project-file` leaves only the chosen text.
+    let ran = rig.run(&server.url(), &["--system", "none"], "p3").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        messages_in(&server, 3)?[0],
+        ("system".to_owned(), "Use tabs.\n".to_owned()),
+        "no text of its own: the project file alone, as before there was a default"
+    );
+    let ran = rig.run(&server.url(), &["--no-project-file"], "p4").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        messages_in(&server, 4)?[0],
+        ("system".to_owned(), trimmed(CORE).to_owned()),
+        "the default text alone"
+    );
+    // Exactly the word is the word: `./none` is the file.
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--no-project-file", "--system", "./none"],
+            "p5",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        messages_in(&server, 5)?[0],
+        (
+            "system".to_owned(),
+            "A file that is called none.".to_owned()
+        )
+    );
+    // The config file's key is the setting, and the flag wins over it.
+    fs::remove_file(&agents)?;
+    let config = rig.tmp.path().join("system.json");
+    fs::write(&config, json!({"system": "mine.md"}).to_string())?;
+    let config = config.display().to_string();
+    let after = fake(vec![Reply::text("g"), Reply::text("h")]).await?;
+    let ran = rig.run(&after.url(), &["--config", &config], "p6").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        system_in(&after)?.as_deref(),
+        Some("Be a pirate."),
+        "the key"
+    );
+    let ran = rig
+        .run(
+            &after.url(),
+            &["--config", &config, "--system", "default"],
+            "p7",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        messages_in(&after, 1)?[0],
+        ("system".to_owned(), trimmed(CORE).to_owned()),
+        "the flag wins over the key"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_tools_starts_with_the_text_of_a_session_with_none_and_its_place_note_leaves_out_sh()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![Reply::text("ok")]).await?;
+    let work = fs::canonicalize(rig.work())?;
+    let before = notes::utc_date()?;
+    let ran = rig.run(&server.url(), &["--no-tools"], "hi").await?;
+    let after = notes::utc_date()?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        system_in(&server)?.as_deref(),
+        Some(trimmed(NO_TOOLS)),
+        "a session with no tools starts with its own, shorter text"
+    );
+    // 2026-12-12 (the lead's decision on the report of spec tongs146): a session with no tool is not told that commands
+    // run with sh; the place note is the same words without that clause.
+    let sent = messages_in(&server, 0)?;
+    assert!(
+        notes::is_on_one_of(&notes::between(&before, &after), &sent[1].1, |day| format!(
+            "{}\n\n{}\n\nhi",
+            notes::place_without_tools(&work, day, notes::Git::Outside),
+            notes::UNATTENDED
+        )),
+        "the place note of a session with no tool names no shell, then the unattended note and the prompt: {sent:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_system_file_that_cannot_be_used_is_refused_by_name_before_any_request() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![Reply::text("never asked")]).await?;
+    fs::write(rig.work().join("big.md"), vec![b'a'; 16 * 1024 + 1])?;
+    fs::write(rig.work().join("bad.md"), [b'o', b'k', 0xff])?;
+    fs::create_dir(rig.work().join("dir.md"))?;
+    for (setting, name) in [
+        ("absent.md", "system_file_missing"),
+        ("big.md", "system_file_too_large"),
+        ("bad.md", "system_file_not_utf8"),
+        ("dir.md", "system_file_not_a_file"),
+    ] {
+        let ran = rig.run(&server.url(), &["--system", setting], "hi").await?;
+        assert_eq!(ran.code, Some(78), "{setting}: stderr: {}", ran.stderr);
+        assert_eq!(
+            ran.stdout, "",
+            "{setting}: a refusal prints nothing to stdout"
+        );
+        assert_eq!(ran.stderr.lines().count(), 1, "{setting}: {}", ran.stderr);
+        assert!(
+            ran.stderr.starts_with(&format!("tongs: {name}: ")) && ran.stderr.contains(setting),
+            "{setting}: {}",
+            ran.stderr
+        );
+    }
+    assert!(
+        chats(&server).is_empty(),
+        "every refusal comes before the server is asked anything"
+    );
+    // The limit itself is allowed, and nothing of the file is cut.
+    fs::write(rig.work().join("edge.md"), vec![b'a'; 16 * 1024])?;
+    let ran = rig
+        .run(&server.url(), &["--system", "edge.md"], "hi")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(system_in(&server)?.map(|text| text.len()), Some(16 * 1024));
+    Ok(())
+}
+
+#[tokio::test]
+async fn tongs_config_system_prints_the_bytes_a_new_run_sends_and_a_line_a_part_on_stderr()
+-> Res<()> {
+    let rig = Rig::new()?;
+    fs::write(rig.work().join("AGENTS.md"), "Use tabs.\n")?;
+    let server = fake(vec![Reply::text("a"), Reply::text("b")]).await?;
+    // With tools, with the project file.
+    let printed = config_in(&rig, &["config", "--system"]).await?;
+    assert_eq!(printed.code, Some(0), "stderr: {}", printed.stderr);
+    let ran = rig.run(&server.url(), &[], "hi").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        Some(printed.stdout.as_str()),
+        system_in(&server)?.as_deref(),
+        "`tongs config --system` is the first request's system text, byte for byte"
+    );
+    assert_eq!(
+        printed.stdout,
+        format!("{}{PROJECT_HEADING}Use tabs.\n", trimmed(CORE))
+    );
+    let parts: Vec<&str> = printed.stderr.lines().collect();
+    assert_eq!(
+        parts.len(),
+        3,
+        "one line a part: the text, the heading, the file: {}",
+        printed.stderr
+    );
+    assert!(
+        parts[0].ends_with(&format!(": {} bytes", trimmed(CORE).len())),
+        "{}",
+        parts[0]
+    );
+    assert!(
+        parts[1].ends_with(&format!(": {} bytes", PROJECT_HEADING.len())),
+        "{}",
+        parts[1]
+    );
+    assert!(
+        parts[2].contains("AGENTS.md") && parts[2].ends_with(": 10 bytes"),
+        "{}",
+        parts[2]
+    );
+    // With no tools.
+    let printed = config_in(&rig, &["config", "--system", "--no-tools"]).await?;
+    let ran = rig.run(&server.url(), &["--no-tools"], "hi").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        Some(printed.stdout.as_str()),
+        messages_in(&server, 1)?
+            .first()
+            .map(|(_, content)| content.as_str()),
+        "the same for a session with no tools"
+    );
+    // `none` and no file: nothing on stdout, and stderr says why.
+    fs::remove_file(rig.work().join("AGENTS.md"))?;
+    let config = rig.tmp.path().join("none.json");
+    fs::write(&config, json!({"system": "none"}).to_string())?;
+    let config = config.display().to_string();
+    let printed = config_in(&rig, &["config", "--config", &config, "--system"]).await?;
+    assert_eq!(printed.code, Some(0), "stderr: {}", printed.stderr);
+    assert_eq!(printed.stdout, "", "no text, no bytes");
+    assert!(
+        printed.stderr.starts_with("no system text: "),
+        "{}",
+        printed.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn at_the_limit_the_model_is_asked_once_more_after_a_note_and_its_answer_is_the_last_message()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call("c1", "read", &json!({"path": "a.txt"})),
+        call("c2", "read", &json!({"path": "b.txt"})),
+        Reply::text("Read a and b. Left: c.txt."),
+    ])
+    .await?;
+    let ran = rig
+        .run(&server.url(), &["--max-turns", "2"], "read them all")
+        .await?;
+    assert_eq!(ran.code, Some(INCOMPLETE), "stderr: {}", ran.stderr);
+    assert_eq!(chats(&server).len(), 3);
+    let third = messages_in(&server, 2)?;
+    assert_eq!(
+        third.last(),
+        Some(&("user".to_owned(), notes::limit(2))),
+        "the third request ends with the limit note, after the tool result of the last turn"
+    );
+    assert_eq!(
+        third[third.len() - 2].0,
+        "tool",
+        "the note follows the result of the call the last turn made"
+    );
+    assert_eq!(
+        ran.stdout, "Read a and b. Left: c.txt.\n",
+        "the answer's text is the run's last message"
+    );
+    let summary = ran.stderr.lines().last().ok_or("no summary line")?;
+    assert!(
+        summary.starts_with("stop turn_limit · turns 3 · tool calls 2"),
+        "the extra request is counted: {summary}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_call_in_the_answer_of_the_last_turn_is_refused_turn_limit_nothing_runs_and_the_run_ends_79()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call("c1", "read", &json!({"path": "a.txt"})),
+        call("c2", "read", &json!({"path": "b.txt"})),
+        // The answer to the limit note calls a tool anyway. Mode all would run it; the marker file shows that none ran.
+        call("c3", "shell", &json!({"command": "touch marker.txt"})),
+        Reply::text("a fourth request would be a defect"),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "all", "--max-turns", "2", "--json"],
+            "go",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(INCOMPLETE), "stderr: {}", ran.stderr);
+    assert_eq!(chats(&server).len(), 3, "no fourth request");
+    assert!(
+        !rig.work().join("marker.txt").exists(),
+        "the call of the last turn did not run"
+    );
+    let lines = objects(&ran.stdout)?;
+    let finished: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["event"] == "call_finished" && line["call"] == "c3")
+        .collect();
+    assert_eq!(finished.len(), 1, "the call is answered: {finished:?}");
+    assert!(
+        finished[0].to_string().contains("turn_limit"),
+        "the answer is the named refusal: {}",
+        finished[0]
+    );
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(
+        (&result["stop"], &result["exit"], &result["code"]),
+        (&json!("turn_limit"), &json!("incomplete"), &json!(79))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_that_ends_on_its_own_at_the_limit_needs_no_last_turn() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call("c1", "read", &json!({"path": "a.txt"})),
+        Reply::text("alpha."),
+    ])
+    .await?;
+    let ran = rig
+        .run(&server.url(), &["--max-turns", "2"], "read a")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(chats(&server).len(), 2);
+    assert!(
+        !chats(&server)
+            .iter()
+            .any(|request| request.body.contains("has reached its limit")),
+        "no limit note when the model ended before the limit"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unknown_tool_is_refused_with_the_tools_there_are_and_a_way_out_that_is_not_another_way()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        call("c1", "rm", &json!({"path": "a.txt"})),
+        Reply::text("I will say so."),
+    ])
+    .await?;
+    let ran = rig.run(&server.url(), &[], "delete a.txt").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        tool_result(&server, 1)?,
+        "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, move, shell. If the task needs something none of these does, say so in your answer instead of looking for another way."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_journal_written_before_the_notes_reopens_with_its_own_header_and_gets_no_place_note()
+-> Res<()> {
+    let rig = Rig::new()?;
+    // A session as the code before this change wrote it: made by this binary with no system text and no notes taken
+    // out, then the notes cut from its journal and the header's system text set to what a project file's was.
+    let server = fake(vec![Reply::text("First."), Reply::text("Second.")]).await?;
+    let made = rig
+        .run(&server.url(), &["--no-tools", "--system", "none"], "first")
+        .await?;
+    assert_eq!(made.code, Some(OK), "stderr: {}", made.stderr);
+    let sessions = rig.tmp.path().join("state").join("sessions");
+    let journal = fs::read_dir(&sessions)?
+        .next()
+        .ok_or("no session")??
+        .path()
+        .join("journal.jsonl");
+    let mut kept: Vec<Value> = Vec::new();
+    let mut parent_of_removed: std::collections::HashMap<String, Value> =
+        std::collections::HashMap::new();
+    for line in fs::read_to_string(&journal)?.lines() {
+        let mut entry: Value = serde_json::from_str(line)?;
+        // The notes are in a row: what hung off a cut note hangs off what the cut note hung off, which may itself be cut.
+        if let Some(parent) = entry["parent"]
+            .as_str()
+            .and_then(|parent| parent_of_removed.get(parent))
+        {
+            entry["parent"] = parent.clone();
+        }
+        if entry["kind"] == "note" {
+            let id = entry["id"].as_str().ok_or("an entry with no id")?;
+            parent_of_removed.insert(id.to_owned(), entry["parent"].clone());
+            continue;
+        }
+        if entry["kind"] == "header" {
+            entry["system"] = json!("Old project text.\n");
+        }
+        kept.push(entry);
+    }
+    assert!(!parent_of_removed.is_empty(), "the notes were there to cut");
+    let mut text = kept
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    text.push('\n');
+    fs::write(&journal, text)?;
+    let headers = |text: &str| {
+        text.lines()
+            .filter(|line| line.contains(r#""kind":"header""#))
+            .count()
+    };
+    assert_eq!(headers(&fs::read_to_string(&journal)?), 1);
+
+    let ran = rig
+        .run(&server.url(), &["--no-tools", "-c"], "second")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let sent = messages_in(&server, 1)?;
+    assert_eq!(
+        sent[0],
+        ("system".to_owned(), "Old project text.\n".to_owned()),
+        "the header it was made with"
+    );
+    assert_eq!(sent[1], ("user".to_owned(), "first".to_owned()));
+    assert_eq!(sent[2], ("assistant".to_owned(), "First.".to_owned()));
+    assert_eq!(
+        sent[3],
+        (
+            "user".to_owned(),
+            format!("{}\n\nsecond", notes::UNATTENDED)
+        ),
+        "no place note for a session that has a user message already; the run is unattended, so its note is due"
+    );
+    let after = fs::read_to_string(&journal)?;
+    assert_eq!(headers(&after), 1, "no new header: {after}");
+    assert!(
+        !after.contains(r#""note":"place""#),
+        "no place note was written to a session that began without one"
+    );
+    Ok(())
 }

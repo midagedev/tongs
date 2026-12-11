@@ -35,6 +35,7 @@ use std::path::Path;
 
 use tongs_core::compaction::{Kept, Relief};
 use tongs_core::engine::{CallId, ServerError};
+use tongs_core::entry::note_said;
 use tongs_core::events::{CallOutcome, Event, Refusal, TurnEnd, Wait};
 use tongs_core::image::{ImageRef, SizeText};
 use tongs_core::mcp::{ShowingArguments, ShownArguments, is_mcp_tool};
@@ -292,6 +293,9 @@ impl Mapper {
                 usage,
                 ..
             } => out.push(compacted_event(*summarized, *kept, usage)),
+            Event::Noted { text, .. } => out.push(UiEvent::Noted {
+                text: note_said(text).to_owned(),
+            }),
             Event::RunEnded { stop, turns } => {
                 self.calls.clear();
                 self.streaming.clear();

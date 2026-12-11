@@ -5,12 +5,17 @@ how many of the seven document each, and where tongs stands. The count is of doc
 behaviour, and a few cells could not be verified from the pages read. This table is the work list: a row changes to
 `yes` in the commit that builds it.
 
-Size: S is a day or less, M a few days, L a project.
+Size: S is a day or less, M a few days, L a project. A `-` in the "of seven" column is a feature the first survey did not
+list: its row was added when it was built (the system text, the notes and the last turn, 2026-12-12), and no count is
+written for it.
 
 | feature | what it is | of seven | tongs | size |
 |---|---|---:|---|---|
 | Config file | user and project settings file | 7 | partial (a user file; no project file) | M |
-| Project instruction file | repo file the agent reads first (AGENTS.md, CLAUDE.md, GEMINI.md, CONVENTIONS.md) | 7 | yes (AGENTS.md only, a new session's system text) | - |
+| Project instruction file | repo file the agent reads first (AGENTS.md, CLAUDE.md, GEMINI.md, CONVENTIONS.md) | 7 | yes (AGENTS.md only, added to a new session's system text after the chosen text) | - |
+| Built-in system text | a default instruction text for the model, which a person can read, replace or switch off | - | yes (a new session's header carries a built-in text, one for a session with tools and a shorter one for none; `tongs config --system` prints it; `--system` or the config key `system` is `default`, `none` or the path of a file, at most 16 KiB, that replaces it; a bad file is refused by name before any request) | - |
+| Context notes | tell the model what is true only now (the work folder, the platform, the date, whether anyone can answer) without touching the cached prefix | - | yes (a `note` entry written before the message of the run that needs it: `place` once per session, `unattended` and `attended` when the attention changes, `limit` at the last turn; the date is UTC, from arithmetic with no dependency; the chat shows each as a dim row, `--json` as a `noted` event) | - |
+| Last turn at the turn limit | a run that reaches its cap ends with an answer, not a cut | - | yes (default 100 turns, `--max-turns N`; at the limit the pending calls run, a note says so and one more request asks for what is done, what is not and the next step, with no call allowed; the answer is the run's last message and the exit is 79) | - |
 | Switch model mid-session | change model without leaving the chat | 7 | yes (`/model NAME` moves the session to another engine of the config file between turns; a reopened session continues on it) | - |
 | Compaction | summarize old history to free context | 7 | yes (`/compact`, also after `context_full`, where it keeps the unfinished last turn whole; and by itself between turns when the engine's context window is known (`context` in the config file, else what the server declares at `/props`); the status line shows the last prompt's count; `tongs run PROMPT` compacts by the same policy after a whole answer, with a `context` in the config file; not in `tongs run -p` or `--script`) | - |
 | Resume a session | reopen an earlier session | 7 | yes (a session belongs to the folder it was started in; `--here` opens another's) | - |
@@ -73,4 +78,4 @@ Size: S is a day or less, M a few days, L a project.
 | Repo map | compact map of the repo in the prompt | 1 | no | L |
 | Auto-commit | commit after each edit | 1 | no | M |
 
-63 rows: 26 yes, 11 partial, 0 in progress, 26 no.
+66 rows: 29 yes, 11 partial, 0 in progress, 26 no.

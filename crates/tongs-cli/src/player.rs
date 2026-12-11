@@ -175,6 +175,8 @@ impl<'a> Printer<'a> {
             }
             Event::Lagged { dropped } => return Err(PlayError::Lagged { dropped: *dropped }),
             Event::RunStarted { .. }
+            // A note is context the model reads; `tongs run -p` and `--script` write none, and `--events` shows one.
+            | Event::Noted { .. }
             | Event::TurnStarted { .. }
             | Event::Waiting { .. }
             | Event::FirstToken { .. }

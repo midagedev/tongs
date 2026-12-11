@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use tongs_core::compaction::Kept;
 use tongs_core::engine::{CallId, CancellationToken};
-use tongs_core::entry::{Ended, Entry, EntryBody, HeadName, Why};
+use tongs_core::entry::{Ended, Entry, EntryBody, HeadName, NoteEntry, NoteKind, Why};
 use tongs_core::events::{Event, EventStream};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
@@ -392,6 +392,53 @@ async fn a_command_in_a_journal_replays_as_the_shell_rows_it_was_drawn_as_live()
     for wanted in ["! printf", "a", "b", "✗ exit 2", "› what was that?"] {
         assert!(text.contains(wanted), "{wanted:?} is drawn:\n{text}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_in_a_journal_replays_as_the_dim_row_where_the_journal_holds_it() {
+    let dir = Dir::new("note");
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([Reply::text("Seen.")])
+        .start()
+        .await
+        .unwrap();
+    let (harness, store, _) = harness(&dir.0, &fake, None).await;
+    let session = harness.new_session(SessionSpec::new()).await.unwrap();
+    let place = NoteEntry {
+        note: NoteKind::Place,
+        text: "Context from tongs, not from the user: the work folder is /w.".to_owned(),
+    };
+    session
+        .prompt(
+            UserInput::typed("hello").noted([place]),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let tree = Journal::view(&*store, session.id()).await.unwrap();
+    let events = events_of(&tree);
+    let note = events
+        .iter()
+        .position(|event| {
+            *event
+                == UiEvent::Noted {
+                    text: "the work folder is /w.".to_owned(),
+                }
+        })
+        .unwrap_or_else(|| panic!("the note is replayed without its lead: {events:?}"));
+    let asked = events
+        .iter()
+        .position(|event| matches!(event, UiEvent::UserMessage { .. }))
+        .unwrap();
+    assert!(
+        note < asked,
+        "in journal order, before the message: {events:?}"
+    );
+    let text = drawn(&tree);
+    assert!(
+        text.contains("· note: the work folder is /w.") && text.contains("› hello"),
+        "drawn as a row and the message:\n{text}"
+    );
 }
 
 #[test]

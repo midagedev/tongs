@@ -91,9 +91,9 @@ fn the_design_s_list_of_user_renders_that_merge_names_a_command_s_note() {
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        !item.is_empty() && item.contains("command's note"),
+        !item.is_empty() && item.contains("command's note") && item.contains("context note"),
         "the projection merges a command's note (`EntryBody::Command`) with the user entries around it, and design §3.4 \
-         says so; the code's test is `a_command_is_journaled_synced_and_the_next_request_reads_its_note_with_the_prompt`: \
-         {item}"
+         says so, and so is the context note (`EntryBody::Note`, 2026-12-12); the code's test is \
+         `a_command_is_journaled_synced_and_the_next_request_reads_its_note_with_the_prompt`: {item}"
     );
 }

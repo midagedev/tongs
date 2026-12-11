@@ -37,11 +37,13 @@ impl Tally {
             },
             // A cut answer closes with a user-side note (the person's, that they stopped it), which is the path's last
             // user message until the next text joins it: the assistant message before it is not after a user message.
-            EntryBody::User(_) | EntryBody::Command(_) | EntryBody::Cut(_) => Self {
-                users: self.users.saturating_add(1),
-                reasoning_after_user: false,
-                rule: self.rule,
-            },
+            EntryBody::User(_) | EntryBody::Command(_) | EntryBody::Cut(_) | EntryBody::Note(_) => {
+                Self {
+                    users: self.users.saturating_add(1),
+                    reasoning_after_user: false,
+                    rule: self.rule,
+                }
+            }
             EntryBody::Assistant(assistant) => Self {
                 reasoning_after_user: self.reasoning_after_user
                     || (self.rule == ReasoningRule::Send && !assistant.answer.reasoning.is_empty()),
@@ -167,6 +169,7 @@ impl Requests {
                 EntryBody::Header(_)
                 | EntryBody::User(_)
                 | EntryBody::Command(_)
+                | EntryBody::Note(_)
                 | EntryBody::Cut(_)
                 | EntryBody::Tool(_)
                 | EntryBody::Head(_)

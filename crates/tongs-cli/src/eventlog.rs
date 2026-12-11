@@ -8,7 +8,7 @@
 use serde_json::{Value, json};
 use tongs_core::compaction::Kept;
 use tongs_core::engine::{CallId, ToolName};
-use tongs_core::entry::HeadName;
+use tongs_core::entry::{HeadName, NoteKind};
 use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, RunStart, Wait};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::outcome::Usage;
@@ -19,7 +19,7 @@ use tongs_core::units::Tokens;
 use crate::lines;
 
 /// Every `event` value a line can have, with the fields it carries: the schema `--help` prints.
-pub(crate) const EVENTS: [(&str, &str); 24] = [
+pub(crate) const EVENTS: [(&str, &str); 25] = [
     (
         "session",
         "session (the id), journal (the directory its journal is in); the command's own first line",
@@ -27,6 +27,10 @@ pub(crate) const EVENTS: [(&str, &str); 24] = [
     (
         "run_started",
         "how (prompt, resume, compaction), engine (backend, served_model, fingerprint)",
+    ),
+    (
+        "noted",
+        "entry (the note entry), note (place, unattended, attended or limit), text (the note, as stored and sent)",
     ),
     ("turn_started", "turn (counted from 1 in the run)"),
     (
@@ -89,6 +93,7 @@ pub(crate) const EVENTS: [(&str, &str); 24] = [
 pub(crate) const fn kind(event: &Event) -> &'static str {
     match event {
         Event::RunStarted { .. } => "run_started",
+        Event::Noted { .. } => "noted",
         Event::TurnStarted { .. } => "turn_started",
         Event::Waiting { .. } => "waiting",
         Event::FirstToken { .. } => "first_token",
@@ -359,6 +364,7 @@ pub(crate) fn json(event: &Event) -> Value {
         Event::RunStarted { how, engine } => {
             json!({"event": name, "how": how_word(*how), "engine": value_of(engine)})
         }
+        Event::Noted { entry, note, text } => noted_json(name, entry, *note, text),
         Event::TurnStarted { turn } => json!({"event": name, "turn": turn}),
         Event::Waiting { wait, since } => {
             json!({"event": name, "since": since.get(), "wait": wait_json(wait)})
@@ -472,6 +478,16 @@ pub(crate) fn json(event: &Event) -> Value {
         } => switched_json(name, from, head, to, entry, price),
         Event::Lagged { dropped } => json!({"event": name, "dropped": dropped}),
     }
+}
+
+/// The `noted` event: the note's entry, its kind and the text the model reads.
+fn noted_json(name: &str, entry: &EntryId, note: NoteKind, text: &str) -> Value {
+    json!({
+        "event": name,
+        "entry": entry.to_string(),
+        "note": note.as_str(),
+        "text": text,
+    })
 }
 
 /// The line of an event, without its line end.

@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use tongs_core::engine::{CallId, ServerError};
-use tongs_core::entry::{Ended, ErrorName};
+use tongs_core::entry::{Ended, ErrorName, NoteKind};
 use tongs_core::events::{CallOutcome, Event, Refusal, TurnEnd, Wait};
+use tongs_core::ids::EntryId;
 use tongs_core::mcp::{McpToolName, ServerName};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop;
@@ -636,6 +637,33 @@ fn a_failed_run_and_lost_events_are_named_rows_with_the_next_step() {
     assert!(
         matches!(&lagged[..], [UiEvent::Refusal { reason, .. }] if reason.starts_with("lagged: 4 events")),
         "lost events are said: {lagged:?}"
+    );
+}
+
+#[test]
+fn a_note_is_one_row_of_what_it_says_without_the_lead_every_note_has() {
+    let mut mapper = Mapper::new(None);
+    let noted = |text: &str| Event::Noted {
+        entry: EntryId::from_bytes([3; 16]),
+        note: NoteKind::Unattended,
+        text: Arc::from(text),
+    };
+    assert_eq!(
+        map(
+            &mut mapper,
+            &noted("Context from tongs, not from the user: this run is unattended.")
+        ),
+        [UiEvent::Noted {
+            text: "this run is unattended.".to_owned()
+        }],
+        "the lead is the model's, the row says the rest"
+    );
+    assert_eq!(
+        map(&mut mapper, &noted("a note another build wrote")),
+        [UiEvent::Noted {
+            text: "a note another build wrote".to_owned()
+        }],
+        "a text without the lead is shown whole"
     );
 }
 

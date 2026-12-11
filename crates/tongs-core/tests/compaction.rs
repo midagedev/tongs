@@ -24,8 +24,8 @@ use proptest::prelude::*;
 use tongs_core::compaction::{Covered, END, INSTRUCTION, Kept, NoCut, covered, cut, marked};
 use tongs_core::engine::ModelName;
 use tongs_core::entry::{
-    CommandEnd, CommandEntry, Compaction, Entry, EntryBody, Folder, HeaderEntry, Kind, Origin,
-    UserEntry, Why,
+    CommandEnd, CommandEntry, Compaction, Entry, EntryBody, Folder, HeaderEntry, Kind, NoteEntry,
+    NoteKind, Origin, UserEntry, Why,
 };
 use tongs_core::outcome::{Reused, Usage};
 use tongs_core::projection::Projection;
@@ -36,11 +36,13 @@ use tongs_core::wire::{RequestFields, WireProfile};
 enum Part {
     /// A turn: a typed message, then a round of calls with their results for each count in `rounds`, then the answer
     /// that ends it (when `finished`); `merged` adds an attachment entry right after the message, which continues the
-    /// user run and so opens no turn of its own.
+    /// user run and so opens no turn of its own; `noted` is how many notes the host wrote before the message (a place,
+    /// an unattended or an attended note), which belong to the turn the message opens.
     Turn {
         rounds: Vec<usize>,
         finished: bool,
         merged: bool,
+        noted: u8,
     },
     /// A note between turns: a `user` entry that opens no turn.
     Note,
@@ -58,14 +60,19 @@ enum Part {
 fn history() -> impl Strategy<Value = Vec<Part>> {
     (
         prop::collection::vec(part(), 0..14),
-        prop::option::of((prop::collection::vec(1..3usize, 0..3), any::<bool>())),
+        prop::option::of((
+            prop::collection::vec(1..3usize, 0..3),
+            any::<bool>(),
+            0..3u8,
+        )),
     )
         .prop_map(|(mut parts, tail)| {
-            if let Some((rounds, merged)) = tail {
+            if let Some((rounds, merged, noted)) = tail {
                 parts.push(Part::Turn {
                     rounds,
                     finished: false,
                     merged,
+                    noted,
                 });
             }
             parts
@@ -74,8 +81,8 @@ fn history() -> impl Strategy<Value = Vec<Part>> {
 
 fn part() -> impl Strategy<Value = Part> {
     prop_oneof![
-        6 => (prop::collection::vec(1..3usize, 0..3), prop::bool::weighted(0.85), any::<bool>())
-            .prop_map(|(rounds, finished, merged)| Part::Turn { rounds, finished, merged }),
+        6 => (prop::collection::vec(1..3usize, 0..3), prop::bool::weighted(0.85), any::<bool>(), 0..3u8)
+            .prop_map(|(rounds, finished, merged, noted)| Part::Turn { rounds, finished, merged, noted }),
         2 => Just(Part::Note),
         2 => Just(Part::Command),
         1 => Just(Part::Break),
@@ -110,6 +117,7 @@ fn system_of(path: &[Arc<Entry>]) -> String {
             EntryBody::Header(header) => Some(header.system.clone()),
             EntryBody::User(_)
             | EntryBody::Command(_)
+            | EntryBody::Note(_)
             | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
@@ -151,7 +159,19 @@ fn build(parts: &[Part]) -> (Vec<Arc<Entry>>, PathBuilder) {
                 rounds,
                 finished,
                 merged,
+                noted,
             } => {
+                for k in 0..*noted {
+                    let kind = if k == 0 {
+                        NoteKind::Unattended
+                    } else {
+                        NoteKind::Attended
+                    };
+                    path.push(Arc::new(p.path(EntryBody::Note(NoteEntry {
+                        note: kind,
+                        text: format!("<p{n}_{k}>"),
+                    }))));
+                }
                 path.push(Arc::new(p.path(user(&format!("<u{n}>")))));
                 if *merged {
                     path.push(Arc::new(
@@ -207,6 +227,7 @@ fn floor(path: &[Arc<Entry>]) -> usize {
             },
             EntryBody::User(_)
             | EntryBody::Command(_)
+            | EntryBody::Note(_)
             | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
@@ -222,15 +243,27 @@ fn floor(path: &[Arc<Entry>]) -> usize {
 }
 
 /// The indexes from `from` on where a turn starts, by the rule written out: a `user` entry that is not a note and does
-/// not follow another `user` entry.
+/// not follow another `user` entry, or the first of the notes the host wrote just before it (a place, an unattended or
+/// an attended note: not a `limit` note, which is written in the middle of a turn).
 fn starts(path: &[Arc<Entry>], from: usize) -> Vec<usize> {
+    let prefix_note =
+        |at: usize| matches!(&path[at].body, EntryBody::Note(n) if n.note != NoteKind::Limit);
     (from..path.len())
-        .filter(|&at| match &path[at].body {
+        .filter_map(|at| match &path[at].body {
             EntryBody::User(u) => {
-                u.origin != Origin::Note && (at == 0 || path[at - 1].kind() != Kind::User)
+                let opens =
+                    u.origin != Origin::Note && (at == 0 || path[at - 1].kind() != Kind::User);
+                opens.then(|| {
+                    let mut start = at;
+                    while start > from && prefix_note(start - 1) {
+                        start -= 1;
+                    }
+                    start
+                })
             }
             EntryBody::Header(_)
             | EntryBody::Command(_)
+            | EntryBody::Note(_)
             | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
@@ -240,7 +273,7 @@ fn starts(path: &[Arc<Entry>], from: usize) -> Vec<usize> {
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
-            | EntryBody::Policy(_) => false,
+            | EntryBody::Policy(_) => None,
         })
         .collect()
 }
@@ -288,6 +321,7 @@ fn labels(body: &str) -> Vec<String> {
 fn label_of(entry: &Entry) -> Option<String> {
     match &entry.body {
         EntryBody::User(u) => Some(u.text.clone()),
+        EntryBody::Note(n) => Some(n.text.clone()),
         EntryBody::Command(c) => Some(c.command.clone()),
         EntryBody::Assistant(a) => Some(a.answer.text.clone()),
         EntryBody::Tool(_) => {
@@ -356,8 +390,13 @@ proptest! {
                 prop_assert_eq!(found.tail_start, path[turns[kept_turn]].id, "the kept turn is the last, or the one with the unread result");
                 prop_assert_eq!(found.summarized as usize, kept_turn, "the turns before it, from the floor");
                 prop_assert_eq!(Some(found.kept), kept, "the kept turn is finished when its last entry is an answer without calls");
-                let at = &path[turns[kept_turn]];
-                prop_assert_eq!(at.kind(), Kind::User, "the cut falls before a user entry");
+                // RE-PIN 2026-12-12 (tongs146): the cut falls before a user entry, or before the notes the host wrote for it
+                // (a place, an unattended or an attended note belongs to the turn its prompt opens): the first entry
+                // from there that is not a note is the user entry. Derived: a turn opens at the first of those notes,
+                // so a cut keeps them with their prompt. FAIL-first: with the assertion as it was (`Kind::User`
+                // alone) and a history of a turn with notes, `left: Note, right: User`.
+                let prompt = path[turns[kept_turn]..].iter().find(|e| e.kind() != Kind::Note);
+                prop_assert_eq!(prompt.map(|e| e.kind()), Some(Kind::User), "the cut falls before a user entry or the notes written for it");
             }
         }
     }

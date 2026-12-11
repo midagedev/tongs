@@ -121,6 +121,7 @@ impl Tally {
             Event::Compacted { usage, .. } => self.usage(usage),
             Event::CallFinished { .. } => self.calls = self.calls.saturating_add(1),
             Event::RunStarted { .. }
+            | Event::Noted { .. }
             | Event::Waiting { .. }
             | Event::FirstToken { .. }
             | Event::ThoughtDelta { .. }

@@ -16,6 +16,7 @@ use super::input::{RunEnd, UserInput};
 use super::price::{self, Cached, Price};
 use super::requests::Requests;
 use super::timer::Timer;
+use super::told::PathNotes;
 use super::tools::SessionTools;
 use super::turn::{self, Ctx};
 use crate::clock::Clock;
@@ -395,6 +396,7 @@ impl Session {
                 EntryBody::Header(_)
                 | EntryBody::User(_)
                 | EntryBody::Command(_)
+                | EntryBody::Note(_)
                 | EntryBody::Cut(_)
                 | EntryBody::Tool(_)
                 | EntryBody::Head(_)
@@ -700,6 +702,22 @@ impl Session {
             })
     }
 
+    /// The notes on the path the next request sends, and whether anyone has spoken on it ([`PathNotes`]): what a host
+    /// reads to decide which notes are due before a prompt (design §7.6). A path a compaction covers is read from its
+    /// kept tail on, so a note the summary stands for is not on it.
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::Busy`] while a run is on: a host reads this to settle the notes before it prompts.
+    pub fn path_notes(&self) -> Result<PathNotes, RunError> {
+        self.inner
+            .door
+            .read(|state| PathNotes::of(state.projection.told()))
+            .map_err(|Busy| RunError::Busy {
+                session: self.inner.id,
+            })
+    }
+
     /// The session's tree now, with each node's values and the resume card's facts (design §6.1); a copy, so it
     /// stays as read while the session goes on. The state is held only to copy the tree (O(entries) pointers); the
     /// view is built after, so a prompt from another task meanwhile is not refused. O(entries).
@@ -949,10 +967,11 @@ impl Snapshot {
 /// [`Kind`] stops this build until it is placed here, not silently on the side that cannot resume.
 impl Kind {
     /// Whether a path whose last entry is of this kind can be resumed (design §6.1): the input or a tool result is
-    /// the end a cancelled, cut or failed run leaves, and the next request is built from it.
+    /// the end a cancelled, cut or failed run leaves, and the next request is built from it. A note ends a path only
+    /// where its run failed or was dropped before the request it was written for: the `limit` note's request, mostly.
     const fn can_resume(self) -> bool {
         match self {
-            Self::User | Self::Tool => true,
+            Self::User | Self::Tool | Self::Note => true,
             Self::Header
             | Self::Command
             | Self::Cut

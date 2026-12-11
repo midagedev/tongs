@@ -27,8 +27,8 @@ use crate::engine::{
     ToolName,
 };
 use crate::entry::{
-    AssistantEntry, Class, CutEntry, Ended, Entry, EntryBody, Origin, PartialEntry, PolicyEntry,
-    PolicyEvent, RefusedEntry, Sent, UserEntry,
+    AssistantEntry, Class, CutEntry, Ended, Entry, EntryBody, NOTE_LEAD, NoteEntry, NoteKind,
+    Origin, PartialEntry, PolicyEntry, PolicyEvent, RefusedEntry, Sent, UserEntry,
 };
 use crate::events::{Channel, Event, Refusal, TurnEnd, Wait};
 use crate::facts::EngineFacts;
@@ -50,6 +50,15 @@ pub(crate) struct Ctx<'a> {
 
 /// The finish reason of an answer cut at its length limit.
 const LENGTH: &str = "length";
+
+/// The `limit` note's text: the run made its `turns` and is asked once more (design §6.2). Not a function of the
+/// journal's bytes but of the limit the run went under, so it is stored as sent.
+fn limit_note(turns: u32) -> String {
+    format!(
+        "{NOTE_LEAD}this run has reached its limit of {turns} turns. Do not call a tool. Say what is done, what is \
+         not, and the next step."
+    )
+}
 
 /// The context note a run adds when the engine could not read the model's call and not every tool can be forced
 /// (design §6.3): one user message, which the next request ends with.
@@ -77,6 +86,10 @@ enum Ask {
     Fresh,
     /// The one retry of an unreadable answer.
     Retry(Retry),
+    /// The last request of a run that made its limit of turns and whose last turn still called tools: it goes after
+    /// the `limit` note, in the shape of every other (the tool list does not change, so the prefix holds), and no
+    /// call it makes is run.
+    Limit,
 }
 
 /// How the one retry of an unreadable answer goes (design §6.3).
@@ -92,7 +105,7 @@ impl Ask {
     /// The fields the request goes with: the session's `fields`, with a call required for the forced retry.
     fn fields(self, fields: RequestFields) -> RequestFields {
         match self {
-            Self::Fresh | Self::Retry(Retry::Noted) => fields,
+            Self::Fresh | Self::Retry(Retry::Noted) | Self::Limit => fields,
             Self::Retry(Retry::Forced) => {
                 let mut fields = fields;
                 fields.tool_choice = Some(ToolChoice::Required);
@@ -105,24 +118,25 @@ impl Ask {
     const fn note(self) -> Option<&'static str> {
         match self {
             Self::Retry(Retry::Noted) => Some(UNREADABLE_NOTE),
-            Self::Fresh | Self::Retry(Retry::Forced) => None,
+            Self::Fresh | Self::Retry(Retry::Forced) | Self::Limit => None,
         }
     }
 
     /// The request after a readable answer to this one, retry or not: a fresh one.
     const fn after_readable(self) -> Self {
         match self {
-            Self::Fresh | Self::Retry(Retry::Forced | Retry::Noted) => Self::Fresh,
+            Self::Fresh | Self::Retry(Retry::Forced | Retry::Noted) | Self::Limit => Self::Fresh,
         }
     }
 
     /// The request after an unreadable answer to this one: the retry, forced when every tool can be constrained
-    /// (`all_constrainable`), else noted; `None` when this request was the retry, whose unreadable answer ends the run.
+    /// (`all_constrainable`), else noted; `None` when this request was the retry, whose unreadable answer ends the run,
+    /// or the last turn's, which asks for no call and so has nothing to force.
     const fn after_unreadable(self, all_constrainable: bool) -> Option<Self> {
         match self {
             Self::Fresh if all_constrainable => Some(Self::Retry(Retry::Forced)),
             Self::Fresh => Some(Self::Retry(Retry::Noted)),
-            Self::Retry(Retry::Forced | Retry::Noted) => None,
+            Self::Retry(Retry::Forced | Retry::Noted) | Self::Limit => None,
         }
     }
 }
@@ -257,7 +271,11 @@ impl Run<'_, '_> {
         self.policy_start().await?;
         if let Some(input) = input {
             self.carry_cut().await?;
-            for part in input.into_parts() {
+            let (notes, parts) = input.into_entries();
+            for note in notes {
+                last = self.append_note(note).await?;
+            }
+            for part in parts {
                 last = self.append_path(EntryBody::User(part)).await?;
             }
         }
@@ -271,8 +289,17 @@ impl Run<'_, '_> {
             if cancel.is_cancelled() {
                 break Stop::Cancelled;
             }
-            if turns >= limits.turns {
+            // The last turn is asked for after the limit was reached: it is the one request past the limit.
+            let last_turn = ask == Ask::Limit;
+            if turns >= limits.turns && !last_turn {
                 break Stop::TurnLimit;
+            }
+            if last_turn {
+                let note = NoteEntry {
+                    note: NoteKind::Limit,
+                    text: limit_note(limits.turns),
+                };
+                last = self.append_note(note).await?;
             }
             turns = turns.saturating_add(1);
             ctx.events.send(Event::TurnStarted { turn: turns });
@@ -301,6 +328,11 @@ impl Run<'_, '_> {
                     last = self.refused(turns, sent, answer, &error).await?;
                     let all_constrainable = self.state.tools.all_constrainable();
                     let Some(next) = ask.after_unreadable(all_constrainable) else {
+                        // The last turn asked for no call: an answer the server could not read ends the run at its
+                        // limit, as an answer that made no call does.
+                        if last_turn {
+                            break Stop::TurnLimit;
+                        }
                         return Err(RunError::Unreadable { error });
                     };
                     if let Some(note) = next.note() {
@@ -324,9 +356,16 @@ impl Run<'_, '_> {
             ask = ask.after_readable();
             last = Arc::clone(&decided.entry);
             let calls = match decided.then {
+                // The last turn's answer, whatever it is, ends the run at its limit, its text the run's last message.
+                Then::Stop(_) if last_turn => break Stop::TurnLimit,
                 Then::Stop(stop) => break stop,
                 Then::Calls(calls) => calls,
             };
+            if last_turn {
+                // None of its calls runs: each is answered `turn_limit`, and the run ends.
+                last = self.limited(calls, limits.turns).await?;
+                break Stop::TurnLimit;
+            }
             let answered = self
                 .calls(&decided.entry, calls, cancel, &mut repeats)
                 .await?;
@@ -346,6 +385,10 @@ impl Run<'_, '_> {
             }
             if slips.reached(limits.slips) {
                 break Stop::SlipLimit;
+            }
+            // The limit is reached with the last turn's calls answered: one more request, to say where the run stands.
+            if turns >= limits.turns {
+                ask = Ask::Limit;
             }
         };
         Ok(RunEnd { stop, turns, last })
@@ -409,6 +452,18 @@ impl Run<'_, '_> {
             || self.state.journal.tree().active_entry(),
             |entry| entry.id,
         )
+    }
+
+    /// Appends a `note` entry at the tip, as a path entry, and says so ([`Event::Noted`]).
+    async fn append_note(&mut self, note: NoteEntry) -> Result<Arc<Entry>, JournalError> {
+        let (kind, text) = (note.note, Arc::<str>::from(note.text.as_str()));
+        let entry = self.append_path(EntryBody::Note(note)).await?;
+        self.ctx.events.send(Event::Noted {
+            entry: entry.id,
+            note: kind,
+            text,
+        });
+        Ok(entry)
     }
 
     /// An entry hanging off the tip, made now.

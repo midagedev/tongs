@@ -43,7 +43,15 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   engine's context window is known (`context` in the config file, else the server's `/props`). The unfinished last turn
   is kept whole, a refused tool loop with it, and a refusal names `/compact` only where it can succeed.
 - `Esc` stops a run and your next message carries the text that had arrived, with a line saying you stopped it.
-- `AGENTS.md` of the work folder is the session's system text.
+- A run's limit is 100 turns (`--max-turns`). The turn after the last one is one more request, told that it is the last;
+  a tool call in it is refused (`turn_limit`, exit 79), so the run ends with the model's words, not with a cut.
+- A new session's system text is a built-in text for the model (one for a session with tools, a shorter one for none),
+  then `AGENTS.md` of the work folder, if there is one, under its own heading. `--system` or the `system` key of the
+  config file (`default`, `none` or the path of a text file) chooses the text; `tongs config --system` prints it.
+- The model is told, in notes the journal keeps, where the session works (the folder, the system, the shell when the
+  session has a tool, the date in UTC, whether the folder is in a git repository), once, and whether a person is there
+  to ask, when that changes. A journal that holds a note is not read by a tongs that does not know the `note` kind: it
+  refuses it by name (`unknown_kind`) and asks for an upgrade.
 
 ### Tools and approval
 

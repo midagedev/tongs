@@ -2,12 +2,15 @@
 
 use std::sync::Arc;
 
-use crate::entry::{Entry, Origin, UserEntry};
+use crate::entry::{Entry, NoteEntry, Origin, UserEntry};
 
 /// One input to [`super::Session::prompt`]: one or more parts, each written as a `user` entry; consecutive user
-/// entries render as one message, their texts joined by a blank line (design §3.4).
+/// entries render as one message, their texts joined by a blank line (design §3.4). The host may put notes before
+/// the parts ([`UserInput::noted`]): each is written as a `note` entry first, and joins the same message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserInput {
+    /// The notes the host has due, in the order they are written, before the parts.
+    notes: Vec<NoteEntry>,
     /// The parts in order; never empty.
     parts: Vec<UserEntry>,
 }
@@ -23,12 +26,21 @@ impl UserInput {
     #[must_use]
     pub fn new(text: impl Into<String>, origin: Origin) -> Self {
         Self {
+            notes: Vec::new(),
             parts: vec![UserEntry {
                 text: text.into(),
                 origin,
                 image: None,
             }],
         }
+    }
+
+    /// The input with `notes` written before its parts, in the order given: each is a `note` entry on the path, its
+    /// text as given, joined to the message the parts make (design §3.4, §7.6). Notes already on the input stay first.
+    #[must_use]
+    pub fn noted(mut self, notes: impl IntoIterator<Item = NoteEntry>) -> Self {
+        self.notes.extend(notes);
+        self
     }
 
     /// The input with one more part after the others.
@@ -48,9 +60,15 @@ impl UserInput {
         &self.parts
     }
 
-    /// The parts, to be written.
-    pub(crate) fn into_parts(self) -> Vec<UserEntry> {
-        self.parts
+    /// The notes, in the order they are written.
+    #[must_use]
+    pub fn notes(&self) -> &[NoteEntry] {
+        &self.notes
+    }
+
+    /// The notes and then the parts, to be written in that order.
+    pub(crate) fn into_entries(self) -> (Vec<NoteEntry>, Vec<UserEntry>) {
+        (self.notes, self.parts)
     }
 }
 

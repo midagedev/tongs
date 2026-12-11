@@ -269,6 +269,17 @@ and owned there, and the chat adds nothing to it.
   (`compaction_not_started`) has none: the terminal's keys are held back while either is out, so only a draft the UI
   held reaches it.
 
+## Context notes
+
+The model is told a few things that are not the person's words: where the session works, whether anyone is there to
+ask, and, at the end of a run that hit its turn limit, that the turn was the last (design §7.6). Each is one `note`
+entry in the journal, and the chat shows it as one quiet row of the transcript, `· note: the work folder is …`, in the
+dim ink, cut to the width with an ellipsis. The row says the text without the lead every note begins with
+(`Context from tongs, not from the user:`), so what is drawn is what the model reads after it. A reopened session draws
+the row where the journal holds it: a note comes before the message it was written with, a limit note comes before the
+answer it asked for. The session tree and its breadcrumb skip a note (`place`, `unattended`, `attended` and `limit`): it is tongs's word and
+not a step a person took, so it is no node there. A note opens no turn and is not a command.
+
 ## The editor
 
 `Ctrl-G` and `/edit` hand the terminal to the person's editor. The key gives it the composer's text as typed; the

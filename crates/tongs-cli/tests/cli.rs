@@ -1249,6 +1249,8 @@ context -
 compact_at 75
 reasoning send
 vision -
+system default
+system_source -
 theme dark
 reduced_motion false
 reduced_motion_source -

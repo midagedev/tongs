@@ -21,6 +21,7 @@ use tongs_core::compaction;
 use tongs_core::engine::{Answer, CallId};
 use tongs_core::entry::{
     Class, CommandEnd, CommandEntry, Ended, Entry, EntryBody, HeadName, Origin, ToolResult, Why,
+    note_said,
 };
 use tongs_core::events::Refusal;
 use tongs_core::ids::EntryId;
@@ -131,6 +132,7 @@ fn firsts(tree: &Tree) -> HashMap<EntryId, MoveKind> {
             EntryBody::Header(_)
             | EntryBody::User(_)
             | EntryBody::Command(_)
+            | EntryBody::Note(_)
             | EntryBody::Cut(_)
             | EntryBody::Tool(_)
             | EntryBody::Started(_)
@@ -349,6 +351,17 @@ impl Player<'_> {
                 self.at(at);
                 self.close(Stop::Done);
                 self.event(shell_ran_event(command));
+            }
+            // A note is one dim row where the journal holds it. The notes written before a prompt end the run before them,
+            // as a command does; the limit's note is in the middle of a run and ends nothing.
+            EntryBody::Note(note) => {
+                self.at(at);
+                if note.note.precedes_prompt() {
+                    self.close(Stop::Done);
+                }
+                self.event(UiEvent::Noted {
+                    text: note_said(&note.text).to_owned(),
+                });
             }
             // A compaction is drawn as it was live: the rule where it happened, with the counts its header kept. The
             // turns it covered are read from the path, which the header does not count.

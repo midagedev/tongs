@@ -73,6 +73,7 @@ are never on a path, so no branch reaches one.
 | `user` | path | text parts; `origin`: typed, attachment, note; an attachment may hold one `image` (below) |
 | `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; floor and verdict |
 | `command` | path | a command a person ran themselves with `!` in the chat: the line, how it ended (`exited` with a code, `signaled`, `timed_out`, `cancelled`) and the output as the `shell` tool bounded it; the next request carries it as a user-side note before the prompt, the output enclosed between two lines the note owns (it is no call and no `tool` entry) |
+| `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `unattended`, `attended`, `limit` (a closed enum, §7.6), and `text`, the note exactly as stored and sent; the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn) |
 | `cut` | path | an answer the person stopped with `Esc`, carried into their next message: the text and reasoning that arrived exactly as they arrived, no calls, `partial`, the entry of the `partial` it repeats, and `calls`, how many tool calls the stopped answer had begun. Written by the next `prompt`, before its `user` entry, only when the journal's last entry that is not a side entry is that `partial` (cancelled, with non-blank text, hanging off the path's tip); the next request carries it as an assistant message and a user-side note of the person's own (§3.4). It is a copy, so the `partial` stays where it was and `resume_run` still repeats the stopped request |
 | `engine` | side | the engine the session runs on from here: its name in the config file (or `addressed` for a chat started with an address alone) and its `EngineId`; written by `/model NAME` and before the first request a chat sends in a session whose last entry says another engine; the last one in journal order is where the session was left, and the requests after it go to that engine (the header's wire profile is not changed) |
 | `tool` | path | a call id and one of: output, exit status and the output's `images`; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
@@ -178,10 +179,12 @@ entry from the root. `header` entries add no message, so a break other than comp
 `settings`, `wire`) sends the whole history again under the new header; only compaction leaves history out, and the
 journal keeps it.
 
-- **Consecutive user-role renders merge** (D12): a summary and a kept tail's first user entry, a context note, a
-  command's note (the `command` entry of a line a person ran with `!`, §3.1), a prompt after a cut first turn become one
+- **Consecutive user-role renders merge** (D12): a summary and a kept tail's first user entry, a context note
+  (the `note` entry, §3.1, §7.6), a command's note (the `command` entry of a line a person ran with `!`, §3.1), a prompt after a cut first turn become one
   user message whose `content` is their texts joined by a blank line, in path order, up to the next assistant or `tool`
-  entry: several commands in a row and the prompt after them are one message. A template that wants roles to alternate
+  entry: several commands in a row and the prompt after them are one message. A context note, a command's note and a
+  cut's note are one mechanism: each is rendered once, when its entry is taken into the projection, as a piece of the open
+  user run (`Piece::Note` in `projection.rs`), so they join it the same way. A template that wants roles to alternate
   gets them (`bloomery: crates/serve/src/fork.rs:595-597`).
 - **A stopped answer is carried** (the `cut` entry, §3.1). It projects as an assistant message with the text and the
   reasoning as they arrived (the reasoning under the same rule as a whole answer's), no `tool_calls`, and a user-side
@@ -194,7 +197,12 @@ journal keeps it.
   before. The request after a `cut` lists the stopped request's list, the stopped answer and the new user message, in that
   order, byte for byte the same on every request after it and in a reopened session. No wire byte a request wrote before
   changes (no `user`, `assistant` or `tool` entry projects differently), so the wire version stays 1; the `command` kind
-  was added the same way (`390fa4e`).
+  was added the same way (`390fa4e`), and so was the `note` kind (spec tongs146, 2026-12-12): a journal with no note
+  projects the bytes it always did, and the system text and the notes are written by the host from a new session on, so
+  no request of a session that exists changes. (AGENTS.md's rule, "never change what a request sends without a named
+  break", is kept: a session's header is fixed for its life, and a reopened session sends the bytes it sent.) A build
+  that predates the kind reads a journal that holds one as `unknown_kind: … upgrade tongs`, by name, which is the rule
+  the strict reader already has (a test pins it); it never reads one as damaged.
 - **Message bytes**: compact JSON, keys in this order: `role`; `content` (a string, `null` for an assistant turn of
   calls with no text); `reasoning_content` (when non-empty); `tool_calls` (when non-empty: `id`, `type`, `function`
   {`name`, `arguments`}); `tool_call_id`. A message's bytes are made once, when the entry that closes it is written,
@@ -576,10 +584,15 @@ Ready → Rendering → Waiting → Streaming → Deciding ─→ Ready         
                                               └→ (Planning → Approving → Running) a call → Rendering (the next turn)
 ```
 
-A run goes from one input to `Ended(stop)` or `Failed(error)`. Its limits are the desktop app's
-(`desktop: crates/bot/src/job.rs:43-73`): 24 model turns; 2 slips (turns in a row with no usable call where one was
-due); after 2 identical results of one identical call in a row the call is not run again, the model is told once, and
-the next identical call ends the run. In M0 no tool is registered: a call gets a `tool` entry with the named error
+A run goes from one input to `Ended(stop)` or `Failed(error)`. Its limits: 100 model turns (the
+default of `Limits::turns`, a `PIN` of 2026-12-12 with the survey of 21 harnesses in `tongs138/findings.md`: none has a
+default near the 24 this was, of the desktop app's `crates/bot/src/job.rs:43-73`; two have 100, and the others between
+200 and 1000); 2 slips (turns in a row with no usable call where one was due); after 2 identical results of one
+identical call in a row the call is not run again, the model is told once, and the next identical call ends the run.
+**The last turn.** When the turn at the limit still called tools, those calls run as they always did, then the loop
+writes the `limit` note (§7.6) and makes one more request, of the same shape and with the same tool list. A call in that
+answer gets the named refusal `turn_limit` and does not run; the run ends with the limit's own stop, and the answer's
+text is the run's last message. The extra request counts as a turn (a run that reached the limit shows N + 1). In M0 no tool is registered: a call gets a `tool` entry with the named error
 `unknown_tool`, a slip.
 
 **Calls with an effect are written ahead** (D13): the `assistant` entry is synced, then for each effectful call a
@@ -773,6 +786,32 @@ starts; a tool not yet granted is listed and refuses by name (`not_granted`), an
 context note, a user message: tongs never sends a system message after the first (dsh's adapter does the same, its
 `packages/llm/llm-pi-ai/README.md` L259, L267). Nothing that varies (the date, a path, a grant) is in the system text.
 
+**What never changes in a session is system text; what is true only now is a note** (R-A, spec tongs146). The system
+text is chosen once when a session starts and kept in its header, so it never moves the prefix: the built-in text for
+a session with tools (`crates/tongs-cli/src/system/core.md`) or with none (`no_tools.md`), or what the setting `system`
+names (`default`, `none`, or the path of a file, read once, at most 16 KiB), and after it, when the work folder holds
+one, the project file under the heading `# Project instructions (from AGENTS.md)`. One module owns the texts, the
+join and the reading (`system`), and `tongs config --system` prints the same function's result. A fact that is true only
+now is a `note` entry (§3.1), a user message written by the host before the message of the run that needs it, so what a
+request sent is what the journal holds and the prefix before it never moves. Whether a note is due is a function of the
+journal's path and the run's inputs (`situation::due`), computed in one place; a new meaning is a new kind of the closed
+enum `NoteKind`, never a free text.
+
+| kind | written | text |
+|---|---|---|
+| `place` | once per session, by its first run, before the first user message (a session that already has a user message is not given one) | `Context from tongs, not from the user: the work folder is {absolute path}; the system is {os} {arch}; commands run with sh; today is {YYYY-MM-DD} (UTC); {the work folder is inside a git repository, or is not in a git repository}.` The date is the UTC date, computed from the clock by arithmetic: no timezone source exists without a dependency, and the label keeps the text true. A session with no tool has no shell, so its note leaves out `commands run with sh; ` and the rest is the same words. It is the date of the run that wrote the note and is never refreshed. The git clause is a `.git` entry in the folder or a parent; no git command runs |
+| `unattended` | at the start of a `tongs run` whose path's last `unattended` or `attended` note is not `unattended` | `Context from tongs, not from the user: this run is unattended. Nobody can answer a question or approve a step. Do not ask: decide, go on, and state what you assumed in your last message. A call that would need approval is refused; go on without it and say so.` |
+| `attended` | at the start of a chat run whose path's last such note is `unattended` (a path with none gets nothing) | `Context from tongs, not from the user: a person is at the terminal again. Questions and approvals can be answered.` |
+| `limit` | by the core, at the last turn (§6.2) | `Context from tongs, not from the user: this run has reached its limit of {N} turns. Do not call a tool. Say what is done, what is not, and the next step.` |
+
+A note a compaction summarised is written again when it is due (the `place` note is not: a session that has a summary
+has a user message). `tongs run -p` and `--script` write no notes: a script is the measuring tool, and its bytes do not
+depend on the run. The chat shows a note as one dim row, `--json` and `--events` carry a `noted` event with the kind,
+the entry's id and the text. The session tree and its breadcrumb skip a note: it is tongs's word and not a step a person took, so it stays in the journal and as the dim row of the transcript and is no node (a head that is a note, a run that stopped before its request, is shown at the nearest entry above it that is a node). A reopened session keeps its header and gets
+no place note it did not have (a test reopens a journal written before this change). The unknown-tool refusal lists the
+tools the session has and ends: "If the task needs something none of these does, say so in your answer instead of
+looking for another way."
+
 ## 8. Compaction (M2b)
 
 The next request's predicted prompt passing 70 % of `ctx` starts it, and it aims at 50 % [design values, the desktop
@@ -911,8 +950,8 @@ no global state, reads no environment variable and takes every path from the hos
   protected places, the tools, the MCP servers, the session and the compaction policy: `chat.rs` hands them over), and the
   loop is the core's `Session::prompt`; what a terminal gave the chat is replaced: the approver answers every ask with the
   named refusal `needs_approval` (§7.4's gate is the one decision for both), output is the final text on stdout and one
-  row a call on stderr (or `--json`, the events and a `result`), and the run is bounded by `--max-turns` (24, the
-  harness's limit), `--timeout`, the guards and the signals. The session it writes is the chat's, so `tongs chat -c`
+  row a call on stderr (or `--json`, the events and a `result`), and the run is bounded by `--max-turns` (100, the
+  harness's limit, with one more request at the limit, §6.2), `--timeout`, the guards and the signals. The session it writes is the chat's, so `tongs chat -c`
   and `tongs run -c` go on from it with one prefix (a test pins it). A reopened session goes on where its journal says it
   last ran, by the one function the chat uses (`Basis::continue_on_last`): a flag that names the engine, the address or
   the model moves it and writes the `engine` entry as `/model` does, and an engine the config file lost or cannot use
@@ -942,7 +981,7 @@ Through the `agent-client-protocol` crate (Apache-2.0); names read from its sche
 |---|---|
 | `initialize` | `loadSession`; prompt content of text and `resource_link`, which every agent takes [r: the review, `agent.rs:4737`]; images and audio refused by name (`unsupported_content`) |
 | `session/new` (`cwd`, `mcpServers`); `session/load`, `session/resume` | `new_session`, `cwd` the work folder's root, MCP servers not connected (below); `open_session`, with and without replaying the path |
-| `session/prompt` → stop reason | `prompt` → `end_turn`, `max_tokens`, `max_turn_requests` (the 24-turn limit), `refusal`, `cancelled` |
+| `session/prompt` → stop reason | `prompt` → `end_turn`, `max_tokens`, `max_turn_requests` (the turn limit, §6.2), `refusal`, `cancelled` |
 | `session/cancel`; `session/list`, `close`, `delete`; `session/fork` | the run's token; store operations; off until `unstable_session_fork` is stable in the pinned crate |
 | `session/update` | events (§12): message and thought chunks, `tool_call`, `tool_call_update`, `usage_update`, `compaction_update`, `notice` |
 | `session/request_permission`; `fs/*_text_file`; `terminal/*` | the `Approver`; `read` and `write` through the client when offered; unused in v0 (§7.4) |

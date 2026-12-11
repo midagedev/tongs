@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use tongs_core::tools::AllPermit;
 
+use crate::system;
+
 use tongs_core::tools::ApprovalMode;
 
 use super::{
@@ -53,6 +55,7 @@ fn the_smallest_run_has_an_endpoint_and_a_script_and_nothing_else() {
             key_env: None,
             show: false,
             events: false,
+            system: None,
         }
     );
 }
@@ -77,6 +80,7 @@ fn every_flag_is_read_in_both_value_forms() {
         key_env: Some("KEY".to_owned()),
         show: true,
         events: true,
+        system: None,
     };
     assert_eq!(
         run(separate).unwrap_or_else(|e| panic!("{e}")),
@@ -118,6 +122,8 @@ fn the_flag_table_and_the_parser_agree() {
             "--show",
             "--events",
             "--no-project-file",
+            // 2026-12-12: `--system SETTING` (spec tongs146), for both kinds of run but a script.
+            "--system",
             // 2026-12-11: the flags of `tongs run PROMPT` (spec tongs122), in the order `--help` lists them.
             "--mode",
             "--max-turns",
@@ -529,6 +535,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
             state_dir: None,
             key_env: None,
             project: ProjectFile::Read,
+            system: None,
         },
         "every flag of chat is optional: the endpoint can come from the environment"
     );
@@ -538,7 +545,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
 fn every_chat_flag_is_read() {
     let args = chat(
         "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --no-mcp --allow-all --theme light \
-         --reduced-motion --sandbox work-folder --model m --reuse whole --exclusive --state-dir /st --key-env KEY --no-project-file",
+         --reduced-motion --sandbox work-folder --model m --reuse whole --exclusive --state-dir /st --key-env KEY --no-project-file --system ./sys.md",
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
@@ -564,6 +571,7 @@ fn every_chat_flag_is_read() {
             state_dir: Some(PathBuf::from("/st")),
             key_env: Some("KEY".to_owned()),
             project: ProjectFile::Skip,
+            system: Some(system::Source::File(PathBuf::from("./sys.md"))),
         },
         "each flag lands in its field"
     );
@@ -583,6 +591,7 @@ fn every_chat_flag_is_read() {
             "--no-mcp",
             "--allow-all",
             "--no-project-file",
+            "--system",
             "--theme",
             "--reduced-motion",
             "--sandbox",
@@ -659,6 +668,8 @@ fn a_bare_config_shows_the_file_and_each_flag_is_read_in_both_value_forms() {
         config: Some(PathBuf::from("/c.json")),
         engine: Some("e".to_owned()),
         init: false,
+        system: false,
+        no_tools: false,
     };
     for line in [
         "config --config /c.json --engine e",
@@ -1104,6 +1115,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
             tooling: Tooling::Listed,
             sandbox: None,
             project: ProjectFile::Read,
+            system: None,
         }
     );
 }
@@ -1112,7 +1124,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
 fn every_flag_of_a_prompt_run_is_read() {
     let args = agent(
         "run --endpoint http://h:1 - --mode edits --max-turns 5 --timeout 30 --json --work /w \
-         --session 0a --here --no-mcp --sandbox work-folder --no-project-file",
+         --session 0a --here --no-mcp --sandbox work-folder --no-project-file --system none",
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
@@ -1139,6 +1151,7 @@ fn every_flag_of_a_prompt_run_is_read() {
             tooling: Tooling::Builtin,
             sandbox: Some("work-folder".to_owned()),
             project: ProjectFile::Skip,
+            system: Some(system::Source::None),
         }
     );
     let quiet = agent("run --endpoint http://h:1 x -c --quiet --no-tools")
@@ -1293,7 +1306,8 @@ fn every_flag_of_run_is_for_both_kinds_of_run_or_named_for_one() {
             "--exclusive",
             "--state-dir",
             "--key-env",
-            "--no-project-file"
+            "--no-project-file",
+            "--system"
         ],
         "a new flag of tongs run is named for one kind or listed here on purpose"
     );

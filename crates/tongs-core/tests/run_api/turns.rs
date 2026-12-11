@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use tongs_core::engine::{CancellationToken, Engine, EngineError};
-use tongs_core::entry::{Ended, EntryBody, Kind, ToolResult};
-use tongs_core::events::Event;
+use tongs_core::entry::{Ended, EntryBody, Kind, NoteKind, ToolResult};
+use tongs_core::events::{CallOutcome, Event};
 use tongs_core::ids::SeqIds;
 use tongs_core::journal::JournalError;
 use tongs_core::outcome::{Reused, Verdict};
@@ -123,7 +123,7 @@ async fn each_call_gets_unknown_tool_and_two_slips_in_a_row_end_the_run() {
     assert!(
         seen[1]
             .last
-            .contains(r#""content":"unknown_tool: there is no tool named \"read\"; "#),
+            .contains(r#""content":"unknown_tool: there is no tool named \"read\". "#),
         "the model reads the name once, then the text: {}",
         seen[1].last
     );
@@ -157,7 +157,7 @@ async fn a_slip_then_an_answer_ends_the_turn() {
 }
 
 #[tokio::test]
-async fn the_turn_limit_ends_the_run_with_every_call_answered() {
+async fn the_turn_limit_asks_once_more_after_a_note_and_the_answer_ends_the_run() {
     let limits = Limits {
         turns: 2,
         slips: 10,
@@ -166,12 +166,143 @@ async fn the_turn_limit_ends_the_run_with_every_call_answered() {
     let rig = rig().limits(limits).build(vec![
         Step::reply(&[]).calls(&[("c1", "read")]),
         Step::reply(&[]).calls(&[("c2", "read")]),
+        Step::reply(&["Done: nothing. Not done: all. Next: ask."]),
     ]);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let mut events = session.events();
+    let end = session.prompt(typed("Go."), token()).await.unwrap();
+    assert_eq!(
+        (end.stop, end.turns),
+        (Stop::TurnLimit, 3),
+        "the run ends as its limit ends it, after the one request past it"
+    );
+    assert_eq!(rig.engine.left(), 0, "the third request was made");
+    let seen = rig.engine.seen();
+    assert_eq!(seen.len(), 3, "two turns and the last one");
+    let note = "Context from tongs, not from the user: this run has reached its limit of 2 turns. Do not call a tool. \
+                Say what is done, what is not, and the next step.";
+    assert!(
+        seen[2].last.contains(note),
+        "the third request ends with the limit note: {}",
+        seen[2].last
+    );
+    assert!(
+        !seen[1].last.contains("reached its limit"),
+        "the second request carries no limit note"
+    );
+    let EntryBody::Assistant(answer) = &end.last.body else {
+        panic!("the run's last entry is the last turn's answer");
+    };
+    assert_eq!(
+        answer.answer.text,
+        "Done: nothing. Not done: all. Next: ask."
+    );
+    let noted: Vec<_> = drain(&mut events)
+        .into_iter()
+        .filter_map(|event| {
+            if let Event::Noted { note, text, .. } = event {
+                Some((note, text.to_string()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        noted,
+        vec![(NoteKind::Limit, note.to_owned())],
+        "one note event, of the limit kind, with the text as sent"
+    );
+    rig.path_is_whole(session.id()).await;
+}
+
+#[tokio::test]
+async fn a_call_in_the_last_turn_is_answered_turn_limit_and_nothing_runs() {
+    let limits = Limits {
+        turns: 1,
+        slips: 10,
+        ..Limits::default()
+    };
+    let rig = rig().limits(limits).build(vec![
+        Step::reply(&[]).calls(&[("c1", "read")]),
+        Step::reply(&["Still going."]).calls(&[("c2", "read"), ("c3", "list")]),
+    ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let mut events = session.events();
     let end = session.prompt(typed("Go."), token()).await.unwrap();
     assert_eq!((end.stop, end.turns), (Stop::TurnLimit, 2));
-    assert_eq!(rig.engine.left(), 0);
+    let entries = rig.entries(session.id()).await;
+    let errors: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| {
+            if let EntryBody::Tool(tool) = &entry.body
+                && let ToolResult::Error { name, .. } = &tool.result
+            {
+                Some(name.as_str().to_owned())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        errors,
+        ["unknown_tool", "turn_limit", "turn_limit"],
+        "the first turn's call was a slip as before; each call of the last turn is turn_limit, never looked up or planned"
+    );
+    assert_eq!(
+        entries.last().map(|entry| entry.kind()),
+        Some(Kind::Tool),
+        "the run ends on the last call's result"
+    );
+    let finished: Vec<_> = drain(&mut events)
+        .into_iter()
+        .filter_map(|event| {
+            if let Event::CallFinished { call, outcome, .. } = event {
+                Some((call.as_str().to_owned(), outcome))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let last_two: Vec<_> = finished.iter().rev().take(2).collect();
+    for (call, outcome) in last_two {
+        let CallOutcome::Failed { error, refusal, .. } = outcome else {
+            panic!("{call} failed by name: {outcome:?}");
+        };
+        assert_eq!(
+            error.as_str(),
+            "turn_limit",
+            "{call} is refused by the limit"
+        );
+        assert!(
+            refusal
+                .to_string()
+                .starts_with("turn_limit: the run reached its limit of 1 turns"),
+            "a person reads the limit in the refusal's grammar: {refusal}"
+        );
+    }
     rig.path_is_whole(session.id()).await;
+}
+
+#[tokio::test]
+async fn an_answer_that_ends_on_its_own_before_the_limit_writes_no_limit_note() {
+    let limits = Limits {
+        turns: 2,
+        ..Limits::default()
+    };
+    let rig = rig().limits(limits).build(vec![
+        Step::reply(&[]).calls(&[("c1", "read")]),
+        Step::reply(&["All done."]),
+    ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let mut events = session.events();
+    let end = session.prompt(typed("Go."), token()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 2));
+    assert!(
+        !drain(&mut events)
+            .iter()
+            .any(|event| matches!(event, Event::Noted { .. })),
+        "a run that ended on its own wrote no note"
+    );
 }
 
 #[tokio::test]

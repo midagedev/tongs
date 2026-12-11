@@ -168,24 +168,41 @@ impl Named {
         })
     }
 
-    /// The repeat rule's: the call was not run again (design §6.2).
-    fn repeat() -> Result<Self, NameError> {
+    /// The repeat rule's: the call was not run again after `limit` identical results in a row (design §6.2).
+    fn repeat(limit: u32) -> Result<Self, NameError> {
         Ok(Self {
             name: ErrorName::new(REPEAT_BLOCKED)?,
-            for_model: REPEAT_FOR_MODEL.to_owned(),
-            refusal: Refusal::of(&REPEAT_FOR_PERSON),
+            for_model: format!(
+                "this call, with these arguments, gave the same result {limit} times in a row, so it was not run \
+                 again; use the result you have or change the call. The same call once more ends the run."
+            ),
+            refusal: Refusal::of(&format!(
+                "repeat_blocked: the model made the same call with the same result {limit} times in a row, so it \
+                 was not run again — the same call once more ends the run"
+            )),
+        })
+    }
+
+    /// The last turn's: the run reached its limit of `turns` model turns, so no tool runs now (design §6.2).
+    fn turn_limit(turns: u32) -> Result<Self, NameError> {
+        Ok(Self {
+            name: ErrorName::new(TURN_LIMIT)?,
+            for_model: format!(
+                "this run has reached its limit of {turns} turns, so this call was not run; do not call a tool, say \
+                 what is done, what is not, and the next step."
+            ),
+            refusal: Refusal::of(&format!(
+                "turn_limit: the run reached its limit of {turns} turns, so this call was not run — send a message \
+                 to go on"
+            )),
         })
     }
 }
 
 /// The name of a call the repeat rule did not run.
 const REPEAT_BLOCKED: &str = "repeat_blocked";
-/// What the model reads of it.
-const REPEAT_FOR_MODEL: &str = "this call, with these arguments, gave the same result twice in a row, so it was not \
-     run again; use the result you have or change the call. The same call once more ends the run.";
-/// What a person reads of it.
-const REPEAT_FOR_PERSON: &str = "repeat_blocked: the model made the same call with the same result twice in a row, \
-     so it was not run again — the same call once more ends the run";
+/// The name of a call the last turn of a run that reached its limit did not run.
+const TURN_LIMIT: &str = "turn_limit";
 
 /// A call the gate let through: the toolbox it runs in, its plan and how it was allowed.
 struct Admitted {
@@ -239,6 +256,26 @@ impl Run<'_, '_> {
                 .await?;
         }
         Ok(Called { last, came })
+    }
+
+    /// Answers each of `calls`, which the last turn of a run that reached its limit of `turns` made, with the named
+    /// refusal `turn_limit`: none runs, and none goes through the gate, the repeat rule or the slip count. The last
+    /// `tool` entry.
+    pub(super) async fn limited(
+        &mut self,
+        calls: TurnCalls,
+        turns: u32,
+    ) -> Result<Arc<Entry>, RunError> {
+        let TurnCalls { first, rest } = calls;
+        let mut last = self
+            .failed(&first, Named::turn_limit(turns)?, None, false)
+            .await?;
+        for call in rest {
+            last = self
+                .failed(&call, Named::turn_limit(turns)?, None, false)
+                .await?;
+        }
+        Ok(last)
     }
 
     /// Answers `call` in a turn that stands at `answering`, and says where the turn stands after it: on its own
@@ -296,7 +333,10 @@ impl Run<'_, '_> {
                     call: call.id.clone(),
                     tool: call.name.clone(),
                 });
-                let entry = self.failed(call, Named::repeat()?, None, false).await?;
+                let limit = repeats.limit();
+                let entry = self
+                    .failed(call, Named::repeat(limit)?, None, false)
+                    .await?;
                 return Ok(Answered::usable(entry));
             }
             Check::Stop => {
@@ -309,6 +349,7 @@ impl Run<'_, '_> {
         let Some(toolbox) = self.state.tools.toolbox() else {
             let unknown = ToolError::UnknownTool {
                 name: call.name.as_str().to_owned(),
+                known: Vec::new(),
             };
             return self.not_planned(call, &unknown, repeats).await;
         };

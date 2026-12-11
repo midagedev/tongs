@@ -7,6 +7,10 @@
 //! `tongs chat` or `tongs run -p` in it would read into its system text (a script run never reads it).
 //!
 //! `tongs config --init` writes the starter file where the config goes, only if there is none.
+//!
+//! `tongs config --system` prints the system text a new session started here would send: to standard output exactly its
+//! bytes and nothing else, and to standard error one line for each part it is made of, with where it comes from and its
+//! byte length. `--no-tools` prints the text of a session with no tools.
 
 use std::fmt::Write as _;
 use std::io::Write;
@@ -17,13 +21,14 @@ use tongs_core::workfolder::WorkFolder;
 
 use super::load::{self, Loaded};
 use super::resolve::{Flags, Origin, Pick, Resolved, resolve};
-use crate::app::project::Presence;
+use crate::app::project::{Presence, Project};
 use crate::app::{Env, Here};
-use crate::args::ConfigArgs;
+use crate::args::{ConfigArgs, ProjectFile};
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
 use crate::printed::inert;
 use crate::state_dir::{self, Os};
+use crate::system::{self, Base, Listing, Parts};
 
 /// The lines of `tongs config`, in order, with what each says; `mcp.NAME.…` repeats for each server. The table also
 /// writes `--help`, and a test holds it to what [`report`] writes.
@@ -73,6 +78,14 @@ pub(crate) const LINES: &[(&str, &str)] = &[
     (
         "vision",
         "true or false: whether the chosen engine takes images (the file's `vision`); - when it says nothing, and the session then believes what the server declares at /props, and with none sends no image",
+    ),
+    (
+        "system",
+        "default, none or the path as written: what the system text of a new session of chat or run (not --script) is chosen by (the file's `system`; default when it says nothing); `tongs config --system` prints the text",
+    ),
+    (
+        "system_source",
+        "the key of the file the setting came from; - when nothing set it and the built-in default text is in force",
     ),
     ("theme", "dark or light, for tongs chat"),
     ("reduced_motion", "true or false, for tongs chat"),
@@ -135,14 +148,19 @@ pub(crate) const LINES: &[(&str, &str)] = &[
 /// # Errors
 ///
 /// [`Failure::ConfigFile`] when the file cannot be found, read or used, or `--init` cannot write; [`Failure::Output`]
-/// when a line cannot be written.
+/// when a line cannot be written; with `--system`, [`Failure::SystemFile`] for a file the setting names that cannot be
+/// used and [`Failure::ProjectFile`] for a project file that cannot.
 pub(crate) fn show(
     args: &ConfigArgs,
     env: Env<'_>,
     here: Here<'_>,
     os: Os,
     out: &mut dyn Write,
+    err: &mut dyn Write,
 ) -> Result<Exit, Failure> {
+    if args.system {
+        return show_system(args, env, here, os, out, err);
+    }
     let text = if args.init {
         let place = load::init(os, args.config.as_deref(), env).map_err(Failure::ConfigFile)?;
         let mut text = String::new();
@@ -166,6 +184,55 @@ pub(crate) fn show(
         text
     };
     out.write_all(text.as_bytes()).map_err(Failure::Output)?;
+    Ok(Exit::Ok)
+}
+
+/// `tongs config --system`: the bytes a new session started here would send as its system text on `out`, and a line a
+/// part on `err`. The text is what [`Parts::text`] makes of the setting and this folder's project file, so it is the text
+/// the first request of a new chat or `tongs run` in this folder carries, byte for byte.
+fn show_system(
+    args: &ConfigArgs,
+    env: Env<'_>,
+    here: Here<'_>,
+    os: Os,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<Exit, Failure> {
+    let loaded = load::load(os, args.config.as_deref(), env).map_err(Failure::ConfigFile)?;
+    let flags = Flags {
+        engine: args.engine.as_deref(),
+        ..Flags::default()
+    };
+    let resolved = resolve(&loaded, &flags, env).map_err(Failure::ConfigFile)?;
+    let folder = here().map_err(|error| Failure::CurrentDir {
+        error,
+        asker: Asker::Config,
+    })?;
+    let source = resolved
+        .system
+        .as_ref()
+        .map_or(system::Source::Default, |setting| setting.value.clone());
+    let base = Base::read(&source).map_err(Failure::SystemFile)?;
+    let project = Project::read(ProjectFile::Read, &folder).map_err(Failure::ProjectFile)?;
+    let parts = Parts::new(base, project);
+    let tools = if args.no_tools {
+        Listing::NoTools
+    } else {
+        Listing::Tools
+    };
+    let pieces = parts.pieces(tools);
+    let mut lines = String::new();
+    for piece in &pieces {
+        // Writing to a `String` cannot fail.
+        writeln!(lines, "{}: {} bytes", inert(&piece.from), piece.bytes).ok();
+    }
+    if pieces.is_empty() {
+        lines.push_str("no system text: the setting is none and there is no project file\n");
+    }
+    err.write_all(lines.as_bytes()).map_err(Failure::Output)?;
+    if let Some(text) = parts.text(tools) {
+        out.write_all(text.as_bytes()).map_err(Failure::Output)?;
+    }
     Ok(Exit::Ok)
 }
 
@@ -207,6 +274,48 @@ fn source(origin: &Origin) -> String {
         Origin::Env(var) => format!("${}", var.name()),
         Origin::File(at) => at.key.clone(),
     }
+}
+
+/// The `key_env` line and the `key_env_status` line: the variable's name, and whether it holds a key now.
+fn key_lines(out: &mut String, resolved: &Resolved, env: Env<'_>) {
+    let key_env = resolved
+        .key_env
+        .as_ref()
+        .map(|setting| setting.value.as_str());
+    optional(out, "key_env", key_env);
+    optional(
+        out,
+        "key_env_status",
+        key_env.map(|name| {
+            if env(name).is_some_and(|value| !value.is_empty()) {
+                "set"
+            } else {
+                "unset"
+            }
+        }),
+    );
+}
+
+/// The `system` setting as the two lines the report prints for it: what it is (`default` when nothing sets it) and what
+/// set it (`-` for nothing).
+fn system_lines(out: &mut String, resolved: &Resolved) {
+    line(
+        out,
+        "system",
+        &resolved.system.as_ref().map_or_else(
+            || system::Source::Default.to_string(),
+            |setting| setting.value.to_string(),
+        ),
+    );
+    optional(
+        out,
+        "system_source",
+        resolved
+            .system
+            .as_ref()
+            .map(|setting| source(&setting.origin))
+            .as_deref(),
+    );
 }
 
 /// The chosen engine's context window and the share of it at which `tongs chat` compacts, as the two lines the report
@@ -374,23 +483,9 @@ fn report(
             .map(|setting| setting.value.as_str()),
     );
     line(&mut out, "exclusive", &resolved.exclusive.to_string());
-    let key_env = resolved
-        .key_env
-        .as_ref()
-        .map(|setting| setting.value.as_str());
-    optional(&mut out, "key_env", key_env);
-    optional(
-        &mut out,
-        "key_env_status",
-        key_env.map(|name| {
-            if env(name).is_some_and(|value| !value.is_empty()) {
-                "set"
-            } else {
-                "unset"
-            }
-        }),
-    );
+    key_lines(&mut out, resolved, env);
     window_lines(&mut out, resolved);
+    system_lines(&mut out, resolved);
     optional(
         &mut out,
         "theme",

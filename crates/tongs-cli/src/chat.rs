@@ -76,7 +76,7 @@ use self::resume::{Placement, Resume};
 use crate::app::current::Current;
 use crate::app::project::Project;
 use crate::app::{Env, Here, Process, SESSIONS};
-use crate::args::{ChatArgs, McpUse, Opening, Placing, ProjectFile};
+use crate::args::{ChatArgs, McpUse, Opening, Placing};
 use crate::config::{self, McpServer, Resolved, Setting};
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
@@ -84,7 +84,9 @@ use crate::mcp::{self, Off, Servers, Shutdown, Started};
 use crate::printed::Shell;
 use crate::sessions::{self, Admitted};
 use crate::signals::Signals;
+use crate::situation::Today;
 use crate::state_dir;
+use crate::system::{Base, Choice, Listing, Parts};
 
 /// The variables a `shell` command gets, where set (design §7.5): never the whole environment.
 #[cfg(not(windows))]
@@ -265,8 +267,8 @@ pub(crate) fn work_folder(given: Option<&Path>, here: Here<'_>) -> Result<Chosen
 /// How the chat's session begins, with what that needs, settled before the terminal is taken. `tongs run PROMPT` begins
 /// its session the same way.
 pub(crate) enum Start {
-    /// A new session in the work folder, whose header's system text the project file may give.
-    New(Project, WorkFolder),
+    /// A new session in the work folder, whose header's system text the `system` setting and the project file make.
+    New(Parts, WorkFolder),
     /// A session saved before, admitted to the work folder: its header is in its journal and is not made again, so no
     /// project file is read for it and this variant has nowhere to hold one.
     Reopen(Admitted),
@@ -278,13 +280,14 @@ pub(crate) enum Start {
 ///
 /// # Errors
 ///
-/// [`Failure::ProjectFile`] for a project file that is there and cannot be used; [`Failure::SessionId`] for an id that
+/// [`Failure::ProjectFile`] for a project file that is there and cannot be used, [`Failure::SystemFile`] for a file the
+/// `system` setting names that cannot (both before any request); [`Failure::SessionId`] for an id that
 /// is not one; [`Failure::OtherFolder`] or [`Failure::FolderNotRecorded`] for a saved session that was not started in
 /// `work`'s folder, unless `--here` says to open it anyway, and [`Failure::Open`] for one whose journal cannot be read;
 /// [`Failure::List`] or [`Failure::NoSessionToContinue`] for `--continue`.
 pub(crate) fn start(
     opening: &Opening,
-    project: ProjectFile,
+    choice: Choice<'_>,
     work: &WorkFolder,
     root: &Path,
     journal: &Path,
@@ -292,9 +295,11 @@ pub(crate) fn start(
     runtime: &tokio::runtime::Runtime,
 ) -> Result<Start, Failure> {
     match opening {
-        Opening::New => Project::read(project, root)
-            .map(|project| Start::New(project, work.clone()))
-            .map_err(Failure::ProjectFile),
+        Opening::New => {
+            let base = Base::read(choice.system).map_err(Failure::SystemFile)?;
+            let project = Project::read(choice.project, root).map_err(Failure::ProjectFile)?;
+            Ok(Start::New(Parts::new(base, project), work.clone()))
+        }
         Opening::Resume { id, placing } => {
             let id = id.parse::<SessionId>().map_err(Failure::SessionId)?;
             match placing {
@@ -361,9 +366,8 @@ impl Start {
         reasoning: ReasoningRule,
     ) -> Result<(Session, restore::Replay, Began), Failure> {
         match self {
-            Self::New(project, work) => {
-                let session =
-                    new_session(harness, engine, tools, reasoning, &project, work).await?;
+            Self::New(parts, work) => {
+                let session = new_session(harness, engine, tools, reasoning, &parts, work).await?;
                 Ok((session, restore::Replay::default(), Began::New))
             }
             Self::Reopen(admitted) => {
@@ -379,7 +383,8 @@ impl Start {
     }
 }
 
-/// A new session on `harness` in `work`, listing `tools`, whose header's system text the project file gives and whose
+/// A new session on `harness` in `work`, listing `tools`, whose header's system text `parts` make ([`Parts::text`]: the
+/// chosen text for a session with or without tools, and the project file) and whose
 /// requests are written under `reasoning` (the engine's entry in the config file says it, and a session keeps the rule it
 /// starts with): the one way a session is made, for the chat's first and `/new` and for `tongs run PROMPT`.
 ///
@@ -391,9 +396,10 @@ pub(crate) async fn new_session(
     engine: &EngineId,
     tools: Vec<String>,
     reasoning: ReasoningRule,
-    project: &Project,
+    parts: &Parts,
     work: WorkFolder,
 ) -> Result<Session, Failure> {
+    let system = parts.text(Listing::of(&tools));
     let mut spec = SessionSpec::new()
         .engine(engine.clone())
         .tools(tools)
@@ -402,7 +408,7 @@ pub(crate) async fn new_session(
             reasoning,
             ..WireProfile::default()
         });
-    if let Some(system) = project.system_text() {
+    if let Some(system) = system {
         spec = spec.system(system);
     }
     harness.new_session(spec).await.map_err(new_session_failure)
@@ -452,6 +458,8 @@ struct Prepared {
     start: Start,
     /// The engines: the first one's settings, and the ones a move can go to.
     engaged: Engaged,
+    /// Where the date of a new session's place note comes from.
+    today: Today,
 }
 
 impl Prepared {
@@ -466,7 +474,9 @@ impl Prepared {
         here: Here<'_>,
         process: Process,
     ) -> Result<Self, Failure> {
-        let Process { os, holder, .. } = process;
+        let Process {
+            os, holder, today, ..
+        } = process;
         let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
             .map_err(Failure::ConfigFile)?;
         let theme = theme(settings.theme.as_ref())?;
@@ -489,7 +499,10 @@ impl Prepared {
         let journal = state.join(SESSIONS);
         let start = start(
             &args.opening,
-            args.project,
+            Choice {
+                project: args.project,
+                system: &basis.settings.system_source(),
+            },
             &work,
             Path::new(&root),
             &journal,
@@ -511,6 +524,7 @@ impl Prepared {
             runtime,
             start,
             engaged,
+            today,
         })
     }
 }
@@ -543,6 +557,7 @@ pub(crate) fn chat(
         runtime,
         start,
         engaged,
+        today,
     } = Prepared::of(args, env, here, process)?;
     let settings = &engaged.basis.settings;
     // How the session is placed in the work folder, for the line the chat ends with.
@@ -581,6 +596,7 @@ pub(crate) fn chat(
         work,
         root,
         start,
+        today,
     };
     let sailed = runtime.block_on(sail(&mcp, afloat, out));
     end_runtime(runtime, BLOCKING_GRACE);
@@ -664,6 +680,8 @@ struct Afloat<'a> {
     work: WorkFolder,
     root: String,
     start: Start,
+    /// Where the date of a new session's place note comes from.
+    today: Today,
 }
 
 impl Afloat<'_> {
@@ -749,6 +767,7 @@ impl Afloat<'_> {
                     window,
                     self.root,
                     names,
+                    self.today,
                 ),
                 servers: Arc::clone(servers),
                 mode,

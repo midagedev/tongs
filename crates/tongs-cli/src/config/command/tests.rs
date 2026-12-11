@@ -18,6 +18,7 @@ use crate::config::resolve::{Flags, Resolved, resolve};
 use crate::exit::Exit;
 use crate::failure::Failure;
 use crate::state_dir::Os;
+use crate::system;
 
 /// The example of the design.
 const EXAMPLE: &str = r#"{
@@ -108,6 +109,8 @@ context -
 compact_at 75
 reasoning send
 vision -
+system default
+system_source -
 theme dark
 reduced_motion false
 reduced_motion_source -
@@ -283,6 +286,8 @@ context -
 compact_at 75
 reasoning send
 vision -
+system default
+system_source -
 theme -
 reduced_motion false
 reduced_motion_source -
@@ -633,7 +638,7 @@ fn run_in(
 ) -> (Result<Exit, Failure>, String) {
     let mut out = Vec::new();
     let here = || Ok(folder.to_path_buf());
-    let exit = show(args, &env(vars), &here, Os::Unix, &mut out);
+    let exit = show(args, &env(vars), &here, Os::Unix, &mut out, &mut Vec::new());
     (exit, String::from_utf8_lossy(&out).into_owned())
 }
 
@@ -674,7 +679,7 @@ fn show_with_an_engine_the_file_lacks_is_the_refusal_that_lists_the_engines() {
         &ConfigArgs {
             config: Some(path),
             engine: Some("nope".to_owned()),
-            init: false,
+            ..ConfigArgs::default()
         },
         &[],
     );
@@ -694,8 +699,8 @@ fn init_writes_the_starter_and_says_where_and_a_second_init_refuses() {
     let path = dir.0.join("sub").join("c.json");
     let args = ConfigArgs {
         config: Some(path.clone()),
-        engine: None,
         init: true,
+        ..ConfigArgs::default()
     };
     let (exit, out) = run(&args, &[]);
     assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
@@ -826,10 +831,22 @@ fn the_vision_of_the_chosen_engine_is_shown_as_true_false_or_the_dash() {
 }"#;
     // 2026-12-11 (vision port): the `reasoning` line, which the engine's entry gained first, sits between `compact_at`
     // and `vision`; the assertion is the same, from the line that now precedes `vision`.
+    // 2026-12-12 (rebase of the system text, spec tongs147): the `system` and `system_source` lines follow `vision` and
+    // precede `theme` (`report` writes the window lines, then the system lines, then the theme), so each expected line
+    // gains those two, same values; red first: the merged tree failed this test on `vision true\ntheme` alone.
     for (engine, line) in [
-        (None, "reasoning send\nvision true\ntheme"),
-        (Some("blind"), "reasoning send\nvision false\ntheme"),
-        (Some("silent"), "reasoning send\nvision -\ntheme"),
+        (
+            None,
+            "reasoning send\nvision true\nsystem default\nsystem_source -\ntheme",
+        ),
+        (
+            Some("blind"),
+            "reasoning send\nvision false\nsystem default\nsystem_source -\ntheme",
+        ),
+        (
+            Some("silent"),
+            "reasoning send\nvision -\nsystem default\nsystem_source -\ntheme",
+        ),
     ] {
         let report = shown(
             text,
@@ -841,7 +858,7 @@ fn the_vision_of_the_chosen_engine_is_shown_as_true_false_or_the_dash() {
         );
         assert!(
             report.contains(line),
-            "{engine:?}: the line after reasoning, before theme: {report}"
+            "{engine:?}: the lines after reasoning, before theme: {report}"
         );
     }
 }
@@ -858,7 +875,7 @@ fn the_window_and_the_share_are_shown_as_the_chosen_engine_gives_them() {
     let big = shown(text, &Flags::default(), &[]);
     assert!(
         big.contains(
-            "key_env_status -\ncontext 131072\ncompact_at 60\nreasoning send\nvision -\ntheme",
+            "key_env_status -\ncontext 131072\ncompact_at 60\nreasoning send\nvision -\nsystem default\nsystem_source -\ntheme",
         ),
         "the window in tokens and the share in percent, after the key: {big}"
     );
@@ -873,5 +890,32 @@ fn the_window_and_the_share_are_shown_as_the_chosen_engine_gives_them() {
     assert!(
         manual.contains("context -\ncompact_at off\n"),
         "no window shown as the dash every unset setting has, and off as the word: {manual}"
+    );
+}
+
+#[test]
+fn the_system_setting_is_shown_with_where_it_came_from_and_the_flag_wins_over_the_file() {
+    let word = shown(r#"{"system": "default"}"#, &Flags::default(), &[]);
+    assert!(
+        word.contains("system default\nsystem_source system\n"),
+        "the file's word, and the key as its source: {word}"
+    );
+    let path = shown(r#"{"system": "notes/mine.md"}"#, &Flags::default(), &[]);
+    assert!(
+        path.contains("system notes/mine.md\nsystem_source system\n"),
+        "a path as written: {path}"
+    );
+    let given = system::Source::None;
+    let flag = shown(
+        r#"{"system": "notes/mine.md"}"#,
+        &Flags {
+            system: Some(&given),
+            ..Flags::default()
+        },
+        &[],
+    );
+    assert!(
+        flag.contains("system none\nsystem_source flag\n"),
+        "the flag, and what it chose: {flag}"
     );
 }

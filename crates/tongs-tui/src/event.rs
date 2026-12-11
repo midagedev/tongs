@@ -816,4 +816,13 @@ pub enum UiEvent {
         /// The message.
         text: String,
     },
+    /// A note tongs wrote to the journal for the model to read (where the work folder is, that nobody is at the
+    /// terminal, that the run's turns are used up): one dim row in the transcript, which a person reads as what the
+    /// model was told, never as a turn. A live one comes before the answer it was written for; a restored one stands
+    /// where the journal holds it. Absent from a log made before notes existed.
+    Noted {
+        /// What the note says, without the lead every note starts with ("Context from tongs, not from the user: "); the
+        /// row cuts it to the screen's width.
+        text: String,
+    },
 }

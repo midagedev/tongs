@@ -81,6 +81,8 @@ use crate::exit::Exit;
 use crate::mcp::{InSession, Servers, SessionTools};
 use crate::sessions::Admitted;
 use crate::signals::Signals;
+use crate::situation::{self, Attention, Today, Where};
+use crate::system::{self, Base, Parts};
 
 /// How long a run whose token fired (a stop, a quit) may take to end before its future is dropped (the journal is
 /// repaired at the next open, design §6.2).
@@ -158,8 +160,12 @@ pub(crate) struct Saved {
 pub(crate) struct Fixed {
     /// Whether a new session reads the folder's project file.
     pub(crate) project: ProjectFile,
-    /// The work folder's root, where the project file is looked for.
+    /// What chooses a new session's system text: the flag or the file's `system`, else the default.
+    pub(crate) system: system::Source,
+    /// The work folder's root, where the project file is looked for, and the place note's folder.
     pub(crate) root: String,
+    /// Where the date of a new session's place note comes from.
+    pub(crate) today: Today,
     /// The names of the tools a new session is granted.
     pub(crate) tools: Vec<String>,
     /// The engines the config file names, for `/model`.
@@ -181,10 +187,13 @@ impl Fixed {
         window: Window,
         root: String,
         names: Vec<String>,
+        today: Today,
     ) -> Self {
         Self {
             project: args.project,
+            system: settings.system_source(),
             root,
+            today,
             tools: names,
             engines: settings.engines.clone(),
             context: Context::of(window.tokens(), settings.compact_at),
@@ -288,24 +297,41 @@ pub(crate) async fn open(
 async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
     let Fixed {
         project,
+        system,
         root,
+        today: _,
         tools,
         engines: _,
         context: _,
         reasoning,
         history: _,
     } = &saved.fixed;
-    let (project, root, tools, reasoning) = (*project, root.clone(), tools.clone(), *reasoning);
-    // The file is read on the blocking pool: the loop's one thread does not wait on the disk.
-    let read = tokio::task::spawn_blocking(move || Project::read(project, Path::new(&root)))
-        .await
-        .map_err(|error| {
-            Refusal::of(&format!(
-                "new_session_failed: reading the project file did not finish: {error} — the open session stays as it is; report this as a tongs defect"
-            ))
-        })?;
-    let project = read.map_err(|error| Refusal::of(&error.says(project::Asker::OpenChat)))?;
-    let (session, replay, _) = Start::New(project, saved.work.clone())
+    let (project, system, root, tools, reasoning) = (
+        *project,
+        system.clone(),
+        root.clone(),
+        tools.clone(),
+        *reasoning,
+    );
+    // The files are read on the blocking pool: the loop's one thread does not wait on the disk. The setting's file is read
+    // again, as the project file is: a new session starts from what they hold now.
+    let read = tokio::task::spawn_blocking(move || {
+        let base = Base::read(&system).map_err(|error| error.says());
+        let project =
+            Project::read(project, Path::new(&root)).map_err(|error| error.says(project::Asker::OpenChat));
+        (base, project)
+    })
+    .await
+    .map_err(|error| {
+        Refusal::of(&format!(
+            "new_session_failed: reading the system text's files did not finish: {error} — the open session stays as it is; report this as a tongs defect"
+        ))
+    })?;
+    let (base, project) = match read {
+        (Ok(base), Ok(project)) => (base, project),
+        (Err(says), _) | (Ok(_), Err(says)) => return Err(Refusal::of(&says)),
+    };
+    let (session, replay, _) = Start::New(Parts::new(base, project), saved.work.clone())
         .begin(
             &saved.harness,
             &saved.servers,
@@ -760,10 +786,20 @@ fn act(
             // request of a compaction is one of them: the engine that wrote the summary is the one the journal names.
             Action::Prompt { text, cancel } => {
                 let (session, placed) = (session.clone(), saved.placed.clone());
+                let here = Where {
+                    folder: saved.fixed.root.clone(),
+                    today: saved.fixed.today,
+                    listing: system::Listing::of(&saved.fixed.tools),
+                };
                 tasks.spawn(async move {
                     let run = async {
                         placed.keep(&session).await?;
-                        session.prompt(UserInput::typed(text), cancel.clone()).await
+                        // The notes the path is owed go before the message, written in the same run: the first message of
+                        // a new session carries its place, and a message after an unattended run says a person is back.
+                        let notes = situation::notes(&session, &here, Attention::Attended).await?;
+                        session
+                            .prompt(UserInput::typed(text).noted(notes), cancel.clone())
+                            .await
                     };
                     // The prompt's future holds the whole run's state, the images of a request with it: 16 480 B at the
                     // 2026-12-12 merge of the image input, 96 B over the lint's 16 384 B (`clippy::large_futures`), so it
@@ -778,7 +814,9 @@ fn act(
                         placed.keep(&session).await?;
                         session.resume_run(cancel.clone()).await
                     };
-                    Done::Run(with_grace(run, cancel.clone()).await)
+                    // As the prompt's: the run's state is 16 600 B at the 2026-12-12 merge of the turn limit, over the lint's
+                    // 16 384 B (`clippy::large_futures`), so it is boxed once a resume, where it is spawned.
+                    Done::Run(Box::pin(with_grace(run, cancel.clone())).await)
                 });
             }
             Action::Shell { command, cancel } => {

@@ -20,6 +20,23 @@ const STDIN_LIMIT: usize = 1 << 20;
 /// The cap on the project file, in bytes (`app::project::LIMIT`).
 const PROJECT_LIMIT: usize = 32 * 1024;
 
+/// The built-in system text of a session with no tools (`tongs run -p` has none), as the binary embeds it.
+const NO_TOOLS: &str = include_str!("../src/system/no_tools.md");
+
+/// What goes between the chosen system text and the project file's.
+const PROJECT_HEADING: &str = "\n\n# Project instructions (from AGENTS.md)\n\n";
+
+/// The system message of a `tongs run -p` in a folder with no project file (2026-12-12, spec tongs146: before it, none).
+fn built_in() -> String {
+    NO_TOOLS.trim_end_matches('\n').to_owned()
+}
+
+/// The system message of a `tongs run -p` in a folder whose project file holds `project`: the built-in text, the heading
+/// and the file's text as it is.
+fn system_with(project: &str) -> String {
+    format!("{}{PROJECT_HEADING}{project}", built_in())
+}
+
 /// The path of `name` in `dir`, as the text of an argument.
 fn at(dir: &Path, name: &str) -> Res<String> {
     Ok(dir
@@ -168,8 +185,8 @@ async fn the_project_file_is_the_system_message_of_the_request_the_server_got() 
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     assert_eq!(
         messages(&server)?,
-        [pair("system", text), pair("user", "hi")],
-        "the file's text, as it is, is the first message; then the prompt"
+        [pair("system", &system_with(text)), pair("user", "hi")],
+        "the built-in text, the heading and the file's text as it is are the first message; then the prompt"
     );
     // The evidence line of the round's report: the messages of the body the fake recorded
     // (`cargo test -p tongs-cli --test first_hour -- --nocapture`).
@@ -179,7 +196,7 @@ async fn the_project_file_is_the_system_message_of_the_request_the_server_got() 
 }
 
 #[tokio::test]
-async fn no_file_no_system_message_and_only_the_name_agents_md_in_the_folder_itself_is_read()
+async fn no_file_is_the_built_in_text_alone_and_only_the_name_agents_md_in_the_folder_itself_is_read()
 -> Res<()> {
     let server =
         FakeServer::start([Reply::text("ok"), Reply::text("ok"), Reply::text("ok")]).await?;
@@ -188,13 +205,14 @@ async fn no_file_no_system_message_and_only_the_name_agents_md_in_the_folder_its
     assert_eq!(ran.code, Some(0), "no file is no refusal: {}", ran.stderr);
     assert_eq!(
         messages(&server)?,
-        [pair("user", "hi")],
-        "nothing was added"
+        [pair("system", &built_in()), pair("user", "hi")],
+        "nothing was added to the built-in text"
     );
 
     // The names of the other harnesses, and a parent folder's AGENTS.md: none is read.
-    fs::write(place.work().join("CLAUDE.md"), "not read")?;
-    fs::write(place.tmp.path().join("AGENTS.md"), "the parent's, not read")?;
+    // 2026-12-12: marker words no built-in text can hold ("not read" is inside "cannot read").
+    fs::write(place.work().join("CLAUDE.md"), "OTHER-HARNESS-FILE")?;
+    fs::write(place.tmp.path().join("AGENTS.md"), "PARENT-FOLDER-FILE")?;
     let ran = place.prompt(&server.url(), "hi", None, &[]).await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     let asked: Vec<_> = server
@@ -206,7 +224,8 @@ async fn no_file_no_system_message_and_only_the_name_agents_md_in_the_folder_its
     assert!(
         asked
             .iter()
-            .all(|request| !request.body.contains("not read")),
+            .all(|request| !request.body.contains("OTHER-HARNESS-FILE")
+                && !request.body.contains("PARENT-FOLDER-FILE")),
         "no other name, no parent folder"
     );
     server.shutdown().await?;
@@ -260,7 +279,7 @@ async fn no_project_file_leaves_the_file_unread_even_when_it_would_be_refused() 
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     assert_eq!(
         messages(&server)?,
-        [pair("user", "hi")],
+        [pair("system", &built_in()), pair("user", "hi")],
         "the file was not used"
     );
     place.project(vec![b'a'; PROJECT_LIMIT + 1])?;
@@ -304,7 +323,7 @@ async fn a_file_over_the_limit_is_refused_by_name_with_nothing_sent_and_one_at_t
     let first = messages(&server)?.into_iter().next().ok_or("no message")?;
     assert_eq!(
         (first.0.as_str(), first.1.len()),
-        ("system", PROJECT_LIMIT),
+        ("system", system_with(&"a".repeat(PROJECT_LIMIT)).len()),
         "and nothing of it was cut"
     );
     server.shutdown().await?;
@@ -389,7 +408,10 @@ async fn a_link_to_nothing_is_refused_by_name_a_link_to_a_file_is_read_and_confi
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     assert_eq!(
         messages(&server)?,
-        [pair("system", "Rules by link.\n"), pair("user", "hi")],
+        [
+            pair("system", &system_with("Rules by link.\n")),
+            pair("user", "hi")
+        ],
         "the link's target is the system message"
     );
     assert_eq!(
@@ -491,7 +513,11 @@ async fn a_prompt_runs_without_a_script_the_answer_on_stdout_and_the_outcome_lin
         "turn 1, ended by the model: {}",
         ran.stderr
     );
-    assert_eq!(messages(&server)?, [pair("user", "say hi")]);
+    assert_eq!(
+        messages(&server)?,
+        [pair("system", &built_in()), pair("user", "say hi")],
+        "no project file: the built-in text of a session with no tools, then the prompt"
+    );
     server.shutdown().await?;
     Ok(())
 }
@@ -507,7 +533,10 @@ async fn a_piped_input_follows_the_prompt_after_a_blank_line() -> Res<()> {
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     assert_eq!(
         messages(&server)?,
-        [pair("user", &format!("review this\n\n{diff}"))],
+        [
+            pair("system", &built_in()),
+            pair("user", &format!("review this\n\n{diff}"))
+        ],
         "the typed text, a blank line, the pipe as it came"
     );
     server.shutdown().await?;
@@ -521,7 +550,10 @@ async fn an_empty_pipe_adds_nothing_and_a_prompt_flag_with_the_script_flag_is_a_
     let place = Place::new()?;
     let ran = place.prompt(&server.url(), "alone", Some(b""), &[]).await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
-    assert_eq!(messages(&server)?, [pair("user", "alone")]);
+    assert_eq!(
+        messages(&server)?,
+        [pair("system", &built_in()), pair("user", "alone")]
+    );
     // Both given: a usage error, however it is spelled, and nothing runs.
     let (url, state) = (server.url(), at(place.tmp.path(), "state")?);
     let m0 = script("m0.txt");

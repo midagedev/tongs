@@ -47,14 +47,37 @@ pub enum Near {
     },
 }
 
+/// How a person is told which tools exist, after an unknown tool's name.
+fn tools_are(known: &[String]) -> String {
+    if known.is_empty() {
+        "this session has no tools".to_owned()
+    } else {
+        format!("the tools are {}", known.join(", "))
+    }
+}
+
+/// How the model is told which tools exist, in the unknown tool's refusal.
+fn tools_are_for_model(known: &[String]) -> String {
+    if known.is_empty() {
+        "This session has no tools.".to_owned()
+    } else {
+        format!("The tools are: {}.", known.join(", "))
+    }
+}
+
+/// What the unknown tool's refusal ends with: the model is sent back to its answer, not to another way round.
+const UNKNOWN_TOOL_END: &str = "If the task needs something none of these does, say so in your answer instead of looking for another way.";
+
 /// A refusal or failure of a tool call.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum ToolError {
     /// No registered tool has this name.
-    #[error("unknown_tool: no tool is named {name:?} — call one of the tools listed")]
+    #[error("unknown_tool: no tool is named {name:?} — {}", tools_are(.known))]
     UnknownTool {
         /// The name the call used, as received.
         name: String,
+        /// The names of the tools that do exist, in the session's order; empty when the session has none.
+        known: Vec<String>,
     },
     /// Two tools were registered under one name.
     #[error(
@@ -349,9 +372,10 @@ impl ToolError {
     pub fn for_model(&self) -> String {
         let name = self.name();
         match self {
-            Self::UnknownTool { name: asked } => {
+            Self::UnknownTool { name: asked, known } => {
                 format!(
-                    "{name}: there is no tool named {asked:?}; call one of the tools you were given."
+                    "{name}: there is no tool named {asked:?}. {} {UNKNOWN_TOOL_END}",
+                    tools_are_for_model(known)
                 )
             }
             Self::DuplicateTool { .. } | Self::BadToolName { .. } | Self::BadSchema { .. } => {

@@ -8,9 +8,9 @@ use tongs_core::engine::{Answer, Call, CallId, EngineId, ModelName, ServerError,
 use tongs_core::entry::{
     ApproverKind, AssistantEntry, Capability, CommandEnd, CommandEntry, Compaction, CutEntry,
     Ended, EngineEntry, EngineName, Entry, EntryBody, EnvName, ErrorName, FactEntry, FactSource,
-    Folder, FolderPath, FormatError, HeadEntry, HeadName, HeaderEntry, Kind, Origin, PartialEntry,
-    PolicyEntry, PolicyEvent, RefusedEntry, Sent, StartedEntry, ToolEntry, ToolResult, UserEntry,
-    Why,
+    Folder, FolderPath, FormatError, HeadEntry, HeadName, HeaderEntry, Kind, NoteEntry, NoteKind,
+    Origin, PartialEntry, PolicyEntry, PolicyEvent, RefusedEntry, Sent, StartedEntry, ToolEntry,
+    ToolResult, UserEntry, Why,
 };
 use tongs_core::ids::EntryId;
 use tongs_core::image::{BlobHash, ImageMedia, ImageRef, ToolImage};
@@ -335,6 +335,28 @@ fn cut_goldens() -> Vec<(Entry, &'static str)> {
             ),
             r#"{"v":1,"id":"00000000000000000000000000000005","parent":"00000000000000000000000000000004","at":1765000000000,"kind":"cut","partial":"00000000000000000000000000000006","answer":{"text":"The sea","reasoning":"think"},"calls":1}"#,
         ),
+        (
+            entry(
+                2,
+                Some(1),
+                EntryBody::Note(NoteEntry {
+                    note: NoteKind::Place,
+                    text: "Context from tongs, not from the user: the work folder is /w.".into(),
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000002","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"note","note":"place","text":"Context from tongs, not from the user: the work folder is /w."}"#,
+        ),
+        (
+            entry(
+                3,
+                Some(2),
+                EntryBody::Note(NoteEntry {
+                    note: NoteKind::Limit,
+                    text: "Context from tongs, not from the user: this run has reached its limit of 2 turns.".into(),
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000003","parent":"00000000000000000000000000000002","at":1765000000000,"kind":"note","note":"limit","text":"Context from tongs, not from the user: this run has reached its limit of 2 turns."}"#,
+        ),
     ]
 }
 
@@ -555,10 +577,10 @@ fn a_newer_version_is_refused_by_name_before_anything_else_is_read() {
 fn unknown_and_reserved_kinds_are_refused_by_name() {
     let common = r#""v":1,"id":"00000000000000000000000000000001","parent":null,"at":1"#;
     assert_eq!(
-        read(&format!(r#"{{{common},"kind":"note"}}"#)),
+        read(&format!(r#"{{{common},"kind":"memo"}}"#)),
         Err(FormatError::UnknownKind {
             line: 7,
-            kind: "note".into()
+            kind: "memo".into()
         }),
         "a kind format v1 does not have is unknown_kind"
     );
@@ -572,6 +594,55 @@ fn unknown_and_reserved_kinds_are_refused_by_name() {
             "{kind} is named by design §3.1 for M3 and refused as reserved, not unknown"
         );
     }
+}
+
+/// A `note` is an entry kind of its own because of what an older build does with it: a kind it does not have is named
+/// (`unknown_kind … upgrade tongs`), while a new `origin` on a `user` line, the other way a note could have been
+/// written, reads as a damaged line (`malformed … restore it from a copy`).
+#[test]
+fn a_note_is_a_kind_so_an_older_build_names_it_where_a_new_origin_would_read_as_damage() {
+    let common = r#""v":1,"id":"00000000000000000000000000000001","parent":null,"at":1"#;
+    let as_origin = read(&format!(
+        r#"{{{common},"kind":"user","text":"t","origin":"place"}}"#
+    ));
+    assert!(
+        matches!(as_origin, Err(FormatError::Malformed { .. })),
+        "an origin this build does not know is malformed, which tells a person to restore the journal: {as_origin:?}"
+    );
+    let as_kind = read(&format!(
+        r#"{{{common},"kind":"memo","note":"place","text":"t"}}"#
+    ));
+    assert_eq!(
+        as_kind,
+        Err(FormatError::UnknownKind {
+            line: 7,
+            kind: "memo".into()
+        }),
+        "a kind this build does not know is named, and the text says upgrade tongs"
+    );
+    let known = read(&format!(
+        r#"{{{common},"kind":"note","note":"place","text":"t"}}"#
+    ));
+    assert!(known.is_ok(), "a note line reads: {known:?}");
+    assert_eq!(
+        read(&format!(
+            r#"{{{common},"kind":"note","note":"weather","text":"t"}}"#
+        ))
+        .map_err(|error| matches!(error, FormatError::Malformed { .. })),
+        Err(true),
+        "a note of a kind this build does not know is malformed: NoteKind is closed"
+    );
+    assert_eq!(
+        read(&format!(
+            r#"{{{common},"kind":"note","note":"place","text":"t","colour":"red"}}"#
+        )),
+        Err(FormatError::UnknownField {
+            line: 7,
+            kind: Kind::Note,
+            field: "colour".into()
+        }),
+        "a field a note does not declare is refused by name"
+    );
 }
 
 #[test]
