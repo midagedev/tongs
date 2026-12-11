@@ -610,14 +610,20 @@ fn selected(text: &str, said: &str) -> bool {
 
 /// Whether the rule above the composer ends with the breadcrumb `crumb` (the tree's path to where the conversation
 /// is): the tree was read and reached the screen. After a turn that ended well the rule opens with `done in <time>`
-/// instead of its first rule cell; what follows is still the rule.
+/// instead of its first rule cell; what follows is still the rule. A chat with tools closes the rule with the permission
+/// mode (`… › two · mode ask`, 2026-12-11), which is not part of the breadcrumb.
 fn crumb(text: &str, crumb: &str) -> bool {
     text.lines().any(|line| {
         let rule = line
             .strip_prefix("done in ")
             .and_then(|rest| rest.split_once(' '))
             .map_or(line, |(_, rule)| rule);
-        rule.starts_with('─') && rule.trim_end_matches(['─', ' ']).ends_with(crumb)
+        let shown = rule.trim_end_matches(['─', ' ']);
+        let shown = ["ask", "edits", "plan", "all"]
+            .iter()
+            .find_map(|word| shown.strip_suffix(&format!(" · mode {word}")))
+            .unwrap_or(shown);
+        rule.starts_with('─') && shown.ends_with(crumb)
     })
 }
 
@@ -4682,5 +4688,517 @@ fn enter_on_an_open_row_sends_the_draft_as_typed_and_the_row_names_only_tab() ->
         body.contains("read @mai") && !body.contains("src/main.rs"),
         "Enter sent the word as typed and wrote no path: {body}"
     );
+    Ok(())
+}
+
+/// Shift-Tab as a terminal without the keyboard protocol sends it: `CSI Z`.
+const BACK_TAB: &[u8] = b"\x1b[Z";
+
+/// Whether the status rule says the permission mode is `word`: the rule's last words, before its closing cell.
+fn mode_on_rule(text: &str, word: &str) -> bool {
+    text.lines()
+        .any(|line| line.contains('─') && line.contains(&format!("mode {word} ─")))
+}
+
+/// Quits the chat on an empty composer and returns its screen and scrollback, whose last line names the session.
+fn quit(chat: &mut Chat) -> Res<String> {
+    chat.keys(b"\x04")?;
+    let code = chat.exit()?;
+    let text = chat.text();
+    assert_eq!(code, Some(0), "a quit is a success:\n{text}");
+    Ok(text)
+}
+
+#[test]
+fn shift_tab_cycles_ask_edits_plan_and_never_enters_all_and_mode_all_needs_the_flag() -> Res<()> {
+    let dir = Tmp::new("mode-cycle")?;
+    let (_runtime, server) = fake(vec![Reply::text("never")])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    chat.until("the rule says mode ask", |text| mode_on_rule(text, "ask"))?;
+    // Four presses: ask, edits, plan, ask, edits: the cycle has three steps and `all` is not one of them.
+    for word in ["edits", "plan", "ask", "edits"] {
+        chat.keys(BACK_TAB)?;
+        chat.until(&format!("the rule says mode {word}"), |text| {
+            mode_on_rule(text, word)
+        })?;
+    }
+    chat.keys(b"/mode all\r")?;
+    chat.until("the refusal, by name", |text| {
+        text.contains("mode_all_withheld")
+    })?;
+    assert!(
+        mode_on_rule(&chat.text(), "edits"),
+        "the refused switch left the mode as it was:\n{}",
+        chat.text()
+    );
+    chat.keys(b"/mode plan\r")?;
+    chat.until("the rule says mode plan", |text| mode_on_rule(text, "plan"))?;
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|request| !request.path.ends_with("/chat/completions")),
+        "no chat request: a mode is the chat's own"
+    );
+    quit(&mut chat)?;
+    Ok(())
+}
+
+#[test]
+fn plan_mode_answers_a_write_with_a_refusal_the_model_reads_and_asks_nobody() -> Res<()> {
+    let dir = Tmp::new("mode-plan")?;
+    let (_runtime, server) = fake(vec![
+        Reply::tool_call(ToolCallReply::new(
+            "c1",
+            "write",
+            r#"{"path":"note.txt","content":"hi\n"}"#,
+        )),
+        Reply::text("I would write note.txt."),
+    ])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    for word in ["edits", "plan"] {
+        chat.keys(BACK_TAB)?;
+        chat.until(&format!("the rule says mode {word}"), |text| {
+            mode_on_rule(text, word)
+        })?;
+    }
+    chat.keys(b"write a note\r")?;
+    chat.expect("I would write note.txt.")?;
+    let text = chat.text();
+    assert!(
+        text.contains("⊘ write note.txt  plan mode") && !text.contains("y allow once"),
+        "the call's row says plan mode and no card asked:\n{text}"
+    );
+    assert!(
+        !dir.0.join("work").join("note.txt").exists(),
+        "the write did not run"
+    );
+    let bodies: Vec<String> = server
+        .requests()
+        .iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .map(|request| request.body.clone())
+        .collect();
+    assert_eq!(bodies.len(), 2, "the call's answer went back as a request");
+    assert!(
+        bodies
+            .get(1)
+            .is_some_and(|body| body.contains("plan_mode: the chat is in plan mode")),
+        "the model was told, by name: {bodies:?}"
+    );
+    let left = quit(&mut chat)?;
+    drop(chat);
+    assert!(
+        journals(&dir.0.join("state"))?.contains(r#"{"mode":{"mode":"plan"}}"#),
+        "the switch is a journal entry"
+    );
+    // Reopened, the transcript shows the refused call as it was and the session is in plan mode.
+    let mut chat = reopened_with(&server, &dir.0, &left, &[])?;
+    chat.until("the refused call and the mode, read back", |text| {
+        text.contains("⊘ write note.txt  plan mode") && mode_on_rule(text, "plan")
+    })?;
+    quit(&mut chat)?;
+    Ok(())
+}
+
+/// Opens the session `text`'s last line names, with `more` flags, and returns the chat once its opening is on screen.
+fn reopened_with(server: &FakeServer, dir: &Path, text: &str, more: &[&str]) -> Res<Chat> {
+    let id = session_named(text)?;
+    let mut flags = vec!["--session", id.as_str()];
+    flags.extend_from_slice(more);
+    let mut chat = Chat::start_with(
+        &server.url(),
+        dir,
+        &Start {
+            more: &flags,
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    Ok(chat)
+}
+
+#[test]
+fn a_session_comes_back_in_the_mode_it_was_left_in_and_all_comes_back_as_ask_unless_allowed_again()
+-> Res<()> {
+    let dir = Tmp::new("mode-reopen")?;
+    let (_runtime, server) = fake(vec![Reply::text("never")])?;
+    // A session left in plan mode.
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    for word in ["edits", "plan"] {
+        chat.keys(BACK_TAB)?;
+        chat.until(&format!("the rule says mode {word}"), |text| {
+            mode_on_rule(text, word)
+        })?;
+    }
+    let left = quit(&mut chat)?;
+    drop(chat);
+    let mut chat = reopened_with(&server, &dir.0, &left, &[])?;
+    chat.until("the reopened session in plan mode", |text| {
+        mode_on_rule(text, "plan")
+    })?;
+    // From here a session left in `all`, which only a chat started with the flag can put it in.
+    quit(&mut chat)?;
+    drop(chat);
+    let mut chat = reopened_with(&server, &dir.0, &left, &["--allow-all"])?;
+    chat.keys(b"/mode all\r")?;
+    chat.until("the rule says mode all", |text| mode_on_rule(text, "all"))?;
+    let left = quit(&mut chat)?;
+    drop(chat);
+    // Reopened with the flag again: still `all`, no row about it.
+    let mut chat = reopened_with(&server, &dir.0, &left, &["--allow-all"])?;
+    chat.until("the reopened session in mode all", |text| {
+        mode_on_rule(text, "all")
+    })?;
+    assert!(
+        !chat.text().contains("mode_downgraded"),
+        "a chat that allows all keeps it:\n{}",
+        chat.text()
+    );
+    quit(&mut chat)?;
+    drop(chat);
+    // Without the flag: `ask`, and a row that says why.
+    let mut chat = reopened_with(&server, &dir.0, &left, &[])?;
+    chat.until("the downgrade row and mode ask", |text| {
+        text.contains("mode_downgraded") && mode_on_rule(text, "ask")
+    })?;
+    quit(&mut chat)?;
+    drop(chat);
+    // The downgrade is not a switch, and no call was judged in that chat: the journal still says `all`, so the flag
+    // brings it back, with the row that says it was restored.
+    let mut chat = reopened_with(&server, &dir.0, &left, &["--allow-all"])?;
+    chat.until("the session in all again, with the restore row", |text| {
+        mode_on_rule(text, "all") && text.contains("mode_restored")
+    })?;
+    // A switch is written at once: `ask` chosen and the chat quit straight after is what the next chat finds.
+    chat.keys(b"/mode ask\r")?;
+    chat.until("the rule says mode ask", |text| mode_on_rule(text, "ask"))?;
+    quit(&mut chat)?;
+    drop(chat);
+    let mut chat = reopened_with(&server, &dir.0, &left, &["--allow-all"])?;
+    chat.until("the session in ask, as the switch left it", |text| {
+        mode_on_rule(text, "ask")
+    })?;
+    assert!(
+        !chat.text().contains("mode_downgraded") && !chat.text().contains("mode_restored"),
+        "ask is the mode every session starts in: nothing to say:\n{}",
+        chat.text()
+    );
+    quit(&mut chat)?;
+    Ok(())
+}
+
+/// How many journals of the chat's state directory hold a record of mode `plan`.
+fn journals_recording_plan(dir: &Path) -> Res<usize> {
+    let mut recorded = 0;
+    for session in fs::read_dir(dir.join("state").join("sessions"))? {
+        let journal = session?.path().join("journal.jsonl");
+        if journal.is_file() && fs::read_to_string(journal)?.contains(r#"{"mode":{"mode":"plan"}}"#)
+        {
+            recorded += 1;
+        }
+    }
+    Ok(recorded)
+}
+
+#[test]
+fn a_switch_is_in_the_journal_before_the_chat_goes_on_and_a_new_session_records_it_before_its_first_call()
+-> Res<()> {
+    let dir = Tmp::new("mode-new")?;
+    fs::create_dir_all(dir.0.join("work"))?;
+    fs::write(dir.0.join("work").join("a.txt"), "alpha\n")?;
+    let (_runtime, server) = fake(vec![
+        Reply::text("First."),
+        Reply::tool_call(ToolCallReply::new("c1", "read", r#"{"path":"a.txt"}"#)),
+        Reply::text("Read it."),
+    ])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    // The session has to have a turn to be listed; the mode is the chat's, so the new session is in plan too.
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    for word in ["edits", "plan"] {
+        chat.keys(BACK_TAB)?;
+        chat.until(&format!("the rule says mode {word}"), |text| {
+            mode_on_rule(text, word)
+        })?;
+    }
+    chat.keys(b"/new\r")?;
+    chat.until("the new session, still in plan", |text| {
+        mode_on_rule(text, "plan")
+            && !text
+                .lines()
+                .rev()
+                .take(6)
+                .any(|line| line.contains("› one"))
+    })?;
+    // `/new` waits for the session to be free, so the switch is in the first session's journal by now: nothing was
+    // written when the chat was left, and the new session has had no call.
+    assert_eq!(
+        journals_recording_plan(&dir.0)?,
+        1,
+        "the session left by /new records plan from the switch, and the new one nothing yet"
+    );
+    chat.keys(b"two\r")?;
+    chat.expect("Read it.")?;
+    quit(&mut chat)?;
+    assert_eq!(
+        journals_recording_plan(&dir.0)?,
+        2,
+        "the new session recorded plan before its first call was judged"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_deny_rule_refuses_a_call_by_name_and_an_allow_rule_runs_one_without_asking() -> Res<()> {
+    let dir = Tmp::new("mode-rules")?;
+    fs::create_dir_all(dir.0.join("work"))?;
+    fs::write(dir.0.join("work").join("a.txt"), "alpha\n")?;
+    let config = dir.0.join("rules.json");
+    fs::write(
+        &config,
+        r#"{"permissions": {"allow": ["shell(echo ran *)"], "deny": ["write", "shell(rm *)"]}}"#,
+    )?;
+    let config = config
+        .to_str()
+        .ok_or("a path that is not UTF-8")?
+        .to_owned();
+    let (_runtime, server) = fake(vec![
+        Reply::tool_call(ToolCallReply::new(
+            "c1",
+            "write",
+            r#"{"path":"note.txt","content":"hi\n"}"#,
+        )),
+        Reply::tool_call(ToolCallReply::new(
+            "c2",
+            "shell",
+            r#"{"command":"echo ran by rule"}"#,
+        )),
+        Reply::text("Done with the rules."),
+    ])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--config", &config],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.keys(b"try both\r")?;
+    chat.expect("Done with the rules.")?;
+    let text = chat.text();
+    assert!(
+        text.contains("⊘ write note.txt  denied by rule") && !text.contains("y allow once"),
+        "the denied call says so and nobody was asked:\n{text}"
+    );
+    assert!(
+        !dir.0.join("work").join("note.txt").exists(),
+        "the denied write did not run"
+    );
+    let bodies: Vec<String> = server
+        .requests()
+        .iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .map(|request| request.body.clone())
+        .collect();
+    assert!(
+        bodies.get(1).is_some_and(
+            |body| body.contains("denied_by_rule") && body.contains(r#"rule \"write\""#)
+        ),
+        "the model was told which rule: {bodies:?}"
+    );
+    assert!(
+        bodies
+            .get(2)
+            .is_some_and(|body| body.contains("ran by rule")),
+        "the allowed command ran and its output went back: {bodies:?}"
+    );
+    quit(&mut chat)?;
+    Ok(())
+}
+
+/// Whether some line of `text` holds every one of `parts`: a call's row says its tool and why it was refused on one line.
+fn a_line_with(text: &str, parts: &[&str]) -> bool {
+    text.lines()
+        .any(|line| parts.iter().all(|part| line.contains(part)))
+}
+
+#[test]
+fn an_mcp_call_is_refused_in_plan_mode_asks_in_edits_and_runs_unasked_in_all() -> Res<()> {
+    let dir = Tmp::new("mode-mcp")?;
+    let config = mcp_config(&dir.0, &[("fake", &[])])?;
+    let (_runtime, server) = fake(vec![
+        Reply::tool_call(ToolCallReply::new("c1", "mcp__fake__echo", r#"{"x":1}"#)),
+        Reply::text("Planned."),
+        Reply::tool_call(ToolCallReply::new("c2", "mcp__fake__echo", r#"{"x":2}"#)),
+        Reply::text("Asked."),
+        Reply::tool_call(ToolCallReply::new("c3", "mcp__fake__echo", r#"{"x":3}"#)),
+        Reply::text("Unasked."),
+    ])?;
+    let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &["--allow-all"], &[])?;
+    chat.expect("send")?;
+    // Plan mode: what a server does with a call is out of tongs's sight, so the call counts as more than a read, is
+    // refused by name before anyone is asked, and never reaches the server.
+    for word in ["edits", "plan"] {
+        chat.keys(BACK_TAB)?;
+        chat.until(&format!("the rule says mode {word}"), |text| {
+            mode_on_rule(text, word)
+        })?;
+    }
+    chat.keys(b"one\r")?;
+    chat.expect("Planned.")?;
+    let text = chat.text();
+    assert!(
+        a_line_with(&text, &["⊘", "mcp__fake__echo", "plan mode"])
+            && !text.contains("y allow once"),
+        "the call's row says plan mode and no card asked:\n{text}"
+    );
+    assert_eq!(
+        logged_calls(&dir.0, "fake", "echo"),
+        0,
+        "a refused call never reached the server"
+    );
+    assert!(
+        bodies(&server)
+            .get(1)
+            .is_some_and(|body| body.contains("plan_mode: the chat is in plan mode")),
+        "the model was told, by name"
+    );
+    // Edits: a server's tool is no file write, so the card is on screen and nothing reached the server before the answer.
+    for word in ["ask", "edits"] {
+        chat.keys(BACK_TAB)?;
+        chat.until(&format!("the rule says mode {word}"), |text| {
+            mode_on_rule(text, word)
+        })?;
+    }
+    chat.keys(b"two\r")?;
+    chat.expect("y allow once")?;
+    assert_eq!(logged_calls(&dir.0, "fake", "echo"), 0, "asked first");
+    answer(&mut chat, b"y")?;
+    chat.expect("Asked.")?;
+    assert_eq!(logged_calls(&dir.0, "fake", "echo"), 1, "then it ran");
+    // All (named, with the flag): nothing asks, and the call runs.
+    chat.keys(b"/mode all\r")?;
+    chat.until("the rule says mode all", |text| mode_on_rule(text, "all"))?;
+    let cards = chat.text().matches("y allow once").count();
+    chat.keys(b"three\r")?;
+    chat.expect("Unasked.")?;
+    assert_eq!(
+        chat.text().matches("y allow once").count(),
+        cards,
+        "no card for the third call:\n{}",
+        chat.text()
+    );
+    assert_eq!(logged_calls(&dir.0, "fake", "echo"), 2, "and it ran");
+    let left = quit(&mut chat)?;
+    drop(chat);
+    // Reopened without the flag, the session carries what main's reopen carries (its MCP tools stand against this chat's
+    // servers) and what modes add (the mode it was left in, `all`, which this chat does not allow): the refused call's row
+    // reads as it did, the downgrade is said, and nothing about a tool that is not here is.
+    let id = session_named(&left)?;
+    let mut chat = chat_with_mcp(
+        &server.url(),
+        &dir.0,
+        &config,
+        &["--session", id.as_str()],
+        &[],
+    )?;
+    chat.expect("send")?;
+    chat.until("the downgrade row, the refused call and mode ask", |text| {
+        text.contains("mode_downgraded")
+            && mode_on_rule(text, "ask")
+            && a_line_with(text, &["⊘", "mcp__fake__echo", "plan mode"])
+    })?;
+    for row in [
+        "mcp_tools_unavailable",
+        "mcp_tool_changed",
+        "mcp_tools_not_in_session",
+        "mcp_start_failed",
+    ] {
+        assert!(
+            !chat.text().contains(row),
+            "the server and its tools are as the session left them, so no {row} row:\n{}",
+            chat.text()
+        );
+    }
+    quit(&mut chat)?;
+    Ok(())
+}
+
+#[test]
+fn an_mcp_tool_rule_by_name_allows_it_unasked_a_deny_rule_refuses_it_and_plan_mode_is_above_the_allow()
+-> Res<()> {
+    let dir = Tmp::new("mode-mcp-rules")?;
+    let config = mcp_config(&dir.0, &[("fake", &[])])?;
+    let mut doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(&config)?)?;
+    doc["permissions"] =
+        serde_json::json!({"allow": ["mcp__fake__echo"], "deny": ["mcp__fake__fail"]});
+    fs::write(&config, doc.to_string())?;
+    let (_runtime, server) = fake(vec![
+        Reply::tool_call(ToolCallReply::new("c1", "mcp__fake__echo", r#"{"x":1}"#)),
+        Reply::tool_call(ToolCallReply::new("c2", "mcp__fake__fail", "{}")),
+        Reply::text("Ruled."),
+        Reply::tool_call(ToolCallReply::new("c3", "mcp__fake__echo", r#"{"x":3}"#)),
+        Reply::text("Planned again."),
+    ])?;
+    let mut chat = chat_with_mcp(&server.url(), &dir.0, &config, &[], &[])?;
+    chat.expect("send")?;
+    chat.keys(b"go\r")?;
+    chat.expect("Ruled.")?;
+    let text = chat.text();
+    assert!(
+        !text.contains("y allow once"),
+        "no card for either call:\n{text}"
+    );
+    assert!(
+        a_line_with(&text, &["✓", "mcp__fake__echo"]),
+        "the allowed call ran, with no question:\n{text}"
+    );
+    assert!(
+        a_line_with(&text, &["⊘", "mcp__fake__fail", "denied by rule"]),
+        "the denied call says so:\n{text}"
+    );
+    assert_eq!(
+        logged_calls(&dir.0, "fake", "echo"),
+        1,
+        "the allowed call ran"
+    );
+    assert_eq!(
+        logged_calls(&dir.0, "fake", "fail"),
+        0,
+        "the denied call never reached the server"
+    );
+    assert!(
+        bodies(&server)
+            .get(2)
+            .is_some_and(|body| body.contains("denied_by_rule")
+                && body.contains(r#"rule \"mcp__fake__fail\""#)),
+        "the model was told which rule"
+    );
+    // Plan mode is above an allow rule: the same tool, allowed by name, is refused.
+    for word in ["edits", "plan"] {
+        chat.keys(BACK_TAB)?;
+        chat.until(&format!("the rule says mode {word}"), |text| {
+            mode_on_rule(text, word)
+        })?;
+    }
+    chat.keys(b"again\r")?;
+    chat.expect("Planned again.")?;
+    assert!(
+        a_line_with(&chat.text(), &["⊘", "mcp__fake__echo", "plan mode"]),
+        "the allowed tool is refused in plan mode:\n{}",
+        chat.text()
+    );
+    assert_eq!(
+        logged_calls(&dir.0, "fake", "echo"),
+        1,
+        "the second call never reached the server"
+    );
+    quit(&mut chat)?;
     Ok(())
 }

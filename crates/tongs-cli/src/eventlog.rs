@@ -12,7 +12,7 @@ use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, RunStart, Wait};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::outcome::Usage;
 use tongs_core::run::Price;
-use tongs_core::tools::{Allowance, Effect, Millis};
+use tongs_core::tools::{Allowance, ApprovalRequest, Effect, Guard, Millis};
 use tongs_core::units::Tokens;
 
 use crate::lines;
@@ -170,6 +170,8 @@ fn allowance_json(allowance: &Allowance) -> Value {
         Allowance::Once => json!({"kind": "once"}),
         Allowance::Granted => json!({"kind": "granted"}),
         Allowance::Always(key) => json!({"kind": "always", "key": key.to_string()}),
+        Allowance::ByRule(rule) => json!({"kind": "by_rule", "rule": rule}),
+        Allowance::ByMode(mode) => json!({"kind": "by_mode", "mode": mode.word()}),
     }
 }
 
@@ -317,6 +319,20 @@ fn compacted_json(
     json!({"event": name, "entry": entry.to_string(), "summarized": summarized, "kept": kept.name(), "usage": value_of(usage)})
 }
 
+/// The JSON of a question the approver was asked: the call, the tool and its arguments, what the effects would be, what
+/// "always" would cover, and the protected path that made it ask (`guard`), when one did.
+fn requested_json(name: &str, call: &CallId, request: &ApprovalRequest) -> Value {
+    json!({
+        "event": name,
+        "call": call.as_str(),
+        "tool": request.tool().as_str(),
+        "arguments": request.arguments(),
+        "effects": effects_json(request.effects()),
+        "always": request.always_key().to_string(),
+        "guard": request.guard().map(Guard::words),
+    })
+}
+
 /// The JSON of an event.
 pub(crate) fn json(event: &Event) -> Value {
     let name = kind(event);
@@ -374,14 +390,7 @@ pub(crate) fn json(event: &Event) -> Value {
             "tool": tool.as_str(),
             "effects": effects_json(effects),
         }),
-        Event::ApprovalRequested { call, request } => json!({
-            "event": name,
-            "call": call.as_str(),
-            "tool": request.tool().as_str(),
-            "arguments": request.arguments(),
-            "effects": effects_json(request.effects()),
-            "always": request.always_key().to_string(),
-        }),
+        Event::ApprovalRequested { call, request } => requested_json(name, call, request),
         Event::ApprovalDecided { call, answer } => {
             json!({"event": name, "call": call.as_str(), "answer": answer_json(answer)})
         }

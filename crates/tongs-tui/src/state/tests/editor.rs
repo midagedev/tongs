@@ -25,6 +25,7 @@ fn card_event() -> UiEvent {
             folder: None,
         },
         always: Some("this exact command".to_owned()),
+        guard: None,
     }
 }
 
@@ -369,6 +370,8 @@ fn notices(effects: &[Effect]) -> Vec<Notice> {
             | Effect::Compact
             | Effect::Copy { .. }
             | Effect::OpenEditor { .. }
+            | Effect::CycleMode
+            | Effect::SetMode { .. }
             | Effect::Redraw
             | Effect::Quit => None,
         })
@@ -468,6 +471,7 @@ fn a_card_rings_once_while_the_person_is_away_and_again_after_a_turn_end_or_rega
             folder: None,
         },
         always: None,
+        guard: None,
     };
     let mut s = running();
     reduce(&mut s, Msg::Focus { focused: false });

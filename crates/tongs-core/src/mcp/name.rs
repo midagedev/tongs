@@ -9,7 +9,7 @@ use super::text::ListedText;
 use crate::tools::ToolName;
 
 /// What every registered MCP tool's name begins with: `mcp__<server>__<tool>`.
-const PREFIX: &str = "mcp__";
+pub const PREFIX: &str = "mcp__";
 
 /// The longest server name: `mcp__<server>__<tool>` must still leave room for a tool's name inside the 64 bytes a tool
 /// name may have.

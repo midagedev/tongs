@@ -122,6 +122,9 @@ pub(crate) enum Failure {
         error: WorkFolderError,
         asker: Asker,
     },
+    /// A place the tools are kept out of (the config file, the state directory) might lie inside the work folder and
+    /// cannot be placed there, so the chat cannot promise to ask before a write to it.
+    Protect(WorkFolderError),
     /// The built-in tools could not be made.
     Tools(ToolError),
     /// A server of the config file has a name the core's MCP client refuses: the file's rule and the client's are the
@@ -260,6 +263,15 @@ fn work_refusal(error: &WorkFolderError, asker: Asker) -> String {
     }
 }
 
+/// The `protected_path` refusal: a place tongs keeps the tools out of cannot be placed in the work folder. The core's text
+/// can hold a path, so it is written inert.
+fn protect_refusal(error: &WorkFolderError) -> String {
+    format!(
+        "protected_path: the config file or the state directory cannot be placed in the work folder, so tongs cannot ask before a tool writes to it: {} — name them with --config and --state-dir by a plain path, or start the chat with --work on a folder that does not hold them",
+        inert(&error.to_string())
+    )
+}
+
 /// `text`, a refusal `<name>: <rest>`, with `flag ` put before `rest`: the core's errors name the value, not the flag.
 fn with_flag(text: &str, flag: &str) -> String {
     match text.split_once(": ") {
@@ -350,6 +362,7 @@ impl Failure {
             | Self::Theme { .. }
             | Self::SessionId(_)
             | Self::Work { .. }
+            | Self::Protect(_)
             | Self::NoSessionToContinue { .. }
             | Self::OtherFolder { .. }
             | Self::FolderNotRecorded { .. }
@@ -606,6 +619,7 @@ impl fmt::Display for Failure {
                 asker.way_out()
             ),
             Self::Work { error, asker } => f.write_str(&inert(&work_refusal(error, *asker))),
+            Self::Protect(error) => f.write_str(&protect_refusal(error)),
             Self::Tools(error) => write!(f, "internal: the built-in tools could not be made: {error} — this is a defect in tongs; report it"),
             Self::McpName(error) => mcp_name(f, error),
             Self::NotATerminal => f.write_str(

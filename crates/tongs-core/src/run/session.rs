@@ -20,13 +20,16 @@ use super::turn::{self, Ctx};
 use crate::clock::Clock;
 use crate::compaction::{self, NoCut};
 use crate::engine::{CancellationToken, Engine, EngineId};
-use crate::entry::{Entry, EntryBody, HeadEntry, HeadName, HeaderEntry, Kind};
+use crate::entry::{
+    Entry, EntryBody, HeadEntry, HeadName, HeaderEntry, Kind, PolicyEntry, PolicyEvent,
+};
 use crate::events::{Channel, Event, EventStream, Refusal, RunStart};
 use crate::facts::{EngineFacts, Facts};
 use crate::ids::{EntryId, Ids, SessionId};
 use crate::journal::{Journal, JournalError, Repair};
 use crate::projection::{Projection, ProjectionError};
 use crate::store::{Durability, FactStore, Store};
+use crate::tools::{ApprovalMode, Recorded, recorded_mode};
 use crate::tree::{Tree, TreeView};
 use crate::units::{Bytes, Tokens};
 use crate::wire::{RequestFields, Temperature};
@@ -72,6 +75,10 @@ pub(crate) struct State {
     pub(crate) fields: RequestFields,
     /// The tools the session lists.
     pub(crate) tools: SessionTools,
+    /// What the journal records of the mode the session was left in: kept here so a call's record of its mode is a
+    /// comparison, not a scan of the tree. Read from the tree when the state is made or rebuilt, set when a mode is
+    /// written.
+    pub(crate) recorded: Recorded,
 }
 
 impl State {
@@ -85,6 +92,7 @@ impl State {
     ) -> Result<Self, JournalError> {
         let projection = Projection::new(journal.tree().path())?;
         let requests = Requests::from_tree(journal.tree());
+        let recorded = recorded_mode(journal.tree());
         Ok(Self {
             journal,
             projection,
@@ -93,6 +101,7 @@ impl State {
             facts,
             fields,
             tools,
+            recorded,
         })
     }
 
@@ -118,6 +127,7 @@ impl State {
     /// the active path) and the tools' gate (whose "always" answers are the journal's).
     fn rebuild(&mut self, seats: &Seats, projection: Projection) {
         self.projection = projection;
+        self.recorded = recorded_mode(self.journal.tree());
         self.requests = Requests::from_tree(self.journal.tree());
         self.tools = SessionTools::opened(
             seats.tools.as_ref(),
@@ -146,6 +156,30 @@ impl State {
         let entry = self.journal.append(entry, Durability::Synced).await?;
         self.rebuild(seats, projection);
         Ok(entry)
+    }
+
+    /// Writes the mode a session's calls run under as a synced `policy` entry off the active head's entry, when the
+    /// journal's last record of one says another (a session that never recorded one is in `ask`): what a reopened
+    /// session is put back in.
+    pub(super) async fn record_mode(
+        &mut self,
+        seats: &Seats,
+        mode: ApprovalMode,
+    ) -> Result<(), JournalError> {
+        if self.recorded.mode() == mode {
+            return Ok(());
+        }
+        let entry = Entry {
+            id: seats.ids.entry(),
+            parent: Some(self.journal.tree().active_entry()),
+            at: seats.clock.now(),
+            body: EntryBody::Policy(PolicyEntry {
+                event: PolicyEvent::Mode { mode },
+            }),
+        };
+        self.journal.append(entry, Durability::Synced).await?;
+        self.recorded = Recorded::Was(mode);
+        Ok(())
     }
 
     /// The price of the next request on the active path, before any new input.
@@ -552,6 +586,47 @@ impl Session {
             price,
         });
         Ok(())
+    }
+
+    /// Records `mode` as the one the session was left in, as a synced `policy` entry, when the journal's last record
+    /// says another: a host calls it when the person switches mode, so a session reopened later starts in the mode it was
+    /// left in (design §7.3); the run records the mode of each call it judges itself. Writes nothing when the record
+    /// already says `mode` (a comparison with what the state keeps, no scan of the journal).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on (the run records the mode it started a call under itself);
+    /// [`SessionError::Journal`] when the store fails.
+    ///
+    /// # Cancel safety
+    ///
+    /// As [`Session::branch`]: dropped while its entry is written, the line lands whole, torn or not at all and the
+    /// session's next call repairs the journal.
+    pub async fn record_mode(&self, mode: ApprovalMode) -> Result<(), SessionError> {
+        let session = self.inner.id;
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| SessionError::Busy { session })?;
+        self.settle_interrupted(&mut state).await?;
+        state.record_mode(self.inner.seats.as_ref(), mode).await?;
+        Ok(())
+    }
+
+    /// What the session's journal records of the mode it was left in ([`Recorded::Never`] for a session that never
+    /// recorded one).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on.
+    pub fn recorded_mode(&self) -> Result<Recorded, SessionError> {
+        self.inner
+            .door
+            .read(|state| state.recorded)
+            .map_err(|Busy| SessionError::Busy {
+                session: self.inner.id,
+            })
     }
 
     /// The session's tree now, with each node's values and the resume card's facts (design §6.1); a copy, so it

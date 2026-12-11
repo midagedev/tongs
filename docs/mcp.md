@@ -52,7 +52,7 @@ names each of them (see "A reopened session").
 named row before the first prompt, `mcp_start_failed: NAME: <the client's error>` (name and way out included, as the table
 below words it). The other servers serve as usual.
 
-**What a call does.** Every MCP call asks, and the card shows the tool, the arguments as the model sent them, and the
+**What a call does.** Every MCP call asks, unless the chat's mode or a rule of the config file decides it first (`docs/permissions.md`: mode `plan` and a deny rule refuse it before anyone is asked, an allow rule or mode `all` lets it through; `edits` is about files, so a call still asks), and the card shows the tool, the arguments as the model sent them, and the
 server (`in MCP server NAME`); `a` covers that one tool of that one server for the session, whatever arguments it is given
 later, and is kept in the journal's `policy` entries, so a reopened session keeps it. The card says so in the line
 `a always allows any call of TOOL on the MCP server NAME`, which a card narrower than the line cuts at its end, so at 40
@@ -178,8 +178,10 @@ list. Two servers whose tools register under one name (server `a__b` with tool `
 the registry's own duplicate check; `tongs chat` does not stop on it: it leaves out the tool of the server that comes
 later in the config file and says so in a row (`mcp_name_clash`, see "A tool name two servers make" above).
 
-Every call asks for approval: its plan holds one effect, `Effect::Mcp { server, tool }`, which the policy always asks
-about. The approval card shows what the server will receive: the call's arguments as one compact line (the whitespace
+Every call asks for approval unless the mode or a rule decides it first: its plan holds one effect, `Effect::Mcp { server, tool }`,
+which the policy always asks about and plan mode counts as more than a read (`ApprovalGate::judge_under` decides every tool's
+call in one order, `docs/permissions.md`; the table of an MCP tool under every mode and rule is
+`an_mcp_call_is_judged_by_the_one_gate_under_every_mode_and_every_rule` in `crates/tongs-core/tests/mcp.rs`). The approval card shows what the server will receive: the call's arguments as one compact line (the whitespace
 between JSON tokens left out, nothing else changed), the server they go to, and what an "always" covers. A character
 that draws nothing or reorders the text around it (a control character, a bidirectional control, a zero-width
 character, a tag character) is written as its code point, `\u{202e}`, so a JSON escape the model wrote (`\u001b`) and a

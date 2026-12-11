@@ -631,6 +631,10 @@ fn tool_end_marks(end: &ToolEnd) -> (&'static str, Role, String) {
             ("! ", Role::Error, format!("failed: {}", clean(name)))
         }
         ToolEnd::Outcome(ToolOutcome::Rejected) => ("⊘ ", Role::Warn, "rejected".to_owned()),
+        ToolEnd::Outcome(ToolOutcome::DeniedByRule) => {
+            ("⊘ ", Role::Warn, "denied by rule".to_owned())
+        }
+        ToolEnd::Outcome(ToolOutcome::PlanMode) => ("⊘ ", Role::Cold, "plan mode".to_owned()),
         ToolEnd::Outcome(ToolOutcome::Cancelled) => ("◌ ", Role::Dim, "cancelled".to_owned()),
         ToolEnd::Outcome(ToolOutcome::Interrupted) => ("◐ ", Role::Cold, "interrupted".to_owned()),
         ToolEnd::Outcome(ToolOutcome::NotRun) => ("○ ", Role::Dim, "not run".to_owned()),

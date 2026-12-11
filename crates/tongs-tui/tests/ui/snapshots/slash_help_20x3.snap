@@ -38,6 +38,14 @@ tongs
     another one
     starts a new
     chat
+  /mode [NAME]
+    how much the
+    chat may do
+    without asking:
+    ask, edits, plan
+    or all
+    (Shift-Tab
+    cycles)
   /mcp
     the MCP servers
     of the config

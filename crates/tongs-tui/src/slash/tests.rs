@@ -33,6 +33,7 @@ fn name_of(command: &Command) -> Name {
         Command::Edit => Name::Edit,
         Command::Compact => Name::Compact,
         Command::Model(_) => Name::Model,
+        Command::Mode(_) => Name::Mode,
         Command::Mcp => Name::Mcp,
         Command::Quit => Name::Quit,
     }
@@ -367,14 +368,22 @@ fn tab_writes_out_exactly_one_name_and_only_that() {
         "one name starts with s"
     );
     // 2026-12-11: `/mcp` was added to the table, so `/m` starts two names and Tab has no one to choose; `/mo` is the
-    // one that starts `/model` alone, as `/m` did before.
+    // one that starts `/model` alone, as `/m` did before. 2026-12-11 (permission modes): `/mode` was added, so `/m` starts
+    // three names and `/mo` starts two (`model` and `mode`); `/model`, written out, is the one that still completes, to
+    // `/model ` with the space an argument follows after. FAIL-first: with `/mode` out of the table these two lines of
+    // the earlier pin come back.
     assert_eq!(
         completed("/m"),
         None,
-        "two names start with m: Tab chooses none"
+        "three names start with m: Tab chooses none"
     );
     assert_eq!(
-        completed("/mo").as_deref(),
+        completed("/mo"),
+        None,
+        "two names start with mo, `model` and `mode`: Tab chooses none"
+    );
+    assert_eq!(
+        completed("/model").as_deref(),
         Some("/model "),
         "a command that takes an argument gets the space to type it after"
     );

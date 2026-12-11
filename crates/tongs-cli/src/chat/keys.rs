@@ -21,7 +21,7 @@
 use tongs_tui::{Key, KeyCode, Keys, NodeId};
 
 /// The keys `tongs chat --help` lists.
-pub(crate) const KEYS: [(&str, &str); 15] = [
+pub(crate) const KEYS: [(&str, &str); 16] = [
     (
         "Ctrl-T",
         "the tree: arrows move, Enter goes there, Esc closes",
@@ -34,6 +34,10 @@ pub(crate) const KEYS: [(&str, &str); 15] = [
     (
         "Ctrl-O",
         "the saved sessions: arrows move, Enter resumes one in this chat's place, Esc closes",
+    ),
+    (
+        "Shift-Tab",
+        "the next mode: ask, edits, plan, ask (never all); the status line says which",
     ),
     ("y", "an approval: allow this call once"),
     (

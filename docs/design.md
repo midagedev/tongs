@@ -73,7 +73,7 @@ are never on a path, so no branch reaches one.
 | `head` | side | `name`, `to`: sets that head and makes it active |
 | `started` | side | `entry`, `call`: an effectful call is about to run (§6.2) |
 | `fact` | side | a copy of an engine fact the session used, with its source (§4.2) |
-| `policy` | side | the approval policy at session start; a granted "always" and its key; the names, never the values, of the variables `shell` gets (§7.5) |
+| `policy` | side | the approval policy at session start; a granted "always" and its key; the permission mode in force when it changed (§7.3); the names, never the values, of the variables `shell` gets (§7.5) |
 | `cache` | side | a pin, unpin, eviction, spill, restore or refusal (M3) |
 
 **The folder.** The first header (the root, `why: start`) records the work folder the session was started in, as
@@ -531,6 +531,24 @@ answered as §6.2's table says. A client's `Cancelled` outcome for a pending req
 asks. An "always" covers `always_key()`: the exact command string for `Process`, never a prefix or a pattern; the tool
 and the granted root for `Write` and `Move`; the tool and the host for `Network`. Each grant is a `policy` entry.
 
+The gate's answer is one order, written once in `ApprovalGate::judge_under`: a deny rule (the call is answered
+`denied_by_rule`), then plan mode (a call with an effect beyond `Read` is answered `plan_mode`), then a protected path
+(a write or a move that touches `.git` at any depth, the directory a root `.git` link or `gitdir:` file leads to, the
+config file in force or the state directory, or a move of a folder that holds one of the last three, asks, whatever the
+mode or an allow rule says; only mode `all` skips it), then a remembered "reject always", then an allow rule, then the
+mode (`ask`, `edits`, `plan` or `all`: which effects still ask), then an earlier "always", then the approver. Both
+refusals are a tool result, so the model reads them as its next input and the turn goes on. The mode is the host's: a
+`ModeSeat` the gates of all the host's sessions read at each call, so a switch applies from the next call and an open
+request stays a question; `all` can be chosen only on a seat built with `AllPermit::Granted`. A switch is a `policy`
+entry, `Mode { mode }`, written when it differs from the last recorded one (`Session::record_mode`, which compares with
+the state it keeps), at the switch when nothing holds the session, when the run or move that holds it ends (a chat quit meanwhile
+writes it first, and says `mode_not_recorded` where it cannot), and before the first judged call of a session that came
+on screen under another mode; a host that reopens the session it starts with puts its seat in the recorded mode
+(`all` only where it is permitted) and keeps its own mode for a session it opens later. Rules are parsed into types when
+the host builds them, a bad one is a named error with its column, an allow rule reads a command the way `sh` does (words
+split at the ASCII space, and a command with another Unicode whitespace, an invisible character or an operator never
+matches), and a deny rule over-approximates. `docs/permissions.md` is the user's view.
+
 ### 7.4 The work-folder limit and the executor seat
 
 Every path in a plan is resolved, symlinks followed, and must lie under a root the host granted; one outside is
@@ -546,7 +564,8 @@ none changes a tool's schema, so none moves the prefix.
 received. Each clause has a test, on fixed commands in a temporary directory:
 
 - **Approval belongs to the host**: the default asks for every command, showing its exact text; an allow-all approver
-  (the CLI's `--allow-all`) is recorded in the session's first `policy` entry.
+  is recorded in the session's first `policy` entry. (The chat's `--allow-all` is not that approver: it only permits the
+  mode `all`, §7.3.)
 - **`sh -c <command>`** (`cmd /C` on Windows), `cwd` under a granted root (default: the first), stdin closed, and an
   environment of exactly the variables the session's config lists, the child's own cleared first. The CLI lists `PATH`,
   `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` (on Windows `PATH`, `PATHEXT`, `SYSTEMROOT`, `COMSPEC`, `TEMP`,
@@ -648,7 +667,7 @@ no global state, reads no environment variable and takes every path from the hos
 |---|---|---|
 | `tongs run --endpoint URL [--model M] [--reuse MODEL] [--exclusive] (--script FILE \| PROMPT)` | one session; one line a model turn | M0 |
 | `tongs probe --endpoint URL [--model M] [--reuse]` | the EngineId and each fact with its source; `--reuse` sends a base, its exact repeat and extensions that diverge at set depths, counted with `render_probe` where served | M1 |
-| `tongs chat [--session ID]`; `tongs sessions (list \| show ID \| tree ID)` | a chat with slash commands (built: `/help`, `/sessions`, `/tree`, `/new`, `/model`, `/quit`, in `docs/commands.md`; named here and not built: `/branch`, `/switch`, `/compact`); journals read without their lock | M1 |
+| `tongs chat [--session ID]`; `tongs sessions (list \| show ID \| tree ID)` | a chat with slash commands (built: `/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/quit`, in `docs/commands.md`; named here and not built: `/branch`, `/switch`); journals read without their lock | M1 |
 | `tongs job classify --labels A,B,X --items DIR`; `tongs acp` | a job (§10); the ACP agent on stdio | M3; M2b |
 
 - **The line** of `tongs run`, one a model turn: `turn prompt cached reread floor verdict end`, space-separated; `-` for

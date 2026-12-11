@@ -28,6 +28,8 @@ pub struct WorkPath {
     shown: String,
     /// The root that holds it, as text: what an "always" grant names.
     root_path: String,
+    /// Whether the volume of that root takes two names that differ in letter case as one.
+    case: CaseRule,
 }
 
 impl WorkPath {
@@ -78,6 +80,24 @@ impl WorkPath {
     #[must_use]
     pub fn file_name(&self) -> Option<&str> {
         self.below.last().map(String::as_str)
+    }
+
+    /// Whether a name below the root is `wanted`, by the letter-case rule of the volume that holds the root: on a volume
+    /// that ignores case `.GIT` is `.git`. On Windows volumes the short form NTFS gives a name that starts with a dot
+    /// (`GIT~1` for `.git`) is the same name too. The names are the ones the resolver left, symlinks followed, so a link
+    /// to a directory with that name is read as that name.
+    #[must_use]
+    pub fn has_name(&self, wanted: &str) -> bool {
+        self.below
+            .iter()
+            .any(|name| self.resolved.style().names(name, wanted, self.case))
+    }
+
+    /// Whether this path is `other` or lies under it, compared by component after both were resolved (symlinks followed,
+    /// no `..`) and by the letter-case rule of this path's volume.
+    #[must_use]
+    pub fn is_at_or_under(&self, other: &Self) -> bool {
+        self.resolved.is_within(&other.resolved, self.case)
     }
 }
 
@@ -276,6 +296,7 @@ fn resolve_in<P: Probe>(
         below,
         shown,
         root_path: held.canonical.render(),
+        case: held.case,
     })
 }
 
@@ -402,6 +423,109 @@ mod tests {
 
     fn posix_roots() -> Vec<Root> {
         vec![root_of("/work/proj", PathStyle::Posix, CaseRule::Sensitive)]
+    }
+
+    #[test]
+    fn a_name_is_matched_by_the_volumes_letter_case_rule_and_a_path_is_under_another_by_component()
+    {
+        let entries = [
+            ("/work", Entry::Dir),
+            ("/work/proj", Entry::Dir),
+            ("/work/proj/.git", Entry::Dir),
+            ("/work/proj/sub", Entry::Dir),
+        ];
+        let sensitive = Fake::sensitive(&entries);
+        let folded = Fake::insensitive(&entries);
+        let place = |fake: &Fake, case, text: &str| {
+            let roots = vec![root_of("/work/proj", PathStyle::Posix, case)];
+            resolve_in(fake, &roots, text).expect("inside")
+        };
+        for (fake, case, shouts, quiet) in [
+            (
+                &sensitive,
+                CaseRule::Sensitive,
+                false,
+                "a case-sensitive volume keeps `.GIT` apart",
+            ),
+            (
+                &folded,
+                CaseRule::Insensitive,
+                true,
+                "a volume that ignores case reads `.GIT` as `.git`",
+            ),
+        ] {
+            assert!(
+                place(fake, case, ".git/config").has_name(".git"),
+                "`.git` is `.git` on either volume"
+            );
+            assert_eq!(
+                place(fake, case, ".GIT/config").has_name(".git"),
+                shouts,
+                "{quiet}"
+            );
+            assert_eq!(
+                place(fake, case, "sub/.Git/x").has_name(".git"),
+                shouts,
+                "{quiet}: at depth"
+            );
+            assert!(
+                !place(fake, case, "sub/git/x").has_name(".git"),
+                "a name without the dot is another"
+            );
+            assert!(
+                !place(fake, case, "sub/a.git").has_name(".git"),
+                "a longer name is another"
+            );
+        }
+        let at = |text: &str| place(&sensitive, CaseRule::Sensitive, text);
+        assert!(at("sub/a/b").is_at_or_under(&at("sub")), "below");
+        assert!(at("sub").is_at_or_under(&at("sub")), "itself");
+        assert!(
+            !at("sub-more/a").is_at_or_under(&at("sub")),
+            "a sibling that shares the prefix"
+        );
+        assert!(
+            !at("sub").is_at_or_under(&at("sub/a")),
+            "above is not under"
+        );
+        let cased = place(&folded, CaseRule::Insensitive, "SUB/a");
+        assert!(
+            cased.is_at_or_under(&place(&folded, CaseRule::Insensitive, "sub")),
+            "under another spelling of the same name on a volume that ignores case"
+        );
+    }
+
+    #[test]
+    fn on_a_windows_style_root_the_short_name_of_dot_git_is_dot_git() {
+        let name = |names: &str| PathStyle::Windows.names(names, ".git", CaseRule::Insensitive);
+        assert!(name(".git"), "the name itself");
+        assert!(
+            name("GIT~1"),
+            "NTFS's short name reaches the same directory"
+        );
+        assert!(name("git~1"), "in any letter case");
+        // PIN(2026-12-11): this asserted `!name("GIT~2")` ("another short name"). Re-pinned by review F6 of the modes port: NTFS
+        // numbers a short name from the smallest `N` the directory does not hold, so `.git` created after another name took
+        // `GIT~1` is `GIT~2`, which reaches the same directory. Derived from Microsoft's 8.3 name generation [u: never run on
+        // Windows here]; the guard asks more (a file the person named `GIT~2` asks too), never less.
+        assert!(name("GIT~2"), "the short name where `GIT~1` was held");
+        assert!(name("git~10"), "and a longer number");
+        for other in [
+            "GIT~",
+            "GIT~x",
+            "GIT~1x",
+            "GIT~1.txt",
+            "GITX~1",
+            "~1",
+            "GIT",
+            "GI~1",
+        ] {
+            assert!(!name(other), "{other} is another name");
+        }
+        assert!(
+            !PathStyle::Posix.names("GIT~1", ".git", CaseRule::Sensitive),
+            "a POSIX name is just a name"
+        );
     }
 
     #[test]
@@ -547,6 +671,10 @@ mod tests {
             ("NUL.txt", PathFault::ReservedName),
             ("dir\\com1", PathFault::ReservedName),
             ("name.", PathFault::TrailingDotOrSpace),
+            // Review F6, 2026-12-11: the forms Windows reads as `.git` are refused here, before any `.git` comparison.
+            (".git.", PathFault::TrailingDotOrSpace),
+            (".git ", PathFault::TrailingDotOrSpace),
+            (".git::$INDEX_ALLOCATION", PathFault::AlternateStream),
             ("a<b", PathFault::InvalidChar),
             ("\\\\server", PathFault::BadShare),
             ("\\\\?\\C:\\a\\..\\b", PathFault::VerbatimDots),

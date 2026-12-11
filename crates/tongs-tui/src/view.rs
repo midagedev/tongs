@@ -23,6 +23,7 @@ use crate::buffer::Buffer;
 use crate::composer::{PROMPT_WIDTH, Position, SearchView};
 use crate::mention::forms as mention_forms;
 use crate::meter::{at_most, format_tokens, percent_warm};
+use crate::permission::{ModeShown, mode_fitting, mode_line};
 use crate::present::Frame;
 use crate::sessions::{SessionsModel, hints};
 use crate::slash::Offer;
@@ -265,13 +266,49 @@ fn editing_line(state: &State, editing: Editing, width: u16) -> Line {
     first_fitting([line, branch, turn], width)
 }
 
-/// The status rule: what is happening at the left, whole when the row holds it, and the breadcrumb in what the row
-/// has left (at most half of it and 48 cells; none under 8).
+/// The status rule: what is happening at the left, the permission mode at the right end, and between them the
+/// breadcrumb in what the row has left (at most half of it and 48 cells; none under 8).
+///
+/// **Priority on a narrow row**, stated once: the mode word comes first (it is always there when the host named a mode
+/// and the row is wide enough for the word), then the left words, which are cut to fit beside it, then the breadcrumb.
+/// One exception: while a card's question is on this row (a terminal too short for the card), the question is whole
+/// and the mode word gives way, since a person must read what they are asked. The model's name is on the hint row, not
+/// here, so the two never compete for a cell.
 fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
     let width = buf.width();
-    let left = status_left(state, width);
+    let label = match state.shown_mode {
+        ModeShown::Is(mode) => Some(mode_line(mode, width, state.palette)),
+        ModeShown::Hidden => None,
+    };
+    let label_width = label.as_ref().map_or(0, Line::width);
+    // The label needs its space before it and its rule after it, and the left words one space before the fill.
+    let reserve = if label.is_some() { label_width + 5 } else { 0 };
+    let question_here = matches!(
+        state.mode.run().map(|run| &run.activity),
+        Some(Activity::Deciding { .. })
+    ) && plan(state).approval < 3;
+    let (left, label) = if question_here {
+        // The question whole; the label in whatever it leaves, the word alone when `mode edits` does not fit.
+        let left = status_left(state, width);
+        let label = match state.shown_mode {
+            ModeShown::Is(mode) => {
+                mode_fitting(mode, right_room(left.as_ref(), width), state.palette)
+            }
+            ModeShown::Hidden => None,
+        };
+        (left, label)
+    } else {
+        let left = status_left(state, width.saturating_sub(reserve))
+            .map(|left| left.truncated(width.saturating_sub(reserve)));
+        let fits = right_room(left.as_ref(), width) >= label_width;
+        (left, label.filter(|_| fits))
+    };
+    let label_width = label.as_ref().map_or(0, Line::width);
+    let room = right_room(left.as_ref(), width).saturating_sub(label_width);
     let crumb_room = if width >= 30 && !state.tree.is_empty() {
-        (width / 2).min(48).min(right_room(left.as_ref(), width))
+        // The breadcrumb and the mode word are one piece, three cells apart.
+        let apart = if label.is_some() { 3 } else { 0 };
+        (width / 2).min(48).min(room.saturating_sub(apart))
     } else {
         0
     };
@@ -282,13 +319,22 @@ fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
                 .breadcrumb(crumb_room, state.palette, state.crumb_heat())
         })
         .filter(|crumb| !crumb.is_empty());
+    let right = match (crumb, label) {
+        (Some(mut crumb), Some(label)) => {
+            crumb.push_text(" · ", state.palette.style(Role::Faint));
+            crumb.append(&label);
+            Some(crumb)
+        }
+        (Some(only), None) | (None, Some(only)) => Some(only),
+        (None, None) => None,
+    };
     // The rule glows for a turn that is not stopping, as its run says whose turn it is.
     let glow = state
         .mode
         .run()
         .filter(|run| !run.activity.stopping() && state.motion == Motion::Full)
         .map(|run| rule_glow(run.pulse(), state.now, state.motion));
-    let line = status_rule(left.as_ref(), crumb.as_ref(), glow, width, state.palette);
+    let line = status_rule(left.as_ref(), right.as_ref(), glow, width, state.palette);
     // The rule is built to the width: nothing to cut.
     buf.put_line(0, y, &line, width);
 }

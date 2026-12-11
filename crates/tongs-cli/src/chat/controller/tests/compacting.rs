@@ -1,11 +1,14 @@
 //! `/compact` and the compaction the chat starts on its own, through the controller alone: when each starts, what it asks
 //! the runtime, how the screen and the queue behave while it runs, and what a failed one leaves.
 
+use std::sync::Arc;
+
 use super::*;
 use crate::chat::context::{Context, Policy};
 use crate::config::{CompactAt, Percent};
 use tongs_core::compaction::Kept;
 use tongs_core::events::Wait;
+use tongs_core::tools::{AllPermit, ApprovalMode, ModeSeat};
 use tongs_core::units::UnixMillis;
 
 /// A rig whose engine entry names a window of `window` tokens and says `at`.
@@ -41,6 +44,7 @@ fn compactions(rig: &mut Rig) -> Vec<(CancellationToken, Option<CoreTokens>)> {
                 | Action::Resume { .. }
                 | Action::Branch { .. }
                 | Action::Switch { .. }
+                | Action::RecordMode { .. }
                 | Action::List { .. }
                 | Action::Open { .. }
                 | Action::New
@@ -759,5 +763,129 @@ fn a_compaction_stopped_after_its_start_event_was_lost_still_says_nothing_was_ch
             "compaction_stopped: the summary request was stopped — nothing was changed; /compact asks again"
         ),
         "no `RunStarted` was ever seen, and the row is still the compaction's:\n{text}"
+    );
+}
+
+/// Shift-Tab, which the seat's cycle answers.
+fn shift_tab() -> Key {
+    Key {
+        code: KeyCode::Tab,
+        mods: Mods {
+            shift: true,
+            ctrl: false,
+            alt: false,
+        },
+    }
+}
+
+/// What the controller asked of the runtime since the last call, with every tree read answered by an empty tree until
+/// none is out: the compactions asked, and the modes the journal was asked to record, in the order they were asked.
+fn asked_of_the_runtime(rig: &mut Rig) -> (usize, Vec<ApprovalMode>) {
+    let (mut compacting, mut recorded) = (0, Vec::new());
+    loop {
+        let mut refreshes = 0;
+        for action in rig.chat.actions() {
+            match action {
+                Action::Compact { .. } => compacting += 1,
+                Action::RecordMode { mode, .. } => recorded.push(mode),
+                Action::Refresh { .. } => refreshes += 1,
+                Action::Prompt { .. }
+                | Action::Resume { .. }
+                | Action::Branch { .. }
+                | Action::Switch { .. }
+                | Action::List { .. }
+                | Action::Open { .. }
+                | Action::New
+                | Action::Files
+                | Action::ReadHistory
+                | Action::Remember { .. }
+                | Action::Edit { .. }
+                | Action::Tell(_)
+                | Action::Bytes(_) => {}
+            }
+        }
+        if refreshes == 0 {
+            return (compacting, recorded);
+        }
+        for _ in 0..refreshes {
+            rig.chat.refreshed(Ok(Refreshed::default()));
+        }
+    }
+}
+
+/// A rig that holds a seat of the permission mode, and the seat.
+fn seated(window: u64) -> (Rig, Arc<ModeSeat>) {
+    let seat = Arc::new(ModeSeat::new(AllPermit::Withheld));
+    let mut rig = windowed(window, CompactAt::DEFAULT);
+    rig.chat.modes(Arc::clone(&seat));
+    // The UI asks a chat for a mode only once it was told one, which the opening does.
+    rig.chat.open(opening(Began::New));
+    drop(rig.prompts());
+    (rig, seat)
+}
+
+#[test]
+fn a_mode_switched_while_a_compaction_runs_is_written_when_it_ends_and_never_beside_it() {
+    let (mut rig, seat) = seated(8_192);
+    slash_compact(&mut rig);
+    let (compacting, recorded) = asked_of_the_runtime(&mut rig);
+    assert_eq!(
+        (compacting, recorded.len()),
+        (1, 0),
+        "the compaction is asked for, and no mode is yet to be written"
+    );
+    rig.key(shift_tab());
+    assert_eq!(
+        seat.get(),
+        ApprovalMode::Edits,
+        "the seat takes the key at once"
+    );
+    let (compacting, recorded) = asked_of_the_runtime(&mut rig);
+    assert_eq!(
+        (compacting, recorded.len()),
+        (0, 0),
+        "the compaction holds the session, so the record is owed and not asked beside it"
+    );
+    let text = rig.draw();
+    assert!(
+        text.contains("mode edits ─") && text.contains("esc stop"),
+        "the screen shows the switch and the compaction that still runs:\n{text}"
+    );
+    written(&mut rig);
+    let (compacting, recorded) = asked_of_the_runtime(&mut rig);
+    assert_eq!(
+        (compacting, recorded),
+        (0, vec![ApprovalMode::Edits]),
+        "when the compaction has returned the mode is written, once"
+    );
+}
+
+#[test]
+fn an_automatic_compaction_goes_before_a_mode_record_owed_to_the_turn_it_followed() {
+    let (mut rig, seat) = seated(1_000);
+    rig.send("two");
+    rig.core(&delta("ok"));
+    rig.key(shift_tab());
+    assert_eq!(seat.get(), ApprovalMode::Edits);
+    let (compacting, recorded) = asked_of_the_runtime(&mut rig);
+    assert_eq!(
+        (compacting, recorded.len()),
+        (0, 0),
+        "the turn holds the session: the record is owed to its end"
+    );
+    rig.core(&turn_ended(reported(750, 0), Verdict::NoFloor, answered()));
+    rig.end(Stop::EndTurn);
+    let (compacting, recorded) = asked_of_the_runtime(&mut rig);
+    assert_eq!(
+        (compacting, recorded.len()),
+        (1, 0),
+        "the turn ended at the share: the compaction takes the session first, and the record is still owed"
+    );
+    written(&mut rig);
+    let (compacting, recorded) = asked_of_the_runtime(&mut rig);
+    assert_eq!(
+        (compacting, recorded),
+        (0, vec![ApprovalMode::Edits]),
+        "the compaction's end lets the record go, once"
     );
 }

@@ -15,6 +15,9 @@ use super::{Compose, Last, Mode, Opened, Overlay, State};
 use crate::cards::refusal_rows;
 use crate::composer::{HISTORY_LIMIT, Pushed};
 use crate::msg::{Effect, Key};
+use crate::permission::{
+    ApprovalMode, ModeShown, mode_rows, no_modes_refusal, unknown_mode_refusal,
+};
 use crate::slash::rows::{
     busy_refusal, help_rows, malformed_refusal, model_refusal, model_rows, unknown_refusal,
 };
@@ -141,6 +144,16 @@ impl State {
             }
             Command::Model(None) => self.say_model(),
             Command::Model(Some(word)) => self.refuse(&model_refusal(word.as_str(), &self.engines)),
+            Command::Mode(None) => self.say_mode(),
+            Command::Mode(Some(word)) => {
+                match (self.shown_mode, ApprovalMode::parse(word.as_str())) {
+                    (ModeShown::Hidden, _) => self.refuse(&no_modes_refusal()),
+                    (ModeShown::Is(_), Some(mode)) => {
+                        Answered::Used(vec![Effect::SetMode { mode }])
+                    }
+                    (ModeShown::Is(_), None) => self.refuse(&unknown_mode_refusal(word.as_str())),
+                }
+            }
             // How the servers stand is the host's to read now: the command asks, and the answer is drawn when it comes.
             Command::Mcp => Answered::Used(vec![Effect::ListMcp]),
             Command::Sessions => match self.sessions_ask() {
@@ -216,6 +229,19 @@ impl State {
         };
         self.put_notice(rows);
         answered
+    }
+
+    /// The `/mode` answer: the mode in force and what each mode means. A chat the host gave no modes (`--no-tools`) is a
+    /// refusal, and the line stays in the composer like every refused line.
+    fn say_mode(&mut self) -> Answered {
+        match self.shown_mode {
+            ModeShown::Is(mode) => {
+                let rows = mode_rows(mode, self.cols, self.palette);
+                self.put_notice(rows);
+                Answered::Used(Vec::new())
+            }
+            ModeShown::Hidden => self.refuse(&no_modes_refusal()),
+        }
     }
 
     /// A refusal in the refusal grammar, in the transcript beside whatever runs: it ends nothing (a refusal of the core's

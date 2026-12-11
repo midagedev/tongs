@@ -28,7 +28,7 @@ use crate::state_dir::Os;
 
 pub(crate) use command::{LINES, show};
 pub(crate) use error::Error;
-pub(crate) use file::{CompactAt, ENGINE, MCP_SERVER, McpServer, Shape, TOP};
+pub(crate) use file::{CompactAt, ENGINE, MCP_SERVER, McpServer, PERMISSIONS, Shape, TOP};
 pub(crate) use history::History;
 pub(crate) use percent::Percent;
 pub(crate) use resolve::{ENDPOINT_VAR, Flags, MOTION_WORDS, Origin, Resolved, Setting};

@@ -14,8 +14,8 @@ use tongs_core::journal::RepairedCall;
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::{Price, Stop};
 use tongs_core::tools::{
-    AllowAll, Allowance, ApprovalGate, ApprovalPolicy, ApprovalRequest, Effect, Judgment, Millis,
-    Plan,
+    AllowAll, Allowance, ApprovalGate, ApprovalMode, ApprovalPolicy, ApprovalRequest, Effect,
+    Judgment, Millis, Plan,
 };
 use tongs_core::units::{Bytes, Tokens, UnixMillis};
 use tongs_core::workfolder::{WorkFolder, WorkPath};
@@ -262,7 +262,15 @@ fn the_documented_fields_are_the_fields_a_line_has() {
         ("call_planned", &["call", "effects", "event", "tool"]),
         (
             "approval_requested",
-            &["always", "arguments", "call", "effects", "event", "tool"],
+            &[
+                "always",
+                "arguments",
+                "call",
+                "effects",
+                "event",
+                "guard",
+                "tool",
+            ],
         ),
         ("approval_decided", &["answer", "call", "event"]),
         ("call_started", &["allowance", "call", "event", "tool"]),
@@ -507,6 +515,29 @@ fn an_approval_request_carries_what_the_approver_was_handed() {
             .is_some_and(|key| key.starts_with("write:write:")),
         "{value}"
     );
+    assert!(
+        value["guard"].is_null(),
+        "an ordinary request has no guard: {value}"
+    );
+}
+
+#[test]
+fn a_request_for_a_protected_write_says_why_it_asks() {
+    let gate = ApprovalGate::new(Arc::new(AllowAll), ApprovalPolicy::default());
+    let plan = Plan::new(
+        tongs_core::tools::ToolName::new("write").unwrap(),
+        "{\"path\":\".git/config\"}",
+        vec![Effect::Write(work_path(".git/config"))],
+    );
+    let Judgment::Ask(request) = gate.judge(&plan) else {
+        panic!("a protected write asks");
+    };
+    let value = json(&Event::ApprovalRequested {
+        call: CallId::new("c1"),
+        request: Arc::new(request),
+    });
+    assert_eq!(value["guard"], "protected: .git", "{value}");
+    assert_eq!(value["always"], "", "it offers no always: {value}");
 }
 
 #[test]
@@ -551,6 +582,8 @@ fn every_answer_and_allowance_has_its_own_kind() {
         (Allowance::Once, "once"),
         (Allowance::Granted, "granted"),
         (Allowance::Always(always), "always"),
+        (Allowance::ByRule("shell(git status)".to_owned()), "by_rule"),
+        (Allowance::ByMode(ApprovalMode::Edits), "by_mode"),
     ];
     for (allowance, name) in allowances {
         let value = json(&Event::CallStarted {
@@ -560,6 +593,22 @@ fn every_answer_and_allowance_has_its_own_kind() {
         });
         assert_eq!(value["allowance"]["kind"], name, "{value}");
     }
+    // The two new kinds carry what let the call through, so a reader of the event log can see why nobody was asked.
+    let started = |allowance| {
+        json(&Event::CallStarted {
+            call: CallId::new("c1"),
+            tool: ToolName::new("write"),
+            allowance,
+        })
+    };
+    assert_eq!(
+        started(Allowance::ByRule("shell(git status)".to_owned()))["allowance"]["rule"],
+        "shell(git status)"
+    );
+    assert_eq!(
+        started(Allowance::ByMode(ApprovalMode::Edits))["allowance"]["mode"],
+        "edits"
+    );
 }
 
 #[test]

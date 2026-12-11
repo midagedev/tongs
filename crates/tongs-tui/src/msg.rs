@@ -1,6 +1,7 @@
 //! What goes into the UI's `reduce` and what comes out of it.
 
 use crate::event::{Mono, NodeId, SessionId, UiEvent};
+use crate::permission::ApprovalMode;
 use serde::{Deserialize, Serialize};
 
 /// A key, without the modifiers.
@@ -277,6 +278,16 @@ pub enum Effect {
     /// off the UI's path and answers with [`UiEvent::FilesListed`] or [`UiEvent::FilesFailed`]. At most one walk is out at
     /// a time: the UI asks again only after the answer.
     ListFiles,
+    /// The person pressed Shift-Tab: move the chat's permission mode one step of the cycle (`ask`, `edits`, `plan`,
+    /// `ask`; never into `all`). The host owns the mode and answers with [`UiEvent::ModeIs`]; the UI changes the
+    /// label it draws only when that comes.
+    CycleMode,
+    /// The person asked for this mode with `/mode NAME`. The host answers with [`UiEvent::ModeIs`], or with
+    /// [`UiEvent::ModeRefused`] when it will not (`all`, unless the chat was started to allow it).
+    SetMode {
+        /// The mode asked for.
+        mode: ApprovalMode,
+    },
     /// Leave the program.
     Quit,
     /// A recorded [`Msg::Tick`] changed what the view shows, the last frame of a movement included: draw a frame. The

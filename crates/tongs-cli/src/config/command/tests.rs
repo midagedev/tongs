@@ -27,6 +27,7 @@ const EXAMPLE: &str = r#"{
   "mcpServers": {
     "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "TOKEN_ENV": "value" } }
   },
+  "permissions": { "allow": ["read"], "deny": ["shell(rm *)"] },
   "theme": "dark",
   "reduced_motion": false
 }"#;
@@ -84,6 +85,10 @@ reduced_motion false
 reduced_motion_source -
 notify bell
 history on
+allow_rules 1
+allow.0 read
+deny_rules 1
+deny.0 shell(rm *)
 mcp_servers 1
 mcp.files.command some-mcp-server
 mcp.files.args 2
@@ -118,7 +123,7 @@ fn notify_is_the_files_word_and_the_bell_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "reduced_motion_source -\nnotify {shown_word}\nhistory on\nmcp_servers"
+                "reduced_motion_source -\nnotify {shown_word}\nhistory on\nallow_rules"
             )),
             "{text}: the line follows the motion's:\n{out}"
         );
@@ -134,7 +139,7 @@ fn history_is_the_files_word_and_on_when_the_file_says_nothing() {
     ] {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
-            out.contains(&format!("notify bell\nhistory {shown_word}\nmcp_servers")),
+            out.contains(&format!("notify bell\nhistory {shown_word}\nallow_rules")),
             "{text}: the line follows notify's:\n{out}"
         );
     }
@@ -249,6 +254,8 @@ reduced_motion false
 reduced_motion_source -
 notify bell
 history on
+allow_rules 0
+deny_rules 0
 mcp_servers 0
 "
     );
@@ -301,7 +308,18 @@ fn the_table_the_help_is_written_from_is_the_lines_the_command_writes() {
     let written: BTreeSet<String> = text
         .lines()
         .filter_map(|line| line.split_once(' '))
-        .map(|(key, _)| key.replace("files", "NAME"))
+        .map(|(key, _)| {
+            // `allow.0` and `deny.0` stand for the Nth rule of their list, as `mcp.files.…` for a server.
+            let key = key.replace("files", "NAME");
+            match key.split_once('.') {
+                Some((list @ ("allow" | "deny"), index))
+                    if index.chars().all(|c| c.is_ascii_digit()) =>
+                {
+                    format!("{list}.N")
+                }
+                Some(_) | None => key,
+            }
+        })
         .collect();
     let wanted: BTreeSet<String> = table.iter().map(|key| (*key).to_owned()).collect();
     // `config_file`'s other value, `created`, is `--init`'s; every other key is written by one of the two.

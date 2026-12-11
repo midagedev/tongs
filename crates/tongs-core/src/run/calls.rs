@@ -30,8 +30,8 @@ use crate::events::{ApprovalAnswer, CallOutcome, Event, Refusal, Wait, preview};
 use crate::ids::EntryId;
 use crate::store::Durability;
 use crate::tools::{
-    Admission, Allowance, ApprovalError, ApprovalRequest, Effect, Judgment, Prepared, ToolError,
-    Toolbox,
+    Admission, Allowance, Answer, ApprovalError, ApprovalRequest, Effect, Judgment, Prepared,
+    ToolError, Toolbox,
 };
 use crate::units::{Bytes, Millis};
 
@@ -309,10 +309,19 @@ impl Run<'_, '_> {
             tool: call.name.clone(),
             effects: prepared.plan().effects().to_vec(),
         });
-        let allowance = match toolbox.gate().judge(prepared.plan()) {
+        // The mode is read once for this call and written to the journal before the call is judged, so the journal
+        // says which mode every call ran under.
+        let mode = toolbox.gate().mode();
+        self.state.record_mode(self.ctx.seats, mode).await?;
+        let allowance = match toolbox.gate().judge_under(prepared.plan(), mode) {
             Judgment::Settled(Admission::Allowed(allowance)) => allowance,
             Judgment::Settled(Admission::Rejected { why, remembered }) => {
                 return self.rejected(call, why, remembered, repeats).await;
+            }
+            Judgment::Settled(Admission::Barred(bar)) => {
+                return self
+                    .not_planned(call, &ToolError::Barred(bar), repeats)
+                    .await;
             }
             Judgment::Ask(request) => match self.ask(&toolbox, call, request, cancel).await {
                 Asked::Allowed(allowance) => allowance,
@@ -362,11 +371,11 @@ impl Run<'_, '_> {
             since: self.ctx.seats.clock.now(),
         });
         let (asked, answer) = match toolbox.gate().ask(&request, cancel).await {
-            Ok(Admission::Allowed(allowance)) => (
+            Ok(Answer::Allowed(allowance)) => (
                 Asked::Allowed(allowance.clone()),
                 ApprovalAnswer::Allowed(allowance),
             ),
-            Ok(Admission::Rejected { why, .. }) => (
+            Ok(Answer::Rejected { why }) => (
                 Asked::Rejected(why.clone()),
                 ApprovalAnswer::Rejected { why },
             ),
@@ -577,6 +586,7 @@ impl ToolError {
             | Self::Exec(_)
             | Self::Mcp(_)
             | Self::Rejected { .. }
+            | Self::Barred(_)
             | Self::NotFound { .. }
             | Self::NotAFile { .. }
             | Self::NotADirectory { .. }
@@ -594,22 +604,6 @@ impl ToolError {
             | Self::Cancelled { .. }
             | Self::Unsupported { .. }
             | Self::WorkerLost => false,
-        }
-    }
-}
-
-/// Which effects change something beyond what a read does, and so are written ahead (design §3.3, D13).
-impl Effect {
-    /// Whether the effect is more than a read: every kind but [`Effect::Read`].
-    const fn is_beyond_reading(&self) -> bool {
-        match self {
-            Self::Read(_) => false,
-            Self::Write(_)
-            | Self::Move { .. }
-            | Self::Network { .. }
-            | Self::Process { .. }
-            | Self::Host { .. }
-            | Self::Mcp { .. } => true,
         }
     }
 }

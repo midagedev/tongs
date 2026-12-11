@@ -18,8 +18,9 @@ use tongs_core::mcp::{
     ServerState, Unspoken, connect,
 };
 use tongs_core::tools::{
-    Admission, Allowance, ApprovalGate, ApprovalPolicy, Decision, Effect, Judgment, KeyPart,
-    LocalExecutor, Scripted, ShellEnv, Tool, ToolCx, ToolError, ToolOutput,
+    Admission, Allowance, ApprovalGate, ApprovalMode, ApprovalPolicy, BUILTIN, Bar, Decision,
+    DenyAll, Effect, Judgment, KeyPart, LocalExecutor, Plan, Rules, Scripted, ShellEnv, Tool,
+    ToolCx, ToolError, ToolOutput,
 };
 use tongs_core::units::{Bytes, Millis};
 use tongs_core::workfolder::WorkFolder;
@@ -436,6 +437,176 @@ async fn every_call_asks_and_always_covers_that_one_tool() {
     assert!(
         matches!(gate.judge(&fail), Judgment::Ask(_)),
         "another tool of the same server still asks"
+    );
+}
+
+/// What the gate said of a call, as the words of the decision table below.
+fn said(judgment: Judgment) -> String {
+    match judgment {
+        Judgment::Ask(_) => "asks".to_owned(),
+        Judgment::Settled(Admission::Barred(Bar::PlanMode)) => "plan mode".to_owned(),
+        Judgment::Settled(Admission::Barred(Bar::DeniedByRule { rule })) => {
+            format!("denied by {rule}")
+        }
+        Judgment::Settled(Admission::Allowed(Allowance::ByRule(rule))) => {
+            format!("allowed by {rule}")
+        }
+        Judgment::Settled(Admission::Allowed(Allowance::ByMode(mode))) => {
+            format!("allowed by mode {}", mode.word())
+        }
+        Judgment::Settled(Admission::Allowed(Allowance::Granted)) => "granted".to_owned(),
+        other @ Judgment::Settled(_) => panic!("a verdict the table has no word for: {other:?}"),
+    }
+}
+
+/// A gate over a refusing approver (the table never asks it) holding the rules `allow` and `deny` say.
+fn gate_with(allow: &[&str], deny: &[&str]) -> ApprovalGate {
+    let texts = |list: &[&str]| {
+        list.iter()
+            .map(|text| (*text).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let rules = Rules::parse(&texts(allow), &texts(deny), &BUILTIN).expect("the rules parse");
+    ApprovalGate::new(Arc::new(DenyAll::new("no")), ApprovalPolicy::default())
+        .with_rules(Arc::new(rules))
+}
+
+/// The words the gate says of `plan` under ask, edits, plan and all, in that order.
+fn under_every_mode(gate: &ApprovalGate, plan: &Plan) -> Vec<String> {
+    [
+        ApprovalMode::Ask,
+        ApprovalMode::Edits,
+        ApprovalMode::Plan,
+        ApprovalMode::All,
+    ]
+    .into_iter()
+    .map(|mode| said(gate.judge_under(plan, mode)))
+    .collect()
+}
+
+#[tokio::test]
+async fn an_mcp_call_is_judged_by_the_one_gate_under_every_mode_and_every_rule() {
+    // The plans are the real tools' own, made as the loop makes them: nothing here writes the effect by hand, so a tool
+    // whose effect stopped counting as beyond a read (plan mode would let it through) or stopped asking (`edits` would
+    // let it through) is caught on the tool the loop calls.
+    let rig = Rig::new("modes");
+    let server = start(&rig, &[]).await;
+    let cx = rig.cx();
+    let echo = tool(&server, "echo").plan("{}", &cx).expect("plan echo");
+    let fail = tool(&server, "fail").plan("{}", &cx).expect("plan fail");
+    assert!(
+        echo.effects().iter().all(Effect::is_beyond_reading),
+        "an MCP call is more than a read: what the server does with it is out of tongs's sight"
+    );
+
+    // No rule: the person is asked in `ask` and `edits` (a server's tool is no file write), plan mode refuses it before
+    // anyone is asked, and `all` lets it through, saying it was the mode.
+    let none = gate_with(&[], &[]);
+    let table = ["asks", "asks", "plan mode", "allowed by mode all"];
+    assert_eq!(under_every_mode(&none, &echo), table);
+    assert_eq!(under_every_mode(&none, &fail), table);
+
+    // A rule for another tool or another server decides nothing here.
+    let other = gate_with(
+        &["mcp__elsewhere__*", "mcp__fake__fail"],
+        &["mcp__elsewhere__echo"],
+    );
+    assert_eq!(
+        under_every_mode(&other, &echo),
+        table,
+        "rules for other tools"
+    );
+
+    // An allow rule by name, and by server: the rule answers in `ask`, `edits` and `all`, and plan mode, which is above
+    // an allow rule, still refuses it.
+    for rule in ["mcp__fake__echo", "mcp__fake__*"] {
+        let allowing = gate_with(&[rule], &[]);
+        let by_rule = format!("allowed by {rule}");
+        assert_eq!(
+            under_every_mode(&allowing, &echo),
+            [
+                by_rule.as_str(),
+                by_rule.as_str(),
+                "plan mode",
+                by_rule.as_str()
+            ],
+            "allow {rule}"
+        );
+    }
+    let by_name = gate_with(&["mcp__fake__echo"], &[]);
+    assert_eq!(
+        under_every_mode(&by_name, &fail),
+        table,
+        "a rule for one tool allows that tool and not its server's others"
+    );
+    let by_server = gate_with(&["mcp__fake__*"], &[]);
+    assert_eq!(
+        under_every_mode(&by_server, &fail)[0],
+        "allowed by mcp__fake__*",
+        "a rule for a server allows every tool of it"
+    );
+
+    // A deny rule, by name and by server: every mode, plan and all included, and nobody is asked.
+    for rule in ["mcp__fake__echo", "mcp__fake__*"] {
+        let denying = gate_with(&[], &[rule]);
+        let denied = format!("denied by {rule}");
+        assert_eq!(
+            under_every_mode(&denying, &echo),
+            [denied.as_str(); 4],
+            "deny {rule}"
+        );
+    }
+    let deny_name = gate_with(&[], &["mcp__fake__echo"]);
+    assert_eq!(
+        under_every_mode(&deny_name, &fail),
+        table,
+        "a rule that denies one tool leaves its server's others to the mode"
+    );
+    // Both an allow and a deny rule match: the deny rule is above.
+    let both = gate_with(&["mcp__fake__*"], &["mcp__fake__echo"]);
+    assert_eq!(
+        under_every_mode(&both, &echo),
+        ["denied by mcp__fake__echo"; 4]
+    );
+    assert_eq!(
+        under_every_mode(&both, &fail),
+        [
+            "allowed by mcp__fake__*",
+            "allowed by mcp__fake__*",
+            "plan mode",
+            "allowed by mcp__fake__*"
+        ],
+        "and the allow rule still answers for the tool the deny rule does not name"
+    );
+}
+
+#[tokio::test]
+async fn an_always_for_an_mcp_tool_answers_in_ask_and_edits_and_plan_mode_still_refuses_it() {
+    let rig = Rig::new("modes-always");
+    let server = start(&rig, &[]).await;
+    let cx = rig.cx();
+    let echo = tool(&server, "echo").plan("{}", &cx).expect("plan echo");
+    let fail = tool(&server, "fail").plan("{}", &cx).expect("plan fail");
+    let approver = Arc::new(Scripted::new(vec![Ok(Decision::AllowAlways)]));
+    let gate = ApprovalGate::new(approver, ApprovalPolicy::default());
+    let cancel = CancellationToken::new();
+    assert!(
+        matches!(
+            gate.admit(&echo, &cancel).await,
+            Ok(Admission::Allowed(Allowance::Always(_)))
+        ),
+        "the person allowed echo always"
+    );
+    // The grant covers that tool of that server (a call of the same tool with other arguments), under the modes that
+    // leave the policy's question to it; plan mode is above a grant, and `all` never reaches it.
+    assert_eq!(
+        under_every_mode(&gate, &echo),
+        ["granted", "granted", "plan mode", "allowed by mode all"]
+    );
+    assert_eq!(
+        under_every_mode(&gate, &fail),
+        ["asks", "asks", "plan mode", "allowed by mode all"],
+        "another tool of the same server is not covered"
     );
 }
 

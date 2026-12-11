@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::permission::ApprovalMode;
+
 /// A point on the UI's one monotonic clock, in milliseconds. The runtime counts it from its own start; the core of the
 /// UI never reads a clock (design §11.4 names `Tick(Instant)`: `std`'s `Instant` can be neither stored in a log nor
 /// built in a test, so the UI's clock is this value).
@@ -267,6 +269,10 @@ pub enum ToolOutcome {
     },
     /// The person rejected it.
     Rejected,
+    /// A deny rule of the config refused it before anyone was asked: it never ran.
+    DeniedByRule,
+    /// The chat was in plan mode, which runs nothing that changes anything: it never ran, and nobody was asked.
+    PlanMode,
     /// It was cancelled before it finished (the turn was stopped).
     Cancelled,
     /// It was stopped part-way by something other than the person.
@@ -452,6 +458,21 @@ pub enum UiEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chosen: Option<String>,
     },
+    /// The permission mode now in force, which the status rule shows from now on: the host sends it when a session
+    /// opens, and after each change it made ([`crate::Effect::CycleMode`], [`crate::Effect::SetMode`]). A chat with
+    /// no tools never sends it, and the UI then shows no mode. Absent from a log made before modes existed.
+    ModeIs {
+        /// The mode in force.
+        mode: ApprovalMode,
+    },
+    /// The host did not change the mode, or changed one the person did not ask for: the UI says why in the refusal
+    /// grammar and ends nothing (it refuses a switch, not a turn).
+    ModeRefused {
+        /// Why.
+        reason: String,
+        /// What the person can do about it.
+        next_step: String,
+    },
     /// The editor the composer was lent to ([`crate::Effect::OpenEditor`]) is done: the composer has its text back, as
     /// the editor left it or as it was, and a card that came up meanwhile counts its arming from now, as if it had
     /// just shown (the card's arming time): a key the person pressed leaving the editor is no decision. Without
@@ -555,6 +576,11 @@ pub enum UiEvent {
         /// What an "always" answer would cover, in words (the core's always key: the exact command, the tool and a
         /// folder); `None` when the call offers no "always".
         always: Option<String>,
+        /// Why the call asks whatever the mode and the rules say, in words (`protected: .git`): the card's first row, so
+        /// the reason is read, not guessed from a colour. `None` for a call that asks by the ordinary order (and then
+        /// left out of a logged event, so a log written before the field read the same).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guard: Option<String>,
     },
     /// The turn is waiting for something. `since` is when the wait began.
     Wait {

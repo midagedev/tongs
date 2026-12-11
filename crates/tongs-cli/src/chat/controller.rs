@@ -84,6 +84,7 @@
 mod job;
 mod lending;
 
+use std::fmt::Display;
 use std::mem;
 use std::sync::Arc;
 
@@ -94,7 +95,7 @@ use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::outcome::Reused;
 use tongs_core::run::{RunEnd, RunError, SessionError, Stop as CoreStop};
 use tongs_core::store::{Recalled, StoreError};
-use tongs_core::tools::{Decision, ToolError, WorkFiles};
+use tongs_core::tools::{ApprovalMode, Decision, ModeSeat, Recorded, ToolError, WorkFiles};
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::{
     Config, Decision as UiDecision, Effect, Engine, Held, Key, KeyCode, Mono, MoveKind, Msg,
@@ -103,8 +104,8 @@ use tongs_tui::{
 };
 
 use self::job::{
-    By, Cancel, Doing, Draw, Edit, ForList, Hold, Job, Keyed, List, Move, Out, Owed, Question,
-    Reads, Request, Run, Shows, Start, Then, Unworked, Waiting, Want,
+    Behind, By, Cancel, Doing, Draw, Edit, ForList, Hold, Job, Keyed, Leaving, List, Move, Out,
+    Owed, Question, Reads, Recording, Request, Run, Shows, Start, Then, Unworked, Waiting, Want,
 };
 use self::job::{Drafted, Place, Typed, drafted};
 pub(crate) use self::lending::Written;
@@ -116,7 +117,10 @@ use super::context::Context;
 use super::editor::{CommandLine, Editor, Outcome, Passed, Word};
 use super::keys::{self, Facts, Picked, Route, TreeKey};
 use super::listing::Listing;
-use super::map::{Mapper, Now, Running, move_read_event, refusal_of};
+use super::map::{
+    Chat, Mapper, Now, Running, core_mode, mode_not_recorded, mode_refused, mode_reopened,
+    move_read_event, refusal_of, ui_mode,
+};
 use super::restore::Replay;
 use super::resume::Placement;
 use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
@@ -132,6 +136,16 @@ pub(crate) const FRAME_MS: u64 = 16;
 
 /// The reason a rejected call's `tool` entry gives the model.
 const REJECTED: &str = "the person at the terminal rejected it";
+
+/// Why a switch of the permission mode owed when the chat ends is not in the journal: a tree read was out, and a read
+/// has no grace to wait behind.
+const READ_OUT: &str =
+    "a tree read was still out when the chat ended, and the chat does not wait for a read";
+
+/// Why a switch may not be in the journal when the chat ends: the move the chat waited behind (the record, or one that
+/// held the session while the switch was made) did not end within its grace and was dropped.
+const DROPPED: &str =
+    "the move the chat waited behind did not end within its grace after the quit and was dropped";
 
 /// What the runtime must do.
 #[derive(Debug)]
@@ -170,6 +184,13 @@ pub(crate) enum Action {
         /// The head.
         head: HeadName,
         /// Fired when the chat is quit while the move is out: its grace starts then.
+        leave: CancellationToken,
+    },
+    /// Write the permission mode the person switched to into the session's journal (`Session::record_mode`).
+    RecordMode {
+        /// The mode in force now.
+        mode: ApprovalMode,
+        /// Fired when the chat is quit while the record is out: its grace starts then.
         leave: CancellationToken,
     },
     /// Read the tree and its prices again, off the loop's thread.
@@ -236,6 +257,7 @@ impl Action {
             Action::Prompt { .. } | Action::Resume { .. } | Action::Compact { .. } => true,
             Action::Branch { .. }
             | Action::Switch { .. }
+            | Action::RecordMode { .. }
             | Action::Refresh { .. }
             | Action::List { .. }
             | Action::Open { .. }
@@ -284,6 +306,17 @@ enum Begin {
     Compaction(By),
 }
 
+/// What a quit does next, by what was out on the session when it came.
+enum Quit {
+    /// A run or a move is out, and the chat ends when it returns.
+    Waits,
+    /// Nothing is out on the session: the chat leaves now, writing a switch it still owes first
+    /// ([`Controller::leave`]).
+    Leaves,
+    /// The chat ends at once: an opening has no session to write to.
+    Ends,
+}
+
 /// What becomes of an edit that waited for a tree read once it lands.
 #[derive(Clone, Copy)]
 enum Edits {
@@ -312,6 +345,15 @@ pub(crate) struct Header {
     pub(crate) engine: String,
     /// The work folder.
     pub(crate) folder: String,
+}
+
+/// Which opening a session is drawn for: the one the chat starts with, or one opened inside the running chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    /// The session the chat starts with: it is put back in the mode it was left in.
+    First,
+    /// A session chosen in the list, or made by `/new`: the chat's mode goes on.
+    Later,
 }
 
 /// What the chat opens with.
@@ -497,6 +539,9 @@ pub(crate) struct Controller {
     context: Context,
     /// Whether the prompts sent are kept in the project's history file.
     history: History,
+    /// The permission mode in force, which every session's gate reads; none for a chat with no tools, where the UI shows
+    /// no mode and a key or a command that asks for one is refused.
+    mode: Option<Arc<ModeSeat>>,
 }
 
 impl Controller {
@@ -522,6 +567,7 @@ impl Controller {
             servers: Arc::new(Servers::off(Off::NoMcp)),
             context: Context::Unknown,
             history: History::Off,
+            mode: None,
         }
     }
 
@@ -538,6 +584,12 @@ impl Controller {
             }
             History::Off => {}
         }
+    }
+
+    /// Tells the controller which seat holds the permission mode: the UI shows it from the next session's opening on,
+    /// Shift-Tab and `/mode` change it, and a reopened session's recorded mode is put in it.
+    pub(crate) fn modes(&mut self, seat: Arc<ModeSeat>) {
+        self.mode = Some(seat);
     }
 
     /// Tells the controller which MCP servers this process holds, for `/mcp`.
@@ -585,7 +637,13 @@ impl Controller {
     pub(crate) fn open(&mut self, opening: Opening) {
         self.home = opening.home;
         self.header = Some(opening.header);
-        self.enter(opening.session, opening.replay, opening.began, Mono(0));
+        self.enter(
+            opening.session,
+            opening.replay,
+            opening.began,
+            Mono(0),
+            Entry::First,
+        );
         for row in &opening.notes {
             self.show(refusal_of(&Refusal::of(row)));
         }
@@ -598,7 +656,14 @@ impl Controller {
     ///
     /// The header's tongs hold what `began` says: what the engine holds of the session, read when it was opened (never the list
     /// card's, which was read at Ctrl-O), as the resume card of this opening says it.
-    fn enter(&mut self, session: SessionId, mut replay: Replay, began: Began, at: Mono) {
+    fn enter(
+        &mut self,
+        session: SessionId,
+        mut replay: Replay,
+        began: Began,
+        at: Mono,
+        entry: Entry,
+    ) {
         // A new session holds nothing and shows no card; a reopened one shows its card and holds what it was read to.
         let (held, resumed) = match began {
             Began::New => (Held::Empty, false),
@@ -609,6 +674,7 @@ impl Controller {
         // Another session is another history: what stopped the policy in the last one says nothing of this one.
         self.context = self.context.armed();
         self.here.tools = std::mem::take(&mut replay.tools);
+        let recorded = replay.mode;
         if let Some(Header {
             model,
             engine,
@@ -623,7 +689,58 @@ impl Controller {
             });
         }
         self.play(replay, at);
+        self.mode_opened(recorded, entry);
         self.refresh(Request::plain(resumed));
+    }
+
+    /// The mode on screen for the session just drawn as open. The session the chat starts with ([`Entry::First`]) is put
+    /// back in the mode its journal says it was left in (`recorded`), and a row says so when that is not `ask`: the same
+    /// mode, except `all` in a chat that does not allow it, which is `ask` and gets its own row. A session opened later,
+    /// from the list or by `/new` ([`Entry::Later`]), goes on in the mode the chat is in: what the person chose is not
+    /// taken back by the session they open, and the session gets its record before its first judged call. The status
+    /// line is told the mode either way.
+    fn mode_opened(&mut self, recorded: Recorded, entry: Entry) {
+        let Some(seat) = self.mode.clone() else {
+            return;
+        };
+        if let (Entry::First, Recorded::Was(recorded)) = (entry, recorded)
+            && let Some(row) = mode_reopened(seat.reopen(recorded))
+        {
+            self.show(row);
+        }
+        self.show(UiEvent::ModeIs {
+            mode: ui_mode(seat.get()),
+        });
+    }
+
+    /// Shift-Tab: the next mode of the cycle, which the status line shows. The UI asks only a chat it was told a mode by.
+    fn cycle_mode(&mut self) {
+        let Some(seat) = self.mode.clone() else {
+            self.bell();
+            return;
+        };
+        let mode = seat.cycle();
+        self.show(UiEvent::ModeIs {
+            mode: ui_mode(mode),
+        });
+        self.owe_mode();
+    }
+
+    /// `/mode NAME`: the mode the person named, or a row saying why the seat did not take it.
+    fn set_mode(&mut self, mode: ApprovalMode) {
+        let Some(seat) = self.mode.clone() else {
+            self.bell();
+            return;
+        };
+        match seat.set(mode) {
+            Ok(()) => {
+                self.show(UiEvent::ModeIs {
+                    mode: ui_mode(seat.get()),
+                });
+                self.owe_mode();
+            }
+            Err(error) => self.show(mode_refused(error)),
+        }
     }
 
     /// Plays a transcript into the UI at `at` (an instant of the runtime's): its rows become scrollback, the sends and
@@ -1259,13 +1376,14 @@ impl Controller {
             Doing::Compaction(by) => Some((by, Unworked::of(&finish))),
             Doing::Turn => None,
         };
-        // A quit waited for this end: the chat ends now, and what the rows below ask starts nothing.
+        // A quit waited for this end: the chat leaves now, writing a switch it still owes first, and what the rows below ask
+        // starts nothing.
         let leaving = match cancel {
             Cancel::Leaving(exit) => {
-                self.out = Out::Ended(exit);
-                true
+                self.leave(exit);
+                Some(exit)
             }
-            Cancel::Armed(_) | Cancel::Fired => false,
+            Cancel::Armed(_) | Cancel::Fired => None,
         };
         match (finish, start) {
             // Refused before the run began (busy, a journal that cannot be read): no event says so. (The runtime
@@ -1302,18 +1420,22 @@ impl Controller {
         let own_end = matches!(shows, Shows::Run);
         match (leaving, shows) {
             // The run's end: a UI whose turn its events ended already draws nothing.
-            (true | false, Shows::Run) => self.show(UiEvent::TurnEnded { stop }),
+            (Some(_) | None, Shows::Run) => self.show(UiEvent::TurnEnded { stop }),
             // The UI shows the next one's turn: the chat ends before it is sent, and the row says so.
-            (true, Shows::Prompt(_) | Shows::Edit(_) | Shows::Compaction) => self.unsent_at_quit(),
-            (false, Shows::Prompt(text)) => self.begin(Begin::Message(text)),
-            (false, Shows::Edit(edit)) => self.edit(edit),
-            (false, Shows::Compaction) => self.begin(Begin::Compaction(By::Person)),
+            (Some(_), Shows::Prompt(_) | Shows::Edit(_) | Shows::Compaction) => {
+                self.unsent_at_quit();
+            }
+            (None, Shows::Prompt(text)) => self.begin(Begin::Message(text)),
+            (None, Shows::Edit(edit)) => self.edit(edit),
+            (None, Shows::Compaction) => self.begin(Begin::Compaction(By::Person)),
         }
-        if !leaving && own_end && doing == Doing::Turn && ended == Some(CoreStop::EndTurn) {
-            self.compact_when_due();
+        if leaving.is_none() {
+            if own_end && doing == Doing::Turn && ended == Some(CoreStop::EndTurn) {
+                self.compact_when_due();
+            }
+            self.refresh(Request::plain(false));
+            self.settle();
         }
-        self.refresh(Request::plain(false));
-        self.settle();
         self.pacer.mark_dirty();
     }
 
@@ -1330,11 +1452,15 @@ impl Controller {
             leave: _,
         } = match mem::take(&mut lanes.job) {
             Job::Move(out) => out,
-            Job::Leaving(exit) => {
+            Job::Leaving(Leaving { exit, behind }) => {
                 if let Err(error) = &result {
-                    self.show(refusal_of(&Refusal::of(error)));
+                    match behind {
+                        Behind::Move => self.show(refusal_of(&Refusal::of(error))),
+                        Behind::Record => self.show_not_recorded(error, Chat::Ends),
+                    }
                 }
-                self.out = Out::Ended(exit);
+                // A switch made since is written before the chat ends, behind the same grace.
+                self.leave(exit);
                 self.pacer.mark_dirty();
                 return;
             }
@@ -1347,18 +1473,18 @@ impl Controller {
         };
         match (result, then) {
             (Ok(()), Then::Stand) => {
-                self.here.paying = Some(owed);
+                self.here.paying = owed;
                 self.refresh(Request {
                     draws: Some(Draw { moved }),
                     card: false,
                 });
             }
             (Ok(()), Then::Send(text)) => {
-                self.here.paying = Some(owed);
+                self.here.paying = owed;
                 self.begin(Begin::Message(text));
             }
             (Ok(()), Then::Resume { from_turn }) => {
-                self.here.paying = Some(owed);
+                self.here.paying = owed;
                 let kept_tokens = match &moved {
                     Some(Moved::Branched { price, .. }) => kept(price),
                     Some(Moved::Switched { .. }) | None => None,
@@ -1368,6 +1494,12 @@ impl Controller {
                     kept_tokens,
                 });
                 self.begin(Begin::Again);
+                self.release_drawn();
+            }
+            // The mode's record moved nothing: what the terminal sent while it was out goes on.
+            (Ok(()), Then::Recorded) => self.release_drawn(),
+            (Err(error), Then::Recorded) => {
+                self.show_not_recorded(&error, Chat::GoesOn);
                 self.release_drawn();
             }
             // For an edit still to be sent the row also ends the turn the UI showed for its text.
@@ -1396,26 +1528,40 @@ impl Controller {
 
     /// The move the chat was quit behind did not return within its grace, and its future was dropped: whether it
     /// happened is not known here (the core's move is cancel safe; the next open repairs the journal and shows the
-    /// active head). A row says so, and the chat ends with the quit's exit. The runtime gives a move up only once its
-    /// token fired, and only the quit fires it, making the job [`Job::Leaving`].
+    /// active head). A row says so (for the record of a mode switch, the row that says the switch may not be in the
+    /// journal), and the chat ends with the quit's exit, with nothing more asked of that journal: a switch made since is
+    /// said, not written. The runtime gives a move up only once its token fired, and only the quit fires it, making the
+    /// job [`Job::Leaving`].
     fn move_dropped(&mut self) {
         let Out::Live(lanes) = &mut self.out else {
             return;
         };
-        let exit = match mem::take(&mut lanes.job) {
-            Job::Leaving(exit) => exit,
+        let Leaving { exit, behind } = match mem::take(&mut lanes.job) {
+            Job::Leaving(leaving) => leaving,
             job @ (Job::Idle | Job::Run(_) | Job::Edit(_) | Job::Move(_)) => {
                 lanes.job = job;
                 return;
             }
         };
-        self.show(UiEvent::Refusal {
-            reason: "dropped: the move did not end within its grace after the quit and was dropped"
-                .to_owned(),
-            next_step: "the session's next open shows which head is active".to_owned(),
-        });
-        self.out = Out::Ended(exit);
+        match behind {
+            Behind::Move => self.show(UiEvent::Refusal {
+                reason:
+                    "dropped: the move did not end within its grace after the quit and was dropped"
+                        .to_owned(),
+                next_step: "the session's next open shows which head is active".to_owned(),
+            }),
+            Behind::Record => self.show_not_recorded(&DROPPED, Chat::Ends),
+        }
+        self.end_without_writing(exit, &DROPPED);
         self.pacer.mark_dirty();
+    }
+
+    /// Says the permission mode in force is not in the session's journal, for `why`. Only a chat that has a mode (a seat)
+    /// is owed a record, so only such a chat gets the row.
+    fn show_not_recorded(&mut self, why: &dyn Display, chat: Chat) {
+        if let Some(seat) = self.mode.clone() {
+            self.show(mode_not_recorded(seat.get(), why, chat));
+        }
     }
 
     /// The tree is read again: the overlay takes the tree, and what the move does on screen is drawn, then what the
@@ -1573,7 +1719,7 @@ impl Controller {
         };
         match result {
             Ok((session, replay, began)) => {
-                self.enter(session, replay, began, self.last);
+                self.enter(session, replay, began, self.last, Entry::Later);
                 self.release(waiting);
             }
             Err(refusal) => {
@@ -1699,10 +1845,52 @@ impl Controller {
         }
     }
 
-    /// What a job's or a read's end lets go: the owed read once no job holds the session, then, once nothing is out,
-    /// the request that waited for it.
+    /// Writes the permission mode the person switched to into the session's journal, once nothing is out on the session
+    /// (a run, a move and a tree read each use its door, which is never queued): the record is a move that draws
+    /// nothing ([`Then::Recorded`]), and what the terminal sends meanwhile waits for it. With a job out the switch stays
+    /// owed to the job's end.
+    fn start_record(&mut self) {
+        if !self.free() {
+            return;
+        }
+        let Some(seat) = self.mode.clone() else {
+            return;
+        };
+        let Out::Live(lanes) = &mut self.out else {
+            return;
+        };
+        if mem::take(&mut lanes.mode) == Recording::Settled {
+            return;
+        }
+        let leave = CancellationToken::new();
+        self.actions.push(Action::RecordMode {
+            mode: seat.get(),
+            leave: leave.clone(),
+        });
+        lanes.job = Job::Move(Move {
+            then: Then::Recorded,
+            owed: None,
+            moved: None,
+            leave,
+        });
+        if matches!(lanes.hold, Hold::Nothing) {
+            lanes.hold = Hold::Drawn(Waiting::default());
+        }
+    }
+
+    /// The person switched the mode: it is owed to the session's journal, and goes there at once when nothing is out.
+    fn owe_mode(&mut self) {
+        if let Out::Live(lanes) = &mut self.out {
+            lanes.mode = Recording::Owed;
+        }
+        self.settle();
+    }
+
+    /// What a job's or a read's end lets go: the owed read once no job holds the session, the owed mode record, then,
+    /// once nothing is out, the request that waited for it.
     fn settle(&mut self) {
         self.start_owed();
+        self.start_record();
         if !self.free() {
             return;
         }
@@ -1844,7 +2032,7 @@ impl Controller {
         });
         lanes.job = Job::Move(Move {
             then,
-            owed,
+            owed: Some(owed),
             moved: None,
             leave,
         });
@@ -2160,6 +2348,8 @@ impl Controller {
                 Effect::Compact => self.compact(),
                 Effect::Resume { session } => self.resume(session),
                 Effect::Copy { text } => self.write(copy_to_clipboard(&text)),
+                Effect::CycleMode => self.cycle_mode(),
+                Effect::SetMode { mode } => self.set_mode(core_mode(mode)),
                 Effect::Bell => self.bell(),
                 Effect::Notice(notice) => {
                     self.notices.push(notice);
@@ -2275,7 +2465,7 @@ impl Controller {
             }
             // What the terminal sends waits while these are out, so no stop reaches them.
             out @ Job::Move(Move {
-                then: Then::Stand | Then::Resume { .. },
+                then: Then::Stand | Then::Resume { .. } | Then::Recorded,
                 ..
             }) => {
                 lanes.job = out;
@@ -2301,45 +2491,91 @@ impl Controller {
     /// run asked that the runtime has not taken (withdrawn), an edit waiting for the tree read, an edit's move out
     /// (and a message or an edit waiting behind a run, once the run has returned).
     fn quit(&mut self, exit: Exit) {
-        let (unsent, ends) = match &mut self.out {
+        let (unsent, then) = match &mut self.out {
             Out::Live(lanes) => match mem::take(&mut lanes.job) {
                 Job::Run(mut run) => match run.start {
                     Start::Asked => {
                         self.actions.retain(|action| !action.runs());
-                        (true, true)
+                        (true, Quit::Leaves)
                     }
                     Start::Spawned | Start::Started => {
                         run.cancel = run.cancel.leave(exit);
                         lanes.job = Job::Run(run);
-                        (false, false)
+                        (false, Quit::Waits)
                     }
                 },
                 Job::Move(out) => {
                     let sends = match &out.then {
                         Then::Send(_) => true,
-                        Then::Stand | Then::Resume { .. } => false,
+                        Then::Stand | Then::Resume { .. } | Then::Recorded => false,
                     };
                     lanes.job = out.quit(exit);
-                    (sends, false)
+                    (sends, Quit::Waits)
                 }
                 // The first reason given stands.
                 leaving @ Job::Leaving(_) => {
                     lanes.job = leaving;
-                    (false, false)
+                    (false, Quit::Waits)
                 }
-                Job::Edit(_) => (true, true),
-                Job::Idle => (false, true),
+                Job::Edit(_) => (true, Quit::Leaves),
+                Job::Idle => (false, Quit::Leaves),
             },
-            Out::Open(_) => (false, true),
+            // An opening has no lanes, so no switch is owed: it starts only with nothing out ([`Controller::free`]), and
+            // a switch owed then would have been written first ([`Controller::settle`]).
+            Out::Open(_) => (false, Quit::Ends),
             // The first reason given stands.
             Out::Ended(_) => return,
         };
         if unsent {
             self.unsent_at_quit();
         }
-        if ends {
-            self.out = Out::Ended(exit);
+        match then {
+            Quit::Waits => {}
+            Quit::Leaves => self.leave(exit),
+            Quit::Ends => self.out = Out::Ended(exit),
         }
+    }
+
+    /// The chat ends with `exit` and has no job to wait for: the run or the move it waited behind has returned, or none
+    /// was out. A switch of the permission mode still owed to the journal is written first, with a move's grace: the
+    /// record is started and the chat leaves behind it ([`Move::quit`]), ending when it returns. Where it cannot be
+    /// started because a tree read is out (a read cannot be cancelled and has no grace to wait behind, so the chat does
+    /// not wait for it) the switch is said by name and the chat ends ([`Controller::end_without_writing`]).
+    fn leave(&mut self, exit: Exit) {
+        if let Out::Live(lanes) = &mut self.out
+            && let Reads::Owed(_) = lanes.reads
+        {
+            // A read that was only owed to a job never starts: the chat reads nothing more.
+            lanes.reads = Reads::Idle;
+        }
+        self.start_record();
+        match &mut self.out {
+            Out::Live(lanes) => match mem::take(&mut lanes.job) {
+                // The record is the one move that `start_record` starts from no job.
+                Job::Move(record) => lanes.job = record.quit(exit),
+                Job::Idle | Job::Edit(_) => self.end_without_writing(exit, &READ_OUT),
+                // Called with no job out: if one is, the chat ends when it returns, as it was asked to.
+                job @ (Job::Run(_) | Job::Leaving(_)) => lanes.job = job,
+            },
+            Out::Open(_) => self.out = Out::Ended(exit),
+            // The first reason given stands.
+            Out::Ended(_) => {}
+        }
+    }
+
+    /// The chat ends with `exit` and nothing more is written to the session's journal. A switch of the permission mode
+    /// still owed is said by name (`mode_not_recorded`, for `why`): a reopen of the session may start in the mode before
+    /// it.
+    fn end_without_writing(&mut self, exit: Exit, why: &dyn Display) {
+        let owed = match &mut self.out {
+            Out::Live(lanes) => mem::take(&mut lanes.mode),
+            Out::Open(_) | Out::Ended(_) => Recording::Settled,
+        };
+        match owed {
+            Recording::Owed => self.show_not_recorded(why, Chat::Ends),
+            Recording::Settled => {}
+        }
+        self.out = Out::Ended(exit);
     }
 
     /// The row for what the UI echoed (a message, an edit, a retried request) that the quit leaves unsent: it ends

@@ -583,7 +583,8 @@ fn one_name_the_letters_start_is_named_with_its_help_and_the_tab_that_writes_it(
 #[test]
 fn tab_adds_the_space_an_argument_follows_after() {
     let mut s = opened_state(100, 24);
-    type_text(&mut s, "/mo");
+    // 2026-12-11: `/mode` shares the start of `/model`, so the name is written out in full before Tab adds the space.
+    type_text(&mut s, "/model");
     tab(&mut s);
     assert_eq!(
         s.composer.text(),
@@ -602,8 +603,9 @@ fn a_bare_slash_lists_every_name_and_tab_chooses_none_of_them() {
     let mut s = opened_state(100, 24);
     type_text(&mut s, "/");
     assert!(
-        hint_row(&s)
-            .starts_with("  /help  /sessions  /tree  /new  /edit  /compact  /model  /mcp  /quit"),
+        hint_row(&s).starts_with(
+            "  /help  /sessions  /tree  /new  /edit  /compact  /model  /mode  /mcp  /quit"
+        ),
         "every command, in the table's order: {:?}",
         hint_row(&s)
     );

@@ -92,6 +92,41 @@ fn escape_the_arrows_tab_backspace_and_letters_become_the_keys_the_ui_binds() {
 }
 
 #[test]
+fn shift_tab_becomes_tab_with_shift_whether_the_terminal_sends_back_tab_or_tab_with_the_bit() {
+    let shift = KeyModifiers::SHIFT;
+    let wanted = key(KeyCode::Tab, true, false, false);
+    becomes(
+        TermKey::BackTab,
+        shift,
+        wanted.clone(),
+        "BackTab, as a terminal without the protocol sends it",
+    );
+    becomes(
+        TermKey::BackTab,
+        KeyModifiers::NONE,
+        wanted.clone(),
+        "BackTab with no bit: the key is Shift-Tab by its name",
+    );
+    becomes(
+        TermKey::Tab,
+        shift,
+        wanted,
+        "Tab with the bit, as a terminal with the protocol sends it",
+    );
+    becomes(
+        TermKey::Tab,
+        KeyModifiers::NONE,
+        key(KeyCode::Tab, false, false, false),
+        "plain Tab stays plain",
+    );
+    assert_eq!(
+        converted(TermKey::BackTab, KeyModifiers::SUPER),
+        None,
+        "a chord with a modifier the UI has no name for is none of its keys"
+    );
+}
+
+#[test]
 fn a_key_release_is_not_a_key_and_a_press_or_a_repeat_is() {
     let event = |kind| {
         TermEvent::Key(KeyEvent {

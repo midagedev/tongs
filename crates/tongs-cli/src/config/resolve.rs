@@ -13,6 +13,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use tongs_core::tools::Rules;
 use tongs_tui::Notify;
 
 use super::error::Error;
@@ -196,11 +197,17 @@ pub(crate) struct Resolved {
     pub(crate) history: History,
     /// The servers the file lists, for the harness's MCP client; nothing on the command line changes them.
     pub(crate) mcp_servers: Vec<McpServer>,
+    /// The allow and deny rules the file lists, parsed; nothing on the command line changes them.
+    pub(crate) rules: Rules,
     /// `$TONGS_ENDPOINT` is set but not applied, because `--engine` names an engine.
     pub(crate) endpoint_var_ignored: bool,
     /// The names of the engines the file lists, in the order of their names; none when there is no file. The chat's
     /// `/model` tells the person which engines `tongs chat --engine NAME` could start.
     pub(crate) engines: Vec<String>,
+    /// Where the config file in force is, or would be (the place a person's `--config` or `$TONGS_CONFIG` or the platform
+    /// names, whether or not a file is there yet); `None` when no place could be named. The chat protects this path from
+    /// a write by a tool when it lies inside the work folder.
+    pub(crate) config_path: Option<PathBuf>,
 }
 
 /// What one source sets; [`Layer::over`] puts them in the order of the rule.
@@ -388,6 +395,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     };
     let mut layer = Layer::of_flags(flags).over(Layer::of_env(from_env, motion));
     let mut mcp_servers = Vec::new();
+    let mut rules = Rules::none();
     let mut engines = Vec::new();
     let mut engine = None;
     let mut notify = Notify::default();
@@ -409,6 +417,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
             &place.path,
         ));
         mcp_servers.clone_from(&file.mcp_servers);
+        rules.clone_from(&file.rules);
         engines = file
             .engines
             .keys()
@@ -433,8 +442,10 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         compact_at,
         history,
         mcp_servers,
+        rules,
         endpoint_var_ignored,
         engines,
+        config_path: loaded.place().map(|place| place.path.clone()),
     })
 }
 

@@ -21,7 +21,7 @@
 //! | `FirstToken`, `ApprovalDecided` | `WaitEnded` |
 //! | `TextDelta`, `ThoughtDelta` | `TextDelta`, `ReasoningDelta` |
 //! | `TurnEnded` | `Usage`, its counts and verdict each absent when the core has none; a refusal row for an answer the engine could not read (the run asks once more) |
-//! | `ApprovalRequested` | `ApprovalRequested`: the command and its folder; for `write` and `edit`, the file's diff (or why there is none); else what the effects would do; what "always" covers |
+//! | `ApprovalRequested` | `ApprovalRequested`: the command and its folder; for `write` and `edit`, the file's diff (or why there is none); else what the effects would do; what "always" covers; for a protected write, `protected: .git` (or the config or the state) as the first row |
 //! | `CallStarted` | `ToolStarted` |
 //! | `CallFinished` | `ToolFinished` with the outcome and the measured time; a call that never started gets its row first |
 //! | `Compacted` | `Compacted`: the turns summarized, the summary's tokens and the prompt it read, each absent when the engine reported none, and whether the kept turn has its answer |
@@ -30,6 +30,7 @@
 //! | `RunStarted` | nothing seen: that the run is a compaction is the controller's fact ([`Running`], from its `Doing`), given with each event, so an event lost to `Lagged` cannot lose it |
 //! | `CallStart`, `CallArgs`, `CallPlanned`, `Slip`, `RepeatBlocked`, `JournalRepaired`, `Branched`, `HeadSwitched` | nothing seen: each is shown by the event that follows it, by the restored transcript, or by the tree read after a move |
 
+use std::fmt;
 use std::path::Path;
 
 use tongs_core::compaction::Kept;
@@ -38,11 +39,14 @@ use tongs_core::events::{CallOutcome, Event, Refusal, TurnEnd, Wait};
 use tongs_core::mcp::{ShowingArguments, ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop as CoreStop;
-use tongs_core::tools::{AlwaysKey, ApprovalRequest, Effect, KeyPart};
+use tongs_core::tools::{
+    AlwaysKey, ApprovalMode, ApprovalRequest, Bar, Effect, KeyPart, ModeError, Reopened,
+};
 use tongs_core::units::Millis;
 use tongs_core::workfolder::WorkPath;
 use tongs_tui::{
-    Ask, KeptTurn, Mono, MoveKind, Stop, Tokens, ToolOutcome, UiEvent, UiVerdict, WaitKind,
+    ApprovalMode as UiMode, Ask, KeptTurn, Mono, MoveKind, Stop, Tokens, ToolOutcome, UiEvent,
+    UiVerdict, WaitKind,
 };
 
 use super::change::{self, Change, NoDiff};
@@ -489,6 +493,7 @@ fn approval(
         tool: request.tool().as_str().to_owned(),
         ask,
         always: (!key.is_empty()).then(|| always_words(key, home)),
+        guard: request.guard().map(|guard| guard.words().to_owned()),
     }
 }
 
@@ -596,9 +601,101 @@ pub(crate) fn note_of(refusal: &Refusal, otherwise: &str) -> UiEvent {
     }
 }
 
+/// The UI's mode for the core's: the two enums have the same four words, and each match is exhaustive, so a mode added
+/// to one stops the build until the other has it.
+pub(crate) const fn ui_mode(mode: ApprovalMode) -> UiMode {
+    match mode {
+        ApprovalMode::Ask => UiMode::Ask,
+        ApprovalMode::Edits => UiMode::Edits,
+        ApprovalMode::Plan => UiMode::Plan,
+        ApprovalMode::All => UiMode::All,
+    }
+}
+
+/// The core's mode for the UI's, as [`ui_mode`] is the other way.
+pub(crate) const fn core_mode(mode: UiMode) -> ApprovalMode {
+    match mode {
+        UiMode::Ask => ApprovalMode::Ask,
+        UiMode::Edits => ApprovalMode::Edits,
+        UiMode::Plan => ApprovalMode::Plan,
+        UiMode::All => ApprovalMode::All,
+    }
+}
+
+/// The row for a switch the seat refused: what was asked for and how to get it. The UI draws it as a refusal and
+/// ends nothing.
+pub(crate) fn mode_refused(error: ModeError) -> UiEvent {
+    match error {
+        ModeError::AllWithheld => UiEvent::ModeRefused {
+            reason: "mode_all_withheld: mode all is not allowed in this chat".to_owned(),
+            next_step: "start the chat with --allow-all to be able to choose it".to_owned(),
+        },
+    }
+}
+
+/// The row for the session a chat starts with when it is not in `ask` as a new session is: `Kept` is the mode its journal
+/// says it was left in, said once so a person who reopens a session finds the gate where they left it and not where
+/// they remember the chat starting; `all` is chosen at the start of a chat and never comes back by itself, so a chat that
+/// does not allow it puts the session in `ask` and says so.
+pub(crate) fn mode_reopened(reopened: Reopened) -> Option<UiEvent> {
+    match reopened {
+        Reopened::Kept(ApprovalMode::Ask) => None,
+        Reopened::Kept(mode) => Some(refusal_of(&Refusal::of(&format!(
+            "mode_restored: this session was left in mode {} and is in it again — Shift-Tab or /mode changes it",
+            mode.word()
+        )))),
+        Reopened::Downgraded { from } => Some(UiEvent::ModeRefused {
+            reason: format!(
+                "mode_downgraded: this session was left in mode {}, which this chat does not allow, so it is in mode ask",
+                from.word()
+            ),
+            next_step: "start the chat with --allow-all to go on in it".to_owned(),
+        }),
+    }
+}
+
+/// Whether the chat a row is about goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Chat {
+    /// It goes on, and the switch holds for it.
+    GoesOn,
+    /// It is ending: the row is the last thing said of the switch.
+    Ends,
+}
+
+/// The row for a switch the session's journal could not take, for `why` (the journal's refusal, or why none was asked):
+/// while the chat goes on the switch holds for it, and a session reopened from the journal may start in the mode it had
+/// before; at the chat's end only the second is left to say.
+pub(crate) fn mode_not_recorded(mode: ApprovalMode, why: &dyn fmt::Display, chat: Chat) -> UiEvent {
+    UiEvent::ModeRefused {
+        reason: format!(
+            "mode_not_recorded: the switch to mode {} could not be written to this session's journal: {why}",
+            mode.word()
+        ),
+        next_step: match chat {
+            Chat::GoesOn => "the switch holds for this chat; a reopen of this session may start in the mode it had before",
+            Chat::Ends => "the chat ended without it; a reopen of this session may start in the mode it had before",
+        }
+        .to_owned(),
+    }
+}
+
 /// The milliseconds the UI shows for a measured time.
 const fn ms(took: Millis) -> u64 {
     took.get()
+}
+
+/// The row's end for a call that failed with the error named `name`: a call the config's rules or plan mode refused
+/// never ran and asked nobody, and its row says which; every other failure is shown by its name. One owner for the live
+/// chat and a reopened session's transcript.
+pub(crate) fn failed(name: &str) -> ToolOutcome {
+    match name {
+        Bar::DENIED_BY_RULE => ToolOutcome::DeniedByRule,
+        Bar::PLAN_MODE => ToolOutcome::PlanMode,
+        other => ToolOutcome::Failed {
+            name: other.to_owned(),
+        },
+    }
 }
 
 /// A finished call: its row's end, the row opened first when the call never started (rejected, not run, failed
@@ -615,12 +712,7 @@ fn finished(call: &Call, outcome: &CallOutcome, out: &mut Vec<UiEvent>) {
         CallOutcome::Output { exit, took, .. } => {
             (ToolOutcome::Done { exit: *exit }, Some(ms(*took)))
         }
-        CallOutcome::Failed { error, took, .. } => (
-            ToolOutcome::Failed {
-                name: error.as_str().to_owned(),
-            },
-            took.map(ms),
-        ),
+        CallOutcome::Failed { error, took, .. } => (failed(error.as_str()), took.map(ms)),
         CallOutcome::Rejected { .. } => (ToolOutcome::Rejected, None),
         CallOutcome::Cancelled { took } => (ToolOutcome::Cancelled, took.map(ms)),
         CallOutcome::NotRun => (ToolOutcome::NotRun, None),

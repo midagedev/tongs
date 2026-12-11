@@ -15,7 +15,7 @@ use tongs_tui::{
     ToolOutcome, Ui, UiEvent, UiVerdict, WaitKind,
 };
 
-use super::{Mapper, Now, Reader, Running};
+use super::{Mapper, Now, Reader, Running, failed};
 use crate::chat::tests::fixtures::{
     asked, asked_file, finished, output, planned, planned_file, refusal, reported, tool, turn_ended,
 };
@@ -36,6 +36,51 @@ fn map_in(mapper: &mut Mapper, running: Running, event: &Event) -> Vec<UiEvent> 
     let mut out = Vec::new();
     mapper.map(event, running, NOW, &mut out);
     out
+}
+
+#[test]
+fn a_call_the_rules_or_plan_mode_refused_has_its_own_end_and_every_other_failure_keeps_its_name() {
+    assert_eq!(failed("denied_by_rule"), ToolOutcome::DeniedByRule);
+    assert_eq!(failed("plan_mode"), ToolOutcome::PlanMode);
+    for name in [
+        "outside_work_folder",
+        "timeout",
+        "denied",
+        "plan_mode_x",
+        "",
+    ] {
+        assert_eq!(
+            failed(name),
+            ToolOutcome::Failed { name: name.into() },
+            "{name:?} is only a failure"
+        );
+    }
+    // The live mapping reads the same name off the call's error.
+    let mut mapper = Mapper::new(None);
+    for (call, name, wanted) in [
+        ("c1", "denied_by_rule", ToolOutcome::DeniedByRule),
+        ("c2", "plan_mode", ToolOutcome::PlanMode),
+    ] {
+        map(&mut mapper, &planned(call, "rm -rf x"));
+        let ended = map(
+            &mut mapper,
+            &finished(
+                call,
+                CallOutcome::Failed {
+                    error: ErrorName::new(name).unwrap(),
+                    refusal: Refusal::of(&format!("{name}: refused — change the rule")),
+                    took: None,
+                },
+            ),
+        );
+        assert!(
+            ended.iter().any(|event| matches!(
+                event,
+                UiEvent::ToolFinished { outcome, took_ms: None, .. } if *outcome == wanted
+            )),
+            "{name}: {ended:?}"
+        );
+    }
 }
 
 #[test]
@@ -160,6 +205,7 @@ fn a_call_is_asked_started_and_finished_on_one_row_named_by_its_command() {
                 tool,
                 ask: Ask::Command { command, folder: Some(folder) },
                 always: Some(always),
+                guard: None,
             }] if tool == "shell"
                 && command == "ls"
                 && folder.ends_with(std::env::temp_dir().file_name().and_then(|name| name.to_str()).unwrap_or("?"))
@@ -722,6 +768,54 @@ fn a_new_file_is_all_added_and_a_call_the_core_would_refuse_says_why_there_is_no
                 if summary == "change src/lib.rs · no diff: old_text is not in the file"
         ),
         "no diff of a guess, and why: {card:?}"
+    );
+}
+
+#[test]
+fn a_write_into_dot_git_has_a_card_that_says_why_it_asks_and_offers_no_always() {
+    let mut mapper = Mapper::reading(None, ONE_LINE);
+    let card = map(
+        &mut mapper,
+        &asked_file(
+            "c1",
+            "write",
+            ".git/config",
+            r#"{"path":".git/config","content":"[core]\n"}"#,
+        ),
+    );
+    assert!(
+        matches!(
+            card.as_slice(),
+            [UiEvent::ApprovalRequested {
+                tool,
+                ask: Ask::Diff { path, .. },
+                always: None,
+                guard: Some(guard),
+                ..
+            }] if tool == "write" && path == ".git/config" && guard == "protected: .git"
+        ),
+        "the card shows the change and says in words why it asks, and offers no always: {card:?}"
+    );
+    let mut mapper = Mapper::reading(None, ONE_LINE);
+    let ordinary = map(
+        &mut mapper,
+        &asked_file(
+            "c2",
+            "write",
+            "notes.txt",
+            r#"{"path":"notes.txt","content":"x"}"#,
+        ),
+    );
+    assert!(
+        matches!(
+            ordinary.as_slice(),
+            [UiEvent::ApprovalRequested {
+                always: Some(_),
+                guard: None,
+                ..
+            }]
+        ),
+        "an ordinary write has its always and no reason: {ordinary:?}"
     );
 }
 

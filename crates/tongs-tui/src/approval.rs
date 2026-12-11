@@ -67,6 +67,8 @@ pub(crate) struct Approval {
     pub(crate) tool: String,
     pub(crate) ask: Ask,
     pub(crate) always: Option<String>,
+    /// Why the call asks whatever the mode and the rules say (`protected: .git`), the card's first row.
+    pub(crate) guard: Option<String>,
     /// When it showed: the status line's elapsed counter starts here, and so does the arming.
     pub(crate) since: Mono,
     /// The choice Enter takes.
@@ -89,10 +91,17 @@ impl Approval {
             tool,
             ask,
             always,
+            guard: None,
             since: now,
             selected: Decision::AllowOnce,
             arm: Arm::Arming,
         }
+    }
+
+    /// The same card with `guard`, the words that say why it asks whatever the mode and the rules say.
+    pub(crate) fn guarded(mut self, guard: Option<String>) -> Approval {
+        self.guard = guard;
+        self
     }
 
     /// The person was away from the keys (in their editor) and is back at `now`: the card counts its arming from here,
@@ -332,10 +341,25 @@ fn command_rows(text: &str, folder: Option<&str>, inner: u16, palette: Palette) 
     rows
 }
 
-/// The rows of what the call would do, all of them, a command wrapped to `inner` columns; the caller keeps as many as
-/// fit.
+/// The rows that say why the call asks whatever the mode and the rules say (`protected: .git`), wrapped to `inner`; none
+/// for an ordinary call. They are the first rows of the body, and the cut card keeps them before anything else.
+fn guard_rows(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
+    approval
+        .guard
+        .iter()
+        .flat_map(|guard| {
+            wrap_words(&clean(guard), inner)
+                .into_iter()
+                .map(|part| Line::styled(&part, palette.style(Role::Warn)))
+        })
+        .collect()
+}
+
+/// The rows of what the call would do, all of them, a command wrapped to `inner` columns, after the reason it asks when
+/// it has one; the caller keeps as many as fit.
 fn body(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
     let mut rows = Vec::new();
+    rows.extend(guard_rows(approval, inner, palette));
     match &approval.ask {
         Ask::Command { command, folder } => {
             rows.extend(command_rows(command, folder.as_deref(), inner, palette));
@@ -560,8 +584,13 @@ pub(crate) fn approval_rows(
     let first = matches!(approval.ask, Ask::Mcp { .. }) && room >= ALWAYS_FIRST_ROOM;
     let always_fits = always.is_some() && (body.len() < room || first);
     let body_room = room - usize::from(always_fits);
-    if body.len() > body_room {
-        let keep = body_room.saturating_sub(1);
+    // The reason a call asks is read before what it would change: a card with room for little keeps it, and when only it
+    // fits the count of the rows cut goes (a person who cannot see the change presses `v`, and the reason stays).
+    let guard_len = guard_rows(approval, card_inner(width), palette).len();
+    if guard_len > 0 && body_room <= guard_len {
+        body.truncate(body_room);
+    } else if body.len() > body_room {
+        let keep = body_room.saturating_sub(1).max(guard_len);
         let more = body.len() - keep;
         body.truncate(keep);
         let mut cut = Line::styled(&format!("… {more} more lines"), palette.style(Role::Dim));
@@ -605,21 +634,34 @@ pub(crate) fn approval_compact(approval: &Approval, width: u16, palette: Palette
     // The name, then the summary, each after a space, and the space before the tag: with no cell left for a name and that
     // space the row is `? ` and the tag.
     let mut tail = tag.to_owned();
-    if let Some(name_room) = room.checked_sub(1).filter(|room| *room > 0) {
-        let text = clean(&approval.tool);
-        let style = palette.style(Role::Text);
-        let name = Line::styled(&text, style);
-        if name.width() > name_room {
-            line.append(&name_within(&text, style, &approval.ask, name_room));
-        } else {
-            line.append(&name);
-            let summary_room = name_room.saturating_sub(name.width() + 1);
-            if summary_room > 0 {
-                line.push_text(" ", style);
-                line.append(
-                    &Line::styled(&clean(approval.ask.summary()), palette.style(Role::Code))
-                        .truncated(summary_room),
-                );
+    if let Some(mut name_room) = room.checked_sub(1).filter(|room| *room > 0) {
+        // The reason the call asks goes first, so the row cut short still says it; the name and the summary take what
+        // it leaves.
+        if let Some(guard) = &approval.guard {
+            let reason =
+                Line::styled(&clean(guard), palette.style(Role::Warn)).truncated(name_room);
+            name_room = name_room.saturating_sub(reason.width() + 1);
+            line.append(&reason);
+            if name_room > 0 {
+                line.push_text(" ", Style::DEFAULT);
+            }
+        }
+        if name_room > 0 {
+            let text = clean(&approval.tool);
+            let style = palette.style(Role::Text);
+            let name = Line::styled(&text, style);
+            if name.width() > name_room {
+                line.append(&name_within(&text, style, &approval.ask, name_room));
+            } else {
+                line.append(&name);
+                let summary_room = name_room.saturating_sub(name.width() + 1);
+                if summary_room > 0 {
+                    line.push_text(" ", style);
+                    line.append(
+                        &Line::styled(&clean(approval.ask.summary()), palette.style(Role::Code))
+                            .truncated(summary_room),
+                    );
+                }
             }
         }
         tail.insert(0, ' ');
@@ -1053,6 +1095,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A write into `.git`, as the chat asks for it: the reason in words, no "always".
+    fn protected() -> Approval {
+        Approval::new(
+            5,
+            "write".to_owned(),
+            Ask::Diff {
+                path: ".git/config".to_owned(),
+                diff: "@@ -1 +1,2 @@\n [core]\n+\tfsmonitor = x".to_owned(),
+            },
+            None,
+            Mono(0),
+        )
+        .guarded(Some("protected: .git".to_owned()))
+    }
+
+    #[test]
+    fn a_protected_card_says_why_it_asks_in_its_first_body_row_and_offers_no_always() {
+        for (rows, width) in [(30_u16, 100_u16), (24, 80), (12, 40), (3, 20)] {
+            let lines = plain(&approval_rows(&protected(), rows, width, palette()));
+            let all = lines.join("\n");
+            assert!(lines.len() <= usize::from(rows), "{width}x{rows}: {all}");
+            assert!(
+                all.contains("protected: .git") || all.contains("protected:"),
+                "{width}x{rows}: the reason is on the card, in words: {all}"
+            );
+            assert!(
+                !all.contains("always"),
+                "{width}x{rows}: a protected write offers no always: {all}"
+            );
+            for line in approval_rows(&protected(), rows, width, palette()) {
+                assert!(line.width() <= width, "{width}x{rows}: every row fits");
+            }
+        }
+        let lines = plain(&approval_rows(&protected(), 24, 80, palette()));
+        assert_eq!(
+            lines.get(1).map(|line| line.trim_start_matches(['│', ' '])),
+            Some("protected: .git"),
+            "the reason is the first body row, under the head: {lines:?}"
+        );
+        let one = plain(&approval_rows(&protected(), 2, 60, palette()));
+        assert!(
+            one.len() == 1
+                && one[0].starts_with("? protected: .git write")
+                && one[0].ends_with("[y/n]"),
+            "the one-row form carries the reason and the two keys: {one:?}"
+        );
+        let ordinary = plain(&approval_rows(&diff(), 12, 60, palette())).join("\n");
+        assert!(
+            !ordinary.contains("protected"),
+            "an ordinary card says nothing of it"
+        );
     }
 
     /// The card of a call to a tool of an MCP server, as the chat asks for it.

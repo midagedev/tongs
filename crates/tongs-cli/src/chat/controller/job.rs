@@ -106,6 +106,22 @@ pub(super) struct Lanes {
     pub(super) list: List,
     /// What the terminal's input waits for.
     pub(super) hold: Hold,
+    /// Whether the permission mode on screen is owed to the session's journal.
+    pub(super) mode: Recording,
+}
+
+/// Whether the permission mode the person switched to is in the session's journal yet. A switch is written at once
+/// when nothing holds the session, else when the job that does ends ([`Then::Recorded`]); a chat that is quit while one
+/// is owed writes it before it ends, behind the grace a move has, and says so by name where it cannot (a tree read is
+/// out, which has no grace to wait behind: `Controller::leave`); a session that comes on screen has no debt: the run
+/// records the mode before its first judged call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Recording {
+    /// Nothing is owed.
+    #[default]
+    Settled,
+    /// A switch was made and its record waits for the session to be free.
+    Owed,
 }
 
 /// What acts on the session.
@@ -120,9 +136,39 @@ pub(super) enum Job {
     Edit(Edit),
     /// A move is out (a switch, a branch, an edit's or a retry's branch).
     Move(Move),
-    /// The chat was quit while a move was out: its token fired, and the chat ends with this exit once the move has
-    /// returned or its grace has ended. Nothing follows it.
-    Leaving(Exit),
+    /// The chat was quit behind a move (or behind the record of a mode switch it was owed): its token fired, and the chat
+    /// ends once the move has returned or its grace has ended. A switch still owed at that point is written first, behind
+    /// one more such move. Nothing else follows it.
+    Leaving(Leaving),
+}
+
+/// A chat that ends behind a move: the exit it ends with, and which move it waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Leaving {
+    /// The exit the chat ends with: the first reason given stands.
+    pub(super) exit: Exit,
+    /// The move it waits for, which words that move's failure.
+    pub(super) behind: Behind,
+}
+
+/// Which move a chat that is leaving waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Behind {
+    /// A switch, a branch, an edit's or a retry's branch: its refusal is a row of the move's own.
+    Move,
+    /// The record of a permission mode switch ([`Then::Recorded`]): its refusal, or its drop, is the row that says the
+    /// switch is not in the journal (`mode_not_recorded`).
+    Record,
+}
+
+impl Behind {
+    /// The move that `then` follows.
+    const fn of(then: &Then) -> Self {
+        match then {
+            Then::Recorded => Self::Record,
+            Then::Stand | Then::Send(_) | Then::Resume { .. } => Self::Move,
+        }
+    }
 }
 
 impl Job {
@@ -401,8 +447,8 @@ pub(super) struct Edit {
 pub(super) struct Move {
     /// What follows it.
     pub(super) then: Then,
-    /// The row it owes once it is done.
-    pub(super) owed: Owed,
+    /// The row it owes once it is done; none for a mode's record, which moves nothing.
+    pub(super) owed: Option<Owed>,
     /// What the session said it did (`Branched`, `HeadSwitched`); `None` until that event is read, or when it was lost.
     pub(super) moved: Option<Moved>,
     /// Fired when the chat is quit while the move is out: the move's task gives it its grace from then on, and drops
@@ -417,7 +463,10 @@ impl Move {
     #[must_use]
     pub(super) fn quit(self, exit: Exit) -> Job {
         self.leave.cancel();
-        Job::Leaving(exit)
+        Job::Leaving(Leaving {
+            exit,
+            behind: Behind::of(&self.then),
+        })
     }
 }
 
@@ -436,6 +485,10 @@ pub(super) enum Then {
         /// The turn the retried request ended in.
         from_turn: u32,
     },
+    /// Nothing: the move is the record of a permission mode switch (`Session::record_mode`), which draws nothing. What
+    /// the terminal sends meanwhile waits for it ([`Hold::Drawn`]) and goes on when it lands; a refusal is a row that
+    /// says the switch holds for this chat but a reopen may start in the mode before it.
+    Recorded,
 }
 
 /// The row a move owes: the move's word and the bound the screen quoted for it (`None`: it quoted none).

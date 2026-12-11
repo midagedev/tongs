@@ -42,10 +42,11 @@ use tokio_util::sync::CancellationToken;
 
 pub use error::{McpError, ServerExit, Unspoken};
 pub use listing::{Skipped, ToolPart};
-pub use name::{McpToolName, ServerName, is_mcp_tool};
+pub use name::{McpToolName, PREFIX, ServerName, is_mcp_tool};
 pub use protocol::{McpStats, Revision, ServerInfo, ServerState};
 pub use rpc::Method;
 pub use server::{Lingering, McpServer};
+pub(crate) use shown::hidden;
 pub use shown::{ShowingArguments, ShownArguments};
 pub use spec::ServerSpec;
 pub use text::{Capped, ListedText};

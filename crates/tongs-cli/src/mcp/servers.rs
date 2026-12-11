@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use tongs_core::engine::CancellationToken;
 use tongs_core::mcp::{self, Lingering, McpError, McpServer, ServerName, ServerSpec, ServerState};
-use tongs_core::tools::{ShellEnv, Tool};
+use tongs_core::mcp::{PREFIX, is_mcp_tool};
+use tongs_core::tools::{Rules, Sense, ShellEnv, Subject, Tool};
 use tongs_tui::{McpCard, McpListing, McpState, SkippedTool};
 
 use super::rows;
@@ -127,7 +128,7 @@ struct Clash {
 impl Clash {
     /// The tool's own name on its server: the registered name without its `mcp__SERVER__` head.
     fn own_name(&self) -> &str {
-        let head = format!("mcp__{}__", self.server);
+        let head = format!("{PREFIX}{}__", self.server);
         self.registered
             .strip_prefix(&head)
             .unwrap_or(&self.registered)
@@ -385,7 +386,7 @@ impl Servers {
             Mode::Listed(entries) => {
                 let mut heads: Vec<(&ServerName, Standing)> = entries
                     .iter()
-                    .filter(|entry| tool.starts_with(&format!("mcp__{}__", entry.name)))
+                    .filter(|entry| tool.starts_with(&format!("{PREFIX}{}__", entry.name)))
                     .map(|entry| (&entry.name, entry.outcome.standing()))
                     .collect();
                 match heads.len() {
@@ -397,6 +398,59 @@ impl Servers {
                 }
             }
         }
+    }
+
+    /// Whether the config file lists a server of this name, started or not.
+    fn lists(&self, server: &ServerName) -> bool {
+        matches!(&self.mode, Mode::Listed(entries) if entries.iter().any(|entry| &entry.name == server))
+    }
+
+    /// Whether the start row of a server that did not run says why `tool` is not here: the one server of the file whose
+    /// name heads it failed or was cancelled, or every server whose name heads it did. A running server that does not list
+    /// the tool is no such reason, and neither is a name no server of the file heads.
+    fn start_row_explains(&self, tool: &str) -> bool {
+        match self.owner_of(tool) {
+            Owner::Listed { how, .. } => how != Standing::Running,
+            Owner::Several(heads) => heads.iter().all(|(_, how)| *how != Standing::Running),
+            Owner::Off(_) | Owner::NotListed => false,
+        }
+    }
+
+    /// The rows about the `rules` that match no tool this chat has: a rule that names an MCP tool that is not in `names`
+    /// (the tools every session of the chat is made with), or every tool of a server the config file does not list.
+    /// Deny rules come first: one protects nothing. A rule for a built-in tool or a shell command is not judged here (a
+    /// command is whatever the model writes), and a rule for a tool, or every tool, of a server the file lists that
+    /// failed to start or was cancelled gets no row of its own: that server's start row ([`Servers::start_rows`]) says
+    /// why the tool is not here, once. At most [`rows::RULE_ROWS`] rows, then one that counts the rest.
+    #[must_use]
+    pub(crate) fn rule_rows(&self, rules: &Rules, names: &[String]) -> Vec<String> {
+        let mut rows = Vec::new();
+        let mut more = 0usize;
+        for sense in [Sense::Deny, Sense::Allow] {
+            for rule in rules.of(sense) {
+                let matches_nothing = match rule.subject() {
+                    Subject::Tool(name) => {
+                        is_mcp_tool(name.as_str())
+                            && !names.iter().any(|held| held == name.as_str())
+                            && !self.start_row_explains(name.as_str())
+                    }
+                    Subject::Server(server) => !self.lists(server),
+                    Subject::Command => false,
+                };
+                if !matches_nothing {
+                    continue;
+                }
+                if rows.len() < rows::RULE_ROWS {
+                    rows.push(rows::rule_matches_no_tool(sense, rule));
+                } else {
+                    more += 1;
+                }
+            }
+        }
+        if more > 0 {
+            rows.push(rows::more_rules(more));
+        }
+        rows
     }
 
     /// What `/mcp` lists now: the state is read at the call, so a server that has exited since it started says so. For a

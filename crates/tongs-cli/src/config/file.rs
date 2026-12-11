@@ -2,13 +2,15 @@
 //!
 //! The text is read to a JSON value (a key given twice is refused, [`super::json`]) and walked by hand, so every
 //! refusal names the key as a person wrote it (`engines.zai.endpoint`) and never quotes a value: the file may hold
-//! something private. A key that is not listed for its place is refused by name, never ignored.
+//! something private. The one exception is a rule of `permissions`, which a refusal shows (cut to one line) with the
+//! column of its fault: a rule is a policy a person wrote to be read back, and the position is what finds the typo. A key that is not listed for its place is refused by name, never ignored.
 //!
 //! ```json
 //! {
 //!   "default": "local",
 //!   "engines": { "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true } },
 //!   "mcpServers": { "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "TOKEN": "x" } } },
+//!   "permissions": { "allow": ["read", "shell(git status)", "shell(cargo test *)"], "deny": ["shell(rm *)", "mcp__files__*"] },
 //!   "theme": "dark",
 //!   "reduced_motion": false,
 //!   "notify": "bell",
@@ -23,6 +25,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
+use tongs_core::tools::{BUILTIN, Rules};
 use tongs_tui::Notify;
 
 use super::error::Error;
@@ -69,6 +72,10 @@ pub(crate) const TOP: Shape = Shape {
             "mcpServers",
             "named MCP servers: NAME is a server (1 to 32 of a-z, 0-9 and `_`, no `-`), with the keys of an MCP server below; started by tongs chat (--no-mcp starts none); tongs run has no tools and starts none",
         ),
+        (
+            "permissions",
+            "rules that settle a tool call before the mode and the person do, for tongs chat: allow and deny lists, with the keys below (rules in `tongs chat --help`)",
+        ),
         ("theme", "dark or light, for tongs chat"),
         (
             "reduced_motion",
@@ -81,6 +88,21 @@ pub(crate) const TOP: Shape = Shape {
         (
             "history",
             "on (the default) or off, for tongs chat: on keeps each prompt you send, in plain text, in a history file of the project's folder under the state directory, and Up and Ctrl-R reach the earlier ones; off reads and writes no file",
+        ),
+    ],
+};
+
+/// The `permissions` object.
+pub(crate) const PERMISSIONS: Shape = Shape {
+    of: "permissions",
+    keys: &[
+        (
+            "allow",
+            "an array of rules; a call one of them matches runs without asking (unless a deny rule or plan mode refuses it first)",
+        ),
+        (
+            "deny",
+            "an array of rules; a call one of them matches is refused, and the model is told which rule",
         ),
     ],
 };
@@ -279,6 +301,8 @@ pub(crate) struct File {
     pub(crate) engines: BTreeMap<Name, Engine>,
     /// Sorted by name.
     pub(crate) mcp_servers: Vec<McpServer>,
+    /// The allow and deny rules, parsed; none when the file says nothing.
+    pub(crate) rules: Rules,
     pub(crate) theme: Option<String>,
     pub(crate) reduced_motion: bool,
     /// How the chat calls the person back; `None` when the file says nothing, which is the bell.
@@ -293,7 +317,7 @@ impl File {
     /// # Errors
     ///
     /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `theme`, `reduced_motion`, `notify`, `history`, the first key that is unknown, of the wrong
+    /// `engines`, `default`, `mcpServers`, `permissions`, `theme`, `reduced_motion`, `notify`, `history`, the first key that is unknown, of the wrong
     /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         // A byte order mark is what some Windows editors put before UTF-8 text.
@@ -462,6 +486,10 @@ impl Reader<'_> {
             Some(value) => self.mcp_servers(value, &root_key.child("mcpServers"))?,
             None => Vec::new(),
         };
+        let rules = match map.get("permissions") {
+            Some(value) => self.permissions(value, &root_key.child("permissions"))?,
+            None => Rules::none(),
+        };
         let theme = self.optional_text(map, "theme", &root_key)?;
         let reduced_motion = map
             .get("reduced_motion")
@@ -486,10 +514,30 @@ impl Reader<'_> {
             default,
             engines,
             mcp_servers,
+            rules,
             theme,
             reduced_motion,
             notify,
             history,
+        })
+    }
+
+    /// The rules of the `permissions` object at `key`: every item a string, then each parsed against the built-in
+    /// tools' names (this host has no tool of its own), the first that does not parse named by its place
+    /// (`permissions.allow[2]`).
+    fn permissions(&self, value: &Value, key: &Key) -> Result<Rules, Error> {
+        let map = self.object(value, key, &PERMISSIONS)?;
+        let list = |name: &str| match map.get(name) {
+            // Any string: the rule's own parser judges it, so an empty one is its refusal, at its column.
+            Some(value) => self.arguments(value, &key.child(name)),
+            None => Ok(Vec::new()),
+        };
+        let allow = list("allow")?;
+        let deny = list("deny")?;
+        Rules::parse(&allow, &deny, &BUILTIN).map_err(|bad| Error::BadRule {
+            path: self.path.to_path_buf(),
+            key: key.child(bad.sense.word()).item(bad.index).0,
+            error: bad.error,
         })
     }
 

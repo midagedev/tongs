@@ -12,6 +12,8 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::path::Path;
 
+use tongs_core::tools::{Rules, Sense};
+
 use super::load::{self, Loaded};
 use super::resolve::{Flags, Origin, Pick, Resolved, resolve};
 use crate::app::project::Presence;
@@ -76,6 +78,16 @@ pub(crate) const LINES: &[(&str, &str)] = &[
     (
         "history",
         "on or off, for tongs chat: whether the prompts you send are kept in the project's history file (the file's history; on when it says nothing)",
+    ),
+    ("allow_rules", "how many allow rules `permissions` lists"),
+    ("deny_rules", "how many deny rules `permissions` lists"),
+    (
+        "allow.N",
+        "the Nth allow rule as written (from 0), one line each; repeats for each rule",
+    ),
+    (
+        "deny.N",
+        "the Nth deny rule as written (from 0), one line each; repeats for each rule",
     ),
     ("mcp_servers", "how many MCP servers the file lists"),
     ("mcp.NAME.command", "the program to start"),
@@ -182,6 +194,21 @@ fn window_lines(out: &mut String, resolved: &Resolved) {
     line(out, "compact_at", &resolved.compact_at.words());
 }
 
+/// The lines of the `permissions` rules: each list's count, then each rule as written, one line each.
+fn rule_lines(out: &mut String, rules: &Rules) {
+    for sense in [Sense::Allow, Sense::Deny] {
+        let listed = rules.of(sense);
+        line(
+            out,
+            &format!("{}_rules", sense.word()),
+            &listed.len().to_string(),
+        );
+        for (index, rule) in listed.iter().enumerate() {
+            line(out, &format!("{}.{index}", sense.word()), rule.source());
+        }
+    }
+}
+
 /// The `tongs config` text for what was `loaded` and `resolved`; `env` tells whether the key's variable is set.
 fn report(loaded: &Loaded, resolved: &Resolved, env: Env<'_>) -> String {
     let mut out = String::new();
@@ -286,6 +313,7 @@ fn report(loaded: &Loaded, resolved: &Resolved, env: Env<'_>) -> String {
     );
     line(&mut out, "notify", resolved.notify.name());
     line(&mut out, "history", resolved.history.name());
+    rule_lines(&mut out, &resolved.rules);
     line(
         &mut out,
         "mcp_servers",

@@ -4,6 +4,8 @@
 
 use std::io;
 
+use tongs_core::tools::{BUILTIN, Rules};
+
 use super::*;
 
 fn name(text: &str) -> ServerName {
@@ -306,5 +308,111 @@ async fn a_name_the_client_refuses_is_named_and_starts_nothing() {
     assert!(
         matches!(result, Err(McpError::BadServerName { .. })),
         "the config file's rule and the client's are one rule, so a disagreement is said by name"
+    );
+}
+
+/// The rules `allow` and `deny` as the config file lists them.
+fn rules(allow: &[&str], deny: &[&str]) -> Rules {
+    let own = |list: &[&str]| {
+        list.iter()
+            .map(|rule| (*rule).to_owned())
+            .collect::<Vec<_>>()
+    };
+    Rules::parse(&own(allow), &own(deny), &BUILTIN).expect("the rules parse")
+}
+
+#[test]
+fn a_rule_for_an_mcp_tool_that_is_not_here_gets_a_row_and_a_deny_rule_says_it_protects_nothing() {
+    // 2026-12-11: this listed `files` as a server that did not start; a rule for a tool of such a server has its start row
+    // and no `rule_matches_no_tool` (the next test), so the rows here are for a server the file does not list.
+    let servers = Servers::listed(Vec::new());
+    let held = vec!["shell".to_owned(), "mcp__files__read".to_owned()];
+    let rows = servers.rule_rows(
+        &rules(
+            &["mcp__files__read", "mcp__files__write"],
+            &["mcp__files__delete", "mcp__files__read"],
+        ),
+        &held,
+    );
+    assert_eq!(
+        rows,
+        [
+            "rule_matches_no_tool: deny rule \"mcp__files__delete\" matches no tool this chat has, so it protects nothing: the tool it was written for is not held back — check its name against /mcp, or the server's name under mcpServers in the config file",
+            "rule_matches_no_tool: allow rule \"mcp__files__write\" matches no tool this chat has, so it allows nothing — check its name against /mcp, or the server's name under mcpServers in the config file",
+        ],
+        "a deny rule is worded as a warning; a rule for a tool the server has says nothing"
+    );
+}
+
+#[test]
+fn a_rule_for_a_tool_of_a_server_that_did_not_start_has_that_start_row_and_no_row_of_its_own() {
+    // Review F6, 2026-12-11: an exact tool rule for `files` (failed) and for `notes` (cancelled) got `rule_matches_no_tool`
+    // beside `mcp_start_failed`; the person is told once, by the start row.
+    let servers = two_that_did_not_start();
+    let rows = servers.rule_rows(
+        &rules(
+            &["mcp__files__write", "mcp__notes__read"],
+            &["mcp__files__delete", "mcp__notes__*", "mcp__files__*"],
+        ),
+        &[],
+    );
+    assert!(
+        rows.is_empty(),
+        "the start rows say why these tools are not here: {rows:?}"
+    );
+    assert_eq!(servers.start_rows().len(), 2, "and they are said");
+    // A name no server of the file heads is not explained by any start row.
+    let rows = servers.rule_rows(&rules(&["mcp__ghost__read"], &[]), &[]);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+}
+
+#[test]
+fn a_server_wildcard_has_a_row_only_for_a_server_the_file_does_not_list() {
+    // `files` is listed (it failed to start: its own start row says so), `ghost` is not.
+    let rows = two_that_did_not_start().rule_rows(
+        &rules(&["mcp__ghost__*"], &["mcp__files__*", "mcp__ghost__*"]),
+        &[],
+    );
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(
+        rows[0].starts_with("rule_matches_no_tool: deny rule \"mcp__ghost__*\" ")
+            && rows[1].starts_with("rule_matches_no_tool: allow rule \"mcp__ghost__*\" "),
+        "{rows:?}"
+    );
+    // With MCP off no server is listed: every server rule matches nothing.
+    let off = Servers::off(Off::NoMcp).rule_rows(&rules(&[], &["mcp__files__*"]), &[]);
+    assert_eq!(off.len(), 1, "{off:?}");
+}
+
+#[test]
+fn a_rule_for_a_builtin_or_a_shell_command_is_not_judged_and_the_rows_are_bounded_and_cut() {
+    let servers = Servers::listed(Vec::new());
+    assert!(
+        servers
+            .rule_rows(
+                &rules(
+                    &["shell(git status *)", "read"],
+                    &["shell(rm *)", "write", "shell"]
+                ),
+                &[]
+            )
+            .is_empty(),
+        "a built-in tool's rule and a command rule match whatever the model calls"
+    );
+    let many: Vec<String> = (0..8).map(|n| format!("mcp__s{n}__*")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let rows = servers.rule_rows(&rules(&[], &many), &[]);
+    assert_eq!(rows.len(), super::rows::RULE_ROWS + 1, "{rows:?}");
+    assert_eq!(
+        rows.last().map(String::as_str),
+        Some(
+            "rule_matches_no_tool: 3 more rules match no tool this chat has — check the rules in the config file against /mcp"
+        )
+    );
+    let long = format!("mcp__a__{}", "x".repeat(56));
+    let cut = servers.rule_rows(&rules(&[], &[&long]), &[]);
+    assert!(
+        cut[0].contains('…') && !cut[0].contains(&long),
+        "a long rule's text is cut: {cut:?}"
     );
 }

@@ -1,9 +1,9 @@
 //! Scripted sessions: the messages a runtime would send, with the clock the runtime would stamp.
 
 use tongs_tui::{
-    Ask, Cut, Engine, FileListing, Held, KeptTurn, Key, KeyCode, LeftOut, Mono, MoveKind, Msg,
-    NodeId, Price, SessionCard, SessionId, Stop, Tokens, ToolOutcome, TreeNode, TreeSnapshot,
-    UiEvent, UiVerdict, WaitKind,
+    ApprovalMode, Ask, Cut, Engine, FileListing, Held, KeptTurn, Key, KeyCode, LeftOut, Mono,
+    MoveKind, Msg, NodeId, Price, SessionCard, SessionId, Stop, Tokens, ToolOutcome, TreeNode,
+    TreeSnapshot, UiEvent, UiVerdict, WaitKind,
 };
 
 pub(crate) struct Script {
@@ -416,6 +416,7 @@ pub(crate) fn approval() -> Vec<Msg> {
             folder: Some("~/src/parser".to_owned()),
         },
         always: Some("this command in ~/src/parser".to_owned()),
+        guard: None,
     })
     .wait(2_000);
     // Stray letters are not choices: the card keeps the keys and the composer gets none of them.
@@ -436,6 +437,7 @@ pub(crate) fn approval_mcp() -> Vec<Msg> {
             arguments: r#"{"query":"error recovery after an unclosed bracket in the lexer","paths":["src/lexer.rs","src/parser.rs","tests/recovery.rs"],"max_results":50,"include_hidden":false}"#.to_owned(),
         },
         always: Some("any call of search on the MCP server files".to_owned()),
+        guard: None,
     })
     .wait(2_000);
     s.msgs
@@ -452,9 +454,28 @@ pub(crate) fn approval_diff() -> Vec<Msg> {
             diff: DIFF.to_owned(),
         },
         always: Some("edits under src/".to_owned()),
+        guard: None,
     })
     .wait(800);
     s.code(KeyCode::Right).wait(80);
+    s.msgs
+}
+
+/// A write into `.git`: the card says in words why it asks whatever the mode is, shows the change, and offers no "always".
+pub(crate) fn approval_protected() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("set the hook up").enter().wait(160);
+    s.ev(UiEvent::ApprovalRequested {
+        id: 3,
+        tool: "write".to_owned(),
+        ask: Ask::Diff {
+            path: ".git/hooks/pre-commit".to_owned(),
+            diff: "@@ -0,0 +1,2 @@\n+#!/bin/sh\n+exit 0".to_owned(),
+        },
+        always: None,
+        guard: Some("protected: .git".to_owned()),
+    })
+    .wait(800);
     s.msgs
 }
 
@@ -484,6 +505,7 @@ fn long_approval(s: &mut Script) -> &mut Script {
             diff: long_diff(),
         },
         always: Some("edits under src/".to_owned()),
+        guard: None,
     })
     .wait(800)
 }
@@ -606,6 +628,7 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("refusal", refusal()),
         ("approval", approval()),
         ("approval_diff", approval_diff()),
+        ("approval_protected", approval_protected()),
         ("approval_mcp", approval_mcp()),
         ("approval_long", approval_long()),
         ("approval_whole", approval_whole()),
@@ -646,6 +669,15 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("history_search", history_search()),
         ("history_search_none", history_search_none()),
         ("earlier_reading", earlier_reading()),
+        ("mode_ask", mode_idle(ApprovalMode::Ask)),
+        ("mode_edits", mode_idle(ApprovalMode::Edits)),
+        ("mode_plan", mode_idle(ApprovalMode::Plan)),
+        ("mode_all", mode_idle(ApprovalMode::All)),
+        ("mode_running", mode_running()),
+        ("mode_question_on_the_rule", mode_question()),
+        ("mode_barred_rows", mode_barred_rows()),
+        ("slash_mode", slash_mode()),
+        ("slash_mode_refused", slash_mode_refused()),
     ]
 }
 
@@ -1344,6 +1376,7 @@ fn demo_turn(s: &mut Script) {
             diff: DIFF.to_owned(),
         },
         always: Some("edits under src/".to_owned()),
+        guard: None,
     })
     .wait(1_400);
     s.code(KeyCode::Right).wait(500);
@@ -1549,6 +1582,73 @@ pub(crate) fn compaction_stopped() -> Vec<Msg> {
     s.msgs
 }
 
+/// A session in `mode`, with the status line fed and a message half typed: the rule carries the mode word at its right
+/// end, with the tree's breadcrumb beside it when the row is wide.
+fn mode_idle(mode: ApprovalMode) -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.ev(UiEvent::ModeIs { mode });
+    s.typed("plan the change").wait(160);
+    s.msgs
+}
+
+/// A turn running in `edits`: the mode word keeps the right end of the rule, and the left words are cut to fit beside it.
+fn mode_running() -> Vec<Msg> {
+    let mut s = Script::new();
+    opened(&mut s).wait(SETTLED_MS);
+    s.ev(UiEvent::ModeIs {
+        mode: ApprovalMode::Edits,
+    });
+    s.typed("why does the parser test fail?").enter().wait(160);
+    s.think("Look at the failing test first.\nIt calls parse with an empty str")
+        .wait(2_400);
+    s.msgs
+}
+
+/// A card waiting in `ask`: where the question is on the rule itself (a terminal too short for the card), the question
+/// is whole and the mode word gives way to it.
+fn mode_question() -> Vec<Msg> {
+    let mut s = Script::new();
+    opened(&mut s).wait(SETTLED_MS);
+    s.ev(UiEvent::ModeIs {
+        mode: ApprovalMode::Ask,
+    });
+    s.typed("clean the build").enter().wait(160);
+    s.ev(UiEvent::ApprovalRequested {
+        id: 1,
+        tool: "shell".to_owned(),
+        ask: Ask::Command {
+            command: "rm -rf target".to_owned(),
+            folder: Some("~/src/parser".to_owned()),
+        },
+        always: None,
+        guard: None,
+    })
+    .wait(2_000);
+    s.msgs
+}
+
+/// Two calls that never ran and asked nobody: one denied by a rule of the config, one in plan mode.
+fn mode_barred_rows() -> Vec<Msg> {
+    let mut s = Script::new();
+    opened(&mut s).wait(SETTLED_MS);
+    s.ev(UiEvent::ModeIs {
+        mode: ApprovalMode::Plan,
+    });
+    s.typed("remove the build output").enter().wait(160);
+    tool(&mut s, 1, "shell", "rm -rf target").wait(80);
+    finished(&mut s, 1, ToolOutcome::DeniedByRule, None).wait(80);
+    tool(&mut s, 2, "write", "notes.md").wait(80);
+    finished(&mut s, 2, ToolOutcome::PlanMode, None).wait(80);
+    s.stream(
+        "I can only describe the change while the chat is in plan mode.",
+        40,
+    )
+    .ended(Stop::Done)
+    .wait(SETTLED_MS);
+    s.msgs
+}
+
 /// A session whose engine entry names no window: the status line shows the count alone, and no share.
 pub(crate) fn meter_no_window() -> Vec<Msg> {
     let mut s = Script::new();
@@ -1565,5 +1665,32 @@ pub(crate) fn meter_no_window() -> Vec<Msg> {
         .usage(41_200, 312, UiVerdict::Met)
         .ended(Stop::Done)
         .wait(SETTLED_MS);
+    s.msgs
+}
+
+/// `/mode` typed and sent: the mode in force, and what each mode means.
+pub(crate) fn slash_mode() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.ev(UiEvent::ModeIs {
+        mode: ApprovalMode::Edits,
+    });
+    s.typed("/mode").enter().wait(160);
+    s.msgs
+}
+
+/// `/mode all` typed in a chat that was not started to allow it: the host refuses, by name, and the mode stays.
+fn slash_mode_refused() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.ev(UiEvent::ModeIs {
+        mode: ApprovalMode::Ask,
+    });
+    s.typed("/mode all").enter().wait(80);
+    s.ev(UiEvent::ModeRefused {
+        reason: "mode all is not allowed in this chat".to_owned(),
+        next_step: "start the chat with --allow-all, then /mode all".to_owned(),
+    })
+    .wait(160);
     s.msgs
 }

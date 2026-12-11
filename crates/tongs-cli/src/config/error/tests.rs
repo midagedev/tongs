@@ -203,7 +203,8 @@ fn an_unknown_key_lists_the_keys_of_its_place() {
     .to_string();
     assert!(
         top.contains("not a key of the file")
-            && top.contains("default, engines, mcpServers, theme, reduced_motion"),
+            // 2026-12-11 (permission modes): `permissions` is a top-level key now, listed between `mcpServers` and `theme`.
+            && top.contains("default, engines, mcpServers, permissions, theme, reduced_motion"),
         "{top}"
     );
 }

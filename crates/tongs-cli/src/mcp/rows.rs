@@ -1,7 +1,8 @@
 //! The rows a person reads about the MCP servers, each in the refusal grammar `<name>: <what> — <next step>` (design §12)
 //! so the chat draws them as it draws every other named row. Pure: text from names and errors.
 
-use tongs_core::mcp::{ListedText, McpError, ServerName};
+use tongs_core::mcp::{ListedText, McpError, ServerName, is_mcp_tool};
+use tongs_core::tools::{Rule, Sense};
 
 use super::servers::{Owner, Servers, Standing};
 
@@ -86,7 +87,7 @@ pub(super) fn start_failed(server: &ServerName, error: &McpError) -> String {
 /// for tools of a server the file does not list), in the order the header lists them.
 pub(super) fn unavailable(servers: &Servers, names: &[String]) -> Vec<String> {
     let mut groups: Vec<(Owner<'_>, Vec<&str>)> = Vec::new();
-    for tool in names.iter().filter(|name| name.starts_with("mcp__")) {
+    for tool in names.iter().filter(|name| is_mcp_tool(name)) {
         let owner = servers.owner_of(tool);
         match groups.iter_mut().find(|(known, _)| *known == owner) {
             Some((_, tools)) => tools.push(tool),
@@ -168,6 +169,32 @@ impl Standing {
             Self::Running => "(it is running and does not list them now)",
         }
     }
+}
+
+/// The most `rule_matches_no_tool` rows the chat says; the rest are one row that counts them.
+pub(super) const RULE_ROWS: usize = 5;
+
+/// The row for a rule that matches no tool this chat has: a deny rule is a warning (it protects nothing, the call it was
+/// written for runs), an allow rule only says it allows nothing. The rule's text is escaped and cut ([`Rule::shown`]).
+pub(super) fn rule_matches_no_tool(sense: Sense, rule: &Rule) -> String {
+    let (word, effect) = match sense {
+        Sense::Deny => (
+            "deny",
+            "so it protects nothing: the tool it was written for is not held back",
+        ),
+        Sense::Allow => ("allow", "so it allows nothing"),
+    };
+    format!(
+        "rule_matches_no_tool: {word} rule {} matches no tool this chat has, {effect} — check its name against /mcp, or the server's name under mcpServers in the config file",
+        rule.shown()
+    )
+}
+
+/// The row that counts the `rule_matches_no_tool` rows left out.
+pub(super) fn more_rules(count: usize) -> String {
+    format!(
+        "rule_matches_no_tool: {count} more rules match no tool this chat has — check the rules in the config file against /mcp"
+    )
 }
 
 /// The row for the tools of `server` that were left out because their registered names are taken by a server that comes

@@ -23,6 +23,8 @@ mod floors;
 mod folder;
 #[path = "run_api/m0.rs"]
 mod m0;
+#[path = "run_api/modes.rs"]
+mod modes;
 #[path = "run_api/retry.rs"]
 mod retry;
 #[path = "run_api/support.rs"]

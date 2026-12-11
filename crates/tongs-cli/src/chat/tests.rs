@@ -95,6 +95,103 @@ fn a_header_too_large_for_a_store_is_the_chats_own_refusal_and_no_other_session_
     );
 }
 
+mod protecting {
+    use std::path::Path;
+
+    use tongs_core::tools::{Effect, Guard};
+    use tongs_core::workfolder::WorkFolder;
+
+    use super::super::protected_of;
+    use crate::app::tests::dir::TempDir;
+    use crate::failure::Failure;
+
+    fn write_to(work: &WorkFolder, path: &str) -> Effect {
+        Effect::Write(work.resolve(path).expect("a path inside the work folder"))
+    }
+
+    #[test]
+    fn the_state_directory_and_the_config_file_inside_the_work_folder_are_protected_and_one_outside_is_not()
+     {
+        let place = TempDir::new("protect-inside");
+        let work = WorkFolder::new([place.path()]).expect("a work folder");
+        let elsewhere = TempDir::new("protect-outside");
+        let state = place.path().join("state");
+        let config = place.path().join("tongs.json");
+        let here = || Ok(place.path().to_path_buf());
+        let protected = protected_of(&work, Some(&config), &state, &here).expect("placed");
+        assert_eq!(
+            protected.guard(&write_to(&work, "state/sessions/a/journal.jsonl")),
+            Some(Guard::State)
+        );
+        assert_eq!(
+            protected.guard(&write_to(&work, "tongs.json")),
+            Some(Guard::Config)
+        );
+        assert_eq!(protected.guard(&write_to(&work, "notes.txt")), None);
+        let outside = elsewhere.path().join("state");
+        let nothing = protected_of(&work, None, &outside, &here).expect("placed");
+        assert_eq!(
+            nothing.guard(&write_to(&work, "state/x")),
+            None,
+            "a state directory outside the work folder protects no path inside it"
+        );
+    }
+
+    #[test]
+    fn a_relative_flag_path_starts_at_the_current_directory_and_an_unreadable_one_is_a_named_failure()
+     {
+        let place = TempDir::new("protect-relative");
+        let below = place.path().join("below");
+        std::fs::create_dir_all(&below).expect("a directory");
+        let work = WorkFolder::new([place.path()]).expect("a work folder");
+        // The current directory is a folder below the work folder's root, so the flag's own text and the folder it
+        // names differ: `my-state` read from the work folder's root would be another folder.
+        let here = || Ok(below.clone());
+        let protected = protected_of(&work, None, Path::new("my-state"), &here).expect("placed");
+        assert_eq!(
+            protected.guard(&write_to(&work, "below/my-state/x")),
+            Some(Guard::State),
+            "`--state-dir my-state` is the folder of that name in the current directory"
+        );
+        assert_eq!(
+            protected.guard(&write_to(&work, "my-state/x")),
+            None,
+            "and not the one at the work folder's root"
+        );
+        let lost = || Err(std::io::Error::other("no current directory"));
+        let refused = protected_of(&work, None, Path::new("my-state"), &lost);
+        assert!(
+            matches!(refused, Err(Failure::CurrentDir { .. })),
+            "a relative path with no current directory is a named failure, not a guess: {refused:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_directory_that_cannot_be_placed_is_a_usage_failure_that_names_what_to_do() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let place = TempDir::new("protect-unplaceable");
+        let work = WorkFolder::new([place.path()]).expect("a work folder");
+        let here = || Ok(place.path().to_path_buf());
+        let odd = place
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"state-\xff"));
+        let refused = protected_of(&work, None, &odd, &here).expect_err("a name that is not UTF-8");
+        assert!(matches!(refused, Failure::Protect(_)), "{refused:?}");
+        assert_eq!(
+            refused.exit(),
+            crate::exit::Exit::Usage,
+            "the chat does not start, and the exit says the arguments were the cause"
+        );
+        let text = refused.to_string();
+        assert!(
+            text.starts_with("protected_path: ") && text.contains("--state-dir"),
+            "the failure names itself and the flag that fixes it: {text}"
+        );
+    }
+}
+
 // ---- What a chat's exit is once its servers are ended: `settled`, one test for each row of its table ------------------
 //
 // The inputs are the loop's own end (a chat error, a signal's exit, or a quit), how ending the servers went (finished, or

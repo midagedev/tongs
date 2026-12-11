@@ -8,7 +8,7 @@ use crate::app::input::STDIN_LIMIT;
 use crate::app::project;
 use crate::args::{CHAT_FLAGS, CONFIG_FLAGS, Flag, RUN_FLAGS, SESSIONS_FLAGS};
 use crate::chat::KEYS;
-use crate::config::{ENGINE, LINES, MCP_SERVER, MOTION_WORDS, Shape, TOP};
+use crate::config::{ENGINE, LINES, MCP_SERVER, MOTION_WORDS, PERMISSIONS, Shape, TOP};
 use crate::eventlog::EVENTS;
 use crate::exit::Exit;
 use crate::script::DIRECTIVES;
@@ -112,7 +112,7 @@ fn config_file(out: &mut String) {
     out.push_str("or $HOME/.config/tongs/config.json on Linux, macOS and the BSDs, %APPDATA%\\tongs\\config.json on Windows. A file named\n");
     out.push_str("by --config or $TONGS_CONFIG must exist. `tongs config` shows what it gives; `tongs config --init` writes a\n");
     out.push_str("starter. A key that is not listed is refused by name, never ignored.\n");
-    for shape in [&TOP, &ENGINE, &MCP_SERVER] {
+    for shape in [&TOP, &ENGINE, &MCP_SERVER, &PERMISSIONS] {
         shape_rows(out, shape);
     }
     out.push_str("\nsettings: a flag wins over the chosen engine's field. The engine is --engine NAME, else the file's `default`,\n");
@@ -293,7 +293,7 @@ pub(crate) fn chat(version: &str) -> String {
     out.push_str("usage: tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]\n");
     out.push_str("                  [--no-tools] [--no-project-file] [--theme NAME] [--reduced-motion] [--model NAME] [--reuse SPEC]\n");
     out.push_str(
-        "                  [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-mcp]\n\n",
+        "                  [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-mcp] [--allow-all]\n\n",
     );
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &CHAT_FLAGS);
@@ -319,9 +319,17 @@ pub(crate) fn chat(version: &str) -> String {
         .collect();
     columns(&mut out, "  ", &rows);
     out.push_str("\ntools: read, list, grep, write, edit, move and shell, inside the work folder only. Reading asks nothing;\n");
-    out.push_str("every other effect asks, showing the exact command or path. `a` (always) is kept in the session's journal\n");
+    out.push_str("every other effect asks, showing the exact command or path, unless the mode or a rule below says otherwise. `a` (always) is kept in the session's journal\n");
     out.push_str("and covers the exact same command, or the same tool writing in the same folder. The work folder is a limit\n");
     out.push_str("on paths, not a sandbox: a command you allow runs as you.\n\n");
+    paragraph(
+        &mut out,
+        "modes: four, shown at the right end of the status line in words (`mode ask`; on a narrow line just `ask`, and where an approval's question needs the line, the question). ask (the default) asks for every effect but reading. edits lets a file write or move inside the work folder run without asking; a command and an MCP call still ask. plan runs nothing that changes anything: such a call is answered to the model as plan_mode and you are not asked; reads still run. all asks about nothing, and only a chat started with --allow-all can be put in it (/mode all); a new chat never starts in it, and a session left in all and reopened with --allow-all is in all again (the chat says so). Shift-Tab goes ask, edits, plan, ask and never enters all; /mode NAME sets any; /mode lists them. A switch applies from the next call: an approval already on screen stays a question. A switch is written to the session's journal at once, or when the run or move that holds the session ends, and a chat quit meanwhile writes it first (a row says so by name when it cannot: mode_not_recorded). The session a chat starts with (--session, -c) is put back in the mode it was left in (a row says so when it is not ask), except that `all` comes back as ask unless the chat was started with --allow-all again (the chat says so); a session opened inside the running chat (Ctrl-O, /new) keeps the mode the chat is in. A write or a move into .git, the tongs config file or the tongs state directory asks in every mode but all, and so does a move of a folder that holds the config file or the state directory.",
+    );
+    paragraph(
+        &mut out,
+        "rules: `permissions` in the config file has `allow` and `deny` lists. A rule is a tool name (read, list, grep, write, edit, move or shell, which only a deny rule may name bare), mcp__SERVER__TOOL, mcp__SERVER__* for every tool of a server, or for the shell tool shell(PROGRAM ARG) for exactly those words, shell(PROGRAM ARG *) for those words and anything after them, shell(*) for any command: `*` only ends a pattern, there is no other wildcard and no regex. A shell command with an operator (; & | < > ` $ ( ) a backslash or a line break) never matches an allow rule, so it asks; a deny rule matches a command if any part between its operators fits. Order, first that applies wins: a deny rule refuses the call (the model is told which rule: denied_by_rule), then plan mode refuses it, then an allow rule lets it run, then the mode, then the person's earlier answers, then the question. A rule that does not parse stops the chat before it starts, naming the rule and its column (config_bad_rule, exit 78). Rules match text: they are not a sandbox, and a command you allow runs as you.",
+    );
     paragraph(
         &mut out,
         "MCP tools: the servers under `mcpServers` of the config file start with the chat, all at once, before its first session; the model sees each tool as mcp__NAME__TOOL, and every call asks first (`a` covers that one tool of that one server). A server that cannot start is a named row (mcp_start_failed) and the chat goes on without it; /mcp shows how each one started. Ctrl-C while they start cancels the ones still starting. --no-mcp starts none and says nothing; --no-tools starts none either. Servers come only from the config file, never from the work folder.",

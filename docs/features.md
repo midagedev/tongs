@@ -29,14 +29,14 @@ Size: S is a day or less, M a few days, L a project.
 | Hooks | run a script at a lifecycle point | 6 | no | M |
 | Plugins or extensions | add tools, commands, providers by package | 6 | no | L |
 | Token usage display | tokens used in the session | 6 | partial | S |
-| Permission modes | plan, auto-edit, yolo style switch | 5 | no | M |
-| Allow and deny rules in config | persistent per-tool or per-command rules | 5 | no | M |
+| Permission modes | plan, auto-edit, yolo style switch | 5 | yes (chat only: `ask`, `edits`, `plan`, `all`; Shift-Tab and `/mode`; recorded in the journal at the switch; `all` needs `--allow-all`; writes and moves into `.git`, the config file and the state directory, and a move of a folder holding the config file or the state directory, ask in every mode but `all`; `docs/permissions.md`) | - |
+| Allow and deny rules in config | persistent per-tool or per-command rules | 5 | yes (chat only: `permissions.allow` and `permissions.deny`, by tool name, `mcp__server__*` or `shell(program args *)`; no regex; `docs/permissions.md`) | - |
 | `@` file mention | complete a work-folder path by typing `@`; no content is attached | 5 | yes | - |
 | Multi-line input | newline without sending | 5 | yes | - |
 | Prompt history | recall earlier prompts across chats of a folder, search with Ctrl-R | 5 | yes | - |
 | Message queueing | type while a turn runs | 5 | yes | - |
 | Shell passthrough | `!cmd` runs a command without the model | 5 | no | S |
-| Plan mode | read-only planning before edits | 5 | no | M |
+| Plan mode | read-only planning before edits | 5 | yes (chat only: the mode `plan` refuses every call that does more than read and tells the model; `docs/permissions.md`) | - |
 | Sub-agents | delegate to a child agent | 5 | no | L |
 | Background commands | long process keeps running while the agent works | 5 | no | L |
 | Custom commands or prompt templates | user-defined `/name` from a file | 5 | no | M |
@@ -73,4 +73,4 @@ Size: S is a day or less, M a few days, L a project.
 | Repo map | compact map of the repo in the prompt | 1 | no | L |
 | Auto-commit | commit after each edit | 1 | no | M |
 
-63 rows: 19 yes, 10 partial, 34 no.
+63 rows: 22 yes, 10 partial, 31 no.

@@ -69,7 +69,8 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   arrive at all (tmux drops it without a word): use `bell` there. Focus reports are off while your editor has
   the terminal.
 - **Approval before effect.** A write shows the diff it would make and a command shows itself; `y` allows once, `a`
-  allows that kind for the branch, `n` rejects. Nothing is written or run before the answer.
+  allows that kind for the branch, `n` rejects. Nothing is written or run before the answer, unless the mode (`edits`,
+  `all`) or an allow rule of your config lets that call through (`docs/permissions.md`).
 - **The reuse meter.** After every run: how many prompt tokens the server reused and how many it read again, as the
   server reported them. With a stated reuse rule (`--reuse`), each request also gets a verdict: `met`, `missed`,
   `displaced`, `unknown`.
@@ -93,6 +94,7 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   | `/edit` | write the message in your editor (Ctrl-G) |
   | `/compact` | summarize the conversation so far to free context |
   | `/model [NAME]` | the model and engine in use; another one starts a new chat |
+  | `/mode [NAME]` | how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles) |
   | `/mcp` | the MCP servers of the config file and how each started |
   | `/quit` | leave the chat (Ctrl-D) |
 
@@ -106,6 +108,13 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   you pressed `Esc`), or when nothing stands before the last turn: a row says which. With `context` named, the chat also compacts by itself between turns once the
   prompt is at `compact_at` percent of the window (75 when the file says nothing); see "The config file" below.
   Details are in `docs/commands.md`.
+- **Permission modes.** The status line says how much the chat may do without asking: `ask` (the default), `edits`
+  (file writes inside the work folder run), `plan` (nothing that changes anything runs; the model is told and you are
+  not asked) or `all`. Shift-Tab goes `ask`, `edits`, `plan`, `ask`; `/mode NAME` sets any. `all` needs
+  `tongs chat --allow-all` and is never entered by a key. A switch is written to the session at once, so a reopened
+  one is in it (a session left in `all` is in `all` again only if the chat is started with the flag; otherwise `ask`).
+  A write or a move into `.git`, the config file or the state directory (or a move of a folder that holds the config
+  file or the state directory) asks in every mode but `all`. See `docs/permissions.md`.
 - **MCP tools.** The servers under `mcpServers` in your config file start with the chat, and the model can call the
   tools they list; every call asks first, like a command does. A server that cannot start is a named row in the
   transcript and the chat goes on without it; `/mcp` shows how each one started. Servers come only from your config
@@ -216,10 +225,15 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   written in the file as values: tongs has no form yet that takes a server's variable from your environment by name, so a
   secret a server needs is in the file in plain text if you put it there, which is your choice until there is one.
   `tongs config` prints the names of a server's variables, never their values.
+- **`permissions`** has two lists of rules, `allow` and `deny`: `"read"`, `"shell(git status)"`, `"shell(cargo test *)"`,
+  `"mcp__files__*"`. A deny rule refuses the call and the model is told which rule; an allow rule lets it run without
+  asking, but a shell command with an operator (`;` `&` `|` `` ` `` `$` and the like) never matches one. Plan mode and
+  deny rules come before allow rules. A rule that does not parse stops the chat before it starts, naming the rule and
+  its column. Rules match text and are not a sandbox. The grammar and the order are in `docs/permissions.md`.
 - **`mcpServers`** lists MCP servers that speak stdio: a name, the `command` and its `args` (run without a shell), and
   the `env` that is set for that server (written as values, see above) beside the variables a `shell` command gets. `tongs chat` starts
   them all at once before the first session, in the folder the chat works in (`--work`, else the current one), so a
-  path a server takes as `.` is that folder. The model sees each tool as `mcp__NAME__TOOL`, and every call asks.
+  path a server takes as `.` is that folder. The model sees each tool as `mcp__NAME__TOOL`, and every call asks unless the mode or a rule of the config file decides it first (`docs/permissions.md`).
   A server's name is 1 to 32 of `a-z`, `0-9` and `_` (it becomes part of a tool name, so no `-`). `--no-mcp` starts
   none and says nothing; `--no-tools` starts none either. A server that fails to start is named (`mcp_start_failed`)
   and the chat goes on without it. `tongs chat` only: `tongs run` has no tools yet, so it starts no server. Details,

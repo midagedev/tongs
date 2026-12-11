@@ -132,6 +132,9 @@ table! {
     Model: "model", Shape::OptionalWord("NAME"),
         "the model and engine in use; another one starts a new chat",
         "nothing: it is answered from what the screen holds, and a name is refused with the command that starts a new chat on that engine";
+    Mode: "mode", Shape::OptionalWord("NAME"),
+        "how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles)",
+        "the mode asked for, once the chat has switched to it: the status line shows it, and without a name the modes are listed";
     Mcp: "mcp", Shape::NoArgument,
         "the MCP servers of the config file and how each started",
         "the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript";
@@ -186,6 +189,8 @@ pub(crate) enum Command {
     Compact,
     /// `/model` with the engine or model asked for, when one was.
     Model(Option<Word>),
+    /// `/mode` with the mode asked for, when one was.
+    Mode(Option<Word>),
     /// `/mcp`.
     Mcp,
     /// `/quit`.
@@ -203,6 +208,7 @@ impl Command {
             Name::Edit => Command::Edit,
             Name::Compact => Command::Compact,
             Name::Model => Command::Model(argument.map(|word| Word(word.to_owned()))),
+            Name::Mode => Command::Mode(argument.map(|word| Word(word.to_owned()))),
             Name::Mcp => Command::Mcp,
             Name::Quit => Command::Quit,
         }

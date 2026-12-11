@@ -1,11 +1,13 @@
 //! Why the config file could not be found, read or used, as one enum (R3): each variant knows the line a person reads
-//! and the exit code a script reads. None quotes a value from the file; a key is named by its path
-//! (`engines.zai.endpoint`).
+//! and the exit code a script reads. None quotes a value from the file but [`Error::BadRule`], which shows the rule
+//! (escaped, cut to one line) and the column of its fault; a key is named by its path (`engines.zai.endpoint`).
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
+
+use tongs_core::tools::RuleError;
 
 use super::file::{Name, Shape};
 use super::path::{Named, NoPlace, VARIABLE};
@@ -51,6 +53,13 @@ pub(crate) enum Error {
         key: String,
         why: &'static str,
     },
+    /// A rule of `permissions` that does not parse: `key` is its place (`permissions.allow[2]`), the error holds the rule
+    /// as written and the column of the fault.
+    BadRule {
+        path: PathBuf,
+        key: String,
+        error: RuleError,
+    },
     /// An engine that the file does not list.
     UnknownEngine {
         path: PathBuf,
@@ -87,6 +96,7 @@ impl Error {
             | Self::MissingKey { .. }
             | Self::WrongType { .. }
             | Self::BadValue { .. }
+            | Self::BadRule { .. }
             | Self::UnknownEngine { .. }
             | Self::NoFile { .. }
             | Self::Exists { .. }
@@ -174,6 +184,12 @@ impl fmt::Display for Error {
             Self::BadValue { path, key, why } => write!(
                 f,
                 "config_bad_value: {}: {} {why} — change it",
+                path.display(),
+                at(key)
+            ),
+            Self::BadRule { path, key, error } => write!(
+                f,
+                "config_bad_rule: {}: {} is not a rule — {error}",
                 path.display(),
                 at(key)
             ),

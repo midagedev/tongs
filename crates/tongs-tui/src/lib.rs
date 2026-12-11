@@ -104,6 +104,7 @@ mod mention;
 mod meter;
 mod msg;
 mod pacer;
+mod permission;
 mod present;
 mod sessions;
 mod settle;
@@ -131,6 +132,7 @@ pub use event::{
 pub use log::{LogError, decode, encode};
 pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg, Notice, Notify};
 pub use pacer::{Pacer, Script};
+pub use permission::ApprovalMode;
 pub use present::{Frame, Presenter};
 pub use settle::SETTLE_MS;
 pub use state::{Config, State, Ticked, commit, reduce, reduce_at};

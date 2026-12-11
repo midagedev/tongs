@@ -36,6 +36,7 @@ use crate::event::{
 use crate::mention::{Arrival, Files, Mention};
 use crate::meter::meter_rows;
 use crate::msg::{Effect, Key, KeyCode, Msg, Notice};
+use crate::permission::{ModeShown, cycles_mode};
 use crate::sessions::SessionsModel;
 use crate::settle::{Settle, Settling};
 use crate::slash;
@@ -207,6 +208,8 @@ pub struct State {
     pub(crate) model: Option<String>,
     /// The engine that serves it, from the header, for `/model`.
     engine: Option<String>,
+    /// The permission mode the status rule shows: what the host said last ([`UiEvent::ModeIs`]); nothing before it.
+    pub(crate) shown_mode: ModeShown,
     /// The engines the config file names, for `/model`: set once by [`UiEvent::Engines`], whatever session is open.
     engines: Vec<Engine>,
     /// The engine of the config file the chat was started on, for `/model`: set with them.
@@ -259,6 +262,7 @@ impl State {
             stream: Stream::default(),
             model: None,
             engine: None,
+            shown_mode: ModeShown::Hidden,
             engines: Vec::new(),
             chosen: None,
             context: None,
@@ -695,7 +699,13 @@ impl State {
     fn tool_finished(&mut self, id: u64, outcome: ToolOutcome, took_ms: Option<u64>) {
         let (mode, started) = mem::take(&mut self.mode).tool_finished(id);
         self.mode = mode;
-        let ran = !matches!(outcome, ToolOutcome::Rejected | ToolOutcome::NotRun);
+        let ran = !matches!(
+            outcome,
+            ToolOutcome::Rejected
+                | ToolOutcome::DeniedByRule
+                | ToolOutcome::PlanMode
+                | ToolOutcome::NotRun
+        );
         let line = if let Some(tool) = started {
             let time = match took_ms {
                 _ if !ran => Took::None,
@@ -1089,7 +1099,8 @@ impl State {
             UiEvent::HistoryReading => self.earlier = self.earlier.reading(),
             UiEvent::HistoryRead { entries } => self.history_read(entries),
             UiEvent::HistoryFailed => self.earlier = self.earlier.failed(),
-            UiEvent::Note { reason, next_step } => {
+            // A host note and a refused mode switch are drawn alike: a row of the refusal grammar beside whatever runs.
+            UiEvent::Note { reason, next_step } | UiEvent::ModeRefused { reason, next_step } => {
                 let rows = refusal_rows(&reason, &next_step, self.cols, self.palette);
                 self.put_notice(rows);
             }
@@ -1122,8 +1133,9 @@ impl State {
                 tool,
                 ask,
                 always,
+                guard,
             } => {
-                let card = Approval::new(id, tool, ask, always, self.now);
+                let card = Approval::new(id, tool, ask, always, self.now).guarded(guard);
                 let (mode, asked) = mem::take(&mut self.mode).ask(card, self.now);
                 self.mode = mode;
                 match asked {
@@ -1156,6 +1168,7 @@ impl State {
                 self.engines = engines;
                 self.chosen = chosen;
             }
+            UiEvent::ModeIs { mode } => self.shown_mode = ModeShown::Is(mode),
             UiEvent::Context { used, window } => self.context = Some((used, window)),
             UiEvent::ContextUnknown => self.forget_context(),
             UiEvent::Compacted {
@@ -1265,6 +1278,9 @@ impl State {
         if opens_editor(key) && self.holds_keys() {
             return self.editor_unavailable();
         }
+        if cycles_mode(key) && !self.overlay_is_up() {
+            return self.cycle_mode();
+        }
         let screen = (self.cols, self.rows);
         let (mode, keyed) =
             mem::take(&mut self.mode).key((key, at), &mut self.tree, screen, self.palette);
@@ -1280,11 +1296,30 @@ impl State {
         }
     }
 
+    /// Whether the tree or the session list is up and has the keys: Shift-Tab is theirs then, as every key is.
+    fn overlay_is_up(&self) -> bool {
+        matches!(
+            self.mode.overlay(),
+            Some(Overlay::Tree | Overlay::Sessions(_))
+        )
+    }
+
+    /// Shift-Tab: asks the host to move the mode one step of the cycle. It works while a card waits and while a tool
+    /// runs, and it changes nothing there: the card stays the question it was, and the new mode judges the calls that
+    /// come after it. With no modes to cycle (the host sent none) it rings the bell, as any key the chat cannot act on.
+    fn cycle_mode(&mut self) -> Vec<Effect> {
+        match self.shown_mode {
+            ModeShown::Is(_) => vec![Effect::CycleMode],
+            ModeShown::Hidden => vec![Effect::Bell],
+        }
+    }
+
     /// A key the composer holds: the global keys first (stop, quit, the tree, the sessions, a copy, an edit's way
     /// out, a queued message taken back), then the composer's own.
     fn composer_key(&mut self, key: Key) -> Vec<Effect> {
         // An open search takes every key: what it does not use is ignored, so no key leaves the composer's text half
-        // searched (a quit, a stop and the editor wait for the search to end).
+        // searched (a quit, a stop and the editor wait for the search to end). Shift-Tab never gets here: it is the
+        // chat's, answered in `on_key`, and touches neither the search nor the text.
         if self.composer.is_searching() {
             return self.search_key(key);
         }
@@ -2138,6 +2173,7 @@ mod tests {
                     folder: None,
                 },
                 always: Some("this exact command".to_owned()),
+                guard: None,
             },
         );
         at(&mut s, crate::approval::ARM_MS);
@@ -2181,6 +2217,7 @@ mod tests {
                     folder: None,
                 },
                 always: Some("this exact command".to_owned()),
+                guard: None,
             },
         );
         let (rows, frame) = screen(&s);
@@ -2238,6 +2275,7 @@ mod tests {
                         summary: "x".to_owned(),
                     },
                     always: Some("x".to_owned()),
+                    guard: None,
                 },
             );
             at(&mut s, since + crate::approval::ARM_MS);
@@ -2256,6 +2294,7 @@ mod tests {
                     summary: "x".to_owned(),
                 },
                 always: None,
+                guard: None,
             },
         );
         at(&mut s, 5_000);
@@ -2559,6 +2598,7 @@ mod tests {
                     folder: Some("~/src".to_owned()),
                 },
                 always: None,
+                guard: None,
             },
         );
         let (rows, frame) = screen(&s);
@@ -3236,6 +3276,7 @@ mod tests {
                     summary: "x".to_owned(),
                 },
                 always: None,
+                guard: None,
             },
         );
         assert!(s.holds_keys(), "a waiting call takes them");
@@ -3668,6 +3709,7 @@ mod tests {
                     diff,
                 },
                 always: None,
+                guard: None,
             },
         );
     }
@@ -4191,6 +4233,7 @@ mod tests {
                 tool: "t".to_owned(),
                 ask: Ask::Other { summary: word(rng) },
                 always: (rng.below(2) == 0).then(|| word(rng)),
+                guard: None,
             }),
             7 => Msg::Event(UiEvent::TurnEnded {
                 stop: if rng.below(2) == 0 {
@@ -4271,6 +4314,7 @@ mod tests {
                     folder: None,
                 },
                 always: None,
+                guard: None,
             },
         );
         let armed = s.now.0 + crate::approval::ARM_MS;
@@ -4784,4 +4828,5 @@ mod tests {
     mod leftover;
     mod mcp;
     mod mention;
+    mod modes;
 }

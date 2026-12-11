@@ -45,6 +45,7 @@ fn remembered(actions: &[Action]) -> Vec<Vec<String>> {
             | Action::Compact { .. }
             | Action::Branch { .. }
             | Action::Switch { .. }
+            | Action::RecordMode { .. }
             | Action::Refresh { .. }
             | Action::List { .. }
             | Action::Open { .. }

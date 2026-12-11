@@ -20,7 +20,7 @@ use tongs_core::engine::{
 use tongs_core::entry::{Entry, EntryBody};
 use tongs_core::events::{Event, EventStream};
 use tongs_core::facts::{EngineFacts, Tenancy};
-use tongs_core::ids::{SeqIds, SessionId};
+use tongs_core::ids::{Ids, SeqIds, SessionId};
 use tongs_core::journal::Journal;
 use tongs_core::outcome::{Counts, TimingCounts, Usage, UsageCounts};
 use tongs_core::projection::Projection;
@@ -688,6 +688,7 @@ pub(crate) struct RigBuilder {
     limits: Limits,
     timer: Option<Arc<dyn Timer>>,
     tools: Option<Toolset>,
+    ids: Option<Arc<dyn Ids>>,
 }
 
 impl RigBuilder {
@@ -736,11 +737,18 @@ impl RigBuilder {
         self
     }
 
+    /// The id seat the harness draws from, for a second harness over a store the first one wrote.
+    pub(crate) fn ids(mut self, ids: Arc<dyn Ids>) -> Self {
+        self.ids = Some(ids);
+        self
+    }
+
     pub(crate) fn build(self, steps: Vec<Step>) -> Rig {
         let clock = Arc::new(FixedClock::new(UnixMillis::new(1_765_000_000_000)));
         let timer = Arc::new(FixedTimer::new(Arc::clone(&clock)));
         let engine = Scripted::new(steps);
-        let mut config = HarnessConfig::new(Arc::clone(&self.store), Arc::new(SeqIds::new()))
+        let ids = self.ids.unwrap_or_else(|| Arc::new(SeqIds::new()));
+        let mut config = HarnessConfig::new(Arc::clone(&self.store), ids)
             .clock(Arc::clone(&clock) as Arc<dyn Clock>)
             .timer(
                 self.timer
@@ -775,6 +783,7 @@ pub(crate) fn rig() -> RigBuilder {
         limits: Limits::default(),
         timer: None,
         tools: None,
+        ids: None,
     }
 }
 

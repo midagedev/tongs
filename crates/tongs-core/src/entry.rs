@@ -36,6 +36,7 @@ use crate::digest::PrefixDigest;
 use crate::engine::{Answer, CallId, EngineId, ServerError, ToolName};
 use crate::ids::EntryId;
 use crate::outcome::{Usage, Verdict};
+use crate::tools::ApprovalMode;
 use crate::units::{Millis, UnixMillis};
 use crate::wire::{RenderSettings, RequestFields, ToolSpecs, WireProfile};
 
@@ -568,6 +569,12 @@ pub enum PolicyEvent {
         /// What the grant covers (`Plan::always_key`): an exact command, a root or a host.
         key: String,
     },
+    /// The approval mode the session's calls run under, written when it differs from the last one recorded: the
+    /// mode a reopened session is left in (design §7.3).
+    Mode {
+        /// The mode.
+        mode: ApprovalMode,
+    },
 }
 
 /// Which approver a session starts with.
@@ -576,7 +583,8 @@ pub enum PolicyEvent {
 pub enum ApproverKind {
     /// The default: `Read` inside a granted root is allowed, every other effect asks.
     Ask,
-    /// Every call is allowed (the CLI's `--allow-all`).
+    /// Every call is allowed (the [`crate::tools::AllowAll`] approver). The chat's `--allow-all` is not this: it only permits
+    /// choosing mode `all`.
     AllowAll,
     /// The host's own approver.
     Host,

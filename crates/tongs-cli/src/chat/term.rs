@@ -586,10 +586,13 @@ fn modified(modifiers: KeyModifiers) -> Modified {
     reason = "crossterm has a key for every function and media key; the chat takes the dozen the UI knows"
 )]
 fn convert_key(code: TermKey, modifiers: KeyModifiers) -> Option<Key> {
+    // A terminal without the kitty protocol sends Shift-Tab as its own key, `BackTab`, and one that has it as Tab with
+    // Shift held: the UI knows one form, Tab with Shift, and the former's Shift is held whether its bit came or not.
+    let shifted = code == TermKey::BackTab;
     let code = match code {
         TermKey::Char(c) => KeyCode::Char(c),
         TermKey::Enter => KeyCode::Enter,
-        TermKey::Tab => KeyCode::Tab,
+        TermKey::Tab | TermKey::BackTab => KeyCode::Tab,
         TermKey::Backspace => KeyCode::Backspace,
         TermKey::Delete => KeyCode::Delete,
         TermKey::Left => KeyCode::Left,
@@ -604,7 +607,13 @@ fn convert_key(code: TermKey, modifiers: KeyModifiers) -> Option<Key> {
         _ => return None,
     };
     match modified(modifiers) {
-        Modified::Known(mods) => Some(Key { code, mods }),
+        Modified::Known(mods) => Some(Key {
+            code,
+            mods: Mods {
+                shift: mods.shift || shifted,
+                ..mods
+            },
+        }),
         Modified::Unmodelled => None,
     }
 }

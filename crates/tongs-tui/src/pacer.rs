@@ -477,6 +477,7 @@ mod tests {
                 summary: "ls".to_owned(),
             },
             always: None,
+            guard: None,
         };
         for (what, motion, focused, with_card) in [
             ("an armed card", Motion::Full, true, true),

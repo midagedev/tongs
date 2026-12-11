@@ -13,11 +13,11 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   /edit          write the message in your editor (Ctrl-G)
   /compact       summarize the conversation so far to free context
   /model [NAME]  the model and engine in use; another one starts a new chat
+  /mode [NAME]   how much the chat may do without asking: ask, edits, plan or
+                 all (Shift-Tab cycles)
   /mcp           the MCP servers of the config file and how each started
   /quit          leave the chat (Ctrl-D)
   //WORD         send /WORD as a message, not as a command
-
-
 
 
 
@@ -42,9 +42,11 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  9: [17..58) ash
 10: [17..66) ash
 11: [17..75) ash
-12: [17..72) ash
-13: [17..40) ash
-14: [17..58) ash
+12: [17..77) ash
+13: [17..39) ash
+14: [17..72) ash
+15: [17..40) ash
+16: [17..58) ash
 21: [0..80) faint
 22: [0..2) accent+bold
 23: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [45..59) ash [59..62) faint [65..66) faint [66..80) ash
@@ -63,9 +65,11 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  9: [17..58) ash
 10: [17..66) ash
 11: [17..75) ash
-12: [17..72) ash
-13: [17..40) ash
-14: [17..58) ash
+12: [17..77) ash
+13: [17..39) ash
+14: [17..72) ash
+15: [17..40) ash
+16: [17..58) ash
 21: [0..80) faint
 22: [0..2) accent+bold
 23: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [45..59) ash [59..62) faint [65..66) faint [66..80) ash

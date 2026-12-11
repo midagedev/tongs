@@ -1,0 +1,201 @@
+//! The permission mode as the screen knows it: the four words, what the status rule says of the one in force, and the
+//! rows `/mode` answers with. The UI holds no policy: the host owns the mode and tells the UI which one is in force
+//! ([`crate::UiEvent::ModeIs`]); the UI asks for a change ([`crate::Effect::CycleMode`], [`crate::Effect::SetMode`]).
+
+use serde::{Deserialize, Serialize};
+
+use crate::msg::{Key, KeyCode, Mods};
+use crate::style::{Palette, Role, Style};
+use crate::text::Line;
+
+/// How much the chat may do without asking. The words are the ones a person types (`/mode edits`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMode {
+    /// Everything but a read asks. The default.
+    Ask,
+    /// A file write or move inside the work folder runs without asking; a command and an MCP call still ask.
+    Edits,
+    /// Nothing that changes anything runs, and nobody is asked: the model is told the chat is in plan mode.
+    Plan,
+    /// Nothing asks. The chat must have been started to allow it.
+    All,
+}
+
+impl ApprovalMode {
+    /// The modes, in the order the cycle and `/mode` list them.
+    pub const MODES: [Self; 4] = [Self::Ask, Self::Edits, Self::Plan, Self::All];
+
+    /// The word of the mode.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Edits => "edits",
+            Self::Plan => "plan",
+            Self::All => "all",
+        }
+    }
+
+    /// The mode `word` names, when it names one: lower case, exactly as [`ApprovalMode::word`] writes it.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::MODES.into_iter().find(|mode| mode.word() == word)
+    }
+
+    /// What the mode lets the chat do, in a phrase.
+    #[must_use]
+    pub const fn means(self) -> &'static str {
+        match self {
+            Self::Ask => "asks before anything that changes something",
+            Self::Edits => "writes and moves in the folder run; commands and MCP calls ask",
+            Self::Plan => "nothing that changes anything runs, and nothing asks",
+            Self::All => "nothing asks",
+        }
+    }
+
+    /// The colour of the mode's word: the word says it, the colour only helps.
+    const fn role(self) -> Role {
+        match self {
+            Self::Ask => Role::Dim,
+            Self::Edits => Role::Accent,
+            Self::Plan => Role::Cold,
+            Self::All => Role::Warn,
+        }
+    }
+}
+
+/// Whether `key` is Shift-Tab: the one key that cycles the mode, with no other modifier.
+pub(crate) fn cycles_mode(key: Key) -> bool {
+    key.code == KeyCode::Tab
+        && key.mods
+            == Mods {
+                shift: true,
+                ctrl: false,
+                alt: false,
+            }
+}
+
+/// What the status rule says of the mode: nothing when the host offers none (a chat with no tools has nothing to ask
+/// about), or the mode in force.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ModeShown {
+    /// The host has not said: the chat has no modes (`--no-tools`), or no session has opened yet.
+    #[default]
+    Hidden,
+    /// The host said this one is in force.
+    Is(ApprovalMode),
+}
+
+/// The width from which the status rule says `mode ask` and not `ask`.
+// PIN(2026-12-11): the full form is 6 to 10 cells; at 40 columns it leaves the left words 25 to 29 of them.
+const FULL_FORM_FROM: u16 = 40;
+
+/// The status rule's right end for `mode`, in the forms it can take, widest first: `mode edits`, then `edits`. Never
+/// faint: the word is the signal, so it reads on a screen with no colour.
+pub(crate) fn mode_forms(mode: ApprovalMode, palette: Palette) -> [Line; 2] {
+    let style = if mode == ApprovalMode::Ask {
+        palette.style(mode.role())
+    } else {
+        palette.style(mode.role()).bold()
+    };
+    let bare = Line::styled(mode.word(), style);
+    let mut full = Line::styled("mode ", palette.style(Role::Dim));
+    full.append(&bare);
+    [full, bare]
+}
+
+/// The form of the label a row of `width` cells carries when nothing else claims the row: `mode edits` from
+/// [`FULL_FORM_FROM`] columns, the word alone below.
+pub(crate) fn mode_line(mode: ApprovalMode, width: u16, palette: Palette) -> Line {
+    let [full, bare] = mode_forms(mode, palette);
+    if width >= FULL_FORM_FROM { full } else { bare }
+}
+
+/// The widest form of the label that fits in `room` cells, when one does.
+pub(crate) fn mode_fitting(mode: ApprovalMode, room: u16, palette: Palette) -> Option<Line> {
+    mode_forms(mode, palette)
+        .into_iter()
+        .find(|form| form.width() <= room)
+}
+
+/// `/mode`'s answer: the mode in force and one row a mode, each with what it means.
+pub(crate) fn mode_rows(shown: ApprovalMode, width: u16, palette: Palette) -> Vec<Line> {
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let mut rows = Vec::new();
+    let mut put = |pieces: &[(String, Style)]| {
+        let mut line = Line::styled("  ", Style::DEFAULT);
+        for (piece, style) in pieces {
+            line.push_text(piece, *style);
+        }
+        rows.push(line.truncated(width));
+    };
+    put(&[
+        ("mode".to_owned(), ash),
+        (format!(" {}", shown.word()), text.bold()),
+    ]);
+    for mode in ApprovalMode::MODES {
+        let mark = if mode == shown { "▸ " } else { "  " };
+        put(&[
+            (format!("{mark}{:<5}", mode.word()), text),
+            (format!(" {}", mode.means()), ash),
+        ]);
+    }
+    rows
+}
+
+/// The refusal of `/mode` given a word that is no mode.
+pub(crate) fn unknown_mode_refusal(word: &str) -> (String, String) {
+    (
+        format!("/mode {word}: not a mode"),
+        format!(
+            "the modes are {}",
+            ApprovalMode::MODES.map(ApprovalMode::word).join(", ")
+        ),
+    )
+}
+
+/// The refusal of `/mode` and of Shift-Tab in a chat that has no modes.
+pub(crate) fn no_modes_refusal() -> (String, String) {
+    (
+        "this chat has no permission modes".to_owned(),
+        "a chat started with --no-tools has no tools to ask about".to_owned(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::{Depth, Theme};
+
+    fn palette() -> Palette {
+        Palette::new(Theme::Dark, Depth::TrueColor)
+    }
+
+    #[test]
+    fn the_words_round_trip_and_nothing_else_parses() {
+        for mode in ApprovalMode::MODES {
+            assert_eq!(ApprovalMode::parse(mode.word()), Some(mode));
+        }
+        for bad in ["", "Ask", "edit", "plan ", "yolo"] {
+            assert_eq!(ApprovalMode::parse(bad), None, "{bad:?} is not a mode");
+        }
+    }
+
+    #[test]
+    fn the_label_is_the_word_alone_on_a_narrow_row_and_says_mode_on_a_wide_one() {
+        let plain = |mode, width| mode_line(mode, width, palette()).plain();
+        assert_eq!(plain(ApprovalMode::Plan, 20), "plan");
+        assert_eq!(plain(ApprovalMode::Plan, 39), "plan");
+        assert_eq!(plain(ApprovalMode::Edits, 40), "mode edits");
+    }
+
+    #[test]
+    fn every_mode_has_a_word_the_screen_can_read_without_colour() {
+        let words: Vec<String> = ApprovalMode::MODES
+            .map(|mode| mode_line(mode, 80, palette()).plain())
+            .into();
+        assert_eq!(words, ["mode ask", "mode edits", "mode plan", "mode all"]);
+    }
+}

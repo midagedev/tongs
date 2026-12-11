@@ -908,6 +908,36 @@ async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() 
             "`mcpServers.my-server` is not a server name: use 1 to 32 lowercase letters, digits or `_`",
         ),
         (
+            r#"{"permissions": {"allow": ["read", "reed"]}}"#.to_owned(),
+            "config_bad_rule",
+            r#"`permissions.allow[1]` is not a rule — rule_unknown_tool: rule "reed" column 1"#,
+        ),
+        (
+            r#"{"permissions": {"deny": ["shell(git *"]}}"#.to_owned(),
+            "config_bad_rule",
+            r#"`permissions.deny[0]` is not a rule — rule_unclosed_pattern: rule "shell(git *" column 11"#,
+        ),
+        (
+            r#"{"permissions": {"allow": ["shell(git *)x)"]}}"#.to_owned(),
+            "config_bad_rule",
+            r#"rule_text_after_pattern: rule "shell(git *)x)" column 12"#,
+        ),
+        (
+            r#"{"permissions": {"allow": ["shell"]}}"#.to_owned(),
+            "config_bad_rule",
+            "rule_shell_needs_pattern",
+        ),
+        (
+            r#"{"permissions": {"allow": [1]}}"#.to_owned(),
+            "config_wrong_type",
+            "`permissions.allow[0]` must be a string",
+        ),
+        (
+            r#"{"permissions": {"allw": []}}"#.to_owned(),
+            "config_unknown_key",
+            "`permissions.allw` is not a key of permissions — its keys are allow, deny",
+        ),
+        (
             "{\n  \"engines\": oops\n}".to_owned(),
             "config_bad_json",
             "line 2 column",
@@ -1018,6 +1048,8 @@ reduced_motion false
 reduced_motion_source -
 notify bell
 history on
+allow_rules 0
+deny_rules 0
 mcp_servers 1
 mcp.files.command some-mcp-server
 mcp.files.args 2

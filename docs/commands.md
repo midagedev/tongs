@@ -15,6 +15,7 @@ fails by name when one of them disagrees with it.
 | `/edit` | write the message in your editor (Ctrl-G) | the editor opened on an empty file, once the terminal is handed over: what the file holds when the editor ends is the composer's text, and nothing is sent |
 | `/compact` | summarize the conversation so far to free context | the engine asked for a summary of the earlier turns, once no turn is running: one compaction entry replaces them in what is sent, and the transcript keeps every row |
 | `/model [NAME]` | the model and engine in use; another one starts a new chat | nothing: it is answered from what the screen holds, and a name is refused with the command that starts a new chat on that engine |
+| `/mode [NAME]` | how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles) | the mode asked for, once the chat has switched to it: the status line shows it, and without a name the modes are listed |
 | `/mcp` | the MCP servers of the config file and how each started | the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript |
 | `/quit` | leave the chat (Ctrl-D) | the chat ended, as Ctrl-D on an empty composer ends it |
 
@@ -39,6 +40,13 @@ fails by name when one of them disagrees with it.
     the config names none, how an engine is named: it prints `tongs chat --endpoint URL` (`URL` is yours to fill in; it is
     not a command to paste) and says an engine is named under `engines` in the config file. No command that starts a
     chat on that word is printed.
+- `/mode` lists the four modes, `ask`, `edits`, `plan` and `all`, with what each means and a mark on the one in force.
+  `/mode NAME` asks the chat to switch to it, and the status line shows the answer: the chat is the one that knows
+  whether it may. `/mode all` is refused as `mode_all_withheld` unless the chat was started with `--allow-all`; a word
+  that is no mode is refused by name and the line stays in the composer; a chat with no tools (`--no-tools`) has no
+  mode and says so. Shift-Tab is the same switch by key: `ask`, `edits`, `plan`, `ask`, never `all`. A switch applies
+  from the next tool call: a card already open stays the question it was. Nothing is sent to the model. What the modes
+  do, the rules of the config file and the order that decides a call are in `docs/permissions.md`.
 - `/mcp` lists one row for each server of the config file: its name, its state (`running`, `failed`, `cancelled` or
   `exited`, read when the command is typed), its tool count, the tools skipped by name with the reason, and how many
   `list_changed` notices were ignored; a failed or exited server adds its reason, and in a reopened session a server
@@ -394,7 +402,8 @@ earlier chats in the same folder as well. Ctrl-R searches them.
   newest prompt again), Backspace removes the last character, Ctrl-R again steps to the next older match and stops at the
   oldest, Enter takes the match into the composer with the caret at its end and sends nothing, and Esc or Ctrl-C puts back
   exactly what you had typed, with the caret where it was, and the walk of Up and Down where it was. Every other key
-  does nothing while the search is open (a paste rings the bell: the query is typed). A quit (Ctrl-D), the stop of a
+  does nothing while the search is open (a paste rings the bell: the query is typed), except Shift-Tab, which is the
+  chat's key and moves the permission mode (`docs/permissions.md`) without touching the search. A quit (Ctrl-D), the stop of a
   running turn and the editor key wait for the search to end; Esc and Ctrl-C end it. With no history, Ctrl-R rings the
   bell. A recall never loses your draft: Down past the newest prompt brings it back, with the caret where it stood, after
   a search that was taken as well. A change that is not the search's (the messages of a stopped turn given back to the
@@ -415,8 +424,8 @@ earlier chats in the same folder as well. Ctrl-R searches them.
 | Ctrl-R | opens the history search | nothing |
 
 Ctrl-G (the editor), Ctrl-T, Ctrl-O, Ctrl-Y and the quit keys are not touched. Held keys (a session opening) are handled
-as before: Tab, Ctrl-N, Ctrl-P and Ctrl-R are keys the composer's own table does not bind, so a draft made of held keys
-leaves them out, as it leaves out Ctrl-G.
+as before: Tab, Shift-Tab, Ctrl-N, Ctrl-P and Ctrl-R are keys the composer's own table does not bind, so a draft made of
+held keys leaves them out, as it leaves out Ctrl-G.
 
 ## Held keys and paste
 

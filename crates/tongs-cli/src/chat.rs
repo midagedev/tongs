@@ -27,6 +27,7 @@ mod facts;
 mod keys;
 mod listing;
 mod map;
+mod notes;
 mod restore;
 mod resume;
 mod runtime;
@@ -50,7 +51,10 @@ use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::journal::JournalError;
 use tongs_core::run::{Harness, HarnessConfig, Session, SessionError, SessionSpec, Toolset};
 use tongs_core::store::{DirStore, Holder};
-use tongs_core::tools::{LocalExecutor, SchemaSubset, ShellConfig, ShellEnv, Toolbox};
+use tongs_core::tools::{
+    AllPermit, LocalExecutor, ModeSeat, Protected, Rules, SchemaSubset, ShellConfig, ShellEnv,
+    Toolbox,
+};
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{Held, Motion, Notify, Theme};
 
@@ -438,14 +442,15 @@ pub(crate) fn chat(
     #[cfg(debug_assertions)]
     let seam = term::Seam::new(env(term::SEAM_VAR));
     let editing = editing_of(env, &state, holder);
-    let (shell, mcp) = tools_of(args, &settings, env, Path::new(&root));
+    let protected = protected_of(&work, settings.config_path.as_deref(), &state, here)?;
+    let (tools, mcp) = tools_of(args, &settings, env, Path::new(&root), protected);
     let afloat = Afloat {
         args,
         settings: &settings,
         facts,
         journal,
         holder,
-        shell,
+        tools,
         endpoint,
         folder,
         home,
@@ -486,6 +491,37 @@ pub(crate) fn chat(
     settled(exit, chatted.shutdown, left)
 }
 
+/// The places a write or a move asks about whatever the mode and the rules say, resolved once for this chat: `.git`
+/// everywhere (and the directory a root `.git` link or `gitdir:` file leads to), and the config file in force and the
+/// state directory when they lie inside the work folder; a move of a folder that holds one of the last three asks too.
+/// A relative path (a flag's) starts at the current directory, as the person typed it.
+///
+/// # Errors
+///
+/// [`Failure::CurrentDir`] when a relative path needs the current directory and it cannot be read;
+/// [`Failure::Protect`] when a place that might lie inside the work folder cannot be placed there: the chat does not
+/// start with a protection it could not make.
+fn protected_of(
+    work: &WorkFolder,
+    config: Option<&Path>,
+    state: &Path,
+    here: Here<'_>,
+) -> Result<Protected, Failure> {
+    let absolute = |path: &Path| -> Result<PathBuf, Failure> {
+        if path.is_absolute() {
+            return Ok(path.to_path_buf());
+        }
+        let current = here().map_err(|error| Failure::CurrentDir {
+            error,
+            asker: Asker::Chat,
+        })?;
+        Ok(current.join(path))
+    };
+    let config = config.map(absolute).transpose()?;
+    let state = absolute(state)?;
+    Protected::new(work, config.as_deref(), Some(&state)).map_err(Failure::Protect)
+}
+
 /// What the chat settled before it took the terminal, for the part that runs once the servers are up.
 struct Afloat<'a> {
     args: &'a ChatArgs,
@@ -493,7 +529,7 @@ struct Afloat<'a> {
     facts: EngineFacts,
     journal: PathBuf,
     holder: Holder,
-    shell: ShellConfig,
+    tools: Tools,
     endpoint: String,
     folder: String,
     home: Option<String>,
@@ -522,13 +558,13 @@ impl Afloat<'_> {
         signals: &mut Signals,
     ) -> Result<Sitting, Failure> {
         let engine_id = engine.id().clone();
-        let (harness, store, names, asks) = harness_of(
+        let (harness, store, names, asks, mode) = harness_of(
             engine,
             self.facts,
             &self.journal,
             self.holder,
             self.args.no_tools,
-            self.shell,
+            self.tools,
             servers,
         )?;
         let (session, replay, began) = self
@@ -536,6 +572,13 @@ impl Afloat<'_> {
             .begin(&harness, servers, &engine_id, names.clone())
             .await?;
         let first = session.id();
+        let mut notes = notes::wide_folder(&self.work, self.home.as_deref(), mode.as_deref())
+            .into_iter()
+            .collect::<Vec<_>>();
+        notes.extend(servers.start_rows());
+        if !self.args.no_tools {
+            notes.extend(servers.rule_rows(&self.settings.rules, &names));
+        }
         let header = controller::Header {
             model: engine_id.served_model.as_str().to_owned(),
             engine: served_by(&engine_id.backend, &self.endpoint),
@@ -549,7 +592,7 @@ impl Afloat<'_> {
                 began,
                 home: self.home,
                 replay,
-                notes: servers.start_rows(),
+                notes,
             },
             session,
             asks,
@@ -570,6 +613,7 @@ impl Afloat<'_> {
                     self.placement,
                 ),
                 servers: Arc::clone(servers),
+                mode,
             },
         };
         let runtime::Ended { id, exit, history } = runtime::run(live).await;
@@ -639,24 +683,47 @@ fn editing_of(env: Env<'_>, state: &Path, holder: Holder) -> editor::Editing {
     editing
 }
 
-/// The `shell` tool's configuration and the MCP servers to start: the variables a `shell` command gets are the ones an MCP
-/// server gets beside its own.
-fn tools_of(args: &ChatArgs, settings: &Resolved, env: Env<'_>, work: &Path) -> (ShellConfig, Mcp) {
+/// What the chat's tools are given besides their registry: the `shell` tool's configuration, whether mode `all` can be
+/// chosen, the config file's rules, and the places a write asks about whatever the mode and the rules say.
+struct Tools {
+    shell: ShellConfig,
+    all: AllPermit,
+    rules: Rules,
+    protected: Protected,
+}
+
+/// The tools' configuration and the MCP servers to start (in `work`): the variables a `shell` command gets are the ones
+/// an MCP server gets beside its own.
+fn tools_of(
+    args: &ChatArgs,
+    settings: &Resolved,
+    env: Env<'_>,
+    work: &Path,
+    protected: Protected,
+) -> (Tools, Mcp) {
     let allowed = shell_env(env);
     let shell = ShellConfig {
         env: allowed.clone(),
         ..ShellConfig::default()
     };
-    (shell, Mcp::of(args, settings, allowed, work))
+    let tools = Tools {
+        shell,
+        all: args.all,
+        rules: settings.rules.clone(),
+        protected,
+    };
+    (tools, Mcp::of(args, settings, allowed, work))
 }
 
 /// What [`harness_of`] makes: the harness, the store its journals are in, the names of the tools every session of the chat
-/// is made with, and the receiving end of the approver's questions.
+/// is made with, the receiving end of the approver's questions, and the seat of the permission mode every session's gate
+/// reads (none when the chat has no tools, where there is nothing to permit).
 type Made = (
     Harness,
     Arc<DirStore>,
     Vec<String>,
     mpsc::Receiver<approver::Ask>,
+    Option<Arc<ModeSeat>>,
 );
 
 /// The harness the chat's sessions are made on: the engine and its facts, the tools (the built-in ones and the MCP
@@ -671,7 +738,7 @@ fn harness_of(
     journal: &Path,
     holder: Holder,
     no_tools: bool,
-    shell: ShellConfig,
+    tools: Tools,
     servers: &Servers,
 ) -> Result<Made, Failure> {
     let engine_id = engine.id().clone();
@@ -682,23 +749,25 @@ fn harness_of(
         .engine(Arc::new(engine))
         .facts(engine_id, facts)
         .fact_store(Arc::clone(&store) as _);
-    let (harness, names) = if no_tools {
-        (harness, Vec::new())
+    let (harness, names, mode) = if no_tools {
+        (harness, Vec::new(), None)
     } else {
-        with_tools(harness, shell, asks_sent, servers)?
+        let (harness, names, mode) = with_tools(harness, tools, asks_sent, servers)?;
+        (harness, names, Some(mode))
     };
     let harness = Harness::new(harness).map_err(Failure::Config)?;
-    Ok((harness, store, names, asks))
+    Ok((harness, store, names, asks, mode))
 }
 
 /// `harness` with the built-in tools and then the MCP servers' (in the order of the servers' names), whose approvals the
-/// person answers through `asks`, and the tools' names: the list every session of the chat is made with.
+/// person answers through `asks`, the tools' names (the list every session of the chat is made with), and the seat of
+/// the permission mode that every session's gate reads, with the config's rules judging first.
 fn with_tools(
     harness: HarnessConfig,
-    shell: ShellConfig,
+    tools: Tools,
     asks: mpsc::Sender<approver::Ask>,
     servers: &Servers,
-) -> Result<(HarnessConfig, Vec<String>), Failure> {
+) -> Result<(HarnessConfig, Vec<String>, Arc<ModeSeat>), Failure> {
     let mut registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).map_err(Failure::Tools)?;
     // The servers' tools have unique registered names ([`Servers`] leaves out the tool of the later server when two make
     // one name, and says so), and no MCP name is a built-in's: a refusal here is a defect in tongs.
@@ -711,13 +780,23 @@ fn with_tools(
         .specs()
         .map(|spec| spec.name().as_str().to_owned())
         .collect();
+    let Tools {
+        shell,
+        all,
+        rules,
+        protected,
+    } = tools;
+    let seat = Arc::new(ModeSeat::new(all));
     let toolset = Toolset::new(
         registry,
         Arc::new(approver::TerminalApprover::new(asks)),
         Arc::new(LocalExecutor::default()),
     )
-    .shell(shell);
-    Ok((harness.tools(toolset), names))
+    .shell(shell)
+    .mode(Arc::clone(&seat))
+    .rules(rules)
+    .protected(protected);
+    Ok((harness.tools(toolset), names, seat))
 }
 
 /// What the chat starts MCP servers from: a flag that turns them off, or the servers the config file lists, the

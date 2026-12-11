@@ -24,10 +24,11 @@ use tongs_core::events::Refusal;
 use tongs_core::ids::EntryId;
 use tongs_core::mcp::{ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
+use tongs_core::tools::{Recorded, recorded_mode};
 use tongs_core::tree::Tree;
 use tongs_tui::{Mono, MoveKind, Msg, SETTLE_MS, Stop, ToolOutcome, UiEvent};
 
-use super::map::{compacted_event, move_read_event, refusal_of, unreadable, usage_event};
+use super::map::{compacted_event, failed, move_read_event, refusal_of, unreadable, usage_event};
 use crate::mcp::SessionTools;
 
 /// The transcript's messages, and the UI instant its last one was played at (the live clock starts after it).
@@ -40,6 +41,9 @@ pub(crate) struct Replay {
     /// How the MCP tools of the session this transcript is of stand against the tools of this process: what its header
     /// lists, for `/mcp`, when it was saved before; a session made now has every one of them.
     pub(crate) tools: SessionTools,
+    /// What the session's journal records of the mode it was left in ([`recorded_mode`]); [`Recorded::Never`] for a
+    /// session that never recorded one, and for a path replayed after a move.
+    pub(crate) mode: Recorded,
 }
 
 impl Replay {
@@ -251,9 +255,7 @@ impl Player<'_> {
         self.at(at);
         let outcome = match result {
             ToolResult::Output { exit, .. } => ToolOutcome::Done { exit: *exit },
-            ToolResult::Error { name, .. } => ToolOutcome::Failed {
-                name: name.as_str().to_owned(),
-            },
+            ToolResult::Error { name, .. } => failed(name.as_str()),
             ToolResult::Rejected { .. } => ToolOutcome::Rejected,
             ToolResult::Cancelled => ToolOutcome::Cancelled,
             ToolResult::NotRun => ToolOutcome::NotRun,
@@ -385,7 +387,9 @@ pub(crate) fn partial_end(ended: &Ended) -> Option<UiEvent> {
 
 /// The messages that put `tree`'s active path on screen (see [`replay_entries`]).
 pub(crate) fn replay(tree: &Tree) -> Replay {
-    replay_entries(tree, &tree.path())
+    let mut replay = replay_entries(tree, &tree.path());
+    replay.mode = recorded_mode(tree);
+    replay
 }
 
 /// The messages that put `path`, a run of one path's entries, on screen: each entry, then the off-path entries that

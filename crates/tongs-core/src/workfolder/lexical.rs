@@ -15,12 +15,38 @@ pub(crate) enum PathStyle {
 }
 
 impl PathStyle {
+    /// Whether `name` is `wanted` under this style and `case`: the same name by the volume's letter-case rule, and under
+    /// the Windows style also an 8.3 short form NTFS gives a name that starts with a dot (`GIT~1`, or `GIT~2` where
+    /// another name held `GIT~1` first, for `.git`), which reaches the same directory.
+    pub(crate) fn names(self, name: &str, wanted: &str, case: CaseRule) -> bool {
+        if same_name(name, wanted, case) {
+            return true;
+        }
+        match self {
+            Self::Posix => false,
+            Self::Windows => wanted
+                .strip_prefix('.')
+                .is_some_and(|stem| is_short_form(name, stem)),
+        }
+    }
+
     /// The style of the machine this build runs on.
     pub(crate) const HOST: Self = if cfg!(windows) {
         Self::Windows
     } else {
         Self::Posix
     };
+}
+
+/// Whether `name` is `<STEM>~<N>` in any letter case, the 8.3 short name NTFS gives a long name whose base is `stem` (the
+/// leading dot of the long name is dropped), `N` being the smallest number another name in the directory does not hold.
+// PIN(2026-12-11): design value; the number is any digits, not only 1 (Microsoft's 8.3 name generation) [u]
+fn is_short_form(name: &str, stem: &str) -> bool {
+    name.rsplit_once('~').is_some_and(|(base, number)| {
+        base.eq_ignore_ascii_case(stem)
+            && !number.is_empty()
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 /// Whether two names that differ only in letter case are the same name on a volume.

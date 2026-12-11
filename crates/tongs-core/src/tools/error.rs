@@ -8,7 +8,7 @@ use std::io;
 
 use thiserror::Error;
 
-use super::approval::ApprovalError;
+use super::approval::{ApprovalError, Bar};
 use super::output::ToolOutput;
 use super::seam::Bytes;
 use super::shell::ExecError;
@@ -88,6 +88,9 @@ pub enum ToolError {
         /// The reason the host gave, as given.
         why: String,
     },
+    /// The call was refused before anyone was asked: a deny rule, or plan mode.
+    #[error("{}", .0.text())]
+    Barred(Bar),
     /// A path names nothing.
     #[error("not_found: {path} does not exist — check the name with list")]
     NotFound {
@@ -236,6 +239,7 @@ impl ToolError {
             Self::Exec(error) => error.name(),
             Self::Mcp(error) => error.name(),
             Self::Rejected { .. } => "rejected",
+            Self::Barred(bar) => bar.name(),
             Self::NotFound { .. } => "not_found",
             Self::NotAFile { .. } => "not_a_file",
             Self::NotADirectory { .. } => "not_a_directory",
@@ -280,6 +284,7 @@ impl ToolError {
             Self::Rejected { tool, why } => format!(
                 "{name}: the user did not allow this call to {tool} ({why}); do not repeat it, ask the user or choose another way."
             ),
+            Self::Barred(bar) => bar.for_model(),
             Self::NotFound { path } => {
                 format!("{name}: {path} does not exist; check the name with list.")
             }

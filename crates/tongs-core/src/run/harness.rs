@@ -15,8 +15,8 @@ use crate::ids::{Ids, SessionId};
 use crate::journal::{Journal, JournalError};
 use crate::store::{FactStore, Store};
 use crate::tools::{
-    ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, Registry, ShellConfig, ToolCx,
-    Toolbox,
+    AllPermit, ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, ModeSeat, Protected,
+    Registry, Rules, ShellConfig, ToolCx, Toolbox,
 };
 use crate::tree::{Listed, SessionCard, TreeView};
 use crate::units::Tokens;
@@ -141,6 +141,12 @@ pub struct Toolset {
     files: FileLimits,
     /// The shell's environment, timeouts and output cap.
     shell: ShellConfig,
+    /// The approval mode every session's gate reads.
+    mode: Arc<ModeSeat>,
+    /// The allow and deny rules every session's gate holds.
+    rules: Arc<Rules>,
+    /// The places every session's gate asks about a write to, whatever the mode and the rules say.
+    protected: Arc<Protected>,
 }
 
 impl Toolset {
@@ -159,7 +165,33 @@ impl Toolset {
             executor,
             files: FileLimits::default(),
             shell: ShellConfig::default(),
+            mode: Arc::new(ModeSeat::new(AllPermit::Withheld)),
+            rules: Arc::new(Rules::none()),
+            protected: Arc::new(Protected::git_only()),
         }
+    }
+
+    /// Sets the seat every session's gate reads its approval mode from: the host keeps a clone to switch it. Without
+    /// one the mode is `ask` and `all` cannot be chosen.
+    #[must_use]
+    pub fn mode(mut self, mode: Arc<ModeSeat>) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Sets the allow and deny rules every session's gate holds.
+    #[must_use]
+    pub fn rules(mut self, rules: Rules) -> Self {
+        self.rules = Arc::new(rules);
+        self
+    }
+
+    /// Sets the protected places every session's gate asks about a write to ([`Protected`]); without them only `.git` is
+    /// protected.
+    #[must_use]
+    pub fn protected(mut self, protected: Protected) -> Self {
+        self.protected = Arc::new(protected);
+        self
     }
 
     /// Sets which effects ask.
@@ -196,7 +228,10 @@ impl Toolset {
         Toolbox::new(
             registry,
             cx,
-            ApprovalGate::new(Arc::clone(&self.approver), self.policy),
+            ApprovalGate::new(Arc::clone(&self.approver), self.policy)
+                .with_mode(Arc::clone(&self.mode))
+                .with_rules(Arc::clone(&self.rules))
+                .with_protected(Arc::clone(&self.protected)),
         )
     }
 

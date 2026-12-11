@@ -418,6 +418,36 @@ fn the_chat_help_says_which_session_continue_goes_on_from() {
 }
 
 #[test]
+fn the_chat_help_says_a_new_chat_starts_in_ask_and_a_session_opened_inside_it_keeps_the_chat_s_mode()
+ {
+    // Review F3, 2026-12-11: "a new session starts in ask" was false: a session opened with Ctrl-O or `/new` inside a chat
+    // in `edits` goes on in `edits`; only a new chat starts in `ask`.
+    let text = chat("0.0.0");
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for rule in [
+        "a new chat still starts in ask and no key enters it, a session opened inside the chat keeps the chat's mode",
+        "a new chat never starts in it",
+        "a session opened inside the running chat (Ctrl-O, /new) keeps the mode the chat is in",
+        "a chat quit meanwhile writes it first (a row says so by name when it cannot: mode_not_recorded)",
+        "so does a move of a folder that holds the config file or the state directory",
+    ] {
+        assert!(
+            flat.contains(rule),
+            "`tongs chat --help` lacks `{rule}`:\n{text}"
+        );
+    }
+    for wrong in [
+        "a new session still starts in ask",
+        "a new session never starts in it",
+    ] {
+        assert!(
+            !flat.contains(wrong),
+            "`tongs chat --help` still says `{wrong}`:\n{text}"
+        );
+    }
+}
+
+#[test]
 fn a_paragraph_is_wrapped_at_the_width_without_trailing_blanks_and_ends_in_a_blank_line() {
     let words: Vec<String> = (0..60).map(|n| format!("word{n}")).collect();
     let mut out = String::new();

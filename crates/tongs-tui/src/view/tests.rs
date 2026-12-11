@@ -94,6 +94,7 @@ fn approval() -> UiEvent {
             folder: None,
         },
         always: None,
+        guard: None,
     }
 }
 

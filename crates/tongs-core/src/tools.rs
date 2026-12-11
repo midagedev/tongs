@@ -12,10 +12,13 @@ mod approval;
 mod cx;
 mod error;
 mod files;
+mod guard;
+mod mode;
 mod name;
 mod output;
 mod plan;
 mod registry;
+mod rules;
 mod schema;
 mod seam;
 mod shell;
@@ -24,8 +27,8 @@ mod support;
 mod toolbox;
 
 pub use approval::{
-    Admission, AllowAll, Allowance, ApprovalError, ApprovalGate, ApprovalPolicy, ApprovalRequest,
-    Approver, Decision, DenyAll, Judgment, ReadPolicy, Scripted,
+    Admission, AllowAll, Allowance, Answer, ApprovalError, ApprovalGate, ApprovalPolicy,
+    ApprovalRequest, Approver, Bar, Decision, DenyAll, Judgment, ReadPolicy, Scripted,
 };
 pub use cx::{FileLimits, ShellConfig, ShellEnv, ToolCx};
 pub use error::ToolError;
@@ -33,10 +36,13 @@ pub use files::{
     EditTool, GrepTool, ListTool, MoveTool, Reach, ReadTool, WalkBounds, WorkFiles, WriteTool,
     list_work_files,
 };
+pub use guard::{Guard, Protected};
+pub use mode::{AllPermit, ApprovalMode, ModeError, ModeSeat, Recorded, Reopened, recorded_mode};
 pub use name::ToolName;
 pub use output::ToolOutput;
 pub use plan::{AlwaysKey, Effect, KeyPart, Plan};
 pub use registry::{Registry, Tool};
+pub use rules::{BUILTIN, BadRule, RULE_MAX_CHARS, Rule, RuleError, Rules, Sense, Subject};
 pub use schema::{Schema, SchemaSubset};
 pub use seam::{BoxFuture, Bytes, Millis};
 pub(crate) use shell::Capture;

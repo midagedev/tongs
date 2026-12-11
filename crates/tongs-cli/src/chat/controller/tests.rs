@@ -11,7 +11,7 @@ use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::entry::HeadName;
 use tongs_core::ids::EntryId;
 use tongs_core::run::{Price, RunError, SessionError, Stop};
-use tongs_core::tools::Decision;
+use tongs_core::tools::{Decision, Recorded};
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::{
     Config, Depth, Held, Key, KeyCode, Keys, LeftOut, Mods, Mono, Motion, Msg, NodeId,
@@ -162,6 +162,7 @@ impl Rig {
                     | Action::Compact { .. }
                     | Action::Branch { .. }
                     | Action::Switch { .. }
+                    | Action::RecordMode { .. }
                     | Action::List { .. }
                     | Action::Open { .. }
                     | Action::New
@@ -1017,6 +1018,7 @@ fn a_switch_draws_the_uis_switch_line_then_the_path_it_went_to_and_keeps_the_com
                 ],
                 end: Mono(5),
                 tools: SessionTools::Made,
+                mode: Recorded::Never,
             }),
             ..Refreshed::default()
         }));
@@ -1528,6 +1530,7 @@ fn ctrl_o_lists_the_other_sessions_and_enter_opens_one_in_this_one_s_place() {
         ],
         end: Mono(5),
         tools: SessionTools::Made,
+        mode: Recorded::Never,
     };
     rig.chat.opened(Ok((session(2), transcript, Held::Empty)));
     let text = rig.draw();
@@ -1760,6 +1763,7 @@ fn an_edit_outlives_a_switch_whose_path_is_drawn_again_and_enter_still_sends_its
             ],
             end: Mono(5),
             tools: SessionTools::Made,
+            mode: Recorded::Never,
         }),
         ..Refreshed::default()
     }));
@@ -1835,6 +1839,7 @@ fn an_edit_ends_when_another_session_opens_and_a_message_sent_meanwhile_goes_the
         ],
         end: Mono(5),
         tools: SessionTools::Made,
+        mode: Recorded::Never,
     };
     rig.chat.opened(Ok((chosen, transcript, Held::Empty)));
     let actions = rig.chat.actions();
@@ -1935,6 +1940,7 @@ fn a_message_typed_while_a_switch_is_out_is_drawn_below_the_path_it_went_to_and_
                 ],
                 end: Mono(5),
                 tools: SessionTools::Made,
+                mode: Recorded::Never,
             }),
             ..Refreshed::default()
         }));
@@ -3293,6 +3299,7 @@ fn branched_at(actions: &[Action]) -> Option<EntryId> {
         | Action::Resume { .. }
         | Action::Compact { .. }
         | Action::Switch { .. }
+        | Action::RecordMode { .. }
         | Action::Refresh { .. }
         | Action::List { .. }
         | Action::Open { .. }
@@ -4577,6 +4584,7 @@ mod editing {
                 | Action::Compact { .. }
                 | Action::Branch { .. }
                 | Action::Switch { .. }
+                | Action::RecordMode { .. }
                 | Action::Refresh { .. }
                 | Action::List { .. }
                 | Action::Open { .. }
@@ -5055,6 +5063,7 @@ mod held {
             | Action::Compact { .. }
             | Action::Branch { .. }
             | Action::Switch { .. }
+            | Action::RecordMode { .. }
             | Action::Refresh { .. }
             | Action::List { .. }
             | Action::Open { .. }
@@ -5430,3 +5439,5 @@ mod notices {
         );
     }
 }
+
+mod modes;

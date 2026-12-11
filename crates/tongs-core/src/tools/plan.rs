@@ -64,6 +64,21 @@ impl Effect {
         }
     }
 
+    /// Whether the effect is more than a read: every kind but [`Effect::Read`]. The one owner of the question: the loop
+    /// writes such a call ahead (design §3.3, D13) and plan mode refuses it.
+    #[must_use]
+    pub const fn is_beyond_reading(&self) -> bool {
+        match self {
+            Self::Read(_) => false,
+            Self::Write(_)
+            | Self::Move { .. }
+            | Self::Network { .. }
+            | Self::Process { .. }
+            | Self::Host { .. }
+            | Self::Mcp { .. } => true,
+        }
+    }
+
     /// What an "always" for this effect covers, inside `tool`'s calls.
     fn key_parts(&self, tool: &ToolName) -> Vec<KeyPart> {
         match self {

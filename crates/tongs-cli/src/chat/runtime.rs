@@ -48,7 +48,7 @@ use tongs_core::ids::SessionId;
 use tongs_core::journal::JournalError;
 use tongs_core::run::{Harness, RunEnd, RunError, Session, SessionError, Snapshot, UserInput};
 use tongs_core::store::{Appended, DirStore, HistoryKey, Recalled, Store as _, StoreError};
-use tongs_core::tools::{ToolError, WalkBounds, WorkFiles, list_work_files};
+use tongs_core::tools::{ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_files};
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{Config, Depth, HISTORY_LIMIT, Held, Keys, Mono, Motion, Notify, Theme};
 
@@ -135,6 +135,8 @@ pub(crate) struct Saved {
     /// The MCP servers of this process: their tools are in `fixed.tools` and the harness's registry, frozen; this is
     /// what says how each started, to `/mcp` and to the row about a reopened session's tools that are not here.
     pub(crate) servers: Arc<Servers>,
+    /// The seat of the permission mode, which every session's gate reads; none when the chat has no tools.
+    pub(crate) mode: Option<Arc<ModeSeat>>,
 }
 
 /// What the chat settled before it took the terminal: how a new session in this folder is made as the first was, and
@@ -360,7 +362,7 @@ enum Done {
     /// A move's: it returned, or was dropped at the end of its grace after a quit.
     Move(Graced<Result<(), SessionError>>),
     /// A refresh's.
-    Refresh(Result<Refreshed, SessionError>),
+    Refresh(Result<Box<Refreshed>, SessionError>),
     /// The list's read.
     Listed(Result<Listing, SessionError>),
     /// The work folder's files, walked for the `@` mention.
@@ -546,6 +548,9 @@ fn controller_for(
     controller.notify(look.notify);
     controller.context(saved.fixed.context);
     controller.history(saved.fixed.history);
+    if let Some(seat) = &saved.mode {
+        controller.modes(Arc::clone(seat));
+    }
     controller.open(opening);
     controller
 }
@@ -642,7 +647,7 @@ async fn chat(
                 match joined {
                     Some(Ok(Done::Run(graced))) => controller.wake(Wake::Run(graced.into_finish()), now),
                     Some(Ok(Done::Move(graced))) => controller.wake(Wake::Move(graced.into_finish()), now),
-                    Some(Ok(Done::Refresh(result))) => controller.wake(Wake::Refreshed(result), now),
+                    Some(Ok(Done::Refresh(result))) => controller.wake(Wake::Refreshed(result.map(|refreshed| *refreshed)), now),
                     Some(Ok(Done::Listed(result))) => controller.wake(Wake::Listed(result), now),
                     Some(Ok(Done::Files(result))) => controller.wake(Wake::Files(result), now),
                     Some(Ok(Done::History(result))) => controller.wake(Wake::History(result), now),
@@ -751,8 +756,14 @@ fn act(
                     async move { Done::Move(with_grace(session.switch(&head), leave).await) },
                 );
             }
+            Action::RecordMode { mode, leave } => {
+                let session = session.clone();
+                tasks.spawn(async move {
+                    Done::Move(with_grace(session.record_mode(mode), leave).await)
+                });
+            }
             Action::Refresh { moved, card, held } => match tree_read(session, moved, card, held) {
-                Ok(work) => tasks.spawn_blocking(move || Done::Refresh(Ok(work()))),
+                Ok(work) => tasks.spawn_blocking(move || Done::Refresh(Ok(Box::new(work())))),
                 Err(error) => tasks.spawn(async move { Done::Refresh(Err(error)) }),
             },
             Action::List { current, sent } => {

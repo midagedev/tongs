@@ -8,7 +8,7 @@
 //!           [--no-project-file]
 //! tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]
 //!            [--no-tools] [--theme NAME] [--reduced-motion] [--model NAME] [--reuse SPEC] [--exclusive]
-//!            [--state-dir DIR] [--key-env NAME] [--no-project-file] [--no-mcp]
+//!            [--state-dir DIR] [--key-env NAME] [--no-project-file] [--no-mcp] [--allow-all]
 //! tongs config [--config FILE] [--engine NAME] [--init]
 //! tongs --help | -h | help        tongs --version | -V        tongs run --help        tongs chat --help
 //! ```
@@ -20,6 +20,8 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
+
+use tongs_core::tools::AllPermit;
 
 use crate::config::Flags;
 
@@ -153,7 +155,7 @@ pub(crate) const RUN_FLAGS: [Flag; 13] = [
 ];
 
 /// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
-pub(crate) const CHAT_FLAGS: [Flag; 18] = [
+pub(crate) const CHAT_FLAGS: [Flag; 19] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -213,6 +215,12 @@ pub(crate) const CHAT_FLAGS: [Flag; 18] = [
         short: None,
         value: None,
         about: "start none of the MCP servers the config file lists, and say nothing of them; the built-in tools stay",
+    },
+    Flag {
+        name: "--allow-all",
+        short: None,
+        value: None,
+        about: "let /mode all be chosen in this chat (mode all asks about nothing; rules below); a new chat still starts in ask and no key enters it, a session opened inside the chat keeps the chat's mode, and a reopened session that was left in all is in all again only with this flag",
     },
     Flag {
         name: "--no-project-file",
@@ -431,6 +439,8 @@ pub(crate) struct ChatArgs {
     pub(crate) no_tools: bool,
     /// Whether the config file's MCP servers are started.
     pub(crate) mcp: McpUse,
+    /// `--allow-all`: whether `/mode all` can be chosen in this chat.
+    pub(crate) all: AllPermit,
     pub(crate) theme: Option<String>,
     pub(crate) reduced_motion: bool,
     pub(crate) model: Option<String>,
@@ -834,6 +844,11 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         work: given.value("--work").map(PathBuf::from),
         no_tools: given.has("--no-tools"),
         mcp: McpUse::of(&given),
+        all: if given.has("--allow-all") {
+            AllPermit::Granted
+        } else {
+            AllPermit::Withheld
+        },
         theme: given.text("--theme")?,
         reduced_motion: given.has("--reduced-motion"),
         model: given.text("--model")?,

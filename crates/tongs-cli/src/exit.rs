@@ -92,7 +92,8 @@ impl Exit {
     }
 
     /// Whether a signal ended the command with this exit: SIGHUP, SIGINT, SIGTERM or SIGQUIT. The exit of a signal is
-    /// what a chat that was told to stop reports, whatever else went wrong on its way out.
+    /// what a chat that was told to stop reports in place of an output failure of leaving (a terminal that hung up
+    /// cannot take the last lines), as `chat::settled` ranks it; an error the chat ended with outranks it.
     pub(crate) const fn by_signal(self) -> bool {
         match self {
             Self::HungUp | Self::Interrupted | Self::Terminated | Self::Quit => true,

@@ -1,0 +1,227 @@
+//! Protected paths: the places a write asks about whatever the mode and the rules say (design §7.3).
+//!
+//! A file tool that writes inside the work folder is let through by mode `edits` and by an allow rule, so a call that
+//! changes a file the *next command* reads as instructions is a way past the card: `.git/config` (`core.fsmonitor`
+//! names a program `git status` runs), `.git/hooks/*`, the config file of tongs itself (it holds the allow rules) and
+//! its state directory (the journals hold the "always" grants and the modes). [`Protected`] names those places once,
+//! when the chat starts, and the gate asks about a write or a move that touches one ([`Guard`]), in every mode but
+//! `all`.
+//!
+//! A move touches a place in two ways: its source or destination is at or under the place, or it is above it (the
+//! folder that holds the config, moved away, and another folder moved into its place, changes the file the next chat
+//! reads). The second way is protected for the places the model could otherwise fill with its own content: the config
+//! file, the state directory and the directory a root `.git` leads to. It is not protected for a folder that holds a
+//! `.git`: a move changes no file's content, and writing the name `.git` or moving onto it asks, so the model cannot make
+//! a `.git` whose content it controls.
+//!
+//! The comparison is on resolved paths, the way the work folder places a tool's path ([`WorkPath`]): a symlink or a
+//! `..` leads to the place it leads to, and a name is compared by the letter-case rule of the volume. It is a limit on
+//! what a tool's path says, not a sandbox: a path that was resolved at start (the config file, the state directory)
+//! is not resolved again, and a command the person allows can write anywhere they can.
+
+use std::fs;
+use std::io::{self, Read};
+use std::path::Path;
+
+use super::plan::Effect;
+use crate::workfolder::{PathFault, WorkFolder, WorkFolderError, WorkPath};
+
+/// The name of the directory git keeps a repository in.
+const GIT: &str = ".git";
+
+/// The bytes of a `.git` file read for its `gitdir:` line.
+// PIN(2026-12-11): design value; the line is one path and a path is at most a few KiB on any host. [u]
+const GITFILE_READ: u64 = 4096;
+
+/// Why a write asks whatever the mode and the rules say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guard {
+    /// The path has a `.git` component, at any depth (a worktree's or a submodule's `.git` file too), or it is at or
+    /// under the directory the root `.git` leads to (a link, or the `gitdir:` line of a `.git` file).
+    Git,
+    /// The path is the config file of tongs in force, or a move that holds it.
+    Config,
+    /// The path is the tongs state directory or lies under it, or a move that holds it.
+    State,
+}
+
+impl Guard {
+    /// The words a card says, text and not colour: `protected: .git`, `protected: tongs config`,
+    /// `protected: tongs state`.
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Git => "protected: .git",
+            Self::Config => "protected: tongs config",
+            Self::State => "protected: tongs state",
+        }
+    }
+}
+
+/// The protected places of one chat, resolved once when it starts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Protected {
+    config: Option<WorkPath>,
+    state: Option<WorkPath>,
+    /// The directories a root's `.git` leads to when they carry no `.git` name themselves: where a link points, where a
+    /// `gitdir:` line points.
+    git: Vec<WorkPath>,
+}
+
+impl Protected {
+    /// Nothing but `.git` by name is protected: the config file and the state directory lie outside the work folder, or
+    /// a host has none, and no work folder is read for a `.git` that leads elsewhere.
+    #[must_use]
+    pub const fn git_only() -> Self {
+        Self {
+            config: None,
+            state: None,
+            git: Vec::new(),
+        }
+    }
+
+    /// The protected places of a chat in `work`: `.git` everywhere, the directory a root's `.git` leads to when it is a
+    /// link or a file with a `gitdir:` line and the directory lies inside the work folder, and `config` (the config file
+    /// in force) and `state` (the state directory) when they lie inside the work folder. Each is placed the way a tool's
+    /// path is, symlinks followed, so a link or a `..` cannot lead a write to it unseen; a path outside the folder is
+    /// nothing to protect (no tool can write it). A `.git` file that has no `gitdir:` line is no repository git uses, and
+    /// adds nothing.
+    ///
+    /// # Errors
+    ///
+    /// The [`WorkFolderError`] of a path that is inside the folder or might be and cannot be placed (a link loop, an
+    /// unreadable parent), and of a `.git` file that exists and cannot be read: the chat must not start with a
+    /// protection it could not make.
+    pub fn new(
+        work: &WorkFolder,
+        config: Option<&Path>,
+        state: Option<&Path>,
+    ) -> Result<Self, WorkFolderError> {
+        Ok(Self {
+            config: config.map(|path| place(work, path)).transpose()?.flatten(),
+            state: state.map(|path| place(work, path)).transpose()?.flatten(),
+            git: git_targets(work)?,
+        })
+    }
+
+    /// Why `effect` is protected, when it is: a write whose target is a protected place, or a move whose source or
+    /// target is one or holds one (a folder above it). Any other effect is nothing to protect.
+    #[must_use]
+    pub fn guard(&self, effect: &Effect) -> Option<Guard> {
+        match effect {
+            Effect::Write(path) => self.of(path),
+            Effect::Move { from, to } => self.moved(from).or_else(|| self.moved(to)),
+            Effect::Read(_)
+            | Effect::Network { .. }
+            | Effect::Process { .. }
+            | Effect::Host { .. }
+            | Effect::Mcp { .. } => None,
+        }
+    }
+
+    /// The places that have a place of their own, each with why it is protected: the config file, the state directory and
+    /// the directories a root's `.git` leads to.
+    fn places(&self) -> impl Iterator<Item = (Guard, &WorkPath)> {
+        let config = self.config.iter().map(|place| (Guard::Config, place));
+        let state = self.state.iter().map(|place| (Guard::State, place));
+        let git = self.git.iter().map(|place| (Guard::Git, place));
+        config.chain(state).chain(git)
+    }
+
+    /// Why a write to `path` is protected, when it is: it has a `.git` component, or it is at or under a place.
+    fn of(&self, path: &WorkPath) -> Option<Guard> {
+        if path.has_name(GIT) {
+            return Some(Guard::Git);
+        }
+        self.places()
+            .find(|(_, place)| path.is_at_or_under(place))
+            .map(|(guard, _)| guard)
+    }
+
+    /// Why a move that has `path` at one end is protected, when it is: the write rule ([`Protected::of`]), or `path` is
+    /// above a place, so that moving it takes the place away or puts another folder where it was.
+    fn moved(&self, path: &WorkPath) -> Option<Guard> {
+        self.of(path).or_else(|| {
+            self.places()
+                .find(|(_, place)| place.is_at_or_under(path))
+                .map(|(guard, _)| guard)
+        })
+    }
+}
+
+/// Places `path` the way a tool's path is placed: `None` when it lies outside every root (no file tool reaches it).
+fn place(work: &WorkFolder, path: &Path) -> Result<Option<WorkPath>, WorkFolderError> {
+    // A path that is not text is not placed by a lossy copy of it: that would protect another place.
+    let Some(text) = path.to_str() else {
+        return Err(WorkFolderError::BadPath {
+            requested: path.to_string_lossy().into_owned(),
+            fault: PathFault::NotUtf8,
+        });
+    };
+    match work.resolve(text) {
+        Ok(placed) => Ok(Some(placed)),
+        // Outside every root: no file tool reaches it.
+        Err(WorkFolderError::Outside { .. } | WorkFolderError::NotGranted) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The directories the root `.git` of each granted root leads to that carry no `.git` name: where it is a link, and where
+/// it is a file whose `gitdir:` line names one. A `.git` below a root is not followed (the walk would read the whole
+/// folder); a `.git` that is a directory is named already.
+fn git_targets(work: &WorkFolder) -> Result<Vec<WorkPath>, WorkFolderError> {
+    let mut found = Vec::new();
+    for root in work.roots() {
+        let Some(dot_git) = place(work, Path::new(&format!("{root}/{GIT}")))? else {
+            continue;
+        };
+        if !dot_git.has_name(GIT) {
+            found.push(dot_git.clone());
+        }
+        if let Some(line) = gitdir_line(&dot_git)? {
+            // A relative line starts in the folder that holds the file; an absolute one replaces the path.
+            let named = dot_git.as_path().with_file_name(line);
+            if let Some(placed) = place(work, &named)?
+                && !placed.has_name(GIT)
+            {
+                found.push(placed);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The path after `gitdir:` on the first line of `file`, when it is a regular file that has one.
+fn gitdir_line(file: &WorkPath) -> Result<Option<String>, WorkFolderError> {
+    let unreadable = |error: &io::Error| WorkFolderError::Unreadable {
+        at: file.shown().to_owned(),
+        kind: error.kind(),
+    };
+    let meta = match fs::metadata(file.as_path()) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(unreadable(&error)),
+    };
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    let mut text = String::new();
+    match fs::File::open(file.as_path())
+        .and_then(|open| open.take(GITFILE_READ).read_to_string(&mut text))
+    {
+        Ok(_) => {}
+        // Not text: no gitfile.
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(None),
+        Err(error) => return Err(unreadable(&error)),
+    }
+    Ok(text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("gitdir:"))
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned))
+}
+
+#[cfg(test)]
+mod tests;

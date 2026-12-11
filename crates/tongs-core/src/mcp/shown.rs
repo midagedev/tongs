@@ -140,8 +140,10 @@ impl Piece {
 
 /// Whether `c` draws nothing or changes how the text around it is drawn: a control character (a terminal acts on it),
 /// a bidirectional control (it reorders the text, so a card can read as other than what is sent), a zero-width or
-/// invisible format character, a line or paragraph separator, or a tag character (invisible text).
-fn hidden(c: char) -> bool {
+/// invisible format character, a line or paragraph separator, or a tag character (invisible text). The one predicate for
+/// "this character is not what it looks like": the arguments of a card are shown with these made visible, and an allow
+/// rule never matches a command that holds one ([`crate::tools::Rule`]).
+pub(crate) fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(
             c,

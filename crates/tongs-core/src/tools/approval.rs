@@ -1,6 +1,7 @@
 //! The approval hook and the gate in front of every effect the policy says asks (design §7.3).
 //!
-//! By default a `Read` inside a granted root is allowed and every other effect asks. An "always" answer covers its
+//! By default a `Read` inside a granted root is allowed and every other effect asks, until the session's mode and its
+//! allow and deny rules say otherwise. An "always" answer covers its
 //! [`AlwaysKey`]: the exact command string for a process, never a prefix or a pattern; the tool and the granted root for
 //! a write or a move; the tool and the host for the network. The gate owns the grants it has been given (no global
 //! state, R18) and returns each new one, so the loop can write it as a `policy` entry.
@@ -16,8 +17,11 @@ use tokio_util::sync::CancellationToken;
 pub use seats::{AllowAll, DenyAll, Scripted};
 
 use super::error::ToolError;
+use super::guard::{Guard, Protected};
+use super::mode::{AllPermit, ApprovalMode, ModeSeat};
 use super::name::ToolName;
 use super::plan::{AlwaysKey, Effect, KeyPart, Plan};
+use super::rules::Rules;
 use super::seam::BoxFuture;
 
 /// What a host answers to an approval request (ACP's `PermissionOptionKind`).
@@ -80,13 +84,15 @@ impl ApprovalError {
     }
 }
 
-/// What the host is asked to decide: one tool call, the effects that ask, and what an "always" would cover.
+/// What the host is asked to decide: one tool call, the effects that ask, what an "always" would cover, and, when the call
+/// asks whatever the mode and the rules say, why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalRequest {
     tool: ToolName,
     arguments: String,
     effects: Vec<Effect>,
     always_key: AlwaysKey,
+    guard: Option<Guard>,
 }
 
 impl ApprovalRequest {
@@ -108,10 +114,18 @@ impl ApprovalRequest {
         &self.effects
     }
 
-    /// What an "always" answer would cover.
+    /// What an "always" answer would cover. Empty for a call that offers none: a protected write ([`Guard`]) is asked
+    /// every time, so an "always" for it would cover only the writes that are not protected, which is not what the
+    /// card says; the gate answers an "always" to such a request as "once".
     #[must_use]
     pub fn always_key(&self) -> &AlwaysKey {
         &self.always_key
+    }
+
+    /// Why the call asks whatever the mode and the rules say, when it does: it touches a protected place.
+    #[must_use]
+    pub fn guard(&self) -> Option<Guard> {
+        self.guard
     }
 
     /// One line per effect: exactly what would happen, for a prompt.
@@ -187,6 +201,10 @@ impl ApprovalPolicy {
 pub enum Allowance {
     /// Nothing in the plan asks under the policy.
     ByPolicy,
+    /// An allow rule matched; the rule as written.
+    ByRule(String),
+    /// The policy asks for something the session's mode lets through.
+    ByMode(ApprovalMode),
     /// The host allowed this call.
     Once,
     /// An earlier "always" covers it.
@@ -195,11 +213,87 @@ pub enum Allowance {
     Always(AlwaysKey),
 }
 
+/// Why a call is refused before anyone is asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Bar {
+    /// A deny rule matched; the rule as written.
+    DeniedByRule {
+        /// The rule's text.
+        rule: String,
+    },
+    /// The session is in plan mode and the call is more than a read.
+    PlanMode,
+}
+
+impl Bar {
+    /// The name of [`Bar::DeniedByRule`]; a host that reads a refused call back from a journal knows it by this.
+    pub const DENIED_BY_RULE: &'static str = "denied_by_rule";
+    /// The name of [`Bar::PlanMode`].
+    pub const PLAN_MODE: &'static str = "plan_mode";
+
+    /// The stable name, the first word of the refusal.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::DeniedByRule { .. } => Self::DENIED_BY_RULE,
+            Self::PlanMode => Self::PLAN_MODE,
+        }
+    }
+
+    /// The text a person reads: `<name>: <what> — <next step>`.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            Self::DeniedByRule { rule } => format!(
+                "denied_by_rule: the rule {rule:?} in the config denies this call — change the rule in the config file, or ask for something else"
+            ),
+            Self::PlanMode => "plan_mode: the chat is in plan mode, so nothing that changes anything runs — switch the mode with Shift-Tab or /mode".to_owned(),
+        }
+    }
+
+    /// The text the model reads: what happened and what to do next.
+    #[must_use]
+    pub fn for_model(&self) -> String {
+        match self {
+            Self::DeniedByRule { rule } => format!(
+                "denied_by_rule: the user's rules deny this call (the rule {rule:?}); do not repeat it, choose another way or ask the user."
+            ),
+            Self::PlanMode => "plan_mode: the chat is in plan mode and nothing that changes anything runs; describe in words what you would do and which calls it needs, then wait for the user to switch the mode.".to_owned(),
+        }
+    }
+}
+
+/// What the person answered a request: the two verdicts a request can come to, which [`Admission`] has more of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Run the call, the way the answer gave.
+    Allowed(Allowance),
+    /// Do not run it.
+    Rejected {
+        /// The reason, in the host's words.
+        why: String,
+    },
+}
+
+impl From<Answer> for Admission {
+    fn from(answer: Answer) -> Self {
+        match answer {
+            Answer::Allowed(allowance) => Self::Allowed(allowance),
+            Answer::Rejected { why } => Self::Rejected {
+                why,
+                remembered: false,
+            },
+        }
+    }
+}
+
 /// The gate's verdict on a plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Admission {
     /// The call may run.
     Allowed(Allowance),
+    /// The call must not run, and nobody was asked: a deny rule or plan mode.
+    Barred(Bar),
     /// The call must not run.
     Rejected {
         /// The reason, in the host's words.
@@ -218,6 +312,7 @@ impl Admission {
     pub fn allowed(self, tool: &ToolName) -> Result<Allowance, ToolError> {
         match self {
             Self::Allowed(how) => Ok(how),
+            Self::Barred(bar) => Err(ToolError::Barred(bar)),
             Self::Rejected { why, .. } => Err(ToolError::Rejected {
                 tool: tool.to_string(),
                 why,
@@ -229,7 +324,8 @@ impl Admission {
 /// What the gate answers before it asks anyone ([`ApprovalGate::judge`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Judgment {
-    /// Decided without asking: the policy lets every effect through, or earlier "always" answers cover them.
+    /// Decided without asking: a rule or plan mode, the policy and the mode let every effect through, or earlier
+    /// "always" answers cover them.
     Settled(Admission),
     /// The approver must be asked this.
     Ask(ApprovalRequest),
@@ -242,11 +338,15 @@ struct Grants {
     rejected: BTreeMap<KeyPart, String>,
 }
 
-/// The approval gate: the policy, the host's approver and the "always" answers given so far. One gate serves one
-/// session; calls take `&self` and the grants live behind a lock that is never held across an `.await` (R9, R19).
+/// The approval gate: the policy, the mode, the rules, the protected places, the host's approver and the "always" answers given so far. One
+/// gate serves one session; calls take `&self` and the grants live behind a lock that is never held across an `.await`
+/// (R9, R19).
 pub struct ApprovalGate {
     approver: Arc<dyn Approver>,
     policy: ApprovalPolicy,
+    mode: Arc<ModeSeat>,
+    rules: Arc<Rules>,
+    protected: Arc<Protected>,
     grants: Mutex<Grants>,
 }
 
@@ -257,8 +357,38 @@ impl ApprovalGate {
         Self {
             approver,
             policy,
+            mode: Arc::new(ModeSeat::new(AllPermit::Withheld)),
+            rules: Arc::new(Rules::none()),
+            protected: Arc::new(Protected::git_only()),
             grants: Mutex::new(Grants::default()),
         }
+    }
+
+    /// The same gate reading its mode from `mode`, a seat the host shares with the gates of its other sessions.
+    #[must_use]
+    pub fn with_mode(mut self, mode: Arc<ModeSeat>) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// The same gate holding `rules`.
+    #[must_use]
+    pub fn with_rules(mut self, rules: Arc<Rules>) -> Self {
+        self.rules = rules;
+        self
+    }
+
+    /// The same gate asking about every write or move that touches one of `protected`'s places.
+    #[must_use]
+    pub fn with_protected(mut self, protected: Arc<Protected>) -> Self {
+        self.protected = protected;
+        self
+    }
+
+    /// The mode in force.
+    #[must_use]
+    pub fn mode(&self) -> ApprovalMode {
+        self.mode.get()
     }
 
     /// The approver's label, for the session's first `policy` entry.
@@ -288,33 +418,113 @@ impl ApprovalGate {
     ) -> Result<Admission, ApprovalError> {
         match self.judge(plan) {
             Judgment::Settled(admission) => Ok(admission),
-            Judgment::Ask(request) => self.ask(&request, cancel).await,
+            Judgment::Ask(request) => self.ask(&request, cancel).await.map(Admission::from),
         }
     }
 
-    /// What the gate answers for `plan` without asking anyone: settled by the policy or by an earlier "always", or
-    /// the request the approver must decide. No side effect, no wait.
+    /// What the gate answers for `plan` without asking anyone, in the mode in force now
+    /// ([`judge_under`](Self::judge_under)).
     #[must_use]
     pub fn judge(&self, plan: &Plan) -> Judgment {
-        let asking: Vec<Effect> = plan
+        self.judge_under(plan, self.mode())
+    }
+
+    /// What the gate answers for `plan` under `mode` without asking anyone: refused, settled or the request the
+    /// approver must decide. No side effect, no wait.
+    ///
+    /// **The order, stated once; the first step that applies decides:**
+    ///
+    /// 1. A deny rule matches: [`Bar::DeniedByRule`], whatever the mode.
+    /// 2. The mode is `plan` and an effect is more than a read: [`Bar::PlanMode`].
+    /// 3. A write or a move touches a protected place ([`Protected`]: at it, under it, or a move of a folder that holds
+    ///    it) and the mode is not `all`: the person is asked, with the reason ([`ApprovalRequest::guard`]), whatever an
+    ///    allow rule or an earlier answer says.
+    /// 4. A remembered "reject always" covers an effect the policy asks about: [`Admission::Rejected`]. A refusal wins
+    ///    in both pairs: a deny rule over an allow rule, a rejection over an allowance.
+    /// 5. An allow rule matches: allowed, [`Allowance::ByRule`].
+    /// 6. No effect asks under the policy and the mode: allowed, [`Allowance::ByPolicy`] or [`Allowance::ByMode`].
+    /// 7. A remembered "always" covers the effects that ask: [`Allowance::Granted`].
+    /// 8. Otherwise the person is asked.
+    #[must_use]
+    pub fn judge_under(&self, plan: &Plan, mode: ApprovalMode) -> Judgment {
+        if let Some(rule) = self.rules.denying(plan) {
+            return Judgment::Settled(Admission::Barred(Bar::DeniedByRule {
+                rule: rule.source().to_owned(),
+            }));
+        }
+        if mode == ApprovalMode::Plan && plan.effects().iter().any(Effect::is_beyond_reading) {
+            return Judgment::Settled(Admission::Barred(Bar::PlanMode));
+        }
+        // Plan mode is here only with reads: a guarded effect is a write or a move, which are beyond reading and were
+        // refused above (a test pins that every guarded kind is), so `plan` has no arm of its own.
+        let guard = if mode == ApprovalMode::All {
+            None
+        } else {
+            plan.effects()
+                .iter()
+                .find_map(|effect| self.protected.guard(effect))
+        };
+        if let Some(guard) = guard {
+            let asking: Vec<Effect> = plan
+                .effects()
+                .iter()
+                .filter(|effect| self.protected.guard(effect).is_some() || self.asks(effect, mode))
+                .cloned()
+                .collect();
+            return Judgment::Ask(ApprovalRequest {
+                tool: plan.tool().clone(),
+                arguments: plan.arguments().to_owned(),
+                effects: asking,
+                always_key: AlwaysKey::default(),
+                guard: Some(guard),
+            });
+        }
+        let covered: Vec<&Effect> = plan
             .effects()
             .iter()
             .filter(|effect| self.policy.asks(effect))
+            .collect();
+        if let Some(refused) = self.remembered_reject(&AlwaysKey::of(plan.tool(), covered)) {
+            return Judgment::Settled(refused);
+        }
+        if let Some(rule) = self.rules.allowing(plan) {
+            return Judgment::Settled(Admission::Allowed(Allowance::ByRule(
+                rule.source().to_owned(),
+            )));
+        }
+        let asking: Vec<Effect> = plan
+            .effects()
+            .iter()
+            .filter(|effect| self.asks(effect, mode))
             .cloned()
             .collect();
         if asking.is_empty() {
-            return Judgment::Settled(Admission::Allowed(Allowance::ByPolicy));
+            let by_policy = plan
+                .effects()
+                .iter()
+                .all(|effect| !self.policy.asks(effect));
+            return Judgment::Settled(Admission::Allowed(if by_policy {
+                Allowance::ByPolicy
+            } else {
+                Allowance::ByMode(mode)
+            }));
         }
         let key = AlwaysKey::of(plan.tool(), &asking);
-        if let Some(settled) = self.settled(&key) {
-            return Judgment::Settled(settled);
+        if self.remembered_grant(&key) {
+            return Judgment::Settled(Admission::Allowed(Allowance::Granted));
         }
         Judgment::Ask(ApprovalRequest {
             tool: plan.tool().clone(),
             arguments: plan.arguments().to_owned(),
             effects: asking,
             always_key: key,
+            guard: None,
         })
+    }
+
+    /// Whether `effect` asks under the policy and `mode`, before any rule or earlier answer is read.
+    fn asks(&self, effect: &Effect, mode: ApprovalMode) -> bool {
+        self.policy.asks(effect) && mode.asks(effect)
     }
 
     /// Asks the approver to decide `request` (one [`judge`](Self::judge) returned) and records an "always" answer.
@@ -332,7 +542,7 @@ impl ApprovalGate {
         &self,
         request: &ApprovalRequest,
         cancel: &CancellationToken,
-    ) -> Result<Admission, ApprovalError> {
+    ) -> Result<Answer, ApprovalError> {
         let decision = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(ApprovalError::Cancelled),
@@ -341,23 +551,21 @@ impl ApprovalGate {
         let key = &request.always_key;
         let mut grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(match decision {
-            Decision::AllowOnce => Admission::Allowed(Allowance::Once),
+            Decision::AllowOnce => Answer::Allowed(Allowance::Once),
+            // A request that offers no "always" (it covers nothing) is answered once: an empty grant is no grant.
+            Decision::AllowAlways if key.is_empty() => Answer::Allowed(Allowance::Once),
             Decision::AllowAlways => {
                 grants.allowed.extend(key.parts().cloned());
-                Admission::Allowed(Allowance::Always(key.clone()))
+                Answer::Allowed(Allowance::Always(key.clone()))
             }
-            Decision::RejectOnce { why } => Admission::Rejected {
-                why,
-                remembered: false,
-            },
+            Decision::RejectOnce { why } => Answer::Rejected { why },
+            // A request that offers no "always" is rejected once, as an "always" for it is allowed once.
+            Decision::RejectAlways { why } if key.is_empty() => Answer::Rejected { why },
             Decision::RejectAlways { why } => {
                 for part in key.parts() {
                     grants.rejected.insert(part.clone(), why.clone());
                 }
-                Admission::Rejected {
-                    why,
-                    remembered: false,
-                }
+                Answer::Rejected { why }
             }
         })
     }
@@ -372,17 +580,20 @@ impl ApprovalGate {
             .insert(part);
     }
 
-    /// The answer earlier grants already give for `key`, if they do.
-    fn settled(&self, key: &AlwaysKey) -> Option<Admission> {
+    /// The rejection an earlier "reject always" gives for `key`, if one covers a part of it.
+    fn remembered_reject(&self, key: &AlwaysKey) -> Option<Admission> {
         let grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(why) = key.parts().find_map(|part| grants.rejected.get(part)) {
-            return Some(Admission::Rejected {
+        key.parts()
+            .find_map(|part| grants.rejected.get(part))
+            .map(|why| Admission::Rejected {
                 why: why.clone(),
                 remembered: true,
-            });
-        }
-        key.parts()
-            .all(|part| grants.allowed.contains(part))
-            .then_some(Admission::Allowed(Allowance::Granted))
+            })
+    }
+
+    /// Whether earlier "always" answers cover every part of `key`.
+    fn remembered_grant(&self, key: &AlwaysKey) -> bool {
+        let grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
+        key.parts().all(|part| grants.allowed.contains(part))
     }
 }
