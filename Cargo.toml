@@ -38,8 +38,8 @@ serde = { version = "1", default-features = false }
 # serde_json: MIT OR Apache-2.0. The JSON the fake reads and writes; its sorted-key `Value` is the canonical render the
 # fake's prefix model counts.
 serde_json = { version = "1", default-features = false }
-# socket2: MIT OR Apache-2.0. `tongs-fake`'s `DeadPort`: a TCP socket that is bound and never listens, which std cannot make
-# (its `TcpListener` binds and listens in one call), so "a port nobody listens on" holds while a test keeps it. Already in
+# socket2: MIT OR Apache-2.0. `tongs-fake`'s tests only: a TCP socket bound without `SO_REUSEADDR`, which std cannot make
+# (its `TcpListener` always sets it), to check that the port `DeadPort` holds is taken on Linux and on macOS. Already in
 # the tree under tokio and hyper-util.
 socket2 = { version = "0.6", default-features = false }
 # thiserror: MIT OR Apache-2.0. Derives `Display` and `Error` for tongs-core's error enums (R3 allows it), so each

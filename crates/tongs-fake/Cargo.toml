@@ -18,10 +18,11 @@ hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std"] }
-socket2.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync"] }
 
 [dev-dependencies]
+# A socket bound without `SO_REUSEADDR`, for the `DeadPort` tests.
+socket2.workspace = true
 # The raw HTTP client of the tests: socket reads and writes, and a time limit so a hung test fails instead of hanging.
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
 

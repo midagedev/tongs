@@ -382,6 +382,15 @@ impl Chat {
         }
     }
 
+    /// Waits until the turn that answered is over: the hint row is the idle composer's again ([`idle_hint`]). An answer's
+    /// text reaches the screen before its turn ends, and what a key does depends on that: `/new` and Ctrl-O are refused
+    /// while a turn runs, Enter queues its text instead of sending it, and a quit cancels the turn. A test that types such
+    /// a key after [`Chat::expect`] of the answer waits here first. The rule's `done in <time>` is no sign of it (a turn
+    /// under a second says no time), and its breadcrumb comes only with the tree read after the turn.
+    fn turn_over(&mut self) -> Res<Instant> {
+        self.until("the turn over: the idle hint row", idle_hint)
+    }
+
     /// Waits until the chat holds the folder's earlier prompts. They are read beside the chat's start, and the screen
     /// shows no sign of the read's end, so the test asks: Ctrl-R opens the search where there is a history to search; where
     /// the read is still out it rings the bell or puts `reading earlier prompts…` in the hint row, and the read's end
@@ -599,6 +608,13 @@ fn journals(state: &Path) -> Res<String> {
         }
     }
     Ok(all)
+}
+
+/// Whether the hint row is the idle composer's (`⏎ send  ^J newline …`): no turn runs. While one does, the row says
+/// `esc stop`, `⏎ queue`, `↑ edit queued` or the approval card's `←→ choose`.
+fn idle_hint(text: &str) -> bool {
+    text.lines()
+        .any(|line| line.trim_start().starts_with("⏎ send"))
 }
 
 /// Whether the tree's selected row is the turn that says `said`. A tree opened before the run's refresh arrives
@@ -1552,6 +1568,8 @@ fn ctrl_o_lists_the_other_sessions_and_enter_resumes_one_in_the_chat_s_place() -
     chat.expect("send")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
+    // A quit cancels a turn that still runs, and a cancelled one leaves its session with no price in the list.
+    chat.turn_over()?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     let first = last_id(&chat.text())?;
@@ -1667,8 +1685,11 @@ fn tree_keys_typed_with_the_enter_that_opens_a_session_never_act_on_the_tree_lef
     chat.expect("send")?;
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
+    // Enter queues a message typed while a turn runs, and a quit cancels that turn: each waits for its turn's end.
+    chat.turn_over()?;
     chat.keys(b"two\r")?;
     chat.expect("Second.")?;
+    chat.turn_over()?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
 
@@ -1794,6 +1815,7 @@ fn continue_reopens_the_session_used_last_and_only_a_new_session_reads_the_proje
         chat.expect("send")?;
         chat.keys(format!("{typed}\r").as_bytes())?;
         chat.expect(answer)?;
+        chat.turn_over()?;
         chat.keys(b"\x04")?;
         assert_eq!(chat.exit()?, Some(0), "quit");
         ids.push(last_id(&chat.text())?);
@@ -1828,6 +1850,7 @@ fn continue_reopens_the_session_used_last_and_only_a_new_session_reads_the_proje
     );
     chat.keys(b"three\r")?;
     chat.expect("Third.")?;
+    chat.turn_over()?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     assert_eq!(
@@ -1853,6 +1876,7 @@ fn continue_reopens_the_session_used_last_and_only_a_new_session_reads_the_proje
     chat.expect("send")?;
     chat.keys(b"four\r")?;
     chat.expect("Fourth.")?;
+    chat.turn_over()?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     let skipped = Start {
@@ -1863,6 +1887,7 @@ fn continue_reopens_the_session_used_last_and_only_a_new_session_reads_the_proje
     chat.expect("send")?;
     chat.keys(b"five\r")?;
     chat.expect("Fifth.")?;
+    chat.turn_over()?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
 
@@ -4922,6 +4947,9 @@ fn a_switch_is_in_the_journal_before_the_chat_goes_on_and_a_new_session_records_
     // The session has to have a turn to be listed; the mode is the chat's, so the new session is in plan too.
     chat.keys(b"one\r")?;
     chat.expect("First.")?;
+    // The answer's text is on the screen before the turn is over, and `/new` is refused while a turn runs: wait for the
+    // turn's end before the switches and the command.
+    chat.turn_over()?;
     for word in ["edits", "plan"] {
         chat.keys(BACK_TAB)?;
         chat.until(&format!("the rule says mode {word}"), |text| {
@@ -4929,13 +4957,10 @@ fn a_switch_is_in_the_journal_before_the_chat_goes_on_and_a_new_session_records_
         })?;
     }
     chat.keys(b"/new\r")?;
+    // The new session's header is drawn a second time, and the rule still says plan. The old session's screen cannot
+    // pass this, whatever its rule shows before its tree is read.
     chat.until("the new session, still in plan", |text| {
-        mode_on_rule(text, "plan")
-            && !text
-                .lines()
-                .rev()
-                .take(6)
-                .any(|line| line.contains("› one"))
+        mode_on_rule(text, "plan") && text.matches("tongs-fake · 127.0.0.1").count() >= 2
     })?;
     // `/new` waits for the session to be free, so the switch is in the first session's journal by now: nothing was
     // written when the chat was left, and the new session has had no call.
@@ -4946,6 +4971,8 @@ fn a_switch_is_in_the_journal_before_the_chat_goes_on_and_a_new_session_records_
     );
     chat.keys(b"two\r")?;
     chat.expect("Read it.")?;
+    // A quit cancels a turn that still runs: the chat is left once its turn is over.
+    chat.turn_over()?;
     quit(&mut chat)?;
     assert_eq!(
         journals_recording_plan(&dir.0)?,

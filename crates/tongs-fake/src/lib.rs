@@ -126,8 +126,10 @@
 //! # A port nobody listens on
 //!
 //! [`DeadPort`] is a loopback port that refuses connections for as long as the test holds it, for a test of a client
-//! that meets a dead endpoint. It is a bound socket that never listens, so no other test's server can take the port
-//! between the pick and the connect, which a port picked by binding a listener and dropping it cannot promise.
+//! that meets a dead endpoint. It is the local port of a connection the value keeps to a listener of its own, so no other
+//! test's server can take the port between the pick and the connect, which a port picked by binding a listener and
+//! dropping it cannot promise, and a connect to it is reset at once on Linux and on macOS (a socket that is only bound
+//! is answered with silence on macOS, and the connect waits for its timeout).
 //!
 //! # Not modelled yet
 //!
