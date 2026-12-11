@@ -4,7 +4,9 @@
 //! function of its facts and a width; at every width it shrinks in whole pieces and keeps what a person needs (the
 //! exit code, the turn number).
 
+use crate::art::Art;
 use crate::event::{Held, KeptTurn, MoveKind, Price, Tokens, ToolOutcome};
+use crate::gleed::{self, Pose};
 use crate::meter::{at_most, format_tokens};
 use crate::status::elapsed;
 use crate::style::{EMBER_HEAT, Palette, Role, Style};
@@ -13,7 +15,12 @@ use crate::width::{clean, display_width, wrap_words};
 
 /// The wordmark.
 const WORDMARK: &str = "tongs";
-/// The session's header on a narrow terminal: `tongs  <model> · <engine> · <folder>`. Pieces drop from the right as
+/// What sits between the pieces of the row that says what serves the session: the bullet operator `∙` (U+2219), which is
+/// East Asian Narrow (`EastAsianWidth-18.0.0.txt` line 1077, `2216..2219`). The middle dot the other cards use is
+/// Ambiguous (line 92, `00B6..00B7`), so a terminal set to wide ambiguous glyphs would draw it two cells wide; the
+/// opening draws none.
+const SERVED_GAP: &str = " ∙ ";
+/// The session's header on a narrow terminal: `tongs  <model> ∙ <engine> ∙ <folder>`. Pieces drop from the right as
 /// the row narrows; the wordmark stays.
 pub(crate) fn header(
     model: &str,
@@ -27,7 +34,7 @@ pub(crate) fn header(
     line.truncated(width)
 }
 
-/// Adds what serves the session to `line`: `<model> · <engine> · <folder>` after `lead`. Pieces drop from the right
+/// Adds what serves the session to `line`: `<model> ∙ <engine> ∙ <folder>` after `lead`. Pieces drop from the right
 /// as the row narrows.
 fn push_served(
     line: &mut Line,
@@ -49,7 +56,7 @@ fn push_served(
         if text.is_empty() {
             continue;
         }
-        let gap = if first { lead } else { " · " };
+        let gap = if first { lead } else { SERVED_GAP };
         let need = display_width(gap) + display_width(text);
         if need > room {
             break;
@@ -61,30 +68,41 @@ fn push_served(
     }
 }
 
-/// The narrowest terminal that gets the opening's drawing; a narrower one gets the one-row [`header`].
+/// The narrowest terminal that gets the opening's drawing; a narrower one gets the one-row [`header`], which draws no
+/// Gleed. The rule is by width alone, and the opening's row of text starts at column 10 where the header's starts at
+/// column 7: for a piece of text that fits the header at a width and the opening three columns short of it, the opening
+/// drops that piece at the three widths in between (a 40-cell served text, for one: 47 to 49 columns).
 pub(crate) const SPLASH_COLS: u16 = 40;
-/// The opening's rows: a blank row, three of the drawing, a blank one.
-const SPLASH_ROWS: usize = 5;
-/// The tongs: two handles that cross at the rivet, and the jaws.
-const TONGS: [&str; 3] = [" ─────╲ ╱──", "       ╳", " ─────╱ ╲──"];
-/// Where the billet sits in the drawing: its row and its first column. Its cells, and the role they are drawn in, are
-/// what the tongs [`Held`].
-const BILLET: (usize, usize) = (2, 9);
-/// The wordmark's first column, and under it the row that says what serves the session.
-const WORD_COL: usize = 16;
-/// The wordmark's letters, each two rows of half blocks.
-const LETTERS: [[&str; 2]; 5] = [
-    ["▀█▀", " █ "],
-    ["█▀█", "█▄█"],
-    ["█▄ █", "█ ▀█"],
-    ["█▀▀", "█▄█"],
-    ["█▀", "▄█"],
+/// The opening's rows: a blank row, Gleed's four, a blank one.
+const SPLASH_ROWS: usize = 6;
+/// Where Gleed's box starts: its row and its column. Its four rows are the opening's rows 1 to 4.
+const GLEED_AT: (usize, usize) = (1, 1);
+/// Blank columns between the last one Gleed lights and the wordmark.
+const GLEED_GAP: usize = 3;
+/// The wordmark's first column, three columns after the last one any pose of Gleed lights.
+const WORD_COL: usize = GLEED_AT.1 + gleed::LIT_COLS + GLEED_GAP;
+/// The wordmark's first row: beside Gleed's second and third rows. The row under it says what serves the session and
+/// is beside Gleed's last.
+const WORD_ROW: usize = 2;
+/// The row that says what serves the session.
+const SERVED_ROW: usize = WORD_ROW + 2;
+/// The wordmark's letters, each two rows of cells, set side by side with no column between them: a letter carries a
+/// half-column of margin on each side. Every glyph is one cell wide in every terminal (`crate::art`). No narrow glyph
+/// is an upper half, a lower half or a whole block, so a stroke is a quadrant block, a cell filled whole is a blank in
+/// reverse video and one filled on its left half is the right half block in reverse video; the letters are drawn to
+/// that and not copied from half-block forms.
+const LETTERS: [Art<2>; 5] = [
+    Art::new(["▗▟▙▖", " ▐▐ "], ["eeee", " eE "]),
+    Art::new(["▗▛▜▖", "▝▙▟▘"], ["eeee", "eeee"]),
+    Art::new(["▗▛▜▖", "▐▐▐▐"], ["eeee", "eEeE"]),
+    Art::new(["▗▛▘ ", "▝▙▟▘"], ["eee ", "eeee"]),
+    Art::new(["▐▛▘", "▗▟▐"], ["eee", "eeE"]),
 ];
-/// The session's opening on a terminal of [`SPLASH_COLS`] or more: tongs and what they `held` (nothing for a new
-/// session, a billet at the ember's heat for a reopened one the engine can continue at once, a shaded billet in the
-/// cold role for one it must read again, a billet in the ash role for one whose heat is not known), the wordmark beside
-/// them and under it what serves the session (`<model> · <engine> · <folder>`, pieces dropping from the right). It
-/// does not move: it is drawn once, final.
+/// The session's opening on a terminal of [`SPLASH_COLS`] or more: Gleed, the wordmark beside it and under it what
+/// serves the session (`<model> ∙ <engine> ∙ <folder>`, pieces dropping from the right). Gleed's pose says what the
+/// engine holds of the session ([`Pose::of`]): a new session's stands idle, a reopened one the engine can continue at
+/// once is done, one it must read again waits, and one whose state is not known is failed, in the terminal's own
+/// foreground instead of the ember. It does not move: it is drawn once, final.
 pub(crate) fn splash(
     model: &str,
     engine: &str,
@@ -104,40 +122,26 @@ pub(crate) fn splash(
             }
         }
     };
-    let steel = palette.style(Role::Cold);
-    for (index, row) in TONGS.iter().enumerate() {
-        for (col, cell) in row.chars().enumerate() {
-            if cell != ' ' {
-                put(index + 1, col, cell, steel);
-            }
-        }
-    }
-    let ember = palette.heat(EMBER_HEAT);
-    let (billet_row, billet_col) = BILLET;
-    // An empty pair of tongs draws no billet at all: the jaws are what is there.
-    let billet = match held {
-        Held::Empty => None,
-        Held::Warm => Some(("████", ember)),
-        Held::Cold => Some(("░░░░", steel)),
-        Held::Unknown => Some(("▒▒▒▒", palette.style(Role::Dim))),
-    };
-    if let Some((cells, style)) = billet {
-        for (offset, cell) in cells.chars().enumerate() {
-            put(billet_row, billet_col + offset, cell, style);
-        }
+    let (gleed_row, gleed_col) = GLEED_AT;
+    for cell in Pose::of(held).art().drawn() {
+        put(
+            gleed_row + cell.row,
+            gleed_col + cell.col,
+            cell.glyph,
+            cell.ink.style(palette),
+        );
     }
     let mut col = WORD_COL;
-    for rows in LETTERS {
-        let mut wide = 0;
-        for (index, row) in rows.iter().enumerate() {
-            for (offset, cell) in row.chars().enumerate() {
-                if cell != ' ' {
-                    put(index + 1, col + offset, cell, ember.bold());
-                }
-                wide = wide.max(offset + 1);
-            }
+    for letter in &LETTERS {
+        for cell in letter.drawn() {
+            put(
+                WORD_ROW + cell.row,
+                col + cell.col,
+                cell.glyph,
+                cell.ink.style(palette).bold(),
+            );
         }
-        col += wide + 1;
+        col += letter.width();
     }
     let mut lines: Vec<Line> = grid
         .iter()
@@ -159,7 +163,7 @@ pub(crate) fn splash(
             line
         })
         .collect();
-    if let Some(served) = lines.get_mut(3) {
+    if let Some(served) = lines.get_mut(SERVED_ROW) {
         let pad = WORD_COL.saturating_sub(usize::from(served.width()));
         let mut lead = " ".repeat(pad);
         if lead.is_empty() {
@@ -744,8 +748,9 @@ pub(crate) fn reasoning_done(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::style::{Depth, Theme};
-    use crate::text::Span;
+    use crate::style::{Attrs, Color, Depth, Theme};
+    use std::collections::BTreeSet;
+    use unicode_width::UnicodeWidthChar;
 
     fn palette() -> Palette {
         Palette::new(Theme::Dark, Depth::TrueColor)
@@ -974,115 +979,431 @@ mod tests {
         }
     }
 
+    /// The opening of a session of `held`, for a model, an engine and a folder of the usual lengths.
+    fn opening_at(held: Held, width: u16, palette: Palette) -> Vec<Line> {
+        splash(
+            "qwen3.8-27b",
+            "bloomery",
+            "~/src/parser",
+            held,
+            width,
+            palette,
+        )
+    }
+
+    fn plain_of(rows: &[Line]) -> Vec<String> {
+        rows.iter().map(Line::plain).collect()
+    }
+
+    /// The cells of rows, one `(glyph, style)` per cell: every glyph the opening draws is one cell wide.
+    fn cells_of(rows: &[Line]) -> Vec<Vec<(char, Style)>> {
+        rows.iter()
+            .map(|row| {
+                row.spans()
+                    .iter()
+                    .flat_map(|span| span.text().chars().map(move |glyph| (glyph, span.style())))
+                    .collect()
+            })
+            .collect()
+    }
+
     #[test]
-    fn the_opening_draws_tongs_a_billet_and_the_wordmark() {
-        let at = |w| {
-            splash(
-                "qwen3.8-27b",
-                "bloomery",
-                "~/src/parser",
-                Held::Warm,
-                w,
-                palette(),
-            )
-        };
-        let plain = |rows: &[Line]| rows.iter().map(Line::plain).collect::<Vec<_>>();
+    fn the_opening_draws_gleed_the_wordmark_and_what_serves_the_session() {
+        // Derived outside the code, from the sheet's rows for `done` placed from column 1, the wordmark's two rows
+        // from column 10 (three blank columns after the sheet's column 5, the last any state lights) beside Gleed's
+        // second and third rows, and the served row beside its last: the sheet's own header mock.
+        let rows = plain_of(&opening_at(Held::Warm, 80, palette()));
         assert_eq!(
-            plain(&at(80)),
+            rows,
             [
                 "",
-                " ─────╲ ╱──     ▀█▀ █▀█ █▄ █ █▀▀ █▀",
-                "       ╳ ████    █  █▄█ █ ▀█ █▄█ ▄█",
-                " ─────╱ ╲──     qwen3.8-27b · bloomery · ~/src/parser",
+                "     ▗",
+                "   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘",
+                "  ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
+                "  ▜   ▛   qwen3.8-27b ∙ bloomery ∙ ~/src/parser",
                 "",
             ],
-            "a blank row, the tongs with the billet and the wordmark, what serves under it, a blank row"
+            "a blank row, Gleed's four rows with the wordmark beside the second and third and what serves under it, a blank row"
         );
         assert_eq!(
-            plain(&at(SPLASH_COLS))[3],
-            " ─────╱ ╲──     qwen3.8-27b · bloomery",
-            "the folder goes first on the narrowest terminal that gets the drawing"
+            plain_of(&opening_at(Held::Warm, SPLASH_COLS, palette()))[SERVED_ROW],
+            "  ▜   ▛   qwen3.8-27b ∙ bloomery",
+            "the folder goes first on the narrowest terminal that gets the drawing, and no piece before it"
         );
-        for width in SPLASH_COLS..120 {
-            for row in at(width) {
-                assert!(row.width() <= width, "width {width}: every row fits");
+        for held in [Held::Empty, Held::Warm, Held::Cold, Held::Unknown] {
+            for width in SPLASH_COLS..120 {
+                for row in opening_at(held, width, palette()) {
+                    assert!(
+                        row.width() <= width,
+                        "{held:?}, width {width}: every row fits"
+                    );
+                }
             }
         }
     }
 
     #[test]
-    fn the_tongs_show_what_they_hold_in_text_and_in_the_role() {
-        let at = |held| {
-            splash(
-                "qwen3.8-27b",
-                "bloomery",
-                "~/src/parser",
-                held,
-                80,
-                palette(),
-            )
+    fn gleed_stands_in_the_pose_the_engines_state_names() {
+        // Derived outside the code the same way, one block per `Held`: the sheet's idle, done, waiting and failed.
+        let want = [
+            (
+                Held::Empty,
+                [
+                    "",
+                    "     ▗▘",
+                    "   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘",
+                    "  ▟ ▛▛▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
+                    "  ▜   ▛   qwen3.8-27b ∙ bloomery ∙ ~/src/parser",
+                    "",
+                ],
+                "a new session holds nothing: Gleed is idle",
+            ),
+            (
+                Held::Warm,
+                [
+                    "",
+                    "     ▗",
+                    "   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘",
+                    "  ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
+                    "  ▜   ▛   qwen3.8-27b ∙ bloomery ∙ ~/src/parser",
+                    "",
+                ],
+                "a reopened session the engine can continue at once: Gleed is done, its eyes shut",
+            ),
+            (
+                Held::Cold,
+                [
+                    "",
+                    "     ▐",
+                    "   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘",
+                    "  ▟ ▐▐▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
+                    "  ▜   ▛   qwen3.8-27b ∙ bloomery ∙ ~/src/parser",
+                    "",
+                ],
+                "a reopened session the engine must read again: Gleed waits, its eyes narrowed",
+            ),
+            (
+                Held::Unknown,
+                [
+                    "",
+                    "    ▖",
+                    "   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘",
+                    "  ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
+                    "  ▜   ▛   qwen3.8-27b ∙ bloomery ∙ ~/src/parser",
+                    "",
+                ],
+                "a reopened session of unknown heat: Gleed is failed, no heat claimed",
+            ),
+        ];
+        for (held, rows, why) in want {
+            assert_eq!(plain_of(&opening_at(held, 80, palette())), rows, "{why}");
+        }
+        let planes: Vec<Vec<String>> = want
+            .iter()
+            .map(|(held, _, _)| plain_of(&opening_at(*held, 80, palette())))
+            .collect();
+        for (index, plane) in planes.iter().enumerate() {
+            for other in planes.iter().skip(index + 1) {
+                assert!(
+                    plane != other,
+                    "colour is not what tells these apart: their plain text differs"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gleed_is_in_the_ember_and_a_failed_one_in_the_terminals_own_ink() {
+        let ember = palette().heat(EMBER_HEAT);
+        let cut = |style: Style| style.add(Attrs::REVERSE);
+        let gleed_cells = |held: Held| -> Vec<(char, Style)> {
+            cells_of(&opening_at(held, 80, palette()))
+                .into_iter()
+                .skip(1)
+                .take(gleed::ROWS)
+                .flat_map(|row| row.into_iter().take(WORD_COL))
+                .filter(|(glyph, style)| *glyph != ' ' || style.attrs.contains(Attrs::REVERSE))
+                .collect()
         };
-        let middle = |held| at(held).get(2).cloned().unwrap_or_default();
-        assert_eq!(
-            middle(Held::Empty).plain(),
-            "       ╳         █  █▄█ █ ▀█ █▄█ ▄█",
-            "a new session's tongs hold nothing: the billet's cells are blank"
+        for held in [Held::Empty, Held::Warm, Held::Cold] {
+            let cells = gleed_cells(held);
+            assert!(
+                cells.iter().all(|(_, style)| *style == ember
+                    || *style == cut(ember)
+                    || *style == Style::DEFAULT),
+                "{held:?}: every cell of Gleed that is drawn is the ember or the ember cut out"
+            );
+            assert!(
+                cells.iter().any(|(_, style)| *style == cut(ember))
+                    && cells
+                        .iter()
+                        .any(|(glyph, style)| *glyph != ' ' && *style == ember),
+                "{held:?}: the body is filled with the ember and the edge is ember glyphs"
+            );
+        }
+        let failed = gleed_cells(Held::Unknown);
+        assert!(
+            failed
+                .iter()
+                .all(|(_, style)| *style == Style::DEFAULT || *style == cut(Style::DEFAULT)),
+            "unknown heat: no cell of Gleed is in the ember, which would claim a heat"
+        );
+        assert!(
+            failed
+                .iter()
+                .any(|(_, style)| *style == cut(Style::DEFAULT)),
+            "unknown heat: the body is still filled, in the terminal's foreground"
+        );
+    }
+
+    #[test]
+    fn the_wordmark_is_in_bold_ember_at_every_pose() {
+        for held in [Held::Empty, Held::Warm, Held::Cold, Held::Unknown] {
+            let rows = cells_of(&opening_at(held, 80, palette()));
+            let word: Vec<&(char, Style)> = rows
+                .iter()
+                .skip(WORD_ROW)
+                .take(2)
+                .flat_map(|row| row.iter().skip(WORD_COL))
+                .filter(|(glyph, _)| *glyph != ' ')
+                .collect();
+            assert!(
+                !word.is_empty()
+                    && word.iter().all(|(_, style)| {
+                        style.fg == palette().heat(EMBER_HEAT).fg
+                            && style.attrs.contains(Attrs::BOLD)
+                    }),
+                "{held:?}: the wordmark is the ember in bold whatever Gleed's pose is"
+            );
+        }
+    }
+
+    #[test]
+    fn gleed_keeps_its_shape_at_every_colour_depth_and_with_no_colour() {
+        let plain = |depth| {
+            plain_of(&opening_at(
+                Held::Cold,
+                80,
+                Palette::new(Theme::Dark, depth),
+            ))
+        };
+        for depth in [Depth::Ansi256, Depth::Ansi16, Depth::NoColor] {
+            assert_eq!(
+                plain(depth),
+                plain(Depth::TrueColor),
+                "{depth:?}: the glyphs are the same at every depth"
+            );
+            for theme in [Theme::Dark, Theme::Light] {
+                let palette = Palette::new(theme, depth);
+                let rows = cells_of(&opening_at(Held::Cold, 80, palette));
+                let body: Vec<(char, Style)> = rows
+                    .iter()
+                    .skip(1)
+                    .take(gleed::ROWS)
+                    .flat_map(|row| row.iter().take(WORD_COL).copied())
+                    .collect();
+                assert!(
+                    body.iter()
+                        .any(|(_, style)| style.attrs.contains(Attrs::REVERSE)),
+                    "{depth:?} {theme:?}: the body is filled by reverse video, an attribute every depth draws"
+                );
+                if depth == Depth::NoColor {
+                    assert!(
+                        rows.iter()
+                            .flatten()
+                            .all(|(_, style)| style.fg == Color::Default),
+                        "{theme:?}: with no colour no cell sets one; the shape is the glyphs and the filled cells"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_terminal_narrower_than_the_drawing_gets_the_one_row_header_and_no_gleed() {
+        let narrow = header(
+            "qwen3.8-27b",
+            "bloomery",
+            "~/src/parser",
+            SPLASH_COLS - 1,
+            palette(),
         );
         assert_eq!(
-            middle(Held::Warm).plain(),
-            "       ╳ ████    █  █▄█ █ ▀█ █▄█ ▄█",
-            "a warm session's tongs hold the billet"
+            narrow.plain(),
+            "tongs  qwen3.8-27b ∙ bloomery",
+            "one row, the wordmark in text and the pieces that fit"
         );
-        assert_eq!(
-            middle(Held::Cold).plain(),
-            "       ╳ ░░░░    █  █▄█ █ ▀█ █▄█ ▄█",
-            "a cold session's tongs hold a shaded billet"
-        );
-        assert_eq!(
-            middle(Held::Unknown).plain(),
-            "       ╳ ▒▒▒▒    █  █▄█ █ ▀█ █▄█ ▄█",
-            "a reopened session of unknown heat holds a billet between the two: it holds something, hot or cold is not claimed"
-        );
-        let style_of = |held, text: &str| {
-            middle(held)
+        assert!(
+            narrow
                 .spans()
                 .iter()
-                .find(|span| span.text().contains(text))
-                .map(Span::style)
-        };
-        assert_eq!(
-            style_of(Held::Warm, "█"),
-            Some(palette().heat(EMBER_HEAT)),
-            "the warm billet is at the ember's heat"
+                .all(|span| !span.style().attrs.contains(Attrs::REVERSE)),
+            "no cell of the header is filled: Gleed is not drawn"
         );
-        assert_eq!(
-            style_of(Held::Cold, "░"),
-            Some(palette().style(Role::Cold)),
-            "the cold billet is in the cold role"
-        );
-        assert_eq!(
-            style_of(Held::Unknown, "▒"),
-            Some(palette().style(Role::Dim)),
-            "the billet of unknown heat is in the ash role: its heat is not claimed"
-        );
-        let plain = |held| at(held).iter().map(Line::plain).collect::<Vec<_>>();
-        assert!(
-            plain(Held::Empty) != plain(Held::Warm)
-                && plain(Held::Warm) != plain(Held::Cold)
-                && plain(Held::Empty) != plain(Held::Cold)
-                && plain(Held::Empty) != plain(Held::Unknown)
-                && plain(Held::Warm) != plain(Held::Unknown)
-                && plain(Held::Cold) != plain(Held::Unknown),
-            "colour is not what tells these apart: their plain text differs"
-        );
-        for held in [Held::Empty, Held::Warm, Held::Cold, Held::Unknown] {
-            let rows = |w| splash("m", "e", "f", held, w, palette());
+    }
+
+    /// The glyphs between the quotes of the code in `source`: every character past ASCII in a string or character
+    /// literal that is not in a comment and not in the file's test module (`#[cfg(test)]` at the left edge, then `mod
+    /// tests`, the last item of a file: a `#[cfg(test)]` on anything else, indented or not, ends no code).
+    fn literal_glyphs(source: &str) -> BTreeSet<char> {
+        let code = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or_default();
+        let mut glyphs = BTreeSet::new();
+        for line in code.lines() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            let mut in_string = false;
+            let mut escaped = false;
+            let mut previous = '\0';
+            for c in line.chars() {
+                if in_string {
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == '"' {
+                        in_string = false;
+                    }
+                } else if c == '"' {
+                    in_string = true;
+                } else if c == '/' && previous == '/' {
+                    break;
+                }
+                if !c.is_ascii() {
+                    glyphs.insert(c);
+                }
+                previous = c;
+            }
+        }
+        glyphs
+    }
+
+    /// Whether a terminal draws `glyph` one cell wide whatever it is set to: East Asian Width N, Na or H, not
+    /// Ambiguous (a terminal set to wide ambiguous glyphs draws it two cells wide) and not Wide or Fullwidth. The
+    /// crate's width tables are the Unicode data file's.
+    fn is_narrow(glyph: char) -> bool {
+        glyph.width() == Some(1) && glyph.width_cjk() == Some(1)
+    }
+
+    /// The East Asian Ambiguous glyphs the interface still draws, by source file (path under `src/`): marks in rows of
+    /// text and rules, none in a drawing. Redrawing them is a decision for the whole interface; this list is how the
+    /// interface stops getting more of them. A file not listed draws none. Their lines in
+    /// `EastAsianWidth-18.0.0.txt` (all `A`): `·` 92 (`00B6..00B7`), `•` 930 (`2020..2022`), `…` 932 (`2024..2027`),
+    /// `– —` 919 (`2013..2015`), `← ↑ → ↓` 1041 (`2190..2194`), `⇧` 1061 (`21E7`), `≈` 1094 (`2248`), `─ │ ┬ ┴ ├ └` 1153
+    /// (`2500..254B`), `╭ ╰` 1155 (`2550..2573`), `█ ▍ ▎ ▏` 1157 (`2580..258F`), `○` 1177 (`25CB`), `◐ ●` 1179
+    /// (`25CE..25D1`). The narrow glyphs the drawings use, all `N`: `∙` 1077 (`2216..2219`), `╸ ╺` 1156 (`2574..257F`),
+    /// `▐ ░` 1158 (`2590..2591`) and the quadrants 1160 (`2596..259F`).
+    const STILL_AMBIGUOUS: [(&str, &str); 13] = [
+        ("approval.rs", "·–…↑↓─│╭╰"),
+        ("cards.rs", "·≈─┬┴╰○◐"),
+        ("esc.rs", "⇧"),
+        ("markdown.rs", "•─▎▏"),
+        ("mention.rs", "·…"),
+        ("meter.rs", "·—█"),
+        ("sessions.rs", "·↑↓≈○●"),
+        ("shell.rs", "·…"),
+        ("slash/rows.rs", "·—…"),
+        ("status.rs", "·—•…─●"),
+        ("text.rs", "…"),
+        ("tree.rs", "·…↑↓≈─│└├○●"),
+        ("view.rs", "·…←↑→▍"),
+    ];
+
+    /// The rust files of `dir` and below, as paths under `root`, without the test modules kept in files of their own.
+    fn source_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .expect("the source directory is readable")
+            .map(|entry| entry.expect("a directory entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if path.is_dir() {
+                if name != "tests" {
+                    source_files(root, &path, out);
+                }
+            } else if path.extension().is_some_and(|ext| ext == "rs") && name != "tests.rs" {
+                let rel = path.strip_prefix(root).expect("under the root");
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+
+    #[test]
+    fn no_card_draws_an_ambiguous_or_wide_glyph_it_has_not_named() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        source_files(&root, &root, &mut files);
+        assert!(files.len() > 20, "the walk found the interface's source");
+        for (file, _) in STILL_AMBIGUOUS {
             assert!(
-                rows(SPLASH_COLS)
-                    .iter()
-                    .all(|row| row.width() <= SPLASH_COLS),
-                "{held:?}: the drawing fits the narrowest terminal that gets it"
+                files.iter().any(|f| f == file),
+                "`{file}` is named but is not a source file"
             );
+        }
+        for file in &files {
+            let source = std::fs::read_to_string(root.join(file)).expect("a source file reads");
+            let drawn = literal_glyphs(&source);
+            let named: Vec<char> = STILL_AMBIGUOUS
+                .iter()
+                .filter(|(name, _)| name == file)
+                .flat_map(|(_, glyphs)| glyphs.chars())
+                .collect();
+            for glyph in &drawn {
+                assert!(
+                    is_narrow(*glyph) || named.contains(glyph),
+                    "{file}: U+{:04X} `{glyph}` is East Asian Ambiguous or Wide: a terminal set to wide ambiguous glyphs \
+                     draws it two cells wide and breaks the row; draw it from the narrow set (`▖▗▘▝▚▞▙▛▜▟▐░╸╺∙`) or \
+                     name it for this file in STILL_AMBIGUOUS",
+                    u32::from(*glyph)
+                );
+            }
+            for glyph in &named {
+                assert!(
+                    glyph.width() == Some(1) && glyph.width_cjk() == Some(2),
+                    "{file}: `{glyph}` is named as Ambiguous but is not"
+                );
+                assert!(
+                    drawn.contains(glyph),
+                    "{file}: `{glyph}` is named but the file does not draw it: take it off the list"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_opening_draws_only_glyphs_one_cell_wide_in_every_terminal() {
+        // Every width from the wordmark's own to a wide terminal, in both header forms, for a usual model name and for
+        // one longer than any row. The model, the engine and the folder are ASCII: user text is outside the rule.
+        let long = "m".repeat(200);
+        for held in [Held::Empty, Held::Warm, Held::Cold, Held::Unknown] {
+            for width in display_width(WORDMARK)..=120 {
+                for (model, engine, folder) in [
+                    ("qwen3.8-27b", "bloomery", "~/src/parser"),
+                    (long.as_str(), "bloomery", "~/src/parser"),
+                ] {
+                    let rows: Vec<Line> = if width >= SPLASH_COLS {
+                        splash(model, engine, folder, held, width, palette())
+                    } else {
+                        vec![header(model, engine, folder, width, palette())]
+                    };
+                    for (index, row) in rows.iter().enumerate() {
+                        for glyph in row.plain().chars() {
+                            assert!(
+                                is_narrow(glyph),
+                                "{held:?}, width {width}, row {index}: U+{:04X} `{glyph}` is not one cell wide in every terminal",
+                                u32::from(glyph)
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1091,12 +1412,12 @@ mod tests {
         let at = |w| header("qwen3.8-27b", "bloomery", "~/src/parser", w, palette());
         assert_eq!(
             at(80).plain(),
-            "tongs  qwen3.8-27b · bloomery · ~/src/parser",
+            "tongs  qwen3.8-27b ∙ bloomery ∙ ~/src/parser",
             "the wordmark, the model, the engine, the folder"
         );
         assert_eq!(
             at(30).plain(),
-            "tongs  qwen3.8-27b · bloomery",
+            "tongs  qwen3.8-27b ∙ bloomery",
             "the folder goes first"
         );
         assert_eq!(at(6).plain(), "tongs", "the wordmark stays");

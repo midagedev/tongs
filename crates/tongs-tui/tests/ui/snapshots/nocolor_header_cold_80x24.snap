@@ -1,0 +1,35 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+
+     ▐
+   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘
+  ▟ ▐▐▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
+  ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+›
+  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions                        qwen3.8-27b q4
+--
+cursor (2, 22)
+
+== styles, no colour ==
+ 2: [5..7) inverse [10..25) bold [26..29) bold
+ 3: [3..6) inverse [11..12) bold [12..13) bold+inverse [14..19) bold [19..20) bold+inverse [20..21) bold [21..22) bold+inverse [22..28) bold [28..29) bold+inverse
+ 4: [3..6) inverse
+22: [0..2) bold

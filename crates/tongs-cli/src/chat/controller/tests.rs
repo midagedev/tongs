@@ -3630,13 +3630,31 @@ fn a_tree_whose_first_read_failed_shows_why_and_an_empty_one_says_it_is_read() {
     assert!(!rig.draw().contains("reading the tree…"), "closed");
 }
 
-/// What the tongs hold in the last header on `text`: the four cells right of the jaws' pivot on its middle row.
-fn billet(text: &str) -> String {
-    text.lines()
-        .rev()
-        .find(|line| line.contains('╳'))
-        .map(|line| line.chars().skip(9).take(4).collect())
-        .unwrap_or_default()
+/// Gleed's four rows in each pose, the first ten columns of the opening's rows 1 to 4: the design sheet's cells placed
+/// from column 1, which `tongs-tui` derives and pins (its `cards` tests). Written here from the sheet, not read from the
+/// crate, so a pose that changes there fails here by name.
+const GLEED_IDLE: [&str; 4] = ["     ▗▘   ", "   ▗▟ ▐   ", "  ▟ ▛▛▙   ", "  ▜   ▛   "];
+const GLEED_DONE: [&str; 4] = ["     ▗    ", "   ▗▟ ▐   ", "  ▟ ╺╺▙   ", "  ▜   ▛   "];
+const GLEED_WAITING: [&str; 4] = ["     ▐    ", "   ▗▟ ▐   ", "  ▟ ▐▐▙   ", "  ▜   ▛   "];
+const GLEED_FAILED: [&str; 4] = ["    ▖     ", "   ▗▟ ▐   ", "  ▟ ╺╺▙   ", "  ▜   ▛   "];
+
+/// The four rows of Gleed in the last header on `text`, found by the wordmark's top row, which is beside Gleed's second.
+fn gleed(text: &str) -> Vec<String> {
+    const WORDMARK_TOP: &str = "▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘";
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(top) = lines
+        .iter()
+        .rposition(|line| line.contains(WORDMARK_TOP))
+        .and_then(|at| at.checked_sub(1))
+    else {
+        return Vec::new();
+    };
+    lines
+        .iter()
+        .skip(top)
+        .take(4)
+        .map(|line| format!("{line:<10}").chars().take(10).collect())
+        .collect()
 }
 
 #[test]
@@ -3655,15 +3673,15 @@ fn the_header_and_the_resume_card_of_one_opening_say_what_that_opening_read() {
         will_reread: Some(Tokens(18_000)),
         seconds: None,
     };
-    for (listed, opened, card, billet_of, says) in [
-        (Some(0), Held::Cold, cold, "░░░░", "engine cold"),
-        (Some(18_000), Held::Warm, warm, "████", "engine warm"),
+    for (listed, opened, card, pose, says) in [
+        (Some(0), Held::Cold, cold, GLEED_WAITING, "engine cold"),
+        (Some(18_000), Held::Warm, warm, GLEED_DONE, "engine warm"),
     ] {
         let mut rig = Rig::with_tree(Shown::default());
         assert_eq!(
-            billet(&rig.draw()),
-            "    ",
-            "the chat's own header holds what its opening said: a new session holds nothing"
+            gleed(&rig.draw()),
+            GLEED_IDLE,
+            "the chat's own header shows what its opening said: a new session holds nothing, Gleed is idle"
         );
         rig.list();
         let chosen = rig.pick_priced(listed);
@@ -3679,9 +3697,9 @@ fn the_header_and_the_resume_card_of_one_opening_say_what_that_opening_read() {
         }));
         let text = rig.draw();
         assert_eq!(
-            billet(&text),
-            billet_of,
-            "list card priced {listed:?}, session opened {opened:?}: the header holds the opening's"
+            gleed(&text),
+            pose,
+            "list card priced {listed:?}, session opened {opened:?}: Gleed is in the opening's pose"
         );
         assert!(
             text.contains(says),
@@ -3691,15 +3709,19 @@ fn the_header_and_the_resume_card_of_one_opening_say_what_that_opening_read() {
 }
 
 #[test]
-fn a_chat_that_starts_on_a_reopened_session_draws_the_tongs_as_its_opening_says() {
-    for (held, billet_of) in [(Held::Warm, "████"), (Held::Cold, "░░░░")] {
+fn a_chat_that_starts_on_a_reopened_session_draws_gleed_as_its_opening_says() {
+    for (held, pose) in [
+        (Held::Warm, GLEED_DONE),
+        (Held::Cold, GLEED_WAITING),
+        (Held::Unknown, GLEED_FAILED),
+    ] {
         let mut rig = Rig::new();
         rig.chat.open(opening(Began::Reopened(held)));
         rig.chat.actions();
         assert_eq!(
-            billet(&rig.draw()),
-            billet_of,
-            "{held:?}: the first header holds what the start worked out for the session it reopened"
+            gleed(&rig.draw()),
+            pose,
+            "{held:?}: the first header shows what the start worked out for the session it reopened"
         );
     }
 }

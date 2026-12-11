@@ -28,6 +28,9 @@ unicode-width = { version = "0.2", default-features = false }
 crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste"] }
 # insta: Apache-2.0. Snapshot files for every screen at four sizes in two palettes (design §11.4).
 insta = "1"
+# unicode-width, with its `cjk` feature: MIT OR Apache-2.0, already a dependency. `width_cjk` counts an East Asian
+# Ambiguous glyph as two cells, which is how the tests find a glyph a terminal set to wide ambiguous glyphs would break.
+unicode-width = { version = "0.2", default-features = false, features = ["cjk"] }
 # vt100: MIT. A terminal emulator the tests feed the presenter's bytes to: the screen, scrollback, cursor and modes it
 # ends in are what a user would see.
 vt100 = "0.18"

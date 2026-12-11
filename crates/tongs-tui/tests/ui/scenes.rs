@@ -153,12 +153,12 @@ fn tree() -> TreeSnapshot {
     }
 }
 
-/// The opening of a new session: its tongs hold nothing.
+/// The opening of a new session: Gleed is idle, it holds nothing.
 fn opened(s: &mut Script) -> &mut Script {
     opened_holding(s, Held::Empty)
 }
 
-/// The opening of a reopened session, its tongs holding what the engine's state is.
+/// The opening of a reopened session, Gleed in the pose the engine's state names.
 fn opened_holding(s: &mut Script, held: Held) -> &mut Script {
     s.ev(UiEvent::Opened {
         model: "qwen3.8-27b q4".to_owned(),

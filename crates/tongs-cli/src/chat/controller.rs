@@ -681,8 +681,8 @@ impl Controller {
     /// The tree is one fact on both sides: what belonged to the session left goes here, and the header's `Opened`
     /// clears the UI's tree, so until the new one is read neither shows a tree, and no key reaches the old one.
     ///
-    /// The header's tongs hold what `began` says: what the engine holds of the session, read when it was opened (never the list
-    /// card's, which was read at Ctrl-O), as the resume card of this opening says it.
+    /// The header's Gleed is in the pose `began` names: what the engine holds of the session, read when it was opened (never
+    /// the list card's, which was read at Ctrl-O), as the resume card of this opening says it.
     fn enter(
         &mut self,
         session: SessionId,

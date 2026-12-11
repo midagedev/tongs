@@ -5221,7 +5221,9 @@ fn a_new_session_after_a_move_runs_on_the_engine_the_chat_moved_to_and_is_found_
     chat.keys(b"/new\r")?;
     chat.until(
         "the new session open, its header the engine that serves now",
-        |text| text.matches("─╲ ╱──").count() >= 2 && text.contains("m-two · 127.0.0.1"),
+        |text| {
+            text.matches("▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘").count() >= 2 && text.contains("m-two ∙ 127.0.0.1")
+        },
     )?;
     chat.keys(b"fresh\r")?;
     chat.expect("Two says.")?;
@@ -5749,7 +5751,7 @@ fn a_switch_is_in_the_journal_before_the_chat_goes_on_and_a_new_session_records_
     // The new session's header is drawn a second time, and the rule still says plan. The old session's screen cannot
     // pass this, whatever its rule shows before its tree is read.
     chat.until("the new session, still in plan", |text| {
-        mode_on_rule(text, "plan") && text.matches("tongs-fake · 127.0.0.1").count() >= 2
+        mode_on_rule(text, "plan") && text.matches("tongs-fake ∙ 127.0.0.1").count() >= 2
     })?;
     // `/new` waits for the session to be free, so the switch is in the first session's journal by now: nothing was
     // written when the chat was left, and the new session has had no call.

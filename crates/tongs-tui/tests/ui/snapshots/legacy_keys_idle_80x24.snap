@@ -2,10 +2,10 @@
 source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 
- ─────╲ ╱──     ▀█▀ █▀█ █▄ █ █▀▀ █▀
-       ╳         █  █▄█ █ ▀█ █▄█ ▄█
- ─────╱ ╲──     qwen3.8-27b q4 · bloomery · ~/src/parser
-
+     ▗▘
+   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘
+  ▟ ▛▛▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
+  ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser
 
 
 
@@ -29,9 +29,10 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 cursor (2, 22)
 
 == styles, dark ==
- 1: [1..7) cold [8..11) cold [16..19) accent+bold [20..23) accent+bold [24..26) accent+bold [27..28) accent+bold [29..32) accent+bold [33..35) accent+bold
- 2: [7..8) cold [17..18) accent+bold [20..23) accent+bold [24..25) accent+bold [26..28) accent+bold [29..32) accent+bold [33..35) accent+bold
- 3: [1..7) cold [8..11) cold [11..16) faint [30..33) faint [33..41) ash [41..44) faint [44..56) ash
+ 1: [5..7) accent
+ 2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
+ 3: [2..3) accent [3..4) accent+inverse [4..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
+ 4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
 21: [0..80) faint
 22: [0..2) accent+bold
 23: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [66..80) ash

@@ -410,7 +410,7 @@ fn new_session_failure(error: SessionError) -> Failure {
     }
 }
 
-/// How a session on screen came to be open: what the header's tongs hold and whether the resume card is shown follow from
+/// How a session on screen came to be open: Gleed's pose in the header and whether the resume card is shown follow from
 /// it, so neither is stored beside it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Began {

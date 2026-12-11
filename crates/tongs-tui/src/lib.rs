@@ -93,11 +93,13 @@
 #![forbid(unsafe_code)]
 
 mod approval;
+mod art;
 mod buffer;
 mod cards;
 mod composer;
 mod esc;
 mod event;
+mod gleed;
 mod log;
 mod markdown;
 mod mention;

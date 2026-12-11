@@ -338,14 +338,20 @@ fn the_colourless_depth_writes_no_colour_in_any_screen() {
 }
 
 /// The screens that say something by colour at the other depths (an approval, a tool that worked and one that failed,
-/// the price the meter shows, the warm and cold sessions, the tree), at the colourless depth: the words are the same
-/// (asserted above for every screen), and the styles that are left are the marks the snapshot shows.
-const WITHOUT_COLOUR: [&str; 5] = [
+/// the price the meter shows, the warm and cold sessions, the tree, the openings in each of Gleed's poses), at the
+/// colourless depth: the words are the same (asserted above for every screen), and the styles that are left are the
+/// marks the snapshot shows. Gleed's body is cells filled by reverse video, so the opening's snapshot is where "the shape
+/// still reads with no colour" is pinned: its `inverse` runs are the body, in the terminal's own foreground.
+const WITHOUT_COLOUR: [&str; 9] = [
     "approval",
     "tool_outcomes",
     "meter_good",
     "sessions",
     "tree_overlay",
+    "header",
+    "header_warm",
+    "header_cold",
+    "header_unknown",
 ];
 
 #[test]

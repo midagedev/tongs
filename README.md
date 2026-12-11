@@ -1,6 +1,9 @@
 # tongs
 
+<img src="docs/assets/gleed.svg" alt="Gleed, tongs' mascot: a teardrop flame with two eyes and its tip bent to one side" width="128" align="right">
+
 An agent harness in Rust that knows what your inference engine remembers.
+Gleed, the flame, is its mascot: it stands at the top of a chat on a terminal 40 columns wide or more and shows what the server still holds of the session.
 
 A local model reads its whole prompt again whenever the server's cache does not hold it. Most harnesses hide that:
 they rewrite the prompt, switch branches or resume a session, and the wait that follows is a surprise. `tongs` keeps
@@ -112,9 +115,9 @@ The server's address is `--endpoint`, `$TONGS_ENDPOINT`, or the `endpoint` of an
 - **One sign for whose turn it is.** The mark at the left of the status line is an ember: it breathes while the
   model works, holds still at its brightest when the chat waits for you (an approval, a question), and cools through
   four frames when a turn ends well, then says how long the turn took (`done in 9s`; nothing under a second). The
-  opening shows what the server still holds of a reopened session: a lit billet when it holds it, a cold one when it
-  will read it again, a hatched one when it cannot be known. `TONGS_REDUCED_MOTION=1` keeps every sign and drops the
-  movement; a counter on screen turns on the second.
+  opening shows what the server still holds of a reopened session in the pose of Gleed: eyes shut when it holds it, eyes
+  narrowed when it will read it again, no ember colour when it cannot be known (a new session has Gleed idle, eyes open).
+  `TONGS_REDUCED_MOTION=1` keeps every sign and drops the movement; a counter on screen turns on the second.
 - **Keys typed too early do nothing.** An approval card takes `y`, `a`, `n` and Enter only 400 ms after it showed,
   judged by when each key was typed, so type-ahead never answers a card you had not seen. Keys typed while a
   session opens or a move is drawn wait and are played on it when it is there; an Enter that would run a command is

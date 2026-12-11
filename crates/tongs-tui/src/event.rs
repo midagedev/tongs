@@ -85,8 +85,8 @@ pub struct Price {
     pub seconds: Option<u32>,
 }
 
-/// What the tongs of the opening picture hold: the fact about the engine's state that the picture states once, before
-/// the first message.
+/// What the opening picture says of the engine's state: the one fact about it that the picture states, once, before
+/// the first message, in the pose of Gleed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Held {
@@ -482,7 +482,7 @@ pub enum UiEvent {
         engine: String,
         /// The work folder, as the person would type it.
         folder: String,
-        /// What the opening picture's tongs hold: the engine's state for a reopened session, nothing for a new one.
+        /// What the opening picture says: the engine's state for a reopened session, nothing for a new one.
         held: Held,
     },
     /// The engines the config file names, for `/model` to list when there are several and for `/model NAME` to know. Sent once, before the first session opens; it draws nothing and an engine of the file is the same

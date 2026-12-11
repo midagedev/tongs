@@ -1,5 +1,5 @@
 //! What the ember and the status rule's left end say, tick by tick: whose turn it is, how long a finished turn took,
-//! and the opening's tongs. Each test reads frames of a `State` at named instants, so the plain
+//! and the opening's Gleed. Each test reads frames of a `State` at named instants, so the plain
 //! text and the style of a cell are what a person sees at that tick.
 
 use super::*;
@@ -793,73 +793,84 @@ fn opening(cols: u16, held: Held) -> Vec<String> {
 }
 
 #[test]
-fn the_opening_says_what_the_tongs_hold_at_72_columns() {
+fn the_opening_shows_gleed_in_the_pose_the_engines_state_names_at_72_columns() {
+    // The rows are the design sheet's cells for each state, placed from column 1 with the wordmark from column 10
+    // (see `cards::tests`, which derives them). Plain text tells the four poses apart without colour.
     assert_eq!(
         opening(COLS, Held::Empty),
         [
             "",
-            " ─────╲ ╱──     ▀█▀ █▀█ █▄ █ █▀▀ █▀",
-            "       ╳         █  █▄█ █ ▀█ █▄█ ▄█",
-            " ─────╱ ╲──     qwen3.8-27b q4 · bloomery · ~/src/parser",
+            "     ▗▘",
+            "   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘",
+            "  ▟ ▛▛▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
+            "  ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser",
             "",
         ],
-        "a new session: the tongs are empty"
+        "a new session: Gleed is idle"
     );
     assert_eq!(
         opening(COLS, Held::Warm),
         [
             "",
-            " ─────╲ ╱──     ▀█▀ █▀█ █▄ █ █▀▀ █▀",
-            "       ╳ ████    █  █▄█ █ ▀█ █▄█ ▄█",
-            " ─────╱ ╲──     qwen3.8-27b q4 · bloomery · ~/src/parser",
+            "     ▗",
+            "   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘",
+            "  ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
+            "  ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser",
             "",
         ],
-        "a reopened session the engine can continue at once: the billet"
+        "a reopened session the engine can continue at once: Gleed is done, its eyes shut"
     );
     assert_eq!(
         opening(COLS, Held::Cold),
         [
             "",
-            " ─────╲ ╱──     ▀█▀ █▀█ █▄ █ █▀▀ █▀",
-            "       ╳ ░░░░    █  █▄█ █ ▀█ █▄█ ▄█",
-            " ─────╱ ╲──     qwen3.8-27b q4 · bloomery · ~/src/parser",
+            "     ▐",
+            "   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘",
+            "  ▟ ▐▐▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
+            "  ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser",
             "",
         ],
-        "a reopened session the engine must read again: the shaded billet"
+        "a reopened session the engine must read again: Gleed waits, its eyes narrowed"
     );
     assert_eq!(
         opening(COLS, Held::Unknown),
         [
             "",
-            " ─────╲ ╱──     ▀█▀ █▀█ █▄ █ █▀▀ █▀",
-            "       ╳ ▒▒▒▒    █  █▄█ █ ▀█ █▄█ ▄█",
-            " ─────╱ ╲──     qwen3.8-27b q4 · bloomery · ~/src/parser",
+            "    ▖",
+            "   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘",
+            "  ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
+            "  ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser",
             "",
         ],
-        "a reopened session of unknown heat: a billet between the two, told from the warm one without colour"
+        "a reopened session of unknown heat: Gleed is failed, told from the done one by its tip without colour"
     );
 }
 
 #[test]
-fn the_narrow_header_does_not_say_what_the_tongs_hold() {
+fn the_narrow_header_does_not_say_what_the_engine_holds() {
     for cols in [20, 39] {
         let rows = |held| opening(cols, held);
         assert_eq!(
             rows(Held::Empty),
             rows(Held::Warm),
-            "below 40 columns the one-row header is the same ({cols} columns)"
+            "below 40 columns the one-row header is the same ({cols} columns), with no Gleed"
         );
         assert_eq!(
             rows(Held::Warm),
             rows(Held::Cold),
-            "whatever the tongs hold ({cols} columns)"
+            "whatever the engine holds ({cols} columns)"
         );
         assert_eq!(
             rows(Held::Cold),
             rows(Held::Unknown),
-            "whatever the tongs hold ({cols} columns)"
+            "whatever the engine holds ({cols} columns)"
         );
     }
+    assert_eq!(
+        opening(39, Held::Warm),
+        ["tongs  qwen3.8-27b q4 ∙ bloomery", ""],
+        "one row of text and a blank: no Gleed below 40 columns"
+    );
 }
 
 /// The hint row `state` draws at `width`: the completion row of `offer`, or without one the row of keys.
