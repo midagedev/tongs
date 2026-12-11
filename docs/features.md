@@ -11,7 +11,7 @@ Size: S is a day or less, M a few days, L a project.
 |---|---|---:|---|---|
 | Config file | user and project settings file | 7 | partial (a user file; no project file) | M |
 | Project instruction file | repo file the agent reads first (AGENTS.md, CLAUDE.md, GEMINI.md, CONVENTIONS.md) | 7 | yes (AGENTS.md only, a new session's system text) | - |
-| Switch model mid-session | change model without leaving the chat | 7 | no | S |
+| Switch model mid-session | change model without leaving the chat | 7 | yes (`/model NAME` moves the session to another engine of the config file between turns; a reopened session continues on it) | - |
 | Compaction | summarize old history to free context | 7 | yes (`/compact`, also after `context_full`, where it keeps the unfinished last turn whole; and by itself between turns when the engine's `context` is named in the config file; the status line shows the last prompt's count; not in `tongs run`) | - |
 | Resume a session | reopen an earlier session | 7 | yes (a session belongs to the folder it was started in; `--here` opens another's) | - |
 | External editor for the prompt | open `$EDITOR` for a long prompt | 7 | yes (`Ctrl-G` or `/edit`: `$VISUAL`, then `$EDITOR`; the saved text comes back to the composer and is sent only by Enter) | - |
@@ -20,7 +20,7 @@ Size: S is a day or less, M a few days, L a project.
 | Themes | colour theme choice | 7 | partial | S |
 | Notifications | alert when a turn ends or needs approval | 7 | yes (a bell or an OSC 9 notification, only while the window is out of focus and the terminal reports focus: none does not ring, and tmux needs `focus-events on` and drops OSC 9, so `bell` there; `notify` in the config file, `off` silences it) | - |
 | Logs and debug | a debug log or flag to find what went wrong | 7 | partial | S |
-| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/model`, `/mcp`, `/quit`, one typed table; no commands from files or skills) | M |
+| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/quit`, one typed table; no commands from files or skills) | M |
 | MCP client | use tools from MCP servers | 6 | yes (chat only; `tongs run` has no tools yet: stdio servers listed under `mcpServers` in the config file, started with the chat, each call approved; Streamable HTTP, OAuth, resources, prompts and sampling are not supported; `docs/mcp.md`) | - |
 | Clear or new conversation | start empty context in place | 6 | yes (`/new`: a session in this folder, here; the one open stays saved) | - |
 | Continue the last session | one flag resumes the most recent | 6 | yes (`tongs chat -c`, the last one of this folder) | - |
@@ -35,7 +35,7 @@ Size: S is a day or less, M a few days, L a project.
 | Multi-line input | newline without sending | 5 | yes | - |
 | Prompt history | recall earlier prompts across chats of a folder, search with Ctrl-R | 5 | yes | - |
 | Message queueing | type while a turn runs | 5 | yes | - |
-| Shell passthrough | `!cmd` runs a command without the model | 5 | no | S |
+| Shell passthrough | `!cmd` runs a command without the model | 5 | yes (`!cmd`: the shell tool's owner with the chat's own environment, no approval, journaled and read by the next request with its output enclosed as data; Esc ends its process group; refused with `--no-tools`) | - |
 | Plan mode | read-only planning before edits | 5 | yes (chat only: the mode `plan` refuses every call that does more than read and tells the model; `docs/permissions.md`) | - |
 | Sub-agents | delegate to a child agent | 5 | no | L |
 | Background commands | long process keeps running while the agent works | 5 | no | L |
@@ -51,7 +51,7 @@ Size: S is a day or less, M a few days, L a project.
 | Export a session | write the session out | 4 | partial | S |
 | Branch or fork a session | continue from an earlier turn | 4 | yes | - |
 | Undo or rewind file edits | restore files to an earlier turn | 4 | no | L |
-| Context meter | share of the window used | 4 | no | S |
+| Context meter | share of the window used | 4 | yes (the status line shows the last request's prompt as the engine counted it, and with the engine's `context` named in the config file the window and the share: `44k/131k ctx (33%)`) | - |
 | LSP or lint feedback | diagnostics or test output back to the agent | 4 | no | L |
 | Prompt-cache care | keep the cache warm or use it | 4 | partial | M |
 | Embed, RPC or SDK | drive the agent from another program | 4 | partial | L |
@@ -73,4 +73,4 @@ Size: S is a day or less, M a few days, L a project.
 | Repo map | compact map of the repo in the prompt | 1 | no | L |
 | Auto-commit | commit after each edit | 1 | no | M |
 
-63 rows: 22 yes, 10 partial, 31 no.
+63 rows: 25 yes, 10 partial, 0 in progress, 28 no.

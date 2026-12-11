@@ -85,7 +85,7 @@ mod unix {
 
     use super::{BoxFuture, Millis};
     use crate::tools::shell::executor::{
-        EndOutcome, Event, ExecError, ExecRequest, ExitReport, OutputEnd, RunningCommand,
+        EndOutcome, Event, ExecEnv, ExecError, ExecRequest, ExitReport, OutputEnd, RunningCommand,
     };
 
     /// One read from the pipe.
@@ -135,11 +135,11 @@ mod unix {
             // The command holds the pipe's write ends until it is dropped; dropping it at the end of this block is
             // what lets the reader see the end of the output.
             let mut command = Command::new(program);
+            command.args(arguments).current_dir(request.cwd.as_path());
+            if let ExecEnv::Only(only) = &request.env {
+                command.env_clear().envs(only.vars());
+            }
             command
-                .args(arguments)
-                .current_dir(request.cwd.as_path())
-                .env_clear()
-                .envs(request.env.vars())
                 .stdin(Stdio::null())
                 .stdout(Stdio::from(for_stdout))
                 .stderr(Stdio::from(for_stderr))

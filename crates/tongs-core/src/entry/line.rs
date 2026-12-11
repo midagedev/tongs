@@ -13,8 +13,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use super::{
-    AssistantEntry, Entry, EntryBody, FactEntry, HeadEntry, HeaderEntry, Kind, PartialEntry,
-    PolicyEntry, RESERVED_KINDS, RefusedEntry, StartedEntry, ToolEntry, UserEntry,
+    AssistantEntry, CommandEntry, EngineEntry, Entry, EntryBody, FactEntry, HeadEntry, HeaderEntry,
+    Kind, PartialEntry, PolicyEntry, RESERVED_KINDS, RefusedEntry, StartedEntry, ToolEntry,
+    UserEntry,
 };
 use crate::ids::EntryId;
 use crate::units::UnixMillis;
@@ -203,12 +204,14 @@ fn declared_fields(kind: Kind) -> &'static [&'static str] {
         Kind::User => fields_of::<UserEntry>(),
         Kind::Assistant => fields_of::<AssistantEntry>(),
         Kind::Tool => fields_of::<ToolEntry>(),
+        Kind::Command => fields_of::<CommandEntry>(),
         Kind::Partial => fields_of::<PartialEntry>(),
         Kind::Refused => fields_of::<RefusedEntry>(),
         Kind::Head => fields_of::<HeadEntry>(),
         Kind::Started => fields_of::<StartedEntry>(),
         Kind::Fact => fields_of::<FactEntry>(),
         Kind::Policy => fields_of::<PolicyEntry>(),
+        Kind::Engine => fields_of::<EngineEntry>(),
     }
 }
 
@@ -246,12 +249,14 @@ impl<'a> TopFields<'a> {
             Kind::User => EntryBody::User(self.read_as()?),
             Kind::Assistant => EntryBody::Assistant(self.read_as()?),
             Kind::Tool => EntryBody::Tool(self.read_as()?),
+            Kind::Command => EntryBody::Command(self.read_as()?),
             Kind::Partial => EntryBody::Partial(self.read_as()?),
             Kind::Refused => EntryBody::Refused(self.read_as()?),
             Kind::Head => EntryBody::Head(self.read_as()?),
             Kind::Started => EntryBody::Started(self.read_as()?),
             Kind::Fact => EntryBody::Fact(self.read_as()?),
             Kind::Policy => EntryBody::Policy(self.read_as()?),
+            Kind::Engine => EntryBody::Engine(self.read_as()?),
         })
     }
 

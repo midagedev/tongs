@@ -35,7 +35,7 @@ impl Tally {
                 rule: header.wire.reasoning,
                 ..self
             },
-            EntryBody::User(_) => Self {
+            EntryBody::User(_) | EntryBody::Command(_) => Self {
                 users: self.users.saturating_add(1),
                 reasoning_after_user: false,
                 rule: self.rule,
@@ -51,6 +51,7 @@ impl Tally {
             | EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
             | EntryBody::Policy(_) => self,
         }
     }
@@ -162,10 +163,12 @@ impl Requests {
                 }
                 EntryBody::Header(_)
                 | EntryBody::User(_)
+                | EntryBody::Command(_)
                 | EntryBody::Tool(_)
                 | EntryBody::Head(_)
                 | EntryBody::Started(_)
                 | EntryBody::Fact(_)
+                | EntryBody::Engine(_)
                 | EntryBody::Policy(_) => {}
             }
             if entry.kind().class() == crate::entry::Class::Path {

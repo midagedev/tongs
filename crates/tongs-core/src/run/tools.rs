@@ -238,6 +238,7 @@ fn header_specs(tree: &Tree) -> Vec<(String, Box<RawValue>)> {
         .find_map(|entry| match &entry.body {
             EntryBody::Header(header) => Some(header.tools.clone()),
             EntryBody::User(_)
+            | EntryBody::Command(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
             | EntryBody::Partial(_)
@@ -245,6 +246,7 @@ fn header_specs(tree: &Tree) -> Vec<(String, Box<RawValue>)> {
             | EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
             | EntryBody::Policy(_) => None,
         });
     let Some(Some(tools)) = tools else {

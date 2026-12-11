@@ -17,6 +17,7 @@ fn session() -> SessionId {
 fn line(work: Option<&str>, placing: Placing, shell: Shell) -> String {
     Resume {
         session: session(),
+        engine: None,
         placement: &Placement::new(work.map(str::to_owned), None, None),
         placing,
         shell,
@@ -132,7 +133,7 @@ fn the_here_is_repeated_only_while_the_session_open_at_the_end_is_the_one_here_o
         ),
     ] {
         let placement = Placement::new(Some("/work/p".to_owned()), None, None);
-        let resume = Resume::after(last, first, placed, &placement, Shell::Posix);
+        let resume = Resume::after(last, first, placed, None, &placement, Shell::Posix);
         assert_eq!(
             (
                 resume.session,
@@ -158,6 +159,7 @@ fn placed_by_all() -> Placement {
 fn exit_line(placement: &Placement, placing: Placing) -> String {
     Resume {
         session: session(),
+        engine: None,
         placement,
         placing,
         shell: Shell::Posix,
@@ -196,50 +198,41 @@ fn the_line_repeats_the_state_directory_the_chat_was_given_quoted_when_it_needs_
     );
 }
 
+/// The line a chat that moved to engine `engine` ends with, placed as `placement` says, typed into `shell`.
+fn moved_line(placement: &Placement, engine: &str, shell: Shell) -> String {
+    Resume {
+        session: session(),
+        engine: Some(engine),
+        placement,
+        placing: Placing::OnlyHere,
+        shell,
+    }
+    .to_string()
+}
+
 #[test]
-fn an_engine_command_with_no_placing_flag_is_the_engine_alone_in_the_one_word_form() {
+fn a_chat_that_moved_to_another_engine_resumes_on_it_and_one_that_never_moved_is_as_it_was() {
     assert_eq!(
-        Placement::default().on_engine("fast", Shell::Posix),
-        "tongs chat --engine=fast"
+        moved_line(&Placement::default(), "fast", Shell::Posix),
+        format!("session {ID}: resume it with `tongs chat --session {ID} --engine=fast`"),
+        "the engine the chat ended on, in the one-word form"
+    );
+    assert_eq!(
+        line(None, Placing::OnlyHere, Shell::Posix),
+        format!("session {ID}: resume it with `tongs chat --session {ID}`"),
+        "no move, no flag: the line every chat printed before the command moved engines"
     );
 }
 
 #[test]
-fn an_engine_command_carries_the_work_folder_the_chat_was_given() {
-    let placement = Placement::new(Some("/work/proj".to_owned()), None, None);
+fn the_engine_comes_before_the_flags_that_placed_the_chat_and_its_name_is_quoted_when_a_shell_would_split_it()
+ {
     assert_eq!(
-        placement.on_engine("fast", Shell::Posix),
-        "tongs chat --engine=fast --work /work/proj",
-        "`--work`: a new chat in the same folder"
-    );
-}
-
-#[test]
-fn an_engine_command_carries_the_config_the_chat_was_given() {
-    let placement = Placement::new(None, Some(Path::new("/etc/tongs/c.json")), None);
-    assert_eq!(
-        placement.on_engine("fast", Shell::Posix),
-        "tongs chat --engine=fast --config /etc/tongs/c.json",
-        "`--config`: the file whose engine this is"
-    );
-}
-
-#[test]
-fn an_engine_command_carries_the_state_directory_the_chat_was_given() {
-    let placement = Placement::new(None, None, Some(Path::new("/var/tongs")));
-    assert_eq!(
-        placement.on_engine("fast", Shell::Posix),
-        "tongs chat --engine=fast --state-dir /var/tongs",
-        "`--state-dir`: the new chat's sessions stay where this chat's are"
-    );
-}
-
-#[test]
-fn an_engine_command_with_all_three_quotes_the_name_a_shell_would_split() {
-    assert_eq!(
-        placed_by_all().on_engine("odd;name", Shell::Posix),
-        "tongs chat --engine='odd;name' --work /work/proj --config /etc/tongs/c.json --state-dir /var/tongs",
-        "all three, after the engine, whose name is quoted when a shell would read it as two commands"
+        moved_line(&placed_by_all(), "odd;name", Shell::Posix),
+        format!(
+            "session {ID}: resume it with `tongs chat --session {ID} --engine='odd;name' --work /work/proj --config /etc/tongs/c.json --state-dir /var/tongs`"
+        ),
+        "the session, the engine, then all three placing flags"
     );
 }
 
@@ -254,8 +247,9 @@ fn what_the_chat_prints_is_a_command_the_parser_reads_back_as_the_chat_it_descri
     };
     let placement = placed_by_all();
     for name in ["fast", "a-b_9", "-x", "--x", "--engine"] {
-        let command = placement.on_engine(name, Shell::Posix);
-        let Ok(Command::Chat(args)) = parse(&words(&command)) else {
+        let line = moved_line(&placement, name, Shell::Posix);
+        let command = line.split('`').nth(1).expect("the command is in backticks");
+        let Ok(Command::Chat(args)) = parse(&words(command)) else {
             panic!("`{command}` is not a chat the parser reads");
         };
         assert_eq!(
@@ -271,13 +265,17 @@ fn what_the_chat_prints_is_a_command_the_parser_reads_back_as_the_chat_it_descri
                 Some(PathBuf::from("/work/proj")),
                 Some(PathBuf::from("/etc/tongs/c.json")),
                 Some(PathBuf::from("/var/tongs")),
-                Opening::New
+                Opening::Resume {
+                    id: ID.to_owned(),
+                    placing: Placing::OnlyHere
+                }
             ),
-            "`{command}` starts a new chat on the engine `{name}` placed as the chat that printed it"
+            "`{command}` opens the session again on the engine `{name}` placed as the chat that printed it"
         );
     }
     let resume = Resume {
         session: session(),
+        engine: None,
         placement: &placement,
         placing: Placing::HereAnyway,
         shell: Shell::Posix,
@@ -329,7 +327,9 @@ fn a_name_starting_with_two_dashes_is_one_word_only_attached_to_its_flag() {
     // A `--config` or `--state-dir` value that starts the same way is attached too, by the one function.
     let odd = Placement::new(None, Some(Path::new("--odd.json")), None);
     assert_eq!(
-        odd.on_engine("fast", Shell::Posix),
-        "tongs chat --engine=fast --config=--odd.json"
+        moved_line(&odd, "fast", Shell::Posix),
+        format!(
+            "session {ID}: resume it with `tongs chat --session {ID} --engine=fast --config=--odd.json`"
+        )
     );
 }

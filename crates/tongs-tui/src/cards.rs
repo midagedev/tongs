@@ -655,7 +655,7 @@ pub(crate) enum Took {
 }
 
 impl Took {
-    fn words(self) -> String {
+    pub(crate) fn words(self) -> String {
         match self {
             // Under a whole millisecond the core's count is 0: never a "0 ms" that ran in no time.
             Took::Measured(0) => "<1 ms".to_owned(),

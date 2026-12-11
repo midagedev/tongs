@@ -15,10 +15,11 @@ use std::task::{Context, Poll, Waker};
 use common::{PathBuilder, assistant, header, tool, user};
 use disk::{TempDir, lines};
 use tongs_core::BoxFuture;
-use tongs_core::engine::CallId;
+use tongs_core::engine::{CallId, EngineId, ModelName};
 use tongs_core::entry::{
-    ApproverKind, Entry, EntryBody, Folder, FolderPath, HeadEntry, HeadName, HeaderEntry, Kind,
-    PolicyEntry, PolicyEvent, StartedEntry, ToolResult, Why,
+    ApproverKind, CommandEnd, CommandEntry, EngineEntry, EngineName, Entry, EntryBody, Folder,
+    FolderPath, HeadEntry, HeadName, HeaderEntry, Kind, PolicyEntry, PolicyEvent, StartedEntry,
+    ToolResult, Why,
 };
 use tongs_core::ids::{EntryId, RandomIds, SessionId};
 use tongs_core::journal::{Journal, JournalError, Repair, RepairedCall};
@@ -522,6 +523,51 @@ async fn started_head_and_policy_are_always_synced_and_a_repair_syncs_its_answer
         ],
         "policy and started are synced though Written was asked; the caller's syncs are kept; a user entry is \
          only written; the repair's answers are one synced append"
+    );
+}
+
+#[tokio::test]
+async fn a_command_is_always_synced_though_written_was_asked() {
+    let store = Arc::new(Recording::default());
+    let mut p = PathBuilder::new();
+    let mut journal = Journal::create(store.clone(), session(1), p.path(header("s")))
+        .await
+        .unwrap();
+    let command = p.path(EntryBody::Command(CommandEntry {
+        command: "ls".to_owned(),
+        ended: CommandEnd::Exited { code: 0 },
+        output: "a\n".to_owned(),
+    }));
+    journal.append(command, Durability::Written).await.unwrap();
+    let appends = store.appends.lock().unwrap().clone();
+    assert_eq!(
+        appends,
+        vec![(vec![Kind::Command], Durability::Synced)],
+        "a command has happened already and no run's last sync follows it: the journal syncs it whatever was asked"
+    );
+}
+
+#[tokio::test]
+async fn an_engine_entry_is_always_synced_though_written_was_asked() {
+    let store = Arc::new(Recording::default());
+    let mut p = PathBuilder::new();
+    let mut journal = Journal::create(store.clone(), session(1), p.path(header("s")))
+        .await
+        .unwrap();
+    let moved = p.path(EntryBody::Engine(EngineEntry {
+        name: EngineName::Named("fast".to_owned()),
+        engine: EngineId {
+            backend: "fake".into(),
+            served_model: ModelName::new("m"),
+            fingerprint: "unknown".into(),
+        },
+    }));
+    journal.append(moved, Durability::Written).await.unwrap();
+    let appends = store.appends.lock().unwrap().clone();
+    assert_eq!(
+        appends,
+        vec![(vec![Kind::Engine], Durability::Synced)],
+        "a move to another engine is what a reopening reads and no run's last sync follows it: the journal syncs it"
     );
 }
 

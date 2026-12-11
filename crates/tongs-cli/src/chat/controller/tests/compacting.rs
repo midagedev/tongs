@@ -34,35 +34,29 @@ fn answered_with(rig: &mut Rig, text: &str, prompt: u64) {
 /// tree reads it asks for are answered with an empty tree.
 fn compactions(rig: &mut Rig) -> Vec<(CancellationToken, Option<CoreTokens>)> {
     let mut out = Vec::new();
-    loop {
-        let mut refreshes = 0;
-        for action in rig.chat.actions() {
-            match action {
-                Action::Compact { cancel, limit } => out.push((cancel, limit)),
-                Action::Refresh { .. } => refreshes += 1,
-                Action::Prompt { .. }
-                | Action::Resume { .. }
-                | Action::Branch { .. }
-                | Action::Switch { .. }
-                | Action::RecordMode { .. }
-                | Action::List { .. }
-                | Action::Open { .. }
-                | Action::New
-                | Action::Edit { .. }
-                | Action::Files
-                | Action::ReadHistory
-                | Action::Remember { .. }
-                | Action::Tell(_)
-                | Action::Bytes(_) => {}
-            }
-        }
-        if refreshes == 0 {
-            return out;
-        }
-        for _ in 0..refreshes {
-            rig.chat.refreshed(Ok(Refreshed::default()));
+    for action in rig.asked_of_runtime() {
+        match action {
+            Action::Compact { cancel, limit } => out.push((cancel, limit)),
+            Action::Prompt { .. }
+            | Action::Resume { .. }
+            | Action::Shell { .. }
+            | Action::Connect { .. }
+            | Action::Refresh { .. }
+            | Action::Branch { .. }
+            | Action::Switch { .. }
+            | Action::RecordMode { .. }
+            | Action::List { .. }
+            | Action::Open { .. }
+            | Action::New
+            | Action::Edit { .. }
+            | Action::Files
+            | Action::ReadHistory
+            | Action::Remember { .. }
+            | Action::Tell(_)
+            | Action::Bytes(_) => {}
         }
     }
+    out
 }
 
 /// The core's events of a compaction that started, waits for the summary and wrote it, the turn it kept `kept`.
@@ -791,6 +785,8 @@ fn asked_of_the_runtime(rig: &mut Rig) -> (usize, Vec<ApprovalMode>) {
                 Action::Refresh { .. } => refreshes += 1,
                 Action::Prompt { .. }
                 | Action::Resume { .. }
+                | Action::Shell { .. }
+                | Action::Connect { .. }
                 | Action::Branch { .. }
                 | Action::Switch { .. }
                 | Action::List { .. }
@@ -887,5 +883,53 @@ fn an_automatic_compaction_goes_before_a_mode_record_owed_to_the_turn_it_followe
         (compacting, recorded),
         (0, vec![ApprovalMode::Edits]),
         "the compaction's end lets the record go, once"
+    );
+}
+
+#[test]
+fn a_move_to_another_engine_takes_that_engine_s_window_and_share_with_it() {
+    use crate::chat::engines::{Connected, Moved};
+
+    // `fast` names a window of 1000 tokens, which 44k overflows many times; `zai` names 131072, where 44k is a third.
+    let mut rig = Rig::with_tree(Shown::default());
+    rig.chat
+        .context(Context::of(Some(1_000), CompactAt::DEFAULT));
+    rig.chat.engines(
+        vec!["fast".to_owned(), "zai".to_owned()],
+        Some("fast".to_owned()),
+    );
+    rig.typed("/model zai");
+    rig.key(Key::plain(KeyCode::Enter));
+    drop(rig.prompts());
+    rig.chat.connected(Finish::Returned(Connected::Moved(Moved {
+        name: "zai".to_owned(),
+        engine: EngineId {
+            backend: "llama-server".into(),
+            served_model: ModelName::new("glm-4.6"),
+            fingerprint: "unknown".into(),
+        },
+        served_by: "api.z.ai".to_owned(),
+        context: Context::of(Some(131_072), CompactAt::DEFAULT),
+    })));
+    drop(rig.prompts());
+    answered_with(&mut rig, "one", 44_000);
+    // Drawn before the tree reads this asks for are answered (with a tree that holds no count, which takes the meter off).
+    let text = rig.draw();
+    assert!(
+        text.contains("44k/131k ctx (33%)"),
+        "the meter reads the window of the engine the chat is on:\n{text}"
+    );
+    assert!(
+        compactions(&mut rig).is_empty(),
+        "44k of zai's 131072 is under its share, as fast's window of 1000 is no longer the one that counts"
+    );
+    answered_with(&mut rig, "two", 98_304);
+    assert_eq!(
+        compactions(&mut rig)
+            .iter()
+            .map(|(_, limit)| *limit)
+            .collect::<Vec<_>>(),
+        [Some(CoreTokens::new(16_384))],
+        "75 percent of zai's window is the line, and the summary may take an eighth of it"
     );
 }

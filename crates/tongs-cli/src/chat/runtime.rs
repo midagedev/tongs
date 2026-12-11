@@ -42,11 +42,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::select;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
-use tongs_core::engine::{CancellationToken, EngineId};
+use tongs_core::engine::CancellationToken;
+use tongs_core::entry::CommandEntry;
 use tongs_core::events::{EventStream, Refusal};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::JournalError;
-use tongs_core::run::{Harness, RunEnd, RunError, Session, SessionError, Snapshot, UserInput};
+use tongs_core::run::{
+    CommandError, Harness, RunEnd, RunError, Session, SessionError, Snapshot, UserInput,
+};
 use tongs_core::store::{Appended, DirStore, HistoryKey, Recalled, Store as _, StoreError};
 use tongs_core::tools::{ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_files};
 use tongs_core::workfolder::WorkFolder;
@@ -57,12 +60,12 @@ pub(crate) use self::tasks::Flushed;
 use self::tasks::Tasks;
 use super::approver::Ask;
 use super::context::Context;
-use super::controller::{Action, Controller, Opening, Wake};
+use super::controller::{Action, Controller, Finish, Opening, Wake};
 use super::editor::{self, CommandLine, Editing, Outcome, Spawn, Word};
+use super::engines::{self, Connected, Engines, Placed};
 use super::listing::{Listing, listing};
 use super::map::Now;
 use super::restore::{self, Replay};
-use super::resume::Placement;
 #[cfg(debug_assertions)]
 use super::term::Seam;
 use super::term::{self, Handover, Input, Parked, Parting, Read, Stamped, Stopped, Terminal};
@@ -125,8 +128,12 @@ pub(crate) struct Saved {
     pub(crate) harness: Harness,
     /// The journals' store.
     pub(crate) store: Arc<DirStore>,
-    /// The chat's engine, which the list's prices are against.
-    pub(crate) engine: EngineId,
+    /// Where the chat stands on its engines: the engine the list's prices are against, the name `/model` says it is on,
+    /// and what the line the chat ends with repeats. A request sent in any session is preceded by putting the session on
+    /// this engine ([`Placed::keep`]).
+    pub(crate) placed: Placed,
+    /// The engines of the config file a move can go to, each resolved as the chat started.
+    pub(crate) engines: Arc<Engines>,
     /// The folders the list admits sessions to: it offers only the sessions started in the first, and each is admitted
     /// to these, so a session chosen in it is opened with these granted.
     pub(crate) work: WorkFolder,
@@ -151,11 +158,6 @@ pub(crate) struct Fixed {
     pub(crate) tools: Vec<String>,
     /// The engines the config file names, for `/model`.
     pub(crate) engines: Vec<String>,
-    /// The engine of the config file the chat was started on (`--engine NAME`, or the file's `default`), for `/model`;
-    /// none for a chat started with an address alone.
-    pub(crate) chosen: Option<String>,
-    /// The flags that placed the chat, which the command `/model NAME` prints repeats.
-    pub(crate) placement: Placement,
     /// What the file says of the engine's context window and when to compact.
     pub(crate) context: Context,
     /// Whether the prompts sent are kept in the project's history file.
@@ -170,18 +172,12 @@ impl Fixed {
         settings: &Resolved,
         root: String,
         names: Vec<String>,
-        placement: &Placement,
     ) -> Self {
         Self {
             project: args.project,
             root,
             tools: names,
             engines: settings.engines.clone(),
-            chosen: settings
-                .engine
-                .as_ref()
-                .map(|engine| engine.name.to_string()),
-            placement: placement.clone(),
             context: Context::of(settings.context, settings.compact_at),
             history: settings.history,
         }
@@ -192,6 +188,16 @@ impl Saved {
     /// Whose prompt history this chat keeps: the work folder's root, as the chat names it.
     fn history_key(&self) -> HistoryKey {
         HistoryKey::of_folder(&self.fixed.root)
+    }
+
+    /// The engine in force is the host's fact before it is the screen's: when `finish` says the chat moved, the list's
+    /// prices, the next session and the line the chat ends with read the engine it moved to from here. `finish` is given
+    /// back, for the controller.
+    fn moved_by(&mut self, finish: Finish<Connected>) -> Finish<Connected> {
+        if let Finish::Returned(Connected::Moved(moved)) = &finish {
+            self.placed.moved_to(moved);
+        }
+        finish
     }
 
     /// Every saved session but `current`, each read once, as the list shows them; `sent` as [`listing`] takes it.
@@ -205,7 +211,7 @@ impl Saved {
         current: SessionId,
         sent: Option<SessionId>,
     ) -> Result<Listing, SessionError> {
-        let facts = self.harness.facts(&self.engine).await?;
+        let facts = self.harness.facts(self.placed.engine()).await?;
         let ids = self.store.list().await.map_err(JournalError::from)?;
         let mut read = Vec::with_capacity(ids.len());
         for id in ids.into_iter().filter(|id| *id != current) {
@@ -215,7 +221,7 @@ impl Saved {
             read,
             sent,
             &self.work,
-            &self.engine,
+            self.placed.engine(),
             &facts,
             unix_now(),
         ))
@@ -227,7 +233,8 @@ impl Saved {
 /// folder check and the folder that check was made against, so the two cannot differ. `servers` says how the MCP tools
 /// the session's header lists stand against the ones here now. `engine_holds` is whether the
 /// engine may still hold what the session's journal says; the caller decides it
-/// ([`held_by_engine`](super::tree::held_by_engine)) and this only carries it into the opening's picture.
+/// ([`held_by_engine`](super::tree::held_by_engine)) and this only carries it into the opening's picture. Opening writes
+/// nothing: the session's journal is made to say which engine it runs on before its first request ([`Placed::keep`]).
 ///
 /// # Errors
 ///
@@ -273,8 +280,6 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         root,
         tools,
         engines: _,
-        chosen: _,
-        placement: _,
         context: _,
         history: _,
     } = &saved.fixed;
@@ -289,7 +294,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         })?;
     let project = read.map_err(|error| Refusal::of(&error.says(project::Asker::OpenChat)))?;
     let (session, replay, _) = Start::New(project, saved.work.clone())
-        .begin(&saved.harness, &saved.servers, &saved.engine, tools)
+        .begin(&saved.harness, &saved.servers, saved.placed.engine(), tools)
         .await
         .map_err(|failure| Refusal::of(&failure))?;
     Ok((session, replay))
@@ -359,6 +364,10 @@ pub(crate) struct Live<'a> {
 enum Done {
     /// A run's: it returned, or was dropped at the end of its grace after its token fired.
     Run(Graced<Result<RunEnd, RunError>>),
+    /// A shell line's: it returned, or was dropped at the end of its grace after its token fired.
+    Shell(Graced<Result<CommandEntry, CommandError>>),
+    /// A switch's: how it went, or dropped at the end of its grace after its token fired.
+    Connected(Graced<Connected>),
     /// A move's: it returned, or was dropped at the end of its grace after a quit.
     Move(Graced<Result<(), SessionError>>),
     /// A refresh's.
@@ -468,11 +477,13 @@ fn drain(events: &mut EventStream, controller: &mut Controller, now: Now) {
     }
 }
 
-/// How a chat ended: the session open at the end (one chosen in the list may have taken the first's place), how the loop
-/// ended, and whether the prompts it sent reached the history file.
+/// How a chat ended: the session open at the end (one chosen in the list may have taken the first's place), the engine of
+/// the config file it moved to, how the loop ended, and whether the prompts it sent reached the history file.
 pub(crate) struct Ended {
     /// The session open at the end.
     pub(crate) id: SessionId,
+    /// The engine of the config file the chat moved to and ended on, when it moved.
+    pub(crate) moved: Option<String>,
     /// How the loop ended.
     pub(crate) exit: Result<Exit, ChatError>,
     /// How the history writes the loop had not read came to ([`Flushed`]): said once the terminal is given back.
@@ -501,7 +512,7 @@ pub(crate) async fn run(live: Live<'_>) -> Ended {
         #[cfg(debug_assertions)]
         seam,
         opening,
-        saved,
+        mut saved,
         editing,
     } = live;
     let mut sources = Sources {
@@ -511,11 +522,12 @@ pub(crate) async fn run(live: Live<'_>) -> Ended {
     };
     // The seam is a parameter of the debug build only, so the call is written for each build.
     #[cfg(debug_assertions)]
-    let (exit, history) = chat(&mut sources, look, seam, opening, &saved, &editing).await;
+    let (exit, history) = chat(&mut sources, look, seam, opening, &mut saved, &editing).await;
     #[cfg(not(debug_assertions))]
-    let (exit, history) = chat(&mut sources, look, opening, &saved, &editing).await;
+    let (exit, history) = chat(&mut sources, look, opening, &mut saved, &editing).await;
     Ended {
         id: sources.session.id(),
+        moved: saved.placed.moved().map(str::to_owned),
         exit,
         history,
     }
@@ -540,8 +552,7 @@ fn controller_for(
     let mut controller = Controller::new(look.config(keys));
     controller.engines(
         saved.fixed.engines.clone(),
-        saved.fixed.chosen.clone(),
-        &saved.fixed.placement,
+        saved.placed.chosen().map(str::to_owned),
     );
     controller.editor(editing.editor.clone());
     controller.servers(Arc::clone(&saved.servers));
@@ -562,7 +573,7 @@ async fn chat(
     look: Look,
     #[cfg(debug_assertions)] seam: Seam,
     opening: Opening,
-    saved: &Saved,
+    saved: &mut Saved,
     editing: &Editing,
 ) -> (Result<Exit, ChatError>, Flushed) {
     let Sources {
@@ -646,6 +657,8 @@ async fn chat(
                 drain(&mut events, &mut controller, now);
                 match joined {
                     Some(Ok(Done::Run(graced))) => controller.wake(Wake::Run(graced.into_finish()), now),
+                    Some(Ok(Done::Shell(graced))) => controller.wake(Wake::Shell(graced.into_finish()), now),
+                    Some(Ok(Done::Connected(graced))) => controller.wake(Wake::Connected(saved.moved_by(graced.into_finish())), now),
                     Some(Ok(Done::Move(graced))) => controller.wake(Wake::Move(graced.into_finish()), now),
                     Some(Ok(Done::Refresh(result))) => controller.wake(Wake::Refreshed(result.map(|refreshed| *refreshed)), now),
                     Some(Ok(Done::Listed(result))) => controller.wake(Wake::Listed(result), now),
@@ -723,25 +736,47 @@ fn act(
 ) -> Result<(), ChatError> {
     for action in controller.actions() {
         match action {
+            // Every request is preceded by the one rule that keeps the journal's last `engine` entry true: the session is
+            // put on the engine the chat is on, which writes an entry when its last one does not say so. The summary
+            // request of a compaction is one of them: the engine that wrote the summary is the one the journal names.
             Action::Prompt { text, cancel } => {
-                let session = session.clone();
+                let (session, placed) = (session.clone(), saved.placed.clone());
                 tasks.spawn(async move {
-                    let run = session.prompt(UserInput::typed(text), cancel.clone());
-                    Done::Run(with_grace(run, cancel).await)
+                    let run = async {
+                        placed.keep(&session).await?;
+                        session.prompt(UserInput::typed(text), cancel.clone()).await
+                    };
+                    Done::Run(with_grace(run, cancel.clone()).await)
                 });
             }
             Action::Resume { cancel } => {
-                let session = session.clone();
+                let (session, placed) = (session.clone(), saved.placed.clone());
                 tasks.spawn(async move {
-                    let run = session.resume_run(cancel.clone());
-                    Done::Run(with_grace(run, cancel).await)
+                    let run = async {
+                        placed.keep(&session).await?;
+                        session.resume_run(cancel.clone()).await
+                    };
+                    Done::Run(with_grace(run, cancel.clone()).await)
                 });
             }
-            Action::Compact { cancel, limit } => {
+            Action::Shell { command, cancel } => {
                 let session = session.clone();
                 tasks.spawn(async move {
-                    let run = session.compact(limit, cancel.clone());
-                    Done::Run(with_grace(run, cancel).await)
+                    let run = session.run_command(&command, cancel.clone());
+                    Done::Shell(with_grace(run, cancel).await)
+                });
+            }
+            Action::Connect { engine, cancel } => {
+                spawn_connect(tasks, session, saved, engine, cancel);
+            }
+            Action::Compact { cancel, limit } => {
+                let (session, placed) = (session.clone(), saved.placed.clone());
+                tasks.spawn(async move {
+                    let run = async {
+                        placed.keep(&session).await?;
+                        session.compact(limit, cancel.clone()).await
+                    };
+                    Done::Run(with_grace(run, cancel.clone()).await)
                 });
             }
             Action::Branch { at, name, leave } => {
@@ -816,6 +851,31 @@ fn act(
         }
     }
     Ok(())
+}
+
+/// The move to another engine of the config file (`/model NAME`) as a task: the connect, the harness holding the engine,
+/// and the session moved onto it, with the grace of a cancel.
+fn spawn_connect(
+    tasks: &mut Tasks,
+    session: &Session,
+    saved: &Saved,
+    engine: String,
+    cancel: CancellationToken,
+) {
+    let session = session.clone();
+    let saved = saved.clone();
+    tasks.spawn(async move {
+        let still_on = saved.placed.chosen().unwrap_or("the engine it started on");
+        let run = engines::switch(
+            &saved.engines,
+            &saved.harness,
+            &session,
+            &engine,
+            still_on,
+            &cancel,
+        );
+        Done::Connected(with_grace(run, cancel.clone()).await)
+    });
 }
 
 /// Appends `lines` to the history of `key`, oldest first, stopping at the first write that fails; how many were over the

@@ -26,7 +26,6 @@ use crate::chat::keys::Turn;
 use crate::chat::listing::Listing;
 use crate::chat::map::Now;
 use crate::chat::restore::Replay;
-use crate::chat::resume::Placement;
 use crate::chat::tests::fixtures::{asked, planned, reported, run_end, turn_ended};
 use crate::chat::tests::screen::Screen;
 use crate::chat::tree::{Choice, Moved, Refreshed, Shown, Target};
@@ -42,6 +41,10 @@ struct Rig {
     chat: Controller,
     screen: Screen,
     now: u64,
+    /// The shell lines the controller asked to run (with their tokens) that [`Rig::prompts`] has seen.
+    shells: Vec<(String, CancellationToken)>,
+    /// The connections the controller asked for, as the shell lines are kept: the engine's name and the token.
+    connects: Vec<(String, CancellationToken)>,
 }
 
 impl Rig {
@@ -63,6 +66,8 @@ impl Rig {
             chat,
             screen: Screen::new(COLS, ROWS),
             now: 1,
+            shells: Vec::new(),
+            connects: Vec::new(),
         }
     }
 
@@ -148,39 +153,55 @@ impl Rig {
         self.chat.wake(Wake::Core(event.clone()), now);
     }
 
-    /// The prompts the controller asked to run since the last call, with their tokens.
-    /// A refresh the controller asked for is answered with an empty tree.
-    fn prompts(&mut self) -> Vec<(String, CancellationToken)> {
-        let mut prompts = Vec::new();
+    /// What the controller asked of the runtime since the last call, in order, but for its tree reads: each is answered
+    /// with an empty tree, and the answer may ask for more.
+    fn asked_of_runtime(&mut self) -> Vec<Action> {
+        let mut asked = Vec::new();
         loop {
             let mut refreshes = 0;
             for action in self.chat.actions() {
-                match action {
-                    Action::Prompt { text, cancel } => prompts.push((text, cancel)),
-                    Action::Refresh { .. } => refreshes += 1,
-                    Action::Resume { .. }
-                    | Action::Compact { .. }
-                    | Action::Branch { .. }
-                    | Action::Switch { .. }
-                    | Action::RecordMode { .. }
-                    | Action::List { .. }
-                    | Action::Open { .. }
-                    | Action::New
-                    | Action::Files
-                    | Action::ReadHistory
-                    | Action::Remember { .. }
-                    | Action::Edit { .. }
-                    | Action::Tell(_)
-                    | Action::Bytes(_) => {}
+                if matches!(action, Action::Refresh { .. }) {
+                    refreshes += 1;
+                } else {
+                    asked.push(action);
                 }
             }
             if refreshes == 0 {
-                return prompts;
+                return asked;
             }
             for _ in 0..refreshes {
                 self.chat.refreshed(Ok(Refreshed::default()));
             }
         }
+    }
+
+    /// The prompts the controller asked to run since the last call, with their tokens; the shell lines and the
+    /// connections it asked for are kept in [`Rig::shells`] and [`Rig::connects`].
+    fn prompts(&mut self) -> Vec<(String, CancellationToken)> {
+        let mut prompts = Vec::new();
+        for action in self.asked_of_runtime() {
+            match action {
+                Action::Prompt { text, cancel } => prompts.push((text, cancel)),
+                Action::Shell { command, cancel } => self.shells.push((command, cancel)),
+                Action::Connect { engine, cancel } => self.connects.push((engine, cancel)),
+                Action::Resume { .. }
+                | Action::Compact { .. }
+                | Action::Refresh { .. }
+                | Action::Branch { .. }
+                | Action::Switch { .. }
+                | Action::RecordMode { .. }
+                | Action::List { .. }
+                | Action::Open { .. }
+                | Action::New
+                | Action::Files
+                | Action::ReadHistory
+                | Action::Remember { .. }
+                | Action::Edit { .. }
+                | Action::Tell(_)
+                | Action::Bytes(_) => {}
+            }
+        }
+        prompts
     }
 
     /// Types `text`, sends it, and returns the token of the run it started.
@@ -3296,6 +3317,8 @@ fn branched_at(actions: &[Action]) -> Option<EntryId> {
         Action::Branch { at, .. } => Some(*at),
         Action::Bytes(_)
         | Action::Prompt { .. }
+        | Action::Shell { .. }
+        | Action::Connect { .. }
         | Action::Resume { .. }
         | Action::Compact { .. }
         | Action::Switch { .. }
@@ -4311,11 +4334,8 @@ fn a_new_session_that_cannot_be_made_is_refused_and_what_was_typed_comes_back_as
 #[test]
 fn model_lists_the_config_s_engines_the_chat_was_told_of() {
     let mut rig = Rig::with_tree(Shown::default());
-    rig.chat.engines(
-        vec!["fast".to_owned(), "local".to_owned()],
-        None,
-        &Placement::default(),
-    );
+    rig.chat
+        .engines(vec!["fast".to_owned(), "local".to_owned()], None);
     command(&mut rig, "/model");
     assert!(
         rig.chat.actions().is_empty(),
@@ -4382,29 +4402,6 @@ fn slash_tree_opens_the_overlay_when_the_tree_is_read_as_ctrl_t_does() {
         by_key.chat.ui.tree_selection(),
         by_command.chat.ui.tree_selection(),
         "at the same node"
-    );
-}
-
-#[test]
-fn model_prints_the_command_for_an_engine_as_the_printing_owner_quotes_it() {
-    let mut rig = Rig::with_tree(Shown::default());
-    rig.chat.engines(
-        vec!["plain".to_owned(), "odd;name".to_owned()],
-        None,
-        &Placement::default(),
-    );
-    command(&mut rig, "/model odd;name");
-    let text = rig.draw();
-    assert!(
-        text.contains("`tongs chat --engine='odd;name'`"),
-        "a name a shell would read as two commands is quoted:\n{text}"
-    );
-    rig.key(Key::ctrl('c'));
-    command(&mut rig, "/model plain");
-    let text = rig.draw();
-    assert!(
-        text.contains("`tongs chat --engine=plain`"),
-        "a plain name is written as it is:\n{text}"
     );
 }
 
@@ -4496,35 +4493,11 @@ fn a_typed_escaped_line_held_while_a_session_opens_stays_as_typed_in_the_draft()
 }
 
 #[test]
-fn model_prints_a_command_that_places_the_new_chat_as_this_one_was_placed() {
-    let mut rig = Rig::with_tree(Shown::default());
-    let placement = Placement::new(
-        Some("/work/proj".to_owned()),
-        Some(std::path::Path::new("/etc/tongs/c.json")),
-        Some(std::path::Path::new("/var/tongs")),
-    );
-    rig.chat.engines(
-        vec!["fast".to_owned(), "local".to_owned()],
-        Some("local".to_owned()),
-        &placement,
-    );
-    command(&mut rig, "/model fast");
-    let text = one_row(&rig.draw());
-    assert!(
-        text.contains(
-            "`tongs chat --engine=fast --work /work/proj --config /etc/tongs/c.json --state-dir /var/tongs`"
-        ),
-        "the command repeats --work, --config and --state-dir, as the line a chat ends with does:\n{text}"
-    );
-}
-
-#[test]
 fn model_names_the_engine_of_the_config_the_chat_is_on_and_says_nothing_for_a_chat_without_one() {
     let mut named = Rig::with_tree(Shown::default());
     named.chat.engines(
         vec!["fast".to_owned(), "local".to_owned()],
         Some("local".to_owned()),
-        &Placement::default(),
     );
     command(&mut named, "/model");
     let text = named.draw();
@@ -4533,11 +4506,8 @@ fn model_names_the_engine_of_the_config_the_chat_is_on_and_says_nothing_for_a_ch
         "the engine of the file the chat started on, beside the engine in use:\n{text}"
     );
     let mut bare = Rig::with_tree(Shown::default());
-    bare.chat.engines(
-        vec!["fast".to_owned(), "local".to_owned()],
-        None,
-        &Placement::default(),
-    );
+    bare.chat
+        .engines(vec!["fast".to_owned(), "local".to_owned()], None);
     command(&mut bare, "/model");
     let text = bare.draw();
     assert!(
@@ -4547,12 +4517,8 @@ fn model_names_the_engine_of_the_config_the_chat_is_on_and_says_nothing_for_a_ch
     );
 }
 
-/// `text` with every run of white space one space, so a command the screen wrapped reads as it was written.
-fn one_row(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 mod compacting;
+mod queued;
 
 mod composing;
 
@@ -4580,6 +4546,8 @@ mod editing {
             .find_map(|action| match action {
                 Action::Edit { given, erase, .. } => Some((given, erase)),
                 Action::Prompt { .. }
+                | Action::Shell { .. }
+                | Action::Connect { .. }
                 | Action::Resume { .. }
                 | Action::Compact { .. }
                 | Action::Branch { .. }
@@ -5061,6 +5029,8 @@ mod held {
             Action::Prompt { cancel, .. } => Some(cancel),
             Action::Resume { .. }
             | Action::Compact { .. }
+            | Action::Shell { .. }
+            | Action::Connect { .. }
             | Action::Branch { .. }
             | Action::Switch { .. }
             | Action::RecordMode { .. }
@@ -5441,3 +5411,524 @@ mod notices {
 }
 
 mod modes;
+
+mod shell_line {
+    //! A shell line (`!cmd`): the job it makes, what holds while it runs, how it ends on screen, and what a stop, a quit and
+    //! a command that did not run do with it.
+
+    use tongs_core::entry::{CommandEnd, CommandEntry};
+    use tongs_core::journal::JournalError;
+    use tongs_core::run::CommandError;
+    use tongs_core::store::{StoreError, StoreOp};
+
+    use super::super::Out;
+    use super::*;
+
+    fn entry(ended: CommandEnd, output: &str) -> CommandEntry {
+        CommandEntry {
+            command: "ls".to_owned(),
+            ended,
+            output: output.to_owned(),
+        }
+    }
+
+    /// A rig that has typed `!ls` and pressed Enter: the shell action asked for, and the token it was given.
+    fn running() -> (Rig, CancellationToken) {
+        let mut rig = Rig::with_tree(Shown::default());
+        rig.typed("!ls");
+        rig.key(Key::plain(KeyCode::Enter));
+        assert!(rig.prompts().is_empty(), "a shell line is no prompt");
+        let (command, cancel) = rig.shells.remove(0);
+        assert_eq!(command, "ls", "the `!` is taken off");
+        (rig, cancel)
+    }
+
+    #[test]
+    fn a_shell_line_is_asked_of_the_runtime_with_a_token_and_holds_the_session() {
+        let (rig, cancel) = running();
+        assert!(!cancel.is_cancelled());
+        assert!(rig.shells.is_empty(), "one command, one action");
+        assert_eq!(
+            rig.chat.out.turn(),
+            Turn::Running,
+            "the key router sees a running turn: Esc stops it"
+        );
+        let held = match &rig.chat.out {
+            Out::Live(lanes) => lanes.job.holds(),
+            Out::Open(_) | Out::Ended(_) => false,
+        };
+        assert!(
+            held,
+            "the command holds the session: a tree read waits for it"
+        );
+    }
+
+    #[test]
+    fn a_command_that_ended_is_drawn_its_turn_ends_and_the_tree_is_read_again() {
+        let (mut rig, _cancel) = running();
+        rig.chat.shell_done(Finish::Returned(Ok(entry(
+            CommandEnd::Exited { code: 0 },
+            "a.txt\nb.txt\n",
+        ))));
+        let text = rig.draw();
+        for wanted in ["! ls", "a.txt", "b.txt", "✓ exit 0"] {
+            assert!(text.contains(wanted), "{wanted:?} is on screen:\n{text}");
+        }
+        assert_eq!(
+            rig.chat.out.turn(),
+            Turn::Idle,
+            "the turn ended with the command"
+        );
+        assert!(
+            rig.chat
+                .actions()
+                .iter()
+                .any(|action| matches!(action, Action::Refresh { .. })),
+            "the entry is a node of the tree: it is read again"
+        );
+        // And what follows is an ordinary prompt.
+        drop(rig.send("and now?"));
+    }
+
+    #[test]
+    fn escape_fires_the_commands_token_and_its_cancelled_entry_ends_the_turn() {
+        let (mut rig, cancel) = running();
+        rig.key(Key::plain(KeyCode::Esc));
+        assert!(cancel.is_cancelled(), "the command's token fired");
+        assert_eq!(
+            rig.chat.out.turn(),
+            Turn::Cancelling,
+            "and the router knows a stop is on its way"
+        );
+        rig.chat
+            .shell_done(Finish::Returned(Ok(entry(CommandEnd::Cancelled, "half\n"))));
+        let text = rig.draw();
+        assert!(text.contains("◌ cancelled"), "{text}");
+        assert_eq!(rig.chat.out.turn(), Turn::Idle);
+    }
+
+    #[test]
+    fn a_quit_while_the_command_runs_fires_its_token_and_ends_the_chat_once_it_has_returned() {
+        let (mut rig, cancel) = running();
+        rig.chat.wake(Wake::Signal(Exit::Terminated), rig.at());
+        assert!(cancel.is_cancelled(), "the quit stops the command");
+        assert_eq!(
+            rig.chat.ending(),
+            None,
+            "the chat waits for the process group to end"
+        );
+        rig.chat
+            .shell_done(Finish::Returned(Ok(entry(CommandEnd::Cancelled, ""))));
+        assert_eq!(rig.chat.ending(), Some(Exit::Terminated));
+    }
+
+    #[test]
+    fn a_quit_before_the_runtime_took_the_command_withdraws_it() {
+        let mut rig = Rig::with_tree(Shown::default());
+        rig.typed("!ls");
+        rig.key(Key::plain(KeyCode::Enter));
+        // The runtime has not drained the actions: the command was never started.
+        rig.chat.wake(Wake::Signal(Exit::Terminated), rig.at());
+        assert_eq!(
+            rig.chat.ending(),
+            Some(Exit::Terminated),
+            "nothing runs, so the chat ends now"
+        );
+        assert!(
+            !rig.chat
+                .actions()
+                .iter()
+                .any(|action| matches!(action, Action::Shell { .. })),
+            "and the command is not started"
+        );
+        let text = rig.draw();
+        assert!(
+            text.contains("not_sent"),
+            "the row says the request was never sent:\n{text}"
+        );
+    }
+
+    #[test]
+    fn a_command_that_did_not_run_is_a_refusal_row_that_ends_the_turn() {
+        for (error, name) in [
+            (CommandError::NoShell, "no_shell"),
+            (
+                CommandError::Busy {
+                    session: session(1),
+                },
+                "busy",
+            ),
+        ] {
+            let (mut rig, _cancel) = running();
+            rig.chat.shell_done(Finish::Returned(Err(error)));
+            let text = rig.draw();
+            assert!(text.contains(name), "{name} is on screen:\n{text}");
+            assert_eq!(rig.chat.out.turn(), Turn::Idle, "{name}: the turn ended");
+        }
+    }
+
+    #[test]
+    fn a_command_that_ran_and_could_not_be_recorded_shows_what_it_wrote_and_names_the_lost_record()
+    {
+        let (mut rig, _cancel) = running();
+        rig.chat
+            .shell_done(Finish::Returned(Err(CommandError::NotRecorded {
+                entry: Box::new(entry(CommandEnd::Exited { code: 0 }, "a.txt\nb.txt\n")),
+                error: JournalError::Store(StoreError::Io {
+                    op: StoreOp::Append,
+                    path: std::path::PathBuf::from("journal"),
+                    source: std::io::Error::other("the disk is full"),
+                }),
+            })));
+        let text = rig.draw();
+        for wanted in ["! ls", "a.txt", "b.txt", "✓ exit 0"] {
+            assert!(
+                text.contains(wanted),
+                "{wanted:?}: what it printed is still shown:\n{text}"
+            );
+        }
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for wanted in [
+            "command_not_recorded: it ran; its output is above; the journal could not be written:",
+            "the disk is full",
+            "the model will not read it",
+        ] {
+            assert!(flat.contains(wanted), "{wanted:?} is on screen:\n{flat}");
+        }
+        assert!(
+            flat.find("✓ exit 0") < flat.find("command_not_recorded"),
+            "the output is above the row that names the lost record:\n{flat}"
+        );
+        assert_eq!(rig.chat.out.turn(), Turn::Idle, "the turn ended");
+    }
+
+    #[test]
+    fn a_command_dropped_at_the_end_of_its_grace_says_so() {
+        let (mut rig, _cancel) = running();
+        rig.key(Key::plain(KeyCode::Esc));
+        rig.chat.shell_done(Finish::Dropped);
+        let text = rig.draw();
+        assert!(text.contains("dropped"), "{text}");
+        assert_eq!(rig.chat.out.turn(), Turn::Idle);
+    }
+
+    /// The UI queues a second line behind a running command, so none reaches the controller; one that does is refused by
+    /// name (a refusal ends the UI's run) and nothing starts beside the first.
+    #[test]
+    fn a_shell_line_asked_while_a_command_is_out_is_refused_by_name_and_starts_nothing() {
+        let (mut rig, cancel) = running();
+        rig.chat.shell("pwd".to_owned());
+        assert!(
+            !rig.chat
+                .actions()
+                .iter()
+                .any(|action| matches!(action, Action::Shell { .. })),
+            "no command starts beside a command"
+        );
+        assert!(!cancel.is_cancelled(), "and the first goes on");
+        let text = rig.draw();
+        assert!(text.contains("busy"), "{text}");
+    }
+
+    /// A session that opens holds what the terminal sends, so a line the UI started a run for does not come while one is
+    /// out; one that does is refused by name, as a message is (`not_sent`): the refusal ends the UI's run, which would
+    /// otherwise stay on screen for a command that never started.
+    #[test]
+    fn a_shell_line_asked_while_an_opening_is_out_is_refused_by_name_and_starts_nothing() {
+        let mut rig = Rig::with_tree(Shown::default());
+        rig.list();
+        rig.chat.listed(Ok(listing_of(&[2])));
+        rig.key(Key::plain(KeyCode::Enter));
+        assert!(
+            matches!(rig.chat.actions().as_slice(), [Action::Open { .. }]),
+            "the opening is out"
+        );
+        rig.chat.shell("ls".to_owned());
+        assert!(
+            rig.shells.is_empty()
+                && !rig
+                    .chat
+                    .actions()
+                    .iter()
+                    .any(|action| matches!(action, Action::Shell { .. })),
+            "no command starts while a session opens"
+        );
+        let text = rig.draw();
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("command_not_run"), "{text}");
+        assert!(
+            flat.contains("send it again"),
+            "the row says how to ask again:\n{text}"
+        );
+    }
+}
+
+mod model_switch {
+    //! `/model NAME` (a move to another engine of the config file): the job it makes, what holds while the host connects,
+    //! how it ends on screen, and what a stop, a quit, a failure and a busy chat do with it.
+
+    use super::super::Out;
+    use super::*;
+    use crate::chat::context::Context;
+    use crate::chat::engines::{Connected, Moved};
+
+    /// A rig that was told the engines `fast` (the one it is on), `local` and `zai`, has typed `/model zai` and pressed
+    /// Enter: the connect action asked for, and the token it was given.
+    fn connecting() -> (Rig, CancellationToken) {
+        let mut rig = Rig::with_tree(Shown::default());
+        rig.chat.engines(
+            vec!["fast".to_owned(), "local".to_owned(), "zai".to_owned()],
+            Some("fast".to_owned()),
+        );
+        rig.typed("/model zai");
+        rig.key(Key::plain(KeyCode::Enter));
+        assert!(rig.prompts().is_empty(), "a move is no prompt");
+        assert!(rig.shells.is_empty(), "a move is no shell line");
+        let (engine, cancel) = rig.connects.remove(0);
+        assert_eq!(
+            engine, "zai",
+            "the name typed, as the config file spells it"
+        );
+        (rig, cancel)
+    }
+
+    fn moved() -> Connected {
+        Connected::Moved(Moved {
+            name: "zai".to_owned(),
+            engine: EngineId {
+                backend: "llama-server".into(),
+                served_model: ModelName::new("glm-4.6"),
+                fingerprint: "unknown".into(),
+            },
+            served_by: "api.z.ai".to_owned(),
+            context: Context::Unknown,
+        })
+    }
+
+    #[test]
+    fn a_move_is_asked_of_the_runtime_with_a_token_and_holds_the_session() {
+        let (rig, cancel) = connecting();
+        assert!(!cancel.is_cancelled());
+        assert!(rig.connects.is_empty(), "one move, one action");
+        assert_eq!(
+            rig.chat.out.turn(),
+            Turn::Running,
+            "the key router sees a running phase: Esc stops it"
+        );
+        let held = match &rig.chat.out {
+            Out::Live(lanes) => lanes.job.holds(),
+            Out::Open(_) | Out::Ended(_) => false,
+        };
+        assert!(held, "the move holds the session: a tree read waits for it");
+    }
+
+    #[test]
+    fn a_move_that_happened_is_drawn_as_one_row_its_phase_ends_and_the_tree_is_read_again() {
+        let (mut rig, _cancel) = connecting();
+        rig.chat.connected(Finish::Returned(moved()));
+        let text = rig.draw();
+        assert!(
+            text.contains("now on zai · glm-4.6 on api.z.ai"),
+            "the row names the engine of the file, its model and what serves:\n{text}"
+        );
+        assert_eq!(rig.chat.out.turn(), Turn::Idle, "the phase ended");
+        assert!(
+            rig.chat
+                .actions()
+                .iter()
+                .any(|action| matches!(action, Action::Refresh { .. })),
+            "the tree is read again"
+        );
+        // The chat is on zai now: asking for it again is answered on screen, and asks the runtime for nothing.
+        command(&mut rig, "/model zai");
+        assert!(
+            rig.chat
+                .actions()
+                .iter()
+                .all(|action| !matches!(action, Action::Connect { .. }))
+        );
+        let text = rig.draw();
+        assert!(text.contains("already on zai"), "{text}");
+        // And what follows is an ordinary prompt.
+        drop(rig.send("and now?"));
+    }
+
+    #[test]
+    fn a_move_forgets_the_floor_the_old_engine_held_and_changes_the_header_new_sessions_are_drawn_under()
+     {
+        let mut rig = Rig::with_tree(Shown::default());
+        rig.chat.engines(
+            vec!["fast".to_owned(), "zai".to_owned()],
+            Some("fast".to_owned()),
+        );
+        drop(rig.send("x"));
+        rig.end(Stop::EndTurn);
+        assert!(
+            rig.chat.sent.is_some(),
+            "the chat sent the engine this session's request: it holds its floor"
+        );
+        rig.typed("/model zai");
+        rig.key(Key::plain(KeyCode::Enter));
+        drop(rig.prompts());
+        rig.chat.connected(Finish::Returned(moved()));
+        assert_eq!(
+            rig.chat.sent, None,
+            "the engine now serving has been sent nothing: no session's floor is held"
+        );
+        let header = rig.chat.header.clone().expect("the chat has a header");
+        assert_eq!(
+            (header.model.as_str(), header.engine.as_str()),
+            ("glm-4.6", "api.z.ai"),
+            "a session opened from here is drawn under what serves now"
+        );
+    }
+
+    #[test]
+    fn escape_fires_the_connections_token_and_the_stop_ends_the_phase_on_the_old_engine() {
+        let (mut rig, cancel) = connecting();
+        rig.key(Key::plain(KeyCode::Esc));
+        assert!(cancel.is_cancelled(), "the connection's token fired");
+        assert_eq!(rig.chat.out.turn(), Turn::Cancelling);
+        rig.chat.connected(Finish::Returned(Connected::Stopped));
+        assert_eq!(rig.chat.out.turn(), Turn::Idle);
+        let text = rig.draw();
+        assert!(
+            !text.contains("now on zai"),
+            "nothing says the chat moved:\n{text}"
+        );
+        command(&mut rig, "/model");
+        let text = rig.draw();
+        assert!(
+            text.contains("(config: fast)"),
+            "and /model still names the engine the chat started on:\n{text}"
+        );
+    }
+
+    #[test]
+    fn a_quit_while_connecting_fires_its_token_and_ends_the_chat_once_the_task_has_returned() {
+        let (mut rig, cancel) = connecting();
+        rig.chat.wake(Wake::Signal(Exit::Terminated), rig.at());
+        assert!(cancel.is_cancelled(), "the quit stops the connection");
+        assert_eq!(rig.chat.ending(), None, "the chat waits for the task");
+        rig.chat.connected(Finish::Returned(Connected::Stopped));
+        assert_eq!(rig.chat.ending(), Some(Exit::Terminated));
+    }
+
+    #[test]
+    fn a_quit_before_the_runtime_took_the_connection_withdraws_it() {
+        let mut rig = Rig::with_tree(Shown::default());
+        rig.chat
+            .engines(vec!["fast".to_owned(), "zai".to_owned()], None);
+        rig.typed("/model zai");
+        rig.key(Key::plain(KeyCode::Enter));
+        rig.chat.wake(Wake::Signal(Exit::Terminated), rig.at());
+        assert_eq!(rig.chat.ending(), Some(Exit::Terminated));
+        assert!(
+            !rig.chat
+                .actions()
+                .iter()
+                .any(|action| matches!(action, Action::Connect { .. })),
+            "and the connection is not started"
+        );
+    }
+
+    #[test]
+    fn a_move_that_failed_is_the_refusal_row_the_runtime_wrote_and_the_phase_ends() {
+        let (mut rig, _cancel) = connecting();
+        rig.chat.connected(Finish::Returned(Connected::Failed(
+            tongs_core::events::Refusal::of(
+                &"connect_failed: zai: connection refused — the chat stays on fast; run /model zai again",
+            ),
+        )));
+        let text = rig.draw();
+        assert!(
+            text.contains("connect_failed: zai: connection refused")
+                && text.contains("the chat stays on fast"),
+            "the refusal names why and says which engine is still in use:\n{text}"
+        );
+        assert!(!text.contains("now on zai"), "{text}");
+        assert_eq!(rig.chat.out.turn(), Turn::Idle);
+    }
+
+    #[test]
+    fn a_move_dropped_at_the_end_of_its_grace_says_so() {
+        let (mut rig, _cancel) = connecting();
+        rig.key(Key::plain(KeyCode::Esc));
+        rig.chat.connected(Finish::Dropped);
+        let text = rig.draw();
+        assert!(text.contains("dropped"), "{text}");
+        assert_eq!(rig.chat.out.turn(), Turn::Idle);
+    }
+
+    #[test]
+    fn a_second_move_asked_while_the_first_connects_is_refused_by_name_and_starts_nothing() {
+        let (mut rig, cancel) = connecting();
+        rig.chat.switch_engine("local".to_owned());
+        assert!(
+            rig.chat
+                .actions()
+                .iter()
+                .all(|action| !matches!(action, Action::Connect { .. })),
+            "one connection at a time"
+        );
+        assert!(!cancel.is_cancelled(), "and the first goes on");
+        let text = rig.draw();
+        assert!(text.contains("busy"), "{text}");
+    }
+
+    /// The UI refuses `/model NAME` while its turn runs, so none reaches the controller beside a command; one that does is
+    /// refused by name and nothing connects.
+    #[test]
+    fn a_move_asked_while_a_shell_line_is_out_is_refused_by_name_and_starts_nothing() {
+        let mut rig = Rig::with_tree(Shown::default());
+        rig.typed("!ls");
+        rig.key(Key::plain(KeyCode::Enter));
+        drop(rig.prompts());
+        assert_eq!(rig.shells.len(), 1, "the command is out");
+        rig.chat.switch_engine("zai".to_owned());
+        assert!(
+            !rig.chat
+                .actions()
+                .iter()
+                .any(|action| matches!(action, Action::Connect { .. })),
+            "no connection starts beside a command"
+        );
+        let text = rig.draw();
+        assert!(text.contains("busy"), "{text}");
+    }
+
+    /// A session that opens holds what the terminal sends, so `/model NAME` does not come while one is out; one that does is
+    /// refused by name, as a message is (`not_sent`), and nothing connects.
+    #[test]
+    fn a_move_asked_while_an_opening_is_out_is_refused_by_name_and_starts_nothing() {
+        let mut rig = Rig::with_tree(Shown::default());
+        rig.chat.engines(
+            vec!["fast".to_owned(), "zai".to_owned()],
+            Some("fast".to_owned()),
+        );
+        rig.list();
+        rig.chat.listed(Ok(listing_of(&[2])));
+        rig.key(Key::plain(KeyCode::Enter));
+        assert!(
+            matches!(rig.chat.actions().as_slice(), [Action::Open { .. }]),
+            "the opening is out"
+        );
+        rig.chat.switch_engine("zai".to_owned());
+        assert!(
+            rig.connects.is_empty()
+                && !rig
+                    .chat
+                    .actions()
+                    .iter()
+                    .any(|action| matches!(action, Action::Connect { .. })),
+            "no connection starts while a session opens"
+        );
+        let text = rig.draw();
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("switch_not_started"), "{text}");
+        assert!(
+            flat.contains("run /model again"),
+            "the row says how to ask again:\n{text}"
+        );
+    }
+}

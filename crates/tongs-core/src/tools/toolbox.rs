@@ -67,7 +67,7 @@ impl Toolbox {
         registry.register(Arc::new(WriteTool::new()?))?;
         registry.register(Arc::new(EditTool::new()?))?;
         registry.register(Arc::new(MoveTool::new()?))?;
-        registry.register(Arc::new(ShellTool::new()?))?;
+        registry.register(Arc::new(ShellTool::for_model()?))?;
         Ok(registry)
     }
 

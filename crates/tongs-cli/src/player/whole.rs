@@ -88,12 +88,14 @@ fn answer_of(entry: &Entry) -> Option<&Answer> {
         EntryBody::Assistant(assistant) => Some(&assistant.answer),
         EntryBody::Header(_)
         | EntryBody::User(_)
+        | EntryBody::Command(_)
         | EntryBody::Tool(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Head(_)
         | EntryBody::Started(_)
         | EntryBody::Fact(_)
+        | EntryBody::Engine(_)
         | EntryBody::Policy(_) => None,
     }
 }

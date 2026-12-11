@@ -1,8 +1,8 @@
-//! The commands a chat prints that start a chat like itself: the line it ends with, naming the command that opens its
-//! session again, and the answer of `/model NAME`, naming the command that starts a new chat on an engine of the config.
+//! The command a chat prints that starts a chat like itself: the line it ends with, naming the command that opens its
+//! session again, on the engine the chat ended on when it moved to another with `/model NAME`.
 //!
-//! One rule builds both ([`Placement::starts`]): the command is `tongs chat`, then what it chooses (`--session ID`,
-//! `--engine=NAME`), then the flags that placed the chat it is printed by, typed where the person now is: `--work
+//! One rule builds it ([`Placement::starts`]): the command is `tongs chat`, then what it chooses (`--session ID`, and
+//! `--engine=NAME` after a move), then the flags that placed the chat it is printed by, typed where the person now is: `--work
 //! FOLDER` when the chat ran with `--work` (the folder it granted), `--config FILE` and `--state-dir DIR` when it was
 //! given them (the config file whose engines it used and the state directory whose sessions it kept, which the command
 //! typed elsewhere would not otherwise find), each value quoted for the shell when it needs it. The line a chat ends with
@@ -75,12 +75,11 @@ impl Placement {
         command
     }
 
-    /// The command that starts a new, empty chat on engine `name` of the config file, as `/model NAME` prints it. The
-    /// name is attached to its flag (`--engine=NAME`): a name may start with `--`, and the parser reads `--engine --x` as
-    /// a flag with no value but `--engine=--x` as the engine `--x`.
-    pub(crate) fn on_engine(&self, name: &str, shell: Shell) -> String {
-        let chooses = format!("--engine={}", argument(name, shell));
-        self.starts(&chooses, Placing::OnlyHere, shell)
+    /// The flag that chooses engine `name` of the config file, as `starts` takes it in its `chooses`. The name is attached
+    /// to its flag (`--engine=NAME`): a name may start with `--`, and the parser reads `--engine --x` as a flag with no
+    /// value but `--engine=--x` as the engine `--x`.
+    pub(crate) fn engine_flag(name: &str, shell: Shell) -> String {
+        format!("--engine={}", argument(name, shell))
     }
 }
 
@@ -89,6 +88,9 @@ impl Placement {
 pub(crate) struct Resume<'a> {
     /// The session open at the end.
     pub(crate) session: SessionId,
+    /// The engine of the config file the chat moved to with `/model NAME` and ended on; `None` for a chat that never
+    /// moved, whose line is as it always was.
+    pub(crate) engine: Option<&'a str>,
     /// What placed the chat.
     pub(crate) placement: &'a Placement,
     /// `HereAnyway` when `session` is the one this chat opened with `--here`; else `OnlyHere`.
@@ -104,6 +106,7 @@ impl<'a> Resume<'a> {
         last: SessionId,
         first: SessionId,
         placed: Placing,
+        engine: Option<&'a str>,
         placement: &'a Placement,
         shell: Shell,
     ) -> Self {
@@ -114,6 +117,7 @@ impl<'a> Resume<'a> {
         };
         Self {
             session: last,
+            engine,
             placement,
             placing,
             shell,
@@ -124,15 +128,16 @@ impl<'a> Resume<'a> {
 impl fmt::Display for Resume<'_> {
     /// The line: the session's id, then the command in backticks.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut chooses = format!("--session {}", self.session);
+        if let Some(name) = self.engine {
+            chooses.push(' ');
+            chooses.push_str(&Placement::engine_flag(name, self.shell));
+        }
         write!(
             f,
             "session {}: resume it with `{}`",
             self.session,
-            self.placement.starts(
-                &format!("--session {}", self.session),
-                self.placing,
-                self.shell
-            )
+            self.placement.starts(&chooses, self.placing, self.shell)
         )
     }
 }

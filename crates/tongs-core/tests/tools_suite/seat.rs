@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
-    BoxFuture, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, Millis,
-    OutputEnd, RunningCommand, ShellConfig, ShellEnv, ShellTool, Tool, ToolCx,
+    BoxFuture, EndOutcome, Ended, Event, ExecEnv, ExecError, ExecRequest, Executor, ExitReport,
+    Millis, OutputEnd, RunningCommand, ShellConfig, ShellEnv, ShellTool, Tool, ToolCx,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -133,7 +133,7 @@ fn rig(test: &str, script: Script, refuse: Option<ExecError>, config: ShellConfi
     Rig {
         dir,
         cx,
-        tool: ShellTool::new().expect("spec"),
+        tool: ShellTool::for_model().expect("spec"),
         requests,
         ends,
     }
@@ -207,9 +207,50 @@ async fn the_seat_is_asked_for_sh_dash_c_in_the_planned_folder_with_exactly_the_
         "the directory is the planned one"
     );
     assert_eq!(
-        request.env.vars().collect::<Vec<_>>(),
-        [("A", "1"), ("B", "2")],
-        "the host's variables in name order, and no others"
+        request.env,
+        ExecEnv::Only(ShellEnv::new([("A", "1"), ("B", "2")])),
+        "the host's variables, and no others"
+    );
+}
+
+/// 2026-12-11 (tongs105): the person's own line gets the environment the chat was started with, and the model's call
+/// gets the host's allow-list, from the one tool: they differ in the constructor and in nothing else.
+#[tokio::test]
+async fn a_persons_line_is_started_with_the_inherited_environment_and_the_models_call_with_the_allow_list()
+ {
+    let rig = rig(
+        "seat_whose_env",
+        exits(0, &[b"ok\n"]),
+        None,
+        config(&[("PATH", "/usr/bin")]),
+    );
+    let mine = ShellTool::for_person().expect("spec");
+    let report = bounded(
+        "the person's line",
+        mine.run_line("make all", &rig.cx, &CancellationToken::new()),
+    )
+    .await
+    .expect("runs");
+    assert_eq!(report.render(), "exit_code: 0\nok\n", "the line ran");
+    let plan = rig
+        .tool
+        .plan(&json!({"command": "make all"}).to_string(), &rig.cx)
+        .expect("plans");
+    bounded(
+        "the model's call",
+        rig.tool.execute(&plan, &rig.cx, &CancellationToken::new()),
+    )
+    .await
+    .expect("runs");
+    let requests = rig.requests.lock().expect("lock");
+    let envs: Vec<&ExecEnv> = requests.iter().map(|request| &request.env).collect();
+    assert_eq!(
+        envs,
+        [
+            &ExecEnv::Inherited,
+            &ExecEnv::Only(ShellEnv::new([("PATH", "/usr/bin")]))
+        ],
+        "the person's line inherits what the chat was started with; the model's call gets the allow-list, and no more"
     );
 }
 

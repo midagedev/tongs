@@ -16,8 +16,10 @@
 //!   question is the run's: it goes with it.
 //! - **One end a run.** The UI's turn is the run: each request's end is a `Usage`, and the run's end is the one
 //!   `TurnEnded` (or a refusal row) its events send. The run's own end says so again, which draws nothing on a UI
-//!   whose turn has ended; but once the person sent a message after the run's turn ended on screen (a queued one, or
-//!   a new one), the UI runs that one's turn, and the run's end starts it instead. A refusal row the run outlives (an
+//!   whose turn has ended; but once the person sent something after the run's turn ended on screen (a queued line, or
+//!   a new one: a message, an edit, `/compact`, a `!` line, `/model NAME`), the UI runs that one's turn, and the run's
+//!   end starts it instead ([`job::Shows`]): the session is the run's until its task returns, so what was sent waits for
+//!   it, in order, and Esc drops it unsent and a quit says it was never sent. A refusal row the run outlives (an
 //!   unreadable call, lost events) ends the UI's turn, so the turn is shown again after it: the run stays stoppable
 //!   and a message sent meanwhile is queued, not sent beside it.
 //! - **Quitting** fires the run's token and ends the chat only when the run has ended, so the journal is whole; a
@@ -89,11 +91,11 @@ use std::mem;
 use std::sync::Arc;
 
 use tongs_core::engine::CancellationToken;
-use tongs_core::entry::HeadName;
+use tongs_core::entry::{CommandEntry, HeadName};
 use tongs_core::events::{Event, Refusal};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::outcome::Reused;
-use tongs_core::run::{RunEnd, RunError, SessionError, Stop as CoreStop};
+use tongs_core::run::{CommandError, RunEnd, RunError, SessionError, Stop as CoreStop};
 use tongs_core::store::{Recalled, StoreError};
 use tongs_core::tools::{ApprovalMode, Decision, ModeSeat, Recorded, ToolError, WorkFiles};
 use tongs_core::units::Tokens as CoreTokens;
@@ -104,8 +106,9 @@ use tongs_tui::{
 };
 
 use self::job::{
-    Behind, By, Cancel, Doing, Draw, Edit, ForList, Hold, Job, Keyed, Leaving, List, Move, Out,
-    Owed, Question, Reads, Recording, Request, Run, Shows, Start, Then, Unworked, Waiting, Want,
+    Behind, By, Cancel, Doing, Draw, Edit, Errand, ForList, Hold, Job, Keyed, Leaving, List, Move,
+    Out, Owed, Question, Reads, Recording, Request, Run, Shows, Start, Taking, Then, Unworked,
+    Waiting, Want,
 };
 use self::job::{Drafted, Place, Typed, drafted};
 pub(crate) use self::lending::Written;
@@ -115,19 +118,18 @@ use super::approver::Ask;
 use super::composing::{files_event, history_events, kept_event};
 use super::context::Context;
 use super::editor::{CommandLine, Editor, Outcome, Passed, Word};
+use super::engines::Connected;
 use super::keys::{self, Facts, Picked, Route, TreeKey};
 use super::listing::Listing;
 use super::map::{
     Chat, Mapper, Now, Running, core_mode, mode_not_recorded, mode_refused, mode_reopened,
     move_read_event, refusal_of, ui_mode,
 };
-use super::restore::Replay;
-use super::resume::Placement;
+use super::restore::{Replay, shell_ran_event};
 use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
 use crate::config::History;
 use crate::exit::Exit;
 use crate::mcp::{Off, Servers, SessionTools};
-use crate::printed::Shell;
 use crate::sessions::Admitted;
 
 /// The shortest time between two frames: about 60 a second (design §11.4).
@@ -169,6 +171,21 @@ pub(crate) enum Action {
         cancel: CancellationToken,
         /// The most tokens the summary may take: an eighth of the window, when the window is known.
         limit: Option<CoreTokens>,
+    },
+    /// Connect to engine `engine` of the config file and move the session onto it (`/model NAME`); the token stops the
+    /// connection.
+    Connect {
+        /// The engine's name in the config file.
+        engine: String,
+        /// The connection's token.
+        cancel: CancellationToken,
+    },
+    /// Run this shell line the person typed (`Session::run_command`); the token stops it.
+    Shell {
+        /// The command line, without the `!`.
+        command: String,
+        /// The command's token.
+        cancel: CancellationToken,
     },
     /// Make head `name` at `at`, active (`Session::branch`).
     Branch {
@@ -251,10 +268,14 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    /// Whether this starts a run.
+    /// Whether this starts a run or a shell line: what a quit withdraws when the runtime has not taken it yet.
     const fn runs(&self) -> bool {
         match self {
-            Action::Prompt { .. } | Action::Resume { .. } | Action::Compact { .. } => true,
+            Action::Prompt { .. }
+            | Action::Resume { .. }
+            | Action::Compact { .. }
+            | Action::Shell { .. }
+            | Action::Connect { .. } => true,
             Action::Branch { .. }
             | Action::Switch { .. }
             | Action::RecordMode { .. }
@@ -356,6 +377,18 @@ enum Entry {
     Later,
 }
 
+impl Header {
+    /// The header of a chat that moved to the engine `moved` says: the model and what serves it are one fact of the
+    /// engine, made together, and the work folder is the one it had.
+    fn moved_to(self, moved: &super::engines::Moved) -> Self {
+        Self {
+            model: moved.engine.served_model.as_str().to_owned(),
+            engine: moved.served_by.clone(),
+            folder: self.folder,
+        }
+    }
+}
+
 /// What the chat opens with.
 #[derive(Debug)]
 pub(crate) struct Opening {
@@ -446,6 +479,10 @@ pub(crate) enum Wake {
     Ask(Ask),
     /// The run's task ended: it returned, or was dropped at the end of its grace.
     Run(Finish<Result<RunEnd, RunError>>),
+    /// A shell line's task ended: it returned, or was dropped at the end of its grace.
+    Shell(Finish<Result<CommandEntry, CommandError>>),
+    /// A switch's task ended: it returned how it went, or was dropped at the end of its grace.
+    Connected(Finish<Connected>),
     /// A move's task ended: it returned, or was dropped at the end of its grace after a quit.
     Move(Finish<Result<(), SessionError>>),
     /// A tree read ended.
@@ -484,6 +521,8 @@ impl Wake {
             | Wake::Core(_)
             | Wake::Ask(_)
             | Wake::Run(_)
+            | Wake::Shell(_)
+            | Wake::Connected(_)
             | Wake::Move(_)
             | Wake::Refreshed(_)
             | Wake::Listed(_)
@@ -614,21 +653,9 @@ impl Controller {
     }
 
     /// Tells the UI which engines the config file names, once: `/model` lists them when there are several, says which
-    /// the chat was started on (`chosen`), and prints for each the command that starts a new chat on it, which repeats
-    /// the flags that placed this one (`placement`). It draws nothing.
-    pub(crate) fn engines(
-        &mut self,
-        names: Vec<String>,
-        chosen: Option<String>,
-        placement: &Placement,
-    ) {
-        let engines = names
-            .into_iter()
-            .map(|name| Engine {
-                start: placement.on_engine(&name, Shell::HOST),
-                name,
-            })
-            .collect();
+    /// the chat is on (`chosen`), and `/model NAME` knows which names are engines. It draws nothing.
+    pub(crate) fn engines(&mut self, names: Vec<String>, chosen: Option<String>) {
+        let engines = names.into_iter().map(|name| Engine { name }).collect();
         self.show(UiEvent::Engines { engines, chosen });
     }
 
@@ -812,6 +839,8 @@ impl Controller {
             Wake::Core(event) => self.core(&event, now),
             Wake::Ask(ask) => self.ask(ask),
             Wake::Run(finish) => self.run_done(finish),
+            Wake::Shell(finish) => self.shell_done(finish),
+            Wake::Connected(finish) => self.connected(finish),
             Wake::Move(Finish::Returned(result)) => self.move_done(result),
             Wake::Move(Finish::Dropped) => self.move_dropped(),
             Wake::Refreshed(result) => self.refreshed(result),
@@ -1272,7 +1301,12 @@ impl Controller {
         let running = match &self.out {
             Out::Live(lanes) => match &lanes.job {
                 Job::Run(run) => run.doing.running(),
-                Job::Idle | Job::Edit(_) | Job::Move(_) | Job::Leaving(_) => Running::Turns,
+                Job::Idle
+                | Job::Shell(_)
+                | Job::Connect(_)
+                | Job::Edit(_)
+                | Job::Move(_)
+                | Job::Leaving(_) => Running::Turns,
             },
             Out::Open(_) | Out::Ended(_) => Running::Turns,
         };
@@ -1288,7 +1322,12 @@ impl Controller {
         let survives = match &self.out {
             Out::Live(lanes) => match lanes.job {
                 Job::Run(_) => refused && !ends_run,
-                Job::Idle | Job::Edit(_) | Job::Move(_) | Job::Leaving(_) => false,
+                Job::Idle
+                | Job::Shell(_)
+                | Job::Connect(_)
+                | Job::Edit(_)
+                | Job::Move(_)
+                | Job::Leaving(_) => false,
             },
             Out::Open(_) | Out::Ended(_) => false,
         };
@@ -1322,7 +1361,14 @@ impl Controller {
                 Job::Run(run) => {
                     run.question = mem::replace(&mut run.question, Question::Closed).ask(ask.reply);
                 }
-                Job::Idle | Job::Edit(_) | Job::Move(_) | Job::Leaving(_) => drop(ask),
+                Job::Idle
+                | Job::Shell(_)
+                | Job::Connect(_)
+                | Job::Edit(_)
+                | Job::Move(_)
+                | Job::Leaving(_) => {
+                    drop(ask);
+                }
             },
             Out::Open(_) | Out::Ended(_) => drop(ask),
         }
@@ -1336,7 +1382,12 @@ impl Controller {
                     run.question =
                         mem::replace(&mut run.question, Question::Closed).decide(decision);
                 }
-                Job::Idle | Job::Edit(_) | Job::Move(_) | Job::Leaving(_) => {}
+                Job::Idle
+                | Job::Shell(_)
+                | Job::Connect(_)
+                | Job::Edit(_)
+                | Job::Move(_)
+                | Job::Leaving(_) => {}
             },
             Out::Open(_) | Out::Ended(_) => {}
         }
@@ -1355,7 +1406,12 @@ impl Controller {
         } = match &mut self.out {
             Out::Live(lanes) => match mem::take(&mut lanes.job) {
                 Job::Run(run) => run,
-                job @ (Job::Idle | Job::Edit(_) | Job::Move(_) | Job::Leaving(_)) => {
+                job @ (Job::Idle
+                | Job::Shell(_)
+                | Job::Connect(_)
+                | Job::Edit(_)
+                | Job::Move(_)
+                | Job::Leaving(_)) => {
                     // The runtime reports a run's end only for the run it started, and the job leaves `Run` only
                     // here.
                     lanes.job = job;
@@ -1422,12 +1478,22 @@ impl Controller {
             // The run's end: a UI whose turn its events ended already draws nothing.
             (Some(_) | None, Shows::Run) => self.show(UiEvent::TurnEnded { stop }),
             // The UI shows the next one's turn: the chat ends before it is sent, and the row says so.
-            (Some(_), Shows::Prompt(_) | Shows::Edit(_) | Shows::Compaction) => {
+            (
+                Some(_),
+                Shows::Prompt(_)
+                | Shows::Edit(_)
+                | Shows::Compaction
+                | Shows::Shell(_)
+                | Shows::Connect(_),
+            ) => {
                 self.unsent_at_quit();
             }
             (None, Shows::Prompt(text)) => self.begin(Begin::Message(text)),
             (None, Shows::Edit(edit)) => self.edit(edit),
             (None, Shows::Compaction) => self.begin(Begin::Compaction(By::Person)),
+            // The job is none now: asked again, they start as they would have with nothing out.
+            (None, Shows::Shell(command)) => self.shell(command),
+            (None, Shows::Connect(engine)) => self.switch_engine(engine),
         }
         if leaving.is_none() {
             if own_end && doing == Doing::Turn && ended == Some(CoreStop::EndTurn) {
@@ -1466,7 +1532,7 @@ impl Controller {
             }
             // The runtime reports a move's end only for the move it started, and the job leaves `Move` and `Leaving`
             // only here and in `move_dropped`.
-            job @ (Job::Idle | Job::Run(_) | Job::Edit(_)) => {
+            job @ (Job::Idle | Job::Run(_) | Job::Shell(_) | Job::Connect(_) | Job::Edit(_)) => {
                 lanes.job = job;
                 return;
             }
@@ -1538,7 +1604,12 @@ impl Controller {
         };
         let Leaving { exit, behind } = match mem::take(&mut lanes.job) {
             Job::Leaving(leaving) => leaving,
-            job @ (Job::Idle | Job::Run(_) | Job::Edit(_) | Job::Move(_)) => {
+            job @ (Job::Idle
+            | Job::Run(_)
+            | Job::Shell(_)
+            | Job::Connect(_)
+            | Job::Edit(_)
+            | Job::Move(_)) => {
                 lanes.job = job;
                 return;
             }
@@ -1618,7 +1689,12 @@ impl Controller {
         let edit = match &mut self.out {
             Out::Live(lanes) => match mem::take(&mut lanes.job) {
                 Job::Edit(edit) => Some(edit),
-                job @ (Job::Idle | Job::Run(_) | Job::Move(_) | Job::Leaving(_)) => {
+                job @ (Job::Idle
+                | Job::Run(_)
+                | Job::Shell(_)
+                | Job::Connect(_)
+                | Job::Move(_)
+                | Job::Leaving(_)) => {
                     lanes.job = job;
                     None
                 }
@@ -1787,7 +1863,12 @@ impl Controller {
                 (Job::Idle, Reads::Idle) => true,
                 (Job::Idle, Reads::Out { .. } | Reads::Owed(_))
                 | (
-                    Job::Run(_) | Job::Edit(_) | Job::Move(_) | Job::Leaving(_),
+                    Job::Run(_)
+                    | Job::Shell(_)
+                    | Job::Connect(_)
+                    | Job::Edit(_)
+                    | Job::Move(_)
+                    | Job::Leaving(_),
                     Reads::Idle | Reads::Out { .. } | Reads::Owed(_),
                 ) => false,
             },
@@ -2115,7 +2196,7 @@ impl Controller {
             Out::Live(lanes) => match &mut lanes.job {
                 Job::Run(run) => run.shows = Shows::Prompt(text),
                 Job::Idle | Job::Edit(_) => self.begin(Begin::Message(text)),
-                Job::Move(_) | Job::Leaving(_) => self.not_sent(),
+                Job::Shell(_) | Job::Connect(_) | Job::Move(_) | Job::Leaving(_) => self.not_sent(),
             },
             Out::Open(_) => self.not_sent(),
             // The chat has ended: nothing more starts.
@@ -2138,7 +2219,9 @@ impl Controller {
                     self.show(UiEvent::TurnStarted);
                     self.begin(Begin::Compaction(By::Person));
                 }
-                Job::Move(_) | Job::Leaving(_) => self.compaction_not_started(),
+                Job::Shell(_) | Job::Connect(_) | Job::Move(_) | Job::Leaving(_) => {
+                    self.compaction_not_started();
+                }
             },
             Out::Open(_) => self.compaction_not_started(),
             // The chat has ended: nothing more starts.
@@ -2190,7 +2273,7 @@ impl Controller {
                     self.branch_for(edit);
                 }
                 (
-                    Job::Move(_) | Job::Leaving(_),
+                    Job::Shell(_) | Job::Connect(_) | Job::Move(_) | Job::Leaving(_),
                     Reads::Idle | Reads::Out { .. } | Reads::Owed(_),
                 ) => {
                     self.not_sent();
@@ -2231,6 +2314,25 @@ impl Controller {
         self.show(UiEvent::Refusal {
             reason: "not_sent: the message came while a move or an opening was out".to_owned(),
             next_step: "send it again".to_owned(),
+        });
+    }
+
+    /// A shell line the UI started a run for while a session opens, which holds what the terminal sends: the run ends with a
+    /// row that says the command was not run.
+    fn command_not_run(&mut self) {
+        self.show(UiEvent::Refusal {
+            reason: "command_not_run: an opening was out".to_owned(),
+            next_step: "the command was not run: send it again once the session is open".to_owned(),
+        });
+    }
+
+    /// `/model NAME` the UI started its phase for while a session opens: the phase ends with a row that says nothing was
+    /// connected, and the chat stays on its engine.
+    fn switch_not_started(&mut self) {
+        self.show(UiEvent::Refusal {
+            reason: "switch_not_started: an opening was out".to_owned(),
+            next_step: "the chat stays on its engine: run /model again once the session is open"
+                .to_owned(),
         });
     }
 
@@ -2301,6 +2403,7 @@ impl Controller {
         match &mut self.out {
             Out::Live(lanes) => match &mut lanes.job {
                 Job::Run(run) => run.start = run.start.taken(),
+                Job::Shell(errand) | Job::Connect(errand) => errand.start = errand.start.taken(),
                 Job::Idle | Job::Edit(_) | Job::Move(_) | Job::Leaving(_) => {}
             },
             Out::Open(_) | Out::Ended(_) => {}
@@ -2329,6 +2432,8 @@ impl Controller {
             match effect {
                 Effect::Submit { text } => self.submit(text),
                 Effect::Edit { node, text } => self.edit(Edit { node, text }),
+                Effect::Shell { command } => self.shell(command),
+                Effect::SwitchEngine { name } => self.switch_engine(name),
                 Effect::Interrupt => self.interrupt(),
                 Effect::Decide { decision, .. } => self.decide(match decision {
                     UiDecision::AllowOnce => Decision::AllowOnce,
@@ -2424,9 +2529,204 @@ impl Controller {
         self.actions.push(action);
     }
 
-    /// The person asked to stop the turn on screen: a message that waits to start is dropped and its turn ends as
-    /// stopped (it was never sent); else the run's token fires; else an edit whose move is out runs nothing when the
-    /// move lands, which then stands where it went.
+    /// The person typed a shell line (`!cmd`), or the queue sent one: the UI shows its run. With nothing out it starts, as
+    /// a run does, holding the session until it returns. With a run still out (the UI's turn for it ended on screen with
+    /// the run's last event, before its task returned) it waits for the run, as a message does ([`Shows::Shell`]), and
+    /// starts when [`Controller::run_done`] asks it again. Where another command, a connection, an edit or a move is out
+    /// the UI sends nothing (its turn is still on screen, and a line typed meanwhile is queued or held); one that came
+    /// is refused by name, and the refusal ends the UI's run. A session that is opening holds what the terminal sends, and
+    /// a line that comes then is refused by name too ([`Controller::command_not_run`]).
+    fn shell(&mut self, command: String) {
+        let lanes = match &mut self.out {
+            Out::Live(lanes) => lanes,
+            // A session opens and holds what the terminal sends, so the UI's run for this line has no job to end it: the
+            // row ends it.
+            Out::Open(_) => return self.command_not_run(),
+            // The chat has ended: nothing more starts.
+            Out::Ended(_) => return,
+        };
+        match &mut lanes.job {
+            Job::Idle => {
+                let cancel = CancellationToken::new();
+                lanes.job = Job::Shell(Errand::new(cancel.clone()));
+                self.actions.push(Action::Shell { command, cancel });
+            }
+            Job::Run(run) => run.shows = Shows::Shell(command),
+            Job::Shell(_) | Job::Connect(_) | Job::Edit(_) | Job::Move(_) | Job::Leaving(_) => {
+                self.show(UiEvent::Refusal {
+                    reason: "busy: a command, a connection, a move or an edit is still out"
+                        .to_owned(),
+                    next_step: "the command was not run: send it again once that has ended"
+                        .to_owned(),
+                });
+            }
+        }
+    }
+
+    /// The person typed `/model NAME` with an engine of the config named: the runtime connects to it and moves the
+    /// session onto it. With nothing out it starts, as a run does. With a run still out (the UI's turn for it ended on
+    /// screen before its task returned) it waits for the run ([`Shows::Connect`]) and starts when
+    /// [`Controller::run_done`] asks it again. With a command, a connection, an edit or a move out (the UI refuses the
+    /// line while its turn runs, so none comes) it is refused by name, which ends the UI's phase of the switch, and the
+    /// chat stays on its engine; so it is with a session opening ([`Controller::switch_not_started`]).
+    fn switch_engine(&mut self, engine: String) {
+        let lanes = match &mut self.out {
+            Out::Live(lanes) => lanes,
+            // A session opens and holds what the terminal sends, so the UI's phase of the switch has no job to end it: the
+            // row ends it.
+            Out::Open(_) => return self.switch_not_started(),
+            // The chat has ended: nothing more starts.
+            Out::Ended(_) => return,
+        };
+        match &mut lanes.job {
+            Job::Idle => {
+                let cancel = CancellationToken::new();
+                lanes.job = Job::Connect(Errand::new(cancel.clone()));
+                self.actions.push(Action::Connect { engine, cancel });
+            }
+            Job::Run(run) => run.shows = Shows::Connect(engine),
+            Job::Shell(_) | Job::Connect(_) | Job::Edit(_) | Job::Move(_) | Job::Leaving(_) => {
+                self.show(UiEvent::Refusal {
+                    reason: "busy: a command, a connection, a move or an edit is still out"
+                        .to_owned(),
+                    next_step: "the chat stays on its engine: run /model again once that has ended"
+                        .to_owned(),
+                });
+            }
+        }
+    }
+
+    /// The switch's task is over: the session is on the engine, the person stopped it, or the move did not happen. The UI
+    /// is told which (the row for a move, the stop mark, or the refusal row), and its phase ends there. The tree is read
+    /// again, for what the new engine holds of it. A quit waited for this end: the chat leaves now, writing a switch of the
+    /// permission mode it still owes first ([`Controller::leave`]).
+    fn connected(&mut self, finish: Finish<Connected>) {
+        let cancel = match &mut self.out {
+            Out::Live(lanes) => match mem::take(&mut lanes.job) {
+                Job::Connect(Errand { start: _, cancel }) => cancel,
+                job @ (Job::Idle
+                | Job::Run(_)
+                | Job::Shell(_)
+                | Job::Edit(_)
+                | Job::Move(_)
+                | Job::Leaving(_)) => {
+                    // The runtime reports a switch's end only for the one it started, and the job leaves `Switch` only
+                    // here.
+                    lanes.job = job;
+                    return;
+                }
+            },
+            Out::Open(_) | Out::Ended(_) => return,
+        };
+        // A quit waited for this end: the chat leaves now, writing a switch it still owes first, and what is drawn below
+        // starts nothing.
+        let leaving = match cancel {
+            Cancel::Leaving(exit) => {
+                self.leave(exit);
+                true
+            }
+            Cancel::Armed(_) | Cancel::Fired => false,
+        };
+        match finish {
+            Finish::Returned(Connected::Moved(moved)) => {
+                // What a session opened from here draws above itself is the engine the chat is on now, and the new
+                // engine holds the floor of no session: what the chat sent the engine before was sent to another.
+                self.header = self.header.take().map(|header| header.moved_to(&moved));
+                self.sent = None;
+                // The window and the share belong to the engine's entry in the file: the meter and the policy read the
+                // new engine's from here on (the tree read this ends with draws the meter again).
+                self.context = moved.context;
+                self.show(UiEvent::EngineSwitched {
+                    name: moved.name,
+                    model: moved.engine.served_model.as_str().to_owned(),
+                    engine: moved.served_by,
+                });
+                self.show(UiEvent::TurnEnded { stop: Stop::Done });
+            }
+            Finish::Returned(Connected::Stopped) => self.show(UiEvent::TurnEnded {
+                stop: Stop::Cancelled,
+            }),
+            Finish::Returned(Connected::Failed(refusal)) => self.show(refusal_of(&refusal)),
+            Finish::Dropped => self.show(UiEvent::Refusal {
+                reason: "dropped: the switch did not end after its cancel and was dropped".to_owned(),
+                next_step: "the session's next call repairs its journal first; /model shows the engine in use"
+                    .to_owned(),
+            }),
+        }
+        if !leaving {
+            self.refresh(Request::plain(false));
+            self.settle();
+        }
+        self.pacer.mark_dirty();
+    }
+
+    /// The shell line's task is over: its entry is in the journal, or it ran nothing. The UI draws the command (its line,
+    /// its output, how it ended) and its run ends there; a command that did not run is a refusal row, which ends it too.
+    /// The tree is read again, for the entry it added. A quit waited for this end: the chat leaves now, writing a switch of
+    /// the permission mode it still owes first ([`Controller::leave`]).
+    fn shell_done(&mut self, finish: Finish<Result<CommandEntry, CommandError>>) {
+        let cancel = match &mut self.out {
+            Out::Live(lanes) => match mem::take(&mut lanes.job) {
+                Job::Shell(Errand { start: _, cancel }) => cancel,
+                job @ (Job::Idle
+                | Job::Run(_)
+                | Job::Connect(_)
+                | Job::Edit(_)
+                | Job::Move(_)
+                | Job::Leaving(_)) => {
+                    // The runtime reports a shell line's end only for the one it started, and the job leaves `Shell`
+                    // only here.
+                    lanes.job = job;
+                    return;
+                }
+            },
+            Out::Open(_) | Out::Ended(_) => return,
+        };
+        // A quit waited for this end: the chat leaves now, writing a switch it still owes first, and what is drawn below
+        // starts nothing.
+        let leaving = match cancel {
+            Cancel::Leaving(exit) => {
+                self.leave(exit);
+                true
+            }
+            Cancel::Armed(_) | Cancel::Fired => false,
+        };
+        match finish {
+            Finish::Returned(Ok(entry)) => {
+                self.show(shell_ran_event(&entry));
+                self.show(UiEvent::TurnEnded { stop: Stop::Done });
+            }
+            // The command ran and the journal could not hold it: what it printed is still shown (above the row), the row
+            // says it ran and that the model will not read it, and the refusal ends the run as it ends any other.
+            Finish::Returned(Err(CommandError::NotRecorded { entry, error })) => {
+                self.show(shell_ran_event(&entry));
+                self.show(UiEvent::Refusal {
+                    reason: format!(
+                        "command_not_recorded: it ran; its output is above; the journal could not be written: {error}"
+                    ),
+                    next_step: "the model will not read it: say what it printed in your next message, or run it again"
+                        .to_owned(),
+                });
+            }
+            Finish::Returned(Err(error)) => self.show(refusal_of(&Refusal::of(&error))),
+            Finish::Dropped => self.show(UiEvent::Refusal {
+                reason: "dropped: the command did not end after its cancel and was dropped"
+                    .to_owned(),
+                next_step: "its process group was ended; the session's next message repairs its journal first"
+                    .to_owned(),
+            }),
+        }
+        if !leaving {
+            self.refresh(Request::plain(false));
+            self.settle();
+        }
+        self.pacer.mark_dirty();
+    }
+
+    /// The person asked to stop the turn on screen: a line that waits for the run to return (a message, an edit, a
+    /// `/compact`, a `!` line, a `/model NAME`) is dropped and its turn ends as stopped (it was never sent); else the
+    /// run's token fires; else an edit whose move is out runs nothing when the move lands, which then stands where it
+    /// went.
     fn interrupt(&mut self) {
         let lanes = match &mut self.out {
             Out::Live(lanes) => lanes,
@@ -2435,7 +2735,11 @@ impl Controller {
         let stopped = match mem::take(&mut lanes.job) {
             Job::Run(mut run) => {
                 let stopped = match mem::replace(&mut run.shows, Shows::Run) {
-                    Shows::Prompt(_) | Shows::Edit(_) | Shows::Compaction => true,
+                    Shows::Prompt(_)
+                    | Shows::Edit(_)
+                    | Shows::Compaction
+                    | Shows::Shell(_)
+                    | Shows::Connect(_) => true,
                     Shows::Run => {
                         run.cancel = run.cancel.fire();
                         false
@@ -2443,6 +2747,18 @@ impl Controller {
                 };
                 lanes.job = Job::Run(run);
                 stopped
+            }
+            // The command's token fires: its process group ends, and its task returns the entry that says so.
+            Job::Shell(mut errand) => {
+                errand.cancel = errand.cancel.fire();
+                lanes.job = Job::Shell(errand);
+                false
+            }
+            // The connection's token fires: its task returns that it was stopped, and the chat stays on its engine.
+            Job::Connect(mut errand) => {
+                errand.cancel = errand.cancel.fire();
+                lanes.job = Job::Connect(errand);
+                false
             }
             // The edit is dropped before its move starts: the job stays idle.
             Job::Edit(_) => true,
@@ -2504,6 +2820,28 @@ impl Controller {
                         (false, Quit::Waits)
                     }
                 },
+                Job::Shell(mut errand) => match errand.start {
+                    Taking::Asked => {
+                        self.actions.retain(|action| !action.runs());
+                        (true, Quit::Leaves)
+                    }
+                    Taking::Taken => {
+                        errand.cancel = errand.cancel.leave(exit);
+                        lanes.job = Job::Shell(errand);
+                        (false, Quit::Waits)
+                    }
+                },
+                Job::Connect(mut errand) => match errand.start {
+                    Taking::Asked => {
+                        self.actions.retain(|action| !action.runs());
+                        (true, Quit::Leaves)
+                    }
+                    Taking::Taken => {
+                        errand.cancel = errand.cancel.leave(exit);
+                        lanes.job = Job::Connect(errand);
+                        (false, Quit::Waits)
+                    }
+                },
                 Job::Move(out) => {
                     let sends = match &out.then {
                         Then::Send(_) => true,
@@ -2555,7 +2893,9 @@ impl Controller {
                 Job::Move(record) => lanes.job = record.quit(exit),
                 Job::Idle | Job::Edit(_) => self.end_without_writing(exit, &READ_OUT),
                 // Called with no job out: if one is, the chat ends when it returns, as it was asked to.
-                job @ (Job::Run(_) | Job::Leaving(_)) => lanes.job = job,
+                job @ (Job::Run(_) | Job::Shell(_) | Job::Connect(_) | Job::Leaving(_)) => {
+                    lanes.job = job;
+                }
             },
             Out::Open(_) => self.out = Out::Ended(exit),
             // The first reason given stands.

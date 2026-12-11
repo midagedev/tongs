@@ -11,7 +11,9 @@
 //! enters the history), a line that was refused stays in it exactly as typed. Every function that answers a line returns
 //! one, so a refusal that forgets to give the line back does not compile.
 
-use super::{Compose, Last, Mode, Opened, Overlay, State};
+use std::mem;
+
+use super::{Compose, Last, Mode, Opened, Overlay, Queued, State};
 use crate::cards::refusal_rows;
 use crate::composer::{HISTORY_LIMIT, Pushed};
 use crate::msg::{Effect, Key};
@@ -19,7 +21,8 @@ use crate::permission::{
     ApprovalMode, ModeShown, mode_rows, no_modes_refusal, unknown_mode_refusal,
 };
 use crate::slash::rows::{
-    busy_refusal, help_rows, malformed_refusal, model_refusal, model_rows, unknown_refusal,
+    busy_refusal, engine_rows, help_rows, malformed_refusal, model_rows, shell_refusal,
+    unknown_engine_refusal, unknown_refusal,
 };
 use crate::slash::{self, Command, Name, Offer};
 use crate::text::Line;
@@ -76,6 +79,14 @@ impl State {
             slash::Line::Malformed { command, why } => {
                 self.refuse(&malformed_refusal(command, why))
             }
+            // A shell line goes where a message goes, by the same rule: queued behind a running turn, else run now. What
+            // it is not is a prompt: nothing of it is sent to the model by this line.
+            slash::Line::Shell(command) => Answered::Used(
+                self.send_queued(&Queued::Shell(command))
+                    .into_iter()
+                    .collect(),
+            ),
+            slash::Line::ShellRefused(why) => self.refuse(&shell_refusal(why)),
         };
         match answered {
             Answered::Used(effects) => {
@@ -143,7 +154,7 @@ impl State {
                 Answered::Used(Vec::new())
             }
             Command::Model(None) => self.say_model(),
-            Command::Model(Some(word)) => self.refuse(&model_refusal(word.as_str(), &self.engines)),
+            Command::Model(Some(word)) => self.switch_engine(word.as_str()),
             Command::Mode(None) => self.say_mode(),
             Command::Mode(Some(word)) => {
                 match (self.shown_mode, ApprovalMode::parse(word.as_str())) {
@@ -183,6 +194,33 @@ impl State {
             // as it will be then, empty. Whether there is an editor, and how it ended, is the host's to say.
             Command::Edit => Answered::Used(vec![self.lend_empty()]),
             Command::Quit => Answered::Used(vec![Effect::Quit]),
+        }
+    }
+
+    /// `/model NAME`: a switch to engine `name` of the config file. A word that names none is refused with the names there
+    /// are; with a turn, a shell line or another switch running it is refused by name, because the session cannot move
+    /// under a run (the line stays in the composer); on the engine already in use it says so and asks nothing; else the
+    /// chat enters the phase of the switch and asks the host to connect and move the session.
+    fn switch_engine(&mut self, name: &str) -> Answered {
+        if !self.engines.iter().any(|engine| engine.name == name) {
+            return self.refuse(&unknown_engine_refusal(name, &self.engines));
+        }
+        if self.chosen.as_deref() == Some(name)
+            && let (Some(model), Some(engine)) = (&self.model, &self.engine)
+        {
+            let rows = engine_rows("already on", name, model, engine, self.cols, self.palette);
+            self.put_notice(rows);
+            return Answered::Used(Vec::new());
+        }
+        // A turn, a shell line or another switch running is the mode's to refuse: it is left as it was.
+        let (mode, started) = mem::take(&mut self.mode).switch(name.to_owned(), self.now);
+        self.mode = mode;
+        if started {
+            Answered::Used(vec![Effect::SwitchEngine {
+                name: name.to_owned(),
+            }])
+        } else {
+            self.refuse(&busy_refusal(Name::Model))
         }
     }
 

@@ -357,6 +357,8 @@ fn notices(effects: &[Effect]) -> Vec<Notice> {
             Effect::Notice(notice) => Some(*notice),
             Effect::Bell
             | Effect::Submit { .. }
+            | Effect::Shell { .. }
+            | Effect::SwitchEngine { .. }
             | Effect::Edit { .. }
             | Effect::Interrupt
             | Effect::Decide { .. }

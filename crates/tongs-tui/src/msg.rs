@@ -213,7 +213,21 @@ pub enum Effect {
         /// The prompt.
         text: String,
     },
-    /// The person asked to stop the running turn.
+    /// The person typed a shell line (`!cmd`): run `command` in the work folder, without the model and without an approval
+    /// card, and tell the UI how it ended ([`crate::UiEvent::ShellRan`]). On Enter when nothing runs, or, for a line queued
+    /// while a turn ran, from the `TurnEnded` that ends it.
+    Shell {
+        /// The command line, without the `!`.
+        command: String,
+    },
+    /// The person typed `/model NAME` with an engine of the config file named: connect to it and move the session onto it
+    /// ([`crate::UiEvent::EngineSwitched`] when it did, a refusal row when it could not; `TurnEnded` ends it either way).
+    /// The chat is in the phase of the switch from the Enter until then.
+    SwitchEngine {
+        /// The engine's name in the config file.
+        name: String,
+    },
+    /// The person asked to stop the running turn, the running shell line, or the engine's connection.
     Interrupt,
     /// The person decided on an approval request.
     Decide {

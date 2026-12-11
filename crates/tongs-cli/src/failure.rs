@@ -323,7 +323,9 @@ fn of_engine(error: &EngineError) -> Exit {
 fn of_run(error: &RunError) -> Exit {
     match error {
         RunError::Engine(error) => of_engine(error),
-        RunError::Journal(_) => Exit::CantCreate,
+        // The chat puts a session on its engine before a request, and a journal that cannot say so is the journal's
+        // failure; `tongs run` never does it.
+        RunError::Journal(_) | RunError::EngineNotRecorded { .. } => Exit::CantCreate,
         RunError::NothingToResume { .. } | RunError::ContextFull { .. } => Exit::BadScript,
         RunError::Unreadable { .. } => Exit::Protocol,
         // `tongs run` has no approver, and a name the run writes breaking its rule is a build defect (the core's own

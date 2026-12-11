@@ -9,10 +9,14 @@ mod call_cancel;
 mod call_failures;
 #[path = "run_api/cancel.rs"]
 mod cancel;
+#[path = "run_api/command.rs"]
+mod command;
 #[path = "run_api/compaction.rs"]
 mod compaction;
 #[path = "run_api/drop.rs"]
 mod dropped;
+#[path = "run_api/engines.rs"]
+mod engines;
 #[path = "run_api/events.rs"]
 mod events;
 #[path = "run_api/facts.rs"]

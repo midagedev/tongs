@@ -29,13 +29,29 @@
 //! The words after the name are the argument. A command that takes none and is given some, or one that takes one word
 //! and is given more, is [`Line::Malformed`], answered by name and never half run.
 //!
+//! # The shell line rule
+//!
+//! A line whose first character is `!` (nothing before it, not even a space) is a shell line, never a message: what
+//! follows runs as a command in the work folder, without the model and without an approval card, and is never sent to
+//! the model as a prompt ([`Line::Shell`]).
+//!
+//! 1. The command is the text after the `!`, without the blanks around it (`!ls -la`, `! ls -la` and `!ls -la  ` run
+//!    `ls -la`); a line break after the command, at the end of the text, is a blank like the others.
+//! 2. A `!` with nothing but blanks after it names no command and is refused ([`ShellWhy::Empty`]).
+//! 3. A draft of several lines that starts with `!` is refused ([`ShellWhy::ManyLines`]): a pasted block never runs as
+//!    a command line by mistake, and is never sent as a prompt either.
+//! 4. The escape is a space: ` !x` (a space before the `!`) is an ordinary message, sent as typed, space included.
+//!
 //! # Putting a message back
 //!
 //! A message that goes back into the composer (a queued one returned, one taken back with ↑) must send as itself when
 //! Enter is pressed again, so it goes back as [`escaped`]: `/new`, which was sent as `//new`, comes back as `//new`.
-//! For every text the composer can send, `classify(escaped(m)) == Message(m)`. The one kind of message the escape cannot
-//! write is a single line that is `//` and a command-shaped word (`//new`): the line rule takes one slash from it
-//! whatever is put before, so no composer text sends it, and [`classify`] never makes one.
+//! For every text the composer can send, `classify(escaped(m)) == Message(m)`. Two kinds of message the escape cannot
+//! write: a single line that is `//` and a command-shaped word (`//new`), because the line rule takes one slash from it
+//! whatever is put before, and a text that starts with `!`, because the composer's `!` is a shell line whatever follows.
+//! [`classify`] never makes either (a message that starts with `!` can only come from a journal another client wrote,
+//! an edit of it for example); the first is returned as it is, and the second with the one space that makes it a
+//! message, so what returns to the composer never runs a command.
 
 use std::fmt;
 
@@ -130,8 +146,8 @@ table! {
         "summarize the conversation so far to free context",
         "the engine asked for a summary of the earlier turns, once no turn is running: one compaction entry replaces them in what is sent, and the transcript keeps every row";
     Model: "model", Shape::OptionalWord("NAME"),
-        "the model and engine in use; another one starts a new chat",
-        "nothing: it is answered from what the screen holds, and a name is refused with the command that starts a new chat on that engine";
+        "the model and engine in use; a name switches to another engine of the config",
+        "nothing for the bare command: it is answered from what the screen holds; a name connects to that engine of the config file and moves the session onto it, between turns";
     Mode: "mode", Shape::OptionalWord("NAME"),
         "how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles)",
         "the mode asked for, once the chat has switched to it: the status line shows it, and without a name the modes are listed";
@@ -277,6 +293,19 @@ pub(crate) enum Line {
         /// What was wrong.
         why: Why,
     },
+    /// A shell line: the command that follows the `!`, to run without the model.
+    Shell(String),
+    /// A `!` line that cannot run.
+    ShellRefused(ShellWhy),
+}
+
+/// Why a `!` line was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShellWhy {
+    /// Nothing but blanks follow the `!`.
+    Empty,
+    /// The draft has several lines.
+    ManyLines,
 }
 
 /// `text` (what follows a `/`) split into a command's word and its argument text, when it is command-shaped: the word
@@ -296,6 +325,9 @@ fn shaped(text: &str) -> Option<(&str, &str)> {
 /// What `text`, as the composer holds it, is, by the module's line rule.
 #[must_use]
 pub(crate) fn classify(text: &str) -> Line {
+    if let Some(after) = text.strip_prefix('!') {
+        return shell_line(after);
+    }
     let body = text.trim_end();
     let Some(after) = body.strip_prefix('/') else {
         return Line::Message(text.to_owned());
@@ -326,9 +358,22 @@ pub(crate) fn classify(text: &str) -> Line {
     }
 }
 
+/// The shell line whose text after the `!` is `after`, by the module's shell line rule.
+fn shell_line(after: &str) -> Line {
+    let body = after.trim_end();
+    if body.trim_start().is_empty() {
+        Line::ShellRefused(ShellWhy::Empty)
+    } else if body.contains(['\n', '\r']) {
+        Line::ShellRefused(ShellWhy::ManyLines)
+    } else {
+        Line::Shell(body.trim_start().to_owned())
+    }
+}
+
 /// The composer text that sends `message`: the message as it is when [`classify`] already takes it for a message, else
 /// with the second `/` the escape needs put before it (`/new` is written `//new`). A message that is already `//` and a
-/// command-shaped word has no such text (see the module's docs) and is returned as it is.
+/// command-shaped word has no such text (see the module's docs) and is returned as it is; one that starts with `!` is
+/// returned with a space before it, the one change that makes it a message and never a command.
 #[must_use]
 pub(crate) fn escaped(message: &str) -> String {
     match classify(message) {
@@ -336,6 +381,7 @@ pub(crate) fn escaped(message: &str) -> String {
         Line::Command(_) | Line::Unknown { .. } | Line::Malformed { .. } => {
             format!("/{message}")
         }
+        Line::Shell(_) | Line::ShellRefused(_) => format!(" {message}"),
     }
 }
 
@@ -382,6 +428,8 @@ pub(crate) enum Offer {
     Names(Vec<Name>),
     /// No command starts with them: the nearest, within two edits.
     DidYouMean(Name),
+    /// The text starts with `!`: Enter runs it as a command, without the model ([`Line::Shell`]), or refuses it by name.
+    Shell,
 }
 
 /// The fewest letters typed before the hint offers a near name for them. One or two letters are within [`NEAR`] edits of
@@ -389,11 +437,16 @@ pub(crate) enum Offer {
 /// refusal after Enter offers the nearest name for any word, because the word is then whole.
 const SUGGEST_FROM: usize = 3;
 
-/// What `text` offers: only a `/` followed by ASCII letters and nothing else (a bare `/` offers every command);
-/// `None` for any other text, for letters that no command starts and none is near, and for fewer than [`SUGGEST_FROM`]
-/// letters that no command starts.
+/// What `text` offers: a `!` first with a command after it, on one line, is a shell line ([`Offer::Shell`]: the hint
+/// says what Enter does, so only a draft Enter would run); a `/` followed by ASCII letters and nothing else offers
+/// commands (a bare `/` offers every command); `None` for any other text, for a `!` with no command or with several
+/// lines (Enter refuses those by name and runs nothing), for letters that no command starts and none is near, and for
+/// fewer than [`SUGGEST_FROM`] letters that no command starts.
 #[must_use]
 pub(crate) fn offer(text: &str) -> Option<Offer> {
+    if let Some(after) = text.strip_prefix('!') {
+        return matches!(shell_line(after), Line::Shell(_)).then_some(Offer::Shell);
+    }
     let typed = text.strip_prefix('/')?;
     if !typed.chars().all(|c| c.is_ascii_alphabetic()) {
         return None;

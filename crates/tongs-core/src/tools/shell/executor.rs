@@ -16,8 +16,25 @@ pub struct ExecRequest {
     pub argv: Vec<String>,
     /// The directory it starts in, already under a granted root.
     pub cwd: WorkPath,
-    /// The variables it gets; the child's own environment is cleared first.
-    pub env: ShellEnv,
+    /// The environment it gets.
+    pub env: ExecEnv,
+}
+
+/// The environment a started command gets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExecEnv {
+    /// Exactly these variables: the child's own environment is cleared first (the model's calls get the host's
+    /// allow-list so).
+    Only(ShellEnv),
+    /// The environment of the process that starts it, whole (the lines a person types get what the chat was started
+    /// with).
+    Inherited,
+}
+
+impl From<ShellEnv> for ExecEnv {
+    fn from(env: ShellEnv) -> Self {
+        Self::Only(env)
+    }
 }
 
 /// How the main process ended.

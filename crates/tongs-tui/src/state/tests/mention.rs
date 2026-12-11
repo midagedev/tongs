@@ -420,6 +420,19 @@ fn a_sent_line_is_handed_to_the_host_once_and_a_repeat_or_a_refusal_is_not() {
 }
 
 #[test]
+fn a_shell_line_that_ran_is_a_line_the_history_hands_to_the_host_and_up_recalls_as_typed() {
+    let mut s = state(60, 14);
+    sent(&mut s, "!ls -l");
+    assert_eq!(
+        s.take_remembered(),
+        ["!ls -l"],
+        "the line as typed, its `!` included: it is run again by sending it again"
+    );
+    key(&mut s, Key::plain(KeyCode::Up));
+    assert_eq!(s.composer.text(), "!ls -l", "Up brings the command back");
+}
+
+#[test]
 fn earlier_chats_prompts_are_older_than_this_chats_and_up_walks_through_both() {
     let mut s = state(60, 14);
     sent(&mut s, "mine");

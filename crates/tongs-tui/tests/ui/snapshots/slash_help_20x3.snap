@@ -34,10 +34,10 @@ tongs
     context
   /model [NAME]
     the model and
-    engine in use;
-    another one
-    starts a new
-    chat
+    engine in use; a
+    name switches to
+    another engine
+    of the config
   /mode [NAME]
     how much the
     chat may do

@@ -81,6 +81,25 @@ Which mode a session is in when it opens:
 - **A session that never recorded a mode** goes on in the mode the chat is in. A tongs built before modes does not know
   the entry and refuses such a journal as it refuses any policy event it does not know.
 
+## Your own commands and `/model`
+
+A mode, a rule and a protected place judge the calls the model makes. A `!` line and `/model NAME` are yours, so none of
+them judges either, in any of the four modes:
+
+- **A `!` line runs in `ask`, `edits`, `plan` and `all` alike**, with no card and no refusal: you typed it, as you would
+  in your own terminal. It runs in `plan` too, since `plan` keeps the model from doing more than read and does not keep
+  you from running a command. A deny rule does not bar it and neither does a protected place (`!echo x > .git/config`
+  runs): both are a guard against the model's slip, not against you. What it prints is read by the model with your next
+  message in every mode, `plan` included. A `!` line queued behind a turn runs in whatever mode the chat is in when its
+  turn comes. (`docs/commands.md`, "The shell line".)
+- **`/model NAME` works in every mode and leaves the mode as it was.** It asks no card. The session's calls after the
+  move are judged under the same mode, rules and protected places, since the tools and their gate belong to the chat and
+  not to the engine: a session in `plan` that moves to another engine is still in `plan`.
+- **A switch of the mode made while either is out** waits for it, as it waits for a run, and is written when it ends. A
+  chat that is quit meanwhile ends the command or the connection first, then writes the switch with the grace a move has,
+  then ends. A `command` entry and an `engine` entry are not modes: a reopened session is in the last mode that was
+  recorded, whatever entries follow it.
+
 ## Rules in the config file
 
 ```json

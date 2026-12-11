@@ -133,6 +133,7 @@ impl Run<'_, '_> {
             .find_map(|entry| match &entry.body {
                 EntryBody::Header(header) => Some(header),
                 EntryBody::User(_)
+                | EntryBody::Command(_)
                 | EntryBody::Assistant(_)
                 | EntryBody::Tool(_)
                 | EntryBody::Partial(_)
@@ -140,6 +141,7 @@ impl Run<'_, '_> {
                 | EntryBody::Head(_)
                 | EntryBody::Started(_)
                 | EntryBody::Fact(_)
+                | EntryBody::Engine(_)
                 | EntryBody::Policy(_) => None,
             });
         let why = Why::Compaction(Compaction {

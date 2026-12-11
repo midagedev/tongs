@@ -29,9 +29,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tongs_tui::{
     Buffer, Config, Depth, Edited, Effect, Key, KeyCode, Keys, LeftOut, LogError, Mods, Mono,
-    Motion, Msg, NodeId, Pacer, Price, Script, SessionCard, SessionId, Stop, Theme, Tokens,
-    TreeNode, TreeSnapshot, Ui, UiEvent, UiVerdict, copy_to_clipboard, decode, setup, teardown,
-    view,
+    Motion, Msg, NodeId, Pacer, Price, Script, SessionCard, SessionId, ShellEnd, Stop, Theme,
+    Tokens, TreeNode, TreeSnapshot, Ui, UiEvent, UiVerdict, copy_to_clipboard, decode, setup,
+    teardown, view,
 };
 
 const BUNDLED_LOG: &str = include_str!("../demo/session.jsonl");
@@ -288,6 +288,20 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
                 }));
                 ui.apply(Msg::Event(UiEvent::TurnEnded { stop: Stop::Done }))
             }
+            // The stand-in host runs no command: it says so as the command's own output, and the run ends.
+            Effect::Shell { command } => {
+                ui.apply(Msg::Event(UiEvent::ShellRan {
+                    command,
+                    end: ShellEnd::Exited { code: 0 },
+                    output: "(demo) this stand-in host runs no commands\n".to_owned(),
+                }));
+                ui.apply(Msg::Event(UiEvent::TurnEnded { stop: Stop::Done }))
+            }
+            // The stand-in host has one engine: a move to another is a refusal row, and the phase ends there.
+            Effect::SwitchEngine { name } => ui.apply(Msg::Event(UiEvent::Refusal {
+                reason: format!("connect_failed: {name}: the demo has no engines to move to"),
+                next_step: "the chat stays on the demo engine".to_owned(),
+            })),
             Effect::Interrupt => ui.apply(Msg::Event(UiEvent::TurnEnded {
                 stop: Stop::Cancelled,
             })),

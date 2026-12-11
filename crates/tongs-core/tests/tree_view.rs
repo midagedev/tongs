@@ -10,8 +10,8 @@ use common::{PathBuilder, assistant, engine, header, sent, tool, user};
 use tongs_core::compaction::marked;
 use tongs_core::engine::{CallId, EngineId};
 use tongs_core::entry::{
-    Capability, Compaction, Entry, EntryBody, Folder, HeadEntry, HeadName, HeaderEntry, Kind,
-    StartedEntry, Why,
+    Capability, CommandEnd, CommandEntry, Compaction, Entry, EntryBody, Folder, HeadEntry,
+    HeadName, HeaderEntry, Kind, StartedEntry, Why,
 };
 use tongs_core::facts::{EngineFacts, Fact, PrefillRate};
 use tongs_core::ids::{EntryId, SessionId};
@@ -328,6 +328,54 @@ async fn a_run_of_user_entries_is_one_turn_and_an_edit_starts_before_it() {
         view.tree().edit_point(ids[3]),
         None,
         "only a user entry is edited"
+    );
+}
+
+#[tokio::test]
+async fn a_command_is_a_node_that_opens_no_turn_and_the_prompt_after_it_does() {
+    let mut p = PathBuilder::new();
+    let h = p.path(header("s"));
+    let first = p.path(user("Look."));
+    let answer = p.path(assistant("Seen.", &[]));
+    let ran = p.path(EntryBody::Command(CommandEntry {
+        command: "make test\nsecond line".into(),
+        ended: CommandEnd::Exited { code: 2 },
+        output: "boom\n".into(),
+    }));
+    let next = p.path(user("Why?"));
+    let ids = [h.id, first.id, answer.id, ran.id, next.id];
+    let tree = tree_of(vec![h, first, answer, ran, next]).await;
+    let view = TreeView::new(session(), tree, Bytes::new(0));
+    let rows: Vec<(&str, u32)> = view
+        .nodes()
+        .iter()
+        .map(|node| (node.label.as_str(), node.turn))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("start", 0),
+            ("Look.", 1),
+            ("Seen.", 1),
+            ("ran make test", 1),
+            ("Why?", 2)
+        ],
+        "the command is its own row, labelled with its first line, and belongs to the turn before it; the prompt after it opens the next"
+    );
+    assert_eq!(view.card().turns, 2);
+    assert_eq!(
+        view.tree().edit_point(ids[4]),
+        Some(ids[3]),
+        "an edit of the prompt after a command keeps the command"
+    );
+    assert_eq!(
+        view.tree().edit_point(ids[3]),
+        None,
+        "only a user entry is edited"
+    );
+    assert!(
+        view.tree().is_branch_point(ids[3]),
+        "the conversation stands whole at a command"
     );
 }
 

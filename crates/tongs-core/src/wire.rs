@@ -298,14 +298,17 @@ impl WireMessage {
     }
 
     /// One user message whose content is `parts` joined by a blank line (design §3.4, D12).
-    pub(crate) fn user(parts: &[&str]) -> Self {
-        let mut out = open("user", parts.iter().map(|part| part.len() + 2).sum());
+    pub(crate) fn user<S: AsRef<str>>(parts: &[S]) -> Self {
+        let mut out = open(
+            "user",
+            parts.iter().map(|part| part.as_ref().len() + 2).sum(),
+        );
         out.push(b'"');
         for (n, part) in parts.iter().enumerate() {
             if n > 0 {
                 out.extend_from_slice(br"\n\n");
             }
-            escape_into(&mut out, part);
+            escape_into(&mut out, part.as_ref());
         }
         out.push(b'"');
         close(out)

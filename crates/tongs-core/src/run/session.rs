@@ -35,6 +35,17 @@ use crate::units::{Bytes, Tokens};
 use crate::wire::{RequestFields, Temperature};
 use crate::workfolder::WorkFolder;
 
+/// The engines a harness holds: the default, every one, and the configured facts of each. A harness is made with its
+/// engines, and a host that connects another later adopts it ([`super::Harness::adopt`]); the default is then that one.
+pub(crate) struct Engines {
+    /// The default engine, also one of `all`: what a session made, or opened with no request of a held engine's, runs on.
+    pub(crate) first: Arc<dyn Engine>,
+    /// Every engine.
+    pub(crate) all: Vec<Arc<dyn Engine>>,
+    /// The configured facts.
+    pub(crate) facts: Facts,
+}
+
 /// What every session of a harness uses.
 pub(crate) struct Seats {
     /// Where journals live.
@@ -45,12 +56,8 @@ pub(crate) struct Seats {
     pub(crate) clock: Arc<dyn Clock>,
     /// Where the run waits.
     pub(crate) timer: Arc<dyn Timer>,
-    /// The default engine, also the first of `engines`.
-    pub(crate) first: Arc<dyn Engine>,
-    /// Every engine.
-    pub(crate) engines: Vec<Arc<dyn Engine>>,
-    /// The configured facts.
-    pub(crate) facts: Facts,
+    /// The engines, which [`super::Harness::adopt`] adds to while sessions are open.
+    pub(crate) engines: std::sync::RwLock<Engines>,
     /// Where engines' facts are kept, when anywhere.
     pub(crate) fact_store: Option<Arc<dyn FactStore>>,
     /// The run's limits.
@@ -220,6 +227,11 @@ struct Inner {
     door: door::Door,
 }
 
+mod command;
+mod engine;
+
+pub use engine::{Moved, Unrecorded};
+
 /// The state was held by another call.
 struct Busy;
 
@@ -319,10 +331,17 @@ impl Session {
         )
         .await?;
         let tree = journal.tree();
-        let engine = Requests::from_tree(tree)
-            .last_engine()
-            .and_then(|last| seats.engine(last))
-            .unwrap_or_else(|| Arc::clone(&seats.first));
+        // The engine the chat last moved the session onto, else the engine of its last request, when the harness holds it;
+        // else the harness's default.
+        let engine = tree
+            .engine_entry()
+            .and_then(|moved| seats.engine(&moved.engine))
+            .or_else(|| {
+                Requests::from_tree(tree)
+                    .last_engine()
+                    .and_then(|last| seats.engine(last))
+            })
+            .unwrap_or_else(|| seats.default_engine());
         let last_fields = tree
             .entries()
             .iter()
@@ -333,10 +352,12 @@ impl Session {
                 EntryBody::Refused(refused) => Some(&refused.request.fields),
                 EntryBody::Header(_)
                 | EntryBody::User(_)
+                | EntryBody::Command(_)
                 | EntryBody::Tool(_)
                 | EntryBody::Head(_)
                 | EntryBody::Started(_)
                 | EntryBody::Fact(_)
+                | EntryBody::Engine(_)
                 | EntryBody::Policy(_) => None,
             });
         let fields = fields(
@@ -853,13 +874,15 @@ impl Kind {
         match self {
             Self::User | Self::Tool => true,
             Self::Header
+            | Self::Command
             | Self::Assistant
             | Self::Partial
             | Self::Refused
             | Self::Head
             | Self::Started
             | Self::Fact
-            | Self::Policy => false,
+            | Self::Policy
+            | Self::Engine => false,
         }
     }
 }

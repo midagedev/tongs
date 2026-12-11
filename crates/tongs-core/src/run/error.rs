@@ -2,7 +2,7 @@
 //! failed or was refused. Each `Display` is `<name>: <what> — <next step>` (design §12).
 
 use crate::engine::{EngineError, EngineId, ServerError};
-use crate::entry::{HeadName, Kind, NameError};
+use crate::entry::{CommandEntry, HeadName, Kind, NameError};
 use crate::ids::{EntryId, SessionId};
 use crate::journal::JournalError;
 use crate::tools::ToolError;
@@ -262,4 +262,110 @@ pub enum RunError {
     /// A name the run writes broke its rule (a build defect, never the host's).
     #[error(transparent)]
     Name(#[from] NameError),
+    /// The host asked that the journal say which engine the session runs on before the request ([`super::Session::use_engine`]),
+    /// and that could not be done: nothing was sent. The request is a message, a retry or a compaction's summary, so the
+    /// next step names all three.
+    #[error(
+        "engine_not_recorded: the journal could not record which engine the session runs on: {error} — nothing was sent; send the message, the retry or /compact again"
+    )]
+    EngineNotRecorded {
+        /// Why the session could not be put on its engine.
+        error: SwitchError,
+    },
+}
+
+/// Why a session did not move onto another engine ([`super::Session::use_engine`]).
+#[derive(Debug, thiserror::Error)]
+pub enum SwitchError {
+    /// A run or a command is on in this session; the call was refused, not queued.
+    #[error("busy: a run is on in session {session} — wait for it to end, or stop it")]
+    Busy {
+        /// The session.
+        session: SessionId,
+    },
+    /// The harness does not hold the engine: it was never given it ([`super::Harness::adopt`]).
+    #[error("unknown_engine: the harness does not hold {engine} — adopt it first")]
+    UnknownEngine {
+        /// The engine asked for.
+        engine: EngineId,
+    },
+    /// The journal could not be read or written; nothing was changed, and the session's next call repairs it.
+    #[error(transparent)]
+    Journal(#[from] JournalError),
+}
+
+impl From<SwitchError> for SessionError {
+    /// A move that a host made as part of opening or making a session fails as that session's own error does.
+    fn from(error: SwitchError) -> Self {
+        match error {
+            SwitchError::Busy { session } => Self::Busy { session },
+            SwitchError::UnknownEngine { engine } => Self::UnknownEngine { engine },
+            SwitchError::Journal(error) => Self::Journal(error),
+        }
+    }
+}
+
+/// Why a person's own command (`!cmd` in the chat, [`super::Session::run_command`]) did not run, or ran and was not
+/// recorded: the two are different errors, so a host can never say a command that ran did not.
+#[derive(Debug, thiserror::Error)]
+pub enum CommandError {
+    /// A run or another command is on in this session; the call was refused, not queued.
+    #[error("busy: a run is on in session {session} — wait for it to end, or stop it")]
+    Busy {
+        /// The session.
+        session: SessionId,
+    },
+    /// The harness has no tools, so it has no executor to run a command on (a chat started with `--no-tools`).
+    #[error(
+        "no_shell: this harness runs no commands — start the chat without --no-tools, or run the command in your shell"
+    )]
+    NoShell,
+    /// The command did not run: a line with nothing in it, a work folder that cannot be resolved, a process that could
+    /// not be started.
+    #[error(transparent)]
+    Tool(#[from] ToolError),
+    /// The journal could not be read or written before the command ran, so it did not run; the session's next call
+    /// repairs it.
+    #[error(transparent)]
+    Journal(#[from] JournalError),
+    /// The command ran, and its entry could not be written: it is not in the journal, so the model will not read it.
+    /// The entry holds what it did, for the host to show.
+    #[error(
+        "command_not_recorded: the command ran, but the journal could not be written: {error} — the model will not read it; the session's next call repairs the journal"
+    )]
+    NotRecorded {
+        /// What the command did: how it ended and its bounded output.
+        entry: Box<CommandEntry>,
+        /// Why it was not written.
+        error: JournalError,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The host puts the session on its engine before a message, a retry and a compaction's summary alike, so the next step
+    /// of the one error they share is true for each of them.
+    #[test]
+    fn engine_not_recorded_gives_a_next_step_that_is_true_for_a_message_a_retry_and_a_compaction() {
+        let error = RunError::EngineNotRecorded {
+            error: SwitchError::Busy {
+                session: SessionId::from_bytes([7; 16]),
+            },
+        };
+        let text = error.to_string();
+        let step = text.rsplit_once(" — ").map(|(_, step)| step);
+        let step = step.unwrap_or_default();
+        for asked in ["message", "retry", "/compact"] {
+            assert!(
+                step.contains(asked),
+                "the next step names {asked}, one of the three requests that meet this error: {text}"
+            );
+        }
+        assert!(
+            !step.ends_with("send the message again"),
+            "a compaction is not a message: {text}"
+        );
+    }
 }

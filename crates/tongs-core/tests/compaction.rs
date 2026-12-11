@@ -1,13 +1,13 @@
 #![cfg(test)]
 //! Where a compaction cuts (design §8), over generated histories: turns with rounds of calls, user runs that merge,
-//! notes between turns, headers that are not compactions, turns left unfinished (in the middle, and at the end, where
+//! notes between turns, commands the person ran (`!cmd`), headers that are not compactions, turns left unfinished (in the middle, and at the end, where
 //! the path stops in the person's message or in a tool result, as a run the engine refused as too long leaves it), and
 //! compactions made by the cut itself (so later cuts count from a floor).
 //!
 //! Each history is checked against rules written here independently of the code under test:
 //!
 //! - the cut falls before the last turn start at or after the floor, and not at all when fewer than two start there;
-//! - the kept turn is unfinished when the last entry that is not a header is not an answer without calls;
+//! - the kept turn is unfinished when the last entry that is not a header or a command is not an answer without calls;
 //! - no call is parted from its result by the cut (the pair-not-split rule);
 //! - the history with the compaction header projects, sends the summary and what is at or after the cut and nothing
 //!   before it, and cuts nothing more right after;
@@ -24,7 +24,8 @@ use proptest::prelude::*;
 use tongs_core::compaction::{Covered, END, INSTRUCTION, Kept, NoCut, covered, cut, marked};
 use tongs_core::engine::ModelName;
 use tongs_core::entry::{
-    Compaction, Entry, EntryBody, Folder, HeaderEntry, Kind, Origin, UserEntry, Why,
+    CommandEnd, CommandEntry, Compaction, Entry, EntryBody, Folder, HeaderEntry, Kind, Origin,
+    UserEntry, Why,
 };
 use tongs_core::outcome::{Reused, Usage};
 use tongs_core::projection::Projection;
@@ -43,6 +44,9 @@ enum Part {
     },
     /// A note between turns: a `user` entry that opens no turn.
     Note,
+    /// A command the person ran between turns: a `command` entry, which opens no turn and is read with the user text
+    /// that follows it.
+    Command,
     /// A header that is not a compaction.
     Break,
     /// A compaction made by the cut, when it finds one.
@@ -73,6 +77,7 @@ fn part() -> impl Strategy<Value = Part> {
         6 => (prop::collection::vec(1..3usize, 0..3), prop::bool::weighted(0.85), any::<bool>())
             .prop_map(|(rounds, finished, merged)| Part::Turn { rounds, finished, merged }),
         2 => Just(Part::Note),
+        2 => Just(Part::Command),
         1 => Just(Part::Break),
         2 => Just(Part::Compact),
     ]
@@ -103,6 +108,7 @@ fn system_of(path: &[Arc<Entry>]) -> String {
         .find_map(|entry| match &entry.body {
             EntryBody::Header(header) => Some(header.system.clone()),
             EntryBody::User(_)
+            | EntryBody::Command(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
             | EntryBody::Partial(_)
@@ -110,6 +116,7 @@ fn system_of(path: &[Arc<Entry>]) -> String {
             | EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
             | EntryBody::Policy(_) => None,
         })
         .unwrap_or_default()
@@ -167,6 +174,11 @@ fn build(parts: &[Part]) -> (Vec<Arc<Entry>>, PathBuilder) {
             Part::Note => path.push(Arc::new(
                 p.path(user_from(&format!("<n{n}>"), Origin::Note)),
             )),
+            Part::Command => path.push(Arc::new(p.path(EntryBody::Command(CommandEntry {
+                command: format!("<x{n}>"),
+                ended: CommandEnd::Exited { code: 0 },
+                output: String::new(),
+            })))),
             Part::Break => {
                 let system = format!("S{n}");
                 path.push(Arc::new(p.path(header_why(&system, Why::System))));
@@ -192,6 +204,7 @@ fn floor(path: &[Arc<Entry>]) -> usize {
                 Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
             },
             EntryBody::User(_)
+            | EntryBody::Command(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
             | EntryBody::Partial(_)
@@ -199,6 +212,7 @@ fn floor(path: &[Arc<Entry>]) -> usize {
             | EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
             | EntryBody::Policy(_) => None,
         })
         .unwrap_or(0)
@@ -213,6 +227,7 @@ fn starts(path: &[Arc<Entry>], from: usize) -> Vec<usize> {
                 u.origin != Origin::Note && (at == 0 || path[at - 1].kind() != Kind::User)
             }
             EntryBody::Header(_)
+            | EntryBody::Command(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
             | EntryBody::Partial(_)
@@ -220,13 +235,14 @@ fn starts(path: &[Arc<Entry>], from: usize) -> Vec<usize> {
             | EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
             | EntryBody::Policy(_) => false,
         })
         .collect()
 }
 
-/// What the last turn is, by the rule written out: the last entry that is not a header, an answer without calls ending
-/// it. `None` for a path of headers alone.
+/// What the last turn is, by the rule written out: the last entry that is neither a header nor a command the person ran,
+/// an answer without calls ending it. `None` for a path of those alone.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "a test names the one kind that ends a turn and passes over the rest"
@@ -235,7 +251,7 @@ fn kept_by_rule(path: &[Arc<Entry>]) -> Option<Kept> {
     let last = path
         .iter()
         .rev()
-        .find(|entry| entry.kind() != Kind::Header)?;
+        .find(|entry| !matches!(entry.kind(), Kind::Header | Kind::Command))?;
     Some(match &last.body {
         EntryBody::Assistant(a) if a.answer.calls.is_empty() => Kept::Answered,
         _ => Kept::Unfinished,
@@ -268,6 +284,7 @@ fn labels(body: &str) -> Vec<String> {
 fn label_of(entry: &Entry) -> Option<String> {
     match &entry.body {
         EntryBody::User(u) => Some(u.text.clone()),
+        EntryBody::Command(c) => Some(c.command.clone()),
         EntryBody::Assistant(a) => Some(a.answer.text.clone()),
         EntryBody::Tool(_) => {
             let calls = path_call(entry)?;

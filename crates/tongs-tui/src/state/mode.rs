@@ -162,6 +162,16 @@ impl Compose {
         }
     }
 
+    /// The composer once a shell line has been sent from it: a new message with nothing said of a turn before, a command
+    /// not being a message the status rule speaks of. An edit in progress ends here, as it does when any turn begins. A
+    /// line typed in an edit is always a message ([`State::line_of`](super::State)), so the edit's case is not one a
+    /// person can reach; it is named, not dropped by a `..`, so a change to what an edit holds shows at this match.
+    const fn after_shell_line(self) -> Compose {
+        match self {
+            Compose::Message { after: _ } | Compose::Branch(_) => Compose::message(),
+        }
+    }
+
     /// What this leaves under a turn drawn again from the journal: the edit, or a new message with what the rule said
     /// of the turn before gone (a turn drawn again ends it).
     const fn beneath(self) -> Beneath {
@@ -318,8 +328,8 @@ pub(crate) struct Run {
     pub(crate) reasoning: Option<Reasoning>,
     /// Tool calls running: their rows.
     pub(crate) tools: Vec<RunningTool>,
-    /// Messages sent while it runs, in order: each goes when the turn before it ends.
-    pub(crate) queued: Vec<String>,
+    /// What was sent while it runs, in order: each goes when the turn before it ends.
+    pub(crate) queued: Vec<Queued>,
     /// The last request's counts, for the one meter at its end; `None` when that request came without counts.
     pub(crate) usage: Option<Reuse>,
     /// Requests it has reported usage for.
@@ -331,6 +341,50 @@ pub(crate) struct Run {
     pub(crate) answer: String,
     /// Whether it runs now or is a past turn drawn again, and what that leaves for its end.
     pub(crate) source: Source,
+    /// What the run is: a model's turn, or a command the person typed with `!`.
+    pub(crate) work: Work,
+}
+
+/// What a running turn is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Work {
+    /// A model's turn: a message, an edit's branch, a past turn drawn again.
+    Model,
+    /// A command the person typed after a `!`, running now in the work folder. The chat is in this phase until the core
+    /// says how it ended ([`crate::UiEvent::ShellRan`], then `TurnEnded`): a stop (Esc, Ctrl-C) ends the command, and
+    /// what the person sends meanwhile is queued as it is behind a turn.
+    Shell {
+        /// The command line, without the `!`.
+        command: String,
+    },
+    /// A connection to engine `engine` of the config file, made for `/model NAME`; the session moves onto it when it
+    /// is made. The chat is in this phase until the host says how it ended ([`crate::UiEvent::EngineSwitched`] or a
+    /// refusal row, then `TurnEnded`): a stop (Esc, Ctrl-C) cancels the connection, and what the person sends
+    /// meanwhile is queued as it is behind a turn, so it goes to the engine the switch ends on.
+    Switch {
+        /// The engine's name in the config file.
+        engine: String,
+    },
+}
+
+/// What the person sent behind a running turn: a message for the model, or a shell line. Each goes the way it would
+/// have gone had nothing been running, when the turn before it ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Queued {
+    /// A message, as it is to be sent (the escape's slash already dropped).
+    Message(String),
+    /// A shell line's command, without the `!`.
+    Shell(String),
+}
+
+impl Queued {
+    /// What the composer held when it was sent: the message, or the command with its `!`.
+    pub(crate) fn typed(&self) -> String {
+        match self {
+            Queued::Message(text) => text.clone(),
+            Queued::Shell(command) => format!("!{command}"),
+        }
+    }
 }
 
 impl Run {
@@ -350,6 +404,35 @@ impl Run {
             read: None,
             answer: String::new(),
             source,
+            work: Work::Model,
+        }
+    }
+
+    /// A shell line that begins at `now` under `overlay`: a live run whose work is the command.
+    pub(crate) fn shell(now: Mono, overlay: Overlay, command: String) -> Run {
+        Run {
+            work: Work::Shell { command },
+            ..Run::new(
+                now,
+                overlay,
+                Source::Live {
+                    echo: Echo::Settled,
+                },
+            )
+        }
+    }
+
+    /// A switch to engine `engine` that begins at `now` under `overlay`: a live run whose work is the connection.
+    pub(crate) fn switching(now: Mono, overlay: Overlay, engine: String) -> Run {
+        Run {
+            work: Work::Switch { engine },
+            ..Run::new(
+                now,
+                overlay,
+                Source::Live {
+                    echo: Echo::Settled,
+                },
+            )
         }
     }
 
@@ -385,7 +468,7 @@ impl Run {
     /// Which live row carries the ember, `tail` being the streaming message: a running tool's, else the thinking
     /// row, else the tail's cursor, else the status rule's own indicator.
     pub(crate) fn ember(&self, tail: &Stream) -> Ember {
-        if !self.tools.is_empty() {
+        if !self.tools.is_empty() || matches!(self.work, Work::Shell { .. } | Work::Switch { .. }) {
             Ember::Tool
         } else if self.reasoning.is_some() {
             Ember::Thought
@@ -836,7 +919,7 @@ pub(crate) struct Finished {
     pub(crate) since: Mono,
     pub(crate) reasoning: Option<Reasoning>,
     pub(crate) tools: Vec<RunningTool>,
-    pub(crate) queued: Vec<String>,
+    pub(crate) queued: Vec<Queued>,
     pub(crate) usage: Option<Reuse>,
     pub(crate) requests: u32,
     pub(crate) read: Option<MoveRead>,
@@ -925,12 +1008,13 @@ impl Mode {
         }
     }
 
-    /// The person sends `text`. With no turn running it starts one at `now`, as the composer says: a new message, or
-    /// the edit's branch, whose fork rule this UI draws now and whose echo from the core it then owes. While a turn
-    /// runs the text is queued behind it.
-    pub(crate) fn submit(self, text: &str, now: Mono) -> (Mode, Sent) {
-        match self {
-            Mode::Idle { compose, overlay } => {
+    /// The person sends `line`. With no turn running a message starts one at `now`, as the composer says: a new message,
+    /// or the edit's branch, whose fork rule this UI draws now and whose echo from the core it then owes; a shell line
+    /// starts a run whose work is the command (an edit in progress ends, as it does when any turn begins). While a turn
+    /// runs the line is queued behind it.
+    pub(crate) fn submit(self, line: Queued, now: Mono) -> (Mode, Sent) {
+        match (self, line) {
+            (Mode::Idle { compose, overlay }, Queued::Message(_)) => {
                 let echo = match compose {
                     Compose::Message { .. } => Echo::Settled,
                     Compose::Branch(editing) => Echo::Owed {
@@ -940,10 +1024,29 @@ impl Mode {
                 let run = Run::new(now, overlay, Source::Live { echo });
                 (Mode::Running(Box::new(run)), Sent::Started(compose))
             }
-            Mode::Running(mut run) => {
-                run.queued.push(text.to_owned());
+            (Mode::Idle { compose, overlay }, Queued::Shell(command)) => {
+                let run = Run::shell(now, overlay, command);
+                (
+                    Mode::Running(Box::new(run)),
+                    Sent::Started(compose.after_shell_line()),
+                )
+            }
+            (Mode::Running(mut run), line) => {
+                run.queued.push(line);
                 (Mode::Running(run), Sent::Queued)
             }
+        }
+    }
+
+    /// `/model NAME` with nothing running: the chat enters the phase of the switch to `engine` at `now`, and the answer is
+    /// that it did. A mode that runs a turn is not changed (the command is refused before this, and the answer is no).
+    pub(crate) fn switch(self, engine: String, now: Mono) -> (Mode, bool) {
+        match self {
+            Mode::Idle { overlay, .. } => {
+                let run = Run::switching(now, overlay, engine);
+                (Mode::Running(Box::new(run)), true)
+            }
+            running @ Mode::Running(_) => (running, false),
         }
     }
 
@@ -1124,6 +1227,7 @@ impl Mode {
                     read,
                     answer,
                     source,
+                    work: _,
                 } = *run;
                 let wanted = match &activity {
                     Activity::Free {
@@ -1438,7 +1542,8 @@ mod tests {
 
     #[test]
     fn a_send_starts_a_turn_owing_an_edit_s_echo_and_a_send_while_one_runs_is_queued() {
-        let (mode, sent) = Mode::branch(editing()).submit("again", Mono(3));
+        let (mode, sent) =
+            Mode::branch(editing()).submit(Queued::Message("again".to_owned()), Mono(3));
         assert_eq!(
             sent,
             Sent::Started(Compose::Branch(editing())),
@@ -1448,12 +1553,44 @@ mod tests {
             matches!(&mode, Mode::Running(run) if run.source == Source::Live { echo: Echo::Owed { from_turn: 1 } } && run.since == Mono(3)),
             "the turn owes the fork rule's echo: {mode:?}"
         );
-        let (mode, sent) = mode.submit("then this", Mono(4));
+        let (mode, sent) = mode.submit(Queued::Message("then this".to_owned()), Mono(4));
         assert_eq!(sent, Sent::Queued, "a turn runs");
         assert!(
-            matches!(&mode, Mode::Running(run) if run.queued == ["then this"]),
+            matches!(&mode, Mode::Running(run) if run.queued == [Queued::Message("then this".to_owned())]),
             "the text waits behind it: {mode:?}"
         );
+    }
+
+    #[test]
+    fn a_shell_line_sent_from_either_composer_leaves_a_new_message_with_nothing_said_of_a_turn_before()
+     {
+        // 2026-12-11 (tongs105, review finding): the arm that starts a command named no composer and dropped it with a
+        // `..`; each composer is a named case now. An edit's composer cannot hold a shell line (its text is a message), so
+        // this is the mode's own answer, pinned.
+        for compose in [
+            Compose::message(),
+            Compose::Message {
+                after: After::Done {
+                    took: Said::FASTEST,
+                },
+            },
+            Compose::Branch(editing()),
+        ] {
+            let (mode, sent) = Mode::Idle {
+                compose,
+                overlay: Overlay::Closed,
+            }
+            .submit(Queued::Shell("ls".to_owned()), Mono(5));
+            assert_eq!(
+                sent,
+                Sent::Started(Compose::message()),
+                "{compose:?}: the composer after a command"
+            );
+            assert!(
+                matches!(&mode, Mode::Running(run) if run.since == Mono(5)),
+                "{compose:?}: a run whose work is the command starts: {mode:?}"
+            );
+        }
     }
 
     #[test]

@@ -66,6 +66,8 @@ are never on a path, so no branch reaches one.
 | `header` | path | system text; tool specs and render settings as the bytes sent; the wire profile; `why`; for `why: compaction` the summary, `tail_start`, the instruction sent and that request's usage (§8); on the session's first header, the work `folder` it was started in |
 | `user` | path | text parts; `origin`: typed, attachment, note |
 | `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; floor and verdict |
+| `command` | path | a command a person ran themselves with `!` in the chat: the line, how it ended (`exited` with a code, `signaled`, `timed_out`, `cancelled`) and the output as the `shell` tool bounded it; the next request carries it as a user-side note before the prompt, the output enclosed between two lines the note owns (it is no call and no `tool` entry) |
+| `engine` | side | the engine the session runs on from here: its name in the config file (or `addressed` for a chat started with an address alone) and its `EngineId`; written by `/model NAME` and before the first request a chat sends in a session whose last entry says another engine; the last one in journal order is where the session was left, and the requests after it go to that engine (the header's wire profile is not changed) |
 | `tool` | path | a call id and one of: output and exit status; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
 | `partial` | off-path | a cancelled or cut answer: the request digest, what arrived, why it ended |
 | `refused` | off-path | an answer tongs could not use (an unreadable call), with the engine's error as sent |
@@ -110,7 +112,7 @@ session's folder.
   whose parent is the active head's entry advances the active head to itself; nothing else moves a head. A session
   starts with `main` active at its first `header`. There is no separate heads file.
 - **Writes.** An entry is one `append` of one line. Synced: every `started`, before its call runs; the `tool` entry of
-  an effectful call; every `head` and `policy`; a run's last entry, however the run ends. Other appends are written
+  an effectful call; every `head`, `policy`, `command` and `engine`; a run's last entry, however the run ends. Other appends are written
   and become durable at the next sync, which also makes every line before it durable: an `assistant` entry is durable
   by the `started` of its first effectful call, so no effect happens before the journal durably says what was asked
   and that it began. One sync a text turn, two more for each effectful call [d: from this list; the counts are pinned
@@ -135,9 +137,11 @@ entry from the root. `header` entries add no message, so a break other than comp
 `settings`, `wire`) sends the whole history again under the new header; only compaction leaves history out, and the
 journal keeps it.
 
-- **Consecutive user-role renders merge** (D12): a summary and a kept tail's first user entry, a context note, a prompt
-  after a cut first turn become one user message whose `content` is their texts joined by a blank line. A template that
-  wants roles to alternate gets them (`bloomery: crates/serve/src/fork.rs:595-597`).
+- **Consecutive user-role renders merge** (D12): a summary and a kept tail's first user entry, a context note, a
+  command's note (the `command` entry of a line a person ran with `!`, §3.1), a prompt after a cut first turn become one
+  user message whose `content` is their texts joined by a blank line, in path order, up to the next assistant or `tool`
+  entry: several commands in a row and the prompt after them are one message. A template that wants roles to alternate
+  gets them (`bloomery: crates/serve/src/fork.rs:595-597`).
 - **Message bytes**: compact JSON, keys in this order: `role`; `content` (a string, `null` for an assistant turn of
   calls with no text); `reasoning_content` (when non-empty); `tool_calls` (when non-empty: `id`, `type`, `function`
   {`name`, `arguments`}); `tool_call_id`. A message's bytes are made once, when the entry that closes it is written,

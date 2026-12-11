@@ -6,10 +6,11 @@
 use tongs_core::digest::PrefixDigest;
 use tongs_core::engine::{Answer, Call, CallId, EngineId, ModelName, ServerError, ToolName};
 use tongs_core::entry::{
-    ApproverKind, AssistantEntry, Capability, Compaction, Ended, Entry, EntryBody, EnvName,
-    ErrorName, FactEntry, FactSource, Folder, FolderPath, FormatError, HeadEntry, HeadName,
-    HeaderEntry, Kind, Origin, PartialEntry, PolicyEntry, PolicyEvent, RefusedEntry, Sent,
-    StartedEntry, ToolEntry, ToolResult, UserEntry, Why,
+    ApproverKind, AssistantEntry, Capability, CommandEnd, CommandEntry, Compaction, Ended,
+    EngineEntry, EngineName, Entry, EntryBody, EnvName, ErrorName, FactEntry, FactSource, Folder,
+    FolderPath, FormatError, HeadEntry, HeadName, HeaderEntry, Kind, Origin, PartialEntry,
+    PolicyEntry, PolicyEvent, RefusedEntry, Sent, StartedEntry, ToolEntry, ToolResult, UserEntry,
+    Why,
 };
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage, Verdict};
@@ -73,6 +74,15 @@ fn tool(result: ToolResult) -> EntryBody {
 }
 
 /// Every kind, and every shape of the enums inside one, with its line as format v1 writes it.
+/// A `command` entry that ran `make test`.
+fn command(ended: CommandEnd, output: &str) -> EntryBody {
+    EntryBody::Command(CommandEntry {
+        command: "make test".into(),
+        ended,
+        output: output.into(),
+    })
+}
+
 fn goldens() -> Vec<(Entry, &'static str)> {
     [
         header_goldens(),
@@ -213,6 +223,31 @@ fn turn_goldens() -> Vec<(Entry, &'static str)> {
             entry(4, Some(3), tool(ToolResult::NotRun)),
             r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"tool","call":"c1","result":"not_run"}"#,
         ),
+        (
+            entry(4, Some(3), command(CommandEnd::Exited { code: 3 }, "out\n")),
+            r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"command","command":"make test","ended":{"exited":{"code":3}},"output":"out\n"}"#,
+        ),
+        (
+            entry(4, Some(3), command(CommandEnd::Signaled { signal: 9 }, "")),
+            r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"command","command":"make test","ended":{"signaled":{"signal":9}},"output":""}"#,
+        ),
+        (
+            entry(
+                4,
+                Some(3),
+                command(
+                    CommandEnd::TimedOut {
+                        after: Millis::new(2000),
+                    },
+                    "slow\n",
+                ),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"command","command":"make test","ended":{"timed_out":{"after":2000}},"output":"slow\n"}"#,
+        ),
+        (
+            entry(4, Some(3), command(CommandEnd::Cancelled, "half")),
+            r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"command","command":"make test","ended":"cancelled","output":"half"}"#,
+        ),
     ]
 }
 
@@ -322,6 +357,31 @@ fn side_goldens() -> Vec<(Entry, &'static str)> {
                 }),
             ),
             r#"{"v":1,"id":"00000000000000000000000000000007","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"fact","engine":{"backend":"bloomery-cuda","served_model":"qwen","fingerprint":"unknown"},"capability":"render_probe","value":true,"source":{"probed":{"requests":4,"server_version":"0.4.6"}}}"#,
+        ),
+        // 2026-12-11 (tongs105): the entry's name is an enum (`named` with the config's name, or `addressed` for a chat
+        // started with an address alone), not a string that can be empty. The first form of this entry (`"name":"fast"`)
+        // was never released and is not read.
+        (
+            entry(
+                7,
+                Some(3),
+                EntryBody::Engine(EngineEntry {
+                    name: EngineName::Named("fast".into()),
+                    engine: engine(),
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000007","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"engine","name":{"named":"fast"},"engine":{"backend":"bloomery-cuda","served_model":"qwen","fingerprint":"unknown"}}"#,
+        ),
+        (
+            entry(
+                7,
+                Some(3),
+                EntryBody::Engine(EngineEntry {
+                    name: EngineName::Addressed,
+                    engine: engine(),
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000007","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"engine","name":"addressed","engine":{"backend":"bloomery-cuda","served_model":"qwen","fingerprint":"unknown"}}"#,
         ),
         (
             entry(

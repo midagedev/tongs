@@ -281,6 +281,29 @@ pub enum ToolOutcome {
     NotRun,
 }
 
+/// How a command the person ran (`!cmd`) ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "end", rename_all = "snake_case")]
+pub enum ShellEnd {
+    /// It exited with this code.
+    Exited {
+        /// The exit code (non-zero is a failure).
+        code: i32,
+    },
+    /// A signal ended it.
+    Signaled {
+        /// The signal's number.
+        signal: i32,
+    },
+    /// The timeout passed and the command was ended.
+    TimedOut {
+        /// The timeout that applied, in milliseconds.
+        after_ms: u64,
+    },
+    /// The person stopped it.
+    Cancelled,
+}
+
 /// What moved the conversation before a run, in the word the row under the run's meter names it by. The word comes
 /// from what a journal keeps, so a replayed turn names its move as the live one did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,8 +333,6 @@ pub struct TreeSnapshot {
 pub struct Engine {
     /// Its name, as the file spells it.
     pub name: String,
-    /// The command that starts a new chat on it, as it is typed: the host writes it, so its quoting is the host's.
-    pub start: String,
 }
 
 /// How one MCP server stands, as `/mcp` words it. Each variant owns what exists in that state.
@@ -446,8 +467,7 @@ pub enum UiEvent {
         /// What the opening picture's tongs hold: the engine's state for a reopened session, nothing for a new one.
         held: Held,
     },
-    /// The engines the config file names, for `/model` to list when there are several and to say how a chat is started
-    /// on one. Sent once, before the first session opens; it draws nothing and an engine of the file is the same
+    /// The engines the config file names, for `/model` to list when there are several and for `/model NAME` to know. Sent once, before the first session opens; it draws nothing and an engine of the file is the same
     /// whatever session is open. Absent from a log made before the command existed.
     Engines {
         /// The engines of the config file, by name.
@@ -564,6 +584,28 @@ pub enum UiEvent {
         /// How long it ran, when the core measured it; the UI's own clock (80 ms ticks) is used otherwise and shows no
         /// time under a second.
         took_ms: Option<u64>,
+    },
+    /// A command the person ran with `!` ended (or, restored from a journal, ran in the past): the transcript gets its
+    /// rows. A live one is followed by `TurnEnded { stop: Done }`; a restored one stands alone.
+    ShellRan {
+        /// The command line, without the `!`.
+        command: String,
+        /// How it ended.
+        end: ShellEnd,
+        /// What it wrote, as the model reads it (bounded by the core); empty when it wrote nothing.
+        output: String,
+    },
+    /// The chat moved the session onto engine `name` of the config file (`/model NAME`): the model and engine in the
+    /// status and in `/model` are these from now on, and the transcript says so in one row. A live one is followed by
+    /// `TurnEnded { stop: Done }`, which ends the phase of the switch; a switch that failed is a refusal row instead and
+    /// leaves the engine in use as it was.
+    EngineSwitched {
+        /// The engine's name in the config file.
+        name: String,
+        /// The served model (`qwen3.8-27b`).
+        model: String,
+        /// The engine, by its kind (`bloomery`, `llama-server`).
+        engine: String,
     },
     /// A tool call needs a person's decision.
     ApprovalRequested {

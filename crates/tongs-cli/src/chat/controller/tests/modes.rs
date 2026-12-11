@@ -222,6 +222,8 @@ fn land_records(rig: &mut Rig, result: impl Fn() -> Result<(), SessionError>) ->
                 Action::RecordMode { mode, .. } => Some(*mode),
                 Action::Prompt { .. }
                 | Action::Resume { .. }
+                | Action::Shell { .. }
+                | Action::Connect { .. }
                 | Action::Compact { .. }
                 | Action::Branch { .. }
                 | Action::Switch { .. }
@@ -410,6 +412,8 @@ fn record_in(actions: &[Action]) -> Option<(ApprovalMode, CancellationToken)> {
         Action::RecordMode { mode, leave } => Some((*mode, leave.clone())),
         Action::Prompt { .. }
         | Action::Resume { .. }
+        | Action::Shell { .. }
+        | Action::Connect { .. }
         | Action::Compact { .. }
         | Action::Branch { .. }
         | Action::Switch { .. }
@@ -699,4 +703,289 @@ fn a_tree_read_that_was_only_owed_to_the_run_does_not_stop_the_record_a_quitting
         !text.contains("mode_not_recorded"),
         "it was written, so nothing is said:\n{text}"
     );
+}
+
+mod yours {
+    //! What the person asks for themselves, a `!` line and `/model NAME`, beside the permission mode: no mode judges
+    //! either, neither changes the mode, and a switch of the mode made while one is out is written when it ends (and,
+    //! when the chat is quit behind it, before the chat ends) exactly as it is behind a run.
+
+    use tongs_core::entry::{CommandEnd, CommandEntry};
+
+    use super::*;
+    use crate::chat::context::Context;
+    use crate::chat::engines::{Connected, Moved};
+
+    /// A rig on a session whose chat holds a seat in `mode` (all permitted, so every mode can be asked for), told the
+    /// engines `fast` (the one it is on) and `zai`.
+    fn engaged(mode: ApprovalMode) -> (Rig, Arc<ModeSeat>) {
+        let seat = Arc::new(ModeSeat::new(AllPermit::Granted));
+        assert!(seat.set(mode).is_ok(), "{mode:?} is a mode the seat takes");
+        let mut rig = opened_on(&seat, Recorded::Never);
+        rig.chat.engines(
+            vec!["fast".to_owned(), "zai".to_owned()],
+            Some("fast".to_owned()),
+        );
+        (rig, seat)
+    }
+
+    fn entry(ended: CommandEnd) -> CommandEntry {
+        CommandEntry {
+            command: "ls".to_owned(),
+            ended,
+            output: "a.txt\n".to_owned(),
+        }
+    }
+
+    fn moved() -> Connected {
+        Connected::Moved(Moved {
+            name: "zai".to_owned(),
+            engine: EngineId {
+                backend: "llama-server".into(),
+                served_model: ModelName::new("glm-4.6"),
+                fingerprint: "unknown".into(),
+            },
+            served_by: "api.z.ai".to_owned(),
+            context: Context::Unknown,
+        })
+    }
+
+    /// `!ls` typed and sent: the command's token, once the runtime has taken the action.
+    fn started_shell(rig: &mut Rig) -> CancellationToken {
+        rig.typed("!ls");
+        rig.key(Key::plain(KeyCode::Enter));
+        drop(rig.prompts());
+        assert_eq!(rig.shells.len(), 1, "the line is asked of the runtime");
+        rig.shells.remove(0).1
+    }
+
+    /// `/model zai` typed and sent: the connection's token, once the runtime has taken the action.
+    fn started_connect(rig: &mut Rig) -> CancellationToken {
+        rig.typed("/model zai");
+        rig.key(Key::plain(KeyCode::Enter));
+        drop(rig.prompts());
+        assert_eq!(rig.connects.len(), 1, "the move is asked of the runtime");
+        rig.connects.remove(0).1
+    }
+
+    fn shell_returned(rig: &mut Rig, stopped: bool) {
+        let ended = if stopped {
+            CommandEnd::Cancelled
+        } else {
+            CommandEnd::Exited { code: 0 }
+        };
+        rig.chat.shell_done(Finish::Returned(Ok(entry(ended))));
+    }
+
+    fn connect_returned(rig: &mut Rig, stopped: bool) {
+        let connected = if stopped { Connected::Stopped } else { moved() };
+        rig.chat.connected(Finish::Returned(connected));
+    }
+
+    /// How a job the person asked for starts (its token, once the runtime has taken the action).
+    type Starts = fn(&mut Rig) -> CancellationToken;
+    /// How it returns (`true`: stopped).
+    type Returns = fn(&mut Rig, bool);
+
+    /// The two kinds of what the person asks for: its words, how it starts and how it returns.
+    const KINDS: [(&str, Starts, Returns); 2] = [
+        ("a shell line", started_shell, shell_returned),
+        (
+            "a move to another engine",
+            started_connect,
+            connect_returned,
+        ),
+    ];
+
+    #[test]
+    fn a_shell_line_and_a_move_start_in_every_mode_and_no_mode_refuses_or_changes_either() {
+        for mode in [
+            ApprovalMode::Ask,
+            ApprovalMode::Edits,
+            ApprovalMode::Plan,
+            ApprovalMode::All,
+        ] {
+            let (mut rig, seat) = engaged(mode);
+            started_shell(&mut rig);
+            shell_returned(&mut rig, false);
+            let text = rig.draw();
+            assert!(
+                text.contains("exit 0") && text.contains("a.txt"),
+                "{mode:?}: the command ran and its output is on screen:\n{text}"
+            );
+            assert_eq!(
+                seat.get(),
+                mode,
+                "{mode:?}: a command leaves the mode as it was"
+            );
+            started_connect(&mut rig);
+            connect_returned(&mut rig, false);
+            let text = rig.draw();
+            assert!(
+                text.contains("now on zai"),
+                "{mode:?}: the move happened:\n{text}"
+            );
+            assert_eq!(
+                seat.get(),
+                mode,
+                "{mode:?}: a move leaves the mode as it was"
+            );
+            for refused in ["plan_mode", "protected", "denied_by_rule", "refused"] {
+                assert!(
+                    !text.contains(refused),
+                    "{mode:?}: nothing of the mode answers them ({refused}):\n{text}"
+                );
+            }
+            let actions = rig.chat.actions();
+            assert!(
+                record_in(&actions).is_none(),
+                "{mode:?}: neither writes a mode record, as the mode did not change: {actions:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mode_switched_while_a_shell_line_or_a_move_is_out_is_written_when_it_ends_and_never_beside_it()
+     {
+        for (what, start, end) in KINDS {
+            let (mut rig, seat) = engaged(ApprovalMode::Ask);
+            start(&mut rig);
+            rig.key(shift_tab());
+            assert_eq!(
+                seat.get(),
+                ApprovalMode::Edits,
+                "{what}: the switch applies at once"
+            );
+            let actions = rig.chat.actions();
+            assert!(
+                record_in(&actions).is_none(),
+                "{what} holds the session, so nothing is written under it: {actions:?}"
+            );
+            end(&mut rig, false);
+            assert_eq!(
+                land_records(&mut rig, || Ok(())),
+                [ApprovalMode::Edits],
+                "{what}: its end settles the debt, once"
+            );
+        }
+    }
+
+    #[test]
+    fn a_switch_owed_while_a_shell_line_or_a_move_is_out_is_written_before_the_chat_ends_when_it_is_quit_behind()
+     {
+        for (what, start, end) in KINDS {
+            let (mut rig, seat) = engaged(ApprovalMode::Ask);
+            let token = start(&mut rig);
+            rig.key(shift_tab());
+            assert!(
+                record_in(&rig.chat.actions()).is_none(),
+                "{what}: the record is owed"
+            );
+            rig.signal(Exit::Terminated);
+            assert!(token.is_cancelled(), "{what}: the quit fires its token");
+            assert_eq!(rig.chat.ending(), None, "{what}: the chat waits for it");
+            end(&mut rig, true);
+            assert_eq!(
+                rig.chat.ending(),
+                None,
+                "{what} has returned, and the chat waits for the record of the switch"
+            );
+            let (mode, leave) = record_in(&rig.chat.actions())
+                .unwrap_or_else(|| panic!("{what}: its end asks for the record"));
+            assert_eq!(mode, ApprovalMode::Edits, "{what}: the mode in force");
+            assert!(
+                leave.is_cancelled(),
+                "{what}: behind a quit the record has the grace a move has"
+            );
+            rig.chat.move_done(Ok(()));
+            assert_eq!(
+                rig.chat.ending(),
+                Some(Exit::Terminated),
+                "{what}: then the chat ends with the exit it was asked to"
+            );
+            assert_eq!(seat.get(), ApprovalMode::Edits);
+            let text = rig.draw();
+            assert!(
+                !text.contains("mode_not_recorded"),
+                "{what}: it was written, so nothing is said:\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_a_chat_quit_behind_a_shell_line_or_a_move_asked_for_and_the_journal_refused_is_said_by_name()
+     {
+        for (what, start, end) in KINDS {
+            let (mut rig, _seat) = engaged(ApprovalMode::Ask);
+            start(&mut rig);
+            rig.key(shift_tab());
+            rig.signal(Exit::Terminated);
+            end(&mut rig, true);
+            drop(rig.chat.actions());
+            rig.chat.move_done(journal_refuses());
+            assert_eq!(
+                rig.chat.ending(),
+                Some(Exit::Terminated),
+                "{what}: it ends all the same"
+            );
+            let text = rig.draw();
+            assert!(
+                text.contains("mode_not_recorded"),
+                "{what}: the switch that is not in the journal is said by name:\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_quit_before_the_runtime_took_a_shell_line_or_a_move_withdraws_it_and_writes_the_switch_owed()
+     {
+        for (what, line) in [("a shell line", "!ls"), ("a move", "/model zai")] {
+            let (mut rig, seat) = engaged(ApprovalMode::Ask);
+            rig.typed(line);
+            rig.key(Key::plain(KeyCode::Enter));
+            // The runtime has not drained the actions: nothing was started, so the switch is not owed behind anything
+            // but the job's own withdrawal.
+            rig.key(shift_tab());
+            assert_eq!(seat.get(), ApprovalMode::Edits, "{what}");
+            rig.signal(Exit::Terminated);
+            let actions = rig.chat.actions();
+            assert!(
+                !actions
+                    .iter()
+                    .any(|action| matches!(action, Action::Shell { .. } | Action::Connect { .. })),
+                "{what}: withdrawn, never started: {actions:?}"
+            );
+            assert_eq!(
+                record_in(&actions).map(|(mode, _)| mode),
+                Some(ApprovalMode::Edits),
+                "{what}: the switch is written before the chat ends: {actions:?}"
+            );
+            assert_eq!(rig.chat.ending(), None, "{what}: behind the record");
+            rig.chat.move_done(Ok(()));
+            assert_eq!(rig.chat.ending(), Some(Exit::Terminated), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_queued_shell_line_runs_in_whatever_mode_the_chat_is_in_when_its_turn_comes() {
+        let (mut rig, seat) = engaged(ApprovalMode::Ask);
+        drop(rig.send("go"));
+        rig.typed("!ls");
+        rig.key(Key::plain(KeyCode::Enter));
+        rig.key(shift_tab());
+        rig.key(shift_tab());
+        assert_eq!(
+            seat.get(),
+            ApprovalMode::Plan,
+            "the mode changed while the line waited"
+        );
+        rig.end(Stop::EndTurn);
+        drop(rig.prompts());
+        assert_eq!(
+            rig.shells.len(),
+            1,
+            "the line goes when the turn has ended, plan mode or not"
+        );
+        assert_eq!(rig.shells[0].0, "ls");
+    }
 }

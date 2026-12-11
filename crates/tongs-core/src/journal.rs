@@ -215,10 +215,14 @@ impl std::fmt::Debug for Journal {
     }
 }
 
-/// The durability a kind always gets, whatever the caller asked (design §3.3: every `started`, `head` and `policy`).
+/// The durability a kind always gets, whatever the caller asked (design §3.3: every `started`, `head` and `policy`; a
+/// `command`, whose effect has happened already and is not a run's, so no run's last sync follows it; an `engine`, which
+/// is no run's either and which a reopened session reads to know where it was left).
 const fn floor(kind: Kind) -> Durability {
     match kind {
-        Kind::Started | Kind::Head | Kind::Policy => Durability::Synced,
+        Kind::Started | Kind::Head | Kind::Policy | Kind::Command | Kind::Engine => {
+            Durability::Synced
+        }
         Kind::Header
         | Kind::User
         | Kind::Assistant

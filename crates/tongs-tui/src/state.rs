@@ -30,8 +30,8 @@ use crate::composer::{
 };
 use crate::esc::Keys;
 use crate::event::{
-    Edited, Engine, Held, KeptTurn, Mono, NodeId, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent,
-    UiVerdict,
+    Edited, Engine, Held, KeptTurn, Mono, NodeId, ShellEnd, Stop, Tokens, ToolOutcome,
+    TreeSnapshot, UiEvent, UiVerdict,
 };
 use crate::mention::{Arrival, Files, Mention};
 use crate::meter::meter_rows;
@@ -39,8 +39,9 @@ use crate::msg::{Effect, Key, KeyCode, Msg, Notice};
 use crate::permission::{ModeShown, cycles_mode};
 use crate::sessions::SessionsModel;
 use crate::settle::{Settle, Settling};
+use crate::shell::shell_rows;
 use crate::slash;
-use crate::slash::rows::mcp_rows;
+use crate::slash::rows::{engine_rows, mcp_rows};
 use crate::status::{Motion, TICK_MS};
 use crate::stream::{Layout, Stream};
 use crate::style::{Depth, Palette, Theme};
@@ -48,7 +49,8 @@ use crate::text::Line;
 use crate::tree::TreeModel;
 use crate::view::{needed, plan};
 pub(crate) use mode::{
-    Activity, After, Compose, Editing, Ember, Mode, Overlay, Reasoning, Run, RunningTool, Stage,
+    Activity, After, Compose, Editing, Ember, Mode, Overlay, Queued, Reasoning, Run, RunningTool,
+    Stage, Work,
 };
 use mode::{Asked, Ending, Finished, Keyed, Opened, Rule, Sent, Wanted};
 
@@ -729,6 +731,38 @@ impl State {
         self.push_cards([line]);
     }
 
+    /// The config file's engines, and the one the chat is on, as the host told them.
+    fn engines_told(&mut self, engines: Vec<Engine>, chosen: Option<String>) {
+        self.engines = engines;
+        self.chosen = chosen;
+    }
+
+    /// The session moved onto engine `name`: the status and `/model` name its model and engine from now on, and one row
+    /// in the transcript says so.
+    fn engine_switched(&mut self, name: String, model: String, engine: String) {
+        let rows = engine_rows("now on", &name, &model, &engine, self.cols, self.palette);
+        self.model = Some(model);
+        self.engine = Some(engine);
+        self.chosen = Some(name);
+        self.put_notice(rows);
+    }
+
+    /// A command the person ran with `!` ended, or one of a journal is drawn: its rows, final, in the transcript. The time
+    /// on its ending is the UI's own clock when the run on screen is that command's, and none for a past one.
+    fn shell_ran(&mut self, command: &str, end: ShellEnd, output: &str) {
+        let took = match self.mode.run() {
+            Some(run) if matches!(run.work, Work::Shell { .. }) => {
+                Took::Clock(self.now.since(run.since))
+            }
+            Some(_) | None => Took::None,
+        };
+        let rows = shell_rows(command, end, output, took, self.cols, self.palette);
+        self.card_follows();
+        self.push_lines(rows);
+        self.push_lines([Line::new()]);
+        self.last = Last::Spaced;
+    }
+
     /// A refusal ends the turn: the transcript gets it in its grammar, wrapped, where the person is already looking.
     /// Messages queued behind the turn go back to the composer, never sent into a refusal. With no turn running it is
     /// only the rows: an edit in progress and an open overlay stay.
@@ -778,21 +812,34 @@ impl State {
 
     /// Messages queued behind a run that did not end on its own go back to the composer, in order, before any draft.
     /// They go back as messages ([`State::put_message_back`]): a queued `/new` was sent as `//new` and comes back so.
-    fn return_queue(&mut self, queued: &[String]) {
-        if queued.is_empty() {
+    fn return_queue(&mut self, queued: &[Queued]) {
+        let Some(first) = queued.first() else {
             return;
-        }
+        };
         // A search that is open ends first, as Esc ends it: the draft is what the composer held before the search, not the
         // match the search shows, and the queue goes back in front of that draft.
         self.composer.end_search();
-        let mut text = queued.join("\n");
+        let mut text = queued
+            .iter()
+            .map(Queued::typed)
+            .collect::<Vec<_>>()
+            .join("\n");
         // The draft is taken as text, not as a sent line: it was never sent, so the history does not get it.
         if let Some(draft) = self.composer.submission().map(str::to_owned) {
             self.composer.clear();
             text.push('\n');
             text.push_str(&draft);
         }
-        self.put_message_back(&text);
+        self.put_queued_back(first, &text);
+    }
+
+    /// Writes queued text back into the composer: `text` starts with `first`'s line. A message goes back as a message
+    /// ([`State::put_message_back`]); a shell line goes back as it was typed, so Enter runs it again as itself.
+    fn put_queued_back(&mut self, first: &Queued, text: &str) {
+        match first {
+            Queued::Message(_) => self.put_message_back(text),
+            Queued::Shell(_) => self.composer.insert(text),
+        }
     }
 
     /// Writes `message`, a text that was sent or queued, into the composer so that Enter sends it as itself again
@@ -879,7 +926,7 @@ impl State {
             | (Stop::Done | Stop::Cut { .. }, Wanted::Stop) => self.return_queue(&queued),
             // The first queued message goes as if the person pressed Enter, and the rest wait behind its turn.
             (Stop::Done | Stop::Cut { .. }, Wanted::Answer) => {
-                effects.extend(queued.iter().filter_map(|text| self.send(text)));
+                effects.extend(queued.iter().filter_map(|line| self.send_queued(line)));
             }
         }
         effects
@@ -1026,6 +1073,21 @@ impl State {
         self.push_spaced(lines);
     }
 
+    /// A session opened: its model and engine are the status line's from now on, and what belonged to the one it replaces
+    /// goes before its opening is drawn.
+    fn session_opened(&mut self, model: &str, engine: &str, folder: &str, held: Held) {
+        self.model = Some(model.to_owned());
+        self.engine = Some(engine.to_owned());
+        // Another session opens in place of this one (a saved one, or a new one with no card after it): what
+        // belonged to this one goes before the opened one's transcript is drawn, so nothing sent meanwhile goes
+        // as a branch of a turn the opened session does not have, no key reaches a tree that is not its own (a
+        // tree overlay up stays up, empty, until the opened session's tree is read), and the gauge, the title
+        // and the last answer are not the last session's.
+        self.forget_session();
+        self.last_answer.clear();
+        self.open(model, engine, folder, held);
+    }
+
     /// Writes the session's opening: the drawing, or on a narrow terminal the one-row header. It does not move, so
     /// it is final at once.
     fn open(&mut self, model: &str, engine: &str, folder: &str, held: Held) {
@@ -1078,18 +1140,7 @@ impl State {
                 engine,
                 folder,
                 held,
-            } => {
-                self.model = Some(model.clone());
-                self.engine = Some(engine.clone());
-                // Another session opens in place of this one (a saved one, or a new one with no card after it): what
-                // belonged to this one goes before the opened one's transcript is drawn, so nothing sent meanwhile goes
-                // as a branch of a turn the opened session does not have, no key reaches a tree that is not its own (a
-                // tree overlay up stays up, empty, until the opened session's tree is read), and the gauge, the title
-                // and the last answer are not the last session's.
-                self.forget_session();
-                self.last_answer.clear();
-                self.open(&model, &engine, &folder, held);
-            }
+            } => self.session_opened(&model, &engine, &folder, held),
             UiEvent::McpListed { listing } => {
                 let rows = mcp_rows(&listing, self.cols, self.palette);
                 self.put_notice(rows);
@@ -1128,6 +1179,11 @@ impl State {
                 outcome,
                 took_ms,
             } => self.tool_finished(id, outcome, took_ms),
+            UiEvent::ShellRan {
+                command,
+                end,
+                output,
+            } => self.shell_ran(&command, end, &output),
             UiEvent::ApprovalRequested {
                 id,
                 tool,
@@ -1164,10 +1220,12 @@ impl State {
                 reread,
                 quoted,
             }),
-            UiEvent::Engines { engines, chosen } => {
-                self.engines = engines;
-                self.chosen = chosen;
-            }
+            UiEvent::Engines { engines, chosen } => self.engines_told(engines, chosen),
+            UiEvent::EngineSwitched {
+                name,
+                model,
+                engine,
+            } => self.engine_switched(name, model, engine),
             UiEvent::ModeIs { mode } => self.shown_mode = ModeShown::Is(mode),
             UiEvent::Context { used, window } => self.context = Some((used, window)),
             UiEvent::ContextUnknown => self.forget_context(),
@@ -1202,10 +1260,20 @@ impl State {
     /// running, echoed into the transcript with the turn it starts, as a message or as an edit's branch of an earlier
     /// turn, and what to send said.
     fn send(&mut self, text: &str) -> Option<Effect> {
-        let (mode, sent) = mem::take(&mut self.mode).submit(text, self.now);
-        let effect = match sent {
-            Sent::Queued => None,
-            Sent::Started(compose) => Some(self.started(text, compose)),
+        self.send_queued(&Queued::Message(text.to_owned()))
+    }
+
+    /// Sends what the person sent as the mode says: a message as [`State::send`] does; a shell line queued behind a
+    /// running turn like a message, or, with nothing running, a run whose work is the command, and what to run said.
+    /// Its rows come when it ends ([`UiEvent::ShellRan`]), with its line, so none is drawn for the start.
+    pub(super) fn send_queued(&mut self, line: &Queued) -> Option<Effect> {
+        let (mode, sent) = mem::take(&mut self.mode).submit(line.clone(), self.now);
+        let effect = match (sent, line) {
+            (Sent::Queued, _) => None,
+            (Sent::Started(compose), Queued::Message(text)) => Some(self.started(text, compose)),
+            (Sent::Started(_), Queued::Shell(command)) => Some(Effect::Shell {
+                command: command.clone(),
+            }),
         };
         self.mode = mode;
         effect
@@ -1377,8 +1445,8 @@ impl State {
                     Mode::Running(run) => run.queued.pop(),
                     Mode::Idle { .. } => None,
                 };
-                if let Some(text) = taken {
-                    self.put_message_back(&text);
+                if let Some(line) = taken {
+                    self.put_queued_back(&line, &line.typed());
                     return Vec::new();
                 }
             }
@@ -1628,8 +1696,10 @@ mod tests {
     use crate::view::view;
 
     /// The messages queued behind the running turn.
-    fn queued(s: &State) -> &[String] {
-        s.mode.run().map_or(&[], |run| run.queued.as_slice())
+    fn queued(s: &State) -> Vec<String> {
+        s.mode.run().map_or_else(Vec::new, |run| {
+            run.queued.iter().map(Queued::typed).collect()
+        })
     }
 
     /// The edit in progress.

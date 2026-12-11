@@ -179,11 +179,18 @@ async fn a_tree_read_that_has_not_run_holds_no_lock_on_the_session_it_was_read_f
     let id = made.id();
     let unfinished = tree_read(&made, None, true, true).expect("a session with no run on is read");
     drop(made);
-    let (again, _replay, _held) = open(&harness, &no_servers(), Admitted::anyway(id, &work), true)
-        .await
-        .unwrap_or_else(|error| {
-            panic!("the open of the session the chat left is refused while its read is unfinished: {error}")
-        });
+    let (again, _replay, _held) = open(
+        &harness,
+        &no_servers(),
+        Admitted::anyway(id, &work),
+        true,
+    )
+    .await
+    .unwrap_or_else(|error| {
+        panic!(
+            "the open of the session the chat left is refused while its read is unfinished: {error}"
+        )
+    });
     assert_eq!(again.id(), id, "the session the admission names");
     let refreshed = unfinished();
     assert_eq!(

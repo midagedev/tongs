@@ -19,14 +19,16 @@ use std::sync::Arc;
 use serde_json::Value;
 use tongs_core::compaction;
 use tongs_core::engine::{Answer, CallId};
-use tongs_core::entry::{Class, Ended, Entry, EntryBody, HeadName, Origin, ToolResult, Why};
+use tongs_core::entry::{
+    Class, CommandEnd, CommandEntry, Ended, Entry, EntryBody, HeadName, Origin, ToolResult, Why,
+};
 use tongs_core::events::Refusal;
 use tongs_core::ids::EntryId;
 use tongs_core::mcp::{ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::tools::{Recorded, recorded_mode};
 use tongs_core::tree::Tree;
-use tongs_tui::{Mono, MoveKind, Msg, SETTLE_MS, Stop, ToolOutcome, UiEvent};
+use tongs_tui::{Mono, MoveKind, Msg, SETTLE_MS, ShellEnd, Stop, ToolOutcome, UiEvent};
 
 use super::map::{compacted_event, failed, move_read_event, refusal_of, unreadable, usage_event};
 use crate::mcp::SessionTools;
@@ -124,9 +126,11 @@ fn firsts(tree: &Tree) -> HashMap<EntryId, MoveKind> {
             }
             EntryBody::Header(_)
             | EntryBody::User(_)
+            | EntryBody::Command(_)
             | EntryBody::Tool(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
             | EntryBody::Policy(_) => {}
         }
     }
@@ -318,6 +322,12 @@ impl Player<'_> {
                 ));
             }
             EntryBody::Tool(tool) => self.tool(&tool.call, &tool.result, at, *answer),
+            // A command the person ran: drawn as it was when it ended, between the turns around it.
+            EntryBody::Command(command) => {
+                self.at(at);
+                self.close(Stop::Done);
+                self.event(shell_ran_event(command));
+            }
             // A compaction is drawn as it was live: the rule where it happened, with the counts its header kept. The
             // turns it covered are read from the path, which the header does not count.
             EntryBody::Header(header) => {
@@ -341,9 +351,27 @@ impl Player<'_> {
             EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
             | EntryBody::Policy(_) => {}
         }
         self.last = Some(at);
+    }
+}
+
+/// The event that draws a command the person ran, as a journal's `command` entry says it ended. The output is what the
+/// journal holds, which is what the model read.
+pub(crate) fn shell_ran_event(command: &CommandEntry) -> UiEvent {
+    UiEvent::ShellRan {
+        command: command.command.clone(),
+        end: match command.ended {
+            CommandEnd::Exited { code } => ShellEnd::Exited { code },
+            CommandEnd::Signaled { signal } => ShellEnd::Signaled { signal },
+            CommandEnd::TimedOut { after } => ShellEnd::TimedOut {
+                after_ms: after.get(),
+            },
+            CommandEnd::Cancelled => ShellEnd::Cancelled,
+        },
+        output: command.output.clone(),
     }
 }
 

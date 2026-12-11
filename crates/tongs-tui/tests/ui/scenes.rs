@@ -1,9 +1,11 @@
 //! Scripted sessions: the messages a runtime would send, with the clock the runtime would stamp.
 
+use std::fmt::Write as _;
+
 use tongs_tui::{
     ApprovalMode, Ask, Cut, Engine, FileListing, Held, KeptTurn, Key, KeyCode, LeftOut, Mono,
-    MoveKind, Msg, NodeId, Price, SessionCard, SessionId, Stop, Tokens, ToolOutcome, TreeNode,
-    TreeSnapshot, UiEvent, UiVerdict, WaitKind,
+    MoveKind, Msg, NodeId, Price, SessionCard, SessionId, ShellEnd, Stop, Tokens, ToolOutcome,
+    TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
 };
 
 pub(crate) struct Script {
@@ -652,7 +654,12 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("sessions_unknown", sessions_unknown()),
         ("slash_help", slash_help()),
         ("slash_model", slash_model()),
-        ("slash_model_refused", slash_model_refused()),
+        ("slash_model_unknown", slash_model_unknown()),
+        ("slash_model_connecting", slash_model_connecting()),
+        ("slash_model_switched", slash_model_switched()),
+        ("slash_model_failed", slash_model_failed()),
+        ("slash_model_already", slash_model_already()),
+        ("slash_model_busy", slash_model_busy()),
         ("slash_unknown", slash_unknown()),
         ("slash_complete_one", slash_complete_one()),
         ("slash_complete_several", slash_complete_several()),
@@ -678,6 +685,16 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("mode_barred_rows", mode_barred_rows()),
         ("slash_mode", slash_mode()),
         ("slash_mode_refused", slash_mode_refused()),
+        ("mode_shell_running", mode_shell_running()),
+        ("mode_connecting", mode_connecting()),
+        ("shell_ran", shell_ran()),
+        ("shell_failed_long", shell_failed_long()),
+        ("shell_running", shell_running()),
+        ("shell_cancelled", shell_cancelled()),
+        ("shell_queued", shell_queued()),
+        ("shell_hint", shell_hint()),
+        ("shell_refused", shell_refused()),
+        ("shell_not_recorded", shell_not_recorded()),
     ]
 }
 
@@ -713,26 +730,82 @@ pub(crate) fn slash_model() -> Vec<Msg> {
     s.msgs
 }
 
-/// The engines of a config file, each with the command the host wrote for starting a chat on it.
+/// The engines of a config file.
 fn config_engines() -> Vec<Engine> {
     ["fast", "local", "zai"]
         .into_iter()
         .map(|name| Engine {
             name: name.to_owned(),
-            start: format!("tongs chat --engine {name}"),
         })
         .collect()
 }
 
-/// `/model` with the name of an engine of the config: refused by name, with the command that starts a new chat on it;
-/// the line stays in the composer.
-pub(crate) fn slash_model_refused() -> Vec<Msg> {
-    let mut s = Script::new();
-    slash_session(&mut s);
+/// A session with the config's engines told, the chat started on `fast`.
+fn model_session(s: &mut Script) {
+    slash_session(s);
     s.ev(UiEvent::Engines {
         engines: config_engines(),
-        chosen: None,
+        chosen: Some("fast".to_owned()),
     });
+}
+
+/// `/model` with a name the config does not have: a row lists the names, and the line stays in the composer.
+pub(crate) fn slash_model_unknown() -> Vec<Msg> {
+    let mut s = Script::new();
+    model_session(&mut s);
+    s.typed("/model zia").enter().wait(160);
+    s.msgs
+}
+
+/// `/model zai` sent: the host connects, and the live row says so until it answers.
+pub(crate) fn slash_model_connecting() -> Vec<Msg> {
+    let mut s = Script::new();
+    model_session(&mut s);
+    s.typed("/model zai").enter().wait(1_600);
+    s.msgs
+}
+
+/// The connection answered: one row says which model and engine serve now, the status line follows, and the phase ends.
+pub(crate) fn slash_model_switched() -> Vec<Msg> {
+    let mut s = Script::new();
+    model_session(&mut s);
+    s.typed("/model zai").enter().wait(800);
+    s.ev(UiEvent::EngineSwitched {
+        name: "zai".to_owned(),
+        model: "glm-4.6".to_owned(),
+        engine: "api.z.ai".to_owned(),
+    });
+    s.ended(Stop::Done).wait(160);
+    s.msgs
+}
+
+/// The connection failed: the host's refusal names why and says the chat stays on its engine.
+pub(crate) fn slash_model_failed() -> Vec<Msg> {
+    let mut s = Script::new();
+    model_session(&mut s);
+    s.typed("/model zai").enter().wait(800);
+    s.ev(UiEvent::Refusal {
+        reason: "connect_failed: zai: connection refused".to_owned(),
+        next_step: "the chat stays on fast; check the engine's address and that it is running, then run /model zai again"
+            .to_owned(),
+    });
+    s.wait(160);
+    s.msgs
+}
+
+/// `/model fast` on the engine already in use: a notice says so, nothing is asked of the host.
+pub(crate) fn slash_model_already() -> Vec<Msg> {
+    let mut s = Script::new();
+    model_session(&mut s);
+    s.typed("/model fast").enter().wait(160);
+    s.msgs
+}
+
+/// `/model zai` while a turn runs: refused by name, and the line stays in the composer.
+pub(crate) fn slash_model_busy() -> Vec<Msg> {
+    let mut s = Script::new();
+    model_session(&mut s);
+    s.typed("explain the parser").enter().wait(400);
     s.typed("/model zai").enter().wait(160);
     s.msgs
 }
@@ -1679,6 +1752,29 @@ pub(crate) fn slash_mode() -> Vec<Msg> {
     s.msgs
 }
 
+/// A `!` line running in `plan`: the live row names the command and the rule above the composer still says the mode, so
+/// the two share the screen at every size.
+fn mode_shell_running() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.ev(UiEvent::ModeIs {
+        mode: ApprovalMode::Plan,
+    });
+    s.typed("!cargo build").enter().wait(3_200);
+    s.msgs
+}
+
+/// `/model zai` connecting in `edits`: the live row says so and the rule above the composer still says the mode.
+fn mode_connecting() -> Vec<Msg> {
+    let mut s = Script::new();
+    model_session(&mut s);
+    s.ev(UiEvent::ModeIs {
+        mode: ApprovalMode::Edits,
+    });
+    s.typed("/model zai").enter().wait(1_600);
+    s.msgs
+}
+
 /// `/mode all` typed in a chat that was not started to allow it: the host refuses, by name, and the mode stays.
 fn slash_mode_refused() -> Vec<Msg> {
     let mut s = Script::new();
@@ -1692,5 +1788,109 @@ fn slash_mode_refused() -> Vec<Msg> {
         next_step: "start the chat with --allow-all, then /mode all".to_owned(),
     })
     .wait(160);
+    s.msgs
+}
+
+/// `!ls src` typed and sent: the command runs without the model, its rows are in the transcript, no prompt is echoed.
+pub(crate) fn shell_ran() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("!ls src").enter().wait(160);
+    s.ev(UiEvent::ShellRan {
+        command: "ls src".to_owned(),
+        end: ShellEnd::Exited { code: 0 },
+        output: "lib.rs\nlexer.rs\nparser.rs\n".to_owned(),
+    });
+    s.ended(Stop::Done).wait(80);
+    s.msgs
+}
+
+/// A command that fails with more output than the screen keeps: the head and the tail stay, the middle is counted, a
+/// long line is cut at the width, and a control byte in the output is shown as nothing.
+pub(crate) fn shell_failed_long() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("!cargo test --workspace").enter().wait(2_400);
+    let mut output = String::new();
+    for n in 1..=30 {
+        writeln!(output, "test case_{n:02} ... ok").ok();
+    }
+    output.push_str("error: the very long line of a compiler that wraps its message past any width a screen has, with a \u{1b}[31mcolour\u{1b}[0m in it\n");
+    output.push_str("test result: FAILED. 30 passed; 1 failed\n");
+    s.ev(UiEvent::ShellRan {
+        command: "cargo test --workspace".to_owned(),
+        end: ShellEnd::Exited { code: 101 },
+        output,
+    });
+    s.ended(Stop::Done).wait(80);
+    s.msgs
+}
+
+/// A command still running: its live row names it and counts its seconds.
+pub(crate) fn shell_running() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("!cargo build").enter().wait(3_200);
+    s.msgs
+}
+
+/// A command stopped with Esc: what it wrote before is kept, and the row says it was cancelled.
+pub(crate) fn shell_cancelled() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("!sleep 30").enter().wait(1_600);
+    s.code(KeyCode::Esc).wait(80);
+    s.ev(UiEvent::ShellRan {
+        command: "sleep 30".to_owned(),
+        end: ShellEnd::Cancelled,
+        output: String::new(),
+    });
+    s.ended(Stop::Done).wait(80);
+    s.msgs
+}
+
+/// A shell line typed while a turn runs waits under the composer beside a message, in the order they were typed.
+pub(crate) fn shell_queued() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("why does the parser test fail?").enter().wait(160);
+    s.stream("The parser fails on the **empty input** case.", 40);
+    s.typed("!git status").enter().wait(120);
+    s.typed("and update the docs").enter().wait(120);
+    s.typed("!ls").wait(80);
+    s.msgs
+}
+
+/// A draft that starts with `!`: the hint row says it is a shell line, run as a command and not sent to the model.
+pub(crate) fn shell_hint() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("!git log -3").wait(160);
+    s.msgs
+}
+
+/// A command that ran and could not be written to the journal: what it printed is above the row that names the lost
+/// record and says the model will not read it.
+pub(crate) fn shell_not_recorded() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("!ls src").enter().wait(160);
+    s.ev(UiEvent::ShellRan {
+        command: "ls src".to_owned(),
+        end: ShellEnd::Exited { code: 0 },
+        output: "lib.rs\nmain.rs\n".to_owned(),
+    });
+    s.ev(UiEvent::Refusal {
+        reason: "command_not_recorded: it ran; its output is above; the journal could not be written: io: cannot append journal: no space left on device".to_owned(),
+        next_step: "the model will not read it: say what it printed in your next message, or run it again".to_owned(),
+    });
+    s.wait(80);
+    s.msgs
+}
+
+/// A `!` with no command after it: refused by name, the line stays in the composer.
+pub(crate) fn shell_refused() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("!  ").enter().wait(160);
     s.msgs
 }

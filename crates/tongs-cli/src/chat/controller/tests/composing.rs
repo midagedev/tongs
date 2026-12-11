@@ -43,6 +43,8 @@ fn remembered(actions: &[Action]) -> Vec<Vec<String>> {
             Action::Prompt { .. }
             | Action::Resume { .. }
             | Action::Compact { .. }
+            | Action::Shell { .. }
+            | Action::Connect { .. }
             | Action::Branch { .. }
             | Action::Switch { .. }
             | Action::RecordMode { .. }
@@ -160,6 +162,46 @@ fn each_prompt_sent_goes_to_the_history_in_order_and_nothing_goes_when_it_is_off
     asked(&mut off);
     let sent = sent_with_actions(&mut off, "private");
     assert!(remembered(&sent).is_empty(), "off writes nothing: {sent:?}");
+}
+
+#[test]
+fn a_shell_line_and_a_model_switch_go_to_the_history_as_typed_beside_the_action_that_runs_them() {
+    let mut shell = Rig::new();
+    shell.chat.history(History::On);
+    asked(&mut shell);
+    shell.typed("!ls");
+    shell.key(Key::plain(KeyCode::Enter));
+    let sent = asked(&mut shell);
+    assert!(
+        sent.iter()
+            .any(|action| matches!(action, Action::Shell { command, .. } if command == "ls")),
+        "the command is run without its `!`: {sent:?}"
+    );
+    assert_eq!(
+        remembered(&sent),
+        [["!ls".to_owned()]],
+        "and the history keeps the line as typed, so Up brings back the command: {sent:?}"
+    );
+    let mut switch = Rig::new();
+    switch.chat.history(History::On);
+    switch.chat.engines(
+        vec!["fast".to_owned(), "zai".to_owned()],
+        Some("fast".to_owned()),
+    );
+    asked(&mut switch);
+    switch.typed("/model zai");
+    switch.key(Key::plain(KeyCode::Enter));
+    let sent = asked(&mut switch);
+    assert!(
+        sent.iter()
+            .any(|action| matches!(action, Action::Connect { engine, .. } if engine == "zai")),
+        "the switch connects to the engine named: {sent:?}"
+    );
+    assert_eq!(
+        remembered(&sent),
+        [["/model zai".to_owned()]],
+        "and the command that ran is a line the history recalls: {sent:?}"
+    );
 }
 
 #[test]

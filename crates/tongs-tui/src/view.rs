@@ -21,6 +21,7 @@ use std::borrow::Cow;
 use crate::approval::{Approval, CardView, approval_height, approval_rows, draw_whole};
 use crate::buffer::Buffer;
 use crate::composer::{PROMPT_WIDTH, Position, SearchView};
+use crate::event::Mono;
 use crate::mention::forms as mention_forms;
 use crate::meter::{at_most, format_tokens, percent_warm};
 use crate::permission::{ModeShown, mode_fitting, mode_line};
@@ -29,7 +30,8 @@ use crate::sessions::{SessionsModel, hints};
 use crate::slash::Offer;
 use crate::slash::rows::{Form, completion_forms};
 use crate::state::{
-    Activity, After, Compose, Editing, Ember, Mode, Overlay, Run, RunningTool, Stage, State,
+    Activity, After, Compose, Editing, Ember, Mode, Overlay, Queued, Run, RunningTool, Stage,
+    State, Work,
 };
 use crate::status::{
     Awaited, Motion, Said, Shown, cooling, done_line, elapsed, ember, right_room, rule_glow,
@@ -102,7 +104,7 @@ pub(crate) fn plan(state: &State) -> Plan {
             .min(free)
     });
     free -= approval;
-    let tools = u16::try_from(running_tools(state).len())
+    let tools = u16::try_from(running_tools(state).len() + usize::from(work_row(state).is_some()))
         .unwrap_or(TOOL_ROWS)
         .min(TOOL_ROWS)
         .min(free);
@@ -136,13 +138,23 @@ pub(crate) fn plan(state: &State) -> Plan {
     }
 }
 
+/// The command the person typed with `!`, or the engine being connected to for `/model NAME`, while it runs: its own
+/// live row (a name and what it is about), above the model's tools (such a run has none).
+fn work_row(state: &State) -> Option<(&'static str, &str)> {
+    match state.mode.run().map(|run| &run.work) {
+        Some(Work::Shell { command }) => Some(("!", command.as_str())),
+        Some(Work::Switch { engine }) => Some(("connecting to", engine.as_str())),
+        Some(Work::Model) | None => None,
+    }
+}
+
 /// The tools the running turn has running: none while idle.
 fn running_tools(state: &State) -> &[RunningTool] {
     state.mode.run().map_or(&[], |run| run.tools.as_slice())
 }
 
-/// The messages queued behind the running turn: none while idle.
-fn queued(state: &State) -> &[String] {
+/// What was queued behind the running turn: none while idle.
+fn queued(state: &State) -> &[Queued] {
     state.mode.run().map_or(&[], |run| run.queued.as_slice())
 }
 
@@ -664,7 +676,8 @@ fn draw_queued(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
         } else {
             0
         };
-        let first_line = text.lines().next().unwrap_or("");
+        let typed = text.typed();
+        let first_line = typed.lines().next().unwrap_or("");
         let note = if more > 0 {
             format!("queued, +{more} more")
         } else {
@@ -696,6 +709,20 @@ fn draw_queued(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
 fn draw_tools(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
     let width = buf.width();
     let palette = state.palette;
+    // A shell run or a switch has no model tools: its one live row is the command, named by the `!` the person typed, or
+    // the engine being connected to.
+    if let Some((name, about)) = work_row(state) {
+        if rows > 0 {
+            let line = live_row(
+                state,
+                name,
+                Some(about),
+                state.mode.run().map(|run| run.since),
+            );
+            buf.put_line(0, y, &line, width);
+        }
+        return;
+    }
     let tools = running_tools(state);
     for (slot, tool) in tools.iter().take(usize::from(rows)).enumerate() {
         let row = y + u16::try_from(slot).unwrap_or(0);
@@ -710,22 +737,33 @@ fn draw_tools(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
             );
             continue;
         }
-        let (glyph, style) = ember(state.now, state.motion, palette);
-        let mut line = Line::styled(glyph, style);
-        line.push_text(" ", Style::DEFAULT);
-        line.push_text(&tool.name, palette.style(Role::Text).bold());
-        let tail = format!(" ({})", elapsed(state.now.since(tool.since)));
-        let room = width.saturating_sub(line.width() + display_width(&tail) + 1);
-        if let Some(command) = &tool.command {
-            let shown = Line::styled(command, palette.style(Role::Code)).truncated(room);
-            if !shown.is_empty() {
-                line.push_text(" ", Style::DEFAULT);
-                line.append(&shown);
-            }
-        }
-        line.push_text(&tail, palette.style(Role::Dim));
-        buf.put_line(0, row, &line.truncated(width), width);
+        let line = live_row(state, &tool.name, tool.command.as_deref(), Some(tool.since));
+        buf.put_line(0, row, &line, width);
     }
+}
+
+/// One live row of something running: `◐ shell cargo test (3s)`, the ember, the name, the command cut to the room left
+/// and the time since `since` (none when the run has no start). The tool's name and the elapsed time are not cut.
+fn live_row(state: &State, name: &str, command: Option<&str>, since: Option<Mono>) -> Line {
+    let width = state.cols;
+    let palette = state.palette;
+    let (glyph, style) = ember(state.now, state.motion, palette);
+    let mut line = Line::styled(glyph, style);
+    line.push_text(" ", Style::DEFAULT);
+    line.push_text(name, palette.style(Role::Text).bold());
+    let tail = since.map_or_else(String::new, |since| {
+        format!(" ({})", elapsed(state.now.since(since)))
+    });
+    let room = width.saturating_sub(line.width() + display_width(&tail) + 1);
+    if let Some(command) = command {
+        let shown = Line::styled(command, palette.style(Role::Code)).truncated(room);
+        if !shown.is_empty() {
+            line.push_text(" ", Style::DEFAULT);
+            line.append(&shown);
+        }
+    }
+    line.push_text(&tail, palette.style(Role::Dim));
+    line.truncated(width)
 }
 
 /// Whether the answer is streaming right now: a turn works with nothing in front of its text (a decision, a wait or

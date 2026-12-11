@@ -313,8 +313,10 @@ impl Pass {
             }
             EntryBody::Header(_)
             | EntryBody::User(_)
+            | EntryBody::Command(_)
             | EntryBody::Head(_)
             | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
             | EntryBody::Policy(_) => {}
         }
     }
@@ -348,12 +350,15 @@ fn node(entry: &Arc<Entry>, parent: Option<&Node>) -> Node {
             None,
             None,
         ),
+        // A person's command is a user-side note: it opens no turn, as a context note does not.
         EntryBody::Header(_)
+        | EntryBody::Command(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Head(_)
         | EntryBody::Started(_)
         | EntryBody::Fact(_)
+        | EntryBody::Engine(_)
         | EntryBody::Policy(_) => (before, 0, None, None),
     };
     Node {
@@ -435,11 +440,13 @@ fn label(entry: &Entry) -> String {
             ToolResult::NotRun => "not_run".to_owned(),
             ToolResult::Interrupted => "interrupted".to_owned(),
         },
+        EntryBody::Command(command) => cap(&format!("ran {}", first_line(&command.command))),
         EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Head(_)
         | EntryBody::Started(_)
         | EntryBody::Fact(_)
+        | EntryBody::Engine(_)
         | EntryBody::Policy(_) => String::new(),
     }
 }

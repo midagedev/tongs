@@ -23,7 +23,8 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use tongs_core::engine::{Answer, CallId, ModelName};
 use tongs_core::entry::{
-    AssistantEntry, Compaction, Entry, EntryBody, Folder, HeaderEntry, Origin, UserEntry, Why,
+    AssistantEntry, CommandEnd, CommandEntry, Compaction, Entry, EntryBody, Folder, HeaderEntry,
+    Origin, UserEntry, Why,
 };
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage};
@@ -38,6 +39,8 @@ use tongs_core::wire::{
 enum Step {
     /// A user entry (typed or a note).
     User(String),
+    /// A person's own command, with its output: a user-side note that merges into the open user run.
+    Command(String),
     /// An assistant entry with `calls` calls, then a tool entry for each.
     Answer {
         text: String,
@@ -59,6 +62,7 @@ fn text() -> impl Strategy<Value = String> {
 fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
         4 => text().prop_map(Step::User),
+        2 => text().prop_map(Step::Command),
         4 => (text(), text(), 0..3usize).prop_map(|(text, reasoning, calls)| Step::Answer { text, reasoning, calls }),
         1 => (0..4u8).prop_map(Step::Break),
         1 => (1..4usize).prop_map(Step::Compact),
@@ -99,6 +103,14 @@ fn build(steps: &[Step]) -> Vec<(Entry, Option<Change>)> {
                     },
                 }));
                 users.push(entry.id);
+                path.push((entry, None));
+            }
+            Step::Command(output) => {
+                let entry = p.path(EntryBody::Command(CommandEntry {
+                    command: format!("run {n}"),
+                    ended: CommandEnd::Exited { code: 0 },
+                    output: output.clone(),
+                }));
                 path.push((entry, None));
             }
             Step::Answer {
@@ -278,7 +290,7 @@ proptest! {
                 if let Some(change) = change {
                     *since = Some(if *since == Some(Change::Moves) { Change::Moves } else { *change });
                 }
-                first.get_or_insert(matches!(entry.body, EntryBody::User(_)));
+                first.get_or_insert(matches!(entry.body, EntryBody::User(_) | EntryBody::Command(_)));
             }
             let Ok(request) = incremental.request(fields()) else { continue };
             let scratch_request = scratch.request(fields()).unwrap();

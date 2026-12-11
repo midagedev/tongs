@@ -38,7 +38,7 @@ impl Rig {
         Self {
             dir,
             cx,
-            tool: ShellTool::new().expect("the built-in spec is valid"),
+            tool: ShellTool::for_model().expect("the built-in spec is valid"),
         }
     }
 
@@ -973,7 +973,7 @@ async fn the_local_executor_names_what_it_cannot_start() {
     let missing = ExecRequest {
         argv: vec!["/no/such/program".to_owned()],
         cwd: cwd.clone(),
-        env: ShellEnv::default(),
+        env: ShellEnv::default().into(),
     };
     let error = executor.spawn(&missing).await.err().expect("not found");
     assert!(
@@ -983,7 +983,7 @@ async fn the_local_executor_names_what_it_cannot_start() {
     let empty = ExecRequest {
         argv: Vec::new(),
         cwd,
-        env: ShellEnv::default(),
+        env: ShellEnv::default().into(),
     };
     assert_eq!(
         executor.spawn(&empty).await.err().expect("empty"),
@@ -1000,7 +1000,7 @@ async fn a_finished_command_says_so_if_asked_again() {
     let request = ExecRequest {
         argv: vec!["/bin/sh".to_owned(), "-c".to_owned(), "echo hi".to_owned()],
         cwd,
-        env: ShellEnv::new([("PATH", TEST_PATH)]),
+        env: ShellEnv::new([("PATH", TEST_PATH)]).into(),
     };
     let mut running = executor.spawn(&request).await.expect("starts");
     let mut seen = Vec::new();
@@ -1031,7 +1031,7 @@ async fn start(rig: &Rig, grace: Millis, script: &str) -> Box<dyn RunningCommand
     let request = ExecRequest {
         argv: vec!["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()],
         cwd: rig.cx.work().resolve(".").expect("the root"),
-        env: ShellEnv::new([("PATH", TEST_PATH)]),
+        env: ShellEnv::new([("PATH", TEST_PATH)]).into(),
     };
     LocalExecutor::new(grace)
         .spawn(&request)

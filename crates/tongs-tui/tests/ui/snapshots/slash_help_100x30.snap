@@ -12,7 +12,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   /new           a new session in this folder, here; this one stays saved
   /edit          write the message in your editor (Ctrl-G)
   /compact       summarize the conversation so far to free context
-  /model [NAME]  the model and engine in use; another one starts a new chat
+  /model [NAME]  the model and engine in use; a name switches to another engine of the config
   /mode [NAME]   how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles)
   /mcp           the MCP servers of the config file and how each started
   /quit          leave the chat (Ctrl-D)
@@ -47,7 +47,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  8: [17..73) ash
  9: [17..58) ash
 10: [17..66) ash
-11: [17..75) ash
+11: [17..93) ash
 12: [17..100) ash
 13: [17..72) ash
 14: [17..40) ash
@@ -69,7 +69,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  8: [17..73) ash
  9: [17..58) ash
 10: [17..66) ash
-11: [17..75) ash
+11: [17..93) ash
 12: [17..100) ash
 13: [17..72) ash
 14: [17..40) ash

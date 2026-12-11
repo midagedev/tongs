@@ -6,8 +6,9 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
        ╳         █  █▄█ █ ▀█ █▄█ ▄█
  ─────╱ ╲──     qwen3.8-27b q4 · bloomery · ~/src/parser
 
-refused: /model zai: a chat keeps the one model and engine it began with — `tongs chat --engine zai`
-starts a new, empty chat on that engine
+› explain the parser
+
+refused: /model needs no turn running — the line stays here: Esc stops the turn, then Enter runs it
 
 
 
@@ -27,10 +28,9 @@ starts a new, empty chat on that engine
 
 
 
-
-────────────────────────────────────────────────────────────────────────────────────────────────────
+• working (0s) ─────────────────────────────────────────────────────────────────────────────────────
 › /model zai
-  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions              qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
+  ⏎ queue  esc stop                                     qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
 --
 cursor (12, 28)
 
@@ -41,10 +41,11 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  1: [1..7) cold [8..11) cold [16..19) accent+bold [20..23) accent+bold [24..26) accent+bold [27..28) accent+bold [29..32) accent+bold [33..35) accent+bold
  2: [7..8) cold [17..18) accent+bold [20..23) accent+bold [24..25) accent+bold [26..28) accent+bold [29..32) accent+bold [33..35) accent+bold
  3: [1..7) cold [8..11) cold [11..16) faint [30..33) faint [33..41) ash [41..44) faint [44..56) ash
- 5: [0..8) error+bold [9..15) error+bold [16..20) error+bold [21..22) error+bold [23..27) error+bold [28..33) error+bold [34..37) error+bold [38..41) error+bold [42..47) error+bold [48..51) error+bold [52..58) error+bold [59..61) error+bold [62..67) error+bold [68..72) error+bold [73..74) ash
-27: [0..100) faint
-28: [0..2) accent+bold
-29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash
+ 5: [0..2) accent+bold
+ 7: [0..8) error+bold [9..15) error+bold [16..21) error+bold [22..24) error+bold [25..29) error+bold [30..37) error+bold [38..39) ash
+27: [0..1) accent [10..14) ash [15..17) accent [17..19) Rgb(232, 98, 44) [19..21) Rgb(194, 65, 42) [21..23) Rgb(160, 64, 42) [23..100) faint
+28: [0..2) faint
+29: [4..9) ash [15..19) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -53,7 +54,8 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  1: [1..7) cold [8..11) cold [16..19) accent+bold [20..23) accent+bold [24..26) accent+bold [27..28) accent+bold [29..32) accent+bold [33..35) accent+bold
  2: [7..8) cold [17..18) accent+bold [20..23) accent+bold [24..25) accent+bold [26..28) accent+bold [29..32) accent+bold [33..35) accent+bold
  3: [1..7) cold [8..11) cold [11..16) faint [30..33) faint [33..41) ash [41..44) faint [44..56) ash
- 5: [0..8) error+bold [9..15) error+bold [16..20) error+bold [21..22) error+bold [23..27) error+bold [28..33) error+bold [34..37) error+bold [38..41) error+bold [42..47) error+bold [48..51) error+bold [52..58) error+bold [59..61) error+bold [62..67) error+bold [68..72) error+bold [73..74) ash
-27: [0..100) faint
-28: [0..2) accent+bold
-29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash
+ 5: [0..2) accent+bold
+ 7: [0..8) error+bold [9..15) error+bold [16..21) error+bold [22..24) error+bold [25..29) error+bold [30..37) error+bold [38..39) ash
+27: [0..1) accent [10..14) ash [15..17) accent [17..19) Rgb(186, 82, 26) [19..21) Rgb(194, 94, 53) [21..23) Rgb(196, 122, 94) [23..100) faint
+28: [0..2) faint
+29: [4..9) ash [15..19) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash

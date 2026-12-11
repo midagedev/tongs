@@ -93,10 +93,10 @@ mod timer;
 mod tools;
 mod turn;
 
-pub use error::{ConfigError, RunError, SessionError};
+pub use error::{CommandError, ConfigError, RunError, SessionError, SwitchError};
 pub use harness::{EventCapacity, Harness, HarnessConfig, Limits, SessionSpec, Toolset};
 pub use input::{RunEnd, Stop, UserInput};
 pub use price::{Cached, Price, price, prices};
 pub use retry::{Retries, UnreadableMark};
-pub use session::{Session, Snapshot};
+pub use session::{Moved, Session, Snapshot, Unrecorded};
 pub use timer::{FixedTimer, Timer, TokioTimer};

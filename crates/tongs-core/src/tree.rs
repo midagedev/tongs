@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::engine::CallId;
-use crate::entry::{Class, Entry, EntryBody, HeadName, Kind};
+use crate::entry::{Class, EngineEntry, Entry, EntryBody, HeadName, Kind};
 use crate::ids::EntryId;
 use crate::projection::OpenCalls;
 
@@ -257,6 +257,19 @@ impl Tree {
     #[must_use]
     pub fn entries(&self) -> &[Arc<Entry>] {
         &self.entries
+    }
+
+    /// The last `engine` entry in journal order: the engine the chat left the session on, or `None` for a session
+    /// that was never moved (its engine is then the one its start chose).
+    #[must_use]
+    pub fn engine_entry(&self) -> Option<&EngineEntry> {
+        self.entries.iter().rev().find_map(|entry| {
+            if let EntryBody::Engine(engine) = &entry.body {
+                Some(engine)
+            } else {
+                None
+            }
+        })
     }
 
     /// The active head's name.

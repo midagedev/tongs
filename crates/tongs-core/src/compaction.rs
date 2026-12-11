@@ -228,11 +228,13 @@ fn kept_by(path: &[Arc<Entry>]) -> Option<Kept> {
         EntryBody::Assistant(answer) if answer.answer.calls.is_empty() => Some(Kept::Answered),
         EntryBody::Assistant(_) | EntryBody::User(_) | EntryBody::Tool(_) => Some(Kept::Unfinished),
         EntryBody::Header(_)
+        | EntryBody::Command(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Head(_)
         | EntryBody::Started(_)
         | EntryBody::Fact(_)
+        | EntryBody::Engine(_)
         | EntryBody::Policy(_) => None,
     })
 }
@@ -256,6 +258,7 @@ fn floor(path: &[Arc<Entry>]) -> usize {
                 Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
             },
             EntryBody::User(_)
+            | EntryBody::Command(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
             | EntryBody::Partial(_)
@@ -263,6 +266,7 @@ fn floor(path: &[Arc<Entry>]) -> usize {
             | EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
             | EntryBody::Policy(_) => None,
         })
         .unwrap_or(0)
@@ -283,6 +287,7 @@ fn turn_starts(path: &[Arc<Entry>], from: usize, to: usize) -> Vec<usize> {
                 opens_turn(user.origin, before)
             }
             EntryBody::Header(_)
+            | EntryBody::Command(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
             | EntryBody::Partial(_)
@@ -290,6 +295,7 @@ fn turn_starts(path: &[Arc<Entry>], from: usize, to: usize) -> Vec<usize> {
             | EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
             | EntryBody::Policy(_) => false,
         })
         .map(|(at, _)| at)

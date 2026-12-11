@@ -75,6 +75,19 @@ unit!(
     " ms since the epoch"
 );
 
+impl Millis {
+    /// The duration as a person or a model reads it: whole seconds (`2 s`), or milliseconds when it is not a whole
+    /// number of seconds (`1500 ms`). The one wording of a timeout in the shell tool's result and a command's note.
+    #[must_use]
+    pub fn words(self) -> String {
+        if self.0.is_multiple_of(1000) {
+            format!("{} s", self.0 / 1000)
+        } else {
+            format!("{} ms", self.0)
+        }
+    }
+}
+
 impl Bytes {
     /// The length of a byte buffer. A `usize` always fits in a `u64` on the targets tongs ships (64-bit only), and the
     /// conversion saturates rather than panic anywhere else.

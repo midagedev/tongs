@@ -1,3 +1,5 @@
+mod shell;
+
 use crate::event::{Engine, Held, Stop, Tokens, UiEvent};
 use crate::msg::{Effect, Key, KeyCode, Msg};
 use crate::state::tests::{
@@ -260,41 +262,141 @@ fn model_names_what_serves_the_chat_and_the_engines_only_when_there_are_several(
     );
 }
 
-/// Engines as the host writes them: each with the command that starts a chat on it.
+/// Engines as the host writes them.
 fn engines(names: &[&str]) -> Vec<Engine> {
     names
         .iter()
         .map(|name| Engine {
             name: (*name).to_owned(),
-            start: format!("tongs chat --engine {name}"),
         })
         .collect()
 }
 
-#[test]
-fn model_with_the_name_of_an_engine_of_the_config_says_how_to_start_a_new_chat_on_it() {
+/// `/model NAME` on a state that knows the engines `fast` and `local` and is on `local`.
+fn switching_state() -> State {
     let mut s = opened_state(140, 24);
     event(
         &mut s,
         UiEvent::Engines {
             engines: engines(&["fast", "local"]),
-            chosen: None,
+            chosen: Some("local".to_owned()),
         },
     );
+    s
+}
+
+#[test]
+fn model_with_the_name_of_an_engine_of_the_config_asks_the_host_to_switch_and_the_chat_waits_in_its_phase()
+ {
+    let mut s = switching_state();
     assert_eq!(
         run_line(&mut s, "/model fast"),
+        [Effect::SwitchEngine {
+            name: "fast".to_owned()
+        }],
+        "the host connects and moves the session: the UI asks and changes nothing it shows yet"
+    );
+    assert!(s.is_running(), "the chat is in the phase of the switch");
+    assert_eq!(s.composer.text(), "", "the line ran: it left the composer");
+    let drawn = screen(&s).0.join("\n");
+    assert!(
+        drawn.contains("connecting to fast"),
+        "the live row names the engine being connected to: {drawn}"
+    );
+    assert!(
+        drawn.contains("esc stop"),
+        "and the status says how to stop it: {drawn}"
+    );
+    event(
+        &mut s,
+        UiEvent::EngineSwitched {
+            name: "fast".to_owned(),
+            model: "qwen-7b".to_owned(),
+            engine: "llama-server".to_owned(),
+        },
+    );
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+    assert!(!s.is_running(), "the host's end ends the phase");
+    let rows = committed(&mut s).join(" ");
+    assert!(
+        rows.contains("now on fast · qwen-7b on llama-server"),
+        "one row says where the chat stands: {rows:?}"
+    );
+    run_line(&mut s, "/model");
+    let rows = committed(&mut s);
+    assert!(
+        rows.iter().any(|row| row
+            == "  model qwen-7b · engine llama-server (config: fast) · engines in the config: fast, local"),
+        "`/model` names the new model and engine, and the engine of the config it is on: {rows:?}"
+    );
+}
+
+#[test]
+fn model_with_the_engine_already_in_use_says_so_and_asks_nothing() {
+    let mut s = switching_state();
+    assert_eq!(
+        run_line(&mut s, "/model local"),
         [],
-        "nothing is asked of the chat: no engine seam exists in a session"
+        "nothing to connect to"
     );
     let rows = committed(&mut s).join(" ");
     assert!(
-        rows.contains("refused: /model fast: a chat keeps the one model and engine it began with")
-            && rows.contains("`tongs chat --engine fast` starts a new, empty chat on that engine"),
-        "the refusal gives the host's command, as the host wrote it: {rows:?}"
+        rows.contains("already on local · qwen-27b on bloomery"),
+        "{rows:?}"
     );
+    assert!(!s.is_running(), "the chat did not enter a phase");
+}
+
+#[test]
+fn model_with_a_name_while_a_turn_runs_is_refused_by_name_and_the_line_stays() {
+    let mut s = switching_state();
+    type_text(&mut s, "why does it fail?");
+    enter(&mut s);
+    assert!(s.is_running());
+    type_text(&mut s, "/model fast");
+    assert_eq!(
+        enter(&mut s),
+        [],
+        "refused: it asks nothing and sends nothing"
+    );
+    let rows = committed(&mut s).join(" ");
     assert!(
-        !rows.contains("reread") && !rows.contains("again") && !rows.contains("reuse"),
-        "it never claims that the conversation is read again: {rows:?}"
+        rows.contains("refused: /model needs no turn running"),
+        "the session cannot move under a run: {rows:?}"
+    );
+    assert_eq!(s.composer.text(), "/model fast", "the line stays as typed");
+}
+
+#[test]
+fn escape_during_the_connection_stops_it_and_what_was_typed_meanwhile_goes_after_it_ends() {
+    let mut s = switching_state();
+    run_line(&mut s, "/model fast");
+    assert_eq!(
+        press(&mut s, KeyCode::Esc),
+        [Effect::Interrupt],
+        "Esc asks the host to cancel the connection"
+    );
+    let mut s = switching_state();
+    run_line(&mut s, "/model fast");
+    assert_eq!(
+        run_line(&mut s, "hello"),
+        [],
+        "a message typed while it connects is queued, as behind a turn"
+    );
+    event(
+        &mut s,
+        UiEvent::EngineSwitched {
+            name: "fast".to_owned(),
+            model: "qwen-7b".to_owned(),
+            engine: "llama-server".to_owned(),
+        },
+    );
+    assert_eq!(
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done }),
+        [Effect::Submit {
+            text: "hello".to_owned()
+        }],
+        "it is sent when the switch ends, to the engine the switch ended on"
     );
 }
 
@@ -326,27 +428,6 @@ fn model_with_a_word_that_is_no_engine_of_the_config_never_prints_a_command_for_
             && rows.contains("under `engines` in the config file")
             && !rows.contains("--engine"),
         "with no engines, how one is named: {rows:?}"
-    );
-}
-
-#[test]
-fn model_with_a_name_the_host_quoted_prints_it_as_the_host_wrote_it() {
-    let mut s = opened_state(180, 24);
-    event(
-        &mut s,
-        UiEvent::Engines {
-            engines: vec![Engine {
-                name: "odd".to_owned(),
-                start: "tongs chat --engine 'odd one'".to_owned(),
-            }],
-            chosen: None,
-        },
-    );
-    run_line(&mut s, "/model odd");
-    let rows = committed(&mut s).join(" ");
-    assert!(
-        rows.contains("`tongs chat --engine 'odd one'`"),
-        "the UI prints the command the host wrote and quotes nothing itself: {rows:?}"
     );
 }
 
@@ -776,7 +857,7 @@ fn a_refused_line_stays_in_the_composer_exactly_as_typed_with_the_caret_at_its_e
         ("/new", true),
         ("/sessions", true),
         // `/model NAME`: an engine of the config, and a word that is none.
-        ("/model fast", false),
+        ("/model fast", true),
         ("/model qwen3-14b", false),
     ] {
         let mut s = refusing_state(running);

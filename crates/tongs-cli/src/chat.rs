@@ -23,6 +23,7 @@ mod composing;
 mod context;
 mod controller;
 mod editor;
+mod engines;
 mod facts;
 mod keys;
 mod listing;
@@ -44,8 +45,9 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinError;
-use tongs_core::engine::openai::{OpenAi, OpenAiConfig};
+use tongs_core::engine::openai::OpenAi;
 use tongs_core::engine::{Engine, EngineId};
+use tongs_core::entry::EngineEntry;
 use tongs_core::facts::EngineFacts;
 use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::journal::JournalError;
@@ -61,10 +63,11 @@ use tongs_tui::{Held, Motion, Notify, Theme};
 pub(crate) use keys::KEYS;
 pub(crate) use map::under_home;
 
+use self::engines::{Basis, Engaged};
 use self::resume::{Placement, Resume};
 use crate::app::current::Current;
 use crate::app::project::Project;
-use crate::app::{Env, Here, Process, SESSIONS, engine_config};
+use crate::app::{Env, Here, Process, SESSIONS};
 use crate::args::{ChatArgs, McpUse, Opening, Placing, ProjectFile};
 use crate::config::{self, McpServer, Resolved, Setting};
 use crate::exit::Exit;
@@ -303,6 +306,17 @@ fn start(
 }
 
 impl Start {
+    /// The last `engine` entry of a saved session, read from its journal before it is opened; none for a new session and
+    /// for one that holds no entry.
+    fn left_on(&self, store: &DirStore, runtime: &tokio::runtime::Runtime) -> Option<EngineEntry> {
+        match self {
+            Self::New(..) => None,
+            Self::Reopen(admitted) => {
+                runtime.block_on(engines::last_entry(store, admitted.session()))
+            }
+        }
+    }
+
     /// How the session was placed in the work folder: a new one is made in it, and a saved one was checked against it
     /// or opened with `--here`.
     const fn placing(&self) -> Placing {
@@ -322,7 +336,8 @@ impl Start {
     /// [`Failure::Session`] when a new session cannot be made ([`Failure::SessionTooLarge`] when its header would be too
     /// large, which names the way out through the MCP servers); [`Failure::Open`] when a saved one cannot be opened
     /// (locked by another client, or its journal's errors). `servers` says which MCP tools a saved session's header
-    /// lists that are not here now.
+    /// lists that are not here now. Nothing is written for a saved session: its journal is made to say which engine it runs
+    /// on before its first request ([`engines::Placed::keep`]), so opening one only to read it changes nothing.
     async fn begin(
         self,
         harness: &Harness,
@@ -381,6 +396,90 @@ pub(crate) enum Began {
     Reopened(Held),
 }
 
+/// What the chat settles before it takes the terminal and starts the engine's connect: its settings, the folders it keeps
+/// and works in, the session it opens, and its engines.
+struct Prepared {
+    holder: Holder,
+    /// The theme the settings name.
+    theme: Theme,
+    /// The state directory.
+    state: PathBuf,
+    /// The journals' directory, in the state directory.
+    journal: PathBuf,
+    /// The flags that placed the chat, repeated by every command it prints that starts a chat like it.
+    placement: Placement,
+    work: WorkFolder,
+    /// The work folder's root.
+    root: String,
+    /// The runtime the chat runs on.
+    runtime: tokio::runtime::Runtime,
+    /// The session it opens.
+    start: Start,
+    /// The engines: the first one's settings, and the ones a move can go to.
+    engaged: Engaged,
+}
+
+impl Prepared {
+    /// Settles what `args`, the environment and the config file say, refusing what it can before the terminal is taken.
+    ///
+    /// # Errors
+    ///
+    /// A [`Failure`] naming the flag, the endpoint, the state directory, the work folder or the session that refused.
+    fn of(
+        args: &ChatArgs,
+        env: Env<'_>,
+        here: Here<'_>,
+        process: Process,
+    ) -> Result<Self, Failure> {
+        let Process { os, holder } = process;
+        let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
+            .map_err(Failure::ConfigFile)?;
+        let theme = theme(settings.theme.as_ref())?;
+        let basis = Basis::of(settings, env)?;
+        let state =
+            state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
+        let chosen = work_folder(args.work.as_deref(), here)?;
+        // The flags that placed this chat, repeated by every command it prints that starts a chat like it.
+        let placement = Placement::new(
+            chosen.named(),
+            args.config.as_deref(),
+            args.state_dir.as_deref(),
+        );
+        let work = chosen.folder().clone();
+        let root = work.roots().into_iter().next().unwrap_or_default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(Failure::Runtime)?;
+        let journal = state.join(SESSIONS);
+        let start = start(
+            &args.opening,
+            args.project,
+            &work,
+            Path::new(&root),
+            &journal,
+            holder,
+            &runtime,
+        )?;
+        // A reopened session continues on the engine it last ran on: the settings are resolved again on that engine, unless
+        // the person named the engine (or the address) on the command line.
+        let last = start.left_on(&DirStore::new(&journal, holder), &runtime);
+        let engaged = Engaged::of(basis, last, args, os, env);
+        Ok(Self {
+            holder,
+            theme,
+            state,
+            journal,
+            placement,
+            work,
+            root,
+            runtime,
+            start,
+            engaged,
+        })
+    }
+}
+
 /// Runs `tongs chat`: refuses what it can before the terminal is taken, then chats until quit or a signal, and writes
 /// the session's id to `out` once the terminal is given back. A prompt of the chat that may be missing from the history
 /// file is said in one line on `err` before it ([`runtime::Flushed::line`]); that line never changes the exit, and when
@@ -398,41 +497,19 @@ pub(crate) fn chat(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Exit, Failure> {
-    let Process { os, holder } = process;
-    let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
-        .map_err(Failure::ConfigFile)?;
-    let theme = theme(settings.theme.as_ref())?;
-    let endpoint = settings
-        .endpoint
-        .as_ref()
-        .map(|setting| setting.value.clone())
-        .ok_or(Failure::NoEndpoint)?;
-    let (facts, config) = engine_config(&settings, env)?;
-    let state =
-        state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
-    let chosen = work_folder(args.work.as_deref(), here)?;
-    // The flags that placed this chat, repeated by every command it prints that starts a chat like it.
-    let placement = Placement::new(
-        chosen.named(),
-        args.config.as_deref(),
-        args.state_dir.as_deref(),
-    );
-    let work = chosen.folder().clone();
-    let root = work.roots().into_iter().next().unwrap_or_default();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(Failure::Runtime)?;
-    let journal = state.join(SESSIONS);
-    let start = start(
-        &args.opening,
-        args.project,
-        &work,
-        Path::new(&root),
-        &journal,
+    let Prepared {
         holder,
-        &runtime,
-    )?;
+        theme,
+        state,
+        journal,
+        placement,
+        work,
+        root,
+        runtime,
+        start,
+        engaged,
+    } = Prepared::of(args, env, here, process)?;
+    let settings = &engaged.basis.settings;
     // How the session is placed in the work folder, for the line the chat ends with.
     let placed = start.placing();
     let home = home(env);
@@ -443,15 +520,13 @@ pub(crate) fn chat(
     let seam = term::Seam::new(env(term::SEAM_VAR));
     let editing = editing_of(env, &state, holder);
     let protected = protected_of(&work, settings.config_path.as_deref(), &state, here)?;
-    let (tools, mcp) = tools_of(args, &settings, env, Path::new(&root), protected);
+    let (tools, mcp) = tools_of(args, settings, env, Path::new(&root), protected);
     let afloat = Afloat {
         args,
-        settings: &settings,
-        facts,
+        engaged: &engaged,
         journal,
         holder,
         tools,
-        endpoint,
         folder,
         home,
         look,
@@ -460,10 +535,9 @@ pub(crate) fn chat(
         seam,
         work,
         root,
-        placement: &placement,
         start,
     };
-    let sailed = runtime.block_on(sail(config, &mcp, afloat, out));
+    let sailed = runtime.block_on(sail(&mcp, afloat, out));
     end_runtime(runtime, BLOCKING_GRACE);
     let chatted = match sailed? {
         Ran::Chatted(chatted) => chatted,
@@ -473,10 +547,12 @@ pub(crate) fn chat(
     };
     // The id is printed whatever the chat's end, so a chat that failed can be reopened where it stopped; it is the
     // session open at the end, which one chosen in the list may have taken the first's place as. A session chosen in
-    // the list is the work folder's own, so `--here` is repeated only for the one this chat opened with it.
+    // the list is the work folder's own, so `--here` is repeated only for the one this chat opened with it. A chat that
+    // moved to another engine of the config file repeats it as `--engine`, so the line starts it where it ended.
     let Sitting {
         first,
         id,
+        moved,
         exit,
         history,
     } = chatted.sitting;
@@ -485,7 +561,7 @@ pub(crate) fn chat(
     if let Some(line) = history.line(runtime::HISTORY_FLUSH) {
         writeln!(err, "{line}").ok();
     }
-    let resume = Resume::after(id, first, placed, &placement, Shell::HOST);
+    let resume = Resume::after(id, first, placed, moved.as_deref(), &placement, Shell::HOST);
     // Both lines are the chat's output on the way out: the first that could not be written is what `settled` weighs.
     let left = chatted.said.and(writeln!(out, "{resume}"));
     settled(exit, chatted.shutdown, left)
@@ -525,12 +601,11 @@ fn protected_of(
 /// What the chat settled before it took the terminal, for the part that runs once the servers are up.
 struct Afloat<'a> {
     args: &'a ChatArgs,
-    settings: &'a Resolved,
-    facts: EngineFacts,
+    /// The settings, the engine's facts and connect configuration, and the engines a move can go to.
+    engaged: &'a Engaged,
     journal: PathBuf,
     holder: Holder,
     tools: Tools,
-    endpoint: String,
     folder: String,
     home: Option<String>,
     look: runtime::Look,
@@ -539,7 +614,6 @@ struct Afloat<'a> {
     seam: term::Seam,
     work: WorkFolder,
     root: String,
-    placement: &'a Placement,
     start: Start,
 }
 
@@ -560,7 +634,7 @@ impl Afloat<'_> {
         let engine_id = engine.id().clone();
         let (harness, store, names, asks, mode) = harness_of(
             engine,
-            self.facts,
+            self.engaged.basis.facts.clone(),
             &self.journal,
             self.holder,
             self.args.no_tools,
@@ -577,11 +651,11 @@ impl Afloat<'_> {
             .collect::<Vec<_>>();
         notes.extend(servers.start_rows());
         if !self.args.no_tools {
-            notes.extend(servers.rule_rows(&self.settings.rules, &names));
+            notes.extend(servers.rule_rows(&self.engaged.basis.settings.rules, &names));
         }
         let header = controller::Header {
             model: engine_id.served_model.as_str().to_owned(),
-            engine: served_by(&engine_id.backend, &self.endpoint),
+            engine: served_by(&engine_id.backend, &self.engaged.basis.endpoint),
             folder: self.folder,
         };
         let live = runtime::Live {
@@ -592,7 +666,7 @@ impl Afloat<'_> {
                 began,
                 home: self.home,
                 replay,
-                notes,
+                notes: self.engaged.notes(&engine_id, notes),
             },
             session,
             asks,
@@ -603,23 +677,29 @@ impl Afloat<'_> {
             saved: runtime::Saved {
                 harness,
                 store,
-                engine: engine_id,
+                placed: engines::Placed::started(&self.engaged.basis, engine_id),
+                engines: Arc::clone(&self.engaged.engines),
                 work: self.work,
                 fixed: runtime::Fixed::of(
                     self.args,
-                    self.settings,
+                    &self.engaged.basis.settings,
                     self.root,
                     names,
-                    self.placement,
                 ),
                 servers: Arc::clone(servers),
                 mode,
             },
         };
-        let runtime::Ended { id, exit, history } = runtime::run(live).await;
+        let runtime::Ended {
+            id,
+            moved,
+            exit,
+            history,
+        } = runtime::run(live).await;
         Ok(Sitting {
             first,
             id,
+            moved,
             exit,
             history,
         })
@@ -633,18 +713,16 @@ impl Afloat<'_> {
 ///
 /// A [`Failure`] from the connect, the servers' names, the chat's setup ([`Afloat::sit`]) or the signals; the servers
 /// that started are ended first.
-async fn sail(
-    config: OpenAiConfig,
-    mcp: &Mcp,
-    afloat: Afloat<'_>,
-    out: &mut dyn Write,
-) -> Result<Ran, Failure> {
+async fn sail(mcp: &Mcp, afloat: Afloat<'_>, out: &mut dyn Write) -> Result<Ran, Failure> {
     let cols = afloat.look.cols;
     let mut signals = Signals::new().map_err(|error| Failure::Chat(ChatError::Signals(error)))?;
     // The connect can wait as long as the engine's first-byte bound (a server that took the connection and is loading
     // its model answers nothing), so a signal that comes meanwhile ends the chat with its exit: it is not swallowed by
     // the listener, and not left queued to cancel the servers' start.
-    let engine = match signals.or_exit(OpenAi::connect(config)).await {
+    let engine = match signals
+        .or_exit(OpenAi::connect(afloat.engaged.basis.config.clone()))
+        .await
+    {
         Ok(connected) => connected.map_err(Failure::Connect)?,
         Err(exit) => return Ok(Ran::Signalled(exit)),
     };
@@ -846,6 +924,8 @@ enum Ran {
 struct Sitting {
     first: SessionId,
     id: SessionId,
+    /// The engine of the config file the chat moved to and ended on, when it moved.
+    moved: Option<String>,
     exit: Result<Exit, ChatError>,
     /// How the history writes the loop had not read came to: said on `err` once the terminal is given back.
     history: runtime::Flushed,

@@ -153,12 +153,14 @@ pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<CoreTokens> {
             Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
         },
         EntryBody::User(_)
+        | EntryBody::Command(_)
         | EntryBody::Tool(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Head(_)
         | EntryBody::Started(_)
         | EntryBody::Fact(_)
+        | EntryBody::Engine(_)
         | EntryBody::Policy(_) => None,
     })?
 }
@@ -262,10 +264,14 @@ fn typed(tree: &Tree, id: EntryId) -> Option<&str> {
 const fn listed(node: &Node, continued: bool) -> bool {
     match node.kind {
         Kind::Header => true,
-        Kind::User | Kind::Assistant | Kind::Tool => !continued,
-        Kind::Partial | Kind::Refused | Kind::Head | Kind::Started | Kind::Fact | Kind::Policy => {
-            false
-        }
+        Kind::User | Kind::Command | Kind::Assistant | Kind::Tool => !continued,
+        Kind::Partial
+        | Kind::Refused
+        | Kind::Head
+        | Kind::Started
+        | Kind::Fact
+        | Kind::Policy
+        | Kind::Engine => false,
     }
 }
 

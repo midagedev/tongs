@@ -7,17 +7,22 @@
 use std::sync::Arc;
 
 use serde_json::json;
-use tongs_core::engine::CancellationToken;
-use tongs_core::entry::{Entry, EntryBody, PolicyEvent, ToolResult};
+use tongs_core::engine::{CancellationToken, Engine, EngineId, ModelName};
+use tongs_core::entry::{
+    CommandEnd, EngineEntry, EngineName, Entry, EntryBody, PolicyEvent, ToolResult,
+};
+use tongs_core::facts::EngineFacts;
 use tongs_core::ids::{EntryId, Ids, SeqIds, SessionId};
-use tongs_core::run::{Stop, UserInput};
+use tongs_core::run::{Stop, Unrecorded, UserInput};
 use tongs_core::tools::{
     AllPermit, ApprovalError, ApprovalMode, ApprovalRequest, Approver, BUILTIN, BoxFuture,
-    Decision, ModeSeat, Recorded, Reopened, Rules, Scripted,
+    Decision, ModeSeat, Protected, Recorded, Reopened, Rules, Scripted,
 };
 use tongs_core::workfolder::WorkFolder;
 
-use super::support::{Step, TempDir, kinds, result_of, rig, tool_spec, toolset};
+use super::support::{
+    Scripted as ScriptedEngine, Step, TempDir, kinds, result_of, rig, tool_spec, toolset,
+};
 
 fn typed(text: &str) -> UserInput {
     UserInput::typed(text)
@@ -427,5 +432,222 @@ async fn a_recorded_plan_is_kept_by_a_reopen_and_refuses_the_next_write() {
         recorded(&entries),
         [ApprovalMode::Plan],
         "a reopen that keeps the mode adds no second entry"
+    );
+}
+
+#[tokio::test]
+async fn a_persons_command_runs_in_every_mode_asks_nobody_and_no_deny_rule_bars_it() {
+    // The command is the person's own (`!cmd` in the chat), not a call of the model's: the modes, the rules and the
+    // protected places judge the calls (`ApprovalGate::judge_under`), and `Session::run_command` never reaches the gate.
+    // Both rules below would answer the same text as a call of the model's (`denied_by_rule`) in every mode.
+    for mode in [
+        ApprovalMode::Ask,
+        ApprovalMode::Edits,
+        ApprovalMode::Plan,
+        ApprovalMode::All,
+    ] {
+        let dir = TempDir::new("modes-person");
+        let seat = Arc::new(ModeSeat::new(AllPermit::Granted));
+        seat.set(mode).expect("the seat takes every mode");
+        let rules = Rules::parse(
+            &[],
+            &["shell(echo *)".to_owned(), "write".to_owned()],
+            &known(),
+        )
+        .expect("rules");
+        // No answers: a request to the person would fail `approval_transport`.
+        let approver = Arc::new(Scripted::new(vec![]));
+        let rig = rig()
+            .toolset(
+                toolset(Arc::clone(&approver) as _)
+                    .mode(Arc::clone(&seat))
+                    .rules(rules)
+                    .protected(
+                        Protected::new(&WorkFolder::new([dir.path()]).unwrap(), None, None)
+                            .expect("a work folder with no config or state inside it"),
+                    ),
+            )
+            .build(vec![]);
+        let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+        let entry = session
+            .run_command("echo beta > b.txt", CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(entry.ended, CommandEnd::Exited { code: 0 }, "{mode:?}");
+        assert_eq!(
+            dir.read("b.txt").as_deref(),
+            Some("beta\n"),
+            "{mode:?}: the command wrote the file, which no mode, rule or card was asked about"
+        );
+        // A write into `.git` asks in every mode but `all` when the model makes it; the person's own does not.
+        let entry = session
+            .run_command(
+                "mkdir -p .git && echo x > .git/config",
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(entry.ended, CommandEnd::Exited { code: 0 }, "{mode:?}");
+        assert_eq!(
+            dir.read(".git/config").as_deref(),
+            Some("x\n"),
+            "{mode:?}: a protected place is no bar to the person's own command"
+        );
+        assert!(approver.asked().is_empty(), "{mode:?}: nobody was asked");
+        assert_eq!(seat.get(), mode, "{mode:?}: the mode is as it was");
+    }
+}
+
+#[tokio::test]
+async fn plan_mode_refuses_the_models_write_by_name_and_not_the_persons_command_in_the_same_session()
+ {
+    let dir = TempDir::new("modes-plan-person");
+    let seat = Arc::new(ModeSeat::new(AllPermit::Withheld));
+    seat.set(ApprovalMode::Plan).expect("plan");
+    let approver = Arc::new(Scripted::new(vec![]));
+    let rig = rig()
+        .toolset(toolset(Arc::clone(&approver) as _).mode(Arc::clone(&seat)))
+        .build(vec![
+            Step::reply(&[]).call("c1", "shell", &json!({"command": "echo model > m.txt"})),
+            Step::reply(&["Planned."]),
+        ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    session
+        .run_command("echo person > p.txt", CancellationToken::new())
+        .await
+        .unwrap();
+    session
+        .prompt(typed("Write it."), CancellationToken::new())
+        .await
+        .unwrap();
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(error_name(&entries, "c1"), "plan_mode");
+    assert_eq!(dir.read("m.txt"), None, "the model's command did not run");
+    assert_eq!(
+        dir.read("p.txt").as_deref(),
+        Some("person\n"),
+        "the person's did, in the same session and the same mode"
+    );
+    assert!(approver.asked().is_empty(), "nobody was asked");
+}
+
+#[tokio::test]
+async fn a_command_and_an_engine_move_after_a_mode_record_leave_the_mode_the_session_was_left_in() {
+    // The journal's last `policy` mode entry is the record, whatever side entries follow it: a `command` (`!cmd`) and an
+    // `engine` (`/model NAME`) are not modes. Read back from the journal, as a reopened session reads it.
+    let dir = TempDir::new("modes-side-entries");
+    let seat = Arc::new(ModeSeat::new(AllPermit::Withheld));
+    seat.set(ApprovalMode::Plan).expect("plan");
+    let approver = Arc::new(Scripted::new(vec![]));
+    let rig = rig()
+        .toolset(toolset(Arc::clone(&approver) as _).mode(Arc::clone(&seat)))
+        .build(vec![]);
+    let other = EngineId {
+        backend: "other".into(),
+        served_model: ModelName::new("m2"),
+        fingerprint: "test2".into(),
+    };
+    rig.harness.adopt(
+        ScriptedEngine::serving(other.clone(), vec![]) as Arc<dyn Engine>,
+        EngineFacts::default(),
+    );
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    session.record_mode(ApprovalMode::Plan).await.unwrap();
+    session
+        .run_command("echo hi", CancellationToken::new())
+        .await
+        .unwrap();
+    session
+        .use_engine(
+            &EngineEntry {
+                name: EngineName::Named("other".to_owned()),
+                engine: other,
+            },
+            Unrecorded::Record,
+        )
+        .await
+        .unwrap();
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(
+        kinds(&entries).iter().rev().take(2).collect::<Vec<_>>(),
+        [&"engine", &"command"],
+        "both entries come after the mode's: {:?}",
+        kinds(&entries)
+    );
+    assert_eq!(
+        session.recorded_mode().unwrap(),
+        Recorded::Was(ApprovalMode::Plan)
+    );
+    let id = session.id();
+    drop(session);
+    let reopened = rig
+        .harness
+        .open_session_with(&id, WorkFolder::new([dir.path()]).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        reopened.recorded_mode().unwrap(),
+        Recorded::Was(ApprovalMode::Plan),
+        "read back from the journal, the record is the last mode entry"
+    );
+}
+
+#[tokio::test]
+async fn plan_mode_stays_in_force_for_the_models_calls_when_the_session_moves_to_another_engine() {
+    // `/model NAME` moves the session; the tools and the gate belong to the harness, so the mode, the rules and the
+    // protected places judge the new engine's calls as they judged the old one's.
+    let dir = TempDir::new("modes-plan-moved");
+    let seat = Arc::new(ModeSeat::new(AllPermit::Withheld));
+    seat.set(ApprovalMode::Plan).expect("plan");
+    let approver = Arc::new(Scripted::new(vec![]));
+    let rig = rig()
+        .toolset(toolset(Arc::clone(&approver) as _).mode(Arc::clone(&seat)))
+        .build(vec![]);
+    let other = EngineId {
+        backend: "other".into(),
+        served_model: ModelName::new("m2"),
+        fingerprint: "test2".into(),
+    };
+    rig.harness.adopt(
+        ScriptedEngine::serving(
+            other.clone(),
+            vec![
+                Step::reply(&[]).call(
+                    "c1",
+                    "write",
+                    &json!({"path": "b.txt", "content": "beta\n"}),
+                ),
+                Step::reply(&["Planned."]),
+            ],
+        ) as Arc<dyn Engine>,
+        EngineFacts::default(),
+    );
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    session
+        .use_engine(
+            &EngineEntry {
+                name: EngineName::Named("other".to_owned()),
+                engine: other,
+            },
+            Unrecorded::Record,
+        )
+        .await
+        .unwrap();
+    session
+        .prompt(typed("Write it."), CancellationToken::new())
+        .await
+        .unwrap();
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(
+        error_name(&entries, "c1"),
+        "plan_mode",
+        "the moved session's call is refused as it would have been before the move"
+    );
+    assert_eq!(dir.read("b.txt"), None, "the write did not run");
+    assert!(approver.asked().is_empty(), "nobody was asked");
+    assert_eq!(
+        seat.get(),
+        ApprovalMode::Plan,
+        "the move left the mode as it was"
     );
 }

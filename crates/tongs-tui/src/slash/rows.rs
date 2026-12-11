@@ -3,7 +3,7 @@
 
 use std::iter;
 
-use super::{Name, Offer, Why, completed};
+use super::{Name, Offer, ShellWhy, Why, completed};
 use crate::cards::wrap_pieces;
 use crate::event::{Engine, McpCard, McpListing, McpState};
 use crate::style::{Palette, Role, Style};
@@ -100,6 +100,37 @@ pub(crate) fn model_rows(
         pieces.push((names(engines), text));
     }
     // Indented as `/help`'s rows are: both are answers, set in from the refusals' grammar.
+    wrap_pieces(&pieces, width.saturating_sub(INDENT))
+        .into_iter()
+        .map(|row| {
+            let mut line = Line::styled(&" ".repeat(usize::from(INDENT)), Style::DEFAULT);
+            line.append(&row);
+            line
+        })
+        .collect()
+}
+
+/// The row that says where the chat stands on an engine of the config: `lead` (`now on`, `already on`), the engine's
+/// name in the config file, then its served model and kind. Indented as `/model`'s rows are.
+pub(crate) fn engine_rows(
+    lead: &str,
+    name: &str,
+    model: &str,
+    engine: &str,
+    width: u16,
+    palette: Palette,
+) -> Vec<Line> {
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let faint = palette.style(Role::Faint);
+    let pieces = [
+        (lead.to_owned(), ash),
+        (name.to_owned(), text),
+        ("·".to_owned(), faint),
+        (model.to_owned(), text),
+        ("on".to_owned(), ash),
+        (engine.to_owned(), text),
+    ];
     wrap_pieces(&pieces, width.saturating_sub(INDENT))
         .into_iter()
         .map(|row| {
@@ -301,6 +332,25 @@ pub(crate) fn completion_forms(offer: &Offer, text: &str, palette: Palette) -> V
                 })
                 .collect(),
         },
+        // A shell line says what Enter does with it, in the words that are true whether a turn runs (it waits for the
+        // turn) or not: it runs as a command, without the model and without an approval card.
+        Offer::Shell => [
+            ("shell line", " · runs as a command, not sent to the model"),
+            ("shell line", " · runs as a command"),
+            ("shell line", ""),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(place, (name, words))| {
+            let mut line = lead();
+            line.push_text(name, bright);
+            line.push_text(words, ash);
+            Form {
+                line,
+                beside_status: place < 2,
+            }
+        })
+        .collect(),
         Offer::DidYouMean(near) => ["did you mean ", "mean ", ""]
             .into_iter()
             .enumerate()
@@ -332,6 +382,22 @@ pub(crate) fn unknown_refusal(name: &str, near: Option<&str>) -> (String, String
     (format!("unknown command /{name}"), next)
 }
 
+/// The refusal of a `!` line that cannot run: what is wrong, and what the person does.
+pub(crate) fn shell_refusal(why: ShellWhy) -> (String, String) {
+    match why {
+        ShellWhy::Empty => (
+            "a ! with no command after it".to_owned(),
+            "write the command after it (!ls); a space before the ! sends it as a message"
+                .to_owned(),
+        ),
+        ShellWhy::ManyLines => (
+            "a ! line is one line".to_owned(),
+            "join the command into one line; a space before the ! sends the text as a message"
+                .to_owned(),
+        ),
+    }
+}
+
 /// The refusal of a command given arguments it does not take.
 pub(crate) fn malformed_refusal(command: Name, why: Why) -> (String, String) {
     (why.says(command), format!("usage: {}", command.usage()))
@@ -346,26 +412,19 @@ fn names(engines: &[Engine]) -> String {
         .join(", ")
 }
 
-/// The refusal of `/model NAME`: the chat keeps the one model and engine it began with. What is said of another chat
-/// depends on what `name` is: an engine of the config file gets the command that starts a new, empty chat on it (the
-/// host wrote it, quoted); a word that is none gets the engines there are, or, with none, how an engine is named.
-pub(crate) fn model_refusal(name: &str, engines: &[Engine]) -> (String, String) {
-    match engines.iter().find(|engine| engine.name == name) {
-        Some(engine) => (
-            format!("/model {name}: a chat keeps the one model and engine it began with"),
-            format!(
-                "`{}` starts a new, empty chat on that engine",
-                engine.start
-            ),
-        ),
-        None if engines.is_empty() => (
+/// The refusal of `/model NAME` for a word that names no engine of the config file: the engines there are, or, with
+/// none, how an engine is named.
+pub(crate) fn unknown_engine_refusal(name: &str, engines: &[Engine]) -> (String, String) {
+    if engines.is_empty() {
+        (
             format!("/model {name}: not an engine of the config"),
             "the config names no engines: `tongs chat --endpoint URL` starts a chat on a server, and an engine is named under `engines` in the config file".to_owned(),
-        ),
-        None => (
+        )
+    } else {
+        (
             format!("/model {name}: not an engine of the config"),
             format!("the engines are {}", names(engines)),
-        ),
+        )
     }
 }
 

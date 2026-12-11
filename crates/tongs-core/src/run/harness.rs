@@ -1,10 +1,10 @@
 //! The harness: the host's seats, engines, facts and limits, and the sessions it makes and opens (design §6.1).
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
-use super::error::{ConfigError, SessionError};
+use super::error::{ConfigError, SessionError, SwitchError};
 use super::retry::Retries;
-use super::session::{Seats, Session};
+use super::session::{Engines, Seats, Session};
 use super::timer::{Timer, TokioTimer};
 use super::tools::SessionTools;
 use crate::clock::{Clock, SystemClock};
@@ -220,14 +220,19 @@ impl Toolset {
         &self.registry
     }
 
+    /// The context a call runs in over `work`: the executor, the file tools' limits and the shell's environment,
+    /// timeouts and output cap. A person's own command runs in the same one ([`super::Session::run_command`]).
+    pub(crate) fn cx(&self, work: WorkFolder) -> ToolCx {
+        ToolCx::new(work, Arc::clone(&self.executor))
+            .with_file_limits(self.files.clone())
+            .with_shell(self.shell.clone())
+    }
+
     /// A toolbox of `registry` over `work`, with a fresh gate: no "always" answer yet.
     pub(crate) fn toolbox(&self, registry: Registry, work: WorkFolder) -> Toolbox {
-        let cx = ToolCx::new(work, Arc::clone(&self.executor))
-            .with_file_limits(self.files.clone())
-            .with_shell(self.shell.clone());
         Toolbox::new(
             registry,
-            cx,
+            self.cx(work),
             ApprovalGate::new(Arc::clone(&self.approver), self.policy)
                 .with_mode(Arc::clone(&self.mode))
                 .with_rules(Arc::clone(&self.rules))
@@ -488,9 +493,11 @@ impl Harness {
                 ids: config.ids,
                 clock: config.clock,
                 timer: config.timer,
-                first,
-                engines: config.engines,
-                facts: config.facts,
+                engines: RwLock::new(Engines {
+                    first,
+                    all: config.engines,
+                    facts: config.facts,
+                }),
                 fact_store: config.fact_store,
                 limits: config.limits,
                 tools,
@@ -516,7 +523,7 @@ impl Harness {
                 .seats
                 .engine(id)
                 .ok_or_else(|| SessionError::UnknownEngine { engine: id.clone() })?,
-            None => Arc::clone(&self.seats.first),
+            None => self.seats.default_engine(),
         };
         let work = spec.work.unwrap_or_else(WorkFolder::none);
         let folder = Folder::started_in(&work);
@@ -638,6 +645,50 @@ impl Harness {
         Ok(self.seats.facts_of(engine).await?)
     }
 
+    /// Adds `engine`, connected after the harness was made, with its configured `facts`. An engine already held under
+    /// the same [`EngineId`] is replaced (a new connection to the same server), with its facts. Nothing runs on it yet:
+    /// a session is moved onto it with [`Session::use_engine`], and sessions made or opened later take it as their
+    /// default once [`Harness::make_default`] says so.
+    pub fn adopt(&self, engine: Arc<dyn Engine>, facts: EngineFacts) {
+        let mut engines = self
+            .seats
+            .engines
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let id = engine.id().clone();
+        engines.all.retain(|held| held.id() != &id);
+        engines.all.push(Arc::clone(&engine));
+        engines.facts.set(id, facts);
+        // A default that was this engine's id is the replaced connection: it follows the new one.
+        if engines.first.id() == engine.id() {
+            engines.first = engine;
+        }
+    }
+
+    /// Makes the held engine `engine` the harness's default: sessions made, and sessions opened whose journals name no
+    /// held engine, run on it from now on.
+    ///
+    /// # Errors
+    ///
+    /// [`SwitchError::UnknownEngine`] when the harness does not hold it ([`Harness::adopt`] first); nothing changes.
+    pub fn make_default(&self, engine: &EngineId) -> Result<(), SwitchError> {
+        let mut engines = self
+            .seats
+            .engines
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let held = engines
+            .all
+            .iter()
+            .find(|held| held.id() == engine)
+            .map(Arc::clone)
+            .ok_or_else(|| SwitchError::UnknownEngine {
+                engine: engine.clone(),
+            })?;
+        engines.first = held;
+        Ok(())
+    }
+
     /// Replaces `engine`'s stored facts with `facts` (what `tongs probe` measured). Sessions opened after read them;
     /// one open now keeps the facts it read.
     ///
@@ -668,7 +719,8 @@ impl Harness {
 impl Seats {
     /// `engine`'s facts: the configured ones over the fact store's, when the harness has one.
     pub(crate) async fn facts_of(&self, engine: &EngineId) -> Result<EngineFacts, JournalError> {
-        let configured = self.facts.get(engine);
+        // The lock is let go before the store is read: it is never held across an await.
+        let configured = self.engines().facts.get(engine).clone();
         let stored = match &self.fact_store {
             Some(store) => store.read_facts(engine).await?,
             None => None,
@@ -678,9 +730,21 @@ impl Seats {
 
     /// The engine serving `id`.
     pub(crate) fn engine(&self, id: &EngineId) -> Option<Arc<dyn Engine>> {
-        self.engines
+        self.engines()
+            .all
             .iter()
             .find(|engine| engine.id() == id)
             .map(Arc::clone)
+    }
+
+    /// The harness's default engine.
+    pub(crate) fn default_engine(&self) -> Arc<dyn Engine> {
+        Arc::clone(&self.engines().first)
+    }
+
+    /// The engines, read. Every holder of the lock does a copy or a push and nothing that can panic, so a poisoned lock
+    /// still holds whole data and is read as it is.
+    fn engines(&self) -> std::sync::RwLockReadGuard<'_, Engines> {
+        self.engines.read().unwrap_or_else(PoisonError::into_inner)
     }
 }

@@ -99,7 +99,7 @@ fn a_compaction_is_a_turn_that_queues_the_next_message_and_stops_with_escape() {
     );
     assert_eq!(
         s.mode.run().map(|run| run.queued.clone()),
-        Some(vec!["next".to_owned()]),
+        Some(vec![Queued::Message("next".to_owned())]),
         "and it waits in the queue"
     );
     assert_eq!(

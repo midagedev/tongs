@@ -3,11 +3,13 @@
 //! [`Out`] is one of three: the session is live, a session chosen in the list opens in its place, or the chat has
 //! ended. While it is live, four lanes, each one enum, run beside each other ([`Lanes`]):
 //!
-//! - **[`Job`]**: what acts on the session, at most one at a time: a run, an edit that waits for the tree, a move, or
-//!   none. Each variant owns what exists only while it is out: a run its token, its question and what was sent after
-//!   its turn ended on screen; a move what follows it, the row it owes, what the session said it did and the token
-//!   that starts its grace when the chat is quit. A run and a move hold the session ([`Job::holds`]); an edit that
-//!   waits holds nothing.
+//! - **[`Job`]**: what acts on the session, at most one at a time: a run, a shell line, a connection to another engine,
+//!   an edit that waits for the tree, a move, or none. Each variant owns what exists only while it is out: a run its
+//!   token, its question and what was sent after its turn ended on screen (a message, an edit, a `/compact`, a `!` line,
+//!   a `/model NAME`: [`Shows`]); a shell line and a connection their token (they ask no question and send no event: the
+//!   UI's turn ends with their own end); a move what follows it, the row it owes, what the session said it did and the
+//!   token that starts its grace when the chat is quit. A run, a shell line, a connection and a move hold the session
+//!   ([`Job::holds`]); an edit that waits holds nothing.
 //! - **[`Reads`]**: the tree read, off the loop's thread; one at a time, and one asked meanwhile follows it. A read
 //!   never starts while a job holds the session (beside a run it is refused busy, beside a move it races it): it is
 //!   owed to the job's end. One already out when a run starts may be refused busy, and is owed to the run's end.
@@ -23,7 +25,9 @@
 //!
 //! ```text
 //!          submit, a queued message                         run_done
-//!   Idle ─────────────────────────────▶ Run ──────────────────────────────▶ Idle (or Run: what waited)
+//!   Idle ─────────────────────────────▶ Run ──────────────────────────────▶ Idle (or Run, Shell, Connect: what waited)
+//!    │ │  a shell line (`!cmd`)                  shell_done
+//!    │ └───────────────────────────────▶ Shell ─────────────────────────▶ Idle (the UI's turn ends with it)
 //!    │ ▲  edit (a read is out)   ▲         interrupt: fire · quit: Leaving ─▶ Out::Ended once it returns
 //!    │ └──────────── Edit ───────┘ read back: the edit's move    quit before it is taken ─▶ Out::Ended
 //!    │ go, retry, edit (or the asked one, once free)    move_done
@@ -132,6 +136,10 @@ pub(super) enum Job {
     Idle,
     /// A run is on.
     Run(Run),
+    /// A shell line the person typed (`!cmd`) is running.
+    Shell(Errand),
+    /// The chat is connecting to another engine and moving the session onto it (`/model NAME`).
+    Connect(Errand),
     /// An edit waits for the tree read that is out: its branch point is read from the tree after it.
     Edit(Edit),
     /// A move is out (a switch, a branch, an edit's or a retry's branch).
@@ -175,7 +183,9 @@ impl Job {
     /// Where the run is, for the key router.
     const fn turn(&self) -> Turn {
         match self {
-            Job::Run(run) => match run.cancel {
+            Job::Run(Run { cancel, .. })
+            | Job::Shell(Errand { cancel, .. })
+            | Job::Connect(Errand { cancel, .. }) => match cancel {
                 Cancel::Armed(_) => Turn::Running,
                 Cancel::Fired | Cancel::Leaving(_) => Turn::Cancelling,
             },
@@ -186,8 +196,48 @@ impl Job {
     /// Whether the job holds the session: a run or a move has its lock, so a tree read waits for it.
     pub(super) const fn holds(&self) -> bool {
         match self {
-            Job::Run(_) | Job::Move(_) | Job::Leaving(_) => true,
+            Job::Run(_) | Job::Shell(_) | Job::Connect(_) | Job::Move(_) | Job::Leaving(_) => true,
             Job::Idle | Job::Edit(_) => false,
+        }
+    }
+}
+
+/// A job the person asked for that is no model run, and that is on: a shell line (its task holds the session's lock until
+/// it returns) or a move to another engine (its task connects first, and holds the lock only for the move). The UI's turn
+/// for it ends when the task has returned and its result is drawn.
+#[derive(Debug)]
+pub(super) struct Errand {
+    /// Whether the runtime has taken its action.
+    pub(super) start: Taking,
+    /// Its token, or that it fired.
+    pub(super) cancel: Cancel,
+}
+
+impl Errand {
+    /// An errand that its token `cancel` stops, asked of the runtime and not yet taken.
+    pub(super) const fn new(cancel: CancellationToken) -> Self {
+        Self {
+            start: Taking::Asked,
+            cancel: Cancel::Armed(cancel),
+        }
+    }
+}
+
+/// Whether the runtime has taken an errand's action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Taking {
+    /// Asked, and the runtime has not taken the action yet: nothing runs, so a quit withdraws it and ends the chat.
+    Asked,
+    /// Taken: its task runs, and its end says how it ended or why it did not run.
+    Taken,
+}
+
+impl Taking {
+    /// The runtime took the action.
+    #[must_use]
+    pub(super) const fn taken(self) -> Self {
+        match self {
+            Taking::Asked | Taking::Taken => Taking::Taken,
         }
     }
 }
@@ -315,6 +365,7 @@ impl Unworked {
                 | RunError::SummaryEmpty
                 | RunError::SummaryCut
                 | RunError::Journal(_)
+                | RunError::EngineNotRecorded { .. }
                 | RunError::Busy { .. }
                 | RunError::NothingToResume { .. }
                 | RunError::ContextFull { .. }
@@ -431,6 +482,13 @@ pub(super) enum Shows {
     /// A `/compact` typed after the run's turn ended on screen (the UI shows its turn running): it waits for the run to
     /// return, and the run's end draws nothing.
     Compaction,
+    /// A `!` line sent after the run's turn ended on screen (the queue's next line, or one typed in that instant; the UI
+    /// shows the command's turn running): it waits for the run to return and then runs as it would with nothing out, and
+    /// the run's end draws nothing.
+    Shell(String),
+    /// A `/model NAME` typed after the run's turn ended on screen (the UI shows the switch's phase): it waits for the run
+    /// to return and then connects, and the run's end draws nothing.
+    Connect(String),
 }
 
 /// An edit of `node`'s prompt to `text`: a new head where the turn's messages began, and the text sent there.

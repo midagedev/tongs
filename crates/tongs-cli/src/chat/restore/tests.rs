@@ -18,7 +18,7 @@ use tongs_tui::{
     Config, Depth, Keys, Mono, Motion, MoveKind, Msg, Stop, Theme, Tokens, ToolOutcome, UiEvent,
 };
 
-use super::{call_view, firsts, partial_end, replay, replay_entries};
+use super::{call_view, firsts, partial_end, replay, replay_entries, shell_ran_event};
 use crate::chat::Began;
 use crate::chat::controller::{Controller, FRAME_MS, Header, Opening, Wake};
 use crate::chat::map::{Now, Running};
@@ -276,6 +276,59 @@ async fn a_journal_of_three_runs_replays_each_closed_once_as_it_ended() {
         )),
         "a call that never ran has no time: {events:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_in_a_journal_replays_as_the_shell_rows_it_was_drawn_as_live() {
+    let dir = Dir::new("bang");
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([Reply::text("Seen.")])
+        .start()
+        .await
+        .unwrap();
+    let (harness, store, _) = harness(&dir.0, &fake, None).await;
+    let session = harness
+        .new_session(
+            SessionSpec::new()
+                .tools(["shell"])
+                .work(WorkFolder::new([dir.0.join("work")]).unwrap()),
+        )
+        .await
+        .unwrap();
+    let entry = session
+        .run_command("printf 'a\\nb\\n'; exit 2", CancellationToken::new())
+        .await
+        .unwrap();
+    session
+        .prompt(UserInput::typed("what was that?"), CancellationToken::new())
+        .await
+        .unwrap();
+    let tree = Journal::view(&*store, session.id()).await.unwrap();
+    let events = events_of(&tree);
+    let live = shell_ran_event(&entry);
+    assert!(
+        events.contains(&live),
+        "the replay carries the event the live command was drawn from: {live:?} in {events:?}"
+    );
+    let ran = events
+        .iter()
+        .position(|event| matches!(event, UiEvent::ShellRan { .. }))
+        .unwrap();
+    let asked = events
+        .iter()
+        .position(|event| matches!(event, UiEvent::UserMessage { .. }))
+        .unwrap();
+    assert!(ran < asked, "in journal order: {events:?}");
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, UiEvent::ToolStarted { .. })),
+        "a command is no model tool row: {events:?}"
+    );
+    let text = drawn(&tree);
+    for wanted in ["! printf", "a", "b", "✗ exit 2", "› what was that?"] {
+        assert!(text.contains(wanted), "{wanted:?} is drawn:\n{text}");
+    }
 }
 
 #[test]

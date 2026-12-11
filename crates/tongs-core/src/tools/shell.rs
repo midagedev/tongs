@@ -21,12 +21,13 @@ use tokio_util::sync::CancellationToken;
 
 pub use capture::Captured;
 pub use executor::{
-    EndOutcome, Event, ExecError, ExecRequest, Executor, ExitReport, OutputEnd, RunningCommand,
+    EndOutcome, Event, ExecEnv, ExecError, ExecRequest, Executor, ExitReport, OutputEnd,
+    RunningCommand,
 };
 pub use local::LocalExecutor;
 
 pub(crate) use self::capture::Capture;
-use super::cx::ToolCx;
+use super::cx::{ShellConfig, ToolCx};
 use super::error::ToolError;
 use super::name::ToolName;
 use super::output::ToolOutput;
@@ -35,6 +36,7 @@ use super::registry::Tool;
 use super::seam::{BoxFuture, Millis};
 use super::spec::ToolSpec;
 use super::support::{blocking, parse_args, push_fmt};
+use crate::entry::CommandEnd;
 use crate::workfolder::WorkPath;
 
 const DESCRIPTION: &str = "Run a shell command with sh -c and get its output and exit code. It runs in the work folder or in cwd, with no input, and is ended when timeout_s seconds pass. Output is cut in the middle if it is long, and the result says how much. Prefer the file tools for reading and changing files.";
@@ -102,41 +104,59 @@ impl ShellReport {
     /// The text the model reads. Deterministic: the same command output gives the same bytes.
     #[must_use]
     pub fn render(&self) -> String {
-        let mut out = match self.ended {
-            Ended::Exited { code } => format!("exit_code: {code}\n"),
-            Ended::Signaled { signal } => {
-                format!("exit_code: {} (killed by signal {signal})\n", 128 + signal)
-            }
-            Ended::TimedOut => format!(
-                "exit_code: none (timed_out after {}; the command and the processes it started were ended)\n",
-                span(self.timeout)
-            ),
-            Ended::Cancelled => {
-                "exit_code: none (cancelled; the command and the processes it started were ended)\n"
-                    .to_owned()
-            }
-        };
+        let mut out = format!("{}\n", self.end().status());
         if let Some(asked) = self.clamped_from {
             push_fmt(
                 &mut out,
                 format_args!(
                     "note: timeout_s {} is above the limit; {} was used\n",
-                    span(asked),
-                    span(self.timeout)
+                    asked.words(),
+                    self.timeout.words()
                 ),
             );
         }
         self.push_output(&mut out);
+        self.push_held_open(&mut out);
+        out
+    }
+
+    /// How the command ended, as the journal's [`CommandEnd`] says it (the timeout that applied rides with a timeout).
+    #[must_use]
+    pub fn end(&self) -> CommandEnd {
+        match self.ended {
+            Ended::Exited { code } => CommandEnd::Exited { code },
+            Ended::Signaled { signal } => CommandEnd::Signaled { signal },
+            Ended::TimedOut => CommandEnd::TimedOut {
+                after: self.timeout,
+            },
+            Ended::Cancelled => CommandEnd::Cancelled,
+        }
+    }
+
+    /// The output alone, as the model reads it after the exit line: what [`ShellReport::render`] has there, except that
+    /// a command that wrote nothing gives an empty text (the result says `(no output)`). A person's command keeps this
+    /// in its journal entry ([`crate::entry::CommandEntry::output`]).
+    #[must_use]
+    pub fn output_text(&self) -> String {
+        let mut out = String::new();
+        if self.output.total_bytes > 0 {
+            self.push_output(&mut out);
+        }
+        self.push_held_open(&mut out);
+        out
+    }
+
+    /// The line that says the output may be incomplete, when a process the command left behind still held it.
+    fn push_held_open(&self, out: &mut String) {
         match self.output_end {
             OutputEnd::Closed => {}
             OutputEnd::HeldOpen => {
-                if !out.ends_with('\n') {
+                if !out.is_empty() && !out.ends_with('\n') {
                     out.push('\n');
                 }
                 out.push_str(OUTPUT_HELD_OPEN);
             }
         }
-        out
     }
 
     /// The output as the model reads it: the head, the cut in the middle and the tail when the cap dropped bytes, and
@@ -165,15 +185,6 @@ impl ShellReport {
             }
             out.push_str("[output had bytes that are not valid UTF-8; they are shown as U+FFFD]");
         }
-    }
-}
-
-/// A duration as the model reads it: whole seconds, or milliseconds when it is not.
-fn span(duration: Millis) -> String {
-    if duration.get().is_multiple_of(1000) {
-        format!("{} s", duration.get() / 1000)
-    } else {
-        format!("{} ms", duration.get())
     }
 }
 
@@ -314,20 +325,58 @@ async fn drive(
     }
 }
 
-/// The `shell` tool.
+/// The `shell` tool, which runs the model's calls ([`ShellTool::for_model`]) and the lines a person types
+/// ([`ShellTool::for_person`]). The two differ in one thing, the environment a command gets, and that is the tool's
+/// whose-it-is, fixed by the constructor.
 pub struct ShellTool {
     spec: ToolSpec,
+    whose: Whose,
+}
+
+/// Whose commands a [`ShellTool`] runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Whose {
+    /// The model's: a command gets the variables the host lists ([`ShellConfig::env`]) and nothing else.
+    Model,
+    /// The person's: a command gets the environment of the process that runs the chat, whole.
+    Person,
+}
+
+impl Whose {
+    /// The environment a command of this owner gets, where `config` is the host's.
+    fn env(self, config: &ShellConfig) -> ExecEnv {
+        match self {
+            Self::Model => ExecEnv::Only(config.env.clone()),
+            Self::Person => ExecEnv::Inherited,
+        }
+    }
 }
 
 impl ShellTool {
-    /// The tool with its built-in spec.
+    /// The model's tool with its built-in spec: a call runs with the host's allow-list of variables.
     ///
     /// # Errors
     ///
     /// [`ToolError::BadSchema`] if the built-in spec stopped passing the checks (a test covers it).
-    pub fn new() -> Result<Self, ToolError> {
+    pub fn for_model() -> Result<Self, ToolError> {
+        Self::made(Whose::Model)
+    }
+
+    /// The person's tool, for the lines they type (`!cmd` in the chat): a command gets the environment of the process
+    /// that runs the chat, whole (their `SSH_AUTH_SOCK`, cloud credentials, proxies), because it is their own command.
+    /// Everything else is the model's tool's: the same process group, output bound and cancel.
+    ///
+    /// # Errors
+    ///
+    /// As [`ShellTool::for_model`].
+    pub fn for_person() -> Result<Self, ToolError> {
+        Self::made(Whose::Person)
+    }
+
+    fn made(whose: Whose) -> Result<Self, ToolError> {
         Ok(Self {
             spec: ToolSpec::new(ToolName::new("shell")?.as_str(), DESCRIPTION, SCHEMA)?,
+            whose,
         })
     }
 
@@ -369,7 +418,7 @@ impl ShellTool {
         let request = ExecRequest {
             argv: shell_argv(command),
             cwd,
-            env: config.env.clone(),
+            env: self.whose.env(config),
         };
         let mut running = cx.executor().spawn(&request).await?;
         let mut capture =
@@ -383,6 +432,34 @@ impl ShellTool {
             timeout,
             clamped_from,
         })
+    }
+}
+
+impl ShellTool {
+    /// Runs `command`, a line the person typed (`!cmd` in the chat), as a call of this tool is run: planned like a call
+    /// (the line must hold something; it runs in the work folder's first root), then executed by [`ShellTool::execute`]
+    /// on the context's executor, with its environment, its output cap and the process group ended on cancel. It is
+    /// never asked of the approver: the person typed it. The timeout is the host's longest (the person can stop the
+    /// command at any time, so the model's default is not applied to them).
+    ///
+    /// # Errors
+    ///
+    /// [`ToolError::BadArguments`] for a line with nothing in it, [`ToolError::WorkFolder`] when the work folder cannot
+    /// be resolved, and the errors of [`ShellTool::execute`].
+    ///
+    /// # Cancel safety
+    ///
+    /// As [`ShellTool::execute`]'s.
+    pub async fn run_line(
+        &self,
+        command: &str,
+        cx: &ToolCx,
+        cancel: &CancellationToken,
+    ) -> Result<ShellReport, ToolError> {
+        let seconds = (cx.shell().max_timeout.get() / 1000).max(1);
+        let arguments = serde_json::json!({ "command": command, "timeout_s": seconds }).to_string();
+        let plan = Tool::plan(self, &arguments, cx)?;
+        self.execute(&plan, cx, cancel).await
     }
 }
 

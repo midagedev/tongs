@@ -93,7 +93,7 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   | `/new` | a new session in this folder, here; this one stays saved |
   | `/edit` | write the message in your editor (Ctrl-G) |
   | `/compact` | summarize the conversation so far to free context |
-  | `/model [NAME]` | the model and engine in use; another one starts a new chat |
+  | `/model [NAME]` | the model and engine in use; a name switches to another engine of the config |
   | `/mode [NAME]` | how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles) |
   | `/mcp` | the MCP servers of the config file and how each started |
   | `/quit` | leave the chat (Ctrl-D) |
@@ -109,12 +109,17 @@ $ tongs chat --endpoint http://127.0.0.1:8080
   prompt is at `compact_at` percent of the window (75 when the file says nothing); see "The config file" below.
   Details are in `docs/commands.md`.
 - **Permission modes.** The status line says how much the chat may do without asking: `ask` (the default), `edits`
-  (file writes inside the work folder run), `plan` (nothing that changes anything runs; the model is told and you are
-  not asked) or `all`. Shift-Tab goes `ask`, `edits`, `plan`, `ask`; `/mode NAME` sets any. `all` needs
-  `tongs chat --allow-all` and is never entered by a key. A switch is written to the session at once, so a reopened
-  one is in it (a session left in `all` is in `all` again only if the chat is started with the flag; otherwise `ask`).
-  A write or a move into `.git`, the config file or the state directory (or a move of a folder that holds the config
-  file or the state directory) asks in every mode but `all`. See `docs/permissions.md`.
+  (file writes inside the work folder run), `plan` (no call of the model's that changes anything runs; it is told and
+  you are not asked) or `all`. Your own `!` lines and `/model NAME` are not the model's calls: they run in every mode.
+  Shift-Tab goes `ask`, `edits`, `plan`, `ask`; `/mode NAME` sets any. `all` needs `tongs chat --allow-all` and is
+  never entered by a key. A switch is written to the session at once, so a reopened one is in it (a session left in
+  `all` is in `all` again only if the chat is started with the flag; otherwise `ask`). A write or a move into `.git`,
+  the config file or the state directory (or a move of a folder that holds the config file or the state directory) asks
+  in every mode but `all`. See `docs/permissions.md`.
+- **Shell lines.** A line that starts with `!` runs as a command in the work folder, with no approval and no model turn;
+  the model reads what it printed with your next message (so `!env` shows your environment to the model too). `Esc`
+  stops it. A space before the `!` sends the line as a message. It runs in every permission mode, `plan` included: the
+  modes judge the model's calls, not your own command. See "The shell line" in `docs/commands.md`.
 - **MCP tools.** The servers under `mcpServers` in your config file start with the chat, and the model can call the
   tools they list; every call asks first, like a command does. A server that cannot start is a named row in the
   transcript and the chat goes on without it; `/mcp` shows how each one started. Servers come only from your config

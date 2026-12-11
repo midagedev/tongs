@@ -6,8 +6,8 @@
 //! entry from the root. A `header` adds no message, so a break other than compaction sends the whole history again
 //! under the new header; only compaction leaves history out, and the journal keeps it.
 //!
-//! Consecutive user renders (a summary and the kept tail's first user entry, a context note, a prompt after a cut
-//! turn) merge into one user message, their texts joined by a blank line (D12).
+//! Consecutive user renders (a summary and the kept tail's first user entry, a context note, a command's note, a prompt
+//! after a cut turn) merge into one user message, their texts joined by a blank line (D12).
 //!
 //! [`Projection`] holds each closed message's bytes, rendered once when the entry that closes it is pushed, and the
 //! prefix chain over them, so a turn renders and hashes only its new messages. A trailing user message can still grow,
@@ -17,6 +17,7 @@
 //! The projection also holds the path to the rule that makes it sendable (design §3.3, guarantee 1): every call is
 //! answered by exactly one `tool` entry, in call order, before the next `user`, `assistant` or `header`.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -131,7 +132,10 @@ impl OpenCalls {
                 }
                 self.waiting.pop_front();
             }
-            EntryBody::Header(_) | EntryBody::User(_) | EntryBody::Assistant(_) => {
+            EntryBody::Header(_)
+            | EntryBody::User(_)
+            | EntryBody::Command(_)
+            | EntryBody::Assistant(_) => {
                 if !self.waiting.is_empty() {
                     return Err(ProjectionError::UnansweredCalls {
                         at: entry.id,
@@ -153,6 +157,7 @@ impl OpenCalls {
             | EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
             | EntryBody::Policy(_) => {
                 return Err(ProjectionError::NotAPathEntry {
                     id: entry.id,
@@ -315,7 +320,7 @@ impl Projection {
     fn absorb(&mut self, entry: &Arc<Entry>) -> Result<(), ProjectionError> {
         self.calls.observe(entry)?;
         match &entry.body {
-            EntryBody::User(_) => self.open.push(Arc::clone(entry)),
+            EntryBody::User(_) | EntryBody::Command(_) => self.open.push(Arc::clone(entry)),
             EntryBody::Assistant(assistant) => {
                 self.close_open();
                 self.close(WireMessage::assistant(
@@ -334,6 +339,7 @@ impl Projection {
             | EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
+            | EntryBody::Engine(_)
             | EntryBody::Policy(_) => {}
         }
         Ok(())
@@ -348,14 +354,15 @@ impl Projection {
         }
     }
 
-    /// The open run's texts: a user entry's text, or a compaction header's summary.
-    fn open_texts(&self) -> Vec<&str> {
+    /// The open run's texts: a user entry's text, a person's command's note, or a compaction header's summary.
+    fn open_texts(&self) -> Vec<Cow<'_, str>> {
         self.open
             .iter()
             .filter_map(|entry| match &entry.body {
-                EntryBody::User(user) => Some(user.text.as_str()),
+                EntryBody::User(user) => Some(Cow::Borrowed(user.text.as_str())),
+                EntryBody::Command(command) => Some(Cow::Owned(command.note())),
                 EntryBody::Header(header) => match &header.why {
-                    Why::Compaction(compaction) => Some(compaction.summary.as_str()),
+                    Why::Compaction(compaction) => Some(Cow::Borrowed(compaction.summary.as_str())),
                     Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
                 },
                 EntryBody::Assistant(_)
@@ -365,6 +372,7 @@ impl Projection {
                 | EntryBody::Head(_)
                 | EntryBody::Started(_)
                 | EntryBody::Fact(_)
+                | EntryBody::Engine(_)
                 | EntryBody::Policy(_) => None,
             })
             .collect()
@@ -430,7 +438,7 @@ impl Projection {
         messages.extend(self.messages.iter().cloned());
         let mut digest = self.chain.last().copied().unwrap_or(self.root);
         let mut texts = self.open_texts();
-        texts.extend(extra);
+        texts.extend(extra.map(Cow::Borrowed));
         if !texts.is_empty() {
             let open = WireMessage::user(&texts);
             digest = digest.extend(open.as_bytes());

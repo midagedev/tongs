@@ -512,7 +512,7 @@ fn the_commands_doc_lists_every_command_with_its_help_and_what_it_asks_of_the_ch
 /// case is one a person thought of), and the line rule's parts put together (a prefix of slashes or space, a word of the
 /// table or not, an argument or none, a line break or none).
 fn texts() -> Vec<String> {
-    let alphabet = ['/', 'a', '1', ' ', '\n'];
+    let alphabet = ['/', '!', 'a', '1', ' ', '\n'];
     let mut all = vec![String::new()];
     let mut layer = vec![String::new()];
     for _ in 0..5 {
@@ -524,7 +524,7 @@ fn texts() -> Vec<String> {
     }
     let mut words: Vec<&str> = Name::ALL.iter().map(|name| name.word()).collect();
     words.extend(["Help", "etc", "usr/bin", "v2", "도움", "new/file.rs", ""]);
-    for prefix in ["", "/", "//", "///", " /", " //", "x/"] {
+    for prefix in ["", "/", "//", "///", " /", " //", "x/", "!", " !", "!/"] {
         for word in &words {
             for tail in ["", " ", " arg", " a b", "\n", "\nx", " \n", "\r\n"] {
                 all.push(format!("{prefix}{word}{tail}"));
@@ -599,12 +599,35 @@ fn the_one_message_the_escape_cannot_write_is_one_the_composer_never_makes() {
         .iter()
         .filter_map(|text| match classify(text) {
             Line::Message(message) => Some(message),
-            Line::Command(_) | Line::Unknown { .. } | Line::Malformed { .. } => None,
+            Line::Command(_)
+            | Line::Unknown { .. }
+            | Line::Malformed { .. }
+            | Line::Shell(_)
+            | Line::ShellRefused(_) => None,
         })
         .collect();
     let mut cannot = 0;
     for text in &universe {
         if classify(&escaped(text)) == message(text) {
+            continue;
+        }
+        if text.starts_with('!') {
+            // The other class: a `!` first is a shell line whatever follows. What goes back is the message with the one
+            // space that makes it a message, never the text that would run.
+            assert_eq!(
+                escaped(text),
+                format!(" {text}"),
+                "{text:?} goes back with a space before its `!`"
+            );
+            assert_eq!(
+                classify(&escaped(text)),
+                message(&escaped(text)),
+                "and that text is a message"
+            );
+            assert!(
+                !made.contains(text),
+                "{text:?} is one the composer never makes: a `!` first is a shell line"
+            );
             continue;
         }
         cannot += 1;
@@ -652,5 +675,111 @@ fn the_status_line_stands_beside_every_form_of_the_list_and_the_list_is_what_is_
     assert!(
         widths.windows(2).all(|pair| pair[0] > pair[1]),
         "each form is shorter than the one before it: {widths:?}"
+    );
+}
+
+#[test]
+fn a_line_that_starts_with_a_bang_is_a_shell_line_and_never_a_message() {
+    for (typed, command) in [
+        ("!ls", "ls"),
+        ("! ls -la", "ls -la"),
+        ("!ls -la   ", "ls -la"),
+        ("!\tmake test", "make test"),
+        ("!!", "!"),
+        ("!echo $HOME > out.txt", "echo $HOME > out.txt"),
+        ("!git log --oneline | head", "git log --oneline | head"),
+        ("!/usr/bin/env true", "/usr/bin/env true"),
+        ("!한글 출력", "한글 출력"),
+    ] {
+        assert_eq!(
+            classify(typed),
+            Line::Shell(command.to_owned()),
+            "{typed:?} runs {command:?}, and nothing of it is a prompt"
+        );
+    }
+}
+
+#[test]
+fn a_space_before_the_bang_is_an_ordinary_message() {
+    for typed in [" !ls", "  !ls", "\t!ls", "x !ls", "hello !", " !"] {
+        assert_eq!(
+            classify(typed),
+            message(typed),
+            "{typed:?} does not begin with `!`, so it is for the model, unchanged"
+        );
+    }
+}
+
+#[test]
+fn a_bang_with_no_command_and_a_draft_of_several_lines_are_refused_by_name() {
+    for typed in ["!", "!  ", "! \t", "!\n", "!\n\n  "] {
+        assert_eq!(
+            classify(typed),
+            Line::ShellRefused(ShellWhy::Empty),
+            "{typed:?} names no command"
+        );
+    }
+    for typed in ["!ls\nwhoami", "!ls\r\nwhoami", "! \nls", "!a\n\nb"] {
+        assert_eq!(
+            classify(typed),
+            Line::ShellRefused(ShellWhy::ManyLines),
+            "{typed:?} is several lines: it is neither run nor sent, whatever its first line is"
+        );
+    }
+    assert_eq!(
+        classify("!ls\n"),
+        Line::Shell("ls".to_owned()),
+        "the trailing line break of one line is white space after it, as for a command line"
+    );
+}
+
+#[test]
+fn a_message_that_starts_with_a_bang_goes_back_with_a_space_and_never_as_a_command() {
+    for (message, written) in [
+        ("!ls", " !ls"),
+        ("!", " !"),
+        ("!a\nb", " !a\nb"),
+        ("hello", "hello"),
+        (" !ls", " !ls"),
+    ] {
+        let back = escaped(message);
+        assert_eq!(
+            back, written,
+            "the composer text that goes back for {message:?}"
+        );
+        assert!(
+            matches!(classify(&back), Line::Message(_)),
+            "{back:?} is a message, never a command to run"
+        );
+    }
+}
+
+#[test]
+fn the_hint_row_offers_a_shell_line_for_a_bang_first_and_nothing_for_a_space_before_it() {
+    assert_eq!(offer("!ls -la"), Some(Offer::Shell));
+    assert_eq!(
+        offer("! ls"),
+        Some(Offer::Shell),
+        "blanks before the command"
+    );
+    // 2026-12-11 (tongs105, review finding): the hint says what Enter does, so it is shown only for a draft Enter would
+    // run as a command. `!` alone and a draft of several lines are refused by name on Enter and run nothing; they were
+    // offered "runs as a command" while they were typed.
+    assert_eq!(offer("!"), None, "a bare ! names no command");
+    assert_eq!(offer("!  "), None, "nor does a ! with blanks only");
+    assert_eq!(
+        offer("!ls\nmore"),
+        None,
+        "several lines are refused on Enter, so no hint says they run"
+    );
+    assert_eq!(offer(" !ls"), None, "a message");
+    assert!(
+        matches!(classify("hello\n!ls"), Line::Message(_)),
+        "a `!` that does not start the draft is text of a message, never a command"
+    );
+    assert_eq!(
+        completed("!ls"),
+        None,
+        "Tab writes out no command for a shell line"
     );
 }

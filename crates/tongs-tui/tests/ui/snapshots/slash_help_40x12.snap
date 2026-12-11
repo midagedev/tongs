@@ -22,8 +22,9 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
                  conversation so far to
                  free context
   /model [NAME]  the model and engine in
-                 use; another one starts
-                 a new chat
+                 use; a name switches to
+                 another engine of the
+                 config
   /mode [NAME]   how much the chat may
                  do without asking: ask,
                  edits, plan or all

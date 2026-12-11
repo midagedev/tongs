@@ -227,7 +227,9 @@ pub fn recorded_mode(tree: &Tree) -> Recorded {
             | EntryBody::Refused(_)
             | EntryBody::Head(_)
             | EntryBody::Started(_)
-            | EntryBody::Fact(_) => None,
+            | EntryBody::Fact(_)
+            | EntryBody::Command(_)
+            | EntryBody::Engine(_) => None,
         })
         .unwrap_or_default()
 }
