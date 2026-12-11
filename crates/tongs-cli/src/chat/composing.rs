@@ -73,10 +73,7 @@ pub(super) fn kept_event(result: Result<usize, StoreError>) -> Option<UiEvent> {
     match result {
         Ok(0) => None,
         Ok(too_long) => Some(UiEvent::Note {
-            reason: format!(
-                "history_not_saved: {too_long} {} over {ENTRY_MAX} bytes",
-                if too_long == 1 { "prompt" } else { "prompts" }
-            ),
+            reason: format!("history_not_saved: {}", left_out(too_long)),
             next_step: "it was sent as typed and this chat still recalls it; the history file keeps shorter prompts only"
                 .to_owned(),
         }),
@@ -85,6 +82,17 @@ pub(super) fn kept_event(result: Result<usize, StoreError>) -> Option<UiEvent> {
             "the prompt was sent; set history to off in the config file to stop writing the file",
         )),
     }
+}
+
+/// Why a write left prompts out of the history file, as the words that follow `history_not_saved: `: `too_long` of them
+/// were over [`ENTRY_MAX`]. It is the reason of the row the loop has the UI draw ([`kept_event`]) and of what the chat's
+/// end says of a write the loop never read ([`Flushed::line`](super::runtime::Flushed::line)), so the person reads the
+/// same words from whichever of the two told them.
+pub(super) fn left_out(too_long: usize) -> String {
+    format!(
+        "{too_long} {} over {ENTRY_MAX} bytes",
+        if too_long == 1 { "prompt" } else { "prompts" }
+    )
 }
 
 /// `count` as a `u32`, at most.

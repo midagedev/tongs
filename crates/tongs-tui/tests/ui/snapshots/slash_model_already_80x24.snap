@@ -4,7 +4,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
      ▗▘
    ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘
-  ▟ ▛▛▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
+  ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser
 
   already on fast · qwen3.8-27b q4 on bloomery
@@ -34,7 +34,7 @@ Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  1: [5..7) accent
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
- 3: [2..3) accent [3..4) accent+inverse [4..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
+ 3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [2..9) ash [10..12) ash [18..19) faint [35..37) ash
 21: [0..80) faint
@@ -47,7 +47,7 @@ Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) 
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  1: [5..7) accent
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
- 3: [2..3) accent [3..4) accent+inverse [4..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
+ 3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [2..9) ash [10..12) ash [18..19) faint [35..37) ash
 21: [0..80) faint

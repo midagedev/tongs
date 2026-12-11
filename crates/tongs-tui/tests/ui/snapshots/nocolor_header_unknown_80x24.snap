@@ -2,7 +2,7 @@
 source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 
-    ▖
+   ▝▖
    ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘
   ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser

@@ -732,14 +732,19 @@ fn in_order(text: &str, order: &[&str]) -> Res<()> {
     Ok(())
 }
 
+/// Where the chat gave the terminal back: the position of the last teardown bytes in `bytes`.
+fn given_back_at(bytes: &[u8]) -> Res<usize> {
+    Ok(bytes
+        .windows(TEARDOWN.len())
+        .rposition(|window| window == TEARDOWN)
+        .ok_or("the teardown bytes were never written")?)
+}
+
 /// Fails unless the chat that ended gave the terminal back: the modes undone after its last frame, the cursor shown,
 /// the terminal cooked; and drew no more than a frame a 16 ms.
 fn gave_back(chat: &Chat) -> Res<()> {
     let bytes = chat.bytes();
-    let undone = bytes
-        .windows(TEARDOWN.len())
-        .rposition(|window| window == TEARDOWN)
-        .ok_or("the teardown bytes were never written")?;
+    let undone = given_back_at(&bytes)?;
     let last_frame = bytes
         .windows(FRAME.len())
         .rposition(|window| window == FRAME)
@@ -5084,36 +5089,91 @@ fn model_moves_the_chat_to_another_engine_and_a_failed_move_keeps_the_old_one() 
     Ok(())
 }
 
-#[test]
-fn a_history_write_that_failed_after_the_loop_ended_is_one_line_on_stderr_and_the_exit_is_unchanged()
--> Res<()> {
-    let dir = Tmp::new("history-not-saved")?;
-    // A file where the history folder would be: the write cannot make its folder, whoever the user is.
+/// A file where the history folder would be: the history's write cannot make its folder, whoever the user is.
+fn put_a_file_in_the_history_s_way(dir: &Tmp) -> Res<()> {
     let sessions = dir.0.join("state").join("sessions");
     fs::create_dir_all(&sessions)?;
     fs::write(sessions.join("history"), "in the way")?;
+    Ok(())
+}
+
+/// What the person was told of a failed history write, by where it was said: the rows of the chat's own screen that name
+/// the failure, and the `history_not_saved: ` lines said on standard error after the terminal was given back. The rows are
+/// read off the screen (the UI draws a row's words with moves between them, so they are not in its bytes as written).
+fn history_write_reports(chat: &mut Chat) -> Res<(usize, usize)> {
+    let bytes = chat.bytes();
+    let given = given_back_at(&bytes)?;
+    let said = count(
+        bytes.get(given..).unwrap_or_default(),
+        b"history_not_saved: ",
+    );
+    let shown = one_line(&chat.text())
+        .matches("refused: io: cannot append to the prompt history")
+        .count();
+    Ok((shown, said))
+}
+
+// The failure of a history write is said once, and where depends on who reads the write's end: an end the loop reads is
+// a row on the chat's screen (`Wake::Remembered`), and an end only the chat's end reads is one line on standard error
+// once the terminal is given back (`Tasks::writes_done`). Which of the two reads it is not settled by a command and its
+// quit reaching the terminal in one write: the input thread sends them as two messages, and the loop reads a key before
+// a task's end (its `select!` is biased), so the quit is read first unless the thread is held between the two for longer
+// than the write takes to end. That order turned on the machine's load (one run in thirty under load) and failed the one
+// test that needed the second. Each test below forces its order by what the chat has done, never by when keys arrive.
+#[test]
+fn a_history_write_that_failed_while_the_loop_ran_is_one_row_on_the_chat_s_screen_and_the_exit_is_unchanged()
+-> Res<()> {
+    let dir = Tmp::new("history-not-saved-while")?;
+    put_a_file_in_the_history_s_way(&dir)?;
     let (_runtime, server) = fake(vec![])?;
     let how = Start {
         more: &["--no-tools"],
         ..PLAIN
     };
     let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
-    chat.expect("send")?;
-    // One write: the command, its Enter and the quit reach the chat together, so it ends in the pass that follows the one
-    // that asked for the history write, and the write's end is not read by the loop.
-    chat.keys(b"/help\r\x04")?;
-    assert_eq!(chat.exit()?, Some(0), "the line never changes the exit");
-    let bytes = chat.bytes();
-    let given = bytes
-        .windows(TEARDOWN.len())
-        .rposition(|window| window == TEARDOWN)
-        .ok_or("the teardown bytes were never written")?;
-    let said = found_after(&bytes, given, b"history_not_saved: ").ok_or_else(|| {
-        format!(
-            "no line after the terminal was given back:\n{}",
-            chat.text()
-        )
+    chat.turn_over()?;
+    chat.command("/help")?;
+    // The row is drawn from the write's end, which only the loop reads: once it is on the screen the loop has read it, and
+    // the quit that follows ends a chat with no write out.
+    chat.until("the failed write named on the screen", |text| {
+        one_line(text).contains("cannot append to the prompt history")
     })?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "the row never changes the exit");
+    assert_eq!(
+        history_write_reports(&mut chat)?,
+        (1, 0),
+        "one row while the chat ran, no line after it:\n{}",
+        chat.text()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_history_write_that_failed_after_the_loop_ended_is_one_line_on_stderr_and_the_exit_is_unchanged()
+-> Res<()> {
+    let dir = Tmp::new("history-not-saved")?;
+    put_a_file_in_the_history_s_way(&dir)?;
+    let (_runtime, server) = fake(vec![])?;
+    let how = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.turn_over()?;
+    // `/quit` is remembered and ends the chat in the same Enter: the pass that spawns the history write is the pass that
+    // finds the chat ended (`ending` is read before the loop waits again), so the loop never reads the write's end.
+    chat.command("/quit")?;
+    assert_eq!(chat.exit()?, Some(0), "the line never changes the exit");
+    assert_eq!(
+        history_write_reports(&mut chat)?,
+        (0, 1),
+        "no row while the chat ran, one line after it:\n{}",
+        chat.text()
+    );
+    let bytes = chat.bytes();
+    let said = found_after(&bytes, given_back_at(&bytes)?, b"history_not_saved: ")
+        .ok_or("the line is not there")?;
     let line_end = found_after(&bytes, said, b"\n").ok_or("the line is not ended")?;
     let line = String::from_utf8_lossy(&bytes[said..line_end]).into_owned();
     assert!(
@@ -5541,7 +5601,9 @@ fn shift_tab_cycles_ask_edits_plan_and_never_enters_all_and_mode_all_needs_the_f
             mode_on_rule(text, word)
         })?;
     }
-    chat.keys(b"/mode all\r")?;
+    // The last switch's record may still be out (it holds what is typed until it lands): Enter is pressed once the
+    // composer shows the line.
+    chat.command("/mode all")?;
     chat.until("the refusal, by name", |text| {
         text.contains("mode_all_withheld")
     })?;
@@ -5747,7 +5809,10 @@ fn a_switch_is_in_the_journal_before_the_chat_goes_on_and_a_new_session_records_
             mode_on_rule(text, word)
         })?;
     }
-    chat.keys(b"/new\r")?;
+    // The switch's record draws nothing and holds what the chat is sent until it lands, and the rule names the new mode
+    // before it has: an Enter that waited with a command line does not run it, so Enter is pressed once the composer shows
+    // the line.
+    chat.command("/new")?;
     // The new session's header is drawn a second time, and the rule still says plan. The old session's screen cannot
     // pass this, whatever its rule shows before its tree is read.
     chat.until("the new session, still in plan", |text| {
@@ -5902,8 +5967,9 @@ fn an_mcp_call_is_refused_in_plan_mode_asks_in_edits_and_runs_unasked_in_all() -
     answer(&mut chat, b"y")?;
     chat.expect("Asked.")?;
     assert_eq!(logged_calls(&dir.0, "fake", "echo"), 1, "then it ran");
-    // All (named, with the flag): nothing asks, and the call runs.
-    chat.keys(b"/mode all\r")?;
+    // All (named, with the flag): nothing asks, and the call runs. The last switch's record may still be out (it holds
+    // what is typed until it lands): Enter is pressed once the composer shows the line.
+    chat.command("/mode all")?;
     chat.until("the rule says mode all", |text| mode_on_rule(text, "all"))?;
     let cards = chat.text().matches("y allow once").count();
     chat.keys(b"three\r")?;

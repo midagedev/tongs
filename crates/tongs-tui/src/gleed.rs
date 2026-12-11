@@ -56,8 +56,8 @@ impl Pose {
 }
 
 static IDLE: Art<ROWS> = Art::new(
-    ["    ▗▘   ", "  ▗▟ ▐   ", " ▟ ▛▛▙   ", " ▜   ▛   "],
-    ["    ee   ", "  eeEE   ", " eEeee   ", " eEEEe   "],
+    ["    ▗▘   ", "  ▗▟ ▐   ", " ▟ ▗▗▙   ", " ▜   ▛   "],
+    ["    ee   ", "  eeEE   ", " eEEEe   ", " eEEEe   "],
 );
 
 static WAITING: Art<ROWS> = Art::new(
@@ -71,8 +71,8 @@ static DONE: Art<ROWS> = Art::new(
 );
 
 static FAILED: Art<ROWS> = Art::new(
-    ["   ▖     ", "  ▗▟ ▐   ", " ▟ ╺╺▙   ", " ▜   ▛   "],
-    ["   f     ", "  ffFF   ", " fFFFf   ", " fFFFf   "],
+    ["  ▝▖     ", "  ▗▟ ▐   ", " ▟ ╺╺▙   ", " ▜   ▛   "],
+    ["  ff     ", "  ffFF   ", " fFFFf   ", " fFFFf   "],
 );
 
 #[cfg(test)]

@@ -3633,10 +3633,13 @@ fn a_tree_whose_first_read_failed_shows_why_and_an_empty_one_says_it_is_read() {
 /// Gleed's four rows in each pose, the first ten columns of the opening's rows 1 to 4: the design sheet's cells placed
 /// from column 1, which `tongs-tui` derives and pins (its `cards` tests). Written here from the sheet, not read from the
 /// crate, so a pose that changes there fails here by name.
-const GLEED_IDLE: [&str; 4] = ["     ▗▘   ", "   ▗▟ ▐   ", "  ▟ ▛▛▙   ", "  ▜   ▛   "];
+///
+/// 2026-12-11 (the vision verdict on the header, tongs131): re-pinned to the sheet's new cells, the idle row 3
+/// ` ▟ ▗▗▙` and the failed row 1 `  ▝▖`, each with a blank before it for column 0.
+const GLEED_IDLE: [&str; 4] = ["     ▗▘   ", "   ▗▟ ▐   ", "  ▟ ▗▗▙   ", "  ▜   ▛   "];
 const GLEED_DONE: [&str; 4] = ["     ▗    ", "   ▗▟ ▐   ", "  ▟ ╺╺▙   ", "  ▜   ▛   "];
 const GLEED_WAITING: [&str; 4] = ["     ▐    ", "   ▗▟ ▐   ", "  ▟ ▐▐▙   ", "  ▜   ▛   "];
-const GLEED_FAILED: [&str; 4] = ["    ▖     ", "   ▗▟ ▐   ", "  ▟ ╺╺▙   ", "  ▜   ▛   "];
+const GLEED_FAILED: [&str; 4] = ["   ▝▖     ", "   ▗▟ ▐   ", "  ▟ ╺╺▙   ", "  ▜   ▛   "];
 
 /// The four rows of Gleed in the last header on `text`, found by the wordmark's top row, which is beside Gleed's second.
 fn gleed(text: &str) -> Vec<String> {

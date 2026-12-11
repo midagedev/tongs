@@ -575,7 +575,8 @@ earlier chats in the same folder as well. Ctrl-R searches them.
   folder's root in hex; the file holds one JSON string a line, oldest first, and `KEY.jsonl.1` is the file before it
   was moved aside. `history` in the config file turns it off (`"history": "off"`; `"on"` is the default): off reads and
   writes no file, and the history is this chat's alone. `tongs config` prints the value as `history`.
-- **The bounds.** A prompt of more than 4096 bytes is sent as ever and not kept (a row says so). A write that finds the file
+- **The bounds.** A prompt of more than 4096 bytes is sent as ever and not kept (a row says so; where the chat's loop
+  ended before it read that write's end, the line on standard error says so instead). A write that finds the file
   at 1 MiB or more moves it to `KEY.jsonl.1` first, so the history of a folder is at most two files of about that size;
   the chat reads the newest 1000 prompts of the two. The bounds are design values, not measured ones.
 - **Two chats of one folder.** The file is only appended to, never read, edited and written back. A write is one `write`
@@ -586,9 +587,9 @@ earlier chats in the same folder as well. Ctrl-R searches them.
   so it never reads across a move to `KEY.jsonl.1`; a folder never written has no lock file, and a read makes none. A
   last line with no newline (a write in flight) is not read, and a complete line that is not a JSON string is skipped
   and counted (a row says how many). A prompt reaches the file in the order it was sent; the chat's end waits for the
-  write that is out, for at most two seconds. If that wait runs out, or a write failed after the chat's loop had ended,
-  one line is written to standard error once the terminal is given back, `history_not_saved: ` and the reason; it never
-  changes the exit.
+  write that is out, for at most two seconds. If that wait runs out, or a write failed after the chat's loop had ended
+  or left a prompt out for its length, one line is written to standard error once the terminal is given back,
+  `history_not_saved: ` and the reason; it never changes the exit.
 - **Who can read it.** On Unix the `history` folder is made `0700` and the file and its lock `0600`. A folder or a file
   that was already there keeps the mode it has; the chat does not change it. Where the platform has no such mode
   (Windows) none is set, and the files take their folder's access rules.

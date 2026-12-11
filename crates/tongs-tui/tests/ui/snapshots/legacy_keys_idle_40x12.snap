@@ -4,7 +4,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
      ▗▘
    ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘
-  ▟ ▛▛▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
+  ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery
 
 
@@ -19,7 +19,7 @@ cursor (2, 10)
 == styles, dark ==
  1: [5..7) accent
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
- 3: [2..3) accent [3..4) accent+inverse [4..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
+ 3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
  9: [0..40) faint
 10: [0..2) accent+bold

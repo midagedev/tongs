@@ -1045,6 +1045,8 @@ mod tests {
     #[test]
     fn gleed_stands_in_the_pose_the_engines_state_names() {
         // Derived outside the code the same way, one block per `Held`: the sheet's idle, done, waiting and failed.
+        // 2026-12-11 (the vision verdict on the header, tongs131): re-pinned to the sheet's new cells. The sheet's idle
+        // row 3 is ` ▟ ▗▗▙`, and the failed pose's row 1 is `  ▝▖`; placed from column 1 they read as they do here.
         let want = [
             (
                 Held::Empty,
@@ -1052,7 +1054,7 @@ mod tests {
                     "",
                     "     ▗▘",
                     "   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘",
-                    "  ▟ ▛▛▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
+                    "  ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
                     "  ▜   ▛   qwen3.8-27b ∙ bloomery ∙ ~/src/parser",
                     "",
                 ],
@@ -1086,7 +1088,7 @@ mod tests {
                 Held::Unknown,
                 [
                     "",
-                    "    ▖",
+                    "   ▝▖",
                     "   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘",
                     "  ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
                     "  ▜   ▛   qwen3.8-27b ∙ bloomery ∙ ~/src/parser",

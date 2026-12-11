@@ -407,6 +407,32 @@ async fn a_chat_with_no_write_out_has_nothing_to_say_and_a_failed_write_is_named
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_over_the_bound_whose_write_the_loop_did_not_read_is_said_by_the_chat_s_end() {
+    use tongs_core::store::ENTRY_MAX;
+
+    // The loop reads a write's end as `Wake::Remembered`, and a prompt the write left out for its length is a row
+    // (`composing::kept_event`). The end of a write the loop never read is read here instead, and it says the same of
+    // that prompt: which of the two read the end decides where the person is told, never whether they are.
+    let mut tasks = Tasks::new();
+    tasks.spawn_write(async { Ok(2) });
+    tasks.spawn_write(async { Ok(0) });
+    let flushed = tasks.writes_done(Duration::from_secs(10)).await;
+    let line = flushed
+        .line(Duration::from_secs(2))
+        .expect("a prompt that is not in the file is said once the terminal is given back");
+    assert_eq!(
+        line,
+        format!("history_not_saved: 2 prompts over {ENTRY_MAX} bytes"),
+        "the line is the row's own words: {line:?}"
+    );
+    let Some(tongs_tui::UiEvent::Note { reason, .. }) = crate::chat::composing::kept_event(Ok(2))
+    else {
+        panic!("the loop's read of the same end is a row");
+    };
+    assert_eq!(reason, line, "the row and the line say the same");
+}
+
 #[test]
 fn the_line_says_what_may_be_missing_and_never_carries_a_control_character() {
     let two = Duration::from_secs(2);

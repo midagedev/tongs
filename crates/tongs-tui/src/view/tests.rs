@@ -796,13 +796,14 @@ fn opening(cols: u16, held: Held) -> Vec<String> {
 fn the_opening_shows_gleed_in_the_pose_the_engines_state_names_at_72_columns() {
     // The rows are the design sheet's cells for each state, placed from column 1 with the wordmark from column 10
     // (see `cards::tests`, which derives them). Plain text tells the four poses apart without colour.
+    // 2026-12-11 (the vision verdict on the header, tongs131): re-pinned to the sheet's new cells, as `cards::tests`.
     assert_eq!(
         opening(COLS, Held::Empty),
         [
             "",
             "     ▗▘",
             "   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘",
-            "  ▟ ▛▛▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
+            "  ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
             "  ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser",
             "",
         ],
@@ -836,7 +837,7 @@ fn the_opening_shows_gleed_in_the_pose_the_engines_state_names_at_72_columns() {
         opening(COLS, Held::Unknown),
         [
             "",
-            "    ▖",
+            "   ▝▖",
             "   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘",
             "  ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐",
             "  ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser",

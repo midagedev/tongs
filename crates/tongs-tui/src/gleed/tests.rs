@@ -11,26 +11,31 @@ use unicode_width::UnicodeWidthChar;
 /// The design sheet's section for Gleed, as the sheet gives it (glyph rows, then the ink rows beside them, cell for
 /// cell). `e` ember glyph, `E` ember reverse (the cell filled with ember, the glyph cut out), `f` the
 /// terminal's foreground, `F` foreground reverse, a blank is nothing drawn.
+///
+/// 2026-12-11, the vision verdict on the header (tongs131): the idle eyes, row 3 columns 4 and 5, are `▗▗` cut out of
+/// the ember (`E`) where they were `▛▛` drawn in it (`e`), and the three working frames share that row and changed with
+/// it; the failed tip, row 1 column 3, gained `▝` in the foreground, so that row starts `▝▖`. The sheet was changed
+/// with these cells.
 const SHEET: &str = r"== A Gleed: a single teardrop ember
 -- idle
    |    ▗▘   |   |    ee   |
    |  ▗▟ ▐   |   |  eeEE   |
-   | ▟ ▛▛▙   |   | eEeee   |
+   | ▟ ▗▗▙   |   | eEEEe   |
    | ▜   ▛   |   | eEEEe   |
 -- working frame 0
    |    ▗▘   |   |    ee   |
    |  ▗▟ ▐   |   |  eeEE   |
-   | ▟ ▛▛▙   |   | eEeee   |
+   | ▟ ▗▗▙   |   | eEEEe   |
    | ▜   ▛   |   | eEEEe   |
 -- working frame 1
    |     ▞   |   |     e   |
    |  ▗▟ ▐   |   |  eeEE   |
-   | ▟ ▛▛▙   |   | eEeee   |
+   | ▟ ▗▗▙   |   | eEEEe   |
    | ▜   ▛   |   | eEEEe   |
 -- working frame 2
    |    ▐    |   |    e    |
    |  ▗▟ ▐   |   |  eeEE   |
-   | ▟ ▛▛▙   |   | eEeee   |
+   | ▟ ▗▗▙   |   | eEEEe   |
    | ▜   ▛   |   | eEEEe   |
 -- waiting
    |    ▐    |   |    e    |
@@ -43,7 +48,7 @@ const SHEET: &str = r"== A Gleed: a single teardrop ember
    | ▟ ╺╺▙   |   | eEEEe   |
    | ▜   ▛   |   | eEEEe   |
 -- failed
-   |   ▖     |   |   f     |
+   |  ▝▖     |   |  ff     |
    |  ▗▟ ▐   |   |  ffFF   |
    | ▟ ╺╺▙   |   | fFFFf   |
    | ▜   ▛   |   | fFFFf   |";
@@ -54,16 +59,16 @@ const COLS: usize = 9;
 /// The three working frames of the sheet's loop (`0 1 0 2`, 320 ms a frame). Nothing draws them yet; they are held
 /// against the sheet here and move to `gleed.rs` with the animation that plays them.
 static WORKING_0: Art<ROWS> = Art::new(
-    ["    ▗▘   ", "  ▗▟ ▐   ", " ▟ ▛▛▙   ", " ▜   ▛   "],
-    ["    ee   ", "  eeEE   ", " eEeee   ", " eEEEe   "],
+    ["    ▗▘   ", "  ▗▟ ▐   ", " ▟ ▗▗▙   ", " ▜   ▛   "],
+    ["    ee   ", "  eeEE   ", " eEEEe   ", " eEEEe   "],
 );
 static WORKING_1: Art<ROWS> = Art::new(
-    ["     ▞   ", "  ▗▟ ▐   ", " ▟ ▛▛▙   ", " ▜   ▛   "],
-    ["     e   ", "  eeEE   ", " eEeee   ", " eEEEe   "],
+    ["     ▞   ", "  ▗▟ ▐   ", " ▟ ▗▗▙   ", " ▜   ▛   "],
+    ["     e   ", "  eeEE   ", " eEEEe   ", " eEEEe   "],
 );
 static WORKING_2: Art<ROWS> = Art::new(
-    ["    ▐    ", "  ▗▟ ▐   ", " ▟ ▛▛▙   ", " ▜   ▛   "],
-    ["    e    ", "  eeEE   ", " eEeee   ", " eEEEe   "],
+    ["    ▐    ", "  ▗▟ ▐   ", " ▟ ▗▗▙   ", " ▜   ▛   "],
+    ["    e    ", "  eeEE   ", " eEEEe   ", " eEEEe   "],
 );
 
 fn palette() -> Palette {

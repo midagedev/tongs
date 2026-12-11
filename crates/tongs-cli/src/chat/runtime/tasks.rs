@@ -10,6 +10,7 @@ use tokio::time::timeout;
 use tongs_core::store::StoreError;
 
 use super::Done;
+use crate::chat::composing::left_out;
 use crate::printed::inert;
 
 /// What a history write came to: how many prompts were over the bound and not written, or why it failed.
@@ -32,19 +33,20 @@ pub(super) struct Tasks {
 /// How the history writes the loop had not read at the chat's end came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Flushed {
-    /// Every write ended well, or none was out.
+    /// Every write ended well and kept every prompt of it, or none was out.
     Saved,
-    /// A write failed after the loop ended: the first failure's reason.
+    /// A write left a prompt out of the history file after the loop ended, by failing or by the prompt being over the
+    /// bound: the reason of the first that did.
     Failed(String),
     /// The wait for the writes ran out ([`Tasks::writes_done`]): a write is still out, and ends with the process.
     Expired,
-    /// A write failed (its reason), and the wait ran out as well.
+    /// A write left a prompt out (its reason), and the wait ran out as well.
     FailedThenExpired(String),
 }
 
 impl Flushed {
     /// The one line the chat says on stderr once the terminal is given back, when a prompt of this chat may be missing
-    /// from the history file; `None` when every write ended well. `waited` is how long the end waited for the writes.
+    /// from the history file; `None` when every prompt was kept. `waited` is how long the end waited for the writes.
     /// The line never changes the chat's exit.
     pub(crate) fn line(&self, waited: Duration) -> Option<String> {
         let expired = format!(
@@ -103,12 +105,15 @@ impl Tasks {
     /// Waits for the history writes the loop has not read the end of, which end in the order they were asked, for at most
     /// `within` for all of them: how each came to ([`Flushed`]). A write still out when the wait runs out is left to the
     /// set's drop. A write whose task failed inside (a panic, whose message the panic hook has printed) is a failed write.
+    /// A write that left a prompt out for its length is one too: the loop says so in a row when it reads that end, and
+    /// this says it when the loop never did.
     pub(super) async fn writes_done(&mut self, within: Duration) -> Flushed {
         let mut failed: Option<String> = None;
         let drained = timeout(within, async {
             while let Some(ended) = self.writes.join_next().await {
                 let reason = match ended {
-                    Ok(Ok(_over_the_bound)) => continue,
+                    Ok(Ok(0)) => continue,
+                    Ok(Ok(too_long)) => left_out(too_long),
                     Ok(Err(error)) => error.to_string(),
                     Err(crashed) => format!("a write's task failed: {crashed}"),
                 };

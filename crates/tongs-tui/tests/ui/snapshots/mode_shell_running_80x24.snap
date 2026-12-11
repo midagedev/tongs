@@ -4,7 +4,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
      ▗▘
    ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘
-  ▟ ▛▛▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
+  ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser
 
 ∙ ! cargo build (3s)
@@ -34,7 +34,7 @@ Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  1: [5..7) accent
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
- 3: [2..3) accent [3..4) accent+inverse [4..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
+ 3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..1) Rgb(232, 98, 44) [2..3) bold [4..15) code [15..20) ash
 21: [2..4) ash [5..7) Rgb(232, 98, 44) [7..9) Rgb(194, 65, 42) [9..11) Rgb(160, 64, 42) [11..68) faint [69..74) ash [74..78) cold+bold [78..80) faint
@@ -47,7 +47,7 @@ Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) 
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  1: [5..7) accent
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
- 3: [2..3) accent [3..4) accent+inverse [4..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
+ 3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..1) Rgb(186, 82, 26) [2..3) bold [4..15) code [15..20) ash
 21: [2..4) ash [5..7) Rgb(186, 82, 26) [7..9) Rgb(194, 94, 53) [9..11) Rgb(196, 122, 94) [11..68) faint [69..74) ash [74..78) cold+bold [78..80) faint
