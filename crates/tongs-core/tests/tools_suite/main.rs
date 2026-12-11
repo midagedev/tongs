@@ -10,6 +10,8 @@ mod modes;
 mod protected;
 mod read_images;
 mod registry;
+#[cfg(unix)]
+mod sandbox;
 mod seat;
 mod shell;
 mod support;

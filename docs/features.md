@@ -60,7 +60,7 @@ Size: S is a day or less, M a few days, L a project.
 | Ignore file | keep files out of context | 3 | no | S |
 | Memory across sessions | the agent keeps notes | 3 | no | M |
 | Project trust | ask before loading project config | 3 | no | S |
-| OS sandbox | the OS limits what a command can touch | 3 | no | L |
+| OS sandbox | the OS limits what a command can touch | 3 | partial (the `shell` tool's writes in `tongs chat` and `tongs run PROMPT`, by Landlock on Linux or `sandbox-exec` on macOS; not the network, reads, MCP servers or `!` lines) | L |
 | Vim mode | vi keys in the composer | 3 | no | M |
 | Todo or task list | visible list of steps | 3 | no | M |
 | Stdin pipe | piped input becomes the prompt or its context | 3 | yes (after the `-p` text; `tongs run -` takes the whole prompt from it) | - |

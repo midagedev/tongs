@@ -5439,6 +5439,7 @@ mod notices {
 }
 
 mod modes;
+mod sandbox;
 
 mod shell_line {
     //! A shell line (`!cmd`): the job it makes, what holds while it runs, how it ends on screen, and what a stop, a quit and

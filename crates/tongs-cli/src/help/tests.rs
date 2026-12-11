@@ -509,8 +509,10 @@ fn a_paragraph_is_wrapped_at_the_width_without_trailing_blanks_and_ends_in_a_bla
     );
 }
 
-/// A string that is a place on a wire (an HTTP route, a JSON pointer) and not a command, though it starts with a slash.
-const NOT_COMMANDS: [&str; 3] = ["models", "props", "type"];
+/// A string that is a place on a wire (an HTTP route, a JSON pointer) or on disk and not a command, though it starts with
+/// a slash. 2026-12-11 (tongs144): `tmp` is the folder the sandbox's session temp folder is made in when `$TMPDIR`
+/// names none (`chat/sandbox.rs`); the walk read its string as `/tmp`, a slash command no chat has.
+const NOT_COMMANDS: [&str; 4] = ["models", "props", "type", "tmp"];
 
 #[test]
 fn every_command_an_advice_names_exists_and_resume_is_named_as_the_directive_or_the_call() {

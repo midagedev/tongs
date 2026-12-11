@@ -13,7 +13,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use tongs_core::tools::Rules;
+use tongs_core::tools::{Rules, Sandbox, SandboxChoice};
 use tongs_core::wire::ReasoningRule;
 use tongs_tui::Notify;
 
@@ -22,6 +22,7 @@ use super::file::{CompactAt, Engine, McpServer, Name};
 use super::history::History;
 use super::load::Loaded;
 use crate::app::Env;
+use crate::failure::Failure;
 
 /// The variable that names the server's address when `--endpoint` is not given.
 pub(crate) const ENDPOINT_VAR: &str = "TONGS_ENDPOINT";
@@ -109,6 +110,8 @@ pub(crate) struct Flags<'a> {
     pub(crate) theme: Option<&'a str>,
     /// `--reduced-motion`; a switch can only turn the setting on.
     pub(crate) reduced_motion: bool,
+    /// `--sandbox`.
+    pub(crate) sandbox: Option<&'a str>,
 }
 
 /// Where a setting's value came from, so a refusal names the place to change.
@@ -179,6 +182,9 @@ pub(crate) struct Resolved {
     pub(crate) exclusive: bool,
     pub(crate) key_env: Option<Setting>,
     pub(crate) theme: Option<Setting>,
+    /// How far the model's shell commands are confined, as `--sandbox` or the file's `sandbox` wrote it: `None` when
+    /// neither did, which is on where the machine can enforce it. The flag's word is checked where it is used.
+    pub(crate) sandbox: Option<Setting>,
     /// Whether reduced motion is on: the command line's switch (on only), else `$TONGS_REDUCED_MOTION`, else the
     /// file's `reduced_motion`.
     pub(crate) reduced_motion: bool,
@@ -217,6 +223,25 @@ pub(crate) struct Resolved {
     pub(crate) config_path: Option<PathBuf>,
 }
 
+impl Resolved {
+    /// The level the sandbox was asked for at, or [`SandboxChoice::Default`] when neither `--sandbox` nor the file said.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Sandbox`] for a flag word that is no level (the file's word was checked when the file was read).
+    pub(crate) fn sandbox_choice(&self) -> Result<SandboxChoice, Failure> {
+        match &self.sandbox {
+            None => Ok(SandboxChoice::Default),
+            Some(setting) => Sandbox::parse(&setting.value)
+                .map(SandboxChoice::Named)
+                .ok_or_else(|| Failure::Sandbox {
+                    given: setting.value.clone(),
+                    origin: setting.origin.clone(),
+                }),
+        }
+    }
+}
+
 /// What one source sets; [`Layer::over`] puts them in the order of the rule.
 #[derive(Default)]
 struct Layer {
@@ -226,6 +251,7 @@ struct Layer {
     exclusive: bool,
     key_env: Option<Setting>,
     theme: Option<Setting>,
+    sandbox: Option<Setting>,
     reduced_motion: Option<Switch>,
 }
 
@@ -239,6 +265,7 @@ impl Layer {
             exclusive: self.exclusive || lower.exclusive,
             key_env: self.key_env.or(lower.key_env),
             theme: self.theme.or(lower.theme),
+            sandbox: self.sandbox.or(lower.sandbox),
             reduced_motion: self.reduced_motion.or(lower.reduced_motion),
         }
     }
@@ -258,6 +285,7 @@ impl Layer {
             exclusive: flags.exclusive,
             key_env: given(flags.key_env),
             theme: given(flags.theme),
+            sandbox: given(flags.sandbox),
             reduced_motion: flags.reduced_motion.then_some(Switch {
                 on: true,
                 origin: Origin::Flag,
@@ -299,11 +327,20 @@ impl Layer {
     }
 
     /// What the file's top level sets, apart from its engines.
-    fn of_top(theme: Option<&String>, reduced_motion: bool, path: &Path) -> Self {
+    fn of_top(
+        theme: Option<&String>,
+        sandbox: Option<Sandbox>,
+        reduced_motion: bool,
+        path: &Path,
+    ) -> Self {
         Self {
             theme: theme.map(|theme| Setting {
                 value: theme.clone(),
                 origin: Origin::file(path, "theme".to_owned()),
+            }),
+            sandbox: sandbox.map(|level| Setting {
+                value: level.word().to_owned(),
+                origin: Origin::file(path, "sandbox".to_owned()),
             }),
             // A file that says `false` (or nothing) sets nothing: the key is a switch that can only turn it on.
             reduced_motion: reduced_motion.then(|| Switch {
@@ -424,6 +461,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         }
         layer = layer.over(Layer::of_top(
             file.theme.as_ref(),
+            file.sandbox,
             file.reduced_motion,
             &place.path,
         ));
@@ -443,6 +481,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         exclusive: layer.exclusive,
         key_env: layer.key_env,
         theme: layer.theme,
+        sandbox: layer.sandbox,
         reduced_motion: layer
             .reduced_motion
             .as_ref()

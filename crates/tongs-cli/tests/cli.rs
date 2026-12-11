@@ -1207,8 +1207,31 @@ async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<(
     .await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     assert_eq!(ran.stderr, "");
+    // The two machine lines say what the machine the test runs on can enforce: each must be there, and is set aside
+    // from the comparison (the unit tests in src/config/command/tests.rs hold their exact words under probe values).
+    let machine = ["sandbox_state ", "sandbox_machine "];
+    for key in machine {
+        assert_eq!(
+            ran.stdout
+                .lines()
+                .filter(|line| line.starts_with(key))
+                .count(),
+            1,
+            "one {key}line: {}",
+            ran.stdout
+        );
+    }
+    let mut stdout = String::new();
+    for kept in ran
+        .stdout
+        .lines()
+        .filter(|line| !machine.iter().any(|key| line.starts_with(key)))
+    {
+        stdout.push_str(kept);
+        stdout.push('\n');
+    }
     assert_eq!(
-        ran.stdout,
+        stdout,
         format!(
             "\
 config_path {config}
@@ -1231,6 +1254,8 @@ reduced_motion false
 reduced_motion_source -
 notify bell
 history on
+sandbox -
+sandbox_source -
 allow_rules 0
 deny_rules 0
 mcp_servers 1

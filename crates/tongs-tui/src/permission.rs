@@ -1,5 +1,5 @@
-//! The permission mode as the screen knows it: the four words, what the status rule says of the one in force, and the
-//! rows `/mode` answers with. The UI holds no policy: the host owns the mode and tells the UI which one is in force
+//! The permission mode as the screen knows it: the four words, what the status rule says of the one in force and of the
+//! sandbox beside it, and the rows `/mode` answers with. The UI holds no policy: the host owns the mode and tells the UI which one is in force
 //! ([`crate::UiEvent::ModeIs`]); the UI asks for a change ([`crate::Effect::CycleMode`], [`crate::Effect::SetMode`]).
 
 use serde::{Deserialize, Serialize};
@@ -86,6 +86,78 @@ pub(crate) enum ModeShown {
     /// The host said this one is in force.
     Is(ApprovalMode),
 }
+
+/// What the status rule says of the sandbox that holds the `shell` tool's commands to the work folder: nothing while it
+/// works or was switched off by the person, and loudly, by name, when this machine could not give it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SandboxShown {
+    /// Nothing to say: the sandbox works, the person asked for none, or the chat has no tools.
+    #[default]
+    Quiet,
+    /// Nothing was asked, the machine cannot enforce the default, and commands run unconfined: `no sandbox` and why.
+    Unconfined {
+        /// The named reason (`sandbox_kernel_too_old`), as the core names it.
+        reason: String,
+    },
+    /// The sandbox was asked for by name, the machine cannot enforce it, and no command runs: `sandbox refused` and why.
+    Refused {
+        /// The named reason, as the core names it.
+        reason: String,
+    },
+}
+
+impl SandboxShown {
+    /// The status rule's words for this state, widest first: `no sandbox: sandbox_kernel_too_old`, then `no sandbox`.
+    /// Empty when there is nothing to say. Never faint: the words are the signal, so they read on a screen with no colour.
+    pub(crate) fn forms(&self, palette: Palette) -> Vec<Line> {
+        let (head, reason) = match self {
+            Self::Quiet => return Vec::new(),
+            Self::Unconfined { reason } => ("no sandbox", reason),
+            Self::Refused { reason } => ("sandbox refused", reason),
+        };
+        let style = palette.style(Role::Warn).bold();
+        let mut full = Line::styled(head, style);
+        full.push_text(": ", palette.style(Role::Dim));
+        full.push_text(reason, style);
+        vec![full, Line::styled(head, style)]
+    }
+}
+
+/// The right end of the status rule: the sandbox's words (`forms`, widest first) beside the mode label, in `room` cells.
+/// The longest sandbox form that fits beside the label is used. A row too narrow for both keeps the sandbox's words and
+/// drops the mode word (a commands-unconfined state is the one to read, and `/mode` still names the mode); a row too
+/// narrow for even the short form keeps the label alone. The reserve the caller keeps for the shortest form is what
+/// makes the words stay on a narrow row.
+pub(crate) fn with_sandbox(
+    forms: &[Line],
+    mode: Option<Line>,
+    room: u16,
+    palette: Palette,
+) -> Option<Line> {
+    let mode_width = mode.as_ref().map_or(0, Line::width);
+    let joiner = if mode.is_some() { SEPARATOR } else { 0 };
+    let beside = forms
+        .iter()
+        .find(|form| form.width() + joiner + mode_width <= room);
+    match (beside, mode) {
+        (Some(word), Some(mode)) => {
+            let mut line = word.clone();
+            line.push_text(" · ", palette.style(Role::Faint));
+            line.append(&mode);
+            Some(line)
+        }
+        (Some(word), None) => Some(word.clone()),
+        (None, mode) => forms
+            .iter()
+            .find(|form| form.width() <= room)
+            .cloned()
+            .or(mode),
+    }
+}
+
+/// The cells of ` · ` between the sandbox's words and the mode word.
+pub(crate) const SEPARATOR: u16 = 3;
 
 /// The width from which the status rule says `mode ask` and not `ask`.
 // PIN(2026-12-11): the full form is 6 to 10 cells; at 40 columns it leaves the left words 25 to 29 of them.

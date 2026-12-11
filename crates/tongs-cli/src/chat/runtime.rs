@@ -54,7 +54,9 @@ use tongs_core::store::{Appended, DirStore, HistoryKey, Recalled, Store as _, St
 use tongs_core::tools::{ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_files};
 use tongs_core::wire::ReasoningRule;
 use tongs_core::workfolder::WorkFolder;
-use tongs_tui::{Config, Depth, HISTORY_LIMIT, Held, Keys, Mono, Motion, Notify, Theme};
+use tongs_tui::{
+    Config, Depth, HISTORY_LIMIT, Held, Keys, Mono, Motion, Notify, SandboxShown, Theme,
+};
 
 use self::grace::{Graced, with_grace};
 pub(crate) use self::tasks::Flushed;
@@ -145,6 +147,9 @@ pub(crate) struct Saved {
     pub(crate) servers: Arc<Servers>,
     /// The seat of the permission mode, which every session's gate reads; none when the chat has no tools.
     pub(crate) mode: Option<Arc<ModeSeat>>,
+    /// What the status rule says of the sandbox: nothing while it works or was asked off, the named reason when the
+    /// machine could not give it.
+    pub(crate) sandbox: SandboxShown,
 }
 
 /// What the chat settled before it took the terminal: how a new session in this folder is made as the first was, and
@@ -575,6 +580,7 @@ fn controller_for(
     if let Some(seat) = &saved.mode {
         controller.modes(Arc::clone(seat));
     }
+    controller.sandbox(saved.sandbox.clone());
     controller.open(opening);
     controller
 }

@@ -24,6 +24,7 @@ use tongs_core::engine::{Engine, ModelName};
 use tongs_core::facts::{EngineFacts, Tenancy};
 use tongs_core::run::{Harness, SessionSpec};
 use tongs_core::store::Holder;
+use tongs_core::tools::{Kept, Probe, Protected, Sandbox, SandboxChoice, SandboxState};
 use tongs_core::wire::WireProfile;
 
 use self::current::Current;
@@ -271,6 +272,51 @@ fn load_source(source: &RunSource, input: Input<'_>, cwd: &Current) -> Result<Sc
     }
 }
 
+/// The sandbox's one rule for `tongs run`, which has no tools yet and so confines nothing: when the config file's
+/// `sandbox` says `work-folder` and this machine cannot give it (no engine, or a place of tongs's own inside the folder
+/// that the engine cannot keep read-only), the run does not start, because nothing may run unconfined on a level asked
+/// for by name. The state is settled by the function a chat settles its own with, so a run and a chat in one folder
+/// never part. Nothing asked, or `off`, is no refusal whatever the machine or the folder holds: the machine is not
+/// asked and the folder is not looked at (`probe` and `kept` are called for `work-folder` alone).
+///
+/// # Errors
+///
+/// [`Failure::SandboxRun`] naming the reason.
+fn sandbox_refusal(
+    choice: SandboxChoice,
+    probe: impl FnOnce() -> Probe,
+    kept: impl FnOnce() -> Vec<Kept>,
+) -> Result<(), Failure> {
+    if let SandboxChoice::Named(Sandbox::WorkFolder) = choice
+        && let SandboxState::Refused(why) = SandboxState::resolve(choice, &probe(), None, &kept())
+    {
+        return Err(Failure::SandboxRun(why));
+    }
+    Ok(())
+}
+
+/// The places of tongs's own that the folder of a run holds, found as a chat finds them ([`Protected::new`]): the config
+/// file in force, a relative one taken from the folder, and the state directory, the flag's or the first variable's.
+/// None when there is no folder or a place cannot be placed: a run has no command to hold to a sandbox, so it is not
+/// stopped for a protection it does not need, and it ends later on that folder by its own name or records none (R4
+/// reason).
+fn kept_of(
+    current: &Current,
+    config: Option<&Path>,
+    state_flag: Option<&Path>,
+    env: Env<'_>,
+    os: Os,
+) -> Vec<Kept> {
+    let Current::Folder { path, work } = current else {
+        return Vec::new();
+    };
+    let config = config.map(|config| path.join(config));
+    let state = state_dir::resolve(os, state_flag, env).ok();
+    Protected::new(work, config.as_deref(), state.as_deref())
+        .map(|protected| Kept::of(&protected))
+        .unwrap_or_default()
+}
+
 /// How the output is laid out: a prompt's answer is what a person asked for, so it is always shown and its line is
 /// moved aside; a script's output is the lines, and the text only with `--show`.
 fn layout(args: &RunArgs) -> (bool, Lines) {
@@ -292,15 +338,26 @@ fn run(
     let Process { os, holder, .. } = process;
     let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
         .map_err(Failure::ConfigFile)?;
+    // Asked for once: for the sandbox's rule, which may end the run here; for the project file a prompt reads; and for
+    // the folder the session records as the one it was started in. A script never reads a file from it, so what a script
+    // sends does not depend on it; a directory that cannot be used stops only a run that needs it, and a run that does
+    // not records no folder (R4 reason: the journal's absent folder is the named state `-` of `tongs sessions`, never a
+    // guess).
+    let cwd = Current::read(here);
+    // Before anything is read: a sandbox asked for by name that this machine cannot give runs nothing.
+    sandbox_refusal(settings.sandbox_choice()?, Probe::detect, || {
+        kept_of(
+            &cwd,
+            settings.config_path.as_deref(),
+            args.state_dir.as_deref(),
+            env,
+            os,
+        )
+    })?;
     // Before the script is read: the flag is required unless the environment or an engine gives the address.
     if settings.endpoint.is_none() {
         return Err(Failure::Args(args::missing_endpoint()));
     }
-    // Asked for once: for the project file a prompt reads, and for the folder the session records as the one it was
-    // started in. A script never reads a file from it, so what a script sends does not depend on it; a directory that
-    // cannot be used stops only a run that needs it, and a run that does not records no folder (R4 reason: the
-    // journal's absent folder is the named state `-` of `tongs sessions`, never a guess).
-    let cwd = Current::read(here);
     let script = load_source(&args.source, input, &cwd)?;
     let (facts, config) = engine_config(&settings, env)?;
     let state =

@@ -269,11 +269,18 @@ none; with no `--reuse` every verdict is `no_floor`).
   moves inside the work folder run, `plan` runs nothing that changes anything, `all` runs everything; a write into
   `.git`, the config file or the state directory is refused in every mode but `all`. The config file's allow and deny
   rules apply as in the chat (`docs/permissions.md` has the order).
+- **The sandbox.** A command the model runs with `shell` is held by the operating system to writing in the work folder
+  and a temp folder made for the run, as in the chat (Landlock on Linux, `sandbox-exec` on macOS; `docs/permissions.md`,
+  "The sandbox"); `--sandbox off` or the file's `sandbox` key turns it off. It is settled once, before the first request,
+  by the rule the chat uses. Where this machine cannot enforce it and nothing was asked, the run says so once on stderr
+  (`no sandbox: …`, with `--quiet` too: it is not progress) and goes on, and the `result` of `--json` has it in its
+  `sandbox` key; with `work-folder` asked for by name the run ends before its first request with exit 78. The network,
+  reads and the MCP servers are not confined. `tongs run -p` and `--script` have no tools, so nothing is confined there.
 - **Output.** Stdout is the final text and nothing else. Stderr is one row a tool call, a row for an MCP server that
   did not start or whose tools were left out, the named line of a failure, a timeout or an answer that is not whole
   (`tongs: …`), and a last line of totals. `--json` makes stdout one JSON object a line, the events of the run and a
   last `result` object (`tongs run --help` lists its keys); `--quiet` prints the final text alone, and only the named
-  line still reaches stderr. Both together are refused.
+  line (and the `no sandbox` line above, when it applies) still reaches stderr. Both together are refused.
 - **A run cut short** (a bound, `--timeout`, a signal, a refused call) ends with a line before the totals that says what
   it changed in the work folder so far: `tongs: partial_result: as far as it got, the run wrote out.txt; edited a.txt;
   moved b.txt to c.txt — …`, read from its own tool calls and not from a scan of the folder (a shell command or an MCP
@@ -367,6 +374,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--no-project-file` | do not read `AGENTS.md` into a new session |
 | `--theme NAME` | `dark` or `light` |
 | `--reduced-motion` | nothing moves on screen |
+| `--sandbox NAME` | `work-folder` or `off`: whether a command the model runs may write only in the work folder and a temp folder; default the file's `sandbox`, else `work-folder` where this machine can enforce it |
 | `--model NAME` | the model to ask for; default the one the server serves |
 | `--reuse SPEC` | the server's reuse rule, which backs each request's floor and verdict |
 | `--exclusive` | tongs is the server's only client |
@@ -395,13 +403,14 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--max-turns N` | with a PROMPT: the most model turns before it stops (exit 79); default 24 |
 | `--timeout SECONDS` | with a PROMPT: stop the run after this long, counted from the first request (exit 81); default none |
 | `--json` | with a PROMPT: every event as a JSON line on stdout and a last `result`; not with `--quiet` |
-| `--quiet` | with a PROMPT: the final text alone, no rows and no summary line |
+| `--quiet` | with a PROMPT: the final text alone, no rows and no summary line; a refusal and a `no sandbox` line still print |
 | `--work DIR` | with a PROMPT: the folder the tools may read and change; default the current directory |
 | `--session ID` | with a PROMPT: go on in this session, in the folder it was started in |
 | `--here` | with `--session`: open a session of another folder in this one, on purpose |
 | `-c, --continue` | with a PROMPT: go on in the session of this folder used last |
 | `--no-tools` | with a PROMPT: no tools, so the model only talks and no MCP server starts; not with `--mode` |
 | `--no-mcp` | with a PROMPT: start none of the config file's MCP servers |
+| `--sandbox NAME` | with a PROMPT: `work-folder` or `off`, as `tongs chat --sandbox`; `work-folder` asked for by name where this machine cannot enforce it ends the run before its first request (exit 78) |
 | `-h, --help` | the help text |
 
 ### `tongs sessions`
@@ -477,6 +486,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `permissions` | the `allow` and `deny` lists of rules (`tongs chat` and `tongs run PROMPT`) |
 | `theme` | `dark` or `light`, for `tongs chat` |
 | `reduced_motion` | `true` turns `--reduced-motion` on, for `tongs chat` |
+| `sandbox` | `work-folder` or `off`: whether a command the model runs may write only in the work folder and a temp folder (`tongs chat` and `tongs run PROMPT`; `--sandbox` wins) |
 | `notify` | `bell` (the default), `osc9` or `off`: how the chat calls you back to a window you left |
 | `history` | `on` (the default) or `off`: whether the chat keeps the prompts you send |
 
@@ -553,6 +563,10 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   matches one. Plan mode and deny rules come before allow rules. A rule that does not parse stops the chat before it
   starts, naming the rule and its column. Rules match text and are not a sandbox. The grammar and the order are in
   `docs/permissions.md`.
+  What does hold a command is the operating system: a command the model runs with `shell`, in `tongs chat` and in
+  `tongs run PROMPT`, can write only in the work folder and a temp folder made for the session (Landlock on Linux 6.2
+  or later, `sandbox-exec` on macOS), unless you set `sandbox` to `off`; it limits writes, not reads or the network, and
+  where the machine cannot enforce it the session says so by name (`docs/permissions.md`, "The sandbox").
 - **`mcpServers`** lists MCP servers that speak stdio: a name, the `command` and its `args` (run without a shell), and
   the `env` that is set for that server beside the variables a `shell` command gets. `tongs chat` starts them all at
   once before the first session, and `tongs run PROMPT` before its session, in the folder the tools work in (`--work`,

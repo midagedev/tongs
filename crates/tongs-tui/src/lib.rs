@@ -136,7 +136,7 @@ pub use event::{
 pub use log::{LogError, decode, encode};
 pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg, Notice, Notify};
 pub use pacer::{Pacer, Script};
-pub use permission::ApprovalMode;
+pub use permission::{ApprovalMode, SandboxShown};
 pub use plain::tool_row;
 pub use present::{Frame, Presenter};
 pub use settle::SETTLE_MS;

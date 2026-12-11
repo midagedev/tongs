@@ -16,6 +16,8 @@
 //! needs a job object, and the crate that wraps one is a dependency this round did not add.
 
 use super::executor::{ExecError, ExecRequest, Executor, RunningCommand};
+#[cfg(target_os = "linux")]
+use super::sandbox::Confine;
 use crate::tools::seam::{BoxFuture, Millis};
 
 /// Runs commands as children of the host process.
@@ -48,7 +50,88 @@ impl Executor for LocalExecutor {
         &'a self,
         request: &'a ExecRequest,
     ) -> BoxFuture<'a, Result<Box<dyn RunningCommand>, ExecError>> {
-        Box::pin(async move { start(request, self.grace) })
+        Box::pin(async move { launch(request, self.grace).await })
+    }
+}
+
+/// Starts `request`: in place, or, for a command that Landlock confines, from a thread made for it (the restriction
+/// binds the thread it is applied to and what that thread starts, so it must not be one the host goes on using).
+async fn launch(
+    request: &ExecRequest,
+    grace: Millis,
+) -> Result<Box<dyn RunningCommand>, ExecError> {
+    #[cfg(target_os = "linux")]
+    if let Confine::Work(work) = &request.confine {
+        let work = std::sync::Arc::clone(work);
+        return confined::start_on_thread(request, grace, move || {
+            crate::tools::shell::sandbox::restrict_this_thread(&work)
+        })
+        .await;
+    }
+    start(request, grace)
+}
+
+/// The Linux route of a confined command: a thread of its own restricts itself and starts the command.
+#[cfg(target_os = "linux")]
+mod confined {
+    use std::io;
+
+    use tokio::runtime::Handle;
+    use tokio::sync::oneshot;
+
+    use super::{ExecError, ExecRequest, Millis, RunningCommand, start};
+    use crate::tools::shell::sandbox::SandboxError;
+
+    /// Starts `request` with `restrict` applied to the thread that starts it.
+    ///
+    /// The thread enters the caller's runtime for the spawn (tokio registers a child with the runtime it finds), runs
+    /// `restrict` on itself, starts the command through [`start`], hands the running command over and ends. Its result is
+    /// the one message it sends; the join afterwards waits for a return, not for work.
+    ///
+    /// # Cancel safety
+    ///
+    /// Dropped before it resolves, the thread still finishes. A command it started is dropped with the message that finds
+    /// no receiver, and dropping a running command ends its whole group, so nothing is left running.
+    pub(super) async fn start_on_thread(
+        request: &ExecRequest,
+        grace: Millis,
+        restrict: impl FnOnce() -> Result<(), SandboxError> + Send + 'static,
+    ) -> Result<Box<dyn RunningCommand>, ExecError> {
+        let io = |op| {
+            move |error: io::Error| ExecError::Io {
+                op,
+                kind: error.kind(),
+            }
+        };
+        let runtime = Handle::try_current().map_err(|_| ExecError::Io {
+            op: "find the runtime",
+            kind: io::ErrorKind::Other,
+        })?;
+        let (sender, receiver) = oneshot::channel();
+        let request = request.clone();
+        let thread = std::thread::Builder::new()
+            .name("tongs-confine".to_owned())
+            .spawn(move || {
+                let _inside = runtime.enter();
+                let started = restrict()
+                    .map_err(ExecError::Sandbox)
+                    .and_then(|()| start(&request, grace));
+                // R4 reason: a caller that was dropped is gone; the command comes back in the error and is dropped here,
+                // which ends its group.
+                sender.send(started).ok();
+            })
+            .map_err(io("start the confining thread"))?;
+        let started = receiver.await.map_err(|_| ExecError::Io {
+            op: "wait for the confining thread",
+            kind: io::ErrorKind::BrokenPipe,
+        })?;
+        if thread.join().is_err() {
+            return Err(ExecError::Io {
+                op: "end the confining thread",
+                kind: io::ErrorKind::Other,
+            });
+        }
+        started
     }
 }
 
@@ -117,7 +200,14 @@ mod unix {
         request: &ExecRequest,
         grace: Millis,
     ) -> Result<Box<dyn RunningCommand>, ExecError> {
-        let (program, arguments) = request.argv.split_first().ok_or(ExecError::EmptyCommand)?;
+        if request.argv.is_empty() {
+            return Err(ExecError::EmptyCommand);
+        }
+        let argv = request
+            .confine
+            .command_line(&request.argv)
+            .map_err(ExecError::Sandbox)?;
+        let (program, arguments) = argv.split_first().ok_or(ExecError::EmptyCommand)?;
         let io = |op| {
             move |error: io::Error| ExecError::Io {
                 op,
@@ -138,6 +228,9 @@ mod unix {
             command.args(arguments).current_dir(request.cwd.as_path());
             if let ExecEnv::Only(only) = &request.env {
                 command.env_clear().envs(only.vars());
+            }
+            if let Some(temp) = request.confine.temp() {
+                command.env("TMPDIR", temp);
             }
             command
                 .stdin(Stdio::null())

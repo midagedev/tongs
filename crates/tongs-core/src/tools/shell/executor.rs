@@ -1,10 +1,12 @@
-//! The executor seat: where a command runs (design §7.4). v0 ships `LocalExecutor`; a client's terminal, a VM guest,
-//! Seatbelt or bubblewrap are later executors, and none changes a tool's schema, so none moves the prefix.
+//! The executor seat: where a command runs (design §7.4). v0 ships `LocalExecutor`; a client's terminal or a VM guest
+//! are later executors, and none changes a tool's schema, so none moves the prefix. Whether a command is held to the
+//! work folder is the request's `confine`, because it is a fact of the call and not of the seat.
 
 use std::io;
 
 use thiserror::Error;
 
+use super::sandbox::{Confine, SandboxError};
 use crate::tools::cx::ShellEnv;
 use crate::tools::seam::BoxFuture;
 use crate::workfolder::WorkPath;
@@ -18,6 +20,8 @@ pub struct ExecRequest {
     pub cwd: WorkPath,
     /// The environment it gets.
     pub env: ExecEnv,
+    /// What holds it to the places it may write: nothing, or the session's sandbox.
+    pub confine: Confine,
 }
 
 /// The environment a started command gets.
@@ -182,6 +186,9 @@ pub enum ExecError {
     /// The command's exit was already delivered.
     #[error("exec_finished: the command already ended — start it again if it must run again")]
     Finished,
+    /// The sandbox refused the command or could not be set up for it: nothing was started.
+    #[error("{0}")]
+    Sandbox(SandboxError),
 }
 
 impl ExecError {
@@ -194,6 +201,7 @@ impl ExecError {
             Self::Spawn { .. } => "spawn_failed",
             Self::Io { .. } => "exec_io",
             Self::Finished => "exec_finished",
+            Self::Sandbox(error) => error.name(),
         }
     }
 
@@ -215,6 +223,7 @@ impl ExecError {
                 format!("{name}: {op} failed ({kind}); try the command again.")
             }
             Self::Finished => format!("{name}: the command had already ended."),
+            Self::Sandbox(error) => error.for_model(),
         }
     }
 }

@@ -28,8 +28,8 @@ schema (@13c0c31) or of llama.cpp (master `a4e4ef8d00`) that the design review r
    §14).
 
 Not in v0 (a caller that asks gets a refusal by name): MCP as a server, and the MCP servers an ACP client hands over
-(§11.3; the MCP client of the config file's servers is built, `docs/mcp.md`); an OS sandbox (v0 has an approval hook and
-a work-folder limit, and where a command runs is a seat, §7.4); audio, and images a person attaches or a screenshot tool
+(§11.3; the MCP client of the config file's servers is built, `docs/mcp.md`); a sandbox of the network, of reads and of
+the MCP servers (a `shell` command's writes are confined by the OS, §7.4); audio, and images a person attaches or a screenshot tool
 takes (the agent reads image files with `read`, §3.4 and §4.2; bloomery refuses to save a state that holds an image,
 `docs/serving.md:991-992`, `:1014-1015`, and a resume needs the save); parallel branches from one prefix (§14, ask 7);
 pins of branch points, a two-request constrained step per call, pin methods for clients and a text-protocol tool-call
@@ -674,11 +674,62 @@ matches), and a deny rule over-approximates. `docs/permissions.md` is the user's
 ### 7.4 The work-folder limit and the executor seat
 
 Every path in a plan is resolved, symlinks followed, and must lie under a root the host granted; one outside is
-`outside_work_folder` before any approval, and the run checks again. A limit, not a sandbox: a change between check and
-use can slip through, and it binds no process (a command `shell` starts reaches wherever the user can). Where a
-command runs is a seat, `Executor::spawn(argv, cwd, env, limits)`; v0 ships `LocalExecutor`, a child in its own process
-group. A client's terminal, a VM guest, Seatbelt or bubblewrap (as in Codex, CodeWhale, mobius) are later executors;
-none changes a tool's schema, so none moves the prefix.
+`outside_work_folder` before any approval, and the run checks again. A limit on a path, not a jail: a change between
+check and use can slip through, and it binds no process by itself. Where a command runs is a seat,
+`Executor::spawn(argv, cwd, env, limits)`; v0 ships `LocalExecutor`, a child in its own process group. A client's terminal
+or a VM guest are later executors; none changes a tool's schema, so none moves the prefix.
+
+**The sandbox.** What a command may write once it runs is not a seat but a fact of the call, the request's `confine`
+(`Confine::Unconfined`, or `Confine::Work`), so the one executor holds both. It confines writes; the network and reads are not yet confined. The level is `Sandbox::{Off, WorkFolder}`, and what a session's commands run under is one of four
+`SandboxState` values, a pure function of how the level was asked for (`SandboxChoice`: unset, or named), what the
+machine can enforce (`Probe`, found once and handed in as a value so a test hands any answer), the session's temp folder
+and the places of tongs's own in the work folder (`Kept`, taken from `Protected`, the one owner that places them): `Off`;
+`Enforced` (writes only in the work folder's roots, the temp folder exported as `TMPDIR`, and `/dev/null`; it carries the
+kept places); `NoSandbox(reason)` (unset, the machine cannot: commands run unconfined and the start line says so by name);
+`Refused(reason)` (`work-folder` named, the machine cannot: no command runs and each `shell` call returns the named error). The
+two unconfined cases are different values, never a flag, and there is no quiet downgrade of either.
+
+- **Linux.** Landlock (crate `landlock`, ABI 3 or later as a hard requirement: before it `open(O_RDONLY|O_TRUNC)` empties
+  any readable file) and a seccomp filter (crate `seccompiler`) that answers `EPERM` to the `ioctl` requests `TIOCSTI`
+  and `TIOCLINUX`, so a command cannot type `y` on an approval card. Both are applied to a thread made for the one command,
+  which starts it and ends: `restrict_self` binds the calling thread and what it starts, so the host's threads, the
+  runtime's blocking pool among them, are never restricted, and no `unsafe` is needed (R1). The ruleset is built per
+  command and not per session, because a Landlock rule holds the folder it was opened on: a work folder removed and made
+  again would be a folder the session's rule no longer names (`the_work_folder_may_be_removed_and_made_again_between_commands`).
+  `Probe::detect` restricts a throwaway thread with the real rules once, so a kernel that reports Landlock and refuses to
+  apply it is found at the start.
+- **macOS.** `/usr/bin/sandbox-exec -p PROFILE -- argv`, a deny-default profile (`seatbelt.rs`) with reads, process and the
+  few Mach services a toolchain asks for allowed, and writes allowed below the roots, the temp folder, `/dev/null` and
+  `/dev/fd/N`. Every path enters the profile through one function, `quote`, which escapes the backslash, the quote, the
+  newline, the return and the tab and refuses any other control character. `sandbox-exec` applies the profile and
+  executes in place, so the process group the host ends is the command's. The hooks and the config of a `.git` directory at
+  a root's top are denied after the allows, and so is each place of tongs's own in a root: the config file by its name, the
+  state directory by its name and what is below it (so a rename onto the place, a link made at it and a write through a
+  link to it are refused too [m: `sandbox-exec` probes on macOS 27.2]).
+- **What it does not do.** The network, reads, the MCP servers, a user's `!` line, `$EDITOR` and the file tools are not
+  confined (`docs/permissions.md`, "The sandbox"); Landlock cannot carve a read-only folder out of a writable root, so
+  `.git/hooks` and `.git/config` of a root stay writable on Linux. For a place of tongs's own in a root that is not
+  accepted: on Linux the state is `NoSandbox` or `Refused` with the reason `sandbox_protected_inside_write_root`
+  (`a_config_file_in_the_work_folder_makes_the_sandbox_unavailable_and_the_two_choices_part`), and `tongs config` says
+  the same for a chat in the current directory. `tongs run PROMPT` settles its state by the chat's own function
+  (`chat::tools_of`, once, before its first request), so its commands are confined exactly as a chat's are; with nothing
+  asked it says the named state once on stderr and in the `sandbox` key of its `--json` `result` and goes on, and with
+  `work-folder` asked for by name it ends before its first model turn with exit 78
+  (`work_folder_by_the_flag_or_the_file_ends_the_run_with_exit_78_before_anything_is_sent`). `tongs run -p` and
+  `--script`, which have no tools, read only the file's `sandbox` and end the same way
+  (`a_run_in_a_folder_that_holds_tongs_s_own_is_refused_when_work_folder_is_asked_by_name`).
+- **A cost per command [m].** `true` through the `shell` tool, 200 commands each way, interleaved, on an aarch64 Linux
+  7.0 machine with 20 CPUs and Landlock ABI 8. A shared machine, never a quiet one (load average 5.9 at the start of two
+  runs, 21.0 at the start of two more, 2.2 to 2.4 at the start of the last three): confined minus unconfined, median
+  +0.72, +0.77, +1.04, +0.58, +0.67, +0.76 and +0.61 ms, p90 +0.73, +0.80, +0.84, +0.68, +0.84, +0.80 and +0.61 ms (the
+  unconfined median was 0.58 to 0.76 ms); the spread is the load's.
+  `cargo test -p tongs-core --test tools_suite measure_the_per_command_cost -- --ignored --nocapture` prints it, with the
+  load. Its parts, each on a thread made for it, the medians of three runs (`cargo test -p tongs-core --lib
+  the_parts_of_the_cost -- --ignored --nocapture`): the thread 0.08 to 0.11 ms, the Landlock rules +0.03 ms, the seccomp
+  load +0.20 to +0.23 ms, of which building the filter in user space is 2.5 to 4.5 µs (`building_the_filter_costs`). A model
+  turn and a build take seconds, so the term is under their shadow; there is no flow to change. macOS: `sandbox-exec`
+  against a plain spawn, 200 each way, interleaved, on an M4 Pro at load average 11: median +6.1 ms, p90 +6.9 ms (a
+  Python `subprocess` loop over `/usr/bin/true`, not this crate).
 
 ### 7.5 The `shell` tool
 
@@ -699,6 +750,20 @@ received. Each clause has a test, on fixed commands in a temporary directory:
 - **The output enters the prefix, so it is bounded and deterministic**: stdout and stderr in arrival order under a byte
   cap (the host's; a default pinned in code); past it the result keeps the head and the tail and names the bytes
   dropped; invalid UTF-8 is replaced, and the result says so; the exit code is always in it.
+- **A model's command is held to the work folder by the OS** (§7.4, "The sandbox"; `tools_suite/sandbox.rs`): it writes
+  only below the work folder and the session's temp folder, which it gets as `TMPDIR`, and a child, a grandchild and a
+  process left behind are held to the same (`a_write_inside_the_work_folder_works_and_one_outside_is_refused`,
+  `the_children_of_a_command_are_confined_too`, `a_process_that_left_the_command_stays_confined`; each has a control
+  that succeeds with the sandbox off). A failed command whose output holds `Operation not permitted`, `Permission denied`
+  or `Read-only file system` ends with one fixed line, the same bytes for one level and no path in it
+  (`a_failed_command_that_names_a_refusal_ends_with_the_hint_exactly`); the tool's description and schema never mention the
+  sandbox, so the prefix does not move (`the_tools_description_and_schema_do_not_mention_the_sandbox`, and the goldens). A
+  machine that cannot enforce it is a named state, never a quiet one
+  (`nothing_asked_and_no_engine_runs_the_command_unconfined_and_the_state_names_why`,
+  `work_folder_asked_by_name_and_no_engine_runs_nothing_and_returns_the_named_error`). The user's own `!` line is not
+  confined (`the_persons_own_command_is_never_confined`). On macOS the places of tongs's own in the work folder are
+  read-only to a command while the folder around them stays writable
+  (`the_config_file_and_the_state_directory_in_the_work_folder_are_read_only_to_a_command`, with a control under `off`).
 - **No model-chosen command runs on a developer's machine in a test** (§15.4): held by review; no code checks it.
 
 ### 7.6 Tools and the prefix (D6)

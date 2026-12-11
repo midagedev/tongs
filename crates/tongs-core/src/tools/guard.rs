@@ -104,6 +104,18 @@ impl Protected {
         })
     }
 
+    /// The config file in force, when it lies inside the work folder: where it leads, links followed.
+    #[must_use]
+    pub fn config(&self) -> Option<&WorkPath> {
+        self.config.as_ref()
+    }
+
+    /// The state directory, when it lies inside the work folder: where it leads, links followed.
+    #[must_use]
+    pub fn state(&self) -> Option<&WorkPath> {
+        self.state.as_ref()
+    }
+
     /// Why `effect` is protected, when it is: a write whose target is a protected place, or a move whose source or
     /// target is one or holds one (a folder above it). Any other effect is nothing to protect.
     #[must_use]

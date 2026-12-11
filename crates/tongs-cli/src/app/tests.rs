@@ -7,17 +7,22 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use tongs_core::store::Holder;
+use tongs_core::tools::Kept;
 
 use self::dir::TempDir;
+use super::current::Current;
 use super::input::{Input, STDIN_LIMIT};
 use super::project::NAME;
-use super::{BUILD, Here, Process, VERSION, execute, execute_with, version_line};
+use super::{
+    BUILD, Here, Process, VERSION, execute, execute_with, kept_of, sandbox_refusal, version_line,
+};
 use crate::args::Attached;
 use crate::exit::Exit;
+use crate::failure::Failure;
 use crate::state_dir::Os;
 
 /// What one command wrote.
@@ -646,6 +651,201 @@ fn a_prompt_whose_current_directory_cannot_be_read_says_so_and_a_script_does_not
         "a script that has no use for the folder runs where it cannot be read, and records none: {}",
         ran.err
     );
+}
+
+#[test]
+fn a_run_with_work_folder_asked_by_name_on_a_machine_that_cannot_enforce_does_not_start() {
+    use tongs_core::tools::{Engine, Probe, Sandbox, SandboxChoice, Unavailable};
+
+    let cannot = Probe::unavailable(Unavailable::KernelTooOld { abi: 2 });
+    let works = Probe::ready(Engine::Landlock { abi: 3 });
+    let nothing = || Vec::new();
+    let refused = sandbox_refusal(
+        SandboxChoice::Named(Sandbox::WorkFolder),
+        || cannot.clone(),
+        nothing,
+    )
+    .expect_err("nothing runs unconfined on a level asked for by name");
+    assert!(
+        matches!(
+            refused,
+            Failure::SandboxRun(Unavailable::KernelTooOld { abi: 2 })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.exit(), Exit::Config);
+    let text = refused.to_string();
+    assert!(
+        text.starts_with(
+            "sandbox_kernel_too_old: Landlock ABI 2 cannot confine truncate; Linux 6.2 or later — work-folder was asked for by name, so no command may run unconfined and the run does not start; "
+        ),
+        "{text}"
+    );
+    // Nothing asked, or `off`, is no refusal and asks nothing of the machine or of the folder.
+    for choice in [SandboxChoice::Default, SandboxChoice::Named(Sandbox::Off)] {
+        sandbox_refusal(
+            choice,
+            || -> Probe { panic!("the machine is not asked for a level that was not named") },
+            || -> Vec<Kept> {
+                panic!("the folder is not looked at for a level that was not named")
+            },
+        )
+        .expect("no refusal");
+    }
+    sandbox_refusal(
+        SandboxChoice::Named(Sandbox::WorkFolder),
+        || works.clone(),
+        nothing,
+    )
+    .expect("the machine enforces it");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_with_work_folder_asked_by_name_is_refused_by_a_place_of_tongs_s_own_inside_the_folder() {
+    use std::path::PathBuf;
+    use tongs_core::tools::{Engine, Probe, Sandbox, SandboxChoice, Unavailable};
+
+    let works = Probe::ready(Engine::Landlock { abi: 8 });
+    let kept = [Kept::Config(PathBuf::from("/w/tongs.json"))];
+    let refused = sandbox_refusal(
+        SandboxChoice::Named(Sandbox::WorkFolder),
+        || works.clone(),
+        || kept.to_vec(),
+    )
+    .expect_err("on Linux no engine keeps a place inside the work folder read-only");
+    assert!(
+        matches!(
+            refused,
+            Failure::SandboxRun(Unavailable::ProtectedInsideWriteRoot {
+                place: Kept::Config(_)
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.exit(), Exit::Config);
+    let text = refused.to_string();
+    assert!(
+        text.starts_with(
+            "sandbox_protected_inside_write_root: the tongs config file lies inside the work folder (/w/tongs.json), which a command may write, and Landlock cannot make it read-only there — work-folder was asked for by name, so no command may run unconfined and the run does not start; "
+        ),
+        "{text}"
+    );
+    // The key unset: the place is no refusal, as a chat's commands run.
+    sandbox_refusal(SandboxChoice::Default, || works.clone(), || kept.to_vec())
+        .expect("nothing was asked for by name");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_places_a_run_s_folder_holds_are_found_by_where_each_path_leads() {
+    // The places of tongs's own in the folder of a run, found as a chat finds them: a config file named by a relative
+    // path is taken from the folder, as the person typed it, and one named by an absolute path as it is, each by where
+    // it leads (links followed); a file outside the folder is no place of the folder's; the state directory is the
+    // flag's, and none when no flag and no variable names one. A place that cannot be placed, and a folder that cannot
+    // be read as a work folder, hold none: a run has no command to protect, and is not stopped for it.
+    let folder = TempDir::new("run-kept");
+    let file = folder.write("tongs.json", "{\n}\n");
+    let leads = fs::canonicalize(&file).expect("the file's own path");
+    let current = Current::read(&|| Ok(folder.path().to_path_buf()));
+    let no_variable = |_: &str| None::<OsString>;
+    let kept = |config: &Path, state: Option<&Path>| {
+        kept_of(&current, Some(config), state, &no_variable, Os::Unix)
+    };
+
+    assert_eq!(
+        kept(Path::new("tongs.json"), None),
+        vec![Kept::Config(leads.clone())]
+    );
+    assert_eq!(kept(&file, None), vec![Kept::Config(leads)]);
+
+    let elsewhere = TempDir::new("run-kept-elsewhere");
+    let other = elsewhere.write("tongs.json", "{\n}\n");
+    assert!(kept(&other, None).is_empty(), "outside the folder");
+
+    // A directory that does not exist yet is kept as named below the folder it leads to.
+    let state = folder.path().join("state");
+    let leads = fs::canonicalize(folder.path()).expect("the folder's own path");
+    assert_eq!(
+        kept(&other, Some(&state)),
+        vec![Kept::State(leads.join("state"))]
+    );
+
+    std::os::unix::fs::symlink("loop", folder.path().join("loop"))
+        .expect("a link that leads to itself");
+    let looped = folder.path().join("loop").join("tongs.json");
+    assert!(
+        kept(&looped, None).is_empty(),
+        "a place that cannot be placed"
+    );
+
+    let nowhere = Current::read(&|| Err(io::Error::other("removed")));
+    assert!(
+        kept_of(&nowhere, Some(&file), None, &no_variable, Os::Unix).is_empty(),
+        "no folder"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_in_a_folder_that_holds_tongs_s_own_is_refused_when_work_folder_is_asked_by_name() {
+    // The whole command, one prompt each, on Linux where no engine keeps a place inside the work folder read-only: the
+    // config file in the folder and the state directory in it each end the run by name, with exit 78, before a script
+    // is read or a server is asked. With the key unset, or `off`, the same folder and files are no refusal: that run
+    // goes on to where the closed port ends it.
+    let folder = TempDir::new("run-kept");
+    let here = || Ok(folder.path().to_path_buf());
+    let absolute = |name: &str| folder.path().join(name).to_string_lossy().into_owned();
+    // One prompt; the state directory is where a case puts it, and outside the folder when the case says nothing.
+    let one_prompt = |more: &[&str]| run_input_in(CLOSED, more, Input::Terminal, &here);
+    let elsewhere_state = ["-p", "hi", "--state-dir", "/nonexistent/state"];
+    let refused = |line: &[&str]| {
+        let ran = one_prompt(line);
+        assert_eq!(ran.exit, Exit::Config, "{}", ran.err);
+        assert!(ran.out.is_empty(), "nothing is shown: {}", ran.out);
+        ran.err
+    };
+    let asked = "{\n  \"sandbox\": \"work-folder\"\n}\n";
+    let name = "tongs: sandbox_protected_inside_write_root: ";
+
+    folder.write("tongs.json", asked);
+    let config = absolute("tongs.json");
+    let err = refused(&[&elsewhere_state[..], &["--config", &config][..]].concat());
+    assert!(
+        err.starts_with(&format!(
+            "{name}the tongs config file lies inside the work folder ("
+        )),
+        "{err}"
+    );
+
+    let elsewhere = TempDir::new("run-kept-elsewhere");
+    let config = elsewhere.write("tongs.json", asked);
+    let state = absolute("state");
+    let err = refused(&[
+        "-p",
+        "hi",
+        "--state-dir",
+        &state,
+        "--config",
+        &config.to_string_lossy(),
+    ]);
+    assert!(
+        err.starts_with(&format!(
+            "{name}the tongs state directory lies inside the work folder ("
+        )),
+        "{err}"
+    );
+
+    for file in ["{\n}\n", "{\n  \"sandbox\": \"off\"\n}\n"] {
+        folder.write("tongs.json", file);
+        let config = absolute("tongs.json");
+        let ran = one_prompt(&[&elsewhere_state[..], &["--config", &config][..]].concat());
+        assert!(
+            ran.err.starts_with("tongs: connect: "),
+            "nothing asked for by name, the run goes on: {}",
+            ran.err
+        );
+    }
 }
 
 #[test]

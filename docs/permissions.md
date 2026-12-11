@@ -8,7 +8,8 @@ instead of asking.
 A mode or a rule is not a sandbox. A rule matches the text of a call; a command you allow runs as you, with whatever
 reach you have. The work folder is a limit on paths, not a jail (`docs/design.md` §7.4). Two things follow in the
 sections below: an allow rule with an open pattern allows every argument (read "Rules in the config file"), and a deny
-rule is best effort (it names the ways around it).
+rule is best effort (it names the ways around it). What does hold a command is the operating system: the `shell`
+tool's commands run in a sandbox that limits where they can write ("The sandbox", the last section), whatever the mode.
 
 ## The four modes
 
@@ -88,7 +89,7 @@ A mode, a rule and a protected place judge the calls the model makes. A `!` line
 them judges either, in any of the four modes:
 
 - **A `!` line runs in `ask`, `edits`, `plan` and `all` alike**, with no card and no refusal: you typed it, as you would
-  in your own terminal. It runs in `plan` too, since `plan` keeps the model from doing more than read and does not keep
+  in your own terminal, and the sandbox ("The sandbox", below) does not hold it. It runs in `plan` too, since `plan` keeps the model from doing more than read and does not keep
   you from running a command. A deny rule does not bar it and neither does a protected place (`!echo x > .git/config`
   runs): both are a guard against the model's slip, not against you. What it prints is read by the model with your next
   message in every mode, `plan` included. A `!` line queued behind a turn runs in whatever mode the chat is in when its
@@ -264,3 +265,110 @@ is your home folder or the root of a volume gets a row when the chat starts (`wo
 `work_folder_is_root`): in `edits` every file there is written without asking. These are limits on what a tool's path
 says, not a sandbox: a command you allow can write anywhere you can, a hard link or a bind mount is not seen, and a file
 replaced between the check and the write can slip through (`docs/design.md` §7.4).
+
+## The sandbox
+
+The mode decides whether a command runs. The sandbox decides what it can do once it runs, and it holds in every mode,
+`all` included. It covers the commands the model runs with the `shell` tool, and it limits **writes** only.
+
+**What a command may write.** Below the work folder, and below a temp folder tongs makes for the chat and exports to the
+command as `$TMPDIR`: files are created, changed, deleted, renamed, truncated and linked there as before. Nowhere else.
+The shared `/tmp`, `~/.cargo`, `~/.npm`, `~/.cache` and the rest of your disk are read-only to it, so a write there fails
+with `Operation not permitted` or `Permission denied`. The limit is the whole process tree of the command: a child, a
+grandchild and a process the command left running after its call returned are held to the same, and none can lift it.
+The temp folder is `tongs-sandbox-…` inside your `$TMPDIR` (inside `/tmp` where that is unset or not an absolute path),
+readable by you alone, and removed when the chat or the run ends. A chat or a run started with `--no-tools` has no `shell` tool, so it asks
+nothing of the machine and makes no folder.
+
+**The hint.** When a confined command exits with a non-zero code and its output holds `Operation not permitted`,
+`Permission denied` or `Read-only file system`, its result ends with one fixed line, the same bytes every time, with no
+path in it:
+
+```
+[sandbox: a command here can write only in the work folder and in the session's temp folder, $TMPDIR; every other place, the shared system temp folder and toolchain caches among them, is read-only to it. An "Operation not permitted", "Permission denied" or "Read-only file system" above may come from that. Do not run the command again unchanged: write inside the work folder or $TMPDIR, or tell the user what has to run outside the sandbox and why.]
+```
+
+It says "may": the operating system reports a sandbox refusal and an ordinary permission error alike. The tool's
+description and its schema do not mention the sandbox, so the request the model is sent is the one it was.
+
+**Setting it.** The config file's key `sandbox` and the flag `--sandbox NAME` of `tongs chat` and of `tongs run PROMPT`
+take `work-folder` or `off`; the flag wins. With neither, the sandbox is on where the machine can enforce it. A chat and a
+`tongs run PROMPT` settle it by one function, once, before their first request, so the commands of a run are held as a
+chat's are: the same work folder, the same temp folder, the same places of tongs's own, the same named states ("When the
+machine cannot", below). A run has nobody to ask and no screen, so it says a state where a chat says it on its start line:
+`no sandbox: …` once on stderr, in every output (`--quiet` too, since it is not progress), and the `sandbox` key of the
+`result` that `--json` ends with (`state` `enforced`, `off` or `no_sandbox`, and the `reason`; null with `--no-tools`).
+`tongs run -p` and `tongs run --script` have no tools, so they confine nothing; they read the file's key for one thing: a
+`work-folder` written in the file ends such a run before its first model turn where the machine cannot enforce it
+(`sandbox_kernel_too_old: … the run does not start; …`, exit 78) or, on Linux, where the current folder holds tongs's own
+config file or state directory (`sandbox_protected_inside_write_root: … the run does not start; …`), by the rule a chat
+settles its sandbox with. `tongs config` prints `sandbox` and `sandbox_source` (what was set, and where), `sandbox_state`
+(what a chat started in the current directory would run its commands under, the places of tongs's own in that folder
+included) and `sandbox_machine` (what this machine can enforce).
+
+**How it is enforced.**
+
+- **Linux:** Landlock, from Linux 6.2 (Landlock ABI 3, the first that confines truncate: before it, a command could
+  empty any file it can read), and a seccomp filter that refuses the terminal ioctls `TIOCSTI` and `TIOCLINUX`, so a
+  command cannot type into your terminal and press `y` on an approval card. The restriction is put on a thread made for
+  the one command, which starts it; tongs itself is never restricted.
+- **macOS:** `/usr/bin/sandbox-exec` with a profile that denies everything and then allows what a command needs to run,
+  reads, and writes below the two folders (and `/dev/null`). The same profile refuses `TIOCSTI` too.
+
+**When the machine cannot.** Each of these has a name that the start line, `tongs config` and the error repeat:
+
+| name | when | next step |
+|---|---|---|
+| `sandbox_unavailable` | Linux built without Landlock, or Landlock switched off on the kernel command line; macOS without `/usr/bin/sandbox-exec`; a CPU or an operating system tongs has no engine for | a kernel with Landlock (`lsm=` list), or `off` |
+| `sandbox_kernel_too_old` | Linux with Landlock ABI 1 or 2 (a kernel before 6.2) | a newer kernel, or `off` |
+| `sandbox_blocked` | the system refused to restrict a thread: a container or a policy forbids Landlock or seccomp | run where they are allowed, or `off` |
+| `sandbox_nested` | macOS, tongs already runs inside another sandbox, in which a second one cannot be applied | `off` runs under the outer one |
+| `sandbox_protected_inside_write_root` | Linux, and tongs's own config file or state directory lies inside the work folder, where Landlock cannot keep a place read-only | move it out (`--config FILE`, `--state-dir DIR`), or `off` |
+
+What happens next depends on how the sandbox was asked for. **With the key unset** the chat starts, says so on the
+start line (`no sandbox: sandbox_kernel_too_old: Landlock ABI 2 cannot confine truncate; Linux 6.2 or later — commands
+run unconfined; …`), and the commands run unconfined: you did not ask for the sandbox, so it is not a reason to refuse
+work, and it is not hidden either. **With `work-folder` set by name**, in the file or by the flag, nothing runs
+unconfined: the chat starts, the start line names the reason, and every `shell` call of the model returns the named error
+(`… commands cannot run in this chat, use the file tools instead and tell the user`) and starts nothing. The two are
+different states of the session, never a switch. Both are on the status rule too, beside the mode word (`no sandbox:
+sandbox_kernel_too_old · mode ask`, or `sandbox refused: sandbox_kernel_too_old · mode ask`); on a row too narrow for both, the
+sandbox's words stay and the mode word goes. A `tongs run PROMPT` takes the same two cases: with the key unset it says the
+state on stderr and goes on unconfined; with `work-folder` set by name it ends before its first request with exit 78,
+since a run that started would only refuse every `shell` call. A sandbox applied to one command that cannot be set up (the work folder
+was deleted, the system refused a rule) is `sandbox_apply_failed` or `sandbox_not_enforced` for that call, and the command
+does not run.
+
+**What it does not hold.**
+
+- **Reads.** A command reads whatever you can: `~/.ssh`, `~/.aws`, a `.env` in the work folder.
+- **The network.** It is not confined: a command can fetch and upload.
+- **What is not a `shell` command of the model's.** Your own `!` lines run outside the sandbox (you typed them), as does
+  `$EDITOR`; the MCP servers of the config file are started as programs you chose and are not sandboxed; the file tools
+  keep to the in-process work-folder check of `docs/design.md` §7.4.
+- **What a command writes inside the work folder.** Most of it, with exceptions on macOS (below). That includes
+  `.git/hooks` and `.git/config` on Linux (a hook runs the next time you commit, and `core.fsmonitor` runs a program on
+  `git status`) and a `Makefile`, `build.rs`, `package.json` scripts and `.envrc` (run later, by you, outside the
+  sandbox). Landlock only grants access and has no way to make a folder read-only inside a folder it granted, so the
+  `.git` gap is accepted on Linux. On macOS the profile denies writes to `.git/hooks` and `.git/config` at the top of
+  each work-folder root that holds a `.git` directory (a repository further down and a worktree's `.git` file are not
+  carved out, and `git init` in a folder with no `.git` works). The protected-path card of "Protected paths" above
+  guards the *file tools* and does not see a command's writes: read what a command changed there before you run its
+  output yourself.
+- **tongs's own config file and state directory in the work folder.** They hold the allow rules, the "always" grants and
+  the modes, so a command must not write them. On macOS the profile denies them too: the config file by its name (a
+  rename onto it, a link made at it and a write through a link to it included), the state directory with everything
+  below it. On Linux they cannot be carved out, so there a chat whose work folder holds one of them has no sandbox, by
+  that name (`sandbox_protected_inside_write_root`, the table above): with the key unset its commands run unconfined and
+  the start line says so; with `work-folder` set by name no command runs. The file tools ask about those places on
+  every system ("Protected paths").
+- **Local services and signals.** A command can connect to what you can (a `docker` socket reaches root, an agent socket
+  signs as you), and on Linux it can signal your other processes; on macOS the profile lets it signal only processes of
+  its own sandbox.
+- **Tools that write outside.** A command that must write a place outside the two folders fails there, and the hint says
+  why: `cargo fetch` and `npm install` (their caches under `~`), `pip install`, `go build` (it needs a writable build
+  cache). A command that writes only below the work folder and `$TMPDIR` works as before. A setuid program gains no
+  privilege on Linux, where the restriction sets `no_new_privs`, and `ps` fails under the macOS profile. To run what the
+  sandbox refuses, type it as a `!` line, or set `sandbox` to `off` for a chat that needs it.
+- **A cost per command.** Landlock and seccomp are applied once for each command, and `sandbox-exec` is one more
+  program to start; the measured sizes are in `docs/design.md` §7.4.

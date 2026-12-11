@@ -53,7 +53,7 @@ use tongs_core::wire::ReasoningRule;
 use tongs_tui::{ToolOutcome, UiEvent};
 
 pub(crate) use self::report::RESULT;
-use self::report::{Bounds, Cause, Compaction, Ended, Report, exit_of};
+use self::report::{Bounds, Cause, Compaction, Ended, Report, Sandboxing, exit_of};
 use self::tally::{Refusal, Tally};
 use self::unattended::Unattended;
 use crate::app::input::{Input, Prompt};
@@ -155,7 +155,10 @@ pub(crate) fn run(
     ) {
         return Err(Failure::SessionEngine(unplaced));
     }
-    let (tools, mcp) = chat::tools_of(
+    // The chat's one function makes the tools and settles what holds the `shell` tool's commands (`--sandbox`, the file's
+    // `sandbox`, what this machine can enforce, the places of tongs's own in the folder), once, before anything is sent.
+    // `sandbox` owns the session's temp folder, so it lives until the run is over.
+    let (tools, mcp, sandbox) = chat::tools_of(
         permit,
         args.tooling.mcp(),
         args.tooling.no_tools(),
@@ -163,7 +166,11 @@ pub(crate) fn run(
         env,
         Path::new(&root),
         protected,
-    );
+    )?;
+    // `work-folder` asked for by name and not available: no command may run unconfined, so the run ends here, with
+    // nothing sent. Nothing asked is no refusal: the state is said below and the run goes on.
+    let sandboxing =
+        Sandboxing::of(args.tooling.no_tools(), &sandbox.state()).map_err(Failure::SandboxRun)?;
     let limits = limits_of(args);
     let afloat = Afloat {
         agent: args,
@@ -173,6 +180,8 @@ pub(crate) fn run(
         start,
         last,
         prompt: prompt.into_text(),
+        sandbox: sandboxing,
+        sandbox_row: sandbox.row(),
         bounds: Bounds {
             max_turns: limits.turns,
             timeout: args.timeout,
@@ -198,6 +207,10 @@ struct Afloat<'a> {
     /// ([`Basis::engine_left_for_another`]).
     last: Option<EngineEntry>,
     prompt: String,
+    /// What holds the run's `shell` commands, for the `result`.
+    sandbox: Sandboxing,
+    /// The row that says it when this machine could not give the sandbox, said once before the first request.
+    sandbox_row: Option<String>,
     bounds: Bounds,
     limits: Limits,
 }
@@ -220,7 +233,7 @@ async fn sail(
 ) -> Result<Exit, Failure> {
     let mut signals =
         Signals::new().map_err(|error| Failure::Chat(chat::ChatError::Signals(error)))?;
-    let (output, bounds) = (afloat.agent.output, afloat.bounds);
+    let (output, bounds, sandbox) = (afloat.agent.output, afloat.bounds, afloat.sandbox.clone());
     let nothing = |exit: Exit, out: &mut dyn Write| -> Result<Exit, Failure> {
         let tally = Tally::default();
         let report = Report {
@@ -231,6 +244,7 @@ async fn sail(
             bounds,
             compaction: Compaction::NotDue,
             error: None,
+            sandbox: &sandbox,
             tally: &tally,
         };
         match output {
@@ -301,10 +315,16 @@ impl Sink<'_> {
     fn stderr_line(&mut self, line: &str) -> Result<(), PlayError> {
         match self.output {
             Output::Quiet => Ok(()),
-            Output::Human | Output::Json => writeln!(self.err, "{line}")
-                .and_then(|()| self.err.flush())
-                .map_err(PlayError::Output),
+            Output::Human | Output::Json => self.stderr_always(line),
         }
+    }
+
+    /// A line on stderr, flushed, whatever the output is: what a reader must not miss even when they asked for the text
+    /// alone.
+    fn stderr_always(&mut self, line: &str) -> Result<(), PlayError> {
+        writeln!(self.err, "{line}")
+            .and_then(|()| self.err.flush())
+            .map_err(PlayError::Output)
     }
 
     /// One event: a JSON line on stdout with `--json`, a row on stderr when it ends a tool call in the default output.
@@ -546,6 +566,11 @@ impl Afloat<'_> {
                 .stdout_line(&eventlog::session_line(&id, &self.journal))
                 .map_err(play)?;
         }
+        // A sandbox this machine could not give is said in every output, a quiet run's too: what the commands run under is
+        // not progress, and a run that hid it would be the silent downgrade the sandbox rules out.
+        if let Some(row) = &self.sandbox_row {
+            driver.sink.stderr_always(row).map_err(play)?;
+        }
         for note in &notes {
             driver.sink.stderr_line(note).map_err(play)?;
         }
@@ -602,6 +627,7 @@ impl Afloat<'_> {
             bounds: self.bounds,
             compaction,
             error: line.clone(),
+            sandbox: &self.sandbox,
             tally: &driver.tally,
         };
         finish(&mut driver.sink, &report, line.as_deref()).map_err(play)?;

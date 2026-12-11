@@ -129,7 +129,9 @@ fn the_flag_table_and_the_parser_agree() {
             "--here",
             "--continue",
             "--no-tools",
-            "--no-mcp"
+            "--no-mcp",
+            // 2026-12-11 (tongs144): the sandbox level, the one flag a prompt run took from the chat's table.
+            "--sandbox"
         ]
     );
     let switches: Vec<&str> = RUN_FLAGS
@@ -520,6 +522,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
             all: AllPermit::Withheld,
             theme: None,
             reduced_motion: false,
+            sandbox: None,
             model: None,
             reuse: None,
             exclusive: false,
@@ -535,7 +538,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
 fn every_chat_flag_is_read() {
     let args = chat(
         "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --no-mcp --allow-all --theme light \
-         --reduced-motion --model m --reuse whole --exclusive --state-dir /st --key-env KEY --no-project-file",
+         --reduced-motion --sandbox work-folder --model m --reuse whole --exclusive --state-dir /st --key-env KEY --no-project-file",
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
@@ -554,6 +557,7 @@ fn every_chat_flag_is_read() {
             all: AllPermit::Granted,
             theme: Some("light".to_owned()),
             reduced_motion: true,
+            sandbox: Some("work-folder".to_owned()),
             model: Some("m".to_owned()),
             reuse: Some("whole".to_owned()),
             exclusive: true,
@@ -581,6 +585,7 @@ fn every_chat_flag_is_read() {
             "--no-project-file",
             "--theme",
             "--reduced-motion",
+            "--sandbox",
             "--model",
             "--reuse",
             "--exclusive",
@@ -1097,6 +1102,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
             opening: Opening::New,
             work: None,
             tooling: Tooling::Listed,
+            sandbox: None,
             project: ProjectFile::Read,
         }
     );
@@ -1106,7 +1112,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
 fn every_flag_of_a_prompt_run_is_read() {
     let args = agent(
         "run --endpoint http://h:1 - --mode edits --max-turns 5 --timeout 30 --json --work /w \
-         --session 0a --here --no-mcp --no-project-file",
+         --session 0a --here --no-mcp --sandbox work-folder --no-project-file",
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
@@ -1131,6 +1137,7 @@ fn every_flag_of_a_prompt_run_is_read() {
             },
             work: Some(PathBuf::from("/w")),
             tooling: Tooling::Builtin,
+            sandbox: Some("work-folder".to_owned()),
             project: ProjectFile::Skip,
         }
     );
@@ -1206,6 +1213,34 @@ fn flags_that_exclude_each_other_or_belong_to_the_other_kind_of_run_are_named_er
         Err(ArgError::ConflictingFlags {
             first: "--prompt",
             second: "PROMPT"
+        })
+    );
+}
+
+#[test]
+fn the_sandbox_word_of_a_prompt_run_reaches_the_settings_as_the_chats_does_and_is_checked_where_it_is_used()
+ {
+    let chat = parse(
+        &words("chat --endpoint http://h:1 --sandbox off"),
+        Attached::Elsewhere,
+    );
+    let Ok(Command::Chat(chat)) = chat else {
+        panic!("not a chat: {chat:?}");
+    };
+    let run = agent(&format!("{PROMPT} --sandbox off")).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        (run.flags().sandbox, chat.flags().sandbox),
+        (Some("off"), Some("off")),
+        "the word is the same one in the same place of the settings' flags"
+    );
+    // The shape is checked here, the word where it is used: a word that is no level is parsed all the same.
+    let odd = agent(&format!("{PROMPT} --sandbox nope")).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(odd.sandbox.as_deref(), Some("nope"));
+    assert_eq!(
+        agent(&format!("{PROMPT} --sandbox")).map(|_| ()),
+        Err(ArgError::MissingValue {
+            flag: "--sandbox",
+            value: "NAME"
         })
     );
 }

@@ -1318,13 +1318,17 @@ mod tests {
     /// (`2500..254B`), `╭ ╰` 1155 (`2550..2573`), `█ ▍ ▎ ▏` 1157 (`2580..258F`), `○` 1177 (`25CB`), `◐ ●` 1179
     /// (`25CE..25D1`). The narrow glyphs the drawings use, all `N`: `∙` 1077 (`2216..2219`), `╸ ╺` 1156 (`2574..257F`),
     /// `▐ ░` 1158 (`2590..2591`) and the quadrants 1160 (`2596..259F`).
-    const STILL_AMBIGUOUS: [(&str, &str); 13] = [
+    const STILL_AMBIGUOUS: [(&str, &str); 14] = [
         ("approval.rs", "·–…↑↓─│╭╰"),
         ("cards.rs", "·≈─┬┴╰○◐"),
         ("esc.rs", "⇧"),
         ("markdown.rs", "•─▎▏"),
         ("mention.rs", "·…"),
         ("meter.rs", "·—█"),
+        // 2026-12-11 (tongs144): the status rule's ` · ` between the sandbox's words and the mode word, the same mark
+        // `status.rs` already draws between the rule's parts. It came with the sandbox port; the list is how the
+        // interface stops getting more of them, and this is one, named.
+        ("permission.rs", "·"),
         ("sessions.rs", "·↑↓≈○●"),
         ("shell.rs", "·…"),
         ("slash/rows.rs", "·—…"),

@@ -12,7 +12,8 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::path::Path;
 
-use tongs_core::tools::{Rules, Sense};
+use tongs_core::tools::{Kept, Probe, Protected, Rules, SandboxState, Sense};
+use tongs_core::workfolder::WorkFolder;
 
 use super::load::{self, Loaded};
 use super::resolve::{Flags, Origin, Pick, Resolved, resolve};
@@ -22,7 +23,7 @@ use crate::args::ConfigArgs;
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
 use crate::printed::inert;
-use crate::state_dir::Os;
+use crate::state_dir::{self, Os};
 
 /// The lines of `tongs config`, in order, with what each says; `mcp.NAME.…` repeats for each server. The table also
 /// writes `--help`, and a test holds it to what [`report`] writes.
@@ -87,6 +88,22 @@ pub(crate) const LINES: &[(&str, &str)] = &[
         "history",
         "on or off, for tongs chat: whether the prompts you send are kept in the project's history file (the file's history; on when it says nothing)",
     ),
+    (
+        "sandbox",
+        "work-folder or off, as --sandbox or the file's `sandbox` wrote it, for tongs chat; - when neither did, which is work-folder where this machine can enforce it",
+    ),
+    (
+        "sandbox_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
+    (
+        "sandbox_state",
+        "what a chat started here, in the current directory, runs its shell commands under: off; work-folder (and the engine that enforces it, and the places of tongs's own in the folder it keeps); no sandbox (and the named reason) when nothing was asked and this machine cannot enforce it here, so commands run unconfined; refused (and the named reason) when work-folder was asked by name and it cannot, so no command runs; invalid (and the word) for a flag word that is no level; unsettled (and the name) when the places in the folder cannot be found",
+    ),
+    (
+        "sandbox_machine",
+        "what this machine can enforce for the sandbox: the engine, or unavailable and the named reason in full",
+    ),
     ("allow_rules", "how many allow rules `permissions` lists"),
     ("deny_rules", "how many deny rules `permissions` lists"),
     (
@@ -143,7 +160,8 @@ pub(crate) fn show(
             error,
             asker: Asker::Config,
         })?;
-        let mut text = report(&loaded, &resolved, env);
+        let kept = kept_here(&folder, &resolved, env, os);
+        let mut text = report(&loaded, &resolved, env, &Probe::detect(), &kept);
         project_line(&mut text, &folder);
         text
     };
@@ -223,8 +241,78 @@ fn rule_lines(out: &mut String, rules: &Rules) {
     }
 }
 
-/// The `tongs config` text for what was `loaded` and `resolved`; `env` tells whether the key's variable is set.
-fn report(loaded: &Loaded, resolved: &Resolved, env: Env<'_>) -> String {
+/// What the work folder of a chat started here holds of tongs's own, for the `sandbox_state` line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum KeptHere {
+    /// The config file and the state directory that lie in it, maybe none.
+    Places(Vec<Kept>),
+    /// A chat here would stop on this named error before its first prompt, not being able to place a place.
+    Unsettled(&'static str),
+}
+
+/// The places of tongs's own that the work folder of a chat started here (the current directory, as a new chat takes
+/// it) holds: the config file in force, as the chat is given it, and the state directory no flag names, placed as the
+/// chat places them ([`Protected::new`]).
+fn kept_here(folder: &Path, resolved: &Resolved, env: Env<'_>, os: Os) -> KeptHere {
+    let config = resolved.config_path.as_ref().map(|path| {
+        if path.is_absolute() {
+            path.clone()
+        } else {
+            folder.join(path)
+        }
+    });
+    // R4 reason: with no state directory to use a chat is refused as `no_state_dir` before it starts; there is then
+    // no state place for this line to keep.
+    let state = state_dir::resolve(os, None, env).ok();
+    let placed = WorkFolder::new([folder])
+        .and_then(|work| Protected::new(&work, config.as_deref(), state.as_deref()));
+    match placed {
+        Ok(protected) => KeptHere::Places(Kept::of(&protected)),
+        Err(error) => KeptHere::Unsettled(error.name()),
+    }
+}
+
+/// The four `sandbox` lines: the word and where it came from, what a chat here would run under, and what `probe` says
+/// this machine can enforce.
+fn sandbox_lines(out: &mut String, resolved: &Resolved, probe: &Probe, kept: &KeptHere) {
+    let word = resolved
+        .sandbox
+        .as_ref()
+        .map(|setting| setting.value.as_str());
+    optional(out, "sandbox", word);
+    optional(
+        out,
+        "sandbox_source",
+        resolved
+            .sandbox
+            .as_ref()
+            .map(|setting| source(&setting.origin))
+            .as_deref(),
+    );
+    let state = match resolved.sandbox_choice() {
+        Ok(choice) => match kept {
+            KeptHere::Places(places) => SandboxState::resolve(choice, probe, None, places).words(),
+            KeptHere::Unsettled(name) => format!("unsettled ({name})"),
+        },
+        Err(_) => format!("invalid ({})", word.unwrap_or("-")),
+    };
+    line(out, "sandbox_state", &state);
+    let machine = match probe.answer() {
+        Ok(engine) => engine.words(),
+        Err(why) => format!("unavailable, {why}"),
+    };
+    line(out, "sandbox_machine", &machine);
+}
+
+/// The `tongs config` text for what was `loaded` and `resolved`; `env` tells whether the key's variable is set, `probe`
+/// what this machine can enforce, and `kept` what the work folder of a chat here holds of tongs's own.
+fn report(
+    loaded: &Loaded,
+    resolved: &Resolved,
+    env: Env<'_>,
+    probe: &Probe,
+    kept: &KeptHere,
+) -> String {
     let mut out = String::new();
     let place = loaded.place();
     optional(
@@ -327,24 +415,31 @@ fn report(loaded: &Loaded, resolved: &Resolved, env: Env<'_>) -> String {
     );
     line(&mut out, "notify", resolved.notify.name());
     line(&mut out, "history", resolved.history.name());
+    sandbox_lines(&mut out, resolved, probe, kept);
     rule_lines(&mut out, &resolved.rules);
     line(
         &mut out,
         "mcp_servers",
         &resolved.mcp_servers.len().to_string(),
     );
+    mcp_lines(&mut out, resolved);
+    out
+}
+
+/// The three lines of each MCP server the file names: its command, how many arguments it has, and the names (never the
+/// values) of the variables it is given.
+fn mcp_lines(out: &mut String, resolved: &Resolved) {
     for server in &resolved.mcp_servers {
         let key = |field: &str| format!("mcp.{}.{field}", server.name);
-        line(&mut out, &key("command"), &server.command);
-        line(&mut out, &key("args"), &server.args.len().to_string());
+        line(out, &key("command"), &server.command);
+        line(out, &key("args"), &server.args.len().to_string());
         let names: Vec<&str> = server.env.iter().map(|(name, _)| name.as_str()).collect();
         optional(
-            &mut out,
+            out,
             &key("env"),
             (!names.is_empty()).then(|| names.join(",")).as_deref(),
         );
     }
-    out
 }
 
 #[cfg(test)]

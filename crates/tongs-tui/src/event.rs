@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::permission::ApprovalMode;
+use crate::permission::{ApprovalMode, SandboxShown};
 
 /// A point on the UI's one monotonic clock, in milliseconds. The runtime counts it from its own start; the core of the
 /// UI never reads a clock (design §11.4 names `Tick(Instant)`: `std`'s `Instant` can be neither stored in a log nor
@@ -552,6 +552,14 @@ pub enum UiEvent {
     ModeIs {
         /// The mode in force.
         mode: ApprovalMode,
+    },
+    /// What the status rule says of the sandbox that holds the `shell` tool's commands to the work folder: the host sends
+    /// it when a session opens. [`SandboxShown::Quiet`] (the state before it is sent) shows nothing; a machine that could
+    /// not give the sandbox is shown by name beside the mode, on every row wide enough for the mode. Absent from a log
+    /// made before the sandbox existed.
+    SandboxIs {
+        /// What to show.
+        shown: SandboxShown,
     },
     /// The host did not change the mode, or changed one the person did not ask for: the UI says why in the refusal
     /// grammar and ends nothing (it refuses a switch, not a turn).

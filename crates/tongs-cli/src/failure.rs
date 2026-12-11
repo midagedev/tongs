@@ -15,7 +15,7 @@ use tongs_core::journal::JournalError;
 use tongs_core::mcp::McpError;
 use tongs_core::run::{ConfigError, RunError, SessionError};
 use tongs_core::store::StoreError;
-use tongs_core::tools::ToolError;
+use tongs_core::tools::{ToolError, Unavailable};
 use tongs_core::units::Bytes;
 use tongs_core::workfolder::WorkFolderError;
 
@@ -113,6 +113,15 @@ pub(crate) enum Failure {
     NoEndpoint,
     /// The theme (`--theme`, or the config file's) names no theme.
     Theme { given: String, origin: Origin },
+    /// `--sandbox` names no level of the sandbox (the config file's key is checked when the file is read).
+    Sandbox { given: String, origin: Origin },
+    /// The temp folder of the session's sandbox cannot be made: the commands would have nowhere to write but the work
+    /// folder, and a chat does not start quietly with less than it promised.
+    SandboxTemp { error: io::Error, base: PathBuf },
+    /// `tongs run`: `work-folder` was asked for by name (the config file's `sandbox`, or `--sandbox` of a run with a
+    /// prompt) and this machine cannot enforce it. Nothing may run unconfined on a level asked for by name, so the run
+    /// ends before its first model turn.
+    SandboxRun(Unavailable),
     /// `--session` is not a session id.
     SessionId(ParseIdError),
     /// The current directory, the default work folder, cannot be read; `asker` is the command that needed it, which says
@@ -371,6 +380,7 @@ impl Failure {
             | Self::Reuse { .. }
             | Self::NoEndpoint
             | Self::Theme { .. }
+            | Self::Sandbox { .. }
             | Self::SessionId(_)
             | Self::Work { .. }
             | Self::Protect(_)
@@ -380,6 +390,8 @@ impl Failure {
             | Self::FirstLineTooLong { .. } => Exit::Usage,
             Self::StateDir(_)
             | Self::Key(_)
+            | Self::SandboxTemp { .. }
+            | Self::SandboxRun(_)
             | Self::CurrentDir { .. }
             | Self::SessionEngine(_)
             | Self::NotATerminal
@@ -530,20 +542,63 @@ fn output_failed(error: &io::Error) -> String {
     )
 }
 
-/// The text of [`Failure::Theme`]: the config file's key and path when the theme came from there, else the flag's value.
-fn bad_theme(f: &mut fmt::Formatter<'_>, given: &str, origin: &Origin) -> fmt::Result {
-    match origin {
-        Origin::File(at) => write!(
-            f,
-            "bad_theme: `{}` of {} is not a theme — use dark or light",
-            at.key,
-            at.path.display()
-        ),
-        Origin::Flag | Origin::Env(_) => write!(
-            f,
-            "bad_theme: --theme {given} is not a theme — use dark or light"
-        ),
+/// A setting that takes one of a few words (`--theme`, `--sandbox`): what a refusal of its word says. From the file the
+/// refusal names the key and the file, from the flag the flag and the word given.
+struct Words {
+    /// The refusal's name.
+    name: &'static str,
+    /// The flag that sets it.
+    flag: &'static str,
+    /// What the word was to name, with its article.
+    noun: &'static str,
+    /// The words that are allowed.
+    values: &'static str,
+}
+
+/// `--theme` and the file's `theme`.
+const THEME: Words = Words {
+    name: "bad_theme",
+    flag: "--theme",
+    noun: "a theme",
+    values: "dark or light",
+};
+
+/// `--sandbox` and the file's `sandbox`.
+const SANDBOX: Words = Words {
+    name: "bad_sandbox",
+    flag: "--sandbox",
+    noun: "a sandbox level",
+    values: "work-folder or off",
+};
+
+impl Words {
+    /// `<name>: <where the word came from> is not <noun> — use <values>`.
+    fn refusal(&self, given: &str, origin: &Origin) -> String {
+        let Self {
+            name,
+            flag,
+            noun,
+            values,
+        } = self;
+        match origin {
+            Origin::File(at) => format!(
+                "{name}: `{}` of {} is not {noun} — use {values}",
+                at.key,
+                at.path.display()
+            ),
+            Origin::Flag | Origin::Env(_) => {
+                format!("{name}: {flag} {given} is not {noun} — use {values}")
+            }
+        }
     }
+}
+
+/// `sandbox_temp_failed`: the folder the session's temp folder was to be made in, and the two ways out.
+fn sandbox_temp_failed(error: &io::Error, base: &Path) -> String {
+    format!(
+        "sandbox_temp_failed: cannot make the session's temp folder in {}: {error} — set TMPDIR to a folder you can write, or start with --sandbox off",
+        base.display()
+    )
 }
 
 /// The text of [`Failure::TimedOut`].
@@ -650,7 +705,16 @@ impl fmt::Display for Failure {
                 f,
                 "no_endpoint: no server to talk to — pass --endpoint URL, export {ENDPOINT_VAR}=URL, or name an engine of the config file with --engine NAME (`tongs config --init` writes a starter file)"
             ),
-            Self::Theme { given, origin } => bad_theme(f, given, origin),
+            Self::Theme { given, origin } => f.write_str(&THEME.refusal(given, origin)),
+            Self::Sandbox { given, origin } => f.write_str(&SANDBOX.refusal(given, origin)),
+            Self::SandboxTemp { error, base } => f.write_str(&sandbox_temp_failed(error, base)),
+            Self::SandboxRun(why) => write!(
+                f,
+                "{}: {} — work-folder was asked for by name, so no command may run unconfined and the run does not start; {}",
+                why.name(),
+                why.what(),
+                why.next_step()
+            ),
             Self::SessionId(error) => f.write_str(&with_flag(&error.to_string(), "--session")),
             Self::CurrentDir { error, asker } => write!(
                 f,

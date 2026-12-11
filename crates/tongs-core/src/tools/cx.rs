@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::seam::{Bytes, Millis};
-use super::shell::Executor;
+use super::shell::{Executor, SandboxState};
 use crate::sight::Sight;
 use crate::workfolder::WorkFolder;
 
@@ -41,7 +41,7 @@ impl ShellEnv {
     }
 }
 
-/// How `shell` runs a command: the host's environment, timeouts and output cap.
+/// How `shell` runs a command: the host's environment, timeouts, output cap and sandbox.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellConfig {
     /// The variables the child gets.
@@ -52,15 +52,30 @@ pub struct ShellConfig {
     pub max_timeout: Millis,
     /// The most output bytes a result keeps (head and tail); the rest is named as dropped.
     pub output_cap: Bytes,
+    /// What the model's commands run under. The default asks the machine ([`SandboxState::default`]): confined to the
+    /// work folder where the machine can, and said to be unconfined where it cannot. A host that makes the session's
+    /// temp folder or takes the person's choice builds the state with [`SandboxState::resolve`].
+    pub sandbox: SandboxState,
 }
 
 impl Default for ShellConfig {
+    /// The default limits under the default sandbox, which asks this machine ([`SandboxState::default`]).
     fn default() -> Self {
+        Self::under(SandboxState::default())
+    }
+}
+
+impl ShellConfig {
+    /// The default limits and an empty environment under `sandbox`: for a host that has settled the sandbox itself
+    /// ([`SandboxState::resolve`]) and does not want the machine asked twice.
+    #[must_use]
+    pub fn under(sandbox: SandboxState) -> Self {
         Self {
             env: ShellEnv::default(),
             default_timeout: DEFAULT_SHELL_TIMEOUT,
             max_timeout: MAX_SHELL_TIMEOUT,
             output_cap: DEFAULT_SHELL_OUTPUT,
+            sandbox,
         }
     }
 }

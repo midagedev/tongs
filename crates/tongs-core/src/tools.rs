@@ -47,8 +47,9 @@ pub use schema::{Schema, SchemaSubset};
 pub use seam::{BoxFuture, Bytes, Millis};
 pub(crate) use shell::Capture;
 pub use shell::{
-    Captured, EndOutcome, Ended, Event, ExecEnv, ExecError, ExecRequest, Executor, ExitReport,
-    LocalExecutor, OutputEnd, RunningCommand, ShellReport, ShellTool,
+    Captured, Confine, EndOutcome, Ended, Engine, Event, ExecEnv, ExecError, ExecRequest, Executor,
+    ExitReport, Kept, LocalExecutor, OutputEnd, Probe, RunningCommand, Sandbox, SandboxChoice,
+    SandboxError, SandboxState, ShellReport, ShellTool, Unavailable, WorkConfinement,
 };
 pub use spec::ToolSpec;
 pub use toolbox::{Executed, Prepared, Toolbox};

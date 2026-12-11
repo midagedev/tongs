@@ -2,15 +2,16 @@
 
 use std::num::NonZeroU64;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tongs_core::engine::{CallId, ToolName};
 use tongs_core::events::{CallOutcome, Event, TurnEnd};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop;
+use tongs_core::tools::{Engine, Probe, Sandbox, SandboxChoice, SandboxState, Unavailable};
 use tongs_core::units::Tokens;
 
-use super::{Bounds, Cause, Compaction, Ended, RESULT, Report, exit_of};
+use super::{Bounds, Cause, Compaction, Ended, RESULT, Report, Sandboxing, exit_of};
 use crate::exit::Exit;
 use crate::player::Incomplete;
 
@@ -94,6 +95,7 @@ fn report(tally: &crate::headless::tally::Tally) -> Report<'_> {
         },
         compaction: Compaction::NotDue,
         error: None,
+        sandbox: &Sandboxing::Enforced,
         tally,
     }
 }
@@ -217,4 +219,94 @@ fn a_compaction_that_failed_is_in_the_result_and_not_in_the_exit() {
     done.compaction = Compaction::Done;
     let result: Value = serde_json::from_str(&done.result_json()).unwrap();
     assert_eq!(result["compaction"]["outcome"], "done");
+}
+
+/// The state `choice` settles to on a machine that answers `probe`, as the chat settles its own.
+fn settled(choice: SandboxChoice, probe: &Probe) -> SandboxState {
+    SandboxState::resolve(choice, probe, None, &[])
+}
+
+#[test]
+fn the_run_reads_what_holds_its_commands_off_the_one_state_the_chat_settles_and_a_refusal_ends_it()
+{
+    let works = Probe::ready(Engine::Landlock { abi: 8 });
+    let cannot = Probe::unavailable(Unavailable::KernelTooOld { abi: 2 });
+    let table = [
+        (
+            "nothing asked, the machine enforces",
+            settled(SandboxChoice::Default, &works),
+            Ok(Sandboxing::Enforced),
+        ),
+        (
+            "work-folder by name, the machine enforces",
+            settled(SandboxChoice::Named(Sandbox::WorkFolder), &works),
+            Ok(Sandboxing::Enforced),
+        ),
+        (
+            "off, on any machine",
+            settled(SandboxChoice::Named(Sandbox::Off), &cannot),
+            Ok(Sandboxing::Off),
+        ),
+        (
+            "nothing asked, the machine cannot: the run goes on and names why",
+            settled(SandboxChoice::Default, &cannot),
+            Ok(Sandboxing::NoSandbox {
+                reason: "sandbox_kernel_too_old",
+            }),
+        ),
+        (
+            "work-folder by name, the machine cannot: no command may run, so the run does not start",
+            settled(SandboxChoice::Named(Sandbox::WorkFolder), &cannot),
+            Err(Unavailable::KernelTooOld { abi: 2 }),
+        ),
+    ];
+    for (what, state, want) in table {
+        assert_eq!(Sandboxing::of(false, &state), want, "{what}");
+    }
+}
+
+#[test]
+fn a_run_with_no_tools_asks_nothing_of_the_machine_and_its_result_says_no_sandbox_was_in_question()
+{
+    // `--no-tools` holds no command, so not even a refusal of the level can end the run.
+    let cannot = Probe::unavailable(Unavailable::NoLandlock);
+    let by_name = settled(SandboxChoice::Named(Sandbox::WorkFolder), &cannot);
+    assert_eq!(Sandboxing::of(true, &by_name), Ok(Sandboxing::NoTools));
+    let tally = tally_with_one_refusal();
+    let result: Value = serde_json::from_str(
+        &Report {
+            sandbox: &Sandboxing::NoTools,
+            ..report(&tally)
+        }
+        .result_json(),
+    )
+    .unwrap();
+    assert_eq!(result["sandbox"], Value::Null);
+}
+
+#[test]
+fn the_result_says_the_state_and_for_a_run_that_went_on_unconfined_the_name_of_why() {
+    let tally = tally_with_one_refusal();
+    let said = |sandbox: &Sandboxing| -> Value {
+        let line = Report {
+            sandbox,
+            ..report(&tally)
+        }
+        .result_json();
+        serde_json::from_str::<Value>(&line).unwrap()["sandbox"].clone()
+    };
+    assert_eq!(
+        said(&Sandboxing::Enforced),
+        json!({"state": "enforced", "reason": null})
+    );
+    assert_eq!(
+        said(&Sandboxing::Off),
+        json!({"state": "off", "reason": null})
+    );
+    assert_eq!(
+        said(&Sandboxing::NoSandbox {
+            reason: "sandbox_unavailable"
+        }),
+        json!({"state": "no_sandbox", "reason": "sandbox_unavailable"})
+    );
 }

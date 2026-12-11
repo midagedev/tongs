@@ -13,7 +13,7 @@ use tongs_core::facts::ReuseModel;
 use tongs_core::ids::{EntryId, IdsError, SessionId};
 use tongs_core::journal::JournalError;
 use tongs_core::run::{ConfigError, RunError, SessionError, Stop};
-use tongs_core::tools::ToolError;
+use tongs_core::tools::{ToolError, Unavailable};
 use tongs_core::units::{Bytes, Millis};
 use tongs_core::workfolder::{RootFault, WorkFolderError};
 
@@ -161,6 +161,21 @@ fn setup_failures() -> Vec<(Failure, Exit)> {
             },
             Exit::Usage,
         ),
+        (
+            Failure::Sandbox {
+                given: "strict".to_owned(),
+                origin: Origin::Flag,
+            },
+            Exit::Usage,
+        ),
+        (
+            Failure::SandboxTemp {
+                error: io::Error::from(io::ErrorKind::PermissionDenied),
+                base: path(),
+            },
+            Exit::Config,
+        ),
+        (Failure::SandboxRun(Unavailable::NoLandlock), Exit::Config),
         (
             Failure::ConfigFile(config::Error::EndpointNotUnicode),
             Exit::Usage,
@@ -803,6 +818,56 @@ fn a_theme_from_the_file_names_the_key_and_a_theme_from_the_flag_names_the_flag(
     assert_eq!(
         file,
         "bad_theme: `theme` of /p/config.json is not a theme — use dark or light"
+    );
+}
+
+#[test]
+fn a_sandbox_word_from_the_file_names_the_key_and_one_from_the_flag_names_the_flag() {
+    let flag = Failure::Sandbox {
+        given: "strict".to_owned(),
+        origin: Origin::Flag,
+    }
+    .to_string();
+    assert_eq!(
+        flag,
+        "bad_sandbox: --sandbox strict is not a sandbox level — use work-folder or off"
+    );
+    let file = Failure::Sandbox {
+        given: "strict".to_owned(),
+        origin: in_file("sandbox"),
+    }
+    .to_string();
+    assert_eq!(
+        file,
+        "bad_sandbox: `sandbox` of /p/config.json is not a sandbox level — use work-folder or off"
+    );
+}
+
+#[test]
+fn a_temp_folder_that_cannot_be_made_names_the_folder_and_the_way_out() {
+    let text = Failure::SandboxTemp {
+        error: io::Error::from(io::ErrorKind::PermissionDenied),
+        base: PathBuf::from("/var/scratch"),
+    }
+    .to_string();
+    assert!(
+        text.starts_with(
+            "sandbox_temp_failed: cannot make the session's temp folder in /var/scratch: "
+        ),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("set TMPDIR to a folder you can write, or start with --sandbox off"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_run_refused_by_the_sandbox_names_the_reason_the_rule_and_the_way_out() {
+    let text = Failure::SandboxRun(Unavailable::NoLandlock).to_string();
+    assert_eq!(
+        text,
+        "sandbox_unavailable: this kernel was built without Landlock — work-folder was asked for by name, so no command may run unconfined and the run does not start; use a kernel built with CONFIG_SECURITY_LANDLOCK (Linux 6.2 or later), or set the sandbox to off"
     );
 }
 

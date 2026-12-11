@@ -18,6 +18,7 @@ use std::num::NonZeroU64;
 use serde_json::{Value, json};
 use tongs_core::ids::SessionId;
 use tongs_core::run::Stop;
+use tongs_core::tools::{SandboxState, Unavailable};
 
 use super::tally::{Refusal, Sum, Tally};
 use crate::exit::Exit;
@@ -68,7 +69,7 @@ pub(crate) fn exit_of(cause: Option<Cause>, whole: &Result<(), Incomplete>, refu
 
 /// The keys of the `result` object `--json` ends with and what each holds: `tongs run --help` prints them, and a test holds
 /// the table to the object [`Report::result_json`] writes, so the help cannot say what the object does not.
-pub(crate) const RESULT: [(&str, &str); 16] = [
+pub(crate) const RESULT: [(&str, &str); 17] = [
     ("event", "always `result`"),
     (
         "stop",
@@ -109,7 +110,60 @@ pub(crate) const RESULT: [(&str, &str); 16] = [
         "changed",
         "what the run changed in the work folder, from its own tool calls: written, edited, moved (from, to), interrupted (cut off while running, so maybe changed) and unlisted (the number of shell and MCP calls, whose changes cannot be listed)",
     ),
+    (
+        "sandbox",
+        "what held the `shell` tool's commands: null with --no-tools (no command runs); else `state` enforced (confined to the work folder and the session's temp folder), off (asked off) or no_sandbox (nothing was asked, this machine cannot enforce it, commands ran unconfined), and `reason`, null or the name of why no_sandbox",
+    ),
 ];
+
+/// What held the run's `shell` commands, as the `result` says it. It is the one state the chat settles its own with
+/// ([`SandboxState`], by [`crate::chat::tools_of`]), read once before the first model turn: a run and a chat in one folder
+/// on one machine never part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Sandboxing {
+    /// `--no-tools`: no command runs, so nothing is asked of the machine and nothing is confined.
+    NoTools,
+    /// Commands ran confined to the work folder and the session's temp folder.
+    Enforced,
+    /// The person asked for no sandbox.
+    Off,
+    /// Nothing was asked, this machine cannot enforce the default, and commands ran unconfined for this named reason.
+    NoSandbox {
+        /// The reason's name (`sandbox_kernel_too_old`, ...).
+        reason: &'static str,
+    },
+}
+
+impl Sandboxing {
+    /// What holds the commands of a run whose tools are given or not (`no_tools`) under `state`.
+    ///
+    /// # Errors
+    ///
+    /// The [`Unavailable`] reason of [`SandboxState::Refused`]: `work-folder` was asked for by name and this machine cannot
+    /// give it, so no command may run and the run does not start (the caller's [`crate::failure::Failure::SandboxRun`]).
+    pub(crate) fn of(no_tools: bool, state: &SandboxState) -> Result<Self, Unavailable> {
+        if no_tools {
+            return Ok(Self::NoTools);
+        }
+        match state {
+            SandboxState::Off => Ok(Self::Off),
+            SandboxState::Enforced { .. } => Ok(Self::Enforced),
+            SandboxState::NoSandbox(why) => Ok(Self::NoSandbox { reason: why.name() }),
+            SandboxState::Refused(why) => Err(why.clone()),
+        }
+    }
+
+    /// The `sandbox` key of the `result`.
+    fn json(&self) -> Value {
+        let (state, reason) = match self {
+            Self::NoTools => return Value::Null,
+            Self::Enforced => ("enforced", None),
+            Self::Off => ("off", None),
+            Self::NoSandbox { reason } => ("no_sandbox", Some(*reason)),
+        };
+        json!({"state": state, "reason": reason})
+    }
+}
 
 /// The bounds a run ran under, reported whether or not it reached them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +200,8 @@ pub(crate) struct Report<'a> {
     pub(crate) compaction: Compaction,
     /// The failure's text, when the run failed or ended by a named refusal.
     pub(crate) error: Option<String>,
+    /// What held the run's commands.
+    pub(crate) sandbox: &'a Sandboxing,
     pub(crate) tally: &'a Tally,
 }
 
@@ -202,6 +258,7 @@ impl Report<'_> {
             "compaction": compaction,
             "error": self.error,
             "changed": tally.changed().json(),
+            "sandbox": self.sandbox.json(),
         })
         .to_string()
     }

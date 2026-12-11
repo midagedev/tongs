@@ -6271,6 +6271,67 @@ fn a_shell_line_runs_in_the_environment_the_chat_was_started_with_and_the_models
     Ok(())
 }
 
+/// A shell line is the person's own command and stays outside the sandbox; the model's call in the same chat, under the
+/// same state, is held to the work folder (2026-12-11, tongs144, docs/permissions.md "The sandbox").
+#[test]
+fn a_shell_line_writes_outside_the_work_folder_and_the_models_call_in_the_same_chat_cannot()
+-> Res<()> {
+    if let Err(why) = tongs_core::tools::Probe::detect().answer() {
+        println!("SKIP: {why}");
+        return Ok(());
+    }
+    let dir = Tmp::new("bang-sandbox")?;
+    // The work folder is `<dir>/work`: both files go to `<dir>`, beside it.
+    let (person, model) = (dir.0.join("person.txt"), dir.0.join("model.txt"));
+    let (_runtime, server) = fake(vec![
+        Reply::tool_call(ToolCallReply::new(
+            "c1",
+            "shell",
+            serde_json::json!({"command": format!("echo model > '{}'", model.display())})
+                .to_string(),
+        )),
+        Reply::text("Done."),
+    ])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            env: &[("PATH", "/usr/bin:/bin")],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.command(&format!("!echo person > '{}'", person.display()))?;
+    chat.expect("\u{2713} exit 0")?;
+    assert_eq!(
+        fs::read_to_string(&person)?,
+        "person\n",
+        "the person's own command ran outside the sandbox"
+    );
+
+    chat.keys(b"run it\r")?;
+    answer(&mut chat, b"y")?;
+    chat.expect("Done.")?;
+    assert!(
+        !model.exists(),
+        "the model's command, asked and allowed, was held to the work folder by the system"
+    );
+    let requests = chat_requests(&server);
+    let tool_message = messages_of(requests.get(1).ok_or("no second request")?)?
+        .into_iter()
+        .rev()
+        .find(|message| message.get("role").and_then(serde_json::Value::as_str) == Some("tool"))
+        .ok_or("no tool message")?;
+    assert!(
+        content_of(&tool_message)?
+            .contains("[sandbox: a command here can write only in the work folder"),
+        "and the model read the hint: {tool_message:?}"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    Ok(())
+}
+
 /// A retry from the tree is a request like a message is, so it is preceded by the same rule: the session is put on the
 /// engine the chat is on, and its journal says so.
 #[test]

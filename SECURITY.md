@@ -11,11 +11,15 @@ release; earlier 0.x releases are not patched.
 
 ## What tongs does not protect you from
 
-tongs is a harness that lets a model act on your machine, with your approval. It is not a sandbox. Read this before you
-point it at a folder or a model you do not trust.
+tongs is a harness that lets a model act on your machine, with your approval. Its sandbox limits where a `shell` command
+can write, and nothing more. Read this before you point it at a folder or a model you do not trust.
 
-- **`shell` runs as you.** A command is `sh -c` under your user, with no restriction on files or network: it can read
-  and send whatever you can. It starts with a cleared environment that holds only `PATH`, `HOME`, `LANG`, `LC_ALL`,
+- **`shell` runs as you.** A command is `sh -c` under your user, with no restriction on reads or the network: it can read
+  and send whatever you can. Where this machine can enforce it, the operating system holds its writes to the work folder
+  and a temp folder made for the session (Landlock on Linux, `sandbox-exec` on macOS; `sandbox` set to `off` in the config
+  file, or `--sandbox off`, lifts it); where it cannot, tongs says so by name and the commands run unconfined, unless
+  `work-folder` was asked for by name, when none runs (`docs/permissions.md`, "The sandbox"). Your own `!` lines and the
+  MCP servers are not held. It starts with a cleared environment that holds only `PATH`, `HOME`, `LANG`, `LC_ALL`,
   `TERM`, `TMPDIR` and `USER` where they are set, so an API key in your environment is not passed to it. Its standard
   input is closed and it runs in its own process group. In the mode `ask` (the default) every command asks before it
   runs; the modes `all` and an `allow` rule of your config file let one run without asking (`docs/permissions.md`).

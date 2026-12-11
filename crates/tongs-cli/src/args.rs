@@ -7,11 +7,12 @@
 //!           [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events]
 //!           [--no-project-file]
 //! tongs run (PROMPT | -) [--mode MODE] [--max-turns N] [--timeout SECONDS] [--json | --quiet] [--work DIR]
-//!           [--session ID [--here] | -c] [--no-tools] [--no-mcp] [--endpoint URL] [--engine NAME] [--config FILE]
-//!           [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-project-file]
+//!           [--session ID [--here] | -c] [--no-tools] [--no-mcp] [--sandbox NAME] [--endpoint URL] [--engine NAME]
+//!           [--config FILE] [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME]
+//!           [--no-project-file]
 //! tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]
-//!            [--no-tools] [--theme NAME] [--reduced-motion] [--model NAME] [--reuse SPEC] [--exclusive]
-//!            [--state-dir DIR] [--key-env NAME] [--no-project-file] [--no-mcp] [--allow-all]
+//!            [--no-tools] [--theme NAME] [--reduced-motion] [--sandbox NAME] [--model NAME] [--reuse SPEC]
+//!            [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-project-file] [--no-mcp] [--allow-all]
 //! tongs config [--config FILE] [--engine NAME] [--init]
 //! tongs --help | -h | help        tongs --version | -V        tongs run --help        tongs chat --help
 //! ```
@@ -107,7 +108,7 @@ pub(crate) struct Flag {
 }
 
 /// Every flag of `tongs run`, in the order `--help` lists them.
-pub(crate) const RUN_FLAGS: [Flag; 24] = [
+pub(crate) const RUN_FLAGS: [Flag; 25] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -214,7 +215,7 @@ pub(crate) const RUN_FLAGS: [Flag; 24] = [
         name: "--quiet",
         short: None,
         value: None,
-        about: "with a PROMPT: write the final text to stdout and nothing else (no progress rows, no summary line); a refusal still prints",
+        about: "with a PROMPT: write the final text to stdout and nothing else (no progress rows, no summary line); a refusal and a `no sandbox` line still print",
     },
     Flag {
         name: "--work",
@@ -252,10 +253,16 @@ pub(crate) const RUN_FLAGS: [Flag; 24] = [
         value: None,
         about: "with a PROMPT: start none of the MCP servers the config file lists; the built-in tools stay",
     },
+    Flag {
+        name: "--sandbox",
+        short: None,
+        value: Some("NAME"),
+        about: "with a PROMPT: work-folder or off, as `tongs chat --sandbox`: work-folder lets a command the model runs write only in the work folder and the session's temp folder ($TMPDIR), and reads, the network and MCP servers are not confined; without it, the config file's `sandbox`, else work-folder where this machine can enforce it (where it cannot, the run says so once on stderr and in the result, and commands run unconfined; with the word given by name, the run ends before its first model turn, exit 78)",
+    },
 ];
 
 /// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
-pub(crate) const CHAT_FLAGS: [Flag; 19] = [
+pub(crate) const CHAT_FLAGS: [Flag; 20] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -339,6 +346,12 @@ pub(crate) const CHAT_FLAGS: [Flag; 19] = [
         short: None,
         value: None,
         about: "nothing moves on screen; the counters alone show time passing (the config file's `reduced_motion` and $TONGS_REDUCED_MOTION can set it too)",
+    },
+    Flag {
+        name: "--sandbox",
+        short: None,
+        value: Some("NAME"),
+        about: "work-folder or off: work-folder lets a command the model runs write only in the work folder and the session's temp folder ($TMPDIR), and reads, the network, MCP servers and your own `!` lines are not confined; without it, the config file's `sandbox`, else work-folder where this machine can enforce it (where it cannot, the chat starts, says so, and commands run unconfined; with the word given by name, no command runs there)",
     },
     Flag {
         name: "--model",
@@ -547,6 +560,8 @@ pub(crate) struct Agent {
     /// `--work`, when given.
     pub(crate) work: Option<PathBuf>,
     pub(crate) tooling: Tooling,
+    /// `--sandbox`, as written; its word is checked where it is used.
+    pub(crate) sandbox: Option<String>,
     /// What a new session's system text reads of the project file.
     pub(crate) project: ProjectFile,
 }
@@ -593,6 +608,7 @@ impl Agent {
             reuse: self.reuse.as_deref(),
             exclusive: self.exclusive,
             key_env: self.key_env.as_deref(),
+            sandbox: self.sandbox.as_deref(),
             ..Flags::default()
         }
     }
@@ -636,6 +652,8 @@ pub(crate) struct ChatArgs {
     pub(crate) all: AllPermit,
     pub(crate) theme: Option<String>,
     pub(crate) reduced_motion: bool,
+    /// `--sandbox`, as written; its word is checked where it is used.
+    pub(crate) sandbox: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) reuse: Option<String>,
     pub(crate) exclusive: bool,
@@ -656,6 +674,7 @@ impl ChatArgs {
             key_env: self.key_env.as_deref(),
             theme: self.theme.as_deref(),
             reduced_motion: self.reduced_motion,
+            sandbox: self.sandbox.as_deref(),
         }
     }
 }
@@ -1020,7 +1039,7 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
 }
 
 /// The flags only `tongs run PROMPT` has, which a script or `-p` run refuses by name.
-const AGENT_ONLY: [&str; 11] = [
+const AGENT_ONLY: [&str; 12] = [
     "--mode",
     "--max-turns",
     "--timeout",
@@ -1032,6 +1051,7 @@ const AGENT_ONLY: [&str; 11] = [
     "--continue",
     "--no-tools",
     "--no-mcp",
+    "--sandbox",
 ];
 
 /// The flags only a script or `-p` run has, which `tongs run PROMPT` refuses by name.
@@ -1112,6 +1132,7 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         opening: opening(given)?,
         work: given.value("--work").map(PathBuf::from),
         tooling,
+        sandbox: given.text("--sandbox")?,
         project: ProjectFile::of(given),
     })
 }
@@ -1244,6 +1265,7 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         },
         theme: given.text("--theme")?,
         reduced_motion: given.has("--reduced-motion"),
+        sandbox: given.text("--sandbox")?,
         model: given.text("--model")?,
         reuse: given.text("--reuse")?,
         exclusive: given.has("--exclusive"),

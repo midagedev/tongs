@@ -10,6 +10,7 @@
 mod capture;
 mod executor;
 mod local;
+mod sandbox;
 
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
@@ -25,6 +26,10 @@ pub use executor::{
     RunningCommand,
 };
 pub use local::LocalExecutor;
+pub use sandbox::{
+    Confine, Engine, Kept, Probe, Sandbox, SandboxChoice, SandboxError, SandboxState, Unavailable,
+    WorkConfinement,
+};
 
 pub(crate) use self::capture::Capture;
 use super::cx::{ShellConfig, ToolCx};
@@ -98,6 +103,10 @@ pub struct ShellReport {
     pub timeout: Millis,
     /// The timeout the call asked for when it was more than the host allows.
     pub clamped_from: Option<Millis>,
+    /// The sandbox whose hint the result ends with: set when the command ran confined, exited with a non-zero code,
+    /// and its output holds a phrase that may be the sandbox's refusal (`Sandbox::may_be_denial`). Never set for a
+    /// command that ran unconfined.
+    pub denial_hint: Option<Sandbox>,
 }
 
 impl ShellReport {
@@ -117,6 +126,7 @@ impl ShellReport {
         }
         self.push_output(&mut out);
         self.push_held_open(&mut out);
+        self.push_denial_hint(&mut out);
         out
     }
 
@@ -156,6 +166,17 @@ impl ShellReport {
                 }
                 out.push_str(OUTPUT_HELD_OPEN);
             }
+        }
+    }
+
+    /// The sandbox's hint, on a line of its own after everything the command's output is made of.
+    fn push_denial_hint(&self, out: &mut String) {
+        if let Some(hint) = self.denial_hint.and_then(Sandbox::hint) {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(hint);
+            out.push('\n');
         }
     }
 
@@ -414,25 +435,57 @@ impl ShellTool {
             Some(asked) if asked > config.max_timeout => (config.max_timeout, Some(asked)),
             Some(asked) => (asked, None),
         };
+        let confine = self.confinement(cx)?;
         let cwd = recheck_directory(cx, cwd, cancel).await?;
         let request = ExecRequest {
             argv: shell_argv(command),
             cwd,
             env: self.whose.env(config),
+            confine,
         };
         let mut running = cx.executor().spawn(&request).await?;
         let mut capture =
             Capture::new(usize::try_from(config.output_cap.get()).unwrap_or(usize::MAX));
         let deadline = tokio::time::sleep(Duration::from_millis(timeout.get()));
         let done = drive(&mut *running, &mut capture, cancel, deadline).await?;
+        let output = capture.finish();
+        let denial_hint = denial_hint(request.confine.level(), done.ended, &output);
         Ok(ShellReport {
             ended: done.ended,
-            output: capture.finish(),
+            output,
             output_end: done.output_end,
             timeout,
             clamped_from,
+            denial_hint,
         })
     }
+
+    /// How a command of this tool's is confined: the model's are held to the session's sandbox ([`ShellConfig::sandbox`]),
+    /// the person's own lines never are (`!cmd` stays outside the sandbox; docs/permissions.md).
+    ///
+    /// # Errors
+    ///
+    /// [`ToolError::Exec`] with [`ExecError::Sandbox`] when the sandbox was asked for by name and this machine cannot
+    /// enforce it: the command does not run.
+    fn confinement(&self, cx: &ToolCx) -> Result<Confine, ToolError> {
+        match self.whose {
+            Whose::Model => cx
+                .shell()
+                .sandbox
+                .confine(&cx.work().roots())
+                .map_err(|error| ToolError::Exec(ExecError::Sandbox(error))),
+            Whose::Person => Ok(Confine::Unconfined),
+        }
+    }
+}
+
+/// The hint a confined command's result ends with: the level's, when the command exited with a non-zero code and what it
+/// wrote holds a phrase the sandbox's refusal would also produce. A command that exited 0, was ended by a signal, a
+/// timeout or a cancel, or ran unconfined, gets none.
+fn denial_hint(level: Sandbox, ended: Ended, output: &Captured) -> Option<Sandbox> {
+    let failed = matches!(ended, Ended::Exited { code } if code != 0);
+    let said = Sandbox::may_be_denial(&output.head) || Sandbox::may_be_denial(&output.tail);
+    (failed && said && level.hint().is_some()).then_some(level)
 }
 
 impl ShellTool {
@@ -511,6 +564,9 @@ impl Tool for ShellTool {
             return Err(bad("timeout_s must be at least 1"));
         }
         let cwd = cx.work().resolve(args.cwd.as_deref().unwrap_or("."))?;
+        // A session that asked for the sandbox by name on a machine that cannot enforce it runs nothing, and says so
+        // before the person is asked to approve a command that cannot run.
+        self.confinement(cx)?;
         Ok(Plan::new(
             self.spec.name().clone(),
             arguments,
@@ -1160,6 +1216,7 @@ mod tests {
             output_end,
             timeout: Millis::new(1000),
             clamped_from: None,
+            denial_hint: None,
         }
     }
 

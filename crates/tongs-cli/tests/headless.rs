@@ -24,6 +24,7 @@ use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::time::timeout;
+use tongs_core::tools::Probe;
 use tongs_fake::{Answer, FakeServer, ImageInput, Profile, Reply, ToolCallReply};
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
@@ -1569,4 +1570,339 @@ async fn a_picture_a_run_reads_is_refused_by_name_for_an_engine_that_does_not_se
         "the event names the refusal: {finished}"
     );
     Ok(())
+}
+// ---- the sandbox: every command the model runs is held by the chat's own rule (2026-12-11, tongs144) ------------------
+
+/// The line the model reads at the end of a confined command's failed result (`docs/permissions.md`, "The sandbox").
+const HINT_START: &str = "[sandbox: a command here can write only in the work folder";
+
+/// Whether this machine can confine a command (Landlock, or `sandbox-exec`); a test that needs it says so and returns.
+fn can_confine(test: &str) -> bool {
+    match Probe::detect().answer() {
+        Ok(_) => true,
+        Err(why) => {
+            println!("SKIP {test}: {why}");
+            false
+        }
+    }
+}
+
+/// The `result` object of a `--json` run.
+fn result_of(ran: &Ran) -> Res<Value> {
+    objects(&ran.stdout)?
+        .into_iter()
+        .last()
+        .ok_or_else(|| "no lines".into())
+}
+
+/// The call the fake model sends to write `echo x` into `target`.
+fn writes_to(target: &Path) -> Value {
+    json!({"command": format!("echo x > '{}'", target.display())})
+}
+
+impl Rig {
+    /// `tongs run FLAGS PROMPT` against `url`, its state directory `state`, with `vars` added to its environment.
+    async fn run_under(
+        &self,
+        url: &str,
+        state: &Path,
+        vars: &[(&str, &str)],
+        flags: &[&str],
+        prompt: &str,
+    ) -> Res<Ran> {
+        let state = state.display().to_string();
+        let words = Self::words(url, &state, flags, prompt);
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let work = self.work();
+        tongs_with(
+            DEADLINE,
+            &args,
+            vars,
+            Setup {
+                dir: Some(&work),
+                stdin: None,
+            },
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_command_the_model_runs_cannot_write_outside_the_work_folder_and_reads_the_hint()
+-> Res<()> {
+    if !can_confine(
+        "a_command_the_model_runs_cannot_write_outside_the_work_folder_and_reads_the_hint",
+    ) {
+        return Ok(());
+    }
+    let rig = Rig::new()?;
+    let outside = rig.tmp.path().join("outside.txt");
+    let server = fake(vec![
+        call("c1", "shell", &writes_to(&outside)),
+        Reply::text("done."),
+    ])
+    .await?;
+    let ran = rig
+        .run(&server.url(), &["--mode", "all", "--json"], "write outside")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert!(
+        !outside.exists(),
+        "the system refused the write: a model's command is held to the work folder"
+    );
+    let read = tool_result(&server, 1)?;
+    assert!(
+        !read.contains("exit_code: 0")
+            && read.trim_end().ends_with(']')
+            && read.contains(HINT_START),
+        "the model reads that the command failed and the fixed hint at the end of the result:\n{read}"
+    );
+    assert_eq!(
+        result_of(&ran)?["sandbox"],
+        json!({"state": "enforced", "reason": null}),
+        "the result says what held the commands"
+    );
+    assert_eq!(
+        ran.stderr, "",
+        "a sandbox that works says nothing on stderr"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn with_sandbox_off_the_same_command_writes_there_and_the_result_says_off() -> Res<()> {
+    // The control of the test above: the one thing that differs is the flag, so the refusal there was the sandbox's.
+    let rig = Rig::new()?;
+    let outside = rig.tmp.path().join("outside.txt");
+    let server = fake(vec![
+        call("c1", "shell", &writes_to(&outside)),
+        Reply::text("done."),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "all", "--sandbox", "off", "--json"],
+            "write outside",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(fs::read_to_string(&outside)?, "x\n");
+    assert!(
+        !tool_result(&server, 1)?.contains(HINT_START),
+        "a command that was not confined is told nothing of a sandbox"
+    );
+    assert_eq!(
+        result_of(&ran)?["sandbox"],
+        json!({"state": "off", "reason": null})
+    );
+    assert_eq!(
+        ran.stderr, "",
+        "asking for no sandbox is not a state to warn of"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_command_writes_the_session_s_temp_folder_and_the_folder_is_gone_when_the_run_ends()
+-> Res<()> {
+    if !can_confine(
+        "a_command_writes_the_session_s_temp_folder_and_the_folder_is_gone_when_the_run_ends",
+    ) {
+        return Ok(());
+    }
+    let rig = Rig::new()?;
+    let base = rig.tmp.path().join("tmpdir");
+    fs::create_dir(&base)?;
+    let server = fake(vec![
+        call(
+            "c1",
+            "shell",
+            &json!({"command": "echo kept > \"$TMPDIR/scratch.txt\" && cat \"$TMPDIR/scratch.txt\""}),
+        ),
+        Reply::text("done."),
+    ])
+    .await?;
+    let base_text = base.display().to_string();
+    let ran = rig
+        .run_under(
+            &server.url(),
+            &rig.tmp.path().join("state"),
+            &[("TMPDIR", &base_text)],
+            &["--mode", "all"],
+            "use the temp folder",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert!(
+        tool_result(&server, 1)?.contains("exit_code: 0\nkept\n"),
+        "the confined command wrote and read its own temp folder: {}",
+        tool_result(&server, 1)?
+    );
+    let left: Vec<_> = fs::read_dir(&base)?.collect::<Result<_, _>>()?;
+    assert!(
+        left.is_empty(),
+        "the session's folder is removed when the run ends: {left:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_with_no_tools_asks_nothing_of_the_machine_and_its_result_has_no_sandbox() -> Res<()>
+{
+    let rig = Rig::new()?;
+    let server = fake(vec![Reply::text("just words.")]).await?;
+    // The word is not even read: no command can run, so a level asked for by name is no refusal of this run.
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--no-tools", "--json", "--sandbox", "work-folder"],
+            "say something",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(result_of(&ran)?["sandbox"], Value::Null);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_word_that_is_no_level_is_refused_by_name_before_anything_is_sent() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![Reply::text("never.")]).await?;
+    let ran = rig
+        .run(&server.url(), &["--sandbox", "nope"], "anything")
+        .await?;
+    assert_eq!(ran.code, Some(64), "stderr: {}", ran.stderr);
+    assert!(
+        ran.stderr.contains(
+            "bad_sandbox: --sandbox nope is not a sandbox level — use work-folder or off"
+        ),
+        "{}",
+        ran.stderr
+    );
+    assert!(server.requests().is_empty(), "nothing was sent");
+    Ok(())
+}
+
+/// A place of tongs's own in the work folder: on Linux the folder cannot be confined with it there (Landlock cannot keep
+/// a place read-only inside a folder a command may write), so the sandbox is unavailable by that name. It is a state any
+/// Linux machine that enforces can be put in, which makes both choices testable on the machine itself.
+#[cfg(target_os = "linux")]
+mod place_in_the_folder {
+    use super::*;
+
+    const REASON: &str = "sandbox_protected_inside_write_root";
+
+    #[tokio::test]
+    async fn nothing_asked_says_no_sandbox_once_in_every_output_and_the_run_goes_on_unconfined()
+    -> Res<()> {
+        if !can_confine(
+            "nothing_asked_says_no_sandbox_once_in_every_output_and_the_run_goes_on_unconfined",
+        ) {
+            return Ok(());
+        }
+        for flags in [
+            &["--mode", "all"][..],
+            &["--mode", "all", "--quiet"],
+            &["--mode", "all", "--json"],
+        ] {
+            let rig = Rig::new()?;
+            let outside = rig.tmp.path().join("outside.txt");
+            let server = fake(vec![
+                call("c1", "shell", &writes_to(&outside)),
+                Reply::text("done."),
+            ])
+            .await?;
+            let inside = rig.work().join("state");
+            let ran = rig
+                .run_under(&server.url(), &inside, &[], flags, "write outside")
+                .await?;
+            assert_eq!(ran.code, Some(OK), "{flags:?}: stderr: {}", ran.stderr);
+            let rows: Vec<&str> = ran
+                .stderr
+                .lines()
+                .filter(|line| line.starts_with(&format!("no sandbox: {REASON}:")))
+                .collect();
+            assert_eq!(
+                rows.len(),
+                1,
+                "{flags:?}: the state is said once, by name, whatever the output is: {}",
+                ran.stderr
+            );
+            assert!(
+                rows.iter()
+                    .all(|row| row.contains("commands run unconfined")),
+                "{rows:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(&outside)?,
+                "x\n",
+                "{flags:?}: the run went on, and its command ran as the person's"
+            );
+            if flags.contains(&"--json") {
+                assert_eq!(
+                    result_of(&ran)?["sandbox"],
+                    json!({"state": "no_sandbox", "reason": REASON}),
+                    "the result says it too"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn work_folder_by_the_flag_or_the_file_ends_the_run_with_exit_78_before_anything_is_sent()
+    -> Res<()> {
+        if !can_confine(
+            "work_folder_by_the_flag_or_the_file_ends_the_run_with_exit_78_before_anything_is_sent",
+        ) {
+            return Ok(());
+        }
+        let rig = Rig::new()?;
+        let inside = rig.work().join("state");
+        let config = rig.tmp.path().join("tongs.json");
+        fs::write(&config, r#"{"sandbox": "work-folder"}"#)?;
+        let config_text = config.display().to_string();
+        for (how, flags) in [
+            ("the flag", vec!["--sandbox", "work-folder"]),
+            ("the file", vec!["--config", config_text.as_str()]),
+        ] {
+            let server = fake(vec![Reply::text("never.")]).await?;
+            let ran = rig
+                .run_under(&server.url(), &inside, &[], &flags, "anything")
+                .await?;
+            assert_eq!(ran.code, Some(78), "{how}: stderr: {}", ran.stderr);
+            assert!(
+                ran.stderr.starts_with(&format!("tongs: {REASON}: ")),
+                "{how}: {}",
+                ran.stderr
+            );
+            assert!(
+                ran.stderr.contains(
+                    "work-folder was asked for by name, so no command may run unconfined"
+                ),
+                "{how}: {}",
+                ran.stderr
+            );
+            assert_eq!(ran.stdout, "", "{how}: nothing is printed as a result");
+            assert!(
+                server.requests().is_empty(),
+                "{how}: the refusal comes before the engine is reached: {:?}",
+                server.requests()
+            );
+        }
+        // The same state with the level named `off` is no refusal: the control that the refusal is the level's.
+        let server = fake(vec![Reply::text("fine.")]).await?;
+        let ran = rig
+            .run_under(
+                &server.url(),
+                &inside,
+                &[],
+                &["--sandbox", "off"],
+                "anything",
+            )
+            .await?;
+        assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+        Ok(())
+    }
 }

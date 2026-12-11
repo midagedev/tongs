@@ -12,9 +12,9 @@ use nix::unistd::Pid;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
-    Bytes, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, LocalExecutor,
-    Millis, OutputEnd, Plan, RunningCommand, ShellConfig, ShellEnv, ShellReport, ShellTool, Tool,
-    ToolCx, ToolError,
+    Bytes, Confine, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport,
+    LocalExecutor, Millis, OutputEnd, Plan, RunningCommand, ShellConfig, ShellEnv, ShellReport,
+    ShellTool, Tool, ToolCx, ToolError,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -974,6 +974,7 @@ async fn the_local_executor_names_what_it_cannot_start() {
         argv: vec!["/no/such/program".to_owned()],
         cwd: cwd.clone(),
         env: ShellEnv::default().into(),
+        confine: Confine::Unconfined,
     };
     let error = executor.spawn(&missing).await.err().expect("not found");
     assert!(
@@ -984,6 +985,7 @@ async fn the_local_executor_names_what_it_cannot_start() {
         argv: Vec::new(),
         cwd,
         env: ShellEnv::default().into(),
+        confine: Confine::Unconfined,
     };
     assert_eq!(
         executor.spawn(&empty).await.err().expect("empty"),
@@ -1001,6 +1003,7 @@ async fn a_finished_command_says_so_if_asked_again() {
         argv: vec!["/bin/sh".to_owned(), "-c".to_owned(), "echo hi".to_owned()],
         cwd,
         env: ShellEnv::new([("PATH", TEST_PATH)]).into(),
+        confine: Confine::Unconfined,
     };
     let mut running = executor.spawn(&request).await.expect("starts");
     let mut seen = Vec::new();
@@ -1032,6 +1035,7 @@ async fn start(rig: &Rig, grace: Millis, script: &str) -> Box<dyn RunningCommand
         argv: vec!["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()],
         cwd: rig.cx.work().resolve(".").expect("the root"),
         env: ShellEnv::new([("PATH", TEST_PATH)]).into(),
+        confine: Confine::Unconfined,
     };
     LocalExecutor::new(grace)
         .spawn(&request)

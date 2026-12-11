@@ -36,7 +36,7 @@ use crate::event::{
 use crate::mention::{Arrival, Files, Mention};
 use crate::meter::meter_rows;
 use crate::msg::{Effect, Key, KeyCode, Msg, Notice};
-use crate::permission::{ModeShown, cycles_mode};
+use crate::permission::{ModeShown, SandboxShown, cycles_mode};
 use crate::sessions::SessionsModel;
 use crate::settle::{Settle, Settling};
 use crate::shell::shell_rows;
@@ -212,6 +212,8 @@ pub struct State {
     engine: Option<String>,
     /// The permission mode the status rule shows: what the host said last ([`UiEvent::ModeIs`]); nothing before it.
     pub(crate) shown_mode: ModeShown,
+    /// What the status rule says of the sandbox: what the host said last ([`UiEvent::SandboxIs`]); nothing before it.
+    pub(crate) shown_sandbox: SandboxShown,
     /// The engines the config file names, for `/model`: set once by [`UiEvent::Engines`], whatever session is open.
     engines: Vec<Engine>,
     /// The engine of the config file the chat was started on, for `/model`: set with them.
@@ -268,6 +270,7 @@ impl State {
             model: None,
             engine: None,
             shown_mode: ModeShown::Hidden,
+            shown_sandbox: SandboxShown::Quiet,
             engines: Vec::new(),
             chosen: None,
             context: None,
@@ -1254,6 +1257,7 @@ impl State {
                 engine,
             } => self.engine_switched(name, model, engine),
             UiEvent::ModeIs { mode } => self.shown_mode = ModeShown::Is(mode),
+            UiEvent::SandboxIs { shown } => self.shown_sandbox = shown,
             UiEvent::Context {
                 used,
                 window,
@@ -4941,4 +4945,5 @@ mod tests {
     mod mcp;
     mod mention;
     mod modes;
+    mod sandbox;
 }

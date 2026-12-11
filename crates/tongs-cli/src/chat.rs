@@ -32,6 +32,7 @@ mod notes;
 mod restore;
 mod resume;
 mod runtime;
+mod sandbox;
 mod term;
 #[cfg(test)]
 mod tests;
@@ -59,7 +60,7 @@ use tongs_core::tools::{
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::WorkFolder;
-use tongs_tui::{Held, Motion, Notify, Theme};
+use tongs_tui::{Held, Motion, Notify, SandboxShown, Theme};
 
 pub(crate) use context::Context;
 pub(crate) use controller::{Finish, Unworked};
@@ -554,7 +555,7 @@ pub(crate) fn chat(
     let seam = term::Seam::new(env(term::SEAM_VAR));
     let editing = editing_of(env, &state, holder);
     let protected = protected_of(&work, settings.config_path.as_deref(), &state, here)?;
-    let (tools, mcp) = tools_of(
+    let (tools, mcp, sandbox) = tools_of(
         args.all,
         args.mcp,
         args.no_tools,
@@ -562,8 +563,10 @@ pub(crate) fn chat(
         env,
         Path::new(&root),
         protected,
-    );
+    )?;
     let afloat = Afloat {
+        sandbox_row: sandbox.row(),
+        sandbox_shown: sandbox.shown(),
         args,
         engaged: &engaged,
         journal,
@@ -648,6 +651,10 @@ struct Afloat<'a> {
     journal: PathBuf,
     holder: Holder,
     tools: Tools,
+    /// The row the start line says about a sandbox the machine could not give, when it could not.
+    sandbox_row: Option<String>,
+    /// What the status rule says of it, by the same name.
+    sandbox_shown: SandboxShown,
     folder: String,
     home: Option<String>,
     look: runtime::Look,
@@ -704,6 +711,7 @@ impl Afloat<'_> {
             .into_iter()
             .collect::<Vec<_>>();
         notes.extend(window.note());
+        notes.extend(self.sandbox_row);
         notes.extend(servers.start_rows());
         if !self.args.no_tools {
             notes.extend(servers.rule_rows(&self.engaged.basis.settings.rules, &names));
@@ -744,6 +752,7 @@ impl Afloat<'_> {
                 ),
                 servers: Arc::clone(servers),
                 mode,
+                sandbox: self.sandbox_shown,
             },
         };
         let runtime::Ended {
@@ -839,6 +848,16 @@ pub(crate) struct Tools {
 /// The tools' configuration and the MCP servers to start (in `work`): the variables a `shell` command gets are the ones
 /// an MCP server gets beside its own. `all` says whether mode `all` can be chosen; `mcp` and `no_tools` say which servers
 /// start ([`Mcp::of`]).
+///
+/// This is also where the sandbox of the `shell` tool is settled, for the chat and for `tongs run PROMPT` alike: one rule
+/// ([`sandbox::Held::open`]) reads the person's word and what this machine can enforce, once, and the state it settles
+/// is what every command of the model runs under. The returned [`sandbox::Held`] owns the session's temp folder, so the
+/// caller keeps it until its commands are over, and says the state it holds ([`sandbox::Held::row`]).
+///
+/// # Errors
+///
+/// [`Failure::Sandbox`] for a `--sandbox` word that is no level, [`Failure::SandboxTemp`] when the session's temp folder
+/// cannot be made.
 pub(crate) fn tools_of(
     all: AllPermit,
     mcp: McpUse,
@@ -847,11 +866,12 @@ pub(crate) fn tools_of(
     env: Env<'_>,
     work: &Path,
     protected: Protected,
-) -> (Tools, Mcp) {
+) -> Result<(Tools, Mcp, sandbox::Held), Failure> {
+    let sandbox = sandbox::Held::open(no_tools, settings, env, &protected)?;
     let allowed = shell_env(env);
     let shell = ShellConfig {
         env: allowed.clone(),
-        ..ShellConfig::default()
+        ..ShellConfig::under(sandbox.state())
     };
     let tools = Tools {
         shell,
@@ -859,7 +879,11 @@ pub(crate) fn tools_of(
         rules: settings.rules.clone(),
         protected,
     };
-    (tools, Mcp::of(mcp, no_tools, settings, allowed, work))
+    Ok((
+        tools,
+        Mcp::of(mcp, no_tools, settings, allowed, work),
+        sandbox,
+    ))
 }
 
 /// What [`harness_of`] makes: the harness, the store its journals are in, the names of the tools every session of the chat

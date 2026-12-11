@@ -101,8 +101,8 @@ use tongs_core::tools::{ApprovalMode, Decision, ModeSeat, Recorded, ToolError, W
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::{
     Config, Decision as UiDecision, Effect, Engine, Held, Key, KeyCode, Mono, MoveKind, Msg,
-    NodeId, Notice, Notify, Pacer, SessionId as CardId, State, Stop, Tokens, Ui, UiEvent,
-    copy_to_clipboard, opens_editor,
+    NodeId, Notice, Notify, Pacer, SandboxShown, SessionId as CardId, State, Stop, Tokens, Ui,
+    UiEvent, copy_to_clipboard, opens_editor,
 };
 
 pub(crate) use self::job::Unworked;
@@ -655,6 +655,13 @@ impl Controller {
     /// on its own, and how long a summary may be.
     pub(crate) fn context(&mut self, context: Context) {
         self.context = context;
+    }
+
+    /// Tells the UI what holds the `shell` tool's commands to the work folder, once: the status rule says so, by name,
+    /// when this machine could not give the sandbox, and says nothing while it works or was asked off. It draws nothing
+    /// itself.
+    pub(crate) fn sandbox(&mut self, shown: SandboxShown) {
+        self.show(UiEvent::SandboxIs { shown });
     }
 
     /// Tells the UI which engines the config file names, once: `/model` lists them when there are several, says which

@@ -251,7 +251,7 @@ pub(crate) fn run(version: &str) -> String {
     out.push_str("usage: tongs run (PROMPT | - | -p TEXT | --script FILE) [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME]\n");
     out.push_str("                 [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events] [--no-project-file]\n");
     out.push_str("                 [--mode MODE] [--max-turns N] [--timeout SECONDS] [--json | --quiet] [--work DIR] [-c | --session ID [--here]]\n");
-    out.push_str("                 [--no-tools] [--no-mcp]\n\n");
+    out.push_str("                 [--no-tools] [--no-mcp] [--sandbox NAME]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &RUN_FLAGS);
     out.push('\n');
@@ -326,11 +326,15 @@ fn agent_run(out: &mut String) {
     );
     paragraph(
         out,
+        "sandbox: a command the model runs with shell is held by the OS (Landlock on Linux, sandbox-exec on macOS) to writing only in the work folder and a temp folder made for the run, as in `tongs chat`; --sandbox off or the config file's `sandbox` lifts it. It is settled once, by the chat's own rule, before the first request. Where this machine cannot enforce it and nothing was asked, the run says `no sandbox: <reason>` once on stderr (also with --quiet) and in the result's `sandbox`, and goes on unconfined; with work-folder asked for by name the run ends before its first request (exit 78). Reads, the network and MCP servers are not confined; a run with --no-tools has no shell, and -p and --script have no tools, so they confine nothing.",
+    );
+    paragraph(
+        out,
         "partial result: a run that does not end whole (its exit is not 0: a bound, --timeout, a signal, a failure, or a refused call) says on stderr, after the refusal's line and before the summary line, what it changed in the work folder so far: `tongs: partial_result: as far as it got, the run wrote out.txt; edited a.txt; moved b.txt to c.txt — the session holds the run so far; `tongs run --session ID` goes on from it`, also with --quiet, and the exit does not change. It is read from the run's own tool calls that ran and returned, never from a scan of the folder: a file counts as written, edited or moved when its call returned; a call cut off while it ran is named as one that may or may not have changed its path; a shell command and an MCP call are counted as calls whose changes are not listed, never named. More than six paths of a kind are cut with the count of the rest. With --json there is no such line and the result's `changed` holds every path.",
     );
     paragraph(
         out,
-        "output: stdout is the final text alone, and stderr one row a tool call (a mark, the tool, its argument, the outcome and its time, as the chat's rows) and last one line with the turns, tool calls, refusals, tokens and cache verdicts. --json: stdout is one JSON object a line and nothing else: the session line, then the events as --events writes them (the kinds below), then a last `result` object; --quiet: only the final text, and a refusal's line when the exit is not 0; --json with --quiet is refused (exit 64). A refusal before the first request (a flag, the config file, the prompt, the work folder, a server that cannot be reached, a session that cannot be made) is its named line on stderr and its exit, with nothing on stdout; from the first request on, the last line of stdout is the result, also when a signal, --timeout or an engine failure ended the run (not when stdout cannot be written, or the events fell behind, which is a defect). Compaction: after a whole answer, when the policy of the config file says the prompt reached its share of the window, as in the chat; a compaction that fails is in the result's `compaction` and changes no exit.",
+        "output: stdout is the final text alone, and stderr one row a tool call (a mark, the tool, its argument, the outcome and its time, as the chat's rows) and last one line with the turns, tool calls, refusals, tokens and cache verdicts. --json: stdout is one JSON object a line and nothing else: the session line, then the events as --events writes them (the kinds below), then a last `result` object; --quiet: only the final text, a refusal's line when the exit is not 0, and the `no sandbox` line when the machine could not give the sandbox; --json with --quiet is refused (exit 64). A refusal before the first request (a flag, the config file, the prompt, the work folder, a server that cannot be reached, a session that cannot be made) is its named line on stderr and its exit, with nothing on stdout; from the first request on, the last line of stdout is the result, also when a signal, --timeout or an engine failure ended the run (not when stdout cannot be written, or the events fell behind, which is a defect). Compaction: after a whole answer, when the policy of the config file says the prompt reached its share of the window, as in the chat; a compaction that fails is in the result's `compaction` and changes no exit.",
     );
     out.push_str("result (the last --json line):\n");
     let rows: Vec<(String, String)> = RESULT
@@ -351,9 +355,9 @@ pub(crate) fn chat(version: &str) -> String {
         "tongs {version} chat: talk with a model in this terminal; the transcript stays in the terminal's scrollback\n\n"
     );
     out.push_str("usage: tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]\n");
-    out.push_str("                  [--no-tools] [--no-project-file] [--theme NAME] [--reduced-motion] [--model NAME] [--reuse SPEC]\n");
+    out.push_str("                  [--no-tools] [--no-project-file] [--theme NAME] [--reduced-motion] [--sandbox NAME] [--model NAME]\n");
     out.push_str(
-        "                  [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-mcp] [--allow-all]\n\n",
+        "                  [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-mcp] [--allow-all]\n\n",
     );
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &CHAT_FLAGS);
@@ -381,7 +385,8 @@ pub(crate) fn chat(version: &str) -> String {
     out.push_str("\ntools: read, list, grep, write, edit, move and shell, inside the work folder only. Reading asks nothing;\n");
     out.push_str("every other effect asks, showing the exact command or path, unless the mode or a rule below says otherwise. `a` (always) is kept in the session's journal\n");
     out.push_str("and covers, on the branch you are on, the exact same command, that tool writing anywhere in the work folder, or that one tool of an MCP\n");
-    out.push_str("server. The work folder is a limit on paths, not a sandbox: a command you allow runs as you.\n\n");
+    out.push_str("server. The work folder is a limit on paths: a command you allow runs as you, held by the OS to writing only in the work folder\n");
+    out.push_str("and the session's temp folder unless --sandbox off (reads and the network are not confined; `tongs config` says what holds).\n\n");
     paragraph(
         &mut out,
         "modes: four, shown at the right end of the status line in words (`mode ask`; on a narrow line just `ask`, and where an approval's question needs the line, the question). ask (the default) asks for every effect but reading. edits lets a file write or move inside the work folder run without asking; a command and an MCP call still ask. plan runs nothing that changes anything: such a call is answered to the model as plan_mode and you are not asked; reads still run. all asks about nothing, and only a chat started with --allow-all can be put in it (/mode all); a new chat never starts in it, and a session left in all and reopened with --allow-all is in all again (the chat says so). Shift-Tab goes ask, edits, plan, ask and never enters all; /mode NAME sets any; /mode lists them. A switch applies from the next call: an approval already on screen stays a question. A switch is written to the session's journal at once, or when the run or move that holds the session ends, and a chat quit meanwhile writes it first (a row says so by name when it cannot: mode_not_recorded). The session a chat starts with (--session, -c) is put back in the mode it was left in (a row says so when it is not ask), except that `all` comes back as ask unless the chat was started with --allow-all again (the chat says so); a session opened inside the running chat (Ctrl-O, /new) keeps the mode the chat is in. A write or a move into .git, the tongs config file or the tongs state directory asks in every mode but all, and so does a move of a folder that holds the config file or the state directory.",

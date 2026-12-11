@@ -24,7 +24,7 @@ use crate::composer::{PROMPT_WIDTH, Position, SearchView};
 use crate::event::Mono;
 use crate::mention::forms as mention_forms;
 use crate::meter::{at_most, format_tokens, percent_warm};
-use crate::permission::{ModeShown, mode_fitting, mode_line};
+use crate::permission::{ModeShown, SEPARATOR, mode_fitting, mode_line, with_sandbox};
 use crate::present::Frame;
 use crate::sessions::{SessionsModel, hints};
 use crate::slash::Offer;
@@ -286,6 +286,11 @@ fn editing_line(state: &State, editing: Editing, width: u16) -> Line {
 /// One exception: while a card's question is on this row (a terminal too short for the card), the question is whole
 /// and the mode word gives way, since a person must read what they are asked. The model's name is on the hint row, not
 /// here, so the two never compete for a cell.
+///
+/// The sandbox's words, when the host said the machine could not give it (`no sandbox: NAME`), ride in the same piece as
+/// the mode word, to its left, and have its priority: the left words are cut to leave room for the short form
+/// (`no sandbox`) beside the mode word, and the name after it shows when the row has the cells. On a row too narrow for
+/// both words (under 22 cells with `mode edits` bare beside it) the sandbox's words stay and the mode word goes.
 fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
     let width = buf.width();
     let label = match state.shown_mode {
@@ -293,8 +298,17 @@ fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
         ModeShown::Hidden => None,
     };
     let label_width = label.as_ref().map_or(0, Line::width);
+    let sandbox = state.shown_sandbox.forms(state.palette);
+    // The shortest form of the sandbox's words, and the separator when the mode word is beside it.
+    let floor = sandbox.last().map_or(0, |form| {
+        form.width() + if label.is_some() { SEPARATOR } else { 0 }
+    });
     // The label needs its space before it and its rule after it, and the left words one space before the fill.
-    let reserve = if label.is_some() { label_width + 5 } else { 0 };
+    let reserve = if label.is_some() || !sandbox.is_empty() {
+        label_width + floor + 5
+    } else {
+        0
+    };
     let question_here = matches!(
         state.mode.run().map(|run| &run.activity),
         Some(Activity::Deciding { .. })
@@ -315,6 +329,12 @@ fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
         let fits = right_room(left.as_ref(), width) >= label_width;
         (left, label.filter(|_| fits))
     };
+    let label = with_sandbox(
+        &sandbox,
+        label,
+        right_room(left.as_ref(), width),
+        state.palette,
+    );
     let label_width = label.as_ref().map_or(0, Line::width);
     let room = right_room(left.as_ref(), width).saturating_sub(label_width);
     let crumb_room = if width >= 30 && !state.tree.is_empty() {

@@ -14,7 +14,8 @@
 //!   "theme": "dark",
 //!   "reduced_motion": false,
 //!   "notify": "bell",
-//!   "history": "on"
+//!   "history": "on",
+//!   "sandbox": "work-folder"
 //! }
 //! ```
 
@@ -25,7 +26,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
-use tongs_core::tools::{BUILTIN, Rules};
+use tongs_core::tools::{BUILTIN, Rules, Sandbox};
 use tongs_core::wire::ReasoningRule;
 use tongs_tui::Notify;
 
@@ -89,6 +90,10 @@ pub(crate) const TOP: Shape = Shape {
         (
             "history",
             "on (the default) or off, for tongs chat: on keeps each prompt you send, in plain text, in a history file of the project's folder under the state directory, and Up and Ctrl-R reach the earlier ones; off reads and writes no file",
+        ),
+        (
+            "sandbox",
+            "work-folder or off: for tongs chat, work-folder lets a command the model runs write only in the work folder and the session's temp folder ($TMPDIR), and reads, the network, MCP servers and your own `!` lines are not confined; without the key it is on where this machine can enforce it, and where it cannot the chat starts and says so, while a `work-folder` written here runs no command there; off confines nothing. tongs run has no tools yet and reads the key for one thing: a `work-folder` written here ends a run before its first model turn where this machine cannot enforce it, or where on Linux the run's folder holds tongs's own config file or state directory (exit 78)",
         ),
     ],
 };
@@ -328,6 +333,9 @@ pub(crate) struct File {
     pub(crate) notify: Option<Notify>,
     /// Whether the chat keeps the prompts sent; `None` when the file says nothing, which is on.
     pub(crate) history: Option<History>,
+    /// How far the model's shell commands are confined; `None` when the file says nothing, which is on where the machine
+    /// can enforce it.
+    pub(crate) sandbox: Option<Sandbox>,
 }
 
 impl File {
@@ -336,7 +344,7 @@ impl File {
     /// # Errors
     ///
     /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `permissions`, `theme`, `reduced_motion`, `notify`, `history`, the first key that is unknown, of the wrong
+    /// `engines`, `default`, `mcpServers`, `permissions`, `theme`, `reduced_motion`, `notify`, `history`, `sandbox`, the first key that is unknown, of the wrong
     /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         // A byte order mark is what some Windows editors put before UTF-8 text.
@@ -529,6 +537,14 @@ impl Reader<'_> {
                     .ok_or_else(|| self.bad(&root_key.child("history"), "is not on or off"))
             })
             .transpose()?;
+        let sandbox = self.optional_text(map, "sandbox", &root_key)?;
+        let sandbox = sandbox
+            .map(|word| {
+                Sandbox::parse(&word).ok_or_else(|| {
+                    self.bad(&root_key.child("sandbox"), "is not work-folder or off")
+                })
+            })
+            .transpose()?;
         Ok(File {
             default,
             engines,
@@ -538,6 +554,7 @@ impl Reader<'_> {
             reduced_motion,
             notify,
             history,
+            sandbox,
         })
     }
 

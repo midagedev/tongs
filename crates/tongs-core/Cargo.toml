@@ -63,6 +63,17 @@ thiserror = { workspace = true, features = ["std"] }
 # calls (R1 sends that need to a dependency).
 nix = { version = "0.32", default-features = false, features = ["signal"] }
 
+# The sandbox of the `shell` tool on Linux (docs/permissions.md "The sandbox"). Neither is built elsewhere.
+[target.'cfg(target_os = "linux")'.dependencies]
+# landlock: MIT OR Apache-2.0. The Landlock syscalls behind safe functions, so a command's writes are confined without
+# `unsafe` here (R1). Considered: calling the three syscalls through `libc` (needs `unsafe`, refused by R1); `nix` and
+# `rustix`, which carry no Landlock module [m: grepped in the locked versions, 0 files].
+landlock = { version = "0.4", default-features = false }
+# seccompiler: Apache-2.0 OR BSD-3-Clause. Builds and installs the seccomp filter that refuses the TIOCSTI and TIOCLINUX
+# ioctls, so a command cannot type into the controlling terminal and answer an approval card. Considered: a hand-written
+# BPF program through `libc::prctl` (needs `unsafe`, R1); `libseccomp` (a C library the build would have to find).
+seccompiler = { version = "0.5", default-features = false }
+
 [dev-dependencies]
 # proptest: MIT OR Apache-2.0. The projection's properties.
 proptest = { workspace = true, features = ["std"] }

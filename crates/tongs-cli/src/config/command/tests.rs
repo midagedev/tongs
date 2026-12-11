@@ -6,13 +6,15 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{LINES, project_line, report, show};
+use tongs_core::tools::{Engine, Kept, Probe, Unavailable};
+
+use super::{KeptHere, LINES, kept_here, project_line, report, show};
 use crate::app::tests::dir::TempDir;
 use crate::args::ConfigArgs;
 use crate::config::file::File;
 use crate::config::load::Loaded;
 use crate::config::path::{Named, Place};
-use crate::config::resolve::{Flags, resolve};
+use crate::config::resolve::{Flags, Resolved, resolve};
 use crate::exit::Exit;
 use crate::failure::Failure;
 use crate::state_dir::Os;
@@ -55,11 +57,33 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString>
     }
 }
 
-/// The report for `text` under `flags` and the variables `vars`.
-fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
+/// A machine that enforces the sandbox with Landlock ABI 3: the probe value the reports are made under, so a test's
+/// lines do not depend on the machine it runs on.
+fn landlock() -> Probe {
+    Probe::ready(Engine::Landlock { abi: 3 })
+}
+
+/// The report for `text` under `flags` and the variables `vars`, on a machine that answers `probe`.
+fn shown_on(probe: &Probe, text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
+    shown_kept(probe, text, flags, vars, &KeptHere::Places(Vec::new()))
+}
+
+/// [`shown_on`] for a chat whose work folder holds `kept` places of tongs's own, or cannot place them.
+fn shown_kept(
+    probe: &Probe,
+    text: &str,
+    flags: &Flags<'_>,
+    vars: &[(&str, &str)],
+    kept: &KeptHere,
+) -> String {
     let file = loaded(text);
     let resolved = resolve(&file, flags, &env(vars)).unwrap_or_else(|error| panic!("{error}"));
-    report(&file, &resolved, &env(vars))
+    report(&file, &resolved, &env(vars), probe, kept)
+}
+
+/// The report for `text` under `flags` and the variables `vars`.
+fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
+    shown_on(&landlock(), text, flags, vars)
 }
 
 // 2026-12-11 (tongs130, T7): every report below gains one line, `reasoning`, after `compact_at`: the engine key it shows
@@ -89,6 +113,10 @@ reduced_motion false
 reduced_motion_source -
 notify bell
 history on
+sandbox -
+sandbox_source -
+sandbox_state work-folder, enforced by landlock ABI 3
+sandbox_machine landlock ABI 3
 allow_rules 1
 allow.0 read
 deny_rules 1
@@ -127,7 +155,7 @@ fn notify_is_the_files_word_and_the_bell_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "reduced_motion_source -\nnotify {shown_word}\nhistory on\nallow_rules"
+                "reduced_motion_source -\nnotify {shown_word}\nhistory on\nsandbox -"
             )),
             "{text}: the line follows the motion's:\n{out}"
         );
@@ -143,7 +171,7 @@ fn history_is_the_files_word_and_on_when_the_file_says_nothing() {
     ] {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
-            out.contains(&format!("notify bell\nhistory {shown_word}\nallow_rules")),
+            out.contains(&format!("notify bell\nhistory {shown_word}\nsandbox -")),
             "{text}: the line follows notify's:\n{out}"
         );
     }
@@ -260,6 +288,10 @@ reduced_motion false
 reduced_motion_source -
 notify bell
 history on
+sandbox -
+sandbox_source -
+sandbox_state work-folder, enforced by landlock ABI 3
+sandbox_machine landlock ABI 3
 allow_rules 0
 deny_rules 0
 mcp_servers 0
@@ -267,7 +299,13 @@ mcp_servers 0
     );
     let absent = Loaded::default();
     let resolved = resolve(&absent, &Flags::default(), &env(&[])).unwrap_or_else(|e| panic!("{e}"));
-    let text = report(&absent, &resolved, &env(&[]));
+    let text = report(
+        &absent,
+        &resolved,
+        &env(&[]),
+        &landlock(),
+        &KeptHere::Places(Vec::new()),
+    );
     assert!(
         text.starts_with("config_path -\nconfig_file absent\nengine -\n"),
         "{text}"
@@ -291,6 +329,238 @@ fn a_value_with_a_control_character_is_still_one_line() {
             .count(),
         0,
         "no line was forged: {text}"
+    );
+}
+
+/// `EXAMPLE` with the file's `sandbox` key set to `word`.
+fn example_with_sandbox(word: &str) -> String {
+    EXAMPLE.replace(
+        "\"reduced_motion\": false",
+        &format!("\"reduced_motion\": false, \"sandbox\": \"{word}\""),
+    )
+}
+
+/// The `sandbox*` lines of `text`.
+fn sandbox_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| line.starts_with("sandbox"))
+        .collect()
+}
+
+fn too_old() -> Probe {
+    Probe::unavailable(Unavailable::KernelTooOld { abi: 2 })
+}
+
+#[test]
+fn the_sandbox_key_shows_its_word_its_source_and_what_a_chat_would_run_under() {
+    let text = shown(&example_with_sandbox("off"), &Flags::default(), &[]);
+    assert_eq!(
+        sandbox_lines(&text),
+        [
+            "sandbox off",
+            "sandbox_source sandbox",
+            "sandbox_state off",
+            "sandbox_machine landlock ABI 3"
+        ]
+    );
+    let flagged = Flags {
+        sandbox: Some("work-folder"),
+        ..Flags::default()
+    };
+    let text = shown(&example_with_sandbox("off"), &flagged, &[]);
+    assert_eq!(
+        sandbox_lines(&text),
+        [
+            "sandbox work-folder",
+            "sandbox_source flag",
+            "sandbox_state work-folder, enforced by landlock ABI 3",
+            "sandbox_machine landlock ABI 3"
+        ],
+        "the flag wins over the file"
+    );
+}
+
+#[test]
+fn a_machine_that_cannot_enforce_shows_both_cases_by_name() {
+    let unset = shown_on(&too_old(), EXAMPLE, &Flags::default(), &[]);
+    let lines = sandbox_lines(&unset);
+    assert_eq!(lines[0], "sandbox -");
+    assert_eq!(
+        lines[2],
+        "sandbox_state no sandbox (sandbox_kernel_too_old)"
+    );
+    assert!(
+        lines[3].starts_with(
+            "sandbox_machine unavailable, sandbox_kernel_too_old: Landlock ABI 2 cannot confine truncate; Linux 6.2 or later"
+        ),
+        "{}",
+        lines[3]
+    );
+    let named = shown_on(
+        &too_old(),
+        &example_with_sandbox("work-folder"),
+        &Flags::default(),
+        &[],
+    );
+    assert_eq!(
+        sandbox_lines(&named)[2],
+        "sandbox_state refused (sandbox_kernel_too_old)"
+    );
+}
+
+#[test]
+fn a_flag_word_that_is_no_level_is_shown_as_invalid() {
+    let flagged = Flags {
+        sandbox: Some("strict"),
+        ..Flags::default()
+    };
+    let text = shown(EXAMPLE, &flagged, &[]);
+    assert_eq!(sandbox_lines(&text)[2], "sandbox_state invalid (strict)");
+}
+
+#[test]
+fn a_file_word_that_is_no_level_is_refused_when_the_file_is_read() {
+    let error = File::parse(&example_with_sandbox("strict"), Path::new(PATH))
+        .expect_err("not a level")
+        .to_string();
+    assert!(error.contains("sandbox"), "{error}");
+    assert!(error.contains("is not work-folder or off"), "{error}");
+    assert!(
+        !error.contains("strict"),
+        "a value is never quoted back: {error}"
+    );
+}
+
+/// `EXAMPLE` with the file's `sandbox` key set to `word`, loaded from the config file `at`.
+fn resolved_from(at: &Path, word: &str, vars: &[(&str, &str)]) -> Resolved {
+    let file =
+        File::parse(&example_with_sandbox(word), at).unwrap_or_else(|error| panic!("{error}"));
+    let loaded = Loaded {
+        place: Some(Place {
+            path: at.to_path_buf(),
+            named: Named::Platform,
+        }),
+        file: Some(file),
+    };
+    resolve(&loaded, &Flags::default(), &env(vars)).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The variables of a chat whose `$HOME` is `folder`.
+fn home(folder: &TempDir) -> [(&'static str, &str); 1] {
+    [("HOME", folder.path().to_str().expect("utf-8"))]
+}
+
+#[cfg(unix)]
+#[test]
+fn the_kept_places_of_a_chat_here_are_its_config_file_and_state_directory_in_the_current_folder() {
+    let here = TempDir::new("config_kept");
+    let outside = TempDir::new("config_kept_outside");
+    let inside_config = here.path().join("tongs.json");
+    let resolved = resolved_from(&inside_config, "work-folder", &home(&outside));
+    assert_eq!(
+        kept_here(here.path(), &resolved, &env(&home(&outside)), Os::Unix),
+        KeptHere::Places(vec![Kept::Config(inside_config.clone())]),
+        "the config file in the folder is kept; the state directory, under a HOME outside it, is not"
+    );
+    // a state directory in the folder is kept too, the config file first
+    assert_eq!(
+        kept_here(here.path(), &resolved, &env(&home(&here)), Os::Unix),
+        KeptHere::Places(vec![
+            Kept::Config(inside_config),
+            Kept::State(here.path().join(".local/share/tongs")),
+        ])
+    );
+    // a config file outside the folder and a state directory outside it: nothing
+    let away = TempDir::new("config_kept_away");
+    let outside_config = outside.path().join("config.json");
+    let resolved = resolved_from(&outside_config, "work-folder", &home(&outside));
+    assert_eq!(
+        kept_here(away.path(), &resolved, &env(&home(&outside)), Os::Unix),
+        KeptHere::Places(Vec::new())
+    );
+    // a config file whose path cannot be placed: a chat here would stop, and the line says so by name
+    let looped = TempDir::new("config_kept_loop");
+    std::os::unix::fs::symlink(looped.path().join("loop"), looped.path().join("loop"))
+        .expect("a link to itself");
+    let resolved = resolved_from(
+        &looped.path().join("loop/tongs.json"),
+        "off",
+        &home(&outside),
+    );
+    assert_eq!(
+        kept_here(looped.path(), &resolved, &env(&home(&outside)), Os::Unix),
+        KeptHere::Unsettled("symlink_loop"),
+        "a chat here would stop on this error before its first prompt"
+    );
+}
+
+/// Linux: Landlock cannot keep a place of tongs's own read-only inside the work folder, so `tongs config` says the
+/// chat would run with no sandbox, by that name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_place_of_tongs_own_in_the_current_folder_shows_the_linux_state_by_name() {
+    let kept = KeptHere::Places(vec![Kept::Config(PathBuf::from("/w/tongs.json"))]);
+    let unset = shown_kept(&landlock(), EXAMPLE, &Flags::default(), &[], &kept);
+    assert_eq!(
+        sandbox_lines(&unset)[2],
+        "sandbox_state no sandbox (sandbox_protected_inside_write_root)"
+    );
+    assert_eq!(
+        sandbox_lines(&unset)[3],
+        "sandbox_machine landlock ABI 3",
+        "the machine itself can enforce; the place is what cannot be"
+    );
+    let named = shown_kept(
+        &landlock(),
+        &example_with_sandbox("work-folder"),
+        &Flags::default(),
+        &[],
+        &kept,
+    );
+    assert_eq!(
+        sandbox_lines(&named)[2],
+        "sandbox_state refused (sandbox_protected_inside_write_root)"
+    );
+    let off = shown_kept(
+        &landlock(),
+        &example_with_sandbox("off"),
+        &Flags::default(),
+        &[],
+        &kept,
+    );
+    assert_eq!(sandbox_lines(&off)[2], "sandbox_state off");
+}
+
+/// macOS: the profile keeps the place, so the state stays enforced and says so.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_place_of_tongs_own_in_the_current_folder_stays_enforced_on_macos_and_the_state_says_it() {
+    let kept = KeptHere::Places(vec![Kept::Config(PathBuf::from("/w/tongs.json"))]);
+    let named = shown_kept(
+        &Probe::ready(Engine::Seatbelt),
+        &example_with_sandbox("work-folder"),
+        &Flags::default(),
+        &[],
+        &kept,
+    );
+    assert_eq!(
+        sandbox_lines(&named)[2],
+        "sandbox_state work-folder, enforced by seatbelt (the tongs config file in the work folder is read-only to commands)"
+    );
+}
+
+#[test]
+fn a_place_that_cannot_be_placed_shows_the_state_as_unsettled_by_name() {
+    let text = shown_kept(
+        &landlock(),
+        EXAMPLE,
+        &Flags::default(),
+        &[],
+        &KeptHere::Unsettled("symlink_loop"),
+    );
+    assert_eq!(
+        sandbox_lines(&text)[2],
+        "sandbox_state unsettled (symlink_loop)"
     );
 }
 
