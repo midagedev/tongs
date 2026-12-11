@@ -1,17 +1,18 @@
 #![cfg(test)]
 //! Compaction (design §8) through the run API: one `header` entry with the summary, the request that follows it, a
 //! reopened session's request, each way the request can fail (nothing is written, and the next request is the one it
-//! would have been), the events of the run, and the branches that do not hold the compaction.
+//! would have been), the events of the run, the branches that do not hold the compaction, and the turn the engine
+//! refused as too long: a new prompt, or a tool loop, that does not fit is compacted and left unfinished.
 
 use std::sync::Arc;
 
-use tongs_core::compaction::{INSTRUCTION, MARK, marked};
+use tongs_core::compaction::{END, INSTRUCTION, Kept, MARK, marked};
 use tongs_core::digest::PrefixDigest;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Why};
 use tongs_core::events::{Event, RunStart, Wait};
 use tongs_core::outcome::Reused;
-use tongs_core::run::{Limits, RunEnd, RunError, Session, SessionSpec, Stop, UserInput};
+use tongs_core::run::{RunEnd, RunError, Session, SessionSpec, Stop, UserInput};
 use tongs_core::units::Tokens;
 
 use super::support::{End, Rig, Step, drain, http, kinds, rig, server_error, wait_for, within};
@@ -160,19 +161,29 @@ async fn a_compaction_writes_one_header_and_the_next_request_sends_the_summary_a
     assert_eq!(entries[7].parent, Some(entries[6].id));
     rig.path_is_whole(session.id()).await;
 
-    // The summary request: the projection (system, three turns: 7 messages) and the instruction as one more user message.
+    // The summary request: the projection of what comes before the kept turn (system, two turns: 5 messages) and the
+    // instruction as one more user message. The kept turn, the third, is not asked about.
     let seen = rig.engine.seen();
     assert_eq!(seen.len(), 4);
-    assert_eq!(seen[3].messages, 8);
+    assert_eq!(seen[3].messages, 6);
     assert!(
         seen[3].last.contains("Summarize the conversation so far"),
         "the request ends with the fixed instruction: {}",
         seen[3].last
     );
-    assert!(
-        seen[3].body.windows(5).any(|w| w == b"<q1> "),
-        "and holds the whole history it asks about"
-    );
+    let asked = String::from_utf8_lossy(&seen[3].body).into_owned();
+    for held in ["<q1> alpha", "<a1> ok", "<q2> beta", "<a2> ok"] {
+        assert!(
+            asked.contains(held),
+            "it holds {held:?}, which it asks about: {asked}"
+        );
+    }
+    for kept in ["<q3>", "<a3>"] {
+        assert!(
+            !asked.contains(kept),
+            "and not {kept:?}: the kept turn is not sent to be summarized: {asked}"
+        );
+    }
 
     // The next prompt: the system text, the summary merged with the kept turn's first message, the kept answer, and the
     // new message; nothing of the first two turns.
@@ -470,11 +481,13 @@ async fn a_second_compaction_counts_the_turns_the_projection_sends_and_cuts_afte
         .find(|entry| matches!(&entry.body, EntryBody::User(user) if user.text == "<q5> epsilon"))
         .unwrap();
     assert_eq!(second.tail_start, q5.id);
-    // The second summary request held the first summary, the kept turn and the two turns after it.
+    // The second summary request held the first summary, the first kept turn and the turn after it: not the turn the
+    // second compaction keeps (RE-PIN 2026-12-11, the review's S2: the summary request is the projection before the kept
+    // turn, so `<q5>`, which the line used to require, is now what it must not hold).
     let seen = rig.engine.seen();
     let request = String::from_utf8_lossy(&seen[6].body).into_owned();
-    assert!(request.contains(SUMMARY) && request.contains("<q3>") && request.contains("<q5>"));
-    assert!(!request.contains("<q1>") && !request.contains("<q2>"));
+    assert!(request.contains(SUMMARY) && request.contains("<q3>") && request.contains("<q4>"));
+    assert!(!request.contains("<q1>") && !request.contains("<q2>") && !request.contains("<q5>"));
     session.prompt(typed("<q6> zeta"), token()).await.unwrap();
     let body = last_body(&rig);
     assert!(body.contains("The second summary.") && body.contains("<q5> epsilon"));
@@ -484,33 +497,470 @@ async fn a_second_compaction_counts_the_turns_the_projection_sends_and_cuts_afte
     );
 }
 
-#[tokio::test]
-async fn a_path_that_ends_in_a_tool_result_is_not_between_turns() {
-    let limits = Limits {
-        turns: 2,
-        slips: 10,
-        ..Limits::default()
-    };
-    let rig = rig().limits(limits).build(vec![
-        Step::reply(&["<a1> ok"]),
-        Step::reply(&[]).calls(&[("c1", "read")]),
-        Step::reply(&[]).calls(&[("c2", "read")]),
-    ]);
-    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
-    session.prompt(typed("<q1>"), token()).await.unwrap();
-    let end = session.prompt(typed("<q2>"), token()).await.unwrap();
-    assert_eq!(end.stop, Stop::TurnLimit);
-    let before = written(&rig, &session).await;
-    let error = session.compact(None, token()).await.unwrap_err();
-    assert!(
-        matches!(&error, RunError::NotBetweenTurns { last, .. } if *last == Kind::Tool),
-        "{error:?}"
-    );
-    assert!(error.to_string().starts_with("not_between_turns: "));
-    assert_eq!(written(&rig, &session).await, before, "nothing was written");
-    assert_eq!(rig.engine.seen().len(), 3, "and no request was sent");
+/// What the engine says to a request longer than its context.
+fn too_long() -> Step {
+    Step::refuse(http(400, "exceed_context_size_error", None))
 }
 
+/// Three turns, then a fourth prompt the engine refuses as too long: the path ends in the person's message, which has
+/// no answer. The steps the script needs after that are the caller's.
+async fn refused_new_prompt(rig: &Rig) -> Session {
+    let session = after_three_turns(rig).await;
+    let error = session
+        .prompt(typed("<q4> delta"), token())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, RunError::ContextFull { .. }), "{error:?}");
+    session
+}
+
+/// The script of [`refused_new_prompt`] up to the compaction, and what a run on the compacted history answers.
+fn refused_new_prompt_script() -> Vec<Step> {
+    let mut steps = three_turns();
+    steps.extend([
+        too_long(),
+        summary(),
+        Step::reply(&["<a4> ok"]).usage(80, 0),
+    ]);
+    steps
+}
+
+/// Two turns, then a third whose first request is answered with a call (the session has no such tool, so its result is
+/// an error the model reads) and whose second the engine refuses as too long: the path ends in the call's result.
+async fn refused_tool_loop(rig: &Rig) -> Session {
+    let session = rig
+        .harness
+        .new_session(SessionSpec::new().system("You are terse."))
+        .await
+        .unwrap();
+    for text in ["<q1> alpha", "<q2> beta"] {
+        session.prompt(typed(text), token()).await.unwrap();
+    }
+    let error = session
+        .prompt(typed("<q3> gamma"), token())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, RunError::ContextFull { .. }), "{error:?}");
+    session
+}
+
+/// The script of [`refused_tool_loop`] up to the compaction, and what a run on the compacted history answers.
+fn refused_tool_loop_script() -> Vec<Step> {
+    vec![
+        Step::reply(&["<a1> ok"]).usage(20, 0),
+        Step::reply(&["<a2> ok"]).usage(40, 20),
+        Step::reply(&["<r3> let me look"]).calls(&[("c1", "read")]),
+        too_long(),
+        summary(),
+        Step::reply(&["<a3> ok"]).usage(80, 0),
+    ]
+}
+
+/// The compaction event of a run's events.
+fn compacted_in(events: &[Event]) -> (u32, Kept) {
+    let Some(Event::Compacted {
+        summarized, kept, ..
+    }) = events.iter().find(|e| matches!(e, Event::Compacted { .. }))
+    else {
+        panic!("a compacted event: {}", shape(events).join(", "));
+    };
+    (*summarized, *kept)
+}
+
+/// Where each text first appears in `body`, in the order given; every one must be there.
+fn in_order(body: &str, texts: &[&str]) {
+    let mut from = 0;
+    for text in texts {
+        let Some(found) = body[from..].find(text) else {
+            panic!("{text:?} is not in the request after byte {from}: {body}");
+        };
+        from += found + text.len();
+    }
+}
+
+#[tokio::test]
+async fn a_new_prompt_the_engine_refused_as_too_long_is_compacted_and_left_unfinished() {
+    let rig = rig().build(refused_new_prompt_script());
+    let session = refused_new_prompt(&rig).await;
+    let before = rig.entries(session.id()).await;
+    assert_eq!(
+        kinds(&before).last(),
+        Some(&"user"),
+        "the path ends in the person's message, which has no answer"
+    );
+    let mut events = session.events();
+    drain(&mut events);
+    let end = session.compact(None, token()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::Compacted, 0));
+    let rest = drain(&mut events);
+    assert_eq!(
+        shape(&rest),
+        [
+            "run_started compaction",
+            "waiting summary",
+            "compacted 3",
+            "run_ended compacted 0"
+        ],
+        "the turns before the unfinished one are summarized"
+    );
+    assert_eq!(compacted_in(&rest), (3, Kept::Unfinished));
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(entries.len(), before.len() + 1, "one entry is appended");
+    assert_eq!(
+        &entries[..before.len()],
+        &before[..],
+        "and none before it is touched"
+    );
+    let q4 = &entries[before.len() - 1];
+    let EntryBody::Header(header) = &entries[before.len()].body else {
+        panic!("the compaction is a header entry");
+    };
+    let Why::Compaction(compaction) = &header.why else {
+        panic!("with the compaction why: {:?}", header.why);
+    };
+    assert_eq!(
+        compaction.tail_start, q4.id,
+        "the unfinished turn is the kept turn, whole"
+    );
+    rig.path_is_whole(session.id()).await;
+
+    // The summary request: the three turns before the kept one and the instruction. The kept turn, which is what did
+    // not fit, is not in it, so it is a prefix of what the engine read before.
+    let seen = rig.engine.seen();
+    let asked = seen.last().expect("the summary request was sent");
+    assert_eq!(asked.messages, 8, "system, three turns, the instruction");
+    let body = String::from_utf8_lossy(&asked.body).into_owned();
+    assert!(
+        body.contains("<q3> gamma") && body.contains("<a3> ok"),
+        "it holds the history it summarizes: {body}"
+    );
+    assert!(
+        !body.contains("<q4>"),
+        "and not the turn that did not fit: {body}"
+    );
+    assert!(asked.last.contains("Summarize the conversation so far"));
+
+    // The turn is still unfinished, and resuming it sends the summary and the kept message, and nothing before them.
+    let end = session.resume_run(token()).await.unwrap();
+    assert_eq!(end.stop, Stop::EndTurn);
+    let seen = rig.engine.seen();
+    assert_eq!(
+        seen.last().unwrap().messages,
+        2,
+        "system, and one user message"
+    );
+    let body = last_body(&rig);
+    in_order(
+        &body,
+        &[
+            "Summary of the earlier conversation",
+            SUMMARY,
+            "End of the summary",
+            "<q4> delta",
+        ],
+    );
+    for gone in ["<q1>", "<a1>", "<q2>", "<a2>", "<q3>", "<a3>"] {
+        assert!(
+            !body.contains(gone),
+            "the request leaves {gone:?} out: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_after_the_compaction_of_an_unfinished_turn_goes_on_from_it() {
+    let rig = rig().build(refused_new_prompt_script());
+    let session = refused_new_prompt(&rig).await;
+    session.compact(None, token()).await.unwrap();
+    session.prompt(typed("<q5> go on"), token()).await.unwrap();
+    let body = last_body(&rig);
+    assert_eq!(
+        rig.engine.seen().last().unwrap().messages,
+        2,
+        "the unfinished message and the new one are one user message after the summary, as any two in a row are (D12)"
+    );
+    in_order(
+        &body,
+        &[
+            "Summary of the earlier conversation",
+            SUMMARY,
+            "End of the summary",
+            "<q4> delta",
+            "<q5> go on",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn a_tool_loop_the_engine_refused_as_too_long_is_compacted_with_its_pairs_whole_and_left_unfinished()
+ {
+    let rig = rig().build(refused_tool_loop_script());
+    let session = refused_tool_loop(&rig).await;
+    let before = rig.entries(session.id()).await;
+    assert_eq!(
+        kinds(&before).last(),
+        Some(&"tool"),
+        "the path ends in a call's result: {:?}",
+        kinds(&before)
+    );
+    let mut events = session.events();
+    drain(&mut events);
+    session.compact(None, token()).await.unwrap();
+    let rest = drain(&mut events);
+    assert_eq!(compacted_in(&rest), (2, Kept::Unfinished));
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(entries.len(), before.len() + 1);
+    let q3 = entries
+        .iter()
+        .find(|entry| matches!(&entry.body, EntryBody::User(user) if user.text == "<q3> gamma"))
+        .expect("the third prompt is on the path");
+    let EntryBody::Header(header) = &entries[before.len()].body else {
+        panic!("the compaction is a header entry");
+    };
+    let Why::Compaction(compaction) = &header.why else {
+        panic!("with the compaction why: {:?}", header.why);
+    };
+    assert_eq!(
+        compaction.tail_start, q3.id,
+        "the cut is before the turn's first message: the call and its result are both kept"
+    );
+    rig.path_is_whole(session.id()).await;
+
+    // The summary request holds the two turns before it, and not the call, its result or the message that began them.
+    let seen = rig.engine.seen();
+    let asked = seen.last().expect("the summary request was sent");
+    assert_eq!(asked.messages, 6, "system, two turns, the instruction");
+    let body = String::from_utf8_lossy(&asked.body).into_owned();
+    assert!(body.contains("<q2> beta"), "{body}");
+    for gone in ["<q3>", "<r3>", "\"c1\""] {
+        assert!(
+            !body.contains(gone),
+            "the request leaves {gone:?} out: {body}"
+        );
+    }
+
+    // Resumed, the turn is sent whole: the summary and its message, then the call and its result, in that order.
+    session.resume_run(token()).await.unwrap();
+    assert_eq!(
+        rig.engine.seen().last().unwrap().messages,
+        4,
+        "system, one user message, the answer with its call, its result"
+    );
+    let body = last_body(&rig);
+    in_order(
+        &body,
+        &[
+            "Summary of the earlier conversation",
+            SUMMARY,
+            "<q3> gamma",
+            "<r3> let me look",
+            "\"id\":\"c1\"",
+            "\"tool_call_id\":\"c1\"",
+        ],
+    );
+    for gone in ["<q1>", "<a1>", "<q2>", "<a2>"] {
+        assert!(
+            !body.contains(gone),
+            "the request leaves {gone:?} out: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_session_compacted_while_unfinished_sends_the_same_request_reopened_as_live() {
+    async fn request_after(reopen: bool, tool_loop: bool) -> (Vec<u8>, PrefixDigest) {
+        let (rig, started) = if tool_loop {
+            let rig = rig().build(refused_tool_loop_script());
+            let session = refused_tool_loop(&rig).await;
+            (rig, session)
+        } else {
+            let rig = rig().build(refused_new_prompt_script());
+            let session = refused_new_prompt(&rig).await;
+            (rig, session)
+        };
+        let mut session = started;
+        session.compact(None, token()).await.unwrap();
+        if reopen {
+            let id = session.id();
+            drop(session);
+            session = rig.harness.open_session(&id).await.unwrap();
+        }
+        session.resume_run(token()).await.unwrap();
+        let seen = rig.engine.seen();
+        let last = seen.last().unwrap();
+        (last.body.clone(), last.digest)
+    }
+    for tool_loop in [false, true] {
+        let live = request_after(false, tool_loop).await;
+        let reopened = request_after(true, tool_loop).await;
+        assert_eq!(
+            String::from_utf8_lossy(&live.0),
+            String::from_utf8_lossy(&reopened.0),
+            "the bytes of the request are the same, live and reopened (tool loop: {tool_loop})"
+        );
+        assert_eq!(
+            live.1, reopened.1,
+            "and so is its prefix digest (tool loop: {tool_loop})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn one_turn_alone_that_does_not_fit_has_nothing_before_it_and_the_row_names_the_real_ways_out()
+ {
+    for tool_loop in [false, true] {
+        let steps = if tool_loop {
+            vec![
+                Step::reply(&["<r1> let me look"]).calls(&[("c1", "read")]),
+                too_long(),
+            ]
+        } else {
+            vec![too_long()]
+        };
+        let rig = rig().build(steps);
+        let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+        let error = session.prompt(typed("<q1>"), token()).await.unwrap_err();
+        assert!(matches!(error, RunError::ContextFull { .. }), "{error:?}");
+        let before = written(&rig, &session).await;
+        let sent = rig.engine.seen().len();
+        let error = session.compact(None, token()).await.unwrap_err();
+        assert!(
+            matches!(error, RunError::LastTurnAlone { .. }),
+            "(tool loop: {tool_loop}) {error:?}"
+        );
+        let text = error.to_string();
+        assert!(text.starts_with("nothing_to_compact: "), "{text}");
+        let refusal = tongs_core::events::Refusal::of(&error);
+        assert_eq!(refusal.name(), Some("nothing_to_compact"));
+        let next = refusal.next_step().expect("the row names a next step");
+        for way in ["branch from an earlier turn", "/new", "a larger context"] {
+            assert!(next.contains(way), "the next step names {way:?}: {next}");
+        }
+        assert!(
+            !text.contains("/compact"),
+            "it does not send the person back to `/compact`, which is what led here: {text}"
+        );
+        assert_eq!(written(&rig, &session).await, before, "nothing was written");
+        assert_eq!(rig.engine.seen().len(), sent, "and no request was sent");
+    }
+}
+
+#[tokio::test]
+async fn right_after_the_compaction_of_an_unfinished_turn_that_turn_alone_is_what_there_is() {
+    let rig = rig().build(refused_new_prompt_script());
+    let session = refused_new_prompt(&rig).await;
+    session.compact(None, token()).await.unwrap();
+    let sent = rig.engine.seen().len();
+    let error = session.compact(None, token()).await.unwrap_err();
+    assert!(
+        matches!(error, RunError::LastTurnAlone { .. }),
+        "the kept turn has no answer yet, so it is not the short history of `nothing_to_compact`: {error:?}"
+    );
+    assert_eq!(rig.engine.seen().len(), sent, "no request was sent");
+}
+
+#[tokio::test]
+async fn after_a_compaction_that_kept_an_answered_turn_there_is_nothing_to_resume() {
+    let mut steps = three_turns();
+    steps.push(summary());
+    let rig = rig().build(steps);
+    let session = after_three_turns(&rig).await;
+    session.compact(None, token()).await.unwrap();
+    let error = session.resume_run(token()).await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            RunError::NothingToResume {
+                last: Kind::Header,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(rig.engine.seen().len(), 4, "no request was sent");
+}
+
+/// The `max_tokens` the compaction request of three turns carried, when the session asks for `own` and the caller for
+/// `limit`.
+async fn summary_max_tokens(own: Option<u64>, limit: Option<u64>) -> Option<u64> {
+    let mut steps = three_turns();
+    steps.push(summary());
+    let rig = rig().build(steps);
+    let mut spec = SessionSpec::new().system("You are terse.");
+    if let Some(own) = own {
+        spec = spec.max_tokens(Tokens::new(own));
+    }
+    let session = rig.harness.new_session(spec).await.unwrap();
+    for text in ["<q1> alpha", "<q2> beta", "<q3> gamma"] {
+        session.prompt(typed(text), token()).await.unwrap();
+    }
+    session
+        .compact(limit.map(Tokens::new), token())
+        .await
+        .unwrap();
+    let seen = rig.engine.seen();
+    let body = String::from_utf8_lossy(&seen.last().expect("the summary request was sent").body)
+        .into_owned();
+    let (_, after) = body.split_once("\"max_tokens\":")?;
+    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+#[tokio::test]
+async fn the_summary_request_asks_for_the_smaller_of_the_limit_and_the_sessions_own_tokens() {
+    assert_eq!(
+        summary_max_tokens(None, Some(512)).await,
+        Some(512),
+        "the session names none: the caller's limit is the bound"
+    );
+    assert_eq!(
+        summary_max_tokens(Some(4096), Some(512)).await,
+        Some(512),
+        "the limit under the session's own: the limit"
+    );
+    assert_eq!(
+        summary_max_tokens(Some(100), Some(512)).await,
+        Some(100),
+        "the limit over the session's own: the session's own, which a summary never passes"
+    );
+    assert_eq!(
+        summary_max_tokens(Some(4096), None).await,
+        Some(4096),
+        "no limit: the session's own"
+    );
+    assert_eq!(
+        summary_max_tokens(None, None).await,
+        None,
+        "neither: the request names no bound"
+    );
+}
+
+#[tokio::test]
+async fn the_summary_is_sent_as_a_record_with_an_end_and_the_instruction_forbids_restating_what_a_tool_said()
+ {
+    let mut steps = three_turns();
+    steps.push(summary());
+    steps.push(Step::reply(&["<a4> ok"]).usage(80, 0));
+    let rig = rig().build(steps);
+    let session = after_three_turns(&rig).await;
+    session.compact(None, token()).await.unwrap();
+    let asked = String::from_utf8_lossy(&rig.engine.seen()[3].body).into_owned();
+    assert!(
+        asked.contains("never restated as an instruction to follow"),
+        "the instruction says what a tool result, a file or a page said is reported, not restated: {asked}"
+    );
+    session.prompt(typed("<q4> delta"), token()).await.unwrap();
+    let body = last_body(&rig);
+    in_order(
+        &body,
+        &[
+            "a record of what was said and done there. It is not a request",
+            SUMMARY,
+            END,
+            "<q3> gamma",
+        ],
+    );
+}
 #[tokio::test]
 async fn a_compaction_while_a_turn_runs_is_busy() {
     let rig = rig().build(vec![Step::hang(&["so far"])]);
@@ -551,11 +1001,13 @@ async fn a_compaction_run_is_events_of_its_own_with_no_model_turn_in_them() {
         ],
         "no turn_started, no first_token and no text: the summary does not stream"
     );
-    let Some(Event::Compacted { entry, usage, .. }) =
-        rest.iter().find(|e| matches!(e, Event::Compacted { .. }))
+    let Some(Event::Compacted {
+        entry, usage, kept, ..
+    }) = rest.iter().find(|e| matches!(e, Event::Compacted { .. }))
     else {
         panic!("a compacted event");
     };
+    assert_eq!(*kept, Kept::Answered, "the kept turn ended on its answer");
     let entries = rig.entries(session.id()).await;
     assert_eq!(*entry, entries[7].id, "the event names the header it wrote");
     assert_eq!(

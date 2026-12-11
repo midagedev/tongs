@@ -5,6 +5,7 @@
 //! prints, so the documentation and the code that names the kinds cannot part.
 
 use serde_json::{Value, json};
+use tongs_core::compaction::Kept;
 use tongs_core::engine::{CallId, ToolName};
 use tongs_core::entry::HeadName;
 use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, RunStart, Wait};
@@ -64,7 +65,7 @@ pub(crate) const EVENTS: [(&str, &str); 24] = [
     ("repeat_blocked", "call, tool"),
     (
         "compacted",
-        "entry (the compaction header), summarized (the turns the summary covers), usage (as in turn_ended); the chat's /compact, never `tongs run`'s",
+        "entry (the compaction header), summarized (the turns the summary covers), kept (answered or unfinished: whether the turn kept after the summary had its answer), usage (as in turn_ended); the chat's /compact, never `tongs run`'s",
     ),
     ("run_ended", "stop, turns"),
     ("run_failed", "refusal (the text after `tongs: `), name"),
@@ -304,9 +305,16 @@ const fn how_word(how: RunStart) -> &'static str {
     }
 }
 
-/// The JSON of a compaction: the entry that holds the summary, how many turns it stands for, and the summary request's counts.
-fn compacted_json(name: &str, entry: &EntryId, summarized: u32, usage: &Usage) -> Value {
-    json!({"event": name, "entry": entry.to_string(), "summarized": summarized, "usage": value_of(usage)})
+/// The JSON of a compaction: the entry that holds the summary, how many turns it stands for, whether the turn kept had
+/// its answer, and the summary request's counts.
+fn compacted_json(
+    name: &str,
+    entry: &EntryId,
+    summarized: u32,
+    kept: Kept,
+    usage: &Usage,
+) -> Value {
+    json!({"event": name, "entry": entry.to_string(), "summarized": summarized, "kept": kept.name(), "usage": value_of(usage)})
 }
 
 /// The JSON of an event.
@@ -399,8 +407,9 @@ pub(crate) fn json(event: &Event) -> Value {
         Event::Compacted {
             entry,
             summarized,
+            kept,
             usage,
-        } => compacted_json(name, entry, *summarized, usage),
+        } => compacted_json(name, entry, *summarized, *kept, usage),
         Event::RunEnded { stop, turns } => {
             json!({"event": name, "stop": stop.name(), "turns": turns})
         }

@@ -26,6 +26,7 @@ use tongs_tui::Notify;
 
 use super::error::Error;
 use super::json;
+use super::percent::Percent;
 use super::resolve::Pick;
 
 /// The keys a place in the file may hold with what each is, and what the place is called in a refusal. The table also
@@ -214,9 +215,8 @@ pub(crate) const CONTEXT_MAX: u64 = 1_000_000_000;
 /// What an engine's `compact_at` says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CompactAt {
-    /// Compact between turns once the last request's prompt is at least this share of the window, in whole percent
-    /// (1 to 99).
-    Percent(u8),
+    /// Compact between turns once the last request's prompt is at least this share of the window.
+    Percent(Percent),
     /// Never on its own: only `/compact` compacts.
     Off,
 }
@@ -228,15 +228,13 @@ impl Default for CompactAt {
 }
 
 impl CompactAt {
-    /// The share the chat compacts at when the file says nothing: 75 percent.
-    // PIN(2026-12-11): derived in `chat::context`: the 25 percent it leaves holds the summary's cap (an eighth of the
-    // window), the summary request's own instruction, and one answer's growth with room to spare.
-    pub(crate) const DEFAULT: Self = Self::Percent(75);
+    /// The share the chat compacts at when the file says nothing: [`Percent::DEFAULT`].
+    pub(crate) const DEFAULT: Self = Self::Percent(Percent::DEFAULT);
 
     /// The words the setting is printed and read as: the percent as a number, or `off`.
     pub(crate) fn words(self) -> String {
         match self {
-            Self::Percent(percent) => percent.to_string(),
+            Self::Percent(percent) => percent.get().to_string(),
             Self::Off => "off".to_owned(),
         }
     }
@@ -558,9 +556,13 @@ impl Reader<'_> {
         match value {
             Value::String(word) if word == "off" => Ok(CompactAt::Off),
             Value::String(_) => Err(self.bad(key, RULE)),
-            Value::Number(number) => match number.as_u64().and_then(|n| u8::try_from(n).ok()) {
-                Some(percent) if (1..=99).contains(&percent) => Ok(CompactAt::Percent(percent)),
-                Some(_) | None => Err(self.bad(key, RULE)),
+            Value::Number(number) => match number
+                .as_u64()
+                .and_then(|n| u8::try_from(n).ok())
+                .and_then(Percent::new)
+            {
+                Some(percent) => Ok(CompactAt::Percent(percent)),
+                None => Err(self.bad(key, RULE)),
             },
             other @ (Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_)) => {
                 Err(self.wrong(key, "a number or \"off\"", other))

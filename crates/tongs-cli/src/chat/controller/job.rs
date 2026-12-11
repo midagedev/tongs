@@ -43,6 +43,7 @@
 use tokio::sync::oneshot;
 use tongs_core::engine::CancellationToken;
 use tongs_core::ids::{EntryId, SessionId};
+use tongs_core::run::{RunEnd, RunError, Stop as CoreStop};
 use tongs_core::tools::Decision;
 use tongs_tui::{
     Key, KeyCode, KeyUse, Mono, MoveKind, Msg, NodeId, State, Stop, Tokens, is_interrupt_key,
@@ -50,8 +51,11 @@ use tongs_tui::{
 };
 
 use crate::chat::keys::Turn;
+use crate::chat::map::Running;
 use crate::chat::tree::{Moved, Target};
 use crate::exit::Exit;
+
+use super::Finish;
 
 /// What the chat has out.
 #[derive(Debug)]
@@ -179,6 +183,16 @@ pub(super) enum Doing {
     Compaction(By),
 }
 
+impl Doing {
+    /// What the run is, for the mapper, which keeps no copy of the fact: the controller gives it with each event.
+    pub(super) const fn running(self) -> Running {
+        match self {
+            Doing::Turn => Running::Turns,
+            Doing::Compaction(_) => Running::Compaction,
+        }
+    }
+}
+
 /// Who asked for a compaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum By {
@@ -207,6 +221,62 @@ impl Start {
         match self {
             Start::Asked | Start::Spawned => Start::Spawned,
             Start::Started => Start::Started,
+        }
+    }
+}
+
+/// What became of an automatic compaction that wrote no summary, for the policy (`context::Policy`).
+///
+/// ```text
+///   NotYet      nothing before the kept turn to summarize         ── policy unchanged, no row
+///   Unanswered  the engine gave no summary (any engine error)      ── policy unchanged: the next turn's end asks again
+///   Unusable    the model answered and the answer cannot be used,
+///               the person stopped it, or it cannot be told        ── policy Stopped until a compaction works
+/// ```
+///
+/// One that worked is none of these: a compaction that works arms the policy by its own event, whoever asked for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Unworked {
+    /// The history held nothing before the kept turn yet (`nothing_to_compact`): a later turn's end may find something,
+    /// so this is "not yet", not a failure, and no row says otherwise.
+    NotYet,
+    /// The summary request got no answer from the engine (it could not be reached, or the transport failed): the same
+    /// request may be answered next time.
+    Unanswered,
+    /// The model answered the summary request unusably (empty, a tool call, cut, too long), or the person stopped it, or
+    /// the run ended in a way no compaction does: the same request would end the same way at every turn's end.
+    Unusable,
+}
+
+impl Unworked {
+    /// What became of a compaction run that `finish` ended; `None` when it worked.
+    pub(super) fn of(finish: &Finish<Result<RunEnd, RunError>>) -> Option<Self> {
+        match finish {
+            Finish::Returned(Ok(end)) => match end.stop {
+                CoreStop::Compacted => None,
+                CoreStop::Cancelled
+                | CoreStop::EndTurn
+                | CoreStop::Length
+                | CoreStop::TurnLimit
+                | CoreStop::SlipLimit
+                | CoreStop::RepeatLimit => Some(Self::Unusable),
+            },
+            Finish::Returned(Err(error)) => Some(match error {
+                RunError::NothingToCompact { .. } | RunError::LastTurnAlone { .. } => Self::NotYet,
+                RunError::SummaryFailed { .. } | RunError::Engine(_) => Self::Unanswered,
+                RunError::SummaryTooLong { .. }
+                | RunError::SummaryCalled { .. }
+                | RunError::SummaryEmpty
+                | RunError::SummaryCut
+                | RunError::Journal(_)
+                | RunError::Busy { .. }
+                | RunError::NothingToResume { .. }
+                | RunError::ContextFull { .. }
+                | RunError::Unreadable { .. }
+                | RunError::ApprovalTransport { .. }
+                | RunError::Name(_) => Self::Unusable,
+            }),
+            Finish::Dropped => Some(Self::Unusable),
         }
     }
 }

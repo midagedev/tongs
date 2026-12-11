@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json as literal};
+use tongs_core::compaction::Kept;
 use tongs_core::engine::{CallId, EngineId, ModelName, ToolName};
 use tongs_core::entry::{Capability, Ended, ErrorName, HeadName, ToolResult};
 use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, Refusal, RunStart, TurnEnd, Wait};
@@ -158,6 +159,7 @@ fn one_of_each() -> Vec<Event> {
         Event::Compacted {
             entry: EntryId::from_bytes([7; 16]),
             summarized: 9,
+            kept: Kept::Unfinished,
             usage: Usage {
                 reused,
                 completion: Some(Tokens::new(12)),
@@ -269,7 +271,10 @@ fn the_documented_fields_are_the_fields_a_line_has() {
             &["call", "entry", "event", "outcome", "tool"],
         ),
         ("repeat_blocked", &["call", "event", "tool"]),
-        ("compacted", &["entry", "event", "summarized", "usage"]),
+        (
+            "compacted",
+            &["entry", "event", "kept", "summarized", "usage"],
+        ),
         ("run_ended", &["event", "stop", "turns"]),
         ("run_failed", &["event", "name", "refusal"]),
         ("journal_repaired", &["calls", "cut_bytes", "event"]),
@@ -325,6 +330,10 @@ fn values_are_the_events_values() {
     assert_eq!(by("run_ended")["stop"], "end_turn");
     let compacted = by("compacted");
     assert_eq!(compacted["summarized"], 9, "{compacted}");
+    assert_eq!(
+        compacted["kept"], "unfinished",
+        "whether the turn kept had its answer: {compacted}"
+    );
     assert_eq!(
         compacted["entry"],
         EntryId::from_bytes([7; 16]).to_string(),

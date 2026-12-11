@@ -833,7 +833,7 @@ fn windows(flags: &Flags<'_>) -> Resolved {
 
 #[test]
 fn the_window_and_the_share_come_from_the_chosen_engine_alone() {
-    use crate::config::CompactAt;
+    use crate::config::{CompactAt, Percent};
     let named = |name| Flags {
         engine: Some(name),
         ..Flags::default()
@@ -841,7 +841,10 @@ fn the_window_and_the_share_come_from_the_chosen_engine_alone() {
     let got = windows(&Flags::default());
     assert_eq!(
         (got.context, got.compact_at),
-        (Some(131_072), CompactAt::Percent(60)),
+        (
+            Some(131_072),
+            CompactAt::Percent(Percent::new(60).expect("a share"))
+        ),
         "the file's default engine"
     );
     let got = windows(&named("small"));

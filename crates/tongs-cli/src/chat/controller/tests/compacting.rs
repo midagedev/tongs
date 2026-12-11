@@ -2,8 +2,9 @@
 //! the runtime, how the screen and the queue behave while it runs, and what a failed one leaves.
 
 use super::*;
-use crate::chat::context::Context;
-use crate::config::CompactAt;
+use crate::chat::context::{Context, Policy};
+use crate::config::{CompactAt, Percent};
+use tongs_core::compaction::Kept;
 use tongs_core::events::Wait;
 use tongs_core::units::UnixMillis;
 
@@ -57,8 +58,8 @@ fn compactions(rig: &mut Rig) -> Vec<(CancellationToken, Option<CoreTokens>)> {
     }
 }
 
-/// The core's events of a compaction that started, waits for the summary and wrote it.
-fn written(rig: &mut Rig) {
+/// The core's events of a compaction that started, waits for the summary and wrote it, the turn it kept `kept`.
+fn written_keeping(rig: &mut Rig, kept: Kept) {
     rig.core(&Event::RunStarted {
         how: RunStart::Compaction,
         engine: engine(),
@@ -70,6 +71,7 @@ fn written(rig: &mut Rig) {
     rig.core(&Event::Compacted {
         entry: EntryId::from_bytes([9; 16]),
         summarized: 3,
+        kept,
         usage: reported(90, 0),
     });
     rig.core(&Event::RunEnded {
@@ -80,16 +82,30 @@ fn written(rig: &mut Rig) {
         .run_done(Finish::Returned(Ok(run_end(Stop::Compacted))));
 }
 
+/// The core's events of a compaction that started, waits for the summary and wrote it, the kept turn answered.
+fn written(rig: &mut Rig) {
+    written_keeping(rig, Kept::Answered);
+}
+
 /// A compaction the core started and the engine failed.
 fn failed(rig: &mut Rig) {
+    failed_with(rig, RunError::SummaryEmpty);
+}
+
+/// A compaction the core started and that ended in `error`, after the run began.
+fn failed_with(rig: &mut Rig, error: RunError) {
     rig.core(&Event::RunStarted {
         how: RunStart::Compaction,
         engine: engine(),
     });
-    let error = RunError::SummaryEmpty;
     rig.core(&Event::RunFailed {
         refusal: tongs_core::events::Refusal::of(&error),
     });
+    rig.chat.run_done(Finish::Returned(Err(error)));
+}
+
+/// A compaction the session refused before it began (no event says so): the runtime's task returns the error alone.
+fn refused(rig: &mut Rig, error: RunError) {
     rig.chat.run_done(Finish::Returned(Err(error)));
 }
 
@@ -455,5 +471,290 @@ fn a_tree_read_whose_path_has_no_count_takes_the_meter_off_and_one_with_a_count_
     assert!(
         text.contains("3.0k/131k ctx (2%)"),
         "and one that did shows its own:\n{text}"
+    );
+}
+
+/// The policy the controller holds, when the file names a window.
+fn policy(rig: &Rig) -> Option<Policy> {
+    match rig.chat.context {
+        Context::Unknown => None,
+        Context::Known { policy, .. } => Some(policy),
+    }
+}
+
+/// The one-line forms of the rows a screen shows, whitespace folded, for matching a row that may wrap.
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn an_automatic_compaction_with_nothing_yet_to_summarize_is_not_yet_and_the_next_turn_runs_it() {
+    // The review's scenario: one long first turn over the share. The history holds one turn, so the compaction has nothing
+    // before the kept turn: it is refused before it begins. That is "not yet", not a failure, and the second turn's end is
+    // when it runs. (FAIL-first: with the refusal read as a failure the policy stops and the second turn starts nothing.)
+    let mut rig = windowed(1_000, CompactAt::DEFAULT);
+    answered_with(&mut rig, "one", 900);
+    assert_eq!(
+        compactions(&mut rig).len(),
+        1,
+        "the first turn is over the share"
+    );
+    refused(
+        &mut rig,
+        RunError::NothingToCompact {
+            session: session(1),
+        },
+    );
+    let text = rig.draw();
+    assert!(
+        !text.contains("nothing_to_compact") && !text.contains("keep talking"),
+        "the person asked for nothing: no row says it was refused:\n{text}"
+    );
+    assert!(
+        !rig.chat.ui.state().is_running(),
+        "and the turn the UI showed for it is over:\n{text}"
+    );
+    assert_eq!(
+        policy(&rig),
+        Some(Policy::Armed(Percent::DEFAULT)),
+        "the policy stays armed"
+    );
+    answered_with(&mut rig, "two", 950);
+    assert_eq!(
+        compactions(&mut rig).len(),
+        1,
+        "the second turn's end finds a turn before the kept one, and the compaction runs"
+    );
+    written(&mut rig);
+    let text = rig.draw();
+    assert!(
+        text.contains("compacted 3 turns"),
+        "and it ends in the compaction row:\n{text}"
+    );
+}
+
+#[test]
+fn a_manual_compaction_with_nothing_to_summarize_keeps_its_row() {
+    let mut rig = windowed(1_000, CompactAt::DEFAULT);
+    slash_compact(&mut rig);
+    assert_eq!(compactions(&mut rig).len(), 1);
+    refused(
+        &mut rig,
+        RunError::NothingToCompact {
+            session: session(1),
+        },
+    );
+    let text = flat(&rig.draw());
+    assert!(
+        text.contains("nothing_to_compact: session")
+            && text.contains("keep talking, or compact later"),
+        "the person asked for it, so the row says it was refused and what to do:\n{text}"
+    );
+    refused_alone_row(&mut rig);
+}
+
+/// `/compact` on one turn that has no answer: the row names the ways out, and does not send the person back to `/compact`.
+fn refused_alone_row(rig: &mut Rig) {
+    slash_compact(rig);
+    assert_eq!(compactions(rig).len(), 1);
+    refused(
+        rig,
+        RunError::LastTurnAlone {
+            session: session(1),
+        },
+    );
+    let text = flat(&rig.draw());
+    assert!(
+        text.contains("nothing_to_compact: session")
+            && text.contains(
+                "branch from an earlier turn, start /new, or serve the model with a larger context"
+            ),
+        "one turn alone that does not fit: the ways out are named:\n{text}"
+    );
+}
+
+#[test]
+fn an_automatic_compaction_that_got_no_answer_asks_again_and_one_answered_unusably_waits_for_a_manual_one()
+ {
+    // Never answered: the engine could not be reached. The same request may be answered next time, so the next turn's end
+    // asks again.
+    let mut rig = windowed(1_000, CompactAt::DEFAULT);
+    answered_with(&mut rig, "one", 800);
+    assert_eq!(compactions(&mut rig).len(), 1);
+    failed_with(
+        &mut rig,
+        RunError::SummaryFailed {
+            said: "connection refused".to_owned(),
+        },
+    );
+    let text = flat(&rig.draw());
+    assert!(
+        text.contains("summary_failed"),
+        "a failure is a named row, as before:\n{text}"
+    );
+    answered_with(&mut rig, "two", 800);
+    assert_eq!(
+        compactions(&mut rig).len(),
+        1,
+        "no answer came, so the policy is still armed and asks again"
+    );
+    written(&mut rig);
+
+    // Answered unusably: the same request would end the same way, so only a compaction that works arms it again.
+    let unusable: [fn() -> RunError; 4] = [
+        || RunError::SummaryEmpty,
+        || RunError::SummaryCut,
+        || RunError::SummaryCalled {
+            tools: "read".to_owned(),
+        },
+        || RunError::SummaryTooLong {
+            said: "9000 > 8192".to_owned(),
+        },
+    ];
+    for error in unusable {
+        let mut rig = windowed(1_000, CompactAt::DEFAULT);
+        answered_with(&mut rig, "one", 800);
+        assert_eq!(compactions(&mut rig).len(), 1);
+        let name = error().to_string();
+        failed_with(&mut rig, error());
+        answered_with(&mut rig, "two", 800);
+        assert!(
+            compactions(&mut rig).is_empty(),
+            "{name}: the model answered, unusably: no second try on its own"
+        );
+        assert_eq!(
+            policy(&rig),
+            Some(Policy::Stopped(Percent::DEFAULT)),
+            "{name}: the policy is stopped"
+        );
+    }
+}
+
+#[test]
+fn a_person_s_compaction_that_failed_leaves_the_policy_as_it_was_and_a_worked_one_arms_it() {
+    let mut rig = windowed(1_000, CompactAt::DEFAULT);
+    answered_with(&mut rig, "one", 100);
+    slash_compact(&mut rig);
+    assert_eq!(compactions(&mut rig).len(), 1);
+    failed(&mut rig);
+    assert_eq!(
+        policy(&rig),
+        Some(Policy::Armed(Percent::DEFAULT)),
+        "the person's own failing says nothing of what the policy would do"
+    );
+    // A stopped policy, then a manual compaction that works.
+    answered_with(&mut rig, "two", 800);
+    assert_eq!(compactions(&mut rig).len(), 1);
+    failed(&mut rig);
+    assert_eq!(policy(&rig), Some(Policy::Stopped(Percent::DEFAULT)));
+    slash_compact(&mut rig);
+    assert_eq!(compactions(&mut rig).len(), 1);
+    written(&mut rig);
+    assert_eq!(
+        policy(&rig),
+        Some(Policy::Armed(Percent::DEFAULT)),
+        "one that worked puts it back, whoever asked"
+    );
+}
+
+#[test]
+fn another_session_arms_a_stopped_policy_and_off_stays_off() {
+    let mut rig = windowed(1_000, CompactAt::DEFAULT);
+    answered_with(&mut rig, "one", 800);
+    assert_eq!(compactions(&mut rig).len(), 1);
+    failed(&mut rig);
+    assert_eq!(policy(&rig), Some(Policy::Stopped(Percent::DEFAULT)));
+    rig.chat.open(opening(Began::New));
+    drop(rig.chat.actions());
+    assert_eq!(
+        policy(&rig),
+        Some(Policy::Armed(Percent::DEFAULT)),
+        "what stopped the policy in the session left says nothing of the new one"
+    );
+    let mut off = windowed(1_000, CompactAt::Off);
+    off.chat.open(opening(Began::New));
+    assert_eq!(
+        policy(&off),
+        Some(Policy::Off),
+        "arming does not turn an off policy on"
+    );
+}
+
+#[test]
+fn a_compaction_clears_the_meter_through_the_one_path() {
+    let mut rig = windowed(131_072, CompactAt::Off);
+    answered_with(&mut rig, "one", 44_000);
+    let text = rig.draw();
+    assert!(
+        text.contains("44k/131k ctx (33%)"),
+        "before: the count, the window and the share:\n{text}"
+    );
+    assert_eq!(rig.chat.here.prompt, Some(CoreTokens::new(44_000)));
+    written(&mut rig);
+    assert_eq!(
+        rig.chat.here.prompt, None,
+        "the prompt the policy and the meter read has one writer, and it was told there is none"
+    );
+    let text = rig.draw();
+    assert!(
+        !text.contains("ctx"),
+        "the UI's figures went with it, by `ContextUnknown`, not by the compaction row:\n{text}"
+    );
+    assert!(
+        text.contains("compacted 3 turns"),
+        "and the compaction row is there:\n{text}"
+    );
+}
+
+#[test]
+fn a_compaction_that_kept_an_unfinished_turn_says_how_to_go_on() {
+    let mut rig = Rig::new();
+    slash_compact(&mut rig);
+    assert_eq!(compactions(&mut rig).len(), 1);
+    written_keeping(&mut rig, Kept::Unfinished);
+    let text = flat(&rig.draw());
+    assert!(
+        text.contains("compacted 3 turns"),
+        "the rule and its row:\n{text}"
+    );
+    assert!(
+        text.contains("the last turn has no answer yet · send a message to go on"),
+        "and the kept turn has no answer yet, with the chat's own words for going on:\n{text}"
+    );
+    let mut answered = Rig::new();
+    slash_compact(&mut answered);
+    assert_eq!(compactions(&mut answered).len(), 1);
+    written(&mut answered);
+    let text = flat(&answered.draw());
+    assert!(
+        !text.contains("no answer yet"),
+        "a kept turn with its answer says nothing of the sort:\n{text}"
+    );
+}
+
+#[test]
+fn a_compaction_stopped_after_its_start_event_was_lost_still_says_nothing_was_changed() {
+    // The review's S7, Lagged: the events of the run's start were dropped, the controller still knows what it started.
+    let mut rig = Rig::new();
+    slash_compact(&mut rig);
+    let asked = compactions(&mut rig);
+    rig.core(&Event::Lagged { dropped: 2 });
+    rig.key(Key::plain(KeyCode::Esc));
+    assert!(
+        asked[0].0.is_cancelled(),
+        "Esc fires the compaction's token"
+    );
+    rig.core(&Event::RunEnded {
+        stop: Stop::Cancelled,
+        turns: 0,
+    });
+    rig.chat
+        .run_done(Finish::Returned(Ok(run_end(Stop::Cancelled))));
+    let text = flat(&rig.draw());
+    assert!(
+        text.contains(
+            "compaction_stopped: the summary request was stopped — nothing was changed; /compact asks again"
+        ),
+        "no `RunStarted` was ever seen, and the row is still the compaction's:\n{text}"
     );
 }

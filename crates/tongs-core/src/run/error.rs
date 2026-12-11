@@ -181,7 +181,8 @@ pub enum RunError {
         /// The kind of the path's last entry.
         last: Kind,
     },
-    /// `compact` on a path whose projection holds fewer than two turns: the kept turn would be all of it (design §8).
+    /// `compact` on a path whose projection holds fewer than two turns, the one there is (or none) ended on its answer: the
+    /// kept turn would be all of it (design §8).
     #[error(
         "nothing_to_compact: session {session} sends fewer than two turns, and a compaction keeps the last one whole — keep talking, or compact later"
     )]
@@ -189,15 +190,15 @@ pub enum RunError {
         /// The session.
         session: SessionId,
     },
-    /// `compact` on a path that does not end in an answer without calls: a compaction is made between turns.
+    /// `compact` on a path whose one turn has no answer yet: it is the turn a compaction keeps, so nothing stands before
+    /// it. It carries the name of [`RunError::NothingToCompact`], since a person reads one row; what differs is what to
+    /// do, and a turn the engine refused as too long and that is alone does not fit however it is cut.
     #[error(
-        "not_between_turns: session {session}'s path ends in a {last} entry, not an answer — send a prompt, or resume the turn, and compact when it has ended"
+        "nothing_to_compact: session {session} sends one turn and it has no answer yet, and a compaction keeps the last turn whole; if the engine refused it as too long, it does not fit alone — branch from an earlier turn, start /new, or serve the model with a larger context"
     )]
-    NotBetweenTurns {
+    LastTurnAlone {
         /// The session.
         session: SessionId,
-        /// The kind of the path's last entry.
-        last: Kind,
     },
     /// The engine failed the summary request; nothing was written.
     #[error(

@@ -4,7 +4,7 @@
 //! function of its facts and a width; at every width it shrinks in whole pieces and keeps what a person needs (the
 //! exit code, the turn number).
 
-use crate::event::{Held, MoveKind, Price, Tokens, ToolOutcome};
+use crate::event::{Held, KeptTurn, MoveKind, Price, Tokens, ToolOutcome};
 use crate::meter::{at_most, format_tokens};
 use crate::status::elapsed;
 use crate::style::{EMBER_HEAT, Palette, Role, Style};
@@ -283,10 +283,15 @@ pub(crate) fn fork_rows(from_turn: u32, note: ForkNote, width: u16, palette: Pal
 /// of them. `──┴──────` then `  ╰─ compacted 9 turns · 1.2k summary · read 84k`. The counts are the engine's (the
 /// summary's tokens as it counted the answer, the prompt the summary request read); a count the engine did not report
 /// is left out, never made up. Both rows shrink in whole pieces, the reads first.
+///
+/// A compaction that kept a turn with no answer yet adds a third row under the second, in the chat's own words for
+/// going on: `     the last turn has no answer yet · send a message to go on`. It shrinks in whole pieces as well, and a
+/// width too narrow for the shortest form draws none.
 pub(crate) fn compaction_rows(
     turns: u32,
     summary: Option<Tokens>,
     read: Option<Tokens>,
+    kept: KeptTurn,
     width: u16,
     palette: Palette,
 ) -> Vec<Line> {
@@ -327,7 +332,40 @@ pub(crate) fn compaction_rows(
             branch.push_text(note, palette.style(Role::Dim));
         }
     }
-    vec![rule.truncated(width), branch.truncated(width)]
+    let mut rows = vec![rule.truncated(width), branch.truncated(width)];
+    match kept {
+        KeptTurn::Answered => {}
+        KeptTurn::Unfinished => rows.extend(unfinished_row(width, palette)),
+    }
+    rows
+}
+
+/// The row under a compaction that kept a turn with no answer yet: what stands, then what to do, in the words the
+/// chat uses for a turn that stopped (`send a message to go on`). It is indented to where the row above starts its
+/// words, shrinks in whole pieces (the fact first, then the longer way of saying the step), and is `None` when not even
+/// the shortest form fits `width`.
+fn unfinished_row(width: u16, palette: Palette) -> Option<Line> {
+    const INDENT: &str = "     ";
+    const FORMS: [(Option<&str>, &str); 4] = [
+        (
+            Some("the last turn has no answer yet"),
+            "send a message to go on",
+        ),
+        (Some("no answer yet"), "send a message to go on"),
+        (None, "send a message to go on"),
+        (None, "send a message"),
+    ];
+    let size = |(fact, step): &(Option<&str>, &str)| {
+        display_width(INDENT) + fact.map_or(0, |fact| display_width(fact) + 3) + display_width(step)
+    };
+    let (fact, step) = FORMS.iter().find(|form| size(form) <= width)?;
+    let mut row = Line::styled(INDENT, palette.style(Role::Faint));
+    if let Some(fact) = fact {
+        row.push_text(fact, palette.style(Role::Dim));
+        row.push_text(" · ", palette.style(Role::Faint));
+    }
+    row.push_text(step, palette.style(Role::Dim));
+    Some(row.truncated(width))
 }
 
 /// The mark under an answer the turn did not finish: the words above it are what streamed, kept as they are. `cut`
@@ -712,10 +750,21 @@ mod tests {
         read: Option<u64>,
         width: u16,
     ) -> Vec<String> {
+        compaction_text_of(turns, summary, read, KeptTurn::Answered, width)
+    }
+
+    fn compaction_text_of(
+        turns: u32,
+        summary: Option<u64>,
+        read: Option<u64>,
+        kept: KeptTurn,
+        width: u16,
+    ) -> Vec<String> {
         compaction_rows(
             turns,
             summary.map(Tokens),
             read.map(Tokens),
+            kept,
             width,
             palette(),
         )
@@ -768,6 +817,51 @@ mod tests {
         assert_eq!(compaction_text(9, None, None, 20)[0], rule(20));
         for width in 1..=100 {
             for row in compaction_text(9, Some(1_200), Some(84_000), width) {
+                assert!(
+                    display_width(&row) <= width,
+                    "a row never passes its width ({width}): {row:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_compaction_that_kept_an_unfinished_turn_says_so_and_names_the_next_step_in_whole_pieces() {
+        let rows =
+            |width| compaction_text_of(9, Some(1_200), Some(84_000), KeptTurn::Unfinished, width);
+        assert_eq!(
+            rows(100)[2],
+            "     the last turn has no answer yet · send a message to go on",
+            "the fact, then the step, under where the row above starts its words"
+        );
+        assert_eq!(
+            rows(100).len(),
+            3,
+            "the rule, what became of the turns, and this"
+        );
+        assert_eq!(
+            compaction_text(9, Some(1_200), Some(84_000), 100).len(),
+            2,
+            "a kept turn with its answer adds nothing"
+        );
+        // 62 cells hold the whole row; one less drops the fact's long form, then the fact, then the long step.
+        assert_eq!(
+            rows(62)[2],
+            "     the last turn has no answer yet · send a message to go on"
+        );
+        assert_eq!(rows(61)[2], "     no answer yet · send a message to go on");
+        assert_eq!(rows(44)[2], "     no answer yet · send a message to go on");
+        assert_eq!(rows(43)[2], "     send a message to go on");
+        assert_eq!(rows(28)[2], "     send a message to go on");
+        assert_eq!(rows(27)[2], "     send a message");
+        assert_eq!(rows(19)[2], "     send a message");
+        assert_eq!(
+            rows(18).len(),
+            2,
+            "narrower than the shortest form it draws none, not half of one"
+        );
+        for width in 1..=100 {
+            for row in rows(width) {
                 assert!(
                     display_width(&row) <= width,
                     "a row never passes its width ({width}): {row:?}"

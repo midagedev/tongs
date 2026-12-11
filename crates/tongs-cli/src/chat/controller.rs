@@ -98,7 +98,7 @@ use tongs_tui::{
 
 use self::job::{
     By, Cancel, Doing, Draw, Edit, ForList, Hold, Job, Keyed, List, Move, Out, Owed, Question,
-    Reads, Request, Run, Shows, Start, Then, Waiting, Want,
+    Reads, Request, Run, Shows, Start, Then, Unworked, Waiting, Want,
 };
 use self::job::{Drafted, Place, Typed, drafted};
 pub(crate) use self::lending::Written;
@@ -109,7 +109,7 @@ use super::context::Context;
 use super::editor::{CommandLine, Editor, Outcome, Passed, Word};
 use super::keys::{self, Facts, Picked, Route, TreeKey};
 use super::listing::Listing;
-use super::map::{Mapper, Now, move_read_event, refusal_of};
+use super::map::{Mapper, Now, Running, move_read_event, refusal_of};
 use super::restore::Replay;
 use super::resume::Placement;
 use super::tree::{Moved, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
@@ -331,21 +331,9 @@ struct Here {
     /// made now has every tool this process offers.
     tools: SessionTools,
     /// The last request's prompt on the path on screen, as the engine counted it: the meter's figure and the policy's
-    /// input. `None` before a request reported one, and after a compaction until the next does.
+    /// input. `None` before a request reported one, and after a compaction until the next does. [`Controller::measured`]
+    /// is its one writer.
     prompt: Option<CoreTokens>,
-    /// Whether the chat compacts on its own in this session.
-    auto: Auto,
-}
-
-/// Whether the chat compacts on its own in the session on screen. One automatic compaction that fails or is stopped puts
-/// it out: the same request would fail again at the end of every turn, one summary request a turn. A compaction that
-/// worked, by hand or not, puts it back; so does another session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Auto {
-    /// A prompt at the share starts a compaction between turns.
-    On,
-    /// The last automatic compaction did not work: only `/compact` compacts until one has.
-    Stopped,
 }
 
 /// Whether a tree was read in the session on screen: before one is, the overlay has nothing to show.
@@ -372,7 +360,6 @@ impl Here {
             read: TreeRead::Not,
             tools: SessionTools::Made,
             prompt: None,
-            auto: Auto::On,
         }
     }
 }
@@ -474,7 +461,9 @@ pub(crate) struct Controller {
     notices: Vec<Notice>,
     /// The MCP servers of this process, which `/mcp` reads as they stand when it is typed.
     servers: Arc<Servers>,
-    /// What the file says of the engine's context window and when to compact.
+    /// What the file says of the engine's context window and when to compact, and where the policy stands (armed, or
+    /// stopped by an automatic compaction the model answered unusably): the one place the policy is held. A new session
+    /// arms it again ([`Controller::enter`]); so does a compaction run that worked, at its end ([`Controller::run_done`]).
     context: Context,
 }
 
@@ -569,6 +558,8 @@ impl Controller {
         };
         self.current = Some(session);
         self.here = Here::new(self.home.clone());
+        // Another session is another history: what stopped the policy in the last one says nothing of this one.
+        self.context = self.context.armed();
         self.here.tools = std::mem::take(&mut replay.tools);
         if let Some(Header {
             model,
@@ -1102,8 +1093,15 @@ impl Controller {
         } else {
             None
         };
+        let running = match &self.out {
+            Out::Live(lanes) => match &lanes.job {
+                Job::Run(run) => run.doing.running(),
+                Job::Idle | Job::Edit(_) | Job::Move(_) | Job::Leaving(_) => Running::Turns,
+            },
+            Out::Open(_) | Out::Ended(_) => Running::Turns,
+        };
         let mut mapped = mem::take(&mut self.scratch);
-        self.here.mapper.map(event, now, &mut mapped);
+        self.here.mapper.map(event, running, now, &mut mapped);
         mapped.extend(read);
         // A refusal row ends the UI's turn, but an unreadable call or lost events do not end the core's run: it asks
         // the model again. The turn goes on on screen too, so Esc still stops it and Enter still queues.
@@ -1132,11 +1130,10 @@ impl Controller {
                 Reused::NotReported => None,
             });
         }
-        // What is sent now is the summary and the kept turn: no request has counted that yet. A compaction that worked puts
-        // the policy back, whoever started it.
+        // What is sent now is the summary and the kept turn: no request has counted that yet, so the meter's figure goes by
+        // its one path ([`Controller::measured`]), which also tells the UI to clear the figures it showed.
         if let Event::Compacted { .. } = event {
-            self.here.prompt = None;
-            self.here.auto = Auto::On;
+            self.measured(None);
         }
         self.pacer.mark_dirty();
     }
@@ -1193,10 +1190,15 @@ impl Controller {
         };
         let stop = cancel.stop();
         // How the core ended the run, when it did: a model turn that ended on its own answer is the only one the policy
-        // reads, and a compaction that did not end `Compacted` is one that did not work.
+        // reads.
         let ended = match &finish {
             Finish::Returned(Ok(end)) => Some(end.stop),
             Finish::Returned(Err(_)) | Finish::Dropped => None,
+        };
+        // What became of a compaction run: who asked, and what it wrote or why not (see [`Unworked`]).
+        let compaction = match doing {
+            Doing::Compaction(by) => Some((by, Unworked::of(&finish))),
+            Doing::Turn => None,
         };
         // A quit waited for this end: the chat ends now, and what the rows below ask starts nothing.
         let leaving = match cancel {
@@ -1208,9 +1210,12 @@ impl Controller {
         };
         match (finish, start) {
             // Refused before the run began (busy, a journal that cannot be read): no event says so. (The runtime
-            // reports the end of a run it took, so one still asked is one it spawned.)
+            // reports the end of a run it took, so one still asked is one it spawned.) An automatic compaction with
+            // nothing yet to summarize is not a refusal: the person asked for nothing, and the next turn's end asks again.
             (Finish::Returned(Err(error)), Start::Asked | Start::Spawned) => {
-                self.show(refusal_of(&Refusal::of(&error)));
+                if compaction != Some((By::Policy, Some(Unworked::NotYet))) {
+                    self.show(refusal_of(&Refusal::of(&error)));
+                }
             }
             (Finish::Returned(Ok(_)), Start::Asked | Start::Spawned | Start::Started)
             | (Finish::Returned(Err(_)), Start::Started) => {}
@@ -1222,10 +1227,18 @@ impl Controller {
                 });
             }
         }
-        // An automatic compaction that did not work (failed, stopped, or never finished) is not tried again on its own until
-        // one has: the same request would fail at the end of every turn.
-        if doing == Doing::Compaction(By::Policy) && ended != Some(CoreStop::Compacted) {
-            self.here.auto = Auto::Stopped;
+        // The policy changes here and nowhere else, at a compaction run's end. One that worked, by hand or not, arms it.
+        // An automatic one the model answered unusably, or that was stopped, stops it: the same request would end the same
+        // way at every turn's end, so only `/compact` compacts until one has worked. One that got no answer, or had
+        // nothing to summarize yet, leaves it armed, and the person's own failing leaves it as it was.
+        match compaction {
+            Some((_, None)) => self.context = self.context.armed(),
+            Some((By::Policy, Some(Unworked::Unusable))) => self.context = self.context.stopped(),
+            Some(
+                (By::Policy, Some(Unworked::NotYet | Unworked::Unanswered))
+                | (By::Person, Some(Unworked::NotYet | Unworked::Unanswered | Unworked::Unusable)),
+            )
+            | None => {}
         }
         let own_end = matches!(shows, Shows::Run);
         match (leaving, shows) {
@@ -1887,14 +1900,13 @@ impl Controller {
     }
 
     /// Between turns, with nothing else out: a compaction starts on its own when the last request's prompt reached the share
-    /// the file names for the window, unless an automatic one has not worked since the last that did. The UI shows its turn
-    /// running, as for `/compact`. Never in a tool loop: the caller calls this only at a model turn's own end.
+    /// the file names for the window, unless the policy is off or stopped (`Context::due`). The UI shows its turn running, as
+    /// for `/compact`. Never in a tool loop: the caller calls this only at a model turn's own end.
     fn compact_when_due(&mut self) {
-        let due = self.here.auto == Auto::On
-            && self
-                .here
-                .prompt
-                .is_some_and(|prompt| self.context.due(prompt));
+        let due = self
+            .here
+            .prompt
+            .is_some_and(|prompt| self.context.due(prompt));
         let idle = matches!(
             &self.out,
             Out::Live(lanes) if matches!((&lanes.job, &lanes.hold), (Job::Idle, Hold::Nothing))

@@ -321,7 +321,7 @@ fn of_run(error: &RunError) -> Exit {
         | RunError::ApprovalTransport { .. }
         | RunError::Name(_)
         | RunError::NothingToCompact { .. }
-        | RunError::NotBetweenTurns { .. }
+        | RunError::LastTurnAlone { .. }
         | RunError::SummaryFailed { .. }
         | RunError::SummaryTooLong { .. }
         | RunError::SummaryCalled { .. }

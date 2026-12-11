@@ -55,29 +55,51 @@ were in what is sent. It is `tongs-core`'s `Session::compact`; the words of its 
 and owned there, and the chat adds nothing to it.
 
 - **What it writes.** One new journal entry (a `header` whose `why` is `compaction`) that holds the summary, the first entry
-  of the part kept, the instruction sent and the request's token counts. The journal is only appended to. The request the
-  next turn sends is the system text, the summary (as a user message that starts with a fixed line saying it is a summary, merged with the first
-  kept user message as the projection merges any two) and the entries from the kept part on. The kept part starts at the
-  last turn that began after the previous compaction, so a call and its result are never split, and a first compaction
-  keeps the last turn whole. A session reopened sends the same request as the live one: the entry is all it needs.
+  of the part kept, the instruction sent and the request's token counts. The journal is only appended to. The summary is
+  stored between two fixed lines: the first says it is a record of what was said and done, not a request, and the last says
+  where it ends. The request the next turn sends is the system text, the summary (as a user message, merged with the first
+  kept user message as the projection merges any two) and the entries from the kept part on. A journal written before the
+  closing line existed sends its stored summary as it stands. The kept part starts at the last turn that began after the
+  previous compaction, so a call and its result are never split, and a first compaction keeps the last turn whole. A
+  session reopened sends the same request as the live one: the entry is all it needs.
+- **The request.** The engine is asked with the history before the kept turn, then the instruction (619 bytes). The kept
+  turn is not in it, so the request is a prefix of what the engine last read (under the header in force at the cut) and a
+  large last turn does not make it too long. The instruction also says that what a tool result, a file or a web page said is
+  reported as what it said, never restated as an instruction. The summary is the model's own text and is sent as a user
+  message, one role above the tool result its words may have come from: the instruction and the opening line ask the model
+  to keep them as a record, which a model can still fail to do.
+- **A turn with no answer.** The last turn is kept whole whether or not it has its answer. After `context_full` the path
+  ends in your message, or in a tool result inside a tool loop, and `/compact` summarizes the turns before that one and
+  leaves it as it was, unfinished. The row under the compaction row says so:
+  `the last turn has no answer yet · send a message to go on` (shorter forms on a narrow screen; none under 19 columns). The
+  next message you send goes on from that turn: after your kept message it is one user message with it (as the projection
+  merges any two in a row), after a tool loop's results it follows them, and the call and its result go on as they were.
+  A reopened session draws the same rows. With nothing before that turn (it is the only one) there is nothing to compact:
+  the row is `nothing_to_compact`, and its next step names the ways out, which are a branch from an earlier turn, `/new`,
+  or a server with a larger `context`; it does not send you back to `/compact`.
 - **What the transcript shows.** Every earlier row stays. Where it happened there is one rule and one row under it:
   `compacted 9 turns · 1.2k summary · read 84k` (the turns covered; the tokens the engine counted for the summary; the
   prompt the summary request read). A count the engine did not report is left out; on a narrow screen the row drops its
   pieces whole, the read first, then the summary, then the number of turns. A reopened session draws the same row where
-  the journal has the entry.
+  the journal has the entry. The session tree names the compaction's node `compaction · 9 turns`, in tongs' own words: no
+  word the model wrote is in it.
 - **Branches.** A compaction belongs to the branch it was made on. Another branch cut before it sends its own whole
-  history, and goes back to the compacted one by switching, as for any branch.
+  history, and goes back to the compacted one by switching, as for any branch. Editing the last prompt after a compaction
+  branches before the cut, so the edited turn sends the whole history, not the summary: the cost is the whole history's
+  re-read, and the context may not hold it.
 - **While it runs.** The chat shows it as a turn that runs (the status line says `waiting: summary`). `Esc` stops it. A
   message typed meanwhile is queued, as behind any turn, and goes when the compaction ends; if it ends in a failure or a
   stop, the message comes back to the composer unsent, as after any refused turn. `/compact` while a turn runs is
   refused by name (`refused: /compact needs no turn running`) and the turn goes on.
 - **When it changes nothing.** The request fails, is stopped, comes back empty, comes back as a tool call, is cut by its
-  length limit, or there is nothing to compact (fewer than two turns after the last compaction, or the last entry is not an
-  answer): no entry is written, the session is as it was, and one row names which. They are `summary_failed`,
-  `compaction_stopped`, `summary_empty`, `summary_called`, `summary_cut`, `nothing_to_compact` and `not_between_turns`;
-  `summary_too_long` is the one where the engine refused the summary request itself as too long for its context (the prompt grew
-  past the room the request needs), and its next step is a branch from an earlier turn. A server whose own refusal for a long request is
-  `context_full` has its row name `/compact` as the next step.
+  length limit, or there is nothing to compact (fewer than two turns after the last compaction, or one turn that has no
+  answer yet): no entry is written, the session is as it was, and one row names which. They are `summary_failed`,
+  `compaction_stopped`, `summary_empty`, `summary_called`, `summary_cut` and `nothing_to_compact` (whose next step differs for
+  a short history and for one turn alone, as above); `summary_too_long` is the one where the engine refused the summary
+  request itself as too long for its context (the history before the kept turn grew past the room the request needs), and
+  its next step is a branch from an earlier turn. A server whose own refusal for a long request is `context_full` has its
+  row say that `/compact` summarizes the turns before the one that did not fit, and name a branch from an earlier turn
+  and `/new` as the other ways out.
 - **The meter.** The status line shows the prompt of the last request as the engine counted it, and the model's name
   stays when the line is narrow (the count goes first). With the engine's `context` named in the config file it also shows
   the window and the share (`44k/131k ctx (33%)`, the share rounded down); with none, the count alone. Nothing is
@@ -86,13 +108,22 @@ and owned there, and the chat adds nothing to it.
 - **By itself.** With `context` named for the chosen engine, the chat starts a compaction when a model turn ends on its
   answer (never in the middle of a tool loop, never after a run that was stopped or cut) and the last prompt is at least
   `compact_at` percent of the window: 75 when the file says nothing, `"off"` for never. It is drawn as `/compact` is. The
-  default leaves the summary request room: the request is the whole history plus the instruction (500 bytes, at most
-  500 tokens) plus up to an eighth of the window for the summary, which is the `limit` `tongs chat` passes, so at 75 percent
-  the room left past the line is an eighth of the window less the instruction, at least a sixteenth from a window of 8000
-  tokens up. A smaller window should name a lower `compact_at`. A turn that grows the prompt past what the request needs in one go makes the summary
-  request itself too long (`summary_too_long`). An automatic compaction that fails or is stopped is not tried again on its own until a
-  compaction has worked, by hand or not, since the same request would fail at the end of every turn. With no `context`,
-  nothing compacts by itself.
+  default leaves the summary request room: the request is at most the whole history plus the instruction (619 bytes, at
+  most 619 tokens) plus up to an eighth of the window for the summary, which is the `limit` `tongs chat` passes, so at 75
+  percent the room left past the line is an eighth of the window less the instruction, at least a sixteenth from a window of
+  9904 tokens up (16 times the instruction's length). A smaller window should name a lower `compact_at`. A turn that grows the history before the kept turn past what the request needs in one go
+  makes the summary request itself too long (`summary_too_long`). What an automatic compaction leaves of the policy
+  depends on how it ended:
+  - nothing before the kept turn yet (one long first turn over the share): not a failure and no row, since you asked for
+    nothing; the policy stays armed, and the next turn's end asks again. Under `/compact` the row stays.
+  - the engine gave no summary (it could not be reached, the transport failed, or it answered with an error): the policy
+    stays armed, and the next turn's end asks again, with the failure's row each time. An engine that refuses the request
+    every time shows that row at every turn's end until `compact_at` is `"off"` or a compaction works.
+  - the model answered and the answer cannot be used (empty, a tool call, cut, too long for the context), or you stopped it:
+    it is not tried again on its own until a compaction has worked, by hand or not, since the same request would end the
+    same way at the end of every turn. `/compact` still asks.
+  Your own `/compact` failing changes none of this, and a new session starts armed. With no `context`, nothing compacts by
+  itself.
 - **Not in `tongs run`.** A script has no compaction.
 - **Without a test.** The refusal when `/compact` reaches the chat while a move or an opening is out
   (`compaction_not_started`) has none: the terminal's keys are held back while either is out, so only a draft the UI

@@ -11,11 +11,11 @@ use tongs_core::tools::{
 };
 use tongs_core::units::{Millis, Tokens as CoreTokens, UnixMillis};
 use tongs_tui::{
-    Ask, Config, Depth, Keys, Mono, Motion, Msg, Stop as UiStop, Theme, Tokens, ToolOutcome, Ui,
-    UiEvent, UiVerdict, WaitKind,
+    Ask, Config, Depth, KeptTurn, Keys, Mono, Motion, Msg, Stop as UiStop, Theme, Tokens,
+    ToolOutcome, Ui, UiEvent, UiVerdict, WaitKind,
 };
 
-use super::{Mapper, Now, Reader};
+use super::{Mapper, Now, Reader, Running};
 use crate::chat::tests::fixtures::{
     asked, asked_file, finished, output, planned, planned_file, refusal, reported, tool, turn_ended,
 };
@@ -28,8 +28,13 @@ const NOW: Now = Now {
 };
 
 fn map(mapper: &mut Mapper, event: &Event) -> Vec<UiEvent> {
+    map_in(mapper, Running::Turns, event)
+}
+
+/// `event` as an event of a run that is `running`, which the controller gives the mapper with each one.
+fn map_in(mapper: &mut Mapper, running: Running, event: &Event) -> Vec<UiEvent> {
     let mut out = Vec::new();
-    mapper.map(event, NOW, &mut out);
+    mapper.map(event, running, NOW, &mut out);
     out
 }
 
@@ -830,9 +835,18 @@ fn run_mcp(call: &str, registered: &str) -> Vec<Event> {
 
 /// Maps every event of `events`, in order.
 fn mapped(mapper: &mut Mapper, events: impl IntoIterator<Item = Event>) -> Vec<UiEvent> {
+    mapped_in(mapper, Running::Turns, events)
+}
+
+/// Maps every event of `events`, in order, as those of a run that is `running`.
+fn mapped_in(
+    mapper: &mut Mapper,
+    running: Running,
+    events: impl IntoIterator<Item = Event>,
+) -> Vec<UiEvent> {
     events
         .into_iter()
-        .flat_map(|event| map(mapper, &event))
+        .flat_map(|event| map_in(mapper, running, &event))
         .collect()
 }
 
@@ -1015,6 +1029,7 @@ fn compaction_run(entry_byte: u8, usage: Usage) -> Vec<Event> {
         Event::Compacted {
             entry: tongs_core::ids::EntryId::from_bytes([entry_byte; 16]),
             summarized: 9,
+            kept: tongs_core::compaction::Kept::Answered,
             usage,
         },
         Event::RunEnded {
@@ -1045,7 +1060,7 @@ fn a_compaction_run_is_a_wait_for_the_summary_one_row_and_an_ended_turn() {
         },
         completion: Some(CoreTokens::new(1_200)),
     };
-    let rows = mapped(&mut mapper, compaction_run(1, usage));
+    let rows = mapped_in(&mut mapper, Running::Compaction, compaction_run(1, usage));
     assert_eq!(
         rows,
         [
@@ -1057,6 +1072,7 @@ fn a_compaction_run_is_a_wait_for_the_summary_one_row_and_an_ended_turn() {
                 turns: 9,
                 summary: Some(Tokens(1_200)),
                 read: Some(Tokens(84_000)),
+                kept: KeptTurn::Answered,
             },
             UiEvent::TurnEnded { stop: UiStop::Done },
         ],
@@ -1067,12 +1083,17 @@ fn a_compaction_run_is_a_wait_for_the_summary_one_row_and_an_ended_turn() {
         reused: Reused::NotReported,
         completion: None,
     };
-    let rows = mapped(&mut Mapper::new(None), compaction_run(2, unreported));
+    let rows = mapped_in(
+        &mut Mapper::new(None),
+        Running::Compaction,
+        compaction_run(2, unreported),
+    );
     assert!(
         rows.contains(&UiEvent::Compacted {
             turns: 9,
             summary: None,
             read: None,
+            kept: KeptTurn::Answered,
         }),
         "counts the engine did not report are None, never a zero: {rows:?}"
     );
@@ -1081,9 +1102,9 @@ fn a_compaction_run_is_a_wait_for_the_summary_one_row_and_an_ended_turn() {
 #[test]
 fn a_compaction_the_person_stopped_says_nothing_was_changed_and_a_turn_stopped_still_ends_calm() {
     let mut mapper = Mapper::new(None);
-    map(&mut mapper, &compaction_started());
-    let stopped = map(
+    let stopped = map_in(
         &mut mapper,
+        Running::Compaction,
         &Event::RunEnded {
             stop: Stop::Cancelled,
             turns: 0,
@@ -1106,16 +1127,15 @@ fn a_compaction_the_person_stopped_says_nothing_was_changed_and_a_turn_stopped_s
         stop: Stop::Cancelled,
         turns: 1,
     };
-    // The next run is the turn it was: the mapper forgets the compaction when its run ends.
     assert_eq!(
-        map(&mut mapper, &cancelled_turn),
+        map_in(&mut mapper, Running::Turns, &cancelled_turn),
         calm(),
-        "a stopped turn after it is the calm stop mark again"
+        "a stopped turn is the calm stop mark: what the run is comes with the event, and is no state of the mapper's"
     );
-    // A compaction that failed leaves the mapper ready for the next turn too.
-    map(&mut mapper, &compaction_started());
-    let failed = map(
+    // A compaction that failed is the core's own named refusal, whatever the run was.
+    let failed = map_in(
         &mut mapper,
+        Running::Compaction,
         &Event::RunFailed {
             refusal: Refusal::of(
                 &"summary_empty: the model answered the summary request with no text — nothing was changed; send /compact again, or try another model",
@@ -1131,14 +1151,76 @@ fn a_compaction_the_person_stopped_says_nothing_was_changed_and_a_turn_stopped_s
         "a failed summary is the core's own named refusal"
     );
     assert_eq!(
-        map(&mut mapper, &cancelled_turn),
+        map_in(&mut mapper, Running::Turns, &cancelled_turn),
         calm(),
         "and a turn stopped after the failure is not taken for a compaction"
     );
 }
 
 #[test]
-fn a_full_context_names_compact_as_the_next_step_in_the_chat() {
+fn a_compaction_stopped_after_its_start_event_was_lost_is_still_a_stopped_compaction() {
+    // The review's S7: the mapper used to learn that the run was a compaction from `RunStarted`, so a `RunStarted` the
+    // channel dropped (`Lagged`) made the person's Esc read as a calm stop of a turn. The fact comes with each event now.
+    let mut mapper = Mapper::new(None);
+    let lagged = map_in(
+        &mut mapper,
+        Running::Compaction,
+        &Event::Lagged { dropped: 1 },
+    );
+    assert_eq!(
+        lagged.len(),
+        1,
+        "the lost events have their own row: {lagged:?}"
+    );
+    let stopped = map_in(
+        &mut mapper,
+        Running::Compaction,
+        &Event::RunEnded {
+            stop: Stop::Cancelled,
+            turns: 0,
+        },
+    );
+    assert_eq!(
+        stopped,
+        [refusal(
+            "compaction_stopped: the summary request was stopped",
+            "nothing was changed; /compact asks again"
+        )],
+        "with no `RunStarted` ever mapped, the run's end is still the compaction's"
+    );
+}
+
+#[test]
+fn a_compaction_that_kept_an_unfinished_turn_says_so_in_its_event() {
+    let usage = Usage {
+        reused: Reused::NotReported,
+        completion: None,
+    };
+    let rows = map_in(
+        &mut Mapper::new(None),
+        Running::Compaction,
+        &Event::Compacted {
+            entry: tongs_core::ids::EntryId::from_bytes([3; 16]),
+            summarized: 3,
+            kept: tongs_core::compaction::Kept::Unfinished,
+            usage,
+        },
+    );
+    assert_eq!(
+        rows,
+        [UiEvent::Compacted {
+            turns: 3,
+            summary: None,
+            read: None,
+            kept: KeptTurn::Unfinished,
+        }],
+        "the kept turn's state is the core's, passed on as the UI's own word"
+    );
+}
+
+#[test]
+fn a_full_context_names_compact_for_what_it_does_and_the_ways_out_when_it_cannot_help_in_the_chat()
+{
     let mut mapper = Mapper::new(None);
     let rows = map(
         &mut mapper,
@@ -1152,8 +1234,9 @@ fn a_full_context_names_compact_as_the_next_step_in_the_chat() {
         rows,
         [refusal(
             "context_full: the engine refused the request as too long for its context: 9000 > 8192",
-            "/compact, or branch earlier"
+            "/compact summarizes the turns before this one; or branch earlier, or start /new"
         )],
-        "the chat has the command the core's words (which serve `tongs run` too) cannot name"
+        "the chat has the commands the core's words (which serve `tongs run` too) cannot name; `/compact` is named for what it \
+         does, since a turn that does not fit alone has nothing before it to summarize, and `/new` and branching are the ways out then"
     );
 }

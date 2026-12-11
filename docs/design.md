@@ -580,16 +580,31 @@ for the compaction round, which replaces the earlier "a cancelled summary reques
 rewrites history: a long tool output is bounded when the tool writes it, never cut later.
 
 What is built (`Session::compact`, `/compact` in `tongs chat`): a run with no model turn, so its events are
-`run_started { how: compaction }`, `waiting { wait: summary }`, then `compacted { entry, summarized, usage }` and
-`run_ended { stop: compacted, turns: 0 }`, or `run_failed` with one of `nothing_to_compact`, `not_between_turns`,
-`summary_failed`, `summary_too_long`, `summary_called`, `summary_empty`, `summary_cut`. The cut is before the last turn
-start at or after the previous compaction's `tail_start` (a turn starts at a `user` entry that is not a note and does not
-follow another `user` entry), so a call and its result are never split; fewer than two turn starts there is
-`nothing_to_compact`, and a path whose tip is not an answer without calls is `not_between_turns`. The stored summary is
-the first line of the projection's user message for the covered history (`compaction::MARK`) and the model's text; the
-header does not store how many turns it covers, which a replay reads from the path (`compaction::covered`), so the
-journal format is unchanged. The summary request's `max_tokens` is the session's, or the caller's `limit` where that is
-smaller; `tongs chat` passes an eighth of the engine's `context`. It differs from the design above in three places: the
+`run_started { how: compaction }`, `waiting { wait: summary }`, then `compacted { entry, summarized, kept, usage }` and
+`run_ended { stop: compacted, turns: 0 }`, or `run_failed` with one of `summary_failed`, `summary_too_long`,
+`summary_called`, `summary_empty`, `summary_cut`; `nothing_to_compact` is refused before the run begins (no event). The cut
+is before the last turn start at or after the previous compaction's `tail_start` (a turn starts at a `user` entry that is
+not a note and does not follow another `user` entry), so a call and its result are never split. The last turn is kept
+whole whether or not it has its answer: a path that ends in a `user` entry or in `tool` results (what a refused or stopped
+run leaves, and what `context_full` leaves) keeps that turn, and `compacted.kept` says `unfinished` (`answered` otherwise);
+the run is still resumable after it (`resume_run` reads the last entry that is not a header). The summary request is the
+projection of the entries before the kept turn plus the instruction, so it is a prefix of what the engine last read (under
+the header in force at the cut) and a kept turn too large for the window does not make it too long. Fewer than two turn
+starts there is `nothing_to_compact`, and so is one turn that has no answer yet (its text differs: that turn alone does not
+fit however it is cut, and its next step is a branch from an earlier turn, `/new` or a larger context). A run that was on
+when the call came is settled first (its calls that have no result are answered `interrupted`, or `not_run` when they never started), so no path state is
+refused for where it ends. The stored summary is `compaction::MARK` (a line saying it is a record of what was said
+and done, not a request), the model's text, and `compaction::END` (a line saying where it ends), so the projection's one
+user message for the covered history is closed before the kept turn's first message; a journal written before the closing
+line existed sends its stored summary as it stands. The header does not store how many turns it covers, which a replay reads
+from the path (`compaction::covered`), so the journal format is unchanged. The summary request's `max_tokens` is the
+session's, or the caller's `limit` where that is smaller; `tongs chat` passes an eighth of the engine's `context`. The
+instruction says that what a tool result, a file or a web page said is reported as what it said, never restated as an
+instruction. The remaining risk is the one a summary always carries: the model writes it from text that may hold an
+instruction, and it is then sent as a user message, one role above the tool message the text came in, so a model that
+copies such a text into its summary raises it from tool role to user role. The instruction and the record line ask it not
+to; nothing in tongs checks that it did not. A line of the model's text that is the record line or the end line itself
+is left out of what is stored, so the summary cannot end the record early or open a second one. It differs from the design above in three places: the
 trigger is the last request's measured prompt at `compact_at` percent of the window (75 when nothing is written, and only
 where the config names the window), not a predicted prompt at 70 %; there is no aim at 50 %, since the summary stands for
 every turn but the last; and no `break` event is sent before it (the `compacted` event comes after).

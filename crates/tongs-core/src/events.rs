@@ -49,6 +49,7 @@ mod stream;
 
 use std::sync::Arc;
 
+use crate::compaction::Kept;
 use crate::engine::{CallId, EngineId, ServerError, ToolName};
 use crate::entry::{Ended, ErrorName, HeadName};
 use crate::ids::EntryId;
@@ -204,7 +205,11 @@ pub enum Event {
         entry: EntryId,
         /// The turns the summary covers.
         summarized: u32,
-        /// The summary request's counts, as the response reported them: its prompt is the size of the history it read.
+        /// What the turn kept after the summary is: one that ended on its answer, or the unfinished turn a refused,
+        /// stopped or cut run left, which the compaction leaves as it was.
+        kept: Kept,
+        /// The summary request's counts, as the response reported them: its prompt is the size of the history it read
+        /// (the turns before the kept one: the kept turn is not in the request).
         usage: Usage,
     },
     /// The run ended by its own rule or by its token.

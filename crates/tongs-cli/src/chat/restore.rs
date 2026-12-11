@@ -322,14 +322,18 @@ impl Player<'_> {
                 // The whole path to the header, not the part being replayed: a switch replays only what parts from the old
                 // path, and the covered turns start at the last compaction before this one.
                 if let Why::Compaction(compaction) = &header.why
-                    && let Some(turns) = self
+                    && let Some(covered) = self
                         .tree
                         .path_to(entry.id)
                         .and_then(|full| compaction::covered(&full, full.len().checked_sub(1)?))
                 {
                     self.at(at);
                     self.close(Stop::Done);
-                    self.event(compacted_event(turns, &compaction.usage));
+                    self.event(compacted_event(
+                        covered.turns,
+                        covered.kept,
+                        &compaction.usage,
+                    ));
                 }
             }
             EntryBody::Head(_)

@@ -89,10 +89,12 @@ $ tongs chat --endpoint http://127.0.0.1:8080
 
 - **Compaction and the context meter.** The status line shows the prompt the server counted for the last request
   (`44k ctx`; with the engine's `context` named in the config file, `44k/131k ctx (33%)`). `/compact` asks the engine
-  for a summary of the earlier turns and keeps the last turn whole: one new journal entry holds the summary, the
-  transcript keeps every row, and the next request is the system text, the summary and the turns after it. It
+  for a summary of the earlier turns and keeps the last turn whole, answered or not: one new journal entry holds the
+  summary, the transcript keeps every row, and the next request is the system text, the summary and the turns after it.
+  After the server refused a request as too long (`context_full`) it summarizes the turns before the one that did not
+  fit and leaves that one unfinished; a row says so, and the next message goes on from it. It
   changes nothing when the summary cannot be had (the engine failed, the answer was empty, a tool call or cut short, or
-  you pressed `Esc`): a row says which. With `context` named, the chat also compacts by itself between turns once the
+  you pressed `Esc`), or when nothing stands before the last turn: a row says which. With `context` named, the chat also compacts by itself between turns once the
   prompt is at `compact_at` percent of the window (75 when the file says nothing); see "The config file" below.
   Details are in `docs/commands.md`.
 - **MCP tools.** The servers under `mcpServers` in your config file start with the chat, and the model can call the

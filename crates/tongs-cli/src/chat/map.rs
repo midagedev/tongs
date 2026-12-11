@@ -24,24 +24,26 @@
 //! | `ApprovalRequested` | `ApprovalRequested`: the command and its folder; for `write` and `edit`, the file's diff (or why there is none); else what the effects would do; what "always" covers |
 //! | `CallStarted` | `ToolStarted` |
 //! | `CallFinished` | `ToolFinished` with the outcome and the measured time; a call that never started gets its row first |
-//! | `Compacted` | `Compacted`: the turns summarized, the summary's tokens and the prompt it read, each absent when the engine reported none |
-//! | `RunEnded` | `TurnEnded`: done (a compaction is done too), cancelled, or cut (the length or the turn limit); a refusal row for the slip and repeat limits |
+//! | `Compacted` | `Compacted`: the turns summarized, the summary's tokens and the prompt it read, each absent when the engine reported none, and whether the kept turn has its answer |
+//! | `RunEnded` | `TurnEnded`: done (a compaction is done too), cancelled, or cut (the length or the turn limit); a refusal row for the slip and repeat limits; a compaction the person stopped is the row that says nothing was changed |
 //! | `RunFailed`, `Lagged` | a refusal row naming the error (after `Lagged` the run goes on; the controller shows its turn again) |
-//! | `RunStarted` | nothing seen, but a compaction's: its run's stop is the person's of the summary request, a refusal row that says nothing was changed |
+//! | `RunStarted` | nothing seen: that the run is a compaction is the controller's fact ([`Running`], from its `Doing`), given with each event, so an event lost to `Lagged` cannot lose it |
 //! | `CallStart`, `CallArgs`, `CallPlanned`, `Slip`, `RepeatBlocked`, `JournalRepaired`, `Branched`, `HeadSwitched` | nothing seen: each is shown by the event that follows it, by the restored transcript, or by the tree read after a move |
 
-use std::mem;
 use std::path::Path;
 
+use tongs_core::compaction::Kept;
 use tongs_core::engine::{CallId, ServerError};
-use tongs_core::events::{CallOutcome, Event, Refusal, RunStart, TurnEnd, Wait};
+use tongs_core::events::{CallOutcome, Event, Refusal, TurnEnd, Wait};
 use tongs_core::mcp::{ShowingArguments, ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop as CoreStop;
 use tongs_core::tools::{AlwaysKey, ApprovalRequest, Effect, KeyPart};
 use tongs_core::units::Millis;
 use tongs_core::workfolder::WorkPath;
-use tongs_tui::{Ask, Mono, MoveKind, Stop, Tokens, ToolOutcome, UiEvent, UiVerdict, WaitKind};
+use tongs_tui::{
+    Ask, KeptTurn, Mono, MoveKind, Stop, Tokens, ToolOutcome, UiEvent, UiVerdict, WaitKind,
+};
 
 use super::change::{self, Change, NoDiff};
 
@@ -93,31 +95,20 @@ struct Streaming {
     arguments: ShowingArguments,
 }
 
-/// What the run whose events are being mapped is, as its `RunStarted` said.
+/// What the run whose events are being mapped is. The controller holds the fact (what it asked the runtime to start,
+/// `Doing`) and gives it with each event: the mapper keeps no copy to be set by an event, which a lagged channel can lose.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Running {
-    /// Model turns: a prompt, or the last request sent again.
+pub(crate) enum Running {
+    /// Model turns: a prompt, or the last request sent again; also when no run is on.
     #[default]
     Turns,
     /// The compaction of the conversation: no model turn runs, so a stop is the person's of the summary request.
     Compaction,
 }
 
-impl Running {
-    /// What a run that started as `how` is.
-    const fn of(how: RunStart) -> Self {
-        match how {
-            RunStart::Compaction => Self::Compaction,
-            RunStart::Prompt | RunStart::Resume => Self::Turns,
-        }
-    }
-}
-
 /// The mapping and the little it remembers.
 #[derive(Debug)]
 pub(crate) struct Mapper {
-    /// What the run on is.
-    running: Running,
     /// The calls planned and not yet finished, in order.
     calls: Vec<Call>,
     /// The MCP calls of the answer being streamed, with their arguments so far (a built-in tool's row shows no arguments,
@@ -141,7 +132,6 @@ impl Mapper {
     /// [`Mapper::new`] whose file tools' cards read a file with `read`.
     pub(crate) const fn reading(home: Option<String>, read: Reader) -> Self {
         Self {
-            running: Running::Turns,
             calls: Vec::new(),
             streaming: Vec::new(),
             next: 0,
@@ -156,10 +146,25 @@ impl Mapper {
     }
 
     /// The row a run's end is: a compaction the person stopped says so, any other end is as the stop says.
-    fn run_ended(&mut self, stop: CoreStop, turns: u32) -> UiEvent {
-        match (mem::take(&mut self.running), stop) {
+    fn run_ended(running: Running, stop: CoreStop, turns: u32) -> UiEvent {
+        match (running, stop) {
             (Running::Compaction, CoreStop::Cancelled) => compaction_stopped(),
             (Running::Turns | Running::Compaction, _) => run_end(stop, turns),
+        }
+    }
+
+    /// The call `id` has finished: its open entry leaves the table (one that never started, a call no event planned, is
+    /// made now).
+    fn close_call(&mut self, id: &CallId, tool: &str) -> Call {
+        match self.calls.iter().rposition(|call| &call.core == id) {
+            Some(at) => self.calls.remove(at),
+            None => Call {
+                core: id.clone(),
+                ui: self.fresh(),
+                tool: tool.to_owned(),
+                detail: None,
+                started: false,
+            },
         }
     }
 
@@ -169,8 +174,52 @@ impl Mapper {
         self.next
     }
 
-    /// Appends the UI events `event` means to `out`.
-    pub(crate) fn map(&mut self, event: &Event, now: Now, out: &mut Vec<UiEvent>) {
+    /// The person is asked about `call`: its card, and the size of the change on the row of the call it belongs to.
+    fn approval_requested(
+        &mut self,
+        call: &CallId,
+        request: &ApprovalRequest,
+        out: &mut Vec<UiEvent>,
+    ) {
+        let preview = preview(request, self.read);
+        let id = match self.calls.iter_mut().rev().find(|open| &open.core == call) {
+            Some(open) => {
+                // The row says how big the change it runs is: `edit src/lib.rs +4 −1`.
+                if let Some((_, Ok(change))) = &preview
+                    && let Some(detail) = open.detail.as_mut()
+                    && !change.size().is_empty()
+                {
+                    detail.push(' ');
+                    detail.push_str(&change.size());
+                }
+                open.ui
+            }
+            // A request for a call no `CallPlanned` named: shown from the request itself.
+            None => self.fresh(),
+        };
+        out.push(approval(id, request, preview, self.home.as_deref()));
+    }
+
+    /// The planned call `call` has started: its row. A start no plan named shows nothing.
+    fn call_started(&mut self, call: &CallId, out: &mut Vec<UiEvent>) {
+        if let Some(call) = self.calls.iter_mut().rev().find(|open| &open.core == call) {
+            call.started = true;
+            out.push(UiEvent::ToolStarted {
+                id: call.ui,
+                name: call.tool.clone(),
+                command: call.detail.clone(),
+            });
+        }
+    }
+
+    /// Appends the UI events `event` means to `out`; `running` is what the run it belongs to is.
+    pub(crate) fn map(
+        &mut self,
+        event: &Event,
+        running: Running,
+        now: Now,
+        out: &mut Vec<UiEvent>,
+    ) {
         match event {
             Event::TurnStarted { .. } => {
                 self.streaming.clear();
@@ -221,76 +270,41 @@ impl Mapper {
                 tool,
                 effects,
             } => self.plan(call, tool.as_str(), effects),
-            Event::ApprovalRequested { call, request } => {
-                let preview = preview(request, self.read);
-                let id = match self.calls.iter_mut().rev().find(|open| &open.core == call) {
-                    Some(open) => {
-                        // The row says how big the change it runs is: `edit src/lib.rs +4 −1`.
-                        if let Some((_, Ok(change))) = &preview
-                            && let Some(detail) = open.detail.as_mut()
-                            && !change.size().is_empty()
-                        {
-                            detail.push(' ');
-                            detail.push_str(&change.size());
-                        }
-                        open.ui
-                    }
-                    // A request for a call no `CallPlanned` named: shown from the request itself.
-                    None => self.fresh(),
-                };
-                out.push(approval(id, request, preview, self.home.as_deref()));
-            }
-            Event::CallStarted { call, .. } => {
-                if let Some(call) = self.calls.iter_mut().rev().find(|open| &open.core == call) {
-                    call.started = true;
-                    out.push(UiEvent::ToolStarted {
-                        id: call.ui,
-                        name: call.tool.clone(),
-                        command: call.detail.clone(),
-                    });
-                }
-            }
+            Event::ApprovalRequested { call, request } => self.approval_requested(call, request, out),
+            Event::CallStarted { call, .. } => self.call_started(call, out),
             Event::CallFinished {
                 call: id,
                 tool,
                 outcome,
                 ..
             } => {
-                let position = self.calls.iter().rposition(|call| &call.core == id);
-                let call = match position {
-                    Some(at) => self.calls.remove(at),
-                    None => Call {
-                        core: id.clone(),
-                        ui: self.fresh(),
-                        tool: tool.as_str().to_owned(),
-                        detail: None,
-                        started: false,
-                    },
-                };
+                let call = self.close_call(id, tool.as_str());
                 finished(&call, outcome, out);
             }
             Event::Compacted {
-                summarized, usage, ..
-            } => out.push(compacted_event(*summarized, usage)),
+                summarized,
+                kept,
+                usage,
+                ..
+            } => out.push(compacted_event(*summarized, *kept, usage)),
             Event::RunEnded { stop, turns } => {
                 self.calls.clear();
                 self.streaming.clear();
-                out.push(self.run_ended(*stop, *turns));
+                out.push(Self::run_ended(running, *stop, *turns));
             }
             Event::RunFailed { refusal } => {
                 self.calls.clear();
                 self.streaming.clear();
-                self.running = Running::Turns;
                 out.push(refusal_of(refusal));
             }
-            Event::RunStarted { how, .. } => self.running = Running::of(*how),
             Event::Lagged { dropped } => out.push(UiEvent::Refusal {
                 reason: format!("lagged: {dropped} events came faster than the screen and were not shown"),
                 next_step: "the journal holds every entry: reopen the session with --session ID to read it whole"
                     .to_owned(),
             }),
             // A branch or a switch changes the tree, which the mapper does not hold.
-            Event::Slip { .. }
+            Event::RunStarted { .. }
+            | Event::Slip { .. }
             | Event::RepeatBlocked { .. }
             | Event::JournalRepaired { .. }
             | Event::Branched { .. }
@@ -499,11 +513,16 @@ pub(crate) fn usage_event(usage: &Usage, verdict: &Verdict) -> UiEvent {
 }
 
 /// The compaction rule's facts from the summary request's counts: the turns it covers, the summary's tokens as the engine
-/// counted the answer, and the prompt it read. A count the engine did not report is `None`, never a zero. The one
-/// owner of the words, for the live event and for a journal's compaction header alike.
-pub(crate) fn compacted_event(turns: u32, usage: &Usage) -> UiEvent {
+/// counted the answer, the prompt it read, and whether the turn it kept has its answer. A count the engine did not
+/// report is `None`, never a zero. The one owner of the words, for the live event and for a journal's compaction header
+/// alike.
+pub(crate) fn compacted_event(turns: u32, kept: Kept, usage: &Usage) -> UiEvent {
     UiEvent::Compacted {
         turns,
+        kept: match kept {
+            Kept::Answered => KeptTurn::Answered,
+            Kept::Unfinished => KeptTurn::Unfinished,
+        },
         summary: usage.completion.map(|tokens| Tokens(tokens.get())),
         read: match usage.reused {
             Reused::Reported { prompt, .. } => Some(Tokens(prompt.get())),
@@ -547,8 +566,10 @@ pub(crate) fn refusal_of(refusal: &Refusal) -> UiEvent {
             None => refusal.what().to_owned(),
         },
         next_step: match (refusal.name(), refusal.next_step()) {
-            // The chat has `/compact`, which the core's words (they serve `tongs run` too) do not name.
-            (Some(CONTEXT_FULL), _) => "/compact, or branch earlier".to_owned(),
+            // The chat has `/compact` and `/new`, which the core's words (they serve `tongs run` too) do not name. `/compact`
+            // summarizes the turns before the last one (design §8), so it is named for what it does: with no turn before it
+            // (this one alone does not fit) it says so, and the ways out are the others.
+            (Some(CONTEXT_FULL), _) => CONTEXT_FULL_NEXT.to_owned(),
             (_, Some(next)) => next.to_owned(),
             (_, None) => "the journal holds what happened".to_owned(),
         },
@@ -557,6 +578,11 @@ pub(crate) fn refusal_of(refusal: &Refusal) -> UiEvent {
 
 /// The name of the core's refusal of a request longer than the engine's context.
 const CONTEXT_FULL: &str = "context_full";
+
+/// What the chat says to do about it: `/compact` for what it does, not as the one way out, since a turn that does not fit
+/// alone has nothing before it to summarize.
+const CONTEXT_FULL_NEXT: &str =
+    "/compact summarizes the turns before this one; or branch earlier, or start /new";
 
 /// The milliseconds the UI shows for a measured time.
 const fn ms(took: Millis) -> u64 {

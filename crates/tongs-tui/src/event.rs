@@ -390,6 +390,17 @@ pub enum Edited {
     },
 }
 
+/// What the turn a compaction kept stands at: the last turn is kept whole, whether or not it has its answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeptTurn {
+    /// It ends in the model's answer: the conversation waits for the next message.
+    Answered,
+    /// It has no answer yet (the engine refused its request as too long, or the run was stopped): the next message goes
+    /// on from it.
+    Unfinished,
+}
+
 /// One thing the core tells the UI.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -542,8 +553,8 @@ pub enum UiEvent {
     /// the status line shows no context and no warmth, where it showed those of a path that is no longer on screen.
     ContextUnknown,
     /// The conversation was compacted (`/compact`, or the automatic one): the turns before the kept one now stand as a
-    /// summary. The transcript keeps every row it had and draws one rule here. What the status line said of the context
-    /// described the history before, so it goes until the next request reports.
+    /// summary. The transcript keeps every row it had and draws one rule here. The status line is the host's to clear
+    /// (it sends [`UiEvent::ContextUnknown`], the one way the figures of a history that is no longer sent go).
     Compacted {
         /// The turns the summary covers.
         turns: u32,
@@ -551,6 +562,8 @@ pub enum UiEvent {
         summary: Option<Tokens>,
         /// The prompt the summary request read, as the engine counted it; `None` when it reported none.
         read: Option<Tokens>,
+        /// Whether the turn the compaction kept has its answer.
+        kept: KeptTurn,
     },
     /// The conversation forked from an earlier turn.
     Forked {

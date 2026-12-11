@@ -18,7 +18,7 @@ use super::timer::Timer;
 use super::tools::SessionTools;
 use super::turn::{self, Ctx};
 use crate::clock::Clock;
-use crate::compaction;
+use crate::compaction::{self, NoCut};
 use crate::engine::{CancellationToken, Engine, EngineId};
 use crate::entry::{Entry, EntryBody, HeadEntry, HeadName, HeaderEntry, Kind};
 use crate::events::{Channel, Event, EventStream, Refusal, RunStart};
@@ -374,7 +374,9 @@ impl Session {
     }
 
     /// Runs on from the active path's end, which must be a `user` or `tool` entry (the path a cancelled, cut or
-    /// failed run left): its request is sent again.
+    /// failed run left): its request is sent again. A `header` after it does not change that: a header adds no message,
+    /// so the compaction of a turn left unfinished (design §8) leaves it resumable, and the request sent is the summary
+    /// and the kept turn.
     ///
     /// # Errors
     ///
@@ -392,13 +394,17 @@ impl Session {
     /// text, the summary and the entries from the kept turn on, and the journal keeps every earlier entry. `limit` bounds
     /// the summary's `max_tokens` when set (the smaller of it and the session's own).
     ///
-    /// The kept turn is the last one, whole ([`crate::compaction::cut`]), so no call is parted from its result. The
-    /// request is a run of no model turn: [`Event::RunStarted`] with [`RunStart::Compaction`], a
+    /// The kept turn is the last one, whole ([`crate::compaction::cut`]), so no call is parted from its result. It is kept
+    /// as it stands: a turn that has no answer yet (the path ends in the person's message or in a tool result, as a run
+    /// the engine refused as too long leaves it) is the kept turn, and stays unfinished ([`crate::compaction::Kept`]);
+    /// the summary covers the turns before it, and its request holds those and the instruction, not the kept turn
+    /// ([`crate::compaction::Cut::request`]). After it the path ends in the compaction header, and the next prompt
+    /// goes on from there. The request is a run of no model turn: [`Event::RunStarted`] with [`RunStart::Compaction`], a
     /// [`crate::events::Wait::Summary`], [`Event::Compacted`], then [`Event::RunEnded`] with [`super::Stop::Compacted`].
     ///
     /// # Errors
     ///
-    /// [`RunError::Busy`] while another run is on; [`RunError::NothingToCompact`] and [`RunError::NotBetweenTurns`]
+    /// [`RunError::Busy`] while another run is on; [`RunError::NothingToCompact`] and [`RunError::LastTurnAlone`]
     /// before anything is sent; [`RunError::SummaryFailed`], [`RunError::SummaryTooLong`],
     /// [`RunError::SummaryCalled`], [`RunError::SummaryEmpty`] and [`RunError::SummaryCut`] when the summary request
     /// gives no summary (nothing is written); [`RunError::Journal`] when the journal fails.
@@ -421,19 +427,11 @@ impl Session {
             .map_err(|Busy| RunError::Busy { session })?;
         let seats = self.inner.seats.as_ref();
         self.settle_interrupted(&mut state).await?;
-        let path = state.projection.path();
-        let Some(cut) = compaction::cut(path) else {
-            return Err(RunError::NothingToCompact { session });
+        let cut = match compaction::cut(state.projection.path()) {
+            Ok(cut) => cut,
+            Err(NoCut::Short) => return Err(RunError::NothingToCompact { session }),
+            Err(NoCut::AloneUnfinished) => return Err(RunError::LastTurnAlone { session }),
         };
-        // The compaction header goes where a prompt would: after an answer that made no call, which ended its turn.
-        if let Some(last) = path.last()
-            && !matches!(&last.body, EntryBody::Assistant(answer) if answer.answer.calls.is_empty())
-        {
-            return Err(RunError::NotBetweenTurns {
-                session,
-                last: last.kind(),
-            });
-        }
         self.inner.events.send(Event::RunStarted {
             how: RunStart::Compaction,
             engine: state.engine.id().clone(),
@@ -689,13 +687,20 @@ impl Session {
         self.settle_interrupted(&mut state).await?;
         if how == RunStart::Resume {
             // A projection's path holds at least its root header; an empty one fails to project, as here.
-            let last = state
-                .projection
-                .path()
+            let path = state.projection.path();
+            let last = path
                 .last()
                 .map(|entry| entry.kind())
                 .ok_or(JournalError::Path(ProjectionError::NoHeader))?;
-            if !last.can_resume() {
+            // What the next request ends with decides, and a header adds no message to it: the last entry that is not a
+            // header. A path of headers alone ends in the last one, which cannot be resumed.
+            let sends = path
+                .iter()
+                .rev()
+                .map(|entry| entry.kind())
+                .find(|kind| *kind != Kind::Header)
+                .unwrap_or(last);
+            if !sends.can_resume() {
                 return Err(RunError::NothingToResume { session, last });
             }
         }

@@ -459,7 +459,8 @@ fn no_refusal_quotes_a_value_of_the_file() {
 
 #[test]
 fn an_engine_names_its_context_window_and_when_to_compact() {
-    use crate::config::CompactAt;
+    use crate::config::{CompactAt, Percent};
+    let share = |percent| CompactAt::Percent(Percent::new(percent).expect("a share"));
     let engine = |text: &str, name: &str| {
         parse(text)
             .unwrap_or_else(|error| panic!("{error}"))
@@ -474,7 +475,7 @@ fn an_engine_names_its_context_window_and_when_to_compact() {
     );
     assert_eq!(
         (both.context, both.compact_at),
-        (Some(131_072), Some(CompactAt::Percent(60))),
+        (Some(131_072), Some(share(60))),
         "both keys, as written"
     );
     let window = engine(r#"{"engines": {"a": {"context": 8192}}}"#, "a");
@@ -495,7 +496,7 @@ fn an_engine_names_its_context_window_and_when_to_compact() {
     );
     assert_eq!(
         (ends.context, ends.compact_at),
-        (Some(1_000_000_000), Some(CompactAt::Percent(99))),
+        (Some(1_000_000_000), Some(share(99))),
         "the largest window and share"
     );
     let low = engine(
@@ -504,12 +505,12 @@ fn an_engine_names_its_context_window_and_when_to_compact() {
     );
     assert_eq!(
         (low.context, low.compact_at),
-        (Some(1), Some(CompactAt::Percent(1))),
+        (Some(1), Some(share(1))),
         "the smallest"
     );
     assert_eq!(
         CompactAt::default(),
-        CompactAt::Percent(75),
+        share(75),
         "the default share, derived in `chat::context`"
     );
 }

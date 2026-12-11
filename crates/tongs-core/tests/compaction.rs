@@ -1,15 +1,19 @@
 #![cfg(test)]
 //! Where a compaction cuts (design §8), over generated histories: turns with rounds of calls, user runs that merge,
-//! notes between turns, headers that are not compactions, a turn left unfinished, and compactions made by the cut
-//! itself (so later cuts count from a floor).
+//! notes between turns, headers that are not compactions, turns left unfinished (in the middle, and at the end, where
+//! the path stops in the person's message or in a tool result, as a run the engine refused as too long leaves it), and
+//! compactions made by the cut itself (so later cuts count from a floor).
 //!
 //! Each history is checked against rules written here independently of the code under test:
 //!
 //! - the cut falls before the last turn start at or after the floor, and not at all when fewer than two start there;
+//! - the kept turn is unfinished when the last entry that is not a header is not an answer without calls;
 //! - no call is parted from its result by the cut (the pair-not-split rule);
 //! - the history with the compaction header projects, sends the summary and what is at or after the cut and nothing
 //!   before it, and cuts nothing more right after;
-//! - the turns a header covers are the ones the cut counted.
+//! - the summary request holds what the projection sends before the kept turn and the instruction, and no entry at or
+//!   after the cut; its messages are a prefix of the messages of the request the whole path sends;
+//! - the turns a header covers are the ones the cut counted, and it says whether the kept turn had its answer.
 
 mod common;
 
@@ -17,7 +21,7 @@ use std::sync::Arc;
 
 use common::{PathBuilder, assistant, header, tool, user};
 use proptest::prelude::*;
-use tongs_core::compaction::{covered, cut, marked};
+use tongs_core::compaction::{Covered, END, INSTRUCTION, Kept, NoCut, covered, cut, marked};
 use tongs_core::engine::ModelName;
 use tongs_core::entry::{
     Compaction, Entry, EntryBody, Folder, HeaderEntry, Kind, Origin, UserEntry, Why,
@@ -43,6 +47,25 @@ enum Part {
     Break,
     /// A compaction made by the cut, when it finds one.
     Compact,
+}
+
+/// A history: parts, and half the time an unfinished turn at the end (the person's message alone when it has no rounds,
+/// else a tool result last), which is the path a refused or stopped run leaves.
+fn history() -> impl Strategy<Value = Vec<Part>> {
+    (
+        prop::collection::vec(part(), 0..14),
+        prop::option::of((prop::collection::vec(1..3usize, 0..3), any::<bool>())),
+    )
+        .prop_map(|(mut parts, tail)| {
+            if let Some((rounds, merged)) = tail {
+                parts.push(Part::Turn {
+                    rounds,
+                    finished: false,
+                    merged,
+                });
+            }
+            parts
+        })
 }
 
 fn part() -> impl Strategy<Value = Part> {
@@ -149,7 +172,7 @@ fn build(parts: &[Part]) -> (Vec<Arc<Entry>>, PathBuilder) {
                 path.push(Arc::new(p.path(header_why(&system, Why::System))));
             }
             Part::Compact => {
-                if let Some(found) = cut(&path) {
+                if let Ok(found) = cut(&path) {
                     let body = compaction(&path, n, found.tail_start);
                     path.push(Arc::new(p.path(body)));
                 }
@@ -200,6 +223,23 @@ fn starts(path: &[Arc<Entry>], from: usize) -> Vec<usize> {
             | EntryBody::Policy(_) => false,
         })
         .collect()
+}
+
+/// What the last turn is, by the rule written out: the last entry that is not a header, an answer without calls ending
+/// it. `None` for a path of headers alone.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "a test names the one kind that ends a turn and passes over the rest"
+)]
+fn kept_by_rule(path: &[Arc<Entry>]) -> Option<Kept> {
+    let last = path
+        .iter()
+        .rev()
+        .find(|entry| entry.kind() != Kind::Header)?;
+    Some(match &last.body {
+        EntryBody::Assistant(a) if a.answer.calls.is_empty() => Kept::Answered,
+        _ => Kept::Unfinished,
+    })
 }
 
 fn fields() -> RequestFields {
@@ -254,20 +294,31 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
-    fn the_cut_falls_before_the_last_turn_at_or_after_the_floor(parts in prop::collection::vec(part(), 0..14)) {
+    fn the_cut_falls_before_the_last_turn_at_or_after_the_floor(parts in history()) {
         let (path, _) = build(&parts);
         let from = floor(&path);
         let turns = starts(&path, from);
+        let kept = kept_by_rule(&path);
         match cut(&path) {
-            None => prop_assert!(
-                turns.len() < 2,
-                "no cut, yet {} turns start at or after the floor {from}", turns.len()
-            ),
-            Some(found) => {
+            Err(why) => {
+                prop_assert!(
+                    turns.len() < 2,
+                    "no cut, yet {} turns start at or after the floor {from}", turns.len()
+                );
+                // One unfinished turn alone is its own case; no turn, or one that has its answer, is a short history.
+                let alone_unfinished = turns.len() == 1 && kept == Some(Kept::Unfinished);
+                prop_assert_eq!(
+                    why,
+                    if alone_unfinished { NoCut::AloneUnfinished } else { NoCut::Short },
+                    "{} turn(s) from the floor, the last one {:?}", turns.len(), kept
+                );
+            }
+            Ok(found) => {
                 let (&last, earlier) = turns.split_last().expect("a cut needs turns");
                 prop_assert!(!earlier.is_empty(), "a cut keeps the last turn and summarizes one earlier at least");
                 prop_assert_eq!(found.tail_start, path[last].id, "the kept turn is the last one");
                 prop_assert_eq!(found.summarized as usize, earlier.len(), "the turns before it, from the floor");
+                prop_assert_eq!(Some(found.kept), kept, "the kept turn is finished when its last entry is an answer without calls");
                 let kept = &path[last];
                 prop_assert_eq!(kept.kind(), Kind::User, "the cut falls before a user entry");
             }
@@ -275,9 +326,9 @@ proptest! {
     }
 
     #[test]
-    fn no_call_is_parted_from_its_result_by_the_cut(parts in prop::collection::vec(part(), 0..14)) {
+    fn no_call_is_parted_from_its_result_by_the_cut(parts in history()) {
         let (path, _) = build(&parts);
-        let Some(found) = cut(&path) else { return Ok(()); };
+        let Ok(found) = cut(&path) else { return Ok(()); };
         let at = path.iter().position(|e| e.id == found.tail_start).expect("the cut is on the path");
         for (i, entry) in path.iter().enumerate() {
             let EntryBody::Assistant(a) = &entry.body else { continue };
@@ -295,9 +346,9 @@ proptest! {
     }
 
     #[test]
-    fn the_header_projects_sends_the_summary_and_the_kept_turn_on_and_nothing_before_it(parts in prop::collection::vec(part(), 0..14)) {
+    fn the_header_projects_sends_the_summary_and_the_kept_turn_on_and_nothing_before_it(parts in history()) {
         let (mut path, mut p) = build(&parts);
-        let Some(found) = cut(&path) else { return Ok(()); };
+        let Ok(found) = cut(&path) else { return Ok(()); };
         let at = path.iter().position(|e| e.id == found.tail_start).expect("the cut is on the path");
         let before = path.clone();
         let body = compaction(&path, 999, found.tail_start);
@@ -323,9 +374,91 @@ proptest! {
                 "{} at {} (the cut is at {}): sent is {:?}", label, i, at, sent
             );
         }
-        // Right after a compaction, the kept turn is all the projection sends: there is nothing more to compact.
-        prop_assert_eq!(cut(&path), None);
-        // And the header covers the turns the cut counted.
-        prop_assert_eq!(covered(&path, path.len() - 1), Some(found.summarized));
+        // Right after a compaction, the kept turn is all the projection sends: there is nothing more to compact. Whether
+        // that turn is the unfinished one decides which reason.
+        prop_assert_eq!(
+            cut(&path),
+            Err(if found.kept == Kept::Unfinished { NoCut::AloneUnfinished } else { NoCut::Short })
+        );
+        // And the header covers the turns the cut counted, and says whether the kept turn had its answer.
+        prop_assert_eq!(
+            covered(&path, path.len() - 1),
+            Some(Covered { turns: found.summarized, kept: found.kept })
+        );
     }
+
+    #[test]
+    fn the_summary_request_holds_what_comes_before_the_kept_turn_and_the_instruction(parts in history()) {
+        let (path, _) = build(&parts);
+        let Ok(found) = cut(&path) else { return Ok(()); };
+        let at = path.iter().position(|e| e.id == found.tail_start).expect("the cut is on the path");
+        let from = floor(&path);
+        let request = found.request(&path, fields()).expect("the summary request is sendable");
+        let body = String::from_utf8(request.body()).expect("utf-8");
+        let sent = labels(&body);
+        // Which entries the request holds, by the rule written out: those from the floor up to the cut, the summary of
+        // the compaction the floor came from (when there is one) in place of what lies before the floor, and no entry
+        // of the kept turn or after it.
+        for (i, entry) in path.iter().enumerate() {
+            let Some(label) = label_of(entry) else { continue };
+            prop_assert_eq!(
+                sent.contains(&label), (from..at).contains(&i),
+                "{} at {} (the floor is {}, the cut {}): sent is {:?}", label, i, from, at, sent
+            );
+        }
+        // The instruction ends it, once, and nothing is sent after it.
+        prop_assert_eq!(body.matches(INSTRUCTION).count(), 1, "the instruction is in the request once: {}", body);
+        let after = &body[body.rfind(INSTRUCTION).expect("it is in the request")..];
+        prop_assert!(labels(after).is_empty(), "no entry's text follows the instruction: {}", after);
+        // The request is a prefix of what the engine last read: its closed messages are the first messages of the
+        // request the whole path sends, by their chain of digests. Under the same header: one written after the cut (a
+        // changed system text) is not applied to the summary request, so a path with one is not compared.
+        prop_assume!(path[at..].iter().all(|entry| entry.kind() != Kind::Header));
+        let whole = Projection::new(path.clone()).expect("the path projects");
+        let before = Projection::new(path[..at].to_vec()).expect("the part before the cut projects");
+        for len in 0..=before.messages().len() {
+            prop_assert_eq!(
+                before.digest_at(len), whole.digest_at(len),
+                "the first {} messages are the same in the summary request and in the request the whole path sends", len
+            );
+        }
+    }
+}
+
+/// What a compaction header written before the end line existed holds as its summary: the earlier mark, a blank line and
+/// the model's text, and nothing after (a journal is append-only, so such headers are still read).
+const SUMMARY_BEFORE_THE_END_LINE: &str = "[Summary of the earlier conversation. Those messages were left out to free context; \
+the messages after this one are kept as they were.]\n\n<old> The user asked about X.";
+
+#[test]
+fn a_journal_written_before_the_end_line_replays_the_summary_it_stored_unchanged() {
+    let mut p = PathBuilder::new();
+    let mut path = vec![Arc::new(p.path(header("S")))];
+    for body in [user("<u0>"), assistant("<a0>", &[]), user("<u1>")] {
+        path.push(Arc::new(p.path(body)));
+    }
+    let tail_start = path[3].id;
+    path.push(Arc::new(p.path(header_why(
+        "S",
+        Why::Compaction(Compaction {
+            summary: SUMMARY_BEFORE_THE_END_LINE.to_owned(),
+            tail_start,
+            instruction: "Summarise.".into(),
+            usage: Usage {
+                reused: Reused::NotReported,
+                completion: None,
+            },
+        }),
+    ))));
+    let projection = Projection::new(path).expect("an older compaction projects");
+    let body =
+        String::from_utf8(projection.request(fields()).expect("it sends").body()).expect("utf-8");
+    assert!(
+        body.contains(&SUMMARY_BEFORE_THE_END_LINE.replace('\n', "\\n")),
+        "the stored summary is sent byte for byte, as the journal holds it: {body}"
+    );
+    assert!(
+        !body.contains(END),
+        "and no end line is added to what an older build wrote: {body}"
+    );
 }

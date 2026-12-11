@@ -27,7 +27,8 @@ use crate::cards::{
 use crate::composer::{Composer, KeyUse, Outcome, is_interrupt_key, key_use, opens_editor};
 use crate::esc::Keys;
 use crate::event::{
-    Edited, Engine, Held, Mono, NodeId, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiVerdict,
+    Edited, Engine, Held, KeptTurn, Mono, NodeId, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent,
+    UiVerdict,
 };
 use crate::meter::meter_rows;
 use crate::msg::{Effect, Key, KeyCode, Msg, Notice};
@@ -902,16 +903,29 @@ impl State {
         }
     }
 
-    /// The conversation was compacted: one rule in the transcript, below every row it already holds, and the figures of
-    /// the history it replaced go. The context the status line showed was the last request's prompt, which is no longer
-    /// what is sent, and the last turn's warmth says nothing of the next request, which reads the summary and the kept
-    /// turn cold: both come back from the next request's own counts.
-    fn compacted(&mut self, turns: u32, summary: Option<Tokens>, read: Option<Tokens>) {
+    /// The conversation was compacted: one rule in the transcript, below every row it already holds. The status line is
+    /// not touched here: the context it showed was the last request's prompt, which is no longer what is sent, and the
+    /// last turn's warmth says nothing of the next request, which reads the summary and the kept turn cold, but the host
+    /// clears both by sending [`UiEvent::ContextUnknown`], the one path that does, and the next request's own counts
+    /// bring them back.
+    fn compacted(
+        &mut self,
+        turns: u32,
+        summary: Option<Tokens>,
+        read: Option<Tokens>,
+        kept: KeptTurn,
+    ) {
         self.flush_reasoning();
         self.flush_stream();
-        let mut lines = compaction_rows(turns, summary, read, self.cols, self.palette);
+        let mut lines = compaction_rows(turns, summary, read, kept, self.cols, self.palette);
         lines.push(Line::new());
         self.push_spaced(lines);
+    }
+
+    /// The status line's figures of the last request go: no request on the path on screen has counted a prompt (a branch
+    /// just reached, a compaction not yet answered by a request), so the context and the warmth shown would be another
+    /// path's or an older request's. The one path that clears them, also for a compaction.
+    fn forget_context(&mut self) {
         self.context = None;
         self.last_usage = None;
     }
@@ -1089,15 +1103,13 @@ impl State {
                 self.chosen = chosen;
             }
             UiEvent::Context { used, window } => self.context = Some((used, window)),
-            UiEvent::ContextUnknown => {
-                self.context = None;
-                self.last_usage = None;
-            }
+            UiEvent::ContextUnknown => self.forget_context(),
             UiEvent::Compacted {
                 turns,
                 summary,
                 read,
-            } => self.compacted(turns, summary, read),
+                kept,
+            } => self.compacted(turns, summary, read, kept),
             UiEvent::SessionTitled { title } => self.title = Some(title),
             UiEvent::Forked {
                 from_turn,
@@ -3132,7 +3144,7 @@ mod tests {
         // RE-PIN(2026-12-11, the lead's decision 2 of the compaction round): the meter yields to the model name, where the
         // pin above made the model go first ("narrower, the model goes first": `  44k/131k ctx · 68% warm`). The
         // derivation: at 50 columns the keys' left side takes 20 cells (`  ⏎ send  ⇧⏎ newline`), leaving 30 for the status
-        // line. `qwen3.8-27b · 44k/131k ctx (33%) · 68% warm` is 43 cells, `… · 44k ctx (33%) · …` 39 and
+        // line. `qwen3.8-27b · 44k/131k ctx (33%) · 68% warm` is 43 cells, `… · 44k ctx (33%) · …` 38 (11 + 3 + 13 + 3 + 8; the review's S9 found 39 here) and
         // `… · 44k ctx · …` 32: none is within 30, and `qwen3.8-27b · 68% warm` (22) does, so the meter goes whole and the model
         // stays. (FAIL-first: with the old order of forms this line reads `44k/131k ctx · 68% warm` and the assertion fails.)
         s.cols = 50;

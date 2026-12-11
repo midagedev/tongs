@@ -8,9 +8,26 @@ fn known(window: u64, at: CompactAt) -> Context {
     Context::of(Some(window), at)
 }
 
+/// The share of `percent`, which the test names in range.
+fn share(percent: u8) -> Percent {
+    Percent::new(percent).expect("a share from 1 to 99")
+}
+
+/// The policy a known window holds.
+fn policy_of(context: Context) -> Policy {
+    let Context::Known { policy, .. } = context else {
+        panic!("a known window: {context:?}");
+    };
+    policy
+}
+
 #[test]
 fn a_window_the_file_does_not_name_never_compacts_and_bounds_nothing() {
-    for at in [CompactAt::DEFAULT, CompactAt::Percent(1), CompactAt::Off] {
+    for at in [
+        CompactAt::DEFAULT,
+        CompactAt::Percent(share(1)),
+        CompactAt::Off,
+    ] {
         let context = Context::of(None, at);
         assert_eq!(context, Context::Unknown, "no window, whatever the share");
         assert_eq!(context.window(), None);
@@ -36,7 +53,7 @@ fn a_window_of_zero_is_no_window() {
 
 #[test]
 fn compaction_is_due_at_the_share_and_not_below_it() {
-    let context = known(1_000, CompactAt::Percent(75));
+    let context = known(1_000, CompactAt::Percent(share(75)));
     assert!(!context.due(Tokens::new(0)));
     assert!(!context.due(Tokens::new(749)), "one token under the line");
     assert!(context.due(Tokens::new(750)), "at the line");
@@ -46,14 +63,14 @@ fn compaction_is_due_at_the_share_and_not_below_it() {
         "past the window itself, which a prompt the engine took can be"
     );
     // A window that does not divide by a hundred: the line is the exact share, not a rounded one.
-    let odd = known(131_072, CompactAt::Percent(75));
+    let odd = known(131_072, CompactAt::Percent(share(75)));
     assert!(!odd.due(Tokens::new(98_303)), "75 % of 131072 is 98304");
     assert!(odd.due(Tokens::new(98_304)));
 }
 
 #[test]
 fn a_count_from_the_wire_cannot_overflow_the_share() {
-    let context = known(1_000_000_000, CompactAt::Percent(99));
+    let context = known(1_000_000_000, CompactAt::Percent(share(99)));
     assert!(context.due(Tokens::new(u64::MAX)));
     assert!(!context.due(Tokens::new(0)));
 }
@@ -90,20 +107,22 @@ fn a_summary_may_take_an_eighth_of_the_window_and_never_nothing() {
 fn the_default_share_leaves_the_summary_request_its_room() {
     // 2026-12-11: the derivation in the module's text. At the line the prompt is `p % of W`; the summary request adds the
     // instruction (at most its byte length in tokens) and may answer with `L = W / 8`; what is left of the window is the
-    // room for the turn's last answer and the prompt's growth past the line.
+    // room for the turn's last answer and the prompt's growth past the line. Re-derived the same day for the review's S4,
+    // which made the instruction 619 bytes (it was 500, and 16 I was 8000): the 8192-token window no longer holds a
+    // sixteenth (1024 - 619 = 405 < 512), so the smallest window the loop names is 16384 and the one the text calls short
+    // is 8192.
     let CompactAt::Percent(percent) = CompactAt::DEFAULT else {
         panic!("the default is a share");
     };
+    let percent = percent.get();
     let instruction = u64::try_from(INSTRUCTION.len()).expect("the instruction's length fits");
     // The window from which the default holds a sixteenth: `W / 8 - I >= W / 16` is `W >= 16 I`.
     assert_eq!(
         16 * instruction,
-        8_000,
-        "the instruction is 500 bytes: re-derive the module's text when it changes"
+        9_904,
+        "the instruction is 619 bytes: re-derive the module's text when it changes"
     );
-    for window in [
-        8_192_u64, 16_384, 32_768, 65_536, 131_072, 262_144, 1_000_000,
-    ] {
+    for window in [16_384_u64, 32_768, 65_536, 131_072, 262_144, 1_000_000] {
         let context = known(window, CompactAt::DEFAULT);
         let line = window * u64::from(percent) / 100;
         let limit = context
@@ -119,7 +138,7 @@ fn the_default_share_leaves_the_summary_request_its_room() {
         );
     }
     // Below it the default does not hold the sixteenth: the module's text says so, and the file names a lower share.
-    let small = 4_096_u64;
+    let small = 8_192_u64;
     let line = small * u64::from(percent) / 100;
     let limit = known(small, CompactAt::DEFAULT)
         .limit()
@@ -127,6 +146,34 @@ fn the_default_share_leaves_the_summary_request_its_room() {
         .get();
     assert!(
         small - (line + limit + instruction) < small / 16,
-        "the 4096-token window is one the text says the default leaves short"
+        "the 8192-token window is one the text says the default leaves short"
     );
+}
+
+#[test]
+fn a_policy_is_stopped_and_armed_again_and_off_is_neither() {
+    let armed = known(131_072, CompactAt::DEFAULT);
+    assert_eq!(policy_of(armed), Policy::Armed(share(75)));
+    let stopped = armed.stopped();
+    assert_eq!(policy_of(stopped), Policy::Stopped(share(75)));
+    assert!(
+        !stopped.due(Tokens::new(u64::MAX)),
+        "a stopped policy is due at no size: only `/compact` compacts"
+    );
+    assert_eq!(
+        stopped.stopped(),
+        stopped,
+        "stopping what is stopped changes nothing"
+    );
+    let again = stopped.armed();
+    assert_eq!(
+        again, armed,
+        "arming it again keeps the share and the window"
+    );
+    assert!(again.due(Tokens::new(98_304)));
+    let off = known(131_072, CompactAt::Off);
+    assert_eq!(off.stopped(), off, "off has nothing to stop");
+    assert_eq!(off.armed(), off, "and arming does not turn it on");
+    assert_eq!(Context::Unknown.stopped(), Context::Unknown);
+    assert_eq!(Context::Unknown.armed(), Context::Unknown);
 }

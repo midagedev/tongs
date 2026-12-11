@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use tongs_core::compaction::Kept;
 use tongs_core::engine::{CallId, CancellationToken};
 use tongs_core::entry::{Ended, Entry, EntryBody, HeadName, Why};
 use tongs_core::events::{Event, EventStream};
@@ -20,7 +21,7 @@ use tongs_tui::{
 use super::{call_view, firsts, partial_end, replay, replay_entries};
 use crate::chat::Began;
 use crate::chat::controller::{Controller, FRAME_MS, Header, Opening, Wake};
-use crate::chat::map::Now;
+use crate::chat::map::{Now, Running};
 use crate::chat::tests::journals::{Dir, harness, stored};
 use crate::chat::tests::screen::Screen;
 
@@ -384,7 +385,7 @@ fn an_mcp_calls_row_in_a_reopened_session_shows_the_text_the_live_row_showed() {
     };
     let mut live = Vec::new();
     for event in &events {
-        mapper.map(event, now, &mut live);
+        mapper.map(event, Running::Turns, now, &mut live);
     }
     let [
         UiEvent::ToolStarted {
@@ -591,7 +592,7 @@ async fn a_compaction_replays_as_the_rule_where_it_happened_with_the_counts_its_
         .expect("the compaction is replayed");
     assert_eq!(
         events[at],
-        crate::chat::map::compacted_event(2, &usage),
+        crate::chat::map::compacted_event(2, Kept::Answered, &usage),
         "the turns it covered (three, the last kept whole) and the counts its header kept, from the one owner of the words"
     );
     assert_eq!(
@@ -612,6 +613,77 @@ async fn a_compaction_replays_as_the_rule_where_it_happened_with_the_counts_its_
     assert!(
         matches!(events.get(at + 1), Some(UiEvent::UserMessage { text }) if text == "four"),
         "and before the message that came after it: {events:?}"
+    );
+}
+
+/// Two answered turns, a third the engine refused as too long (the path ends in the person's message), and a compaction
+/// that keeps it: the journal a `context_full` followed by `/compact` leaves.
+async fn compacted_unfinished(dir: &Dir) -> tongs_core::tree::Tree {
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([
+            Reply::text("First."),
+            Reply::text("Second."),
+            Reply::Error {
+                status: tongs_fake::StatusCode::BAD_REQUEST,
+                error: tongs_fake::ErrorObject::new(
+                    "exceed_context_size_error",
+                    "the prompt is too long",
+                ),
+                retry_after: None,
+            },
+            Reply::text("The summary."),
+        ])
+        .start()
+        .await
+        .unwrap();
+    let (harness, store, _) = harness(&dir.0, &fake, None).await;
+    let session = harness.new_session(SessionSpec::new()).await.unwrap();
+    for text in ["one", "two"] {
+        session
+            .prompt(UserInput::typed(text), CancellationToken::new())
+            .await
+            .unwrap();
+    }
+    let refused = session
+        .prompt(UserInput::typed("three"), CancellationToken::new())
+        .await;
+    assert!(
+        matches!(refused, Err(tongs_core::run::RunError::ContextFull { .. })),
+        "the third turn does not fit: {refused:?}"
+    );
+    session
+        .compact(None, CancellationToken::new())
+        .await
+        .unwrap();
+    Journal::view(&*store, session.id()).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compaction_that_kept_an_unfinished_turn_replays_as_it_was_live_with_the_turn_still_unfinished()
+ {
+    let dir = Dir::new("compacted-unfinished");
+    let tree = compacted_unfinished(&dir).await;
+    let usage = tree
+        .entries()
+        .iter()
+        .find_map(|entry| {
+            if let EntryBody::Header(header) = &entry.body
+                && let Why::Compaction(compaction) = &header.why
+            {
+                Some(compaction.usage)
+            } else {
+                None
+            }
+        })
+        .expect("the journal holds the compaction's header");
+    let events = events_of(&tree);
+    assert!(
+        events.contains(&crate::chat::map::compacted_event(
+            2,
+            Kept::Unfinished,
+            &usage
+        )),
+        "the two turns before the kept one, and the kept one marked as having no answer, from the one owner of the words: {events:?}"
     );
 }
 

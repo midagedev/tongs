@@ -1,5 +1,5 @@
-//! The compaction run (design §8): one summary request over the projection, and when the model answers with a summary,
-//! one `header` entry that carries it.
+//! The compaction run (design §8): one summary request over the projection of the entries before the kept turn, and when
+//! the model answers with a summary, one `header` entry that carries it.
 //!
 //! ```text
 //!   Ready ── request sent ──▶ Summary wait ── answered with text ──▶ header written (synced) ──▶ Compacted
@@ -65,10 +65,10 @@ impl Run<'_, '_> {
         if let Some(limit) = limit {
             fields.max_tokens = Some(fields.max_tokens.map_or(limit, |own| own.min(limit)));
         }
-        let request = self
-            .state
-            .projection
-            .request_ending_with(fields, compaction::INSTRUCTION)
+        // The entries before the kept turn and the instruction: the kept turn is not asked about, whether it ended on its
+        // answer or is the unfinished one a refused run left.
+        let request = cut
+            .request(self.state.projection.path(), fields)
             .map_err(JournalError::from)?;
         match self.complete(&request, cancel, Asking::Summary).await {
             Sending::Answered(completion) => self.written(cut, *completion).await,
@@ -96,7 +96,7 @@ impl Run<'_, '_> {
         if answer.finish.as_deref() == Some("length") {
             return Err(RunError::SummaryCut);
         }
-        if answer.text.trim().is_empty() {
+        if compaction::body(&answer.text).is_empty() {
             return Err(RunError::SummaryEmpty);
         }
         let header = self.header(&cut, &answer.text, usage);
@@ -111,6 +111,7 @@ impl Run<'_, '_> {
         self.ctx.events.send(Event::Compacted {
             entry: entry.id,
             summarized: cut.summarized,
+            kept: cut.kept,
             usage,
         });
         Ok(RunEnd {

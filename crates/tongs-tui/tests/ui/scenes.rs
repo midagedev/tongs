@@ -1,8 +1,9 @@
 //! Scripted sessions: the messages a runtime would send, with the clock the runtime would stamp.
 
 use tongs_tui::{
-    Ask, Engine, Held, Key, KeyCode, LeftOut, Mono, MoveKind, Msg, NodeId, Price, SessionCard,
-    SessionId, Stop, Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict, WaitKind,
+    Ask, Engine, Held, KeptTurn, Key, KeyCode, LeftOut, Mono, MoveKind, Msg, NodeId, Price,
+    SessionCard, SessionId, Stop, Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiVerdict,
+    WaitKind,
 };
 
 pub(crate) struct Script {
@@ -635,6 +636,7 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("slash_complete_near", slash_complete_near()),
         ("compact_waiting", compact_waiting()),
         ("compaction", compaction()),
+        ("compaction_unfinished", compaction_unfinished()),
         ("compaction_stopped", compaction_stopped()),
         ("meter_no_window", meter_no_window()),
     ]
@@ -1395,7 +1397,34 @@ pub(crate) fn compaction() -> Vec<Msg> {
         turns: 9,
         summary: Some(Tokens(1_200)),
         read: Some(Tokens(41_200)),
+        kept: KeptTurn::Answered,
     });
+    // The host clears the meter by its one path, as the controller does after every compaction.
+    s.ev(UiEvent::ContextUnknown);
+    s.ended(Stop::Done).wait(SETTLED_MS);
+    s.msgs
+}
+
+/// A compaction that kept a turn with no answer yet (the engine refused its request as too long): the same rule and row,
+/// and under them that the last turn has no answer and the way to go on.
+pub(crate) fn compaction_unfinished() -> Vec<Msg> {
+    let mut s = Script::new();
+    counted_session(&mut s);
+    s.typed("/compact").enter().wait(160);
+    s.ev(UiEvent::TurnStarted).wait(160);
+    let since = Mono(s.now());
+    s.ev(UiEvent::Wait {
+        kind: WaitKind::Summary,
+        since,
+    })
+    .wait(3_200);
+    s.ev(UiEvent::Compacted {
+        turns: 9,
+        summary: Some(Tokens(1_200)),
+        read: Some(Tokens(41_200)),
+        kept: KeptTurn::Unfinished,
+    });
+    s.ev(UiEvent::ContextUnknown);
     s.ended(Stop::Done).wait(SETTLED_MS);
     s.msgs
 }

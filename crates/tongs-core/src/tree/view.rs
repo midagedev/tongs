@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::Tree;
+use crate::compaction;
 use crate::engine::{CallId, EngineId};
 use crate::entry::{Class, Entry, EntryBody, Folder, HeadName, Kind, Origin, ToolResult, Why};
 use crate::ids::{EntryId, SessionId};
@@ -158,7 +159,10 @@ impl TreeView {
                 continue;
             }
             let parent = entry.parent.and_then(|id| index.get(&id).copied());
-            let node = node(entry, parent.and_then(|at| nodes.get(at)));
+            let mut node = node(entry, parent.and_then(|at| nodes.get(at)));
+            if let Some(label) = compaction_label(&tree, entry) {
+                node.label = label;
+            }
             if let Some(parent) = parent.and_then(|at| nodes.get_mut(at)) {
                 parent.children = parent.children.saturating_add(1);
                 counted_from(parent, entry);
@@ -367,6 +371,21 @@ fn node(entry: &Arc<Entry>, parent: Option<&Node>) -> Node {
     }
 }
 
+/// The label of a compaction header: `compaction · 9 turns`, from the turns it summarized (read from the path, as a replay
+/// reads them). `None` for any other entry, or a header whose path does not hold the turns it names.
+fn compaction_label(tree: &Tree, entry: &Entry) -> Option<String> {
+    let EntryBody::Header(header) = &entry.body else {
+        return None;
+    };
+    let Why::Compaction(_) = &header.why else {
+        return None;
+    };
+    let path = tree.path_to(entry.id)?;
+    let covered = compaction::covered(&path, path.len().checked_sub(1)?)?;
+    let unit = if covered.turns == 1 { "turn" } else { "turns" };
+    Some(format!("compaction · {} {unit}", covered.turns))
+}
+
 /// Whether a `user` entry of `origin`, after an entry of kind `before` (`None` at the root), opens a turn: one a
 /// person or the host wrote, not a note, that does not continue a user run.
 pub(crate) fn opens_turn(origin: Origin, before: Option<Kind>) -> bool {
@@ -388,9 +407,9 @@ fn label(entry: &Entry) -> String {
     match &entry.body {
         EntryBody::Header(header) => match &header.why {
             Why::Start => "start".to_owned(),
-            Why::Compaction(compaction) => {
-                cap(&format!("compaction: {}", first_line(&compaction.summary)))
-            }
+            // Tongs' own words, never the summary's text: the model wrote it, and it starts with the same mark whatever it
+            // says. [`compaction_label`] adds the turns it covers where the path is known.
+            Why::Compaction(_) => "compaction".to_owned(),
             Why::Tools => "tools changed".to_owned(),
             Why::System => "system text changed".to_owned(),
             Why::Settings => "settings changed".to_owned(),
