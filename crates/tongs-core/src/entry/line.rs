@@ -14,8 +14,8 @@ use serde_json::value::RawValue;
 
 use super::{
     AssistantEntry, CommandEntry, CutEntry, EngineEntry, Entry, EntryBody, FactEntry, HeadEntry,
-    HeaderEntry, Kind, NoteEntry, Origin, PartialEntry, PolicyEntry, RESERVED_KINDS, RefusedEntry,
-    StartedEntry, ToolEntry, UserEntry,
+    HeaderEntry, InboxEntry, Kind, NoteEntry, NoteKind, Origin, PartialEntry, PolicyEntry,
+    RESERVED_KINDS, RefusedEntry, StartedEntry, ToolEntry, UserEntry,
 };
 use crate::ids::EntryId;
 use crate::units::UnixMillis;
@@ -215,6 +215,9 @@ fn entry_rule(parent: Option<EntryId>, body: &EntryBody) -> Result<(), &'static 
         EntryBody::Header(header) if parent.is_some() && !header.folder.is_unrecorded() => {
             Err("in its header fields: a folder is recorded on a session's first header only")
         }
+        EntryBody::Note(note) if (note.note == NoteKind::Message) != note.mail.is_some() => {
+            Err("in its note fields: a message note holds its mail, and no other note does")
+        }
         EntryBody::User(_)
         | EntryBody::Header(_)
         | EntryBody::Assistant(_)
@@ -228,7 +231,8 @@ fn entry_rule(parent: Option<EntryId>, body: &EntryBody) -> Result<(), &'static 
         | EntryBody::Started(_)
         | EntryBody::Fact(_)
         | EntryBody::Policy(_)
-        | EntryBody::Engine(_) => Ok(()),
+        | EntryBody::Engine(_)
+        | EntryBody::Inbox(_) => Ok(()),
     }
 }
 
@@ -249,6 +253,7 @@ fn declared_fields(kind: Kind) -> &'static [&'static str] {
         Kind::Fact => fields_of::<FactEntry>(),
         Kind::Policy => fields_of::<PolicyEntry>(),
         Kind::Engine => fields_of::<EngineEntry>(),
+        Kind::Inbox => fields_of::<InboxEntry>(),
     }
 }
 
@@ -296,6 +301,7 @@ impl<'a> TopFields<'a> {
             Kind::Fact => EntryBody::Fact(self.read_as()?),
             Kind::Policy => EntryBody::Policy(self.read_as()?),
             Kind::Engine => EntryBody::Engine(self.read_as()?),
+            Kind::Inbox => EntryBody::Inbox(self.read_as()?),
         })
     }
 

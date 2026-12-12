@@ -177,6 +177,9 @@ impl<'a> Printer<'a> {
             Event::RunStarted { .. }
             // A note is context the model reads; `tongs run -p` and `--script` write none, and `--events` shows one.
             | Event::Noted { .. }
+            | Event::Received { .. }
+            | Event::InboxRefused { .. }
+            | Event::Posted { .. }
             | Event::TurnStarted { .. }
             | Event::Waiting { .. }
             | Event::FirstToken { .. }

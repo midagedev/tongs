@@ -6,6 +6,7 @@ use crate::compaction::Relief;
 use crate::engine::{EngineError, EngineId, ServerError, kind_suffix};
 use crate::entry::{CommandEntry, HeadName, Kind, NameError};
 use crate::ids::{EntryId, SessionId};
+use crate::inbox::InboxError;
 use crate::journal::JournalError;
 use crate::memory::MemoryError;
 use crate::sight::Sight;
@@ -75,6 +76,9 @@ pub enum SessionError {
         /// The engine named.
         engine: EngineId,
     },
+    /// The inbox could not be attached: the file's end could not be read.
+    #[error(transparent)]
+    Inbox(#[from] InboxError),
     /// The spec's tool list cannot be made: a name the harness's tools lack ([`ToolError::UnknownTool`]) or one
     /// listed twice ([`ToolError::DuplicateTool`]).
     #[error(transparent)]
@@ -225,6 +229,10 @@ pub enum RunError {
     /// host read it when it made the session's notes, and nothing was written or sent.
     #[error(transparent)]
     Memory(#[from] MemoryError),
+    /// The session's inbox was cut or cannot be read (design §7.8): the run ends at the boundary that found it, with what it
+    /// journaled before.
+    #[error(transparent)]
+    Inbox(#[from] InboxError),
     /// A run is on in this session; the call was refused, not queued.
     #[error("busy: a run is on in session {session} — wait for run_ended, or cancel the run")]
     Busy {

@@ -38,7 +38,8 @@ impl PathNotes {
                 | EntryBody::Started(_)
                 | EntryBody::Fact(_)
                 | EntryBody::Policy(_)
-                | EntryBody::Engine(_) => {}
+                | EntryBody::Engine(_)
+                | EntryBody::Inbox(_) => {}
             }
         }
         notes

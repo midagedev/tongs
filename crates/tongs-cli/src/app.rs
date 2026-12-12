@@ -40,7 +40,7 @@ use crate::script::{self, Script};
 use crate::situation::Today;
 use crate::state_dir::{self, Os};
 use crate::system::{self, Base, Listing, Parts};
-use crate::{chat, doctor, eventlog, headless, help, loading, memory, sessions};
+use crate::{chat, doctor, eventlog, headless, help, loading, mail, memory, sessions};
 
 /// The version line and the version in the help texts.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -155,6 +155,7 @@ fn command(
         Command::Help(Topic::Memory) => help::memory(VERSION),
         Command::Help(Topic::Config) => help::config(VERSION),
         Command::Help(Topic::Doctor) => help::doctor(VERSION),
+        Command::Help(Topic::Send) => help::send(VERSION),
         Command::Run(args) => {
             return run(&args, env, here, process, input, out, err).map(|()| Exit::Ok);
         }
@@ -164,6 +165,7 @@ fn command(
         Command::Memory(args) => return memory::command(&args, env, here, process, out),
         Command::Config(args) => return config::show(&args, env, here, process.os, out, err),
         Command::Doctor(args) => return doctor::run(&args, env, process, out),
+        Command::Send(args) => return mail::send(&args, env, here, process, input, out),
     };
     out.write_all(text.as_bytes()).map_err(Failure::Output)?;
     Ok(Exit::Ok)

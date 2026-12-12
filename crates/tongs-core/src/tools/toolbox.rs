@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use super::approval::{Allowance, ApprovalError, ApprovalGate};
-use super::cx::ToolCx;
+use super::cx::{CallSite, ToolCx};
 use super::error::ToolError;
 use super::files::{EditTool, GrepTool, ListTool, MoveTool, ReadTool, WriteTool};
 use super::output::ToolOutput;
@@ -137,6 +137,27 @@ impl Toolbox {
         cancel: &CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
         prepared.tool.run(prepared.plan, &self.cx, cancel).await
+    }
+
+    /// Runs an admitted call that stands at `site` in its run: the tool reads where it stands ([`ToolCx::site`]).
+    ///
+    /// # Errors
+    ///
+    /// The tool's own failures by name.
+    ///
+    /// # Cancel safety
+    ///
+    /// See [`Tool::run`].
+    pub async fn run_at(
+        &self,
+        prepared: Prepared,
+        site: CallSite,
+        cancel: &CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        prepared
+            .tool
+            .run(prepared.plan, &self.cx.at(site), cancel)
+            .await
     }
 
     /// Prepares, admits and runs a call: the three steps, in that order.

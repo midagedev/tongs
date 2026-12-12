@@ -251,6 +251,9 @@ impl Ledger {
             }
             Event::RunStarted { .. }
             | Event::Noted { .. }
+            | Event::Received { .. }
+            | Event::InboxRefused { .. }
+            | Event::Posted { .. }
             | Event::Waiting { .. }
             | Event::TurnStarted { .. }
             | Event::FirstToken { .. }

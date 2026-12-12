@@ -201,10 +201,7 @@ impl Path {
 
     /// A context note of `kind`, written as the host writes one.
     pub(super) fn note(&mut self, kind: NoteKind) -> EntryId {
-        self.push(EntryBody::Note(NoteEntry {
-            note: kind,
-            text: format!("note {kind}"),
-        }))
+        self.push(EntryBody::Note(NoteEntry::of(kind, format!("note {kind}"))))
     }
 
     /// The tree of the entries so far, as the journal's tree holds them, and the view the overlay reads.

@@ -8,12 +8,13 @@ use tongs_core::engine::{Answer, Call, CallId, EngineId, ModelName, ServerError,
 use tongs_core::entry::{
     Added, ApproverKind, AssistantEntry, Capability, CommandEnd, CommandEntry, Compaction,
     CutEntry, Ended, EngineEntry, EngineName, Entry, EntryBody, EnvName, ErrorName, FactEntry,
-    FactSource, Folder, FolderPath, FormatError, HeadEntry, HeadName, HeaderEntry, Kind, NoteEntry,
-    NoteKind, Origin, PartialEntry, PolicyEntry, PolicyEvent, RefusedEntry, Sent, StartedEntry,
-    ToolEntry, ToolResult, UserEntry, Why,
+    FactSource, Folder, FolderPath, FormatError, HeadEntry, HeadName, HeaderEntry, InboxEntry,
+    InboxEvent, InboxPath, Kind, NoteEntry, NoteKind, Origin, PartialEntry, PolicyEntry,
+    PolicyEvent, RefusedEntry, Sent, StartedEntry, ToolEntry, ToolResult, UserEntry, Why,
 };
 use tongs_core::ids::EntryId;
 use tongs_core::image::{BlobHash, ImageMedia, ImageRef, ToolImage};
+use tongs_core::inbox::{Cause, Mail, Offset, Sender};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::speed::{Decode, Pace, Prefill, Rate, Speed};
 use tongs_core::units::{Bytes, Millis, Tokens, UnixMillis};
@@ -108,6 +109,7 @@ fn goldens() -> Vec<(Entry, &'static str)> {
         cut_goldens(),
         off_path_goldens(),
         side_goldens(),
+        inbox_goldens(),
     ]
     .concat()
 }
@@ -410,10 +412,10 @@ fn cut_goldens() -> Vec<(Entry, &'static str)> {
             entry(
                 2,
                 Some(1),
-                EntryBody::Note(NoteEntry {
-                    note: NoteKind::Place,
-                    text: "Context from tongs, not from the user: the work folder is /w.".into(),
-                }),
+                EntryBody::Note(NoteEntry::of(
+                    NoteKind::Place,
+                    "Context from tongs, not from the user: the work folder is /w.",
+                )),
             ),
             r#"{"v":1,"id":"00000000000000000000000000000002","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"note","note":"place","text":"Context from tongs, not from the user: the work folder is /w."}"#,
         ),
@@ -421,12 +423,26 @@ fn cut_goldens() -> Vec<(Entry, &'static str)> {
             entry(
                 3,
                 Some(2),
-                EntryBody::Note(NoteEntry {
-                    note: NoteKind::Limit,
-                    text: "Context from tongs, not from the user: this run has reached its limit of 2 turns.".into(),
-                }),
+                EntryBody::Note(NoteEntry::of(
+                    NoteKind::Limit,
+                    "Context from tongs, not from the user: this run has reached its limit of 2 turns.",
+                )),
             ),
             r#"{"v":1,"id":"00000000000000000000000000000003","parent":"00000000000000000000000000000002","at":1765000000000,"kind":"note","note":"limit","text":"Context from tongs, not from the user: this run has reached its limit of 2 turns."}"#,
+        ),
+        (
+            entry(
+                4,
+                Some(3),
+                EntryBody::Note(NoteEntry::message(
+                    "Context from tongs, not from the user: a message for this run from lead.\n\nstop after the tests",
+                    Mail {
+                        from: Sender::new("lead").unwrap(),
+                        offset: Offset::new(52),
+                    },
+                )),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"note","note":"message","text":"Context from tongs, not from the user: a message for this run from lead.\n\nstop after the tests","mail":{"from":"lead","offset":52}}"#,
         ),
     ]
 }
@@ -588,6 +604,39 @@ fn side_goldens() -> Vec<(Entry, &'static str)> {
                 }),
             ),
             r#"{"v":1,"id":"00000000000000000000000000000007","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"policy","event":{"always":{"tool":"shell","key":"cargo test"}}}"#,
+        ),
+    ]
+}
+
+/// The `inbox` side kind: a file attached at a position, and a line refused.
+fn inbox_goldens() -> Vec<(Entry, &'static str)> {
+    vec![
+        (
+            entry(
+                8,
+                Some(1),
+                EntryBody::Inbox(InboxEntry {
+                    event: InboxEvent::Attached {
+                        path: InboxPath::new("/run/inbox.jsonl").unwrap(),
+                        offset: Offset::new(0),
+                    },
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000008","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"inbox","event":{"attached":{"path":"/run/inbox.jsonl","offset":0}}}"#,
+        ),
+        (
+            entry(
+                9,
+                Some(1),
+                EntryBody::Inbox(InboxEntry {
+                    event: InboxEvent::Refused {
+                        offset: Offset::new(17),
+                        bytes: 17,
+                        cause: Cause::NotAMessage,
+                    },
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000009","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"inbox","event":{"refused":{"offset":17,"bytes":17,"cause":"not_a_message"}}}"#,
         ),
     ]
 }
@@ -768,6 +817,45 @@ fn a_note_is_a_kind_so_an_older_build_names_it_where_a_new_origin_would_read_as_
             field: "colour".into()
         }),
         "a field a note does not declare is refused by name"
+    );
+}
+
+/// A `message` note holds its `mail` and no other note does: the reader and the writer refuse the other combinations by
+/// the same rule, so a journal cannot say a message came from nowhere or that a place note came from someone.
+#[test]
+fn a_message_note_holds_its_mail_and_no_other_note_does() {
+    let common = r#""v":1,"id":"00000000000000000000000000000001","parent":null,"at":1"#;
+    let without = read(&format!(
+        r#"{{{common},"kind":"note","note":"message","text":"t"}}"#
+    ));
+    assert!(
+        matches!(without, Err(FormatError::Malformed { .. })),
+        "a message with no sender or position is damage, not a guess: {without:?}"
+    );
+    let misplaced = read(&format!(
+        r#"{{{common},"kind":"note","note":"place","text":"t","mail":{{"from":"lead","offset":1}}}}"#
+    ));
+    assert!(
+        matches!(misplaced, Err(FormatError::Malformed { .. })),
+        "a place note with a sender is damage: {misplaced:?}"
+    );
+    let bad_sender = read(&format!(
+        r#"{{{common},"kind":"note","note":"message","text":"t","mail":{{"from":"","offset":1}}}}"#
+    ));
+    assert!(
+        matches!(bad_sender, Err(FormatError::Malformed { .. })),
+        "a sender that breaks its rule does not read: {bad_sender:?}"
+    );
+    let mut written = Vec::new();
+    let wrong = Entry {
+        id: id(1),
+        parent: None,
+        at: UnixMillis::new(1),
+        body: EntryBody::Note(NoteEntry::of(NoteKind::Message, "t")),
+    };
+    assert!(
+        wrong.write_line(&mut written).is_err(),
+        "the writer refuses a message with no mail by the rule the reader does"
     );
 }
 

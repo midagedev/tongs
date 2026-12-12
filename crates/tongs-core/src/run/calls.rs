@@ -497,11 +497,24 @@ impl Run<'_, '_> {
             },
             since,
         });
-        let ran = toolbox.run(prepared, cancel).await;
+        let site = self.made.site(
+            self.state.journal.session(),
+            self.ctx.seats.clock.now(),
+            call.name.as_str(),
+        );
+        let ran = toolbox.run_at(prepared, site, cancel).await;
+        self.made.answered(call.name.as_str());
         let took = Millis::new(self.ctx.seats.clock.now().get().saturating_sub(since.get()));
         match ran {
             Ok(output) => {
                 let exit = output.exit();
+                if let Some(post) = output.post() {
+                    self.ctx.events.send(Event::Posted {
+                        call: call.id.clone(),
+                        turn: post.turn,
+                        text: Arc::from(post.text.as_str()),
+                    });
+                }
                 let (text, shown) = output.into_parts();
                 let kept = self.keep_images(shown).await?;
                 let (result, outcome) = match kept {
@@ -687,6 +700,7 @@ impl ToolError {
             | Self::Exec(_)
             | Self::Mcp(_)
             | Self::Memory(_)
+            | Self::Outbox(_)
             | Self::Rejected { .. }
             | Self::Barred(_)
             | Self::NotFound { .. }

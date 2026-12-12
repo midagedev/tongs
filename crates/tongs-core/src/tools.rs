@@ -25,13 +25,14 @@ mod seam;
 mod shell;
 mod spec;
 mod support;
+mod tell;
 mod toolbox;
 
 pub use approval::{
     Admission, AllowAll, Allowance, Answer, ApprovalError, ApprovalGate, ApprovalPolicy,
     ApprovalRequest, Approver, Bar, Decision, DenyAll, Judgment, ReadPolicy, Scripted,
 };
-pub use cx::{FileLimits, ShellConfig, ShellEnv, ToolCx};
+pub use cx::{CallSite, FileLimits, ShellConfig, ShellEnv, ToolCx};
 pub use error::{Near, ToolError};
 pub use files::{
     EditTool, GrepTool, ListTool, MoveTool, Reach, ReadTool, WalkBounds, WorkFiles, WriteTool,
@@ -54,4 +55,5 @@ pub use shell::{
     SandboxError, SandboxState, ShellReport, ShellTool, Unavailable, WorkConfinement,
 };
 pub use spec::ToolSpec;
+pub use tell::TellTool;
 pub use toolbox::{Executed, Prepared, Toolbox};

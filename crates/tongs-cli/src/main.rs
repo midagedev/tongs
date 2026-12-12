@@ -26,6 +26,7 @@ mod headless;
 mod help;
 mod lines;
 mod loading;
+mod mail;
 mod mcp;
 mod memory;
 mod player;

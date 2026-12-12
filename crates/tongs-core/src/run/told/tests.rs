@@ -17,10 +17,7 @@ fn entry(at: u8, body: EntryBody) -> Arc<Entry> {
 fn note(at: u8, kind: NoteKind) -> Arc<Entry> {
     entry(
         at,
-        EntryBody::Note(NoteEntry {
-            note: kind,
-            text: format!("note {kind}"),
-        }),
+        EntryBody::Note(NoteEntry::of(kind, format!("note {kind}"))),
     )
 }
 

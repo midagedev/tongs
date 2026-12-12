@@ -24,13 +24,7 @@ fn entry(at: u8, body: EntryBody) -> Arc<Entry> {
 }
 
 fn note(at: u8, kind: NoteKind) -> Arc<Entry> {
-    entry(
-        at,
-        EntryBody::Note(NoteEntry {
-            note: kind,
-            text: format!("{kind}"),
-        }),
-    )
+    entry(at, EntryBody::Note(NoteEntry::of(kind, format!("{kind}"))))
 }
 
 fn typed(at: u8) -> Arc<Entry> {

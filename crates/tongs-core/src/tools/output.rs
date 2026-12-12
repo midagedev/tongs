@@ -1,6 +1,7 @@
 //! `ToolOutput`: what a tool that ran hands back.
 
 use crate::image::LabeledImage;
+use crate::outbox::Post;
 use crate::sight::Sees;
 
 /// What the model reads after a tool ran: one text, deterministic for the same input (it enters the prefix, design
@@ -11,6 +12,7 @@ pub struct ToolOutput {
     text: String,
     exit: Option<i32>,
     images: Vec<LabeledImage>,
+    post: Option<Post>,
 }
 
 impl ToolOutput {
@@ -21,7 +23,22 @@ impl ToolOutput {
             text,
             exit: None,
             images: Vec::new(),
+            post: None,
         }
+    }
+
+    /// This output with `post` as the line the call wrote to the outbox: the run says so as an event
+    /// ([`crate::events::Event::Posted`]).
+    #[must_use]
+    pub fn with_post(mut self, post: Post) -> Self {
+        self.post = Some(post);
+        self
+    }
+
+    /// The line the call wrote to the outbox, when it wrote one.
+    #[must_use]
+    pub const fn post(&self) -> Option<&Post> {
+        self.post.as_ref()
     }
 
     /// This output with `exit` as its exit status: the code a command exited with, or 128 + the signal that ended it.

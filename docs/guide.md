@@ -386,6 +386,70 @@ config_file found
   command, including a secret that was in one of them. Only you can read them (mode 0700 and 0600 where tongs made them).
   `SECURITY.md` says what that means, and `"history": "off"` in the config file keeps no prompt history.
 
+## 16. Running tongs from another program
+
+A program or an agent that starts `tongs run` can send it a message while it works, and the model can send one back.
+Both go through plain files the launcher owns: `--inbox FILE` is read by the run, `--outbox FILE` is written by it.
+Keep both outside the work folder.
+
+```
+$ tongs run --endpoint http://127.0.0.1:8080 --mode all --inbox ~/launcher/inbox.jsonl --outbox ~/launcher/outbox.jsonl "run the tests and say when you are done"
+✓ shell sleep 2  2s
+message from lead: use the release profile
+told: the model has the message and is going on
+✓ tell  <1 ms
+Done: I went on with the release profile.
+stop end_turn · turns 3 · tool calls 2 · refusals 0 · tokens prompt 7363, cached 4900, completion 100 · cache no_floor 3 · session 01a267a146e3f9e5213f69fe4578fa2f
+```
+
+While the first command ran, a second one, from another terminal, sent the message:
+
+```
+$ tongs send --inbox ~/launcher/inbox.jsonl --from lead "use the release profile"
+sent: 49 bytes to ~/launcher/inbox.jsonl
+$ cat ~/launcher/inbox.jsonl
+{"from":"lead","text":"use the release profile"}
+$ cat ~/launcher/outbox.jsonl
+{"at":"2026-12-12T00:22:34Z","session":"01a267a146e3f9e5213f69fe4578fa2f","turn":2,"text":"the model has the message and is going on"}
+```
+
+The run read the message after its `shell` call ended, before it built its next request, so the model saw it once, as a
+note from `lead`. `tell` is a tool that exists only when `--outbox` is given; its line says when (`at`, UTC), which session
+and turn, and what. `tell` asks for no approval in any mode, and the final answer is still the run's standard output.
+
+A message that arrives after the run ended waits in the file. `tongs send --to ID` finds the file in the session's
+journal, and the next run that goes on in that session reads it, once:
+
+```
+$ tongs send --to 01a267a146e3f9e5213f69fe4578fa2f --from ci "build 42 is green"
+sent: 41 bytes to ~/launcher/inbox.jsonl
+$ tongs run --endpoint http://127.0.0.1:8080 -c --inbox ~/launcher/inbox.jsonl --outbox ~/launcher/outbox.jsonl "anything new?"
+message from ci: build 42 is green
+Second run: read the later message.
+stop end_turn · turns 1 · tool calls 0 · refusals 0 · tokens prompt 2620, cached 2560, completion 17 · cache no_floor 1 · session 01a267a146e3f9e5213f69fe4578fa2f
+```
+
+These runs used a state directory of their own (`--state-dir`, left out above), and the stand-in's words are the script's.
+
+What to know when you build on this:
+
+- **A line is one JSON object and one `write`.** `tongs send` does that. A program that writes the file itself must write
+  `{"from":"NAME","text":"…"}` and a line break in one call to a file opened for appending, so two writers do not mix
+  their lines. A line that is not that shape, or is over 16 KiB, is refused by name in the journal and skipped; the next
+  good line still arrives.
+- **Messages arrive between requests**, never in the middle of an answer or a tool. A run that is about to end looks at
+  the file once more, without waiting, and goes on if a message is there. A run stopped at its turn limit leaves the
+  message for the next run. At most 16 messages are read a turn.
+- **The model reads a message as the launcher's word.** Whoever can append to the inbox can steer the run, so give it the
+  file mode you would give a command line, and keep it out of the work folder: the model's own commands can write there.
+- **`tell` is bounded**: 4 KiB a line and 32 lines a run. Past that the tool answers with the refusal's name
+  (`outbox_text_too_long`, `outbox_full`) and the run goes on. A session keeps the tools it started with: `--outbox` on a
+  session that began without it is refused by name (`outbox_not_in_session`).
+- **`--json`** carries the same two events: `received` (the sender, the file offset and the text) and `posted` (the call,
+  the turn and the text). They are lines of their own, so `--json-deltas off`, which writes one line for a finished block of
+  text instead of one a piece, leaves them as they are. `docs/commands.md` lists the other flags a launcher needs
+  (`--shell-env`, `--add-dir`, `--effort`).
+
 ## Where next
 
 - `README.md`: every command, flag and config key; "Attaching to a server" for a hosted API.

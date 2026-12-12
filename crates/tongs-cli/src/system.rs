@@ -33,6 +33,18 @@ use crate::exit::Exit;
 /// The default text of a session with at least one tool.
 pub(crate) const CORE: &str = include_str!("system/core.md");
 
+/// The default text of a session with the `tell` tool: [`CORE`], and after it the paragraph of `system/outbox.md`, which a
+/// session without an outbox never carries (its prefix is [`CORE`]'s alone).
+pub(crate) const CORE_TELLING: &str = concat!(
+    include_str!("system/core.md"),
+    "\n",
+    include_str!("system/outbox.md")
+);
+
+/// The paragraph of `system/outbox.md` alone, for its pin.
+#[cfg(test)]
+pub(crate) const OUTBOX: &str = include_str!("system/outbox.md");
+
 /// The default text of a session with no tool: `--no-tools` (and so no MCP server either), and `tongs run -p`.
 pub(crate) const NO_TOOLS: &str = include_str!("system/no_tools.md");
 
@@ -99,15 +111,19 @@ impl fmt::Display for Source {
 pub(crate) enum Listing {
     /// At least one tool: a built-in one or an MCP server's.
     Tools,
+    /// Tools, and `tell` among them: the session has an outbox, and its default text says what it is for.
+    Telling,
     /// None: the model only talks.
     NoTools,
 }
 
 impl Listing {
-    /// Whether the session that lists `names` has a tool.
-    pub(crate) const fn of(names: &[String]) -> Self {
+    /// Whether the session that lists `names` has a tool, and whether `tell` is one.
+    pub(crate) fn of(names: &[String]) -> Self {
         if names.is_empty() {
             Self::NoTools
+        } else if names.iter().any(|name| name == crate::mail::TELL) {
+            Self::Telling
         } else {
             Self::Tools
         }
@@ -161,6 +177,7 @@ impl Base {
         let text = match self {
             Self::Default => match tools {
                 Listing::Tools => CORE,
+                Listing::Telling => CORE_TELLING,
                 Listing::NoTools => NO_TOOLS,
             },
             Self::Nothing => return None,
@@ -214,6 +231,9 @@ impl Parts {
                 Base::Default => match tools {
                     Listing::Tools => {
                         "default text (built in, for a session with tools)".to_owned()
+                    }
+                    Listing::Telling => {
+                        "default text (built in, for a session with tools and an outbox)".to_owned()
                     }
                     Listing::NoTools => {
                         "default text (built in, for a session with no tools)".to_owned()

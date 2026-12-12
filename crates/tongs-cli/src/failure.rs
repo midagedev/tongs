@@ -24,6 +24,7 @@ use crate::args::ArgError;
 use crate::chat::{ChatError, Unplaced};
 use crate::config::{self, Address, ENDPOINT_VAR, Origin, Pick, Resolved};
 use crate::exit::Exit;
+use crate::mail;
 use crate::memory;
 use crate::player::PlayError;
 use crate::printed::{Shell, argument, inert};
@@ -146,6 +147,8 @@ pub(crate) enum Failure {
     Protect(WorkFolderError),
     /// The notes files cannot be used by `tongs memory`: a file that cannot be read or made, or an editor that cannot run.
     Memory(memory::Failed),
+    /// The inbox or the outbox cannot be used, or `tongs send` cannot write its line.
+    Mail(mail::Failed),
     /// The built-in tools could not be made.
     Tools(ToolError),
     /// A server of the config file has a name the core's MCP client refuses: the file's rule and the client's are the
@@ -474,8 +477,9 @@ fn of_run(error: &RunError) -> Exit {
         // The chat, and `tongs run PROMPT`, put a session on their engine before a request, and a journal that cannot say
         // so is the journal's failure; `tongs run -p` and `--script` never do it.
         RunError::Journal(_) | RunError::EngineNotRecorded { .. } => Exit::CantCreate,
-        // A notes file the person can mend (`tongs memory --edit`) or skip (`--no-memory`): a setting that does not fit.
-        RunError::Memory(_) => Exit::Config,
+        // A notes file the person can mend (`tongs memory --edit`) or skip (`--no-memory`), or an inbox file that was
+        // replaced or cut or cannot be read: a setting that does not fit what they started.
+        RunError::Memory(_) | RunError::Inbox(_) => Exit::Config,
         RunError::NothingToResume { .. }
         | RunError::ContextFull { .. }
         | RunError::ImagesNeedSight { .. }
@@ -547,6 +551,8 @@ impl Failure {
             | Self::SessionEngine(_)
             | Self::NotATerminal
             | Self::Memory(_)
+            // The inbox the person named cannot be read at its end.
+            | Self::Session(SessionError::Inbox(_))
             | Self::DumbTerminal { .. } => Exit::Config,
             Self::ScriptRead { .. } => Exit::NoScript,
             // A step that names a place the tree lacks cannot run where it stands, as `NothingToResume` cannot;
@@ -559,6 +565,7 @@ impl Failure {
                 | SessionError::UnknownHead { .. }
                 | SessionError::HeadExists { .. },
             ) => Exit::BadScript,
+            Self::Mail(error) => error.exit(),
             Self::ConfigFile(error) => error.exit(),
             Self::Prompt(error) => error.exit(),
             Self::ProjectFile(error) => error.exit(),
@@ -625,6 +632,8 @@ const fn of_open(error: &SessionError) -> Exit {
         SessionError::Locked { .. } | SessionError::HeldHere { .. } => Exit::TryAgain,
         SessionError::Journal(JournalError::Store(StoreError::NotFound { .. })) => Exit::Usage,
         SessionError::Journal(_) => Exit::CantCreate,
+        // The inbox the person named cannot be read at its end.
+        SessionError::Inbox(_) => Exit::Config,
         // Opening runs nothing, branches nothing and records no facts, so these are defects in tongs.
         SessionError::UnknownEngine { .. }
         | SessionError::Tools(_)
@@ -911,6 +920,7 @@ impl fmt::Display for Failure {
             Self::Work { error, asker } => f.write_str(&inert(&work_refusal(error, *asker))),
             Self::Protect(error) => f.write_str(&protect_refusal(error)),
             Self::Memory(error) => error.fmt(f),
+            Self::Mail(error) => error.fmt(f),
             Self::Tools(error) => write!(f, "internal: the built-in tools could not be made: {error} — this is a defect in tongs; report it"),
             Self::McpName(error) => mcp_name(f, error),
             Self::NotATerminal => f.write_str(

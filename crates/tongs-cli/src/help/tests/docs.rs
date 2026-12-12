@@ -4,7 +4,8 @@
 //! `docs/commands.md`).
 
 use crate::args::{
-    CHAT_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SESSIONS_FLAGS, Verb,
+    CHAT_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SEND_FLAGS,
+    SESSIONS_FLAGS, Verb,
 };
 use crate::config::{ENGINE, MCP_SERVER, PERMISSIONS, SHOW, Shape, TOP};
 use crate::exit::Exit;
@@ -56,13 +57,14 @@ const FOREIGN: [(&str, &str); 6] = [
     ),
 ];
 
-const VERBS: [Verb; 6] = [
+const VERBS: [Verb; 7] = [
     Verb::Run,
     Verb::Chat,
     Verb::Sessions,
     Verb::Memory,
     Verb::Config,
     Verb::Doctor,
+    Verb::Send,
 ];
 
 /// The flags of a command, in the table `--help` is written from. No wildcard: a new command is a compile error here.
@@ -74,6 +76,7 @@ fn flags_of(verb: Verb) -> &'static [Flag] {
         Verb::Memory => &MEMORY_FLAGS,
         Verb::Config => &CONFIG_FLAGS,
         Verb::Doctor => &DOCTOR_FLAGS,
+        Verb::Send => &SEND_FLAGS,
     }
 }
 
@@ -514,6 +517,16 @@ const FLAGS: &[(&str, Link)] = &[
             "an action of `tongs doctor`: whether what it measured is kept, each time",
         ),
     ),
+    ("--inbox", Link::PerCommand("names one run's files")),
+    ("--outbox", Link::PerCommand("names one run's files")),
+    (
+        "--to",
+        Link::PerCommand("which session's inbox one `tongs send` writes to, each time"),
+    ),
+    (
+        "--from",
+        Link::PerCommand("who one `tongs send` says it is from, each time"),
+    ),
 ];
 
 /// The first two cells of the rows of the table under `heading`, without backticks.
@@ -557,6 +570,7 @@ fn every_flag_is_a_key_of_the_config_file_or_belongs_to_one_command_and_the_doc_
         MEMORY_FLAGS.as_slice(),
         CONFIG_FLAGS.as_slice(),
         DOCTOR_FLAGS.as_slice(),
+        SEND_FLAGS.as_slice(),
     ]
     .into_iter()
     .flatten()

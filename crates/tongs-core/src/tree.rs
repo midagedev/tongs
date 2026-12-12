@@ -440,6 +440,7 @@ pub fn images_named_by(entries: &[Arc<Entry>]) -> Vec<(BlobHash, Bytes)> {
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
             | EntryBody::Policy(_) => Vec::new(),
         })
         .collect()

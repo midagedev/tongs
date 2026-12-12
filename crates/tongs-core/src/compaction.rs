@@ -327,6 +327,7 @@ fn kept_by(path: &[Arc<Entry>]) -> Option<Kept> {
         | EntryBody::Started(_)
         | EntryBody::Fact(_)
         | EntryBody::Engine(_)
+        | EntryBody::Inbox(_)
         | EntryBody::Policy(_) => None,
     })
 }
@@ -361,6 +362,7 @@ fn floor(path: &[Arc<Entry>]) -> usize {
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
             | EntryBody::Policy(_) => None,
         })
         .unwrap_or(0)
@@ -393,6 +395,7 @@ fn turn_starts(path: &[Arc<Entry>], from: usize, to: usize) -> Vec<usize> {
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
             | EntryBody::Policy(_) => None,
         })
         .collect()

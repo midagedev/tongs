@@ -55,6 +55,7 @@ use tongs_core::facts::EngineFacts;
 use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::journal::JournalError;
 use tongs_core::memory::Notebook;
+use tongs_core::outbox::Outbox;
 use tongs_core::run::{
     Harness, HarnessConfig, Session, SessionError, SessionSpec, TokioTimer, Toolset,
 };
@@ -62,7 +63,7 @@ use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{
     AllPermit, Approver, ForgetTool, LocalExecutor, ModeSeat, Protected, RememberTool, Rules,
-    SchemaSubset, ShellConfig, ShellEnv, Toolbox,
+    SchemaSubset, ShellConfig, ShellEnv, TellTool, Toolbox,
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::{Access, WorkFolder};
@@ -89,6 +90,7 @@ use crate::effort::Settled;
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
 use crate::loading;
+use crate::mail::Mail;
 use crate::mcp::{self, Off, Servers, Shutdown, Started};
 use crate::memory::notebook_of;
 use crate::printed::Shell;
@@ -659,6 +661,12 @@ pub(crate) fn chat(
         engaged,
         today,
     } = Prepared::of(args, env, here, process)?;
+    let mail = Mail::of(
+        args.inbox.as_deref(),
+        args.outbox.as_deref(),
+        here,
+        Asker::Chat,
+    )?;
     let settings = &engaged.basis.settings;
     // How the session is placed in the work folder, for the line the chat ends with.
     let placed = start.placing();
@@ -681,7 +689,7 @@ pub(crate) fn chat(
     )?;
     // Memory on gives the session a notebook: its tools save into it, and the first message reads it into a note.
     let memory = notebook_of(settings.memory, &state, &root, today);
-    let tools = tools.remembering(memory.clone());
+    let tools = tools.remembering(memory.clone()).telling(mail.outbox());
     let afloat = Afloat {
         sandbox_row: sandbox.row(),
         shell_names,
@@ -702,6 +710,7 @@ pub(crate) fn chat(
         start,
         today,
         memory,
+        mail,
     };
     let sailed = runtime.block_on(sail(&mcp, afloat, out));
     end_runtime(runtime, BLOCKING_GRACE);
@@ -792,6 +801,8 @@ struct Afloat<'a> {
     today: Today,
     /// The notes files, when memory is on.
     memory: Option<Arc<Notebook>>,
+    /// The inbox and the outbox the flags named.
+    mail: Mail,
 }
 
 impl Afloat<'_> {
@@ -841,6 +852,7 @@ impl Afloat<'_> {
                 self.engaged.basis.effort,
             )
             .await?;
+        self.mail.begin(&session).await?;
         let first = session.id();
         let mut notes = notes::wide_folder(&self.work, self.home.as_deref(), mode.as_deref())
             .into_iter()
@@ -886,6 +898,7 @@ impl Afloat<'_> {
                         folders,
                     },
                     effort: self.engaged.basis.effort,
+                    mail: self.mail,
                     ..runtime::Fixed::of(
                         self.args,
                         &self.engaged.basis.settings,
@@ -1008,9 +1021,17 @@ pub(crate) struct Tools {
     protected: Protected,
     /// The notes files the `remember` and `forget` tools reach; none when memory is off, and then neither tool is listed.
     memory: Option<Arc<Notebook>>,
+    /// The file the `tell` tool appends to; none without `--outbox`, and then the tool is not listed.
+    outbox: Option<Arc<Outbox>>,
 }
 
 impl Tools {
+    /// These tools with the outbox of a session (`None` without `--outbox`): `tell` is registered after the memory tools,
+    /// before the MCP servers' tools, so a session without one lists the tools it always did.
+    pub(crate) fn telling(self, outbox: Option<Arc<Outbox>>) -> Self {
+        Self { outbox, ..self }
+    }
+
     /// These tools with the notebook of a session (`None` when memory is off): `remember` and `forget` are registered
     /// after the built-in tools, before the MCP servers' tools.
     pub(crate) fn remembering(self, memory: Option<Arc<Notebook>>) -> Self {
@@ -1054,6 +1075,7 @@ pub(crate) fn tools_of(
         rules: settings.rules.clone(),
         protected,
         memory: None,
+        outbox: None,
     };
     Ok((
         tools,
@@ -1152,6 +1174,7 @@ pub(crate) fn with_tools(
         rules,
         protected,
         memory,
+        outbox,
     } = tools;
     let mut registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).map_err(Failure::Tools)?;
     // The memory tools follow the built-in ones, so that the header's tool order is the same with memory off and on up to
@@ -1165,6 +1188,11 @@ pub(crate) fn with_tools(
         registry
             .register(Arc::new(forget))
             .map_err(Failure::Tools)?;
+    }
+    // `tell` follows the memory tools for the same reason: the header's tool order is the same without it up to its place.
+    if let Some(outbox) = &outbox {
+        let tell = TellTool::new(Arc::clone(outbox)).map_err(Failure::Tools)?;
+        registry.register(Arc::new(tell)).map_err(Failure::Tools)?;
     }
     // The servers' tools have unique registered names ([`Servers`] leaves out the tool of the later server when two make
     // one name, and says so), and no MCP name is a built-in's: a refusal here is a defect in tongs.

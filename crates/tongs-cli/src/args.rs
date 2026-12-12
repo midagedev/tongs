@@ -55,6 +55,8 @@ pub(crate) enum Verb {
     Config,
     /// `tongs doctor`.
     Doctor,
+    /// `tongs send`.
+    Send,
 }
 
 /// Where the person who typed the command is: at a terminal, or not. Read once where the process is built (R18), and the
@@ -71,13 +73,14 @@ pub(crate) enum Attached {
 impl Verb {
     /// Every command that takes flags, in the order the texts list them: the one table the parser, `tongs help
     /// COMMAND`, the refusal of an unknown command and the top help read.
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Run,
         Self::Chat,
         Self::Sessions,
         Self::Memory,
         Self::Config,
         Self::Doctor,
+        Self::Send,
     ];
 
     /// The command typed as `word`, if there is one.
@@ -94,6 +97,7 @@ impl Verb {
             Self::Memory => Topic::Memory,
             Self::Config => Topic::Config,
             Self::Doctor => Topic::Doctor,
+            Self::Send => Topic::Send,
         }
     }
 
@@ -106,6 +110,7 @@ impl Verb {
             Self::Memory => "memory",
             Self::Config => "config",
             Self::Doctor => "doctor",
+            Self::Send => "send",
         }
     }
 
@@ -118,6 +123,7 @@ impl Verb {
             Self::Memory => &MEMORY_FLAGS,
             Self::Config => &CONFIG_FLAGS,
             Self::Doctor => &DOCTOR_FLAGS,
+            Self::Send => &SEND_FLAGS,
         }
     }
 }
@@ -135,7 +141,7 @@ pub(crate) struct Flag {
 }
 
 /// Every flag of `tongs run`, in the order `--help` lists them.
-pub(crate) const RUN_FLAGS: [Flag; 31] = [
+pub(crate) const RUN_FLAGS: [Flag; 33] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -299,6 +305,18 @@ pub(crate) const RUN_FLAGS: [Flag; 31] = [
         about: "with a PROMPT: do not tell the session the notes earlier sessions saved, list no remember or forget tool, and read and write no notes file (the config file's `memory` is `off` for the one command)",
     },
     Flag {
+        name: "--inbox",
+        short: None,
+        value: Some("FILE"),
+        about: "with a PROMPT: a text file the one who started this run appends messages to, one JSON object a line, `{\"from\":\"NAME\",\"text\":\"...\"}` (`tongs send --inbox FILE` writes one); the run reads it before each request, never in the middle of one, and goes on instead of ending when a message is waiting at its end (rules below)",
+    },
+    Flag {
+        name: "--outbox",
+        short: None,
+        value: Some("FILE"),
+        about: "with a PROMPT: a text file the model's `tell` tool appends one JSON line to, `{\"at\":...,\"session\":...,\"turn\":...,\"text\":...}`, for whoever started this run to read while it works; without it the model has no such tool (a new session only: rules below)",
+    },
+    Flag {
         name: "--sandbox",
         short: None,
         value: Some("NAME"),
@@ -325,7 +343,7 @@ pub(crate) const RUN_FLAGS: [Flag; 31] = [
 ];
 
 /// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
-pub(crate) const CHAT_FLAGS: [Flag; 25] = [
+pub(crate) const CHAT_FLAGS: [Flag; 27] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -423,6 +441,18 @@ pub(crate) const CHAT_FLAGS: [Flag; 25] = [
         about: "nothing moves on screen; the counters alone show time passing (the config file's `reduced_motion` and $TONGS_REDUCED_MOTION can set it too)",
     },
     Flag {
+        name: "--inbox",
+        short: None,
+        value: Some("FILE"),
+        about: "a text file the one who started this chat appends messages to, one JSON object a line, `{\"from\":\"NAME\",\"text\":\"...\"}` (`tongs send --inbox FILE` writes one); the chat's model reads it before each request, never in the middle of one, and goes on instead of ending its turn when a message is waiting at its end (rules below)",
+    },
+    Flag {
+        name: "--outbox",
+        short: None,
+        value: Some("FILE"),
+        about: "a text file the model's `tell` tool appends one JSON line to, `{\"at\":...,\"session\":...,\"turn\":...,\"text\":...}`, for whoever started this chat to read while it works; without it the model has no such tool (a new session only: rules below)",
+    },
+    Flag {
         name: "--sandbox",
         short: None,
         value: Some("NAME"),
@@ -511,6 +541,34 @@ pub(crate) const MEMORY_FLAGS: [Flag; 4] = [
         short: None,
         value: Some("DIR"),
         about: "where the notes live, under DIR/memory (default as for tongs run)",
+    },
+];
+
+/// The flags of `tongs send`.
+pub(crate) const SEND_FLAGS: [Flag; 4] = [
+    Flag {
+        name: "--to",
+        short: None,
+        value: Some("ID"),
+        about: "the session whose inbox gets the message: its id, as `tongs sessions` lists it; the file is the one the session was started with --inbox for. Give this or --inbox",
+    },
+    Flag {
+        name: "--inbox",
+        short: None,
+        value: Some("FILE"),
+        about: "the inbox file itself, as `tongs run --inbox FILE` was started with it; the file is made if it is not there. Give this or --to",
+    },
+    Flag {
+        name: "--from",
+        short: None,
+        value: Some("NAME"),
+        about: "who the model is told the message is from (default: `user`); 1 to 64 characters, no control character",
+    },
+    Flag {
+        name: "--state-dir",
+        short: None,
+        value: Some("DIR"),
+        about: "with --to: where the journals live (default as for tongs run)",
     },
 ];
 
@@ -861,6 +919,10 @@ pub(crate) struct Agent {
     pub(crate) project: ProjectFile,
     /// `--system`, when given: the config file's `system` and then the default stand behind it.
     pub(crate) system: Option<system::Source>,
+    /// `--inbox`, as written: the file whose lines the run reads as messages.
+    pub(crate) inbox: Option<PathBuf>,
+    /// `--outbox`, as written: the file the `tell` tool appends to; with it the tool is listed.
+    pub(crate) outbox: Option<PathBuf>,
 }
 
 /// The arguments of `tongs run`, checked for shape; their values are checked where they are used.
@@ -977,6 +1039,10 @@ pub(crate) struct ChatArgs {
     pub(crate) project: ProjectFile,
     /// `--system`, when given.
     pub(crate) system: Option<system::Source>,
+    /// `--inbox`, as written: the file whose lines the chat's sessions read as messages.
+    pub(crate) inbox: Option<PathBuf>,
+    /// `--outbox`, as written: the file the `tell` tool appends to; with it the tool is listed.
+    pub(crate) outbox: Option<PathBuf>,
 }
 
 impl ChatArgs {
@@ -1002,6 +1068,28 @@ impl ChatArgs {
     }
 }
 
+/// The arguments of `tongs send`, checked for shape; their values are checked where they are used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SendArgs {
+    /// Where the message goes: a session's inbox by id, or a file.
+    pub(crate) to: Destination,
+    /// `--from`, as written; `user` when not given.
+    pub(crate) from: Option<String>,
+    /// `--state-dir`, when given.
+    pub(crate) state_dir: Option<PathBuf>,
+    /// The message, or that it is standard input.
+    pub(crate) said: Said,
+}
+
+/// Where `tongs send` writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Destination {
+    /// `--to ID`: the inbox the session's journal records.
+    Session(String),
+    /// `--inbox FILE`.
+    File(PathBuf),
+}
+
 /// Which help text to print.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Topic {
@@ -1019,6 +1107,8 @@ pub(crate) enum Topic {
     Config,
     /// `tongs doctor --help`.
     Doctor,
+    /// `tongs send --help`.
+    Send,
 }
 
 /// What the command line asks for.
@@ -1042,6 +1132,8 @@ pub(crate) enum Command {
     Config(ConfigArgs),
     /// Ask the server what it can do, and say what tongs will do about each gap.
     Doctor(DoctorArgs),
+    /// Append one message to an inbox.
+    Send(SendArgs),
 }
 
 /// Why a command line is not accepted; every variant names the flag or word it is about.
@@ -1078,6 +1170,8 @@ pub(crate) enum ArgError {
         extra: String,
         count: usize,
     },
+    /// `tongs send` was given no message, several, or nowhere to send it.
+    Send(SendWords),
     /// A flag whose value is not one the flag takes.
     BadValue {
         flag: &'static str,
@@ -1124,6 +1218,7 @@ impl ArgError {
             Self::UnexpectedArgument { .. } => "unexpected_argument",
             Self::NothingToRun => "nothing_to_run",
             Self::SeveralPrompts { .. } => "several_prompts",
+            Self::Send(words) => words.name(),
             Self::BadValue { .. } => "bad_value",
             Self::NeedsPrompt { .. } => "needs_prompt",
             Self::PromptRefuses { .. } => "prompt_refuses_flag",
@@ -1176,6 +1271,60 @@ fn unexpected_argument(verb: Verb, given: &str) -> String {
             "`{}` is not a flag, and `tongs doctor` takes flags only — `tongs doctor --endpoint URL` asks the server at URL what it can do",
             quoted(given)
         ),
+        Verb::Send => format!(
+            "`{}` is not a flag — `tongs send` takes flags and one message",
+            quoted(given)
+        ),
+    }
+}
+
+/// What `tongs send` was given wrong besides a flag (design §7.8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SendWords {
+    /// No message.
+    Nothing,
+    /// More than one word that is not a flag: `first` and `extra`, `count` words in all.
+    Several {
+        first: String,
+        extra: String,
+        count: usize,
+    },
+    /// Neither `--to` nor `--inbox`.
+    NoDestination,
+}
+
+impl SendWords {
+    /// The refusal's name.
+    const fn name(&self) -> &'static str {
+        match self {
+            Self::Nothing => "nothing_to_send",
+            Self::Several { .. } => "several_messages",
+            Self::NoDestination => "no_destination",
+        }
+    }
+}
+
+impl fmt::Display for SendWords {
+    /// The sentence after the name: what was wrong and the next step.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Nothing => f.write_str(
+                "`tongs send` was given no message — write it as one quoted argument (`tongs send --to ID \"stop after the tests\"`), or `-` to read it from standard input",
+            ),
+            Self::Several {
+                first,
+                extra,
+                count,
+            } => write!(
+                f,
+                "`tongs send` takes one message, and {count} words were given (`{}` and `{}`…) — put the message in quotes as one argument, or give `-` to read it from standard input",
+                quoted(first),
+                quoted(extra)
+            ),
+            Self::NoDestination => f.write_str(
+                "`tongs send` was given neither --to nor --inbox — name the session with `--to ID` (its journal records the inbox it was started with), or the file with `--inbox FILE`",
+            ),
+        }
     }
 }
 
@@ -1214,6 +1363,7 @@ impl fmt::Display for ArgError {
             Self::UnexpectedArgument { verb, given } => {
                 f.write_str(&unexpected_argument(*verb, given))
             }
+            Self::Send(words) => fmt::Display::fmt(words, f),
             Self::NothingToRun => f.write_str(
                 "`tongs run` was given neither --script nor --prompt nor a prompt — pass `--script FILE` to run a script, `-p TEXT` (`--prompt TEXT`) to run one prompt with no tools, or a PROMPT (`tongs run \"fix the failing test\"`, or `-` to read it from standard input) for the chat's tools; standard input only goes with a prompt",
             ),
@@ -1273,7 +1423,7 @@ impl std::error::Error for ArgError {}
 #[derive(Default)]
 struct Given {
     entries: Vec<(&'static Flag, Option<OsString>)>,
-    /// The words that are not flags, in order: only `tongs run` takes any (its PROMPT, or `-` for standard input).
+    /// The words that are not flags, in order: only `tongs run` and `tongs send` take any (a PROMPT or a message, or `-` for standard input).
     words: Vec<String>,
 }
 
@@ -1373,7 +1523,7 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
             });
         };
         if !text.starts_with('-') || text == "-" {
-            if verb == Verb::Run {
+            if matches!(verb, Verb::Run | Verb::Send) {
                 given.words.push(text.to_owned());
                 continue;
             }
@@ -1406,7 +1556,7 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
 }
 
 /// The flags only `tongs run PROMPT` has, which a script or `-p` run refuses by name.
-const AGENT_ONLY: [&str; 17] = [
+const AGENT_ONLY: [&str; 19] = [
     "--mode",
     "--max-turns",
     "--timeout",
@@ -1424,6 +1574,8 @@ const AGENT_ONLY: [&str; 17] = [
     "--shell-env",
     "--effort",
     "--add-dir",
+    "--inbox",
+    "--outbox",
 ];
 
 /// The flags only a script or `-p` run has, which `tongs run PROMPT` refuses by name.
@@ -1514,6 +1666,12 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         (false, true) => Tooling::Builtin,
         (false, false) => Tooling::Listed,
     };
+    if tooling == Tooling::Off && given.has("--outbox") {
+        return Err(ArgError::ConflictingFlags {
+            first: "--no-tools",
+            second: "--outbox",
+        });
+    }
     if tooling == Tooling::Off && given.has("--mode") {
         return Err(ArgError::ConflictingFlags {
             first: "--no-tools",
@@ -1575,6 +1733,8 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         add_dirs: add_dirs_of(given)?,
         project: ProjectFile::of(given),
         system: system_of(given)?,
+        inbox: given.value("--inbox").map(PathBuf::from),
+        outbox: given.value("--outbox").map(PathBuf::from),
     })
 }
 
@@ -1699,6 +1859,12 @@ fn commands_in_words() -> String {
 fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
     let given = parse_flags(Verb::Chat, args)?;
     let opening = opening(&given)?;
+    if given.has("--no-tools") && given.has("--outbox") {
+        return Err(ArgError::ConflictingFlags {
+            first: "--no-tools",
+            second: "--outbox",
+        });
+    }
     Ok(ChatArgs {
         endpoint: given.text("--endpoint")?,
         engine: given.text("--engine")?,
@@ -1726,6 +1892,48 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         key_env: given.text("--key-env")?,
         project: ProjectFile::of(&given),
         system: system_of(&given)?,
+        inbox: given.value("--inbox").map(PathBuf::from),
+        outbox: given.value("--outbox").map(PathBuf::from),
+    })
+}
+
+/// Reads the arguments after `tongs send`.
+fn parse_send(args: &[OsString]) -> Result<SendArgs, ArgError> {
+    let given = parse_flags(Verb::Send, args)?;
+    let to = match (given.text("--to")?, given.value("--inbox")) {
+        (Some(_), Some(_)) => {
+            return Err(ArgError::ConflictingFlags {
+                first: "--to",
+                second: "--inbox",
+            });
+        }
+        (Some(id), None) => Destination::Session(id),
+        (None, Some(file)) => Destination::File(PathBuf::from(file)),
+        (None, None) => return Err(ArgError::Send(SendWords::NoDestination)),
+    };
+    if given.has("--state-dir") && !given.has("--to") {
+        return Err(ArgError::NeedsFlag {
+            flag: "--state-dir",
+            needs: "--to",
+        });
+    }
+    let said = match given.words.as_slice() {
+        [] => return Err(ArgError::Send(SendWords::Nothing)),
+        [word] if word == "-" => Said::Stdin,
+        [word] => Said::Text(word.clone()),
+        [first, extra, ..] => {
+            return Err(ArgError::Send(SendWords::Several {
+                first: first.clone(),
+                extra: extra.clone(),
+                count: given.words.len(),
+            }));
+        }
+    };
+    Ok(SendArgs {
+        to,
+        from: given.text("--from")?,
+        state_dir: given.value("--state-dir").map(PathBuf::from),
+        said,
     })
 }
 
@@ -1946,6 +2154,10 @@ pub(crate) fn parse(args: &[OsString], attached: Attached) -> Result<Command, Ar
             Ok(Command::Help(Topic::Doctor))
         }
         "doctor" => parse_doctor(rest).map(Command::Doctor),
+        "send" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
+            Ok(Command::Help(Topic::Send))
+        }
+        "send" => parse_send(rest).map(Command::Send),
         other => Err(ArgError::UnknownCommand {
             given: other.to_owned(),
         }),

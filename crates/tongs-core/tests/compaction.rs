@@ -127,6 +127,7 @@ fn system_of(path: &[Arc<Entry>]) -> String {
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
             | EntryBody::Policy(_) => None,
         })
         .unwrap_or_default()
@@ -167,10 +168,10 @@ fn build(parts: &[Part]) -> (Vec<Arc<Entry>>, PathBuilder) {
                     } else {
                         NoteKind::Attended
                     };
-                    path.push(Arc::new(p.path(EntryBody::Note(NoteEntry {
-                        note: kind,
-                        text: format!("<p{n}_{k}>"),
-                    }))));
+                    path.push(Arc::new(p.path(EntryBody::Note(NoteEntry::of(
+                        kind,
+                        format!("<p{n}_{k}>"),
+                    )))));
                 }
                 path.push(Arc::new(p.path(user(&format!("<u{n}>")))));
                 if *merged {
@@ -237,6 +238,7 @@ fn floor(path: &[Arc<Entry>]) -> usize {
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
             | EntryBody::Policy(_) => None,
         })
         .unwrap_or(0)
@@ -273,6 +275,7 @@ fn starts(path: &[Arc<Entry>], from: usize) -> Vec<usize> {
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
             | EntryBody::Policy(_) => None,
         })
         .collect()

@@ -370,6 +370,7 @@ impl Unworked {
                 | RunError::SummaryCut
                 | RunError::Journal(_)
                 | RunError::Memory(_)
+                | RunError::Inbox(_)
                 | RunError::EngineNotRecorded { .. }
                 | RunError::Busy { .. }
                 | RunError::NothingToResume { .. }

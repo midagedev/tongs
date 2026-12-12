@@ -39,6 +39,7 @@ use tongs_core::engine::{CallId, ServerError};
 use tongs_core::entry::note_said;
 use tongs_core::events::{CallOutcome, Event, Refusal, RetryCause, TurnEnd, Wait};
 use tongs_core::image::{ImageRef, SizeText};
+use tongs_core::inbox::Sender;
 use tongs_core::mcp::{ShowingArguments, ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop as CoreStop;
@@ -306,6 +307,10 @@ impl Mapper {
             Event::Noted { text, .. } => out.push(UiEvent::Noted {
                 text: note_said(text).to_owned(),
             }),
+            Event::Received { from, text, .. } => out.push(message_row(from, text)),
+            Event::InboxRefused { refusal, .. } => {
+                out.push(note_of(refusal, "write each line as one JSON object, or use `tongs send`"));
+            }
             Event::RunEnded { stop, turns } => {
                 self.calls.clear();
                 self.streaming.clear();
@@ -330,6 +335,8 @@ impl Mapper {
             // A branch or a switch changes the tree, which the mapper does not hold.
             Event::RunStarted { .. }
             | Event::Slip { .. }
+            // The call's own row says it ran; the line it wrote is the launcher's.
+            | Event::Posted { .. }
             | Event::RepeatBlocked { .. }
             | Event::JournalRepaired { .. }
             | Event::Branched { .. }
@@ -612,6 +619,14 @@ pub(crate) fn unreadable(error: &ServerError, next_step: &str) -> UiEvent {
             error.kind.as_deref().unwrap_or("no type")
         ),
         next_step: next_step.to_owned(),
+    }
+}
+
+/// The row of a message the run's inbox delivered: who sent it and what they wrote, drawn as a note's dim row and never as
+/// something the person typed. Live and when a session is shown again it is this one function (design §7.8).
+pub(crate) fn message_row(from: &Sender, text: &str) -> UiEvent {
+    UiEvent::Noted {
+        text: format!("message from {from}: {text}"),
     }
 }
 

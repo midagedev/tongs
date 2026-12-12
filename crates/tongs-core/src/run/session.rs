@@ -14,6 +14,7 @@ use super::error::{RunError, SessionError};
 use super::harness::{Limits, ToolSeat};
 use super::input::{RunEnd, UserInput};
 use super::jitter::Jitter;
+use super::mail::Wiring;
 use super::price::{self, Cached, Price};
 use super::requests::Requests;
 use super::timer::Timer;
@@ -29,6 +30,7 @@ use crate::entry::{
 use crate::events::{Channel, Event, EventStream, Refusal, RunStart};
 use crate::facts::{EngineFacts, Facts};
 use crate::ids::{EntryId, Ids, SessionId};
+use crate::inbox::{Inbox, Start};
 use crate::journal::{Journal, JournalError, Repair};
 use crate::projection::{PathImages, Projection, ProjectionError};
 use crate::sight::Sight;
@@ -99,6 +101,8 @@ pub(crate) struct State {
     /// comparison, not a scan of the tree. Read from the tree when the state is made or rebuilt, set when a mode is
     /// written.
     pub(crate) recorded: Recorded,
+    /// The inbox the host attached, and how far the journal says it was read.
+    pub(crate) inbox: Wiring,
 }
 
 impl State {
@@ -124,6 +128,7 @@ impl State {
             tools,
             sight,
             recorded,
+            inbox: Wiring::Off,
         })
     }
 
@@ -408,6 +413,7 @@ impl Session {
                 | EntryBody::Started(_)
                 | EntryBody::Fact(_)
                 | EntryBody::Engine(_)
+                | EntryBody::Inbox(_)
                 | EntryBody::Policy(_) => None,
             });
         let fields = fields(
@@ -758,6 +764,37 @@ impl Session {
         Ok(())
     }
 
+    /// Attaches `inbox` (design §7.8): from the next turn boundary on, the run delivers the messages that arrive in it as
+    /// `message` notes. The journal says which file the session reads and how far: an inbox the session already reads is
+    /// attached where the journal left it, and any other is recorded with the position `start` says, so a session opened
+    /// again reads on from where it was and never delivers a line twice.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on; [`SessionError::Inbox`] when `start` asks for the file's end and the file
+    /// cannot be read; [`SessionError::Journal`] when the store fails.
+    ///
+    /// # Cancel safety
+    ///
+    /// As [`Session::branch`]: dropped while its `inbox` entry is written, the line lands whole, torn or not at all and
+    /// the session's next call repairs the journal; attach again to take the seat.
+    pub async fn attach_inbox(
+        &self,
+        inbox: Arc<dyn Inbox>,
+        start: Start,
+    ) -> Result<(), SessionError> {
+        let session = self.inner.id;
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| SessionError::Busy { session })?;
+        self.settle_interrupted(&mut state).await?;
+        state
+            .attach_inbox(self.inner.seats.as_ref(), inbox, start)
+            .await
+    }
+
     /// What the session's journal records of the mode it was left in ([`Recorded::Never`] for a session that never
     /// recorded one).
     ///
@@ -1053,7 +1090,8 @@ impl Kind {
             | Self::Started
             | Self::Fact
             | Self::Policy
-            | Self::Engine => false,
+            | Self::Engine
+            | Self::Inbox => false,
         }
     }
 }

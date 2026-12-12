@@ -25,6 +25,7 @@ use tongs_core::entry::{
 };
 use tongs_core::events::Refusal;
 use tongs_core::ids::EntryId;
+use tongs_core::inbox::text_of;
 use tongs_core::mcp::{ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::tools::{Recorded, recorded_mode};
@@ -32,8 +33,8 @@ use tongs_core::tree::Tree;
 use tongs_tui::{Mono, MoveKind, Msg, SETTLE_MS, ShellEnd, Stop, ToolOutcome, UiEvent};
 
 use super::map::{
-    IMAGE_REFUSAL_NEXT, compacted_event, failed, image_refusal, move_read_event, note_of,
-    refusal_of, ui_image, unreadable, usage_event,
+    IMAGE_REFUSAL_NEXT, compacted_event, failed, image_refusal, message_row, move_read_event,
+    note_of, refusal_of, ui_image, unreadable, usage_event,
 };
 use crate::mcp::SessionTools;
 
@@ -138,6 +139,7 @@ fn firsts(tree: &Tree) -> HashMap<EntryId, MoveKind> {
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
             | EntryBody::Policy(_) => {}
         }
     }
@@ -359,9 +361,20 @@ impl Player<'_> {
                 if note.note.precedes_prompt() {
                     self.close(Stop::Done);
                 }
-                self.event(UiEvent::Noted {
-                    text: note_said(&note.text).to_owned(),
-                });
+                // A message's row is its sender's text, which the note holds after the words it adds for the model; a note
+                // this build did not word is shown whole.
+                let row = match &note.mail {
+                    Some(mail) => match text_of(&note.text, &mail.from) {
+                        Some(text) => message_row(&mail.from, text),
+                        None => UiEvent::Noted {
+                            text: note_said(&note.text).to_owned(),
+                        },
+                    },
+                    None => UiEvent::Noted {
+                        text: note_said(&note.text).to_owned(),
+                    },
+                };
+                self.event(row);
             }
             // A compaction is drawn as it was live: the rule where it happened, with the counts its header kept. The
             // turns it covered are read from the path, which the header does not count.
@@ -387,6 +400,7 @@ impl Player<'_> {
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
             | EntryBody::Policy(_) => {}
         }
         self.last = Some(at);

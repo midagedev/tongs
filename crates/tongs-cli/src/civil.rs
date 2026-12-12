@@ -4,6 +4,8 @@
 
 use std::fmt;
 
+use tongs_core::units::UnixMillis;
+
 /// A civil date in UTC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Date {
@@ -58,6 +60,20 @@ impl fmt::Display for Date {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
+}
+
+/// The instant `at` as `YYYY-MM-DDTHH:MM:SSZ` in UTC, to the second (the fraction is cut, not rounded): the stamp of a line
+/// the outbox holds, which a program in another language reads with its own ISO 8601 parser.
+pub(crate) fn utc_stamp(at: UnixMillis) -> String {
+    let millis = at.get();
+    let date = Date::of_unix_millis(millis);
+    let seconds = (millis % DAY_MS) / 1_000;
+    format!(
+        "{date}T{:02}:{:02}:{:02}Z",
+        seconds / 3_600,
+        seconds % 3_600 / 60,
+        seconds % 60
+    )
 }
 
 #[cfg(test)]

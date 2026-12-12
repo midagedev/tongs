@@ -156,6 +156,7 @@ impl Run<'_, '_> {
                 | EntryBody::Started(_)
                 | EntryBody::Fact(_)
                 | EntryBody::Engine(_)
+                | EntryBody::Inbox(_)
                 | EntryBody::Policy(_) => None,
             });
         let why = Why::Compaction(Compaction {

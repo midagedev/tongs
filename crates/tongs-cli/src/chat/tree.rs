@@ -191,6 +191,7 @@ fn images_of(entry: &Entry) -> usize {
         | EntryBody::Started(_)
         | EntryBody::Fact(_)
         | EntryBody::Engine(_)
+        | EntryBody::Inbox(_)
         | EntryBody::Policy(_) => 0,
     }
 }
@@ -224,6 +225,7 @@ pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
             | EntryBody::Policy(_) => None,
         })
         .unwrap_or(0);
@@ -254,6 +256,7 @@ pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
             | EntryBody::Policy(_) => false,
         };
         if stop {
@@ -295,6 +298,7 @@ pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<CoreTokens> {
         | EntryBody::Started(_)
         | EntryBody::Fact(_)
         | EntryBody::Engine(_)
+        | EntryBody::Inbox(_)
         | EntryBody::Policy(_) => None,
     })?
 }
@@ -421,7 +425,8 @@ const fn listed(node: &Node, continued: bool) -> bool {
         | Kind::Started
         | Kind::Fact
         | Kind::Policy
-        | Kind::Engine => false,
+        | Kind::Engine
+        | Kind::Inbox => false,
     }
 }
 

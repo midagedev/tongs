@@ -301,6 +301,24 @@ the row where the journal holds it: a note comes before the message it was writt
 answer it asked for. The session tree and its breadcrumb skip a note (`place`, `unattended`, `attended` and `limit`): it is tongs's word and
 not a step a person took, so it is no node there. A note opens no turn and is not a command.
 
+## Messages from another program
+
+A chat started with `--inbox FILE` reads lines that whoever launched it appends to FILE (`tongs send`, or any program
+that writes one JSON object `{"from":"NAME","text":"…"}` and a line break in a single write). It reads them where a
+request is about to be built, never in the middle of an answer or a tool, and the model gets each as a user-side note,
+once. The chat draws one row for it, apart from what the person typed, in the dim ink of a context note and cut to the
+width: `· note: message from lead: use the release profile`. A line that is not a message is drawn as a refusal row with
+its name (`inbox_line_not_a_message`) and skipped; the next good line arrives as usual. A message that arrives while the
+chat is idle waits for the next request; the chat starts none by itself. The row is a note's row, so `show.notes` set to
+`false` hides it, and the model gets the message all the same.
+
+A message is not a command: a line that starts with `/` is text for the model, not a slash command, and it never changes
+the composer, the queue of the person's own messages or the approval card. A reopened session (`-c`, the list, `--session`)
+goes on from the offset its journal recorded, so a line is delivered once however often the session is reopened. A session
+that `/new` or the session list opens later starts at the file's end: it does not read what the older session left
+unread. `--outbox FILE` gives a session the `tell` tool; the chat draws its call as any tool's row. `tongs chat --help`
+lists the rules; design §7.8 and §7.9 have the grammar.
+
 ## The editor
 
 `Ctrl-G` and `/edit` hand the terminal to the person's editor. The key gives it the composer's text as typed; the
@@ -749,6 +767,11 @@ and each is a flag, a config key and a line that says what happened.
   on the journal's `assistant` entry.
 - **A smaller `--json`.** `--json-deltas off` writes one `text` and one `reasoning` event a finished block instead of one a
   streamed piece; every other event and the `result` object are the same.
+- **Messages in and out.** `--inbox FILE` lets the launcher send the run a message that it reads before its next request,
+  and `--outbox FILE` gives the model a `tell` tool whose lines the launcher reads; `tongs send` appends a message whole.
+  Each names one run's files, so neither has a config key. The `received` and `posted` events are lines of their own, so
+  `--json-deltas off` leaves them as they are. "Messages from another program" above and section 16 of `docs/guide.md` have
+  the rules.
 
 `tongs config` shows what a start settled for each of these (`shell_env`, `add_dirs`, `effort`, `effort_source`,
 `effort_field`, `effort_levels`).

@@ -25,6 +25,7 @@
 //! | `fact` | side | [`FactEntry`] |
 //! | `policy` | side | [`PolicyEntry`] |
 //! | `engine` | side | [`EngineEntry`] |
+//! | `inbox` | side | [`InboxEntry`] |
 //!
 //! `job`, `item` and `cache` (design §3.1, marked M3) are reserved: this build refuses them by name
 //! ([`FormatError::ReservedKind`]) until the milestone that writes them defines their fields.
@@ -41,6 +42,7 @@ use crate::digest::PrefixDigest;
 use crate::engine::{Answer, CallId, EngineId, ModelName, ServerError, ToolName};
 use crate::ids::EntryId;
 use crate::image::ImageRef;
+use crate::inbox::{Cause, Mail, Offset};
 use crate::outcome::{Usage, Verdict};
 use crate::speed::Speed;
 use crate::tools::ApprovalMode;
@@ -49,7 +51,7 @@ use crate::wire::{RenderSettings, RequestFields, ToolSpecs, WireProfile};
 
 pub use folder::{Added, Folder, Standing};
 pub use line::{FORMAT_VERSION, FormatError};
-pub use names::{EnvName, ErrorName, FolderPath, HeadName, NameError};
+pub use names::{EnvName, ErrorName, FolderPath, HeadName, InboxPath, NameError};
 pub use tool::{ToolEntry, ToolResult};
 
 /// One journal entry: its identity, its place in the tree and what it holds. An entry never changes once written
@@ -106,6 +108,8 @@ pub enum EntryBody {
     Policy(PolicyEntry),
     /// An `engine` the chat moved the session onto.
     Engine(EngineEntry),
+    /// An `inbox` record: a file attached, or a line of it refused.
+    Inbox(InboxEntry),
 }
 
 impl EntryBody {
@@ -127,6 +131,7 @@ impl EntryBody {
             Self::Fact(_) => Kind::Fact,
             Self::Policy(_) => Kind::Policy,
             Self::Engine(_) => Kind::Engine,
+            Self::Inbox(_) => Kind::Inbox,
         }
     }
 }
@@ -163,6 +168,8 @@ pub enum Kind {
     Policy,
     /// `engine`
     Engine,
+    /// `inbox`
+    Inbox,
 }
 
 /// The kinds design §3.1 names for a later milestone, refused by name until it defines them.
@@ -170,7 +177,7 @@ pub const RESERVED_KINDS: &[&str] = &["job", "item", "cache"];
 
 impl Kind {
     /// Every kind, in the table's order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Header,
         Self::User,
         Self::Assistant,
@@ -185,6 +192,7 @@ impl Kind {
         Self::Fact,
         Self::Policy,
         Self::Engine,
+        Self::Inbox,
     ];
 
     /// The name the line's `kind` field carries.
@@ -205,6 +213,7 @@ impl Kind {
             Self::Fact => "fact",
             Self::Policy => "policy",
             Self::Engine => "engine",
+            Self::Inbox => "inbox",
         }
     }
 
@@ -226,7 +235,9 @@ impl Kind {
             | Self::Cut
             | Self::Note => Class::Path,
             Self::Partial | Self::Refused => Class::OffPath,
-            Self::Head | Self::Started | Self::Fact | Self::Policy | Self::Engine => Class::Side,
+            Self::Head | Self::Started | Self::Fact | Self::Policy | Self::Engine | Self::Inbox => {
+                Class::Side
+            }
         }
     }
 }
@@ -447,6 +458,34 @@ pub struct NoteEntry {
     pub note: NoteKind,
     /// The text, as sent.
     pub text: String,
+    /// Where a `message` note came from: its sender and the position just past its line in the inbox (design §7.8). Only
+    /// a [`NoteKind::Message`] holds one and every such note does; the reader refuses any other combination, and a line
+    /// with none is written without the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<Mail>,
+}
+
+impl NoteEntry {
+    /// A note of `kind` saying `text`, one that is not a message.
+    #[must_use]
+    pub fn of(kind: NoteKind, text: impl Into<String>) -> Self {
+        Self {
+            note: kind,
+            text: text.into(),
+            mail: None,
+        }
+    }
+
+    /// The note that delivers one message of the inbox: `text` is the note as sent, `mail` says who sent the message and
+    /// where its line ends.
+    #[must_use]
+    pub fn message(text: impl Into<String>, mail: Mail) -> Self {
+        Self {
+            note: NoteKind::Message,
+            text: text.into(),
+            mail: Some(mail),
+        }
+    }
 }
 
 /// Which note a `note` entry is: a closed set, so a new meaning is a new variant and the compiler finds every match
@@ -468,16 +507,20 @@ pub enum NoteKind {
     Attended,
     /// The run has made its turns and is asked once more to say where it stands.
     Limit,
+    /// A message that reached the run through its inbox while it worked (design §7.8): written at a turn boundary, with
+    /// the sender and the position of its line in the entry's `mail`.
+    Message,
 }
 
 impl NoteKind {
     /// Every kind, in the order a run writes them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Place,
         Self::Memory,
         Self::Unattended,
         Self::Attended,
         Self::Limit,
+        Self::Message,
     ];
 
     /// The name the entry's `note` field and an event's carry.
@@ -489,6 +532,7 @@ impl NoteKind {
             Self::Unattended => "unattended",
             Self::Attended => "attended",
             Self::Limit => "limit",
+            Self::Message => "message",
         }
     }
 }
@@ -500,7 +544,7 @@ impl NoteKind {
     pub const fn precedes_prompt(self) -> bool {
         match self {
             Self::Place | Self::Memory | Self::Unattended | Self::Attended => true,
-            Self::Limit => false,
+            Self::Limit | Self::Message => false,
         }
     }
 }
@@ -941,6 +985,38 @@ pub enum PolicyEvent {
     Mode {
         /// The mode.
         mode: ApprovalMode,
+    },
+}
+
+/// An `inbox` entry: a fact about the session's inbox (design §7.8). A side entry, so it never renders and no branch
+/// reaches one; the journal read in order says which file the session reads and how far (`crate::inbox::standing`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxEntry {
+    /// What is recorded.
+    pub event: InboxEvent,
+}
+
+/// One inbox record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum InboxEvent {
+    /// The session reads this file from here on, beginning at `offset`. Written when the host attaches an inbox that
+    /// the journal does not already record as the one in use.
+    Attached {
+        /// The file.
+        path: InboxPath,
+        /// Where reading begins in it.
+        offset: Offset,
+    },
+    /// A line of the inbox was refused by name and skipped: the position moves past it.
+    Refused {
+        /// The position just past the line.
+        offset: Offset,
+        /// The line's size with its newline.
+        bytes: u64,
+        /// Why it was refused.
+        cause: Cause,
     },
 }
 

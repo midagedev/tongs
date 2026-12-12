@@ -2249,6 +2249,74 @@ fn chat_requests(server: &FakeServer) -> Vec<RecordedRequest> {
         .collect()
 }
 
+/// A message the launcher wrote reaches the chat's model before its next request, once, and the chat draws it as a row of
+/// its own: who sent it and what they wrote, apart from what the person typed (design §7.8).
+#[test]
+fn a_message_in_the_inbox_is_drawn_as_a_row_apart_from_what_was_typed_and_sent_to_the_model_once()
+-> Res<()> {
+    let dir = Tmp::new("inbox")?;
+    // The launcher's file is outside the work folder, named as the system resolves its folder.
+    let inbox = fs::canonicalize(&dir.0)?.join("inbox.jsonl");
+    fs::write(
+        &inbox,
+        "{\"from\":\"lead\",\"text\":\"check the logs first\"}\n",
+    )?;
+    let (_runtime, server) = fake(vec![Reply::text("Looking."), Reply::text("Going on.")])?;
+    let file = inbox.display().to_string();
+    let more = ["--no-tools", "--inbox", file.as_str()];
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &more,
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.keys(b"hello\r")?;
+    chat.expect("message from lead: check the logs first")?;
+    chat.expect("Looking.")?;
+    chat.turn_over()?;
+    assert!(
+        !chat.text().contains("› check the logs first"),
+        "the message is not drawn as something the person typed:\n{}",
+        chat.text()
+    );
+    // A line that arrives while the chat is idle waits for the next request, and the first is not sent again.
+    let mut more_lines = fs::read_to_string(&inbox)?;
+    more_lines.push_str("{\"from\":\"ci\",\"text\":\"build 7 is green\"}\n");
+    fs::write(&inbox, more_lines)?;
+    chat.keys(b"and now\r")?;
+    chat.expect("message from ci: build 7 is green")?;
+    chat.expect("Going on.")?;
+    chat.turn_over()?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let requests = chat_requests(&server);
+    assert_eq!(requests.len(), 2, "one request a message of the person's");
+    let said = |body: &str, from: &str| {
+        body.matches(&format!("a message for this run from {from}"))
+            .count()
+    };
+    assert_eq!(
+        said(&requests[0].body, "lead"),
+        1,
+        "the first request carries the first message"
+    );
+    assert_eq!(
+        said(&requests[0].body, "ci"),
+        0,
+        "and not the one not yet written"
+    );
+    assert_eq!(
+        said(&requests[1].body, "lead"),
+        1,
+        "the second carries it as history, once, not as a message again"
+    );
+    assert_eq!(said(&requests[1].body, "ci"), 1, "and the new one once");
+    Ok(())
+}
+
 #[test]
 fn continue_reopens_the_session_used_last_and_only_a_new_session_reads_the_project_file() -> Res<()>
 {

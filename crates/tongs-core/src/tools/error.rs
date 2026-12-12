@@ -15,6 +15,7 @@ use super::shell::ExecError;
 use crate::image::{ImageError, ImageMedia, ImagesFull, SizeText};
 use crate::mcp::McpError;
 use crate::memory::MemoryError;
+use crate::outbox::OutboxError;
 use crate::sight::Sight;
 use crate::workfolder::WorkFolderError;
 
@@ -133,6 +134,9 @@ pub enum ToolError {
     /// A note was refused, or a notes file cannot be used (`remember`, `forget`).
     #[error(transparent)]
     Memory(#[from] MemoryError),
+    /// The outbox refused the `tell` call, or cannot be written (design §7.9).
+    #[error(transparent)]
+    Outbox(#[from] OutboxError),
     /// The host or the user refused the call.
     #[error(
         "rejected: the call to {tool} was not allowed ({why}) — do not repeat it; ask the user or choose another way"
@@ -339,6 +343,7 @@ impl ToolError {
             Self::Exec(error) => error.name(),
             Self::Mcp(error) => error.name(),
             Self::Memory(error) => error.name(),
+            Self::Outbox(error) => error.name(),
             Self::Rejected { .. } => "rejected",
             Self::Barred(bar) => bar.name(),
             Self::NotFound { .. } => "not_found",
@@ -394,6 +399,7 @@ impl ToolError {
             Self::Exec(error) => error.for_model(),
             Self::Mcp(error) => error.for_model(),
             Self::Memory(error) => error.for_model(),
+            Self::Outbox(error) => error.for_model(),
             Self::Rejected { tool, why } => format!(
                 "{name}: the user did not allow this call to {tool} ({why}); do not repeat it, ask the user or choose another way."
             ),

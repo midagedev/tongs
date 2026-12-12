@@ -30,6 +30,11 @@
 //!   [`crate::run::Stop::Compacted`]. A cancelled request ends `Cancelled` and every other failure ends
 //!   [`Event::RunFailed`]; neither writes an entry. The summary does not stream: no delta and no
 //!   [`Event::FirstToken`] is sent, so a surface shows the wait and the written summary, not a model's turn.
+//! - **The inbox** (design §7.8). A message that reached the run through its inbox is [`Event::Received`], and a line
+//!   refused by name is [`Event::InboxRefused`]; both come at a turn boundary, before the turn's [`Event::TurnStarted`].
+//!   A message's note is not also sent as [`Event::Noted`]: `received` is its event, and carries the sender.
+//! - **The outbox** (design §7.9). A `tell` call that wrote its line is [`Event::Posted`], between its
+//!   [`Event::CallPlanned`] and its [`Event::CallFinished`].
 //! - **Heads** (from M1). [`Event::Branched`] and [`Event::HeadSwitched`] come between runs, never inside one, once
 //!   the `head` entry is synced; each carries the price of the next request on the head now active. A head move
 //!   that wrote nothing (a switch to the active head) sends nothing.
@@ -53,6 +58,7 @@ use crate::compaction::Kept;
 use crate::engine::{CallId, EngineId, ModelName, ServerError, ToolName};
 use crate::entry::{Ended, ErrorName, HeadName, NoteKind};
 use crate::ids::EntryId;
+use crate::inbox::{Offset, Sender};
 use crate::journal::RepairedCall;
 use crate::outcome::{Usage, Verdict};
 use crate::run::{Price, Stop};
@@ -85,6 +91,29 @@ pub enum Event {
         note: NoteKind,
         /// The text, as stored and sent.
         text: Arc<str>,
+    },
+    /// A message of the session's inbox was delivered (design §7.8): its `message` note is written, at a turn boundary. It
+    /// takes the place of [`Event::Noted`] for that note, which a surface would otherwise draw twice, and comes before the
+    /// turn whose request carries it.
+    Received {
+        /// The `note` entry.
+        entry: EntryId,
+        /// Who sent it.
+        from: Sender,
+        /// The position just past its line in the inbox.
+        offset: Offset,
+        /// What it says, without the words the note adds for the model.
+        text: Arc<str>,
+    },
+    /// A line of the inbox was refused by name and skipped (design §7.8): the position moved past it and an `inbox`
+    /// entry says so. It comes where a [`Event::Received`] would.
+    InboxRefused {
+        /// The position just past the line.
+        offset: Offset,
+        /// The line's size with its newline.
+        bytes: u64,
+        /// The refusal's text, `<name>: <what> — <next step>`.
+        refusal: Refusal,
     },
     /// A model turn began: its request is being made.
     TurnStarted {
@@ -148,6 +177,16 @@ pub enum Event {
         /// The model the response named, as sent: what the server says answered. `None` when it named none, and for a
         /// `partial` entry, whose stream did not finish.
         model: Option<ModelName>,
+    },
+    /// The model's `tell` call was written to the outbox (design §7.9): one line, as the launcher reads it. The call's
+    /// [`Event::CallFinished`] follows.
+    Posted {
+        /// The call.
+        call: CallId,
+        /// The turn the call was made in.
+        turn: u32,
+        /// What was written to the outbox.
+        text: Arc<str>,
     },
     /// A call that could not be used was answered with a named error (design §6.4): a slip, `unknown_tool` or
     /// `bad_arguments`. Its [`Event::CallFinished`] follows.

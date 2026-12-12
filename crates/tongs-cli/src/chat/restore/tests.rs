@@ -405,10 +405,10 @@ async fn a_note_in_a_journal_replays_as_the_dim_row_where_the_journal_holds_it()
         .unwrap();
     let (harness, store, _) = harness(&dir.0, &fake, None).await;
     let session = harness.new_session(SessionSpec::new()).await.unwrap();
-    let place = NoteEntry {
-        note: NoteKind::Place,
-        text: "Context from tongs, not from the user: the work folder is /w.".to_owned(),
-    };
+    let place = NoteEntry::of(
+        NoteKind::Place,
+        "Context from tongs, not from the user: the work folder is /w.",
+    );
     session
         .prompt(
             UserInput::typed("hello").noted([place]),

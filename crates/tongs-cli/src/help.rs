@@ -7,7 +7,8 @@ use std::fmt::Write as _;
 use crate::app::input::STDIN_LIMIT;
 use crate::app::project;
 use crate::args::{
-    CHAT_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SESSIONS_FLAGS,
+    CHAT_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SEND_FLAGS,
+    SESSIONS_FLAGS,
 };
 use crate::chat::KEYS;
 use crate::config::{ENGINE, MCP_SERVER, MOTION_WORDS, PERMISSIONS, SHOW, Shape, TOP, lines};
@@ -16,7 +17,9 @@ use crate::exit::Exit;
 use crate::headless::RESULT;
 use crate::script::DIRECTIVES;
 use crate::system;
+use tongs_core::inbox::{LINE_MAX as MAIL_LINE_MAX, PER_TURN, SENDER_MAX};
 use tongs_core::memory::{FILE_MAX, LINE_MAX};
+use tongs_core::outbox::{PER_RUN, TEXT_MAX};
 use tongs_core::run::Limits;
 
 /// The `--reuse` forms and what each says about the server: the grammar of `tongs_core::facts::ReuseModel`.
@@ -200,6 +203,34 @@ fn system_text(out: &mut String, command: Commands) {
     );
 }
 
+/// The rules of `--inbox` and `--outbox`, from the constants the code runs on.
+fn mail_rules(out: &mut String, command: Commands) {
+    let (who, reader, shown) = match command {
+        Commands::Run => (
+            "the run",
+            "the run",
+            "--json and --events name them (`received`, `inbox_refused`, `posted`).",
+        ),
+        Commands::Chat => (
+            "the chat's sessions",
+            "the chat",
+            "The chat draws a message as a dim row `message from NAME: ...`, apart from what you typed, and a session opened later in the chat (/new, the session list) starts at the end of the file, so a line written before it opened is not read by it.",
+        ),
+    };
+    paragraph(
+        out,
+        &format!(
+            "inbox: --inbox FILE is a plain text file whoever started {reader} appends to, one JSON object a line, {{\"from\":\"NAME\",\"text\":\"...\"}} (`tongs send --inbox FILE TEXT` writes one whole, with one write call, so several senders lose nothing). {who} reads it before a request, never in the middle of an answer or a tool call, and gives each line to the model once, as a message from its sender; the journal keeps the sender and how far the file was read, so -c and --session read on from there and repeat nothing. A line that is not a message (not JSON of that shape, not UTF-8, over {MAIL_LINE_MAX} bytes, no text, a sender of more than {SENDER_MAX} characters) is skipped by name (inbox_line_not_a_message and its kin), said in the journal and as an event; at most {PER_TURN} lines are read before a request, the rest before the next. A turn that would end because the model made no call looks once more, without waiting: a message found then makes it go on. The file may be missing until the first line; one that is shorter than the session has read was replaced and is refused (inbox_cut). Keep it outside the work folder: a command the model runs can write inside it, and what it wrote would be read as the sender's. {shown}"
+        ),
+    );
+    paragraph(
+        out,
+        &format!(
+            "outbox: --outbox FILE gives the model of a new session a `tell` tool: one line appended to FILE, {{\"at\":\"UTC\",\"session\":\"ID\",\"turn\":N,\"text\":\"...\"}}, for whoever started {reader} to read while it works; at most {TEXT_MAX} bytes a call and {PER_RUN} calls a run, and a call over a bound is answered with its name (outbox_text_too_long, outbox_full). It asks nothing in any mode: it changes no file of the work folder. A session keeps the tools it was made with: --outbox on a session made without it is refused (outbox_not_in_session), and one made with it and opened without answers a `tell` call unknown_tool. A final answer is still the run's output, not a `tell`. --inbox and --outbox may not name one file (inbox_is_outbox); --outbox goes with tools, so not with --no-tools."
+        ),
+    );
+}
+
 /// The project file's rules, from the constants the code runs on.
 fn project_file(out: &mut String, command: Commands) {
     let (name, limit) = (project::NAME, project::LIMIT);
@@ -248,6 +279,10 @@ pub(crate) fn top(version: &str) -> String {
             "the notes earlier sessions saved, and the files they are in; --edit opens one in your editor (tongs memory --help)",
         ),
         (
+            "tongs send (--to ID | --inbox FILE) [--from NAME] (TEXT | -)",
+            "append one message to the inbox of a run or a chat that was started with --inbox (tongs send --help)",
+        ),
+        (
             "tongs config (--init | [--system] [--engine NAME] | get KEY | set KEY VALUE | unset KEY)",
             "the config file and the settings it gives (with where each came from), the system text a new session would send (--system), a starter file (--init), or one key read, written or removed (tongs config --help)",
         ),
@@ -285,7 +320,8 @@ pub(crate) fn run(version: &str) -> String {
     out.push_str("                 [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events] [--no-project-file]\n");
     out.push_str("                 [--mode MODE] [--max-turns N] [--timeout SECONDS] [--json [--json-deltas WORD] | --quiet] [--work DIR] [-c | --session ID [--here]]\n");
     out.push_str("                 [--system SETTING] [--no-tools] [--no-mcp] [--no-memory] [--sandbox NAME]\n");
-    out.push_str("                 [--shell-env NAME]... [--effort WORD] [--add-dir PATH]...\n\n");
+    out.push_str("                 [--shell-env NAME]... [--effort WORD] [--add-dir PATH]...\n");
+    out.push_str("                 [--inbox FILE] [--outbox FILE]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &RUN_FLAGS);
     out.push('\n');
@@ -298,6 +334,7 @@ pub(crate) fn run(version: &str) -> String {
     project_file(&mut out, Commands::Run);
     system_text(&mut out, Commands::Run);
     agent_run(&mut out);
+    mail_rules(&mut out, Commands::Run);
 
     out.push_str("script: one directive a line; blank lines and # lines are skipped; the text runs to the line's end,\n");
     out.push_str("with \\n for a newline and \\\\ for a backslash:\n");
@@ -403,7 +440,8 @@ pub(crate) fn chat(version: &str) -> String {
         "                  [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-mcp] [--allow-all]\n",
     );
     out.push_str("                  [--system SETTING] [--no-memory] [--shell-env NAME]...\n");
-    out.push_str("                  [--effort WORD] [--add-dir PATH]...\n\n");
+    out.push_str("                  [--effort WORD] [--add-dir PATH]...\n");
+    out.push_str("                  [--inbox FILE] [--outbox FILE]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &CHAT_FLAGS);
     out.push('\n');
@@ -417,6 +455,7 @@ pub(crate) fn chat(version: &str) -> String {
     );
     project_file(&mut out, Commands::Chat);
     system_text(&mut out, Commands::Chat);
+    mail_rules(&mut out, Commands::Chat);
     paragraph(
         &mut out,
         "terminal: colours follow the environment. NO_COLOR set and not empty means none: bold and underline mark what must be noticed, and every state is also in its words. Else COLORTERM=truecolor or 24bit gives 24-bit colour, a TERM that names 256color gives 256, else 16. TERM unset, empty or `dumb` names a terminal that cannot move the cursor the live region is drawn with: the chat is refused as dumb_terminal (exit 78), and `tongs run -p` is the way there. Shift-Enter adds a line only where the terminal speaks the kitty keyboard protocol, which the chat asks once when it starts (the standard query, then the device attributes query every terminal answers; a terminal that answers neither is taken as not speaking it); Alt-Enter and Ctrl-J work everywhere.",
@@ -514,6 +553,36 @@ pub(crate) fn memory(version: &str) -> String {
     paragraph(
         &mut out,
         "output: each file's path, then its lines, or `no notes` when it has none; `--edit` prints nothing and runs the editor named by $VISUAL, else $EDITOR, on the file (words split like a shell's, no shell run), refusing by name (no_editor) when neither is set. Memory is off with the config file's `memory` set to `off`, or for one command with --no-memory on `tongs chat` and `tongs run PROMPT`; `tongs memory` itself reads and edits the files whatever the setting says.",
+    );
+    exit_codes(&mut out);
+    out
+}
+
+/// `tongs send --help`.
+pub(crate) fn send(version: &str) -> String {
+    let mut out = format!(
+        "tongs {version} send: append one message to the inbox of a run or a chat, as one line written whole\n\n"
+    );
+    out.push_str(
+        "usage: tongs send (--to ID | --inbox FILE) [--from NAME] [--state-dir DIR] (TEXT | -)\n\n",
+    );
+    out.push_str("flags (a value is the next argument or follows `=`):\n");
+    flag_rows(&mut out, &SEND_FLAGS);
+    out.push('\n');
+    paragraph(
+        &mut out,
+        &format!(
+            "message: TEXT is one argument (quote it), or `-` reads standard input to its end, up to {STDIN_LIMIT} bytes, without its last line break. It is written as one line, {{\"from\":\"NAME\",\"text\":\"TEXT\"}}, with one write call to the file opened for appending, so two senders at once never mix their lines and the reader sees a line whole or not at all (a local file system; a network file system does not promise it). A line holds at most {MAIL_LINE_MAX} bytes: a longer message is refused (inbox_line_too_long) before anything is written, as is an empty one (inbox_text_empty) and a sender over {SENDER_MAX} characters (inbox_sender_refused). The default sender is `{sender}`.",
+            sender = crate::mail::DEFAULT_SENDER
+        ),
+    );
+    paragraph(
+        &mut out,
+        "where: --inbox FILE is the file the run or the chat was started with (a relative path starts at the current directory; the file is made if it is not there, its folder must exist). --to ID reads the session's journal, without taking its lock and without writing, for the file the session reads now, so a program that knows only the session id (printed by `tongs run --json` as its `session` line, and by the chat when it ends) can write to it from any folder: a session with no inbox is refused (session_has_no_inbox), an id the state directory does not hold is session_not_found. Nothing checks that the run is still alive: the line waits in the file for the next session that reads it from there.",
+    );
+    paragraph(
+        &mut out,
+        "output: `sent: N bytes to FILE` on stdout, exit 0, when the whole line was written. A refusal is its named line on stderr and a non-zero exit (64 for the command line, the message and the session; 73 when the file cannot be written).",
     );
     exit_codes(&mut out);
     out

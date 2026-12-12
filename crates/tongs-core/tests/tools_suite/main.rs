@@ -18,6 +18,7 @@ mod sandbox;
 mod seat;
 mod shell;
 mod support;
+mod tell;
 mod work_files;
 #[cfg(unix)]
 mod workfolder;

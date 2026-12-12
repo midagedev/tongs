@@ -81,6 +81,7 @@ use crate::args::{ChatArgs, ProjectFile};
 use crate::config::{History, Listed, Resolved, listed};
 use crate::effort::Settled;
 use crate::exit::Exit;
+use crate::mail::{Mail, ReadFrom};
 use crate::mcp::{InSession, Servers, SessionTools};
 use crate::sessions::Admitted;
 use crate::signals::Signals;
@@ -189,6 +190,8 @@ pub(crate) struct Fixed {
     pub(crate) entries: Vec<Listed>,
     /// What the tools are given beyond the defaults, which a new session's place note names.
     pub(crate) also: Also,
+    /// The inbox and the outbox the flags named: a session the chat opens later reads the inbox from its end.
+    pub(crate) mail: Mail,
 }
 
 impl Fixed {
@@ -218,6 +221,7 @@ impl Fixed {
             show: settings.show,
             entries: listed(settings),
             also: Also::default(),
+            mail: Mail::default(),
         }
     }
 }
@@ -319,12 +323,15 @@ pub(crate) async fn open(
     Ok((session, replay, held))
 }
 
-/// [`open`] for a session opened inside the running chat: it then asks what the engine the chat is on is declared to take
+/// [`open`] for a session opened inside the running chat: it then reads the inbox the chat reads, from where the session's
+/// journal left off when it read that file, else from the file's end (a session made without `tell` under `--outbox` is
+/// said so in a row, since its model cannot use it); and it asks what the engine the chat is on is declared to take
 /// ([`crate::effort::carry`]), and a row after the transcript says when it cannot ask for what the session carried.
 ///
 /// # Errors
 ///
-/// What [`open`] refuses, and [`SessionError::Busy`] where a call of the session is running, which one just opened has none.
+/// What [`open`] and [`Mail::attach`] refuse, and [`SessionError::Busy`] where a call of the session is running, which one
+/// just opened has none.
 async fn open_in_chat(
     saved: &Saved,
     admitted: Admitted,
@@ -332,7 +339,11 @@ async fn open_in_chat(
 ) -> Result<(Session, Replay, Held), SessionError> {
     let (session, mut replay, held) =
         open(&saved.harness, &saved.servers, admitted, engine_holds).await?;
+    saved.fixed.mail.attach(&session, ReadFrom::End).await?;
     if let Some(row) = crate::effort::carry(&session, saved.fixed.effort)? {
+        replay.say(&[row]);
+    }
+    if let Some(row) = saved.fixed.mail.tell_row(&session) {
         replay.say(&[row]);
     }
     Ok((session, replay, held))
@@ -361,6 +372,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         show: _,
         entries: _,
         also: _,
+        mail,
     } = &saved.fixed;
     let (project, system, root, tools, reasoning, effort) = (
         *project,
@@ -399,6 +411,11 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         )
         .await
         .map_err(|failure| Refusal::of(&failure))?;
+    // A new session in a chat that reads an inbox starts at the file's end: what was written before it opened was for the
+    // sessions that were open then.
+    mail.attach(&session, ReadFrom::End)
+        .await
+        .map_err(|error| Refusal::of(&error.to_string()))?;
     Ok((session, replay))
 }
 

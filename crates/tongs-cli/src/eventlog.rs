@@ -9,11 +9,13 @@ use serde_json::{Value, json};
 use tongs_core::compaction::Kept;
 use tongs_core::engine::{CallId, ToolName};
 use tongs_core::entry::{HeadName, NoteKind};
-use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, RunStart, Wait};
+use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, Refusal, RunStart, TurnEnd, Wait};
 use tongs_core::ids::{EntryId, SessionId};
+use tongs_core::inbox::{Offset, Sender};
 use tongs_core::journal::RepairedCall;
-use tongs_core::outcome::Usage;
+use tongs_core::outcome::{Usage, Verdict};
 use tongs_core::run::Price;
+use tongs_core::speed::Speed;
 use tongs_core::tools::{Allowance, ApprovalRequest, Effect, Guard, MemoryAct, Millis};
 use tongs_core::units::{Bytes, Tokens};
 
@@ -21,7 +23,7 @@ use crate::lines;
 use crate::speed;
 
 /// Every `event` value a line can have, with the fields it carries: the schema `--help` prints.
-pub(crate) const EVENTS: [(&str, &str); 25] = [
+pub(crate) const EVENTS: [(&str, &str); 28] = [
     (
         "session",
         "session (the id), journal (the directory its journal is in); the command's own first line",
@@ -33,6 +35,14 @@ pub(crate) const EVENTS: [(&str, &str); 25] = [
     (
         "noted",
         "entry (the note entry), note (place, unattended, attended or limit), text (the note, as stored and sent)",
+    ),
+    (
+        "received",
+        "entry (the message's note entry), from (the sender), offset (where its line ends in the inbox), text (what the sender wrote); a message from the run's inbox, delivered at a turn boundary",
+    ),
+    (
+        "inbox_refused",
+        "offset (where the refused line ends in the inbox), bytes (its size), refusal (the text after `tongs: `), name; a line of the inbox that was skipped",
     ),
     ("turn_started", "turn (counted from 1 in the run)"),
     (
@@ -49,6 +59,10 @@ pub(crate) const EVENTS: [(&str, &str); 25] = [
         "turn, entry, end (the outcome line's last field), usage (prompt, cached, completion: each only when reported), reread, verdict (as the journal writes it), speed ({decode_tps, decode_source, decode_sample, prompt_tps, prompt_source, prompt_sample, first_token_ms}: this request's own figures, each null when it was not measured; the sources are `server` or `clock`; a `_sample` is true when the rate is over too few tokens to be one (under 32 completion or 100 computed prompt tokens); null as a whole for a request that was cut or refused), model (the `model` the response's chunks named, as sent, only when it named one: what the server says answered, which a router or a swap can make another than the one asked for)",
     ),
     ("slip", "call, tool, error"),
+    (
+        "posted",
+        "call (the `tell` call), turn, text; one line written to the run's outbox, before the call's call_finished",
+    ),
     (
         "call_planned",
         "call, tool, effects: [{kind: read, path} or {kind: write, path} or {kind: move, from, to} or {kind: network, host} or {kind: process, command, cwd} or {kind: host, class}]",
@@ -96,6 +110,8 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
     match event {
         Event::RunStarted { .. } => "run_started",
         Event::Noted { .. } => "noted",
+        Event::Received { .. } => "received",
+        Event::InboxRefused { .. } => "inbox_refused",
         Event::TurnStarted { .. } => "turn_started",
         Event::Waiting { .. } => "waiting",
         Event::FirstToken { .. } => "first_token",
@@ -105,6 +121,7 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
         Event::CallArgs { .. } => "call_args",
         Event::TurnEnded { .. } => "turn_ended",
         Event::Slip { .. } => "slip",
+        Event::Posted { .. } => "posted",
         Event::CallPlanned { .. } => "call_planned",
         Event::ApprovalRequested { .. } => "approval_requested",
         Event::ApprovalDecided { .. } => "approval_decided",
@@ -401,6 +418,18 @@ fn fields(event: &Event) -> Value {
             json!({"event": name, "how": how_word(*how), "engine": value_of(engine)})
         }
         Event::Noted { entry, note, text } => noted_json(name, entry, *note, text),
+        Event::Received {
+            entry,
+            from,
+            offset,
+            text,
+        } => received_json(name, entry, from, *offset, text),
+        Event::InboxRefused {
+            offset,
+            bytes,
+            refusal,
+        } => refused_json(name, *offset, *bytes, refusal),
+        Event::Posted { call, turn, text } => posted_json(name, call, *turn, text),
         Event::TurnStarted { turn } => json!({"event": name, "turn": turn}),
         Event::Waiting { wait, since } => {
             json!({"event": name, "since": since.get(), "wait": wait_json(wait)})
@@ -428,22 +457,14 @@ fn fields(event: &Event) -> Value {
             verdict,
             speed,
             ..
-        } => json!({
-            "event": name,
-            "turn": turn,
-            "entry": entry.to_string(),
-            "end": lines::end(end),
-            "usage": value_of(usage),
-            "reread": reread.map(Tokens::get),
-            "verdict": value_of(verdict),
-            "speed": speed::request_json(speed.as_ref()),
-        }),
-        Event::Slip { call, tool, error } => json!({
-            "event": name,
-            "call": call.as_str(),
-            "tool": tool.as_str(),
-            "error": error.as_str(),
-        }),
+        } => turn_ended_json(
+            name,
+            (*turn, entry, end),
+            usage,
+            *reread,
+            (verdict, speed.as_ref()),
+        ),
+        Event::Slip { call, tool, error } => slip_json(name, call, tool, error.as_str()),
         Event::CallPlanned {
             call,
             tool,
@@ -511,6 +532,16 @@ fn fields(event: &Event) -> Value {
     }
 }
 
+/// The `slip` event: the call, the tool it named and the error its `tool` entry carries.
+fn slip_json(name: &str, call: &CallId, tool: &ToolName, error: &str) -> Value {
+    json!({
+        "event": name,
+        "call": call.as_str(),
+        "tool": tool.as_str(),
+        "error": error,
+    })
+}
+
 /// The `journal_repaired` event: the bytes cut, the calls the repair answered and the image files removed.
 fn repaired_json(name: &str, cut: Bytes, calls: &[RepairedCall], blobs_removed: u32) -> Value {
     json!({
@@ -531,6 +562,54 @@ fn noted_json(name: &str, entry: &EntryId, note: NoteKind, text: &str) -> Value 
         "entry": entry.to_string(),
         "note": note.as_str(),
         "text": text,
+    })
+}
+
+/// The `received` event: the note's entry, the sender, the position past the line and what it says.
+fn received_json(name: &str, entry: &EntryId, from: &Sender, offset: Offset, text: &str) -> Value {
+    json!({
+        "event": name,
+        "entry": entry.to_string(),
+        "from": from.as_str(),
+        "offset": offset.get(),
+        "text": text,
+    })
+}
+
+/// The `inbox_refused` event: the position past the skipped line, its size and the refusal's text and name.
+fn refused_json(name: &str, offset: Offset, bytes: u64, refusal: &Refusal) -> Value {
+    json!({
+        "event": name,
+        "offset": offset.get(),
+        "bytes": bytes,
+        "refusal": refusal.text(),
+        "name": refusal.name(),
+    })
+}
+
+/// The `posted` event: the `tell` call, its turn and the text written to the outbox.
+fn posted_json(name: &str, call: &CallId, turn: u32, text: &str) -> Value {
+    json!({"event": name, "call": call.as_str(), "turn": turn, "text": text})
+}
+
+/// The `turn_ended` event: the turn with its entry and how it ended (`turn`), the counts, the re-read, the verdict and
+/// the speed of the request.
+fn turn_ended_json(
+    name: &str,
+    (turn, entry, end): (u32, &EntryId, &TurnEnd),
+    usage: &Usage,
+    reread: Option<Tokens>,
+    (verdict, speed): (&Verdict, Option<&Speed>),
+) -> Value {
+    json!({
+        "event": name,
+        "turn": turn,
+        "entry": entry.to_string(),
+        "end": lines::end(end),
+        "usage": value_of(usage),
+        "reread": reread.map(Tokens::get),
+        "verdict": value_of(verdict),
+        "speed": speed::request_json(speed),
     })
 }
 

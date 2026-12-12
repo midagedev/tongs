@@ -10,9 +10,10 @@ use crate::system;
 use tongs_core::tools::ApprovalMode;
 
 use super::{
-    Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, JsonDeltas, McpUse,
-    MemoryArgs, MemoryUse, Opening, Output, Placing, ProjectFile, RUN_FLAGS, RunArgs, RunSource,
-    Said, Tooling, Topic, Verb, commands_in_words, missing_endpoint, parse,
+    Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Destination, JsonDeltas,
+    McpUse, MemoryArgs, MemoryUse, Opening, Output, Placing, ProjectFile, RUN_FLAGS, RunArgs,
+    RunSource, Said, SendArgs, SendWords, Tooling, Topic, Verb, commands_in_words,
+    missing_endpoint, parse,
 };
 
 fn words(line: &str) -> Vec<OsString> {
@@ -140,6 +141,9 @@ fn the_flag_table_and_the_parser_agree() {
             "--no-mcp",
             // 2026-12-12: the memory switch of `tongs run PROMPT`, beside the other switch of what is listed.
             "--no-memory",
+            // 2026-12-12: the inbox and the outbox of `tongs run PROMPT`, in the order `--help` lists them.
+            "--inbox",
+            "--outbox",
             // 2026-12-11: the sandbox level, the one flag a prompt run took from the chat's table.
             "--sandbox",
             // 2026-12-12: the variables the shell is handed by name, repeatable, beside the sandbox that confines it.
@@ -367,7 +371,7 @@ fn no_arguments_and_an_unknown_command_say_what_to_type() {
     );
     assert!(
         unknown.to_string().contains(
-            "the commands are `run`, `chat`, `sessions`, `memory`, `config` and `doctor`; type `tongs --help`, or `tongs help COMMAND` for one"
+            "the commands are `run`, `chat`, `sessions`, `memory`, `config`, `doctor` and `send`; type `tongs --help`, or `tongs help COMMAND` for one"
         ),
         "the refusal lists the commands the table has (2026-12-11: it named two of the four; 2026-12-12: `doctor` is the sixth, after `memory`): {unknown}"
     );
@@ -551,6 +555,8 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
             key_env: None,
             project: ProjectFile::Read,
             system: None,
+            inbox: None,
+            outbox: None,
         },
         "every flag of chat is optional: the endpoint can come from the environment"
     );
@@ -591,6 +597,8 @@ fn every_chat_flag_is_read() {
             key_env: Some("KEY".to_owned()),
             project: ProjectFile::Skip,
             system: Some(system::Source::File(PathBuf::from("./sys.md"))),
+            inbox: None,
+            outbox: None,
         },
         "each flag lands in its field"
     );
@@ -615,6 +623,9 @@ fn every_chat_flag_is_read() {
             "--system",
             "--theme",
             "--reduced-motion",
+            // 2026-12-12: the inbox and the outbox, as `tongs run PROMPT` has them.
+            "--inbox",
+            "--outbox",
             "--sandbox",
             "--shell-env",
             "--effort",
@@ -1318,6 +1329,8 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
             shell_env: Vec::new(),
             project: ProjectFile::Read,
             system: None,
+            inbox: None,
+            outbox: None,
         }
     );
 }
@@ -1359,6 +1372,8 @@ fn every_flag_of_a_prompt_run_is_read() {
             shell_env: Vec::new(),
             project: ProjectFile::Skip,
             system: Some(system::Source::None),
+            inbox: None,
+            outbox: None,
         }
     );
     let quiet = agent("run --endpoint http://h:1 x -c --quiet --no-tools")
@@ -2023,5 +2038,138 @@ fn add_dir_may_be_given_more_than_once_with_a_ro_suffix_and_goes_only_with_a_pro
             Err(ArgError::NeedsPrompt { flag: "--add-dir" })
         ),
         "a script or -p run has no file tools to grant"
+    );
+}
+
+/// `tongs send` with the words given, one argument each.
+fn send(words: &[&str]) -> Result<SendArgs, ArgError> {
+    let mut line = vec!["send"];
+    line.extend_from_slice(words);
+    let command = parse_words(&line)?;
+    if let Command::Send(args) = command {
+        Ok(args)
+    } else {
+        panic!("{words:?}: not a send: {command:?}")
+    }
+}
+
+// RE-PIN(2026-12-12): `tongs send` is new; each branch of its parser is read here, and the refusals by name.
+#[test]
+fn send_reads_a_file_or_a_session_a_sender_and_one_message_in_either_form() {
+    let to_file = send(&["--inbox", "in.jsonl", "stop after the tests"]).unwrap();
+    assert_eq!(
+        to_file,
+        SendArgs {
+            to: Destination::File(PathBuf::from("in.jsonl")),
+            from: None,
+            state_dir: None,
+            said: Said::Text("stop after the tests".to_owned()),
+        }
+    );
+    let to_session = send(&[
+        "--to=0123456789abcdef0123456789abcdef",
+        "--from",
+        "lead",
+        "--state-dir",
+        "/s",
+        "-",
+    ])
+    .unwrap();
+    assert_eq!(
+        to_session,
+        SendArgs {
+            to: Destination::Session("0123456789abcdef0123456789abcdef".to_owned()),
+            from: Some("lead".to_owned()),
+            state_dir: Some(PathBuf::from("/s")),
+            said: Said::Stdin,
+        },
+        "`-` is standard input, `--to` a session, and the state directory goes with it"
+    );
+}
+
+#[test]
+fn send_refuses_what_it_cannot_do_by_name() {
+    let refused = |words: &[&str]| send(words).unwrap_err();
+    assert_eq!(
+        refused(&["hello"]),
+        ArgError::Send(SendWords::NoDestination),
+        "a message with nowhere to go"
+    );
+    assert_eq!(
+        refused(&["--inbox", "in.jsonl"]),
+        ArgError::Send(SendWords::Nothing),
+        "a destination with nothing to say"
+    );
+    assert_eq!(
+        refused(&["--inbox", "in.jsonl", "two", "words"]),
+        ArgError::Send(SendWords::Several {
+            first: "two".to_owned(),
+            extra: "words".to_owned(),
+            count: 2
+        }),
+        "several words are not one message"
+    );
+    assert_eq!(
+        refused(&["--to", "a", "--inbox", "b", "hello"]),
+        ArgError::ConflictingFlags {
+            first: "--to",
+            second: "--inbox"
+        }
+    );
+    assert_eq!(
+        refused(&["--inbox", "in.jsonl", "--state-dir", "/s", "hello"]),
+        ArgError::NeedsFlag {
+            flag: "--state-dir",
+            needs: "--to"
+        },
+        "the state directory is where `--to` looks for a journal"
+    );
+    assert_eq!(
+        refused(&["--inbox", "in.jsonl", "--outbox", "out.jsonl", "hello"]),
+        ArgError::UnknownFlag {
+            verb: Verb::Send,
+            flag: "--outbox".to_owned()
+        }
+    );
+    for (words, name) in [
+        (&["hello"][..], "no_destination"),
+        (&["--inbox", "f"], "nothing_to_send"),
+        (&["--inbox", "f", "a", "b"], "several_messages"),
+    ] {
+        let said = refused(words).to_string();
+        assert!(
+            said.starts_with(&format!("{name}: ")) && said.contains(" — "),
+            "{name} reads `name: what — next step`: {said}"
+        );
+    }
+}
+
+// RE-PIN(2026-12-12): `--inbox` and `--outbox` are new flags of the run and the chat.
+#[test]
+fn inbox_and_outbox_are_read_by_the_run_and_the_chat_and_an_outbox_needs_tools() {
+    let run = agent("run --endpoint http://h --inbox in.jsonl --outbox out.jsonl go").unwrap();
+    assert_eq!(run.inbox, Some(PathBuf::from("in.jsonl")));
+    assert_eq!(run.outbox, Some(PathBuf::from("out.jsonl")));
+    let chatted = chat("chat --inbox=in.jsonl --outbox=out.jsonl").unwrap();
+    assert_eq!(chatted.inbox, Some(PathBuf::from("in.jsonl")));
+    assert_eq!(chatted.outbox, Some(PathBuf::from("out.jsonl")));
+    let none = agent("run --endpoint http://h go").unwrap();
+    assert_eq!((none.inbox, none.outbox), (None, None), "off unless asked");
+    let conflict = ArgError::ConflictingFlags {
+        first: "--no-tools",
+        second: "--outbox",
+    };
+    assert_eq!(
+        agent("run --endpoint http://h --no-tools --outbox out.jsonl go").unwrap_err(),
+        conflict,
+        "a session with no tool cannot have the tool that tells"
+    );
+    assert_eq!(
+        chat("chat --no-tools --outbox out.jsonl").unwrap_err(),
+        conflict
+    );
+    assert!(
+        agent("run --endpoint http://h -p text --inbox in.jsonl").is_err(),
+        "a script or a `-p` run reads no inbox"
     );
 }

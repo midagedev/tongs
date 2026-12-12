@@ -174,8 +174,8 @@ pub(crate) fn place_text(
     also: &Also,
 ) -> String {
     let shell = match (listing, also.shell_names.is_empty()) {
-        (Listing::Tools, true) => "commands run with sh; ".to_owned(),
-        (Listing::Tools, false) => format!(
+        (Listing::Tools | Listing::Telling, true) => "commands run with sh; ".to_owned(),
+        (Listing::Tools | Listing::Telling, false) => format!(
             "commands run with sh, and the shell also has the variables {} from tongs's own environment; ",
             also.shell_names.join(", ")
         ),
@@ -276,10 +276,10 @@ pub(crate) async fn notes(
             }
             NoteKind::Unattended => UNATTENDED.to_owned(),
             NoteKind::Attended => ATTENDED.to_owned(),
-            // The limit note is the run's own, written by the harness when the last turn comes.
-            NoteKind::Limit => continue,
+            // The limit note and a message are the run's own, written by the harness at a turn boundary.
+            NoteKind::Limit | NoteKind::Message => continue,
         };
-        notes.push(NoteEntry { note: kind, text });
+        notes.push(NoteEntry::of(kind, text));
     }
     Ok(notes)
 }

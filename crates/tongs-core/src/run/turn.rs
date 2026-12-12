@@ -18,6 +18,7 @@ use super::repeats::Repeats;
 use super::requests::{ThisRequest, reported};
 use super::retry::{Earlier, GaveUp, Tries};
 use super::session::{Seats, State};
+use super::site::Made;
 use super::timer::Timer;
 use crate::BoxFuture;
 use crate::clock::Clock;
@@ -267,6 +268,8 @@ pub(super) struct Run<'s, 'c> {
     /// Whether the engine has answered a request of this run yet: a connection lost after that is a server that went away,
     /// and before it a server that was never there (design §6.3).
     pub(super) earlier: Earlier,
+    /// The turn it is in and the calls it answered.
+    pub(super) made: Made,
 }
 
 impl<'s, 'c> Run<'s, 'c> {
@@ -276,6 +279,7 @@ impl<'s, 'c> Run<'s, 'c> {
             state,
             ctx,
             earlier: Earlier::NoAnswer,
+            made: Made::default(),
         }
     }
 
@@ -292,14 +296,7 @@ impl<'s, 'c> Run<'s, 'c> {
         self.sendable_to_engine()?;
         self.policy_start().await?;
         if let Some(input) = input {
-            self.carry_cut().await?;
-            let (notes, parts) = input.into_entries();
-            for note in notes {
-                last = self.append_note(note).await?;
-            }
-            for part in parts {
-                last = self.append_path(EntryBody::User(part)).await?;
-            }
+            last = self.enter(input, last).await?;
         }
         let ctx = self.ctx;
         let limits = &ctx.seats.limits;
@@ -316,14 +313,18 @@ impl<'s, 'c> Run<'s, 'c> {
             if turns >= limits.turns && !last_turn {
                 break Stop::TurnLimit;
             }
+            // A turn boundary (design §7.8): what waits in the inbox is written before the request is built. The one
+            // request past the limit and the retry of an unreadable answer take none, so what arrives for them waits for
+            // the next run.
+            if ask == Ask::Fresh {
+                last = self.receive(last).await?.0;
+            }
             if last_turn {
-                let note = NoteEntry {
-                    note: NoteKind::Limit,
-                    text: limit_note(limits.turns),
-                };
+                let note = NoteEntry::of(NoteKind::Limit, limit_note(limits.turns));
                 last = self.append_note(note).await?;
             }
             turns = turns.saturating_add(1);
+            self.made.begin(turns);
             ctx.events.send(Event::TurnStarted { turn: turns });
             let request = self
                 .state
@@ -376,6 +377,14 @@ impl<'s, 'c> Run<'s, 'c> {
             let calls = match decided.then {
                 // The last turn's answer, whatever it is, ends the run at its limit, its text the run's last message.
                 Then::Stop(_) if last_turn => break Stop::TurnLimit,
+                // An answer that made no call ends the run, unless a message arrived while it was given and a turn is
+                // left: the inbox is read once here, nothing is waited for (design §7.8).
+                Then::Stop(Stop::EndTurn) if turns < limits.turns => {
+                    if !self.goes_on(&mut last).await? {
+                        break Stop::EndTurn;
+                    }
+                    continue;
+                }
                 Then::Stop(stop) => break stop,
                 Then::Calls(calls) => calls,
             };
@@ -410,6 +419,24 @@ impl<'s, 'c> Run<'s, 'c> {
             }
         };
         Ok(RunEnd { stop, turns, last })
+    }
+
+    /// Appends the run's input after `last`: a cut answer carried first, then the notes due, then the person's parts. The
+    /// answer is the last entry written.
+    async fn enter(
+        &mut self,
+        input: UserInput,
+        mut last: Arc<Entry>,
+    ) -> Result<Arc<Entry>, JournalError> {
+        self.carry_cut().await?;
+        let (notes, parts) = input.into_entries();
+        for note in notes {
+            last = self.append_note(note).await?;
+        }
+        for part in parts {
+            last = self.append_path(EntryBody::User(part)).await?;
+        }
+        Ok(last)
     }
 
     /// Ends the run `ended` with the journal synced (design §3.3: a run's last entry is synced however the run

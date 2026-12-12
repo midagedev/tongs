@@ -163,6 +163,7 @@ pub(crate) fn ledger_of(path: &[Arc<Entry>]) -> Ledger {
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
             | EntryBody::Policy(_) => user_side = false,
         }
     }

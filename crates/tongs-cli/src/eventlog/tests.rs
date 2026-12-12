@@ -13,6 +13,7 @@ use tongs_core::events::{
 };
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::image::{BlobHash, ImageMedia, ImageRef, Unavailability};
+use tongs_core::inbox::{Offset, Sender};
 use tongs_core::journal::RepairedCall;
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::{Price, Stop};
@@ -93,6 +94,36 @@ fn turn_ended() -> Event {
     }
 }
 
+/// A message delivered from the inbox.
+fn received() -> Event {
+    Event::Received {
+        entry: EntryId::from_bytes([3; 16]),
+        from: Sender::new("lead").unwrap(),
+        offset: Offset::new(40),
+        text: Arc::from("stop after the tests"),
+    }
+}
+
+/// A line of the inbox refused by name.
+fn refused() -> Event {
+    Event::InboxRefused {
+        offset: Offset::new(57),
+        bytes: 17,
+        refusal: Refusal::of(
+            &"inbox_line_not_a_message: expected value — write each line as one JSON object",
+        ),
+    }
+}
+
+/// A line the model's `tell` call wrote to the outbox in `turn`.
+fn posted(turn: u32) -> Event {
+    Event::Posted {
+        call: CallId::new("c2"),
+        turn,
+        text: Arc::from("tests are red; stopping"),
+    }
+}
+
 /// One event of every variant of the core's [`Event`].
 fn one_of_each() -> Vec<Event> {
     let engine = EngineId {
@@ -114,6 +145,8 @@ fn one_of_each() -> Vec<Event> {
             note: NoteKind::Unattended,
             text: Arc::from("Context from tongs, not from the user: x"),
         },
+        received(),
+        refused(),
         Event::TurnStarted { turn: 1 },
         Event::Waiting {
             wait: Wait::RequestSent {
@@ -146,6 +179,7 @@ fn one_of_each() -> Vec<Event> {
             tool: ToolName::new("read"),
             error: ErrorName::new("unknown_tool").unwrap(),
         },
+        posted(1),
         Event::CallPlanned {
             call: CallId::new("c1"),
             tool: ToolName::new("write"),
@@ -252,6 +286,42 @@ fn a_note_line_names_its_kind_and_entry_and_holds_no_more_than_the_text() {
 }
 
 #[test]
+fn a_message_a_refused_line_and_a_told_line_name_their_fields_and_no_more() {
+    assert_eq!(
+        json(&received()),
+        literal!({
+            "event": "received",
+            "entry": EntryId::from_bytes([3; 16]).to_string(),
+            "from": "lead",
+            "offset": 40,
+            "text": "stop after the tests",
+        }),
+        "the sender's own text, not the note the model reads"
+    );
+    assert_eq!(
+        json(&refused()),
+        literal!({
+            "event": "inbox_refused",
+            "offset": 57,
+            "bytes": 17,
+            "refusal": "inbox_line_not_a_message: expected value — write each line as one JSON object",
+            "name": "inbox_line_not_a_message",
+        }),
+        "the refusal's text and name, and where its line ends"
+    );
+    assert_eq!(
+        json(&posted(3)),
+        literal!({
+            "event": "posted",
+            "call": "c2",
+            "turn": 3,
+            "text": "tests are red; stopping",
+        }),
+        "the call, the turn and the text the line holds"
+    );
+}
+
+#[test]
 fn every_line_is_one_json_object_whose_event_is_its_kind() {
     for event in one_of_each() {
         let text = line(&event);
@@ -283,7 +353,7 @@ fn keys_are_sorted_so_a_line_is_the_same_bytes_each_time() {
 #[test]
 fn the_documented_fields_are_the_fields_a_line_has() {
     // The schema in `EVENTS` is prose; this pins the keys of the lines a reader parses.
-    let expect: [(&str, &[&str]); 24] = [
+    let expect: [(&str, &[&str]); 27] = [
         ("run_started", &["engine", "event", "how"]),
         ("noted", &["entry", "event", "note", "text"]),
         ("turn_started", &["event", "turn"]),
@@ -322,6 +392,12 @@ fn the_documented_fields_are_the_fields_a_line_has() {
             &["call", "entry", "event", "outcome", "tool"],
         ),
         ("repeat_blocked", &["call", "event", "tool"]),
+        ("received", &["entry", "event", "from", "offset", "text"]),
+        (
+            "inbox_refused",
+            &["bytes", "event", "name", "offset", "refusal"],
+        ),
+        ("posted", &["call", "event", "text", "turn"]),
         (
             "compacted",
             &["entry", "event", "kept", "summarized", "usage"],

@@ -112,6 +112,58 @@ fn a_session_has_a_tool_when_it_lists_one_name() {
     assert_eq!(Listing::of(&["read".to_owned()]), Listing::Tools);
 }
 
+// PIN(2026-12-12): design value [d]: core.md and the outbox paragraph are one prefix, and it stays under 3,000 bytes.
+const TELLING_CEILING: usize = 3_000;
+
+// PIN(2026-12-12): outbox.md is the one paragraph a session with an outbox carries after core.md; written once, in the same
+// way as the two texts above. 324 bytes (`wc -c`), which with the 2,375 of core.md and the blank line is under the 3,000
+// ceiling below.
+#[test]
+fn the_outbox_text_is_the_one_pinned_by_length_and_digest_and_only_a_telling_session_carries_it() {
+    assert_eq!(OUTBOX.len(), 324, "outbox.md's bytes");
+    assert_eq!(
+        digest(OUTBOX),
+        "1e8403ea28d1d3c424fd0fa4d9312aa96e2ec0cfed54c2f1b74e88c3697b3471",
+        "outbox.md's digest"
+    );
+    assert!(OUTBOX.ends_with('\n') && !OUTBOX.contains('\r'));
+    assert!(
+        CORE_TELLING.len() < TELLING_CEILING,
+        "core.md and outbox.md are {} bytes; the ceiling is {TELLING_CEILING}",
+        CORE_TELLING.len()
+    );
+    let parts = parts(&Source::Default, Project::Skipped);
+    assert_eq!(
+        parts.text(Listing::Telling),
+        Some(format!(
+            "{}\n\n{}",
+            CORE.trim_end_matches('\n'),
+            OUTBOX.trim_end_matches('\n')
+        )),
+        "a session with an outbox gets core.md, a blank line and the paragraph"
+    );
+    assert_eq!(
+        parts.text(Listing::Tools).as_deref(),
+        Some(CORE.trim_end_matches('\n')),
+        "a session without one gets core.md alone, byte for byte as before"
+    );
+}
+
+#[test]
+fn a_session_that_lists_tell_is_a_telling_session_and_one_that_does_not_is_not() {
+    let names = |list: &[&str]| {
+        list.iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(Listing::of(&names(&["read", "tell"])), Listing::Telling);
+    assert_eq!(Listing::of(&names(&["tell"])), Listing::Telling);
+    assert_eq!(
+        Listing::of(&names(&["read", "mcp__tell__x"])),
+        Listing::Tools
+    );
+}
+
 #[test]
 fn the_project_file_follows_the_default_text_after_the_heading_exactly_as_written() {
     let text = parts(&Source::Default, found("Use tabs.\n")).text(Listing::Tools);

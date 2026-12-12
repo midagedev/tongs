@@ -29,3 +29,21 @@ fn the_date_changes_at_midnight_utc_and_not_before() {
     assert_eq!(Date::of_unix_millis(last + 1).to_string(), "2026-12-13");
     assert_eq!(Date::of_unix_millis(0).to_string(), "1970-01-01");
 }
+
+#[test]
+fn a_stamp_is_the_utc_instant_to_the_second() {
+    use tongs_core::units::UnixMillis;
+    for (millis, want) in [
+        (0, "1970-01-01T00:00:00Z"),
+        (999, "1970-01-01T00:00:00Z"),
+        (1_000, "1970-01-01T00:00:01Z"),
+        (20_799 * DAY_MS + (DAY_MS - 1), "2026-12-12T23:59:59Z"),
+        (20_800 * DAY_MS, "2026-12-13T00:00:00Z"),
+        (
+            951_782_400_000 + 12 * 3_600_000 + 34 * 60_000 + 56_789,
+            "2000-02-29T12:34:56Z",
+        ),
+    ] {
+        assert_eq!(utc_stamp(UnixMillis::new(millis)), want, "{millis} ms");
+    }
+}

@@ -145,6 +145,9 @@ impl Tally {
             }
             Event::RunStarted { .. }
             | Event::Noted { .. }
+            | Event::Received { .. }
+            | Event::InboxRefused { .. }
+            | Event::Posted { .. }
             | Event::Waiting { .. }
             | Event::FirstToken { .. }
             | Event::ThoughtDelta { .. }

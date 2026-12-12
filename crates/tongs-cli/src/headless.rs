@@ -67,8 +67,9 @@ use crate::chat::{
 use crate::config::{self, Resolved};
 use crate::effort;
 use crate::exit::Exit;
-use crate::failure::Failure;
+use crate::failure::{Asker, Failure};
 use crate::loading;
+use crate::mail::{self, Mail};
 use crate::mcp::{InSession, Servers, Shutdown, Started};
 use crate::memory::notebook_of;
 use crate::player::{Incomplete, PlayError};
@@ -138,6 +139,12 @@ pub(crate) fn run(
     }
     let prompt = prompt_of(&args.said, input)?;
     let chosen = chat::work_folder(args.work.as_deref(), here, &settings.add_dirs)?;
+    let mail = Mail::of(
+        args.inbox.as_deref(),
+        args.outbox.as_deref(),
+        here,
+        Asker::Chat,
+    )?;
     let work = chosen.folder().clone();
     let root = work.roots().into_iter().next().unwrap_or_default();
     let mut basis = Basis::of_owing(settings, &args.flags(), env)?;
@@ -194,7 +201,7 @@ pub(crate) fn run(
     // Memory on gives the run a notebook: `remember` and `forget` save into it, and a new session's first message reads it
     // into a note. `--no-memory` and the file's `memory` set to `off` give none.
     let memory = notebook_of(basis.settings.memory, &state, &root, today);
-    let tools = tools.remembering(memory.clone());
+    let tools = tools.remembering(memory.clone()).telling(mail.outbox());
     // `work-folder` asked for by name and not available: no command may run unconfined, so the run ends here, with
     // nothing sent. Nothing asked is no refusal: the state is said below and the run goes on.
     let sandboxing =
@@ -226,6 +233,7 @@ pub(crate) fn run(
             },
         },
         shell_row: shell_names.row(),
+        mail,
         bounds: Bounds {
             max_turns: limits.turns,
             timeout: basis.settings.timeout.as_ref().map(|given| given.value),
@@ -259,6 +267,8 @@ struct Afloat<'a> {
     shell_row: Option<String>,
     /// Where the work folder is and where the date comes from, for the place note of a new session.
     place: Where,
+    /// The inbox and the outbox the flags named.
+    mail: Mail,
     bounds: Bounds,
     limits: Limits,
 }
@@ -501,8 +511,26 @@ impl Sink<'_> {
                 }
             }
             Output::Quiet => Ok(()),
-            Output::Human => self.rows(event, refusal),
+            Output::Human => {
+                self.mail_row(event)?;
+                self.rows(event, refusal)
+            }
         }
+    }
+
+    /// The row of a message that arrived, a line of the inbox that was refused, or a line the model told: said once each,
+    /// so a person who tails stderr sees the mail beside the tool rows.
+    fn mail_row(&mut self, event: &Event) -> Result<(), PlayError> {
+        if let Event::Received { from, text, .. } = event {
+            return self.stderr_line(&mail::row(&format!("message from {from}: "), text));
+        }
+        if let Event::InboxRefused { refusal, .. } = event {
+            return self.stderr_line(&mail::row("", refusal.text()));
+        }
+        if let Event::Posted { text, .. } = event {
+            return self.stderr_line(&mail::row("told: ", text));
+        }
+        Ok(())
     }
 
     /// The row of the tool call `event` ends, if it ends one, from the chat's mapping and the chat's row text.
@@ -735,6 +763,7 @@ impl Afloat<'_> {
             &harness, &engine_id, names, self.basis, self.start, servers, &mut notes,
         )
         .await?;
+        self.mail.begin(&session).await?;
         let id = session.id();
         let mut driver = Driver {
             events: session.events(),

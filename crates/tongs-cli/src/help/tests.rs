@@ -5,9 +5,9 @@ use std::str::FromStr;
 use tongs_core::facts::ReuseModel;
 use tongs_core::run::Limits;
 
-use super::{REUSE_FORMS, WIDTH, chat, config, memory, paragraph, run, sessions, top};
+use super::{REUSE_FORMS, WIDTH, chat, config, memory, paragraph, run, send, sessions, top};
 use crate::args::tests::{literals, sources_of_the_crates};
-use crate::args::{CHAT_FLAGS, CONFIG_FLAGS, MEMORY_FLAGS, RUN_FLAGS, SESSIONS_FLAGS};
+use crate::args::{CHAT_FLAGS, CONFIG_FLAGS, MEMORY_FLAGS, RUN_FLAGS, SEND_FLAGS, SESSIONS_FLAGS};
 use crate::exit::Exit;
 
 mod docs;
@@ -375,6 +375,7 @@ fn the_top_help_s_usage_rows_name_only_flags_of_their_command_and_every_command_
         ("run", RUN_FLAGS.as_slice()),
         ("sessions", SESSIONS_FLAGS.as_slice()),
         ("memory", MEMORY_FLAGS.as_slice()),
+        ("send", SEND_FLAGS.as_slice()),
         ("config", CONFIG_FLAGS.as_slice()),
     ];
     let rows: Vec<&str> = text
@@ -748,13 +749,14 @@ fn flag_words(usage: &str) -> Vec<String> {
 }
 
 /// The help of the top command and of each command that takes flags, as `tongs` prints them.
-fn every_help() -> [(&'static str, String); 6] {
+fn every_help() -> [(&'static str, String); 7] {
     [
         ("tongs --help", top("0.0.0")),
         ("tongs run --help", run("0.0.0")),
         ("tongs chat --help", chat("0.0.0")),
         ("tongs sessions --help", sessions("0.0.0")),
         ("tongs memory --help", memory("0.0.0")),
+        ("tongs send --help", send("0.0.0")),
         ("tongs config --help", config("0.0.0")),
     ]
 }
@@ -954,6 +956,7 @@ fn the_usage_block_of_each_help_names_every_flag_of_its_command_and_no_other() {
             memory("0.0.0"),
             MEMORY_FLAGS.as_slice(),
         ),
+        ("tongs send --help", send("0.0.0"), SEND_FLAGS.as_slice()),
         (
             "tongs config --help",
             config("0.0.0"),

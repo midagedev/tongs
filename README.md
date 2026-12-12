@@ -521,7 +521,8 @@ model what is true only now. In a folder with no `AGENTS.md`, that text is all t
   you assumed. The `attended` note at the start of a chat run when the last one was `unattended`: a person is back. The
   `memory` note, after the place note and before the unattended one, when a notes file holds a line (see "Memory"). The
   `limit` note at the last turn. The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
-  with the kind, the entry and the text. A session opened again keeps its header and gets no place note it did not have.
+  with the kind, the entry and the text. A message read from an `--inbox` is a note of its own kind, `message`, and its
+  event is `received`. A session opened again keeps its header and gets no place note it did not have.
   A `tongs` older than this reads a journal with notes as an entry of a kind it does not know and refuses it by name,
   asking for an upgrade.
 
@@ -568,6 +569,7 @@ argument or after `=`.
 | `tongs memory` | the notes earlier sessions saved: where the two files are and what they hold; `--edit` opens one in your editor |
 | `tongs config` | the config file and the settings it gives; `--init` writes a starter file |
 | `tongs doctor` | ask a server what it can do, in at most four small requests, and say what tongs will do about each gap; `--save` keeps what it measured |
+| `tongs send` | one message to the inbox of a run or a chat that was started with `--inbox` |
 | `tongs --help` | the help text (`-h` and `tongs help` print it too) |
 | `tongs --version` | the version (`-V`) |
 
@@ -596,6 +598,8 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--system SETTING` | the system text of a new session: `default`, `none` or the path of a text file that replaces the default text |
 | `--theme NAME` | `dark` or `light` |
 | `--reduced-motion` | nothing moves on screen |
+| `--inbox FILE` | a file whoever started the chat appends messages to, one JSON line each; the chat's model reads them between requests (see "Running tongs from another program" in `docs/guide.md`) |
+| `--outbox FILE` | give the model of a new session a `tell` tool that appends one JSON line to this file |
 | `--sandbox NAME` | `work-folder` or `off`: whether a command the model runs may write only in the work folder and a temp folder; default the file's `sandbox`, else `work-folder` where this machine can enforce it |
 | `--shell-env NAME` | repeatable: also give the variable NAME of tongs's own environment to the commands the model runs and to the MCP servers (only the name is recorded; one that is not set is skipped and said once) |
 | `--effort WORD` | how much the model is asked to reason: `off`, `low`, `medium`, `high`, `xhigh` or `max`, sent the way the engine's `effort_field` in the config file says (`reasoning_effort` for a level, `thinking` or `template_kwargs` for `off`); a value the entry does not declare is refused by name |
@@ -638,6 +642,8 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--no-tools` | with a PROMPT: no tools, so the model only talks and no MCP server starts; not with `--mode` |
 | `--no-mcp` | with a PROMPT: start none of the config file's MCP servers |
 | `--no-memory` | with a PROMPT: as `tongs chat --no-memory` |
+| `--inbox FILE` | with a PROMPT: a file whoever started the run appends messages to, one JSON line each; the run reads them between requests, and goes on instead of ending when one is waiting |
+| `--outbox FILE` | with a PROMPT: give the model of a new session a `tell` tool that appends one JSON line to this file, for whoever started the run; not with `--no-tools` |
 | `--sandbox NAME` | with a PROMPT: `work-folder` or `off`, as `tongs chat --sandbox`; `work-folder` asked for by name where this machine cannot enforce it ends the run before its first request (exit 78) |
 | `--shell-env NAME` | with a PROMPT: repeatable, as `tongs chat --shell-env` |
 | `--effort WORD` | with a PROMPT: as `tongs chat --effort` |
@@ -659,6 +665,16 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--user` | with `--edit`: the notes file for every folder |
 | `--work DIR` | the folder whose notes are shown; default the current directory |
 | `--state-dir DIR` | where the notes files are kept (in `memory/` below it) |
+| `-h, --help` | the help text |
+
+### `tongs send`
+
+| flag | what it does |
+|---|---|
+| `--to ID` | the session whose inbox gets the message, found in its journal; give this or `--inbox` |
+| `--inbox FILE` | the inbox file itself; give this or `--to` |
+| `--from NAME` | who the model is told the message is from; default `user` |
+| `--state-dir DIR` | with `--to`: where the journals are kept |
 | `-h, --help` | the help text |
 
 ### `tongs config`

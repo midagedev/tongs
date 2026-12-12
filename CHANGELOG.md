@@ -71,6 +71,10 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   prints that command's help.
 - `tongs memory` prints the notes earlier sessions saved (the paths of the two files and their lines), `tongs memory
   --edit [--user]` opens one in `$VISUAL` or `$EDITOR`, and `/memory` in a chat shows them in the transcript.
+- `tongs send [--to SESSION | --inbox FILE] [--from NAME] TEXT` appends one message to the inbox of a run or a chat, from
+  an argument or from standard input; `--to` finds the file in the session's journal.
+- `--inbox FILE` and `--outbox FILE` on `tongs run PROMPT` and `tongs chat`: messages into a session while it works, and
+  one tool, `tell`, for the model to send one out to whoever launched it (below, "Messages in and out").
 - Named exit codes, listed in every `--help`.
 
 ### Chat
@@ -166,6 +170,22 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   first message, when a line exists; a note a session saves is seen from the next session on. A line is at most 400 bytes
   and a file 8 KiB, and a save over the bound is refused by name with the three oldest lines, never trimmed. `"memory":
   "off"` in the config file or `--no-memory` turns it off: no note, no tool, no file read or written.
+
+### Messages in and out
+
+- A session started with `--inbox FILE` reads one JSON line `{"from":"NAME","text":"…"}` per message from a plain
+  append-only file, at the boundary before a request is built. Each message reaches the model once, as a `message` note
+  that names the sender, and the journal records the file's offset, so `-c` and a reopened session neither lose a line
+  nor deliver one twice. A run that would end looks once more and goes on when a message waits. A line that is not a
+  message is refused by name (`inbox_line_not_a_message`, `inbox_line_too_long`) and skipped. The bounds are 16 KiB a
+  line, 16 messages a turn and 64 bytes for the sender. `tongs send` writes a whole line in one `write`, so two senders
+  appending at once lose nothing.
+- A session started with `--outbox FILE` has the tool `tell`, which appends `{"at","session","turn","text"}` to the
+  file: at most 4 KiB a line and 32 a run, no approval. Without the flag the tool, its system sentence and every request
+  byte are the same as before. `--json` carries the same line as a `posted` event, and a received message as `received`.
+- The journal has one new side entry, `inbox` (the file's path when it is attached, and each refused line), and one new
+  note kind, `message`. Journal format v1 and the wire profile are unchanged: a session that uses neither flag writes
+  and sends what it always did.
 
 ### Tools, approval and the sandbox
 

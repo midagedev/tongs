@@ -127,14 +127,26 @@ name_type!(
     FolderPath,
     "folder path",
     "an absolute path: it starts with `/` or `\\`, or with a drive letter, `:` and a separator, and holds no NUL",
-    |text| {
-        let drive = matches!(
-            text.as_bytes(),
-            [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic()
-        );
-        (text.starts_with(['/', '\\']) || drive) && !text.contains('\0')
-    }
+    absolute
 );
+
+name_type!(
+    /// The inbox file a session reads messages from, as a journal records it (design §7.8): the absolute path the host
+    /// named when it attached the inbox, so a program that sends to the session from another folder finds the same file.
+    InboxPath,
+    "inbox path",
+    "an absolute path: it starts with `/` or `\\`, or with a drive letter, `:` and a separator, and holds no NUL",
+    absolute
+);
+
+/// The rule of a recorded path: absolute in the grammar of either system, and no NUL.
+fn absolute(text: &str) -> bool {
+    let drive = matches!(
+        text.as_bytes(),
+        [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic()
+    );
+    (text.starts_with(['/', '\\']) || drive) && !text.contains('\0')
+}
 
 #[cfg(test)]
 mod tests {

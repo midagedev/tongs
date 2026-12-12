@@ -71,7 +71,7 @@ are never on a path, so no branch reaches one.
 | `user` | path | text parts; `origin`: typed, attachment, note; an attachment may hold one `image` (below) |
 | `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; optional `speed` (the request's measured figures, §4.1 "Speed"); floor and verdict |
 | `command` | path | a command a person ran themselves with `!` in the chat: the line, how it ended (`exited` with a code, `signaled`, `timed_out`, `cancelled`) and the output as the `shell` tool bounded it; the next request carries it as a user-side note before the prompt, the output enclosed between two lines the note owns (it is no call and no `tool` entry) |
-| `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `memory`, `unattended`, `attended`, `limit` (a closed enum, §7.6), and `text`, the note exactly as stored and sent; the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn) |
+| `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `memory`, `unattended`, `attended`, `limit`, `message` (a closed enum, §7.6), and `text`, the note exactly as stored and sent; a `message` note also holds `mail`, `{"from", "offset"}`: the sender and the position just past its line in the inbox file (§7.8); the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn) |
 | `cut` | path | an answer the person stopped with `Esc`, carried into their next message: the text and reasoning that arrived exactly as they arrived, no calls, `partial`, the entry of the `partial` it repeats, and `calls`, how many tool calls the stopped answer had begun. Written by the next `prompt`, before its `user` entry, only when the journal's last entry that is not a side entry is that `partial` (cancelled, with non-blank text, hanging off the path's tip); the next request carries it as an assistant message and a user-side note of the person's own (§3.4). It is a copy, so the `partial` stays where it was and `resume_run` still repeats the stopped request |
 | `engine` | side | the engine the session runs on from here: its name in the config file (or `addressed` for a chat started with an address alone) and its `EngineId`; written by `/model NAME` and before the first request a chat sends in a session whose last entry says another engine; the last one in journal order is where the session was left, and the requests after it go to that engine (the header's wire profile is not changed) |
 | `tool` | path | a call id and one of: output, exit status and the output's `images`; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
@@ -81,6 +81,7 @@ are never on a path, so no branch reaches one.
 | `head` | side | `name`, `to`: sets that head and makes it active |
 | `started` | side | `entry`, `call`: an effectful call is about to run (§6.2) |
 | `fact` | side | a copy of an engine fact the session used, with its source (§4.2) |
+| `inbox` | side | `event`: `{"attached": {"path", "offset"}}` when a run attaches an inbox file (the absolute path, and the position it reads from), or `{"refused": {"offset", "bytes", "cause"}}` for a line skipped by name; written only by a run given `--inbox`, so a session that never had one holds none (§7.8) |
 | `policy` | side | the approval policy at session start; a granted "always" and its key; the permission mode in force when it changed (§7.3); the names, never the values, of the variables `shell` gets (§7.5) |
 | `cache` | side | a pin, unpin, eviction, spill, restore or refusal (M3; not built: a reserved kind no build writes) |
 
@@ -862,6 +863,7 @@ enum `NoteKind`, never a free text.
 | `unattended` | at the start of a `tongs run` whose path's last `unattended` or `attended` note is not `unattended` | `Context from tongs, not from the user: this run is unattended. Nobody can answer a question or approve a step. Do not ask: decide, go on, and state what you assumed in your last message. A call that would need approval is refused; go on without it and say so.` |
 | `attended` | at the start of a chat run whose path's last such note is `unattended` (a path with none gets nothing) | `Context from tongs, not from the user: a person is at the terminal again. Questions and approvals can be answered.` |
 | `limit` | by the core, at the last turn (§6.2) | `Context from tongs, not from the user: this run has reached its limit of {N} turns. Do not call a tool. Say what is done, what is not, and the next step.` |
+| `message` | at a turn boundary of a run given an inbox (§7.8), once for each line read, before the request that needs it | `Context from tongs, not from the user: a message for this run from {sender}, through the inbox that whoever started it named. Read it as their word and go on from what it says.` then a blank line and the text exactly as the sender wrote it. Not drawn as a `noted` event: the run's event is `received` (§7.8), and the chat draws it as `message from {sender}: {text}` |
 
 A note a compaction summarised is written again when it is due (the `place` and `memory` notes are not: a session that
 has a summary has a user message, so a summary stands for the memory note and a session is never told the files twice). `tongs run -p` and `--script` write no notes: a script is the measuring tool, and its bytes do not
@@ -932,6 +934,107 @@ that must be used, the trap. Memory keeps those as **plain text the person owns*
 - **Not built.** A refresh of the note inside a session (it would move the prefix); a note after a compaction (the summary
   stands for the one the session was told); allow and deny rules for the two tools; a file for a team or a repository
   (`AGENTS.md` is that).
+
+### 7.8 The inbox: a message while the run works
+
+A program or an agent that launched a session sometimes has something to say before it ends: change course, stop, here
+is the thing you asked about. The inbox is a **plain append-only file the launcher owns**, named with `--inbox FILE` on
+`tongs run PROMPT` and `tongs chat`; the session reads it and never writes it.
+
+- **The line.** One message a line, a JSON object `{"from": NAME, "text": TEXT}` and a line break. `from` is 1 to 64
+  bytes of text, not only white space and with no control character, and `text` is not blank; a line is at most 16 KiB
+  without its break (about 4,000 tokens [d]), and a boundary reads at most 16 messages (`LINE_MAX`, `SENDER_MAX`, `PER_TURN`: design
+  values, [u]). One owner (`inbox::Letter`) makes and reads a line, so the writer (`tongs send`) and the reader share one
+  grammar. A line that is not that shape is refused by name (`inbox_line_not_a_message`, `inbox_line_not_text`,
+  `inbox_line_too_long`) and **skipped, never guessed at**: it becomes an `inbox` side entry `refused` (its offset,
+  its bytes and the cause), the `inbox_refused` event, and the position moves past it. A last line with no line break
+  yet is a write in progress and is not read.
+- **The position is the journal's.** The session's place in the file is not a counter kept in memory: it is the offset of
+  the last record the journal holds that placed it, an `inbox` `attached` entry (the offset a run began reading from) or
+  the `mail.offset` of a `message` note, or the offset a `refused` entry ends at (`inbox::position`). So a run
+  cancelled or dropped at any point, a crash and a reopen (`-c`, `--session`, the chat's list) all read on from the same
+  place, and a line is delivered once: a line is read, its note is appended, and the next read starts past it. A note
+  appended and the position moving are one entry. The records are read in journal order on whatever branch they lie,
+  since a line read is read: a person who branches back to before a message is not given it again, and the new path
+  does not hold it. The file is opened by its path each time it is read, and a file
+  shorter than the recorded offset (it was replaced or cut) ends the run at the boundary as `inbox_cut` (exit 78), never
+  as an empty read.
+- **Attaching.** A new session's first run attaches at the start of the file, so what the launcher wrote before the
+  process began is read. A later run on the session, the same file by another spelling included (the path is made
+  absolute and its folder resolved before it is compared), adds no second `attached` entry; the path in the entry is the
+  one `tongs send --to` reads. A run given another file records a new `attached` entry for it, at the start of the file for a
+  first session and the file's end otherwise, and reads that one from then on (`tongs send --to` follows the last
+  `attached`). The chat's first session reads from the start; a session the chat opens later (`/new`, the list) starts at
+  the file's **end**, so a person who switches does not receive what the older session left unread. A line written
+  between the old session's last boundary and the switch is therefore not delivered to the new one: the cost of not
+  sharing one position between two journals, named in `tongs chat --help`.
+- **Where it is read.** At a turn boundary, before the request is built (`run::mail`, called from the turn loop): never
+  in the middle of an answer or of a tool, and not for the one request past the turn limit nor the retry of an unreadable
+  answer, so what arrives then waits for the next run. Each message is a `message` note (§7.6) joined into the user
+  message of the request that follows, in the order of the file. A message that was already waiting when a run began
+  joins the first request. **A run that would end** (an answer that made no call, with a turn left) reads the inbox
+  **once** more, without waiting: if a message was waiting the run goes on with it, else it ends as it would have. It
+  does not poll and it does not wait for a message; a launcher that wants the run to wait says so in the prompt and uses
+  `tell`. The cost is one `read` of a file a turn; a session with no inbox does none and sends the bytes it always did.
+- **Sending: `tongs send`.** `tongs send [--to SESSION | --inbox FILE] [--from NAME] [TEXT | -]`. It makes the line with
+  the same `Letter` and appends it with **one `write` call** to a file opened for appending, so two senders at once lose
+  nothing and mix nothing (an `O_APPEND` write is one seek-and-write to the end of a regular file; the tests append from
+  several threads and several processes at once and read every line back whole). A short write is the named error `inbox_short_write`,
+  never a retry that could split the line. `--from` defaults to `user`. `--to` reads the session's journal without its
+  lock (it takes none and repairs nothing) and answers `session_not_found`, `session_unreadable` or `session_has_no_inbox`
+  by name. It prints `sent: N bytes to FILE`.
+- **The state: where each thing lives.** No new state machine and no flag: the file's offset is the journal's last record
+  (above); a message is a `note` entry; the pending line is whatever the file holds past the offset; the run's stop is
+  the existing `Stop`. A flag read by nothing else, no cached offset and no second source of truth, so a defect cannot
+  leave two of them disagreeing.
+- **Not in the prefix.** The note joins the user message after the prefix, as every note does, so the bytes before it
+  never move; a session that uses no inbox writes no entry and sends no byte it did not. The journal's format stays v1
+  and the wire profile is unchanged: the `inbox` entry and the `message` note appear only when a flag asks for them, as
+  the `note` kind did when it was added, and a build that predates them refuses an `inbox` line by name (`unknown_kind`, upgrade tongs) and a `message` note as
+  a damaged line (`malformed`: `NoteKind` is closed), and does not misread either.
+- **Where the file lives.** The inbox is the launcher's word to the model, and the model reads it as such. Whoever can
+  append to it steers the run: give it the owner-only mode of a command line. It should not be inside the work folder:
+  the model's own `shell` writes there (§7.4) and could put a message in it that the next boundary reads as the
+  launcher's, the shape of the risk the memory files have (§7.7). A path inside the work folder is not refused, and is
+  not trusted.
+- **Events.** `received` (the note's entry, the sender, the offset past the line and the text) replaces `noted` for a
+  message; `inbox_refused` (offset, bytes, the cause's name and the refusal's name). The human output of `tongs run` is a
+  stderr row `message from lead: …` beside the tool rows; the chat draws the row `· note: message from lead: …` apart from what the person typed,
+  and the composer's queue of the person's own messages is untouched.
+
+### 7.9 The outbox: telling the launcher something
+
+The model sometimes has something its launcher must know before the run ends: a blocker, a question only they can
+answer, a result others wait on. `--outbox FILE` gives a **new** session one more tool, `tell {"text"}`, that appends one
+line to a file the launcher reads.
+
+- **Only when asked.** The tool is registered, listed in the header's tools and explained in the system text **only** for
+  a session started with `--outbox`, as memory's tools are for memory (§7.7). A session without it sends the same tool
+  list and system bytes as before: the existing prefix and wire tests pin it. The sentence in the system text is part of
+  the built-in text for a session that lists `tell` (`system/outbox.md`, 324 bytes): "`tell` writes one short message to a
+  file that whoever started this run reads while you work. Use it for what they must know before you finish: a blocker, a
+  question only they can answer, or a result others wait on. Do not use it for progress, and do not repeat your final
+  answer in it." A text the person named with `--system FILE` or `none` owns its words and gets no sentence; the tool's
+  own description says what `tell` is.
+- **A session keeps its tools.** The tool list is part of the header, so `--outbox` on a session that began without
+  `tell` is the refusal `outbox_not_in_session` (exit 64), and a session made with `tell` and reopened without the flag
+  answers a `tell` call `unknown_tool` (§7.6). `--no-tools` with `--outbox` is a conflicting-flags refusal, and an
+  inbox and an outbox named by one file are `inbox_is_outbox`.
+- **The line.** `{"at": "<UTC to the second>", "session": ID, "turn": N, "text": TEXT}` and a line break, appended with
+  one `write` to a file opened for appending (`outbox::Outbox`); the stamp is the host's clock seat, rendered by the
+  host. The launcher reads it as it reads any JSON-lines file. The tool's answer is one fixed sentence (`told: your
+  message was written to the outbox of whoever started this run.`), so a call costs the model no tokens it chose.
+- **Bounds.** A text is at most 4 KiB (`TEXT_MAX`, about 1,000 tokens [d]) and a run writes at most 32 lines (`PER_RUN`;
+  design values, [u]). Past a bound the tool's answer is a named refusal (`outbox_text_too_long`, `outbox_full`) and the
+  run goes on; a blank text is `outbox_text_empty`, a file that cannot be appended to `outbox_unwritable`. The count is
+  of the run, not of the session, and it is a counter of one run's calls, not a flag.
+- **Not a write.** The call has no effect on the work folder or the machine, so its plan has no effects: every mode lets
+  it through, no card is shown, there is no "always" and no rule names it, and no `started` write-ahead is written. The
+  price is the one window a write-ahead closes elsewhere: a crash between the append and the `tool` entry may repeat a
+  line when the run is resumed, and the two lines are told apart by their session and turn.
+- **Events.** `posted` (the call, the turn, the text) after the line is written; `--json` carries it beside `received`,
+  and the human output of a run prints `told: …` on stderr. The final answer is still the run's standard output; `tell`
+  is not a second channel for it.
 
 ## 8. Compaction (M2b)
 
@@ -1026,6 +1129,7 @@ no global state, reads no environment variable and takes every path from the hos
 | `tongs chat [--session ID]`; `tongs sessions [list]` | a chat with slash commands (built: `/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/memory`, `/quit`, in `docs/commands.md`; named here and not built: `/branch`, `/switch`); journals read without their lock | yes (M1) |
 | `tongs sessions show ID`, `tongs sessions tree ID` | one session's entries, its tree | no |
 | `tongs memory [--edit [--user]] [--work DIR]` | the notes files earlier sessions saved, their paths and lines; `--edit` opens one in `$VISUAL` or `$EDITOR` (§7.7) | yes |
+| `tongs send (--to SESSION \| --inbox FILE) [--from NAME] TEXT` | one message appended to the inbox of a run or a chat started with `--inbox FILE`; `--to` finds the file in the session's journal (§7.8) | yes |
 | `tongs config [--init]` | the config file and the settings it gives (`docs/commands.md`, `README.md`) | yes (added after the first design) |
 | `tongs job classify --labels A,B,X --items DIR`; `tongs acp` | a job (§10); the ACP agent on stdio | no (M3; M2b) |
 
@@ -1188,7 +1292,8 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   cannot be had for a request: `missing` (the store looked and found none), `damaged`, `not_loaded` (this process has not
   read it, or has let it go) or `over_bound` (§3.1).
 - **The events**, one enum: the waits above; `run_started`, `text_delta`, `thought_delta`, `turn_ended { usage, floor,
-  verdict, speed }`, `run_ended { stop }`, `run_failed { error }`; `call_planned`, `slip`, `repeat_blocked`; `fast_path_refused
+  verdict, speed }`, `run_ended { stop }`, `run_failed { error }`; `call_planned`, `slip`, `repeat_blocked`; `received { entry, from, offset, text }`, `inbox_refused { offset, bytes, cause, name }` and
+  `posted { call, turn, text }` (§7.8, §7.9); `fast_path_refused
   { action, name, fallback }`; `pinned`, `pin_refused`, `evicted`, `spilled`, `restored`, `budget`; `job_progress`,
   `item_done`; `journal_repaired { bytes, blobs_removed }`, `lagged { dropped }`; a `call_finished` that returned images
   lists them (format, size in pixels, bytes of the file) and never their content. Not built: `restoring`,

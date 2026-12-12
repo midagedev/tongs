@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use super::seam::{Bytes, Millis};
 use super::shell::{Executor, SandboxState};
+use crate::ids::SessionId;
 use crate::sight::Sight;
+use crate::units::UnixMillis;
 use crate::workfolder::WorkFolder;
 
 /// The exact environment a command gets: the variables the host lists, with their values, and nothing else (design
@@ -132,6 +134,20 @@ impl Default for FileLimits {
     }
 }
 
+/// Where a call stands in its run: what a tool that writes a record of the call (the outbox's `tell`) needs and no other
+/// tool reads. The run makes one per call ([`ToolCx::at`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallSite {
+    /// The session.
+    pub session: SessionId,
+    /// The model turn the call was made in, counted from 1 within the run.
+    pub turn: u32,
+    /// When the call ran, from the clock seat.
+    pub at: UnixMillis,
+    /// How many calls of this tool the run already answered.
+    pub earlier: u32,
+}
+
 /// What a tool reads while it plans and runs: the folder it may touch, where commands run, and the limits.
 #[derive(Clone)]
 pub struct ToolCx {
@@ -140,6 +156,7 @@ pub struct ToolCx {
     files: FileLimits,
     shell: ShellConfig,
     sight: Sight,
+    site: Option<CallSite>,
 }
 
 impl ToolCx {
@@ -152,7 +169,23 @@ impl ToolCx {
             files: FileLimits::default(),
             shell: ShellConfig::default(),
             sight: Sight::Unknown,
+            site: None,
         }
+    }
+
+    /// This context for the call that stands at `site` in its run.
+    #[must_use]
+    pub fn at(&self, site: CallSite) -> Self {
+        Self {
+            site: Some(site),
+            ..self.clone()
+        }
+    }
+
+    /// Where the call stands in its run; `None` for a call made outside one (a host that runs a tool by itself).
+    #[must_use]
+    pub const fn site(&self) -> Option<CallSite> {
+        self.site
     }
 
     /// This context with `sight` as the session's: whether the engine takes the images a tool returns. Without it the
