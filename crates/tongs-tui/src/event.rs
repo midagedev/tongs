@@ -74,6 +74,8 @@ pub enum RetryWhy {
     Unavailable,
     /// The connection was refused or reset: no answer at all.
     NoAnswer,
+    /// The answer began and then failed (an overloaded service's error, or silence): it is asked for again.
+    StreamFailed,
 }
 
 impl RetryWhy {
@@ -84,6 +86,7 @@ impl RetryWhy {
             Self::RateLimited => "rate limited",
             Self::Unavailable => "server unavailable",
             Self::NoAnswer => "no answer",
+            Self::StreamFailed => "stream failed",
         }
     }
 }

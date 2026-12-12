@@ -542,6 +542,13 @@ pub(crate) fn partial_end(ended: &Ended) -> Option<UiEvent> {
             format!("first_token_timeout: no first token in {} ms", waited.get()),
             "send a message to try again",
         ),
+        Ended::Stalled { idle } => (
+            format!(
+                "stream_stalled: the server sent nothing for {} ms after the answer began",
+                idle.get()
+            ),
+            "send a message to go on",
+        ),
     };
     Some(UiEvent::Refusal {
         reason,

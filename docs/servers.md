@@ -88,7 +88,14 @@ says; tongs does not start or stop one.
   service limiting its clients) or `502`, `503` or `504` is sent again, up to five times, after 1, 2, 4, 8 and 16 seconds
   (each moved up to 20 % either way) or after the `Retry-After` the server gave, in seconds or as a date, when that is
   60 seconds or less. A lost connection is retried the same way once the run has been answered; a server that was never
-  reached fails at once (`connect`, exit 69). Nothing is retried once any of the answer has arrived. Each wait is shown:
+  reached fails at once (`connect`, exit 69). A stream that began is sent again in two cases: it ends in an `error` event
+  that names a load (code `429`, `502`, `503`, `504`, `529` or `1305`, or type `rate_limit_error` or `overloaded_error`), or it
+  says nothing for `idle_timeout` seconds (300; `--idle-timeout` on `tongs run PROMPT`) after its first piece. The text
+  the failed attempt streamed is dropped, the request is the same bytes, and no call runs twice, since a call runs only
+  from an answer the journal holds. A cut connection and any other error in a stream end the run, the session saved up to
+  there. One silence stays open in this release: a server that sends its response head, or a first piece with no text,
+  and then nothing is waited for until `--timeout` or a signal, because tongs cannot tell it from a cold prompt still
+  being read (the first-token limit exists only for an engine whose prompt rate is recorded). Each wait is shown:
   `rate limited · retry 2 of 5 in 4s` in the chat's status row, one line on stderr in `tongs run` (`--quiet` hides it),
   a `waiting` event of `kind` `retry` in `--json`, and `retries` and `retry_wait_ms` in the `result`. The retried request
   is byte for byte the first, so the cache prefix and the journal are what they would have been without the wait;

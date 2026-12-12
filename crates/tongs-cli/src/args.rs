@@ -6,7 +6,8 @@
 //! tongs run (--script FILE | -p TEXT) [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME]
 //!           [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events]
 //!           [--no-project-file] [--system SETTING]
-//! tongs run (PROMPT | -) [--mode MODE] [--max-turns N] [--timeout SECONDS] [--json | --quiet] [--work DIR]
+//! tongs run (PROMPT | -) [--mode MODE] [--max-turns N] [--timeout SECONDS] [--idle-timeout SECONDS] [--json | --quiet]
+//!           [--work DIR]
 //!           [--session ID [--here] | -c] [--no-tools] [--no-mcp] [--sandbox NAME] [--endpoint URL] [--engine NAME]
 //!           [--config FILE] [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME]
 //!           [--no-project-file] [--system SETTING] [--no-memory] [--no-page-check]
@@ -141,7 +142,7 @@ pub(crate) struct Flag {
 }
 
 /// Every flag of `tongs run`, in the order `--help` lists them.
-pub(crate) const RUN_FLAGS: [Flag; 34] = [
+pub(crate) const RUN_FLAGS: [Flag; 35] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -243,6 +244,12 @@ pub(crate) const RUN_FLAGS: [Flag; 34] = [
         short: None,
         value: Some("SECONDS"),
         about: "with a PROMPT: stop the whole run after this many seconds, counted from the first request (the MCP servers' start has its own bound): the request and the tool running are stopped, and the exit is 81; default none",
+    },
+    Flag {
+        name: "--idle-timeout",
+        short: None,
+        value: Some("SECONDS"),
+        about: "with a PROMPT: how long a stream that began may say nothing between two pieces before the request is stopped and sent again under the retry rule (with a `waiting` row; the retries end as exit 75 when the server stays silent); default 300; the wait before the first piece is not under it",
     },
     Flag {
         name: "--json",
@@ -934,6 +941,8 @@ pub(crate) struct Agent {
     pub(crate) max_turns: Option<NonZeroU32>,
     /// `--timeout`, in seconds; `None` is no bound.
     pub(crate) timeout: Option<NonZeroU64>,
+    /// `--idle-timeout`, in seconds; `None` is the file's `idle_timeout`, else the harness's default.
+    pub(crate) idle_timeout: Option<NonZeroU64>,
     pub(crate) output: Output,
     /// `--json-deltas`: with `--json`, whether each streamed piece of text is a line or each finished block is.
     pub(crate) json_deltas: JsonDeltas,
@@ -1016,6 +1025,7 @@ impl Agent {
             page_check: self.page_check.is_off().then_some(PageCheck::Off),
             max_turns: self.max_turns,
             timeout: self.timeout,
+            idle_timeout: self.idle_timeout,
             effort: self.effort,
             add_dirs: &self.add_dirs,
             ..Flags::default()
@@ -1599,10 +1609,11 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
 }
 
 /// The flags only `tongs run PROMPT` has, which a script or `-p` run refuses by name.
-const AGENT_ONLY: [&str; 20] = [
+const AGENT_ONLY: [&str; 21] = [
     "--mode",
     "--max-turns",
     "--timeout",
+    "--idle-timeout",
     "--json",
     "--json-deltas",
     "--quiet",
@@ -1765,6 +1776,11 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         mode,
         max_turns: count(given, "--max-turns", "a whole number of turns, 1 or more")?,
         timeout: count(given, "--timeout", "a whole number of seconds, 1 or more")?,
+        idle_timeout: count(
+            given,
+            "--idle-timeout",
+            "a whole number of seconds, 1 or more",
+        )?,
         output,
         json_deltas,
         opening: opening(given)?,

@@ -174,11 +174,16 @@ impl Tally {
             Event::Checked { check, .. } => self.check = Some(Arc::clone(check)),
             Event::CallFinished { .. } => self.calls = self.calls.saturating_add(1),
             Event::Waiting {
-                wait: Wait::Retry { after, .. },
+                wait: Wait::Retry { after, cause, .. },
                 ..
             } => {
                 self.retries = self.retries.saturating_add(1);
                 self.retry_wait = Millis::new(self.retry_wait.get().saturating_add(after.get()));
+                // The attempt that failed streamed part of an answer, and the retried request replaces it: the turn's text
+                // is the retry's, never the two joined.
+                if cause.discards() {
+                    self.text.clear();
+                }
             }
             Event::RunStarted { .. }
             | Event::Noted { .. }

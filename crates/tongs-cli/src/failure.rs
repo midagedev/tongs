@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use tongs_core::engine::EngineError;
 use tongs_core::engine::openai::{ConnectError, OpenAiError, ServerState, SetupError};
+use tongs_core::events::Refusal;
 use tongs_core::facts::FactError;
 use tongs_core::ids::{IdsError, ParseIdError, SessionId};
 use tongs_core::journal::JournalError;
@@ -454,6 +455,7 @@ fn of_engine(error: &EngineError) -> Exit {
         EngineError::Http { status, .. } => of_status(*status),
         EngineError::StreamError { .. }
         | EngineError::StreamCut { .. }
+        | EngineError::StreamStalled { .. }
         | EngineError::FirstTokenTimeout { .. }
         | EngineError::Cancelled { .. } => Exit::TryAgain,
         EngineError::Malformed { .. } => Exit::Protocol,
@@ -808,10 +810,35 @@ fn play_failed(f: &mut fmt::Formatter<'_>, error: &PlayError) -> fmt::Result {
         } => write!(
             f,
             "http_{status}: the server refused the key: {}{} — set the variable that holds the key and pass its name with --key-env NAME",
-            error.message,
+            inert(&error.message),
             where_it_ran(at)
         ),
-        PlayError::Run { at, error } => write!(f, "{error}{}", where_it_ran(at)),
+        // A stream that ended before the answer was whole, in a run of a prompt: the core's next step names `resume_run`
+        // and a script's `resume` line, which a person at the command line has neither of. The session is saved up to
+        // there, and the commands that go on from it are `timed_out`'s.
+        PlayError::Run {
+            at: Place::Prompt,
+            error:
+                RunError::Engine(
+                    error @ (EngineError::StreamError { .. }
+                    | EngineError::StreamCut { .. }
+                    | EngineError::StreamStalled { .. }
+                    | EngineError::FirstTokenTimeout { .. }),
+                ),
+        } => {
+            let refusal = Refusal::of(error);
+            let name = refusal.name().unwrap_or("engine");
+            write!(
+                f,
+                "{name}: {} — the session is saved up to there: `tongs run -c PROMPT` goes on from it (`--session ID` for another), and `tongs chat -c` opens it",
+                inert(refusal.what())
+            )
+        }
+        // The error's text quotes the server (its `type`, its message), so it is written inert, as every other printed
+        // server text is: a terminal acts on none of it.
+        PlayError::Run { at, error } => {
+            write!(f, "{}{}", inert(&error.to_string()), where_it_ran(at))
+        }
         PlayError::Output(error) => f.write_str(&output_failed(error)),
         PlayError::Lagged { dropped } => write!(
             f,

@@ -207,6 +207,14 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
         "timeout_source",
         "flag, or the key of the file it came from; - when nothing set it",
     ),
+    (
+        "idle_timeout",
+        "the seconds a stream that began may say nothing before the request is sent again (--idle-timeout for `tongs run PROMPT`, else the file's `idle_timeout`, else 300)",
+    ),
+    (
+        "idle_timeout_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
 ];
 
 /// The lines of `tongs config` after those of `show`.
@@ -807,7 +815,7 @@ fn report(
         pair_lines(&mut out, &rows, key);
     }
     sandbox_lines(&mut out, resolved, probe, kept);
-    for key in ["max_turns", "timeout"] {
+    for key in ["max_turns", "timeout", "idle_timeout"] {
         pair_lines(&mut out, &rows, key);
     }
     for choice in ShowKey::ALL {

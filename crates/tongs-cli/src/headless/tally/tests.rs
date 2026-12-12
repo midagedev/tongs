@@ -190,3 +190,32 @@ fn each_retry_wait_is_counted_with_its_wait_and_no_other_wait_is() {
         "two retries, their waits summed; a request's or a tool's wait is not one"
     );
 }
+
+/// Added 2026-12-13: the attempt that failed in the stream had streamed part of the turn's text, and the retried
+/// request replaces it, so the text the run reports (`result.text`, the last turn's answer) is the retry's and never the
+/// two joined. FAIL-first: the tally cleared its text only at a turn's start, so it read `ParHi.`.
+#[test]
+fn the_text_of_a_stream_that_failed_is_dropped_when_its_request_is_sent_again() {
+    let mut tally = Tally::default();
+    let delta = |text: &str| Event::TextDelta { text: text.into() };
+    let retry = |cause| Event::Waiting {
+        wait: Wait::Retry {
+            attempt: 1,
+            of: 5,
+            after: Millis::new(1_000),
+            cause,
+            why: tongs_core::events::Refusal::of(&"stream_error: overloaded — wait"),
+        },
+        since: UnixMillis::new(0),
+    };
+    tally.see(&Event::TurnStarted { turn: 1 });
+    tally.see(&delta("Par"));
+    tally.see(&retry(RetryCause::Stream));
+    tally.see(&delta("Hi."));
+    assert_eq!(tally.text(), "Hi.", "the retry's text alone");
+    // A refusal before any stream began had streamed nothing: a retry of it drops nothing.
+    tally.see(&Event::TurnStarted { turn: 2 });
+    tally.see(&delta("Kept"));
+    tally.see(&retry(RetryCause::Status(503)));
+    assert_eq!(tally.text(), "Kept");
+}

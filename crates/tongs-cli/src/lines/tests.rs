@@ -150,6 +150,12 @@ fn every_way_a_turn_ends_has_its_word() {
             "error:first_token_timeout",
         ),
         (
+            partial(Ended::Stalled {
+                idle: Millis::new(120_000),
+            }),
+            "error:stalled",
+        ),
+        (
             TurnEnd::Refused {
                 error: error(Some("server_error")),
             },

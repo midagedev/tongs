@@ -57,7 +57,8 @@ use tongs_core::journal::JournalError;
 use tongs_core::memory::Notebook;
 use tongs_core::outbox::Outbox;
 use tongs_core::run::{
-    Harness, HarnessConfig, Session, SessionError, SessionSpec, TokioTimer, Toolset,
+    Harness, HarnessConfig, Limits, STREAM_IDLE, Session, SessionError, SessionSpec, TokioTimer,
+    Toolset,
 };
 use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
@@ -1198,7 +1199,14 @@ pub(crate) fn engine_harness(
     let engine_id = engine.id().clone();
     let store = Arc::new(DirStore::new(journal, holder));
     let ids = RandomIds::new().map_err(Failure::Ids)?;
+    // Every command's stream may be silent for the idle limit and no longer; `tongs run PROMPT` replaces it with the
+    // person's own (`idle_timeout`, `--idle-timeout`).
+    let limits = Limits {
+        idle: Some(STREAM_IDLE),
+        ..Limits::default()
+    };
     let mut config = HarnessConfig::new(Arc::clone(&store) as _, Arc::new(ids))
+        .limits(limits)
         .engine(Arc::new(engine))
         .facts(engine_id.clone(), facts)
         .fact_store(Arc::clone(&store) as _)

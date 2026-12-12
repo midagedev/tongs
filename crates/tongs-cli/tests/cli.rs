@@ -1184,6 +1184,8 @@ async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() 
 // RE-PIN(2026-12-12): and one line, `checks -`, between `shell_env` and `effort`: the key is new (the parsers the file adds to those run
 // after a write), none moved. FAIL-first, observed: this test was red with the line written and this golden not yet edited;
 // the unit tests of the report pin the same line.
+// RE-PIN(2026-12-13): and two lines, `idle_timeout` and `idle_timeout_source`, after `timeout_source`: the key is new, none
+// moved. FAIL-first, observed: this test was red with the lines written and this golden not yet edited.
 fn example_report(config: &str, project: &str) -> String {
     let turns = tongs_core::run::Limits::default().turns;
     format!(
@@ -1232,6 +1234,8 @@ max_turns {turns}
 max_turns_source -
 timeout -
 timeout_source -
+idle_timeout 300
+idle_timeout_source -
 show.speed all
 show.speed_source -
 show.meter true

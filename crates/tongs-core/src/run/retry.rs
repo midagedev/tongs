@@ -81,14 +81,57 @@ impl UnreadableMark {
     }
 }
 
-/// Whether the run has been answered before the request that failed: a connection refused or reset after an answer is a
-/// server that went away, and one refused before any is a server that is not there, which waiting does not change.
+/// Whether the server has spoken in this run before the request that failed: a connection refused or reset after it did
+/// is a server that went away, and one refused before it did is a server that is not there, which waiting does not
+/// change. The value is moved by every outcome of every attempt ([`Earlier::after_error`], and the one function of a
+/// finished request's [`super::turn::Sending`] in `attempts.rs`), never by the code that happens to read an answer
+/// (a 503 proves the server was there).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Earlier {
-    /// No request of this run has been answered.
+    /// The server has said nothing in this run.
     NoAnswer,
-    /// A request of this run was answered.
+    /// The server has said something in this run: an answer, a refusal in words, or the start of a stream.
     Answered,
+}
+
+impl Earlier {
+    /// What this is after an attempt failed with `error`: a server that sent an HTTP answer, or a stream that began, has
+    /// spoken; a connection that was not made, a first token that did not come and a cancel say nothing about it.
+    pub(crate) fn after_error(self, error: &EngineError) -> Self {
+        match error {
+            EngineError::Http { .. }
+            | EngineError::StreamError { .. }
+            | EngineError::StreamCut { .. }
+            | EngineError::StreamStalled { .. }
+            | EngineError::Malformed { .. } => Self::Answered,
+            EngineError::Connect { .. }
+            | EngineError::FirstTokenTimeout { .. }
+            | EngineError::Cancelled { .. } => self,
+        }
+    }
+}
+
+/// The `type`s and `code`s an `error` event in the stream carries when the server is loaded, not broken: the same word as
+/// the HTTP statuses the run retries (429, 502, 503, 504, 529), and the two types hosted services give a rate limit and an
+/// overload. `1305` is z.ai's "The service may be temporarily overloaded, please try again later".
+// PIN(2026-12-13): design value, from a scripted overload frame (a z.ai-style `1305`) and the HTTP statuses of
+// design §6.3's first row; no other provider's code list was read, so a code that is not here ends the run, as every
+// in-stream error did before, and one line adds it.
+const TRANSIENT_CODES: [&str; 6] = ["429", "502", "503", "504", "529", "1305"];
+/// See [`TRANSIENT_CODES`].
+const TRANSIENT_TYPES: [&str; 2] = ["rate_limit_error", "overloaded_error"];
+
+/// Whether an `error` event inside a stream says the server is loaded for now: its `code` or its `type` is one the run
+/// sends the request again for (design §6.3).
+pub(crate) fn transient(error: &ServerError) -> bool {
+    error
+        .code
+        .as_deref()
+        .is_some_and(|code| TRANSIENT_CODES.contains(&code))
+        || error
+            .kind
+            .as_deref()
+            .is_some_and(|kind| TRANSIENT_TYPES.contains(&kind))
 }
 
 /// What one request has used of its retries.
@@ -186,11 +229,14 @@ const SERVER_ERROR: u16 = 500;
 /// What to do after `error`, which `tries` have already been spent on, in a run that `earlier` says was answered or not,
 /// at `now`.
 ///
-/// A retry is for an attempt no stream began on: an `Http` 429 or 529 (the server limits its clients) or 502, 503 or 504
-/// (it failed for now), and a `Connect` once the run has been answered. Nothing a stream began on is retried, and no
-/// other status is. A retry waits the server's `Retry-After`, in either of its forms, when it is no longer than the rule's
-/// cap, and a longer one is [`GaveUp::Asked`]; with none it waits the rule's next wait moved by the jitter, and with no
-/// wait left it is [`GaveUp::Exhausted`].
+/// A retry is for an attempt that failed for now and held nothing that ran: an `Http` 429 or 529 (the server limits its
+/// clients) or 502, 503 or 504 (it failed for now), a `Connect` once the run has been answered, and a stream that began
+/// and then failed in a way that names load ([`transient`]) or went silent ([`EngineError::StreamStalled`]). A stream's
+/// retry sends the same request again: nothing the failed answer held has run, since a turn's calls run only from a
+/// journaled answer (design §6.2). No other status and no other stream failure is retried. A retry waits the server's
+/// `Retry-After`, in either of its forms, when it is no longer than the rule's cap, and a longer one is
+/// [`GaveUp::Asked`]; with none it waits the rule's next wait moved by the jitter, and with no wait left it is
+/// [`GaveUp::Exhausted`].
 pub(crate) fn next(
     error: &EngineError,
     tries: Tries,
@@ -221,6 +267,8 @@ pub(crate) fn next(
             retry_after,
             ..
         } => (RetryCause::Status(*status), *retry_after),
+        EngineError::StreamError { error, .. } if transient(error) => (RetryCause::Stream, None),
+        EngineError::StreamStalled { .. } => (RetryCause::Stream, None),
         EngineError::Connect { .. } => match earlier {
             Earlier::Answered => (RetryCause::Connect, None),
             Earlier::NoAnswer => return Next::Fail,

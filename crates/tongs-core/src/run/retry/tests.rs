@@ -182,18 +182,16 @@ fn every_other_failure_ends_the_run_at_once() {
         ("404", http(404, None)),
         ("500", http(500, None)),
         ("501", http(501, None)),
+        // RE-PIN 2026-12-13: the two cases that stood here, a `rate_limit_error` the stream reported after a delta
+        // and before any, ended the run at once ("nothing a stream began on is retried"), so one overloaded-service frame
+        // ended a long run. They are retried now, under the same rule as a refused request (the next test). The reason: a
+        // turn's calls run only from a journaled answer, so a stream's retry repeats a request, never a call. FAIL-first:
+        // against the old policy `decide` answered `Next::Fail` for each of them in the next test.
         (
-            "a rate limit the stream reported after a delta arrived",
+            "an in-stream error that names nothing transient",
             EngineError::StreamError {
-                error: sent(Some("rate_limit_error"), "slow down"),
+                error: sent(Some("server_error"), "boom"),
                 partial: partial(),
-            },
-        ),
-        (
-            "a rate limit the stream reported before any delta",
-            EngineError::StreamError {
-                error: sent(Some("rate_limit_error"), "slow down"),
-                partial: Box::default(),
             },
         ),
         (
@@ -355,4 +353,172 @@ fn a_rule_with_no_waits_gives_up_at_once() {
         exhausted(0),
         "a host that wants no retries gets the named failure with none made"
     );
+}
+
+/// An in-stream `error` event with this `type` and `code`.
+fn framed(kind: Option<&str>, code: Option<&str>) -> EngineError {
+    EngineError::StreamError {
+        error: ServerError {
+            kind: kind.map(str::to_owned),
+            code: code.map(str::to_owned),
+            message: "The service may be temporarily overloaded".to_owned(),
+        },
+        partial: Box::new(Answer {
+            text: "Par".to_owned(),
+            ..Answer::default()
+        }),
+    }
+}
+
+fn stream_retry(after: u64) -> Next {
+    Next::Retry {
+        after: Millis::new(after),
+        cause: RetryCause::Stream,
+    }
+}
+
+#[test]
+fn a_stream_that_failed_for_load_is_waited_out_on_the_schedule_like_a_refused_request() {
+    let schedule = [1_000, 2_000, 4_000, 8_000, 16_000];
+    let transient = [
+        framed(None, Some("1305")),
+        framed(None, Some("429")),
+        framed(None, Some("503")),
+        framed(Some("rate_limit_error"), None),
+        framed(Some("overloaded_error"), None),
+        EngineError::StreamStalled {
+            idle: Millis::new(120_000),
+            partial: Box::default(),
+        },
+    ];
+    for error in &transient {
+        for (made, wait) in schedule.into_iter().enumerate() {
+            let retried = u32::try_from(made).unwrap_or(u32::MAX);
+            assert_eq!(
+                decide(error, tries(retried), Earlier::Answered),
+                stream_retry(wait),
+                "{error:?}: retry {}",
+                made + 1
+            );
+        }
+        assert_eq!(
+            decide(error, tries(5), Earlier::Answered),
+            exhausted(5),
+            "{error:?}: a sixth failure is the end"
+        );
+    }
+}
+
+#[test]
+fn a_stream_error_that_names_no_load_and_a_cut_end_the_run_as_they_always_did() {
+    for error in [
+        framed(Some("server_error"), None),
+        framed(Some("invalid_request_error"), Some("400")),
+        framed(None, Some("1308")),
+        framed(None, None),
+        EngineError::StreamCut {
+            partial: Box::default(),
+        },
+    ] {
+        assert_eq!(
+            decide(&error, Tries::NONE, Earlier::Answered),
+            Next::Fail,
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_call_in_the_stream_is_the_unreadable_rows_even_when_its_code_names_load() {
+    let rule = Retries {
+        unreadable: Some(UnreadableMark::bloomery()),
+        ..Retries::default()
+    };
+    let error = EngineError::StreamError {
+        error: ServerError {
+            kind: Some("server_error".to_owned()),
+            code: Some("503".to_owned()),
+            message: "tool-call markup: no closing tag".to_owned(),
+        },
+        partial: Box::default(),
+    };
+    assert!(
+        matches!(
+            next(
+                &error,
+                Tries::NONE,
+                Earlier::Answered,
+                NOW,
+                &FixedJitter::middle(),
+                &rule
+            ),
+            Next::Unreadable(_)
+        ),
+        "the mark is read before the code"
+    );
+}
+
+/// Added 2026-12-13: what the server's words and the stream's start tell about whether it has spoken, one rule for
+/// every attempt's outcome.
+#[test]
+fn what_an_attempt_that_failed_says_of_whether_the_server_has_spoken() {
+    use Earlier::{Answered, NoAnswer};
+    let connect = || EngineError::Connect {
+        url: "u".to_owned(),
+        detail: "refused".to_owned(),
+    };
+    let cases = [
+        ("an HTTP answer", http(503, None), Answered),
+        (
+            "an in-stream error",
+            framed(Some("server_error"), None),
+            Answered,
+        ),
+        (
+            "a cut",
+            EngineError::StreamCut {
+                partial: Box::default(),
+            },
+            Answered,
+        ),
+        (
+            "a stall",
+            EngineError::StreamStalled {
+                idle: Millis::new(1),
+                partial: Box::default(),
+            },
+            Answered,
+        ),
+        (
+            "bytes that are not the protocol",
+            EngineError::Malformed {
+                what: "x".to_owned(),
+                partial: Box::default(),
+            },
+            Answered,
+        ),
+        ("no connection", connect(), NoAnswer),
+        (
+            "no first token",
+            EngineError::FirstTokenTimeout {
+                waited: Millis::new(1),
+            },
+            NoAnswer,
+        ),
+        (
+            "a cancel",
+            EngineError::Cancelled {
+                partial: Box::default(),
+            },
+            NoAnswer,
+        ),
+    ];
+    for (name, error, want) in cases {
+        assert_eq!(NoAnswer.after_error(&error), want, "{name}, from no answer");
+        assert_eq!(
+            Answered.after_error(&error),
+            Answered,
+            "{name}, once answered: the server never un-speaks"
+        );
+    }
 }

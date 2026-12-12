@@ -203,6 +203,7 @@ fn a_wait_starts_where_the_core_stamped_it_and_names_what_it_waits_for() {
         (RetryCause::Status(502), RetryWhy::Unavailable),
         (RetryCause::Status(504), RetryWhy::Unavailable),
         (RetryCause::Connect, RetryWhy::NoAnswer),
+        (RetryCause::Stream, RetryWhy::StreamFailed),
     ] {
         assert_eq!(retry_why(cause), why, "{cause:?}");
     }

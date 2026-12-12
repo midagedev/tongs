@@ -25,7 +25,7 @@ use std::num::NonZeroU32;
 use tokio::select;
 use tokio::task::{JoinError, JoinSet};
 use tongs_core::engine::CancellationToken;
-use tongs_core::events::{Event, EventStream};
+use tongs_core::events::{Event, EventStream, Wait};
 use tongs_core::run::{RunEnd, RunError, Session, UserInput};
 
 pub(crate) use self::whole::Incomplete;
@@ -153,6 +153,15 @@ impl<'a> Printer<'a> {
             .map_err(PlayError::Output)?;
         }
         match event {
+            // The attempt that just failed had streamed part of the answer, and what is printed cannot be taken back: the
+            // retried answer starts on a line of its own, and the `retry` event (`--events`) says where it began.
+            Event::Waiting {
+                wait: Wait::Retry { cause, .. },
+                ..
+            } if cause.discards() && self.mid_line => {
+                writeln!(self.out).map_err(PlayError::Output)?;
+                self.mid_line = false;
+            }
             Event::TextDelta { text } => {
                 tally.delta(cancel);
                 if self.show {

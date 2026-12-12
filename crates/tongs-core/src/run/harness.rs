@@ -22,7 +22,7 @@ use crate::tools::{
     Protected, Registry, Rules, ShellConfig, ToolCx, Toolbox,
 };
 use crate::tree::{Listed, SessionCard, TreeView};
-use crate::units::Tokens;
+use crate::units::{Millis, Tokens};
 use crate::wire::{Reasoning, RenderSettings, Temperature, WireProfile};
 use crate::workfolder::WorkFolder;
 
@@ -86,7 +86,22 @@ pub struct Limits {
     /// Answers cut at the server's length limit in a row that the run asks to go on from, after a `length` note, before
     /// the next such answer ends it [`super::Stop::Length`] (design §6.3). Each go-on is a request, and a turn.
     pub cuts: u32,
+    /// The longest a stream may say nothing between two deltas, from its first on, before the attempt ends as
+    /// [`crate::engine::EngineError::StreamStalled`] and the request is sent again under [`Limits::retries`] (design §6.3);
+    /// `None` sets no limit, and a stream that stalls is waited for until the run's token fires. The default is `None`:
+    /// what is silent too long depends on what serves, so a host sets the number ([`STREAM_IDLE`] is the one `tongs` starts
+    /// from; its `idle_timeout` moves it). It never bounds the wait for the first delta, which has the first-token limit
+    /// and the transport's.
+    pub idle: Option<Millis>,
 }
+
+/// PIN(2026-12-13): 300 s, a design value, unmeasured, for what a host sets as [`Limits::idle`]: the longest a stream that began may
+/// say nothing before the run stops the attempt and sends the request again (design §6.3). It stands between a server
+/// that is stuck (947 s of silence was seen) and one that generates slowly without sending a piece for a while (a tool call
+/// a server holds until its arguments are whole, at a slow decode rate); no run has measured the longest silence of a
+/// healthy server, so the number is a guess and the person's `idle_timeout` moves it. The harness's own
+/// default is none: a host that wants the limit names it.
+pub const STREAM_IDLE: Millis = Millis::new(300_000);
 
 /// PIN(2026-12-12): 100 turns, design value (design §6.2); it was 24 before, a bound meant for a short job. At the limit
 /// a run asks the model once more with no tool call allowed ([`super::Stop::TurnLimit`]).
@@ -109,6 +124,7 @@ impl Default for Limits {
             events: EventCapacity::default(),
             retries: Retries::default(),
             cuts: CUTS,
+            idle: None,
         }
     }
 }

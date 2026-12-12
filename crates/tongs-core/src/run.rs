@@ -70,7 +70,12 @@
 //!
 //! A refused attempt is sent again when no stream began: `Http` 429 or 529 (the server limits its clients) and 502, 503
 //! or 504 (it failed for now), and [`crate::engine::EngineError::Connect`] once an earlier request of the run was
-//! answered. Nothing else is: not another status, and nothing once a delta of the stream arrived. A request gets at
+//! answered. So is a stream that began and then failed in a way that names load (an `error` event whose code is 429, 502,
+//! 503, 504, 529 or 1305, or whose type is `rate_limit_error` or `overloaded_error`) or went silent for [`Limits::idle`] after its first delta
+//! ([`crate::engine::EngineError::StreamStalled`]): a turn's calls run only from a journaled answer, so the request sent
+//! again never runs a call twice, and the text the failed attempt streamed is announced as discarded
+//! ([`crate::events::RetryCause::discards`]). Nothing else is: not another status, a cut, or an in-stream error that names
+//! no load. A request gets at
 //! most as many retries as [`Retries::after`] has waits (5, after 1, 2, 4, 8 and 16 s, each moved up to 20 % by the
 //! [`Jitter`] seat), or waits the server's `Retry-After`, in seconds or as a date, when it is no longer than
 //! [`Retries::retry_after_cap`] (60 s); a longer one is not waited for. Each retry is a [`crate::events::Wait::Retry`]
@@ -79,7 +84,7 @@
 //! attempt is never journaled, and the retried request is byte for byte the one first sent, so the entries of a run that
 //! got through after retries are those of one that did not retry, their `at` apart. An `Http` 400 of type `exceed_context_size_error`
 //! is [`RunError::ContextFull`]; every other failure ends the run with its named error, a stream that began having
-//! journaled what arrived as a `partial` entry.
+//! journaled what arrived as a `partial` entry (the last attempt's, when the retries ran out on a stream).
 //!
 //! An answer the engine could not read (an error that [`Retries::unreadable`] marks, as an `Http` 500 or in the
 //! stream) is kept off the path as a `refused` entry, its turn ending [`crate::events::TurnEnd::Refused`], and the
@@ -92,6 +97,7 @@ mod check;
 mod compact;
 mod error;
 mod harness;
+mod idle;
 mod input;
 mod jitter;
 mod mail;
@@ -108,7 +114,9 @@ mod turn;
 
 pub use check::{NotChecked, PAGES, RETURNS, StopCheck};
 pub use error::{CommandError, ConfigError, RunError, SessionError, SwitchError};
-pub use harness::{EventCapacity, Harness, HarnessConfig, Limits, SessionSpec, Toolset};
+pub use harness::{
+    EventCapacity, Harness, HarnessConfig, Limits, STREAM_IDLE, SessionSpec, Toolset,
+};
 pub use input::{RunEnd, Stop, UserInput};
 pub use jitter::{FixedJitter, Jitter, RandomJitter};
 pub use price::{Cached, Price, price, prices};

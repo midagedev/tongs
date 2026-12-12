@@ -169,12 +169,25 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 - A request that is answered before any output with `429`, `529`, `502`, `503` or `504` is waited out and sent again, up
   to five times after 1, 2, 4, 8 and 16 seconds (each moved up to 20 % either way), or after the server's `Retry-After`
   (seconds or a date) when it is 60 seconds or less. A lost connection is retried the same way once the run has been
-  answered; nothing is retried once any of the answer has arrived. The retried request is byte for byte the first, and a
+  answered; a stream that began is retried only as the next two lines say. The retried request is byte for byte the first, and a
   refused attempt writes nothing to the journal. Each wait is shown (`rate limited · retry 2 of 5 in 4s` in the chat's
   status row, one line on stderr in `tongs run`, a `retry` wait in `--json`, with `retries` and `retry_wait_ms` in its
   `result`); `--timeout` counts the waits, and Esc, Ctrl-C or a signal ends one at once. When the retries run out the
   run ends `rate_limited` or `engine_unavailable` (exit 75) with the server's own message; a `Retry-After` over 60
   seconds is not waited for, and the run says how long the server asked.
+- A stream that fails in the middle with an overloaded-service `error` event (code 429, 502, 503, 504, 529 or 1305, type
+  `rate_limit_error` or `overloaded_error`) is sent again under the same rule, and a tool never runs twice, since a call runs
+  only from an answer the journal holds. The text the failed attempt streamed is dropped. A cut connection and any other
+  error in a stream still end the run, and the line for it names what a person types to go on: `tongs run -c PROMPT`,
+  `--session ID` or `tongs chat -c`.
+- A stream that goes silent after it began is stopped and sent again: `--idle-timeout SECONDS` and the config key
+  `idle_timeout` (300 s by default) bound the time between two pieces, the retries gone end the run `engine_unavailable`
+  (exit 75), and the journal keeps what arrived as a `partial` that ended `stalled`. `tongs run PROMPT` reads the key;
+  the chat, `-p` and `--script` use the default. A server that sends its response head and then nothing is still
+  waited for, since it cannot be told from a cold prompt.
+- A lost connection after a 503 or an unreadable 500 is waited for like any other, not ended as `connect`: any answer
+  of the server, however it ended, shows it was there.
+- The refusal line of a failed run prints the server's error text with every terminal control character made visible.
 - Where the server declares it (`/props`), the context window is read from it.
 - A server that has no model list (a hosted API with no `/v1/models`) is used for the model you name with
   `--model NAME`; with no model named it is refused (`http_404` or `not_openai`) with `--model NAME` as the next step.

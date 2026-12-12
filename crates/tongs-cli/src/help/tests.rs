@@ -1209,6 +1209,9 @@ fn the_run_help_says_what_a_retry_shows_and_where_it_is_not_shown() {
              five times; the row says why, which retry of five, and in how long)",
             "and the retries and the time they waited when there were any",
             "--quiet: only the final text (no retry row)",
+            // Added 2026-12-13: a stream that failed for load or went silent is retried too, its text dropped.
+            "A stream that ended in an error naming a load, or went silent for --idle-timeout seconds after its first \
+             piece, is sent again the same way, its text dropped",
         ],
         &[],
     );

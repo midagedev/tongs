@@ -251,6 +251,16 @@ pub enum EngineError {
         /// What arrived.
         partial: Box<Answer>,
     },
+    /// The stream began and then said nothing for `idle`: the run's idle limit ended it ([`crate::run::Limits::idle`]).
+    #[error(
+        "stream_stalled: the server sent nothing for {idle} after the answer began — the server may be stuck or the link down; send the request again with `resume_run` (a `resume` line in a script)"
+    )]
+    StreamStalled {
+        /// How long the stream had been silent: the limit.
+        idle: Millis,
+        /// What arrived before it.
+        partial: Box<Answer>,
+    },
     /// No first token within the limit.
     #[error(
         "first_token_timeout: no first token within {waited} — the server may be loading or busy; send the request again with `resume_run` (a `resume` line in a script)"
@@ -295,6 +305,7 @@ impl EngineError {
         match self {
             Self::StreamError { partial, .. }
             | Self::StreamCut { partial }
+            | Self::StreamStalled { partial, .. }
             | Self::Cancelled { partial }
             | Self::Malformed { partial, .. } => Some(partial),
             Self::Connect { .. } | Self::Http { .. } | Self::FirstTokenTimeout { .. } => None,

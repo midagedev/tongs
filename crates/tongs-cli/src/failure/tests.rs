@@ -878,6 +878,13 @@ fn every_engine_error_has_an_exit_code() {
             Exit::TryAgain,
         ),
         (
+            EngineError::StreamStalled {
+                idle: Millis::new(1),
+                partial: partial(),
+            },
+            Exit::TryAgain,
+        ),
+        (
             EngineError::FirstTokenTimeout {
                 waited: Millis::new(1),
             },
@@ -1494,4 +1501,163 @@ fn a_project_file_that_cannot_be_used_is_told_to_a_command_line_with_the_flag_it
         text.contains("or pass --no-project-file") && !text.contains("this session stays open"),
         "{text}"
     );
+}
+
+/// What a hostile server sends in an error: an 8-bit CSI, a bidi override, an escape sequence and a line break, in the
+/// error's type and in its message.
+fn hostile() -> ServerError {
+    ServerError {
+        kind: Some("bad\u{9b}31m_type".to_owned()),
+        code: None,
+        message: "oops\u{9b}31m \u{202e} after \u{1b}[2J\nsecond line".to_owned(),
+    }
+}
+
+/// The failed runs whose refusal line quotes the server: the plain arm, the key arm (401, 403), a stream error and a
+/// run that gave up its retries.
+fn hostile_runs() -> Vec<RunError> {
+    vec![
+        RunError::Engine(EngineError::Http {
+            status: 400,
+            error: hostile(),
+            retry_after: None,
+        }),
+        RunError::Engine(EngineError::Http {
+            status: 401,
+            error: hostile(),
+            retry_after: None,
+        }),
+        RunError::Engine(EngineError::Http {
+            status: 403,
+            error: hostile(),
+            retry_after: None,
+        }),
+        RunError::Engine(EngineError::StreamError {
+            error: hostile(),
+            partial: Box::default(),
+        }),
+        RunError::RateLimited {
+            error: Box::new(EngineError::Http {
+                status: 429,
+                error: hostile(),
+                retry_after: None,
+            }),
+            gave_up: GaveUp::Exhausted {
+                retries: 5,
+                waited: Millis::new(31_000),
+            },
+        },
+    ]
+}
+
+/// Added 2026-12-13: the refusal line of a failed run printed the server's error text as it came, so a terminal
+/// read an 8-bit CSI or a bidi override out of a server's reply. FAIL-first: against the old `play_failed`, each of the
+/// runs below printed U+009B, U+202E, U+001B and a raw line break.
+#[test]
+fn the_refusal_line_of_a_failed_run_holds_no_character_a_terminal_acts_on() {
+    for index in 0..hostile_runs().len() {
+        for at in [Place::Prompt, line(3)] {
+            let error = hostile_runs().swap_remove(index);
+            let text = play(PlayError::Run { at, error }).to_string();
+            assert!(
+                !text.chars().any(tongs_tui::is_terminal_hazard),
+                "a character a terminal acts on is printed raw: {text:?}"
+            );
+            assert!(
+                text.contains("oops\\u{9b}31m") && text.contains("\\u{202e}"),
+                "the server's words are written out, not dropped: {text:?}"
+            );
+        }
+    }
+}
+
+/// Added 2026-12-13: the run of a prompt that ends on a stream that broke tells a person at the command line what to
+/// type, not `resume_run` (an embedder's name) or a script's `resume` line; a script's line keeps the core's words.
+/// FAIL-first: the line ended with the embedder's advice, `resume_run` and a `resume` line in a script.
+#[test]
+fn a_stream_that_broke_in_a_prompt_run_names_the_commands_that_go_on_from_the_session() {
+    let broke = || {
+        [
+            EngineError::StreamError {
+                error: server_error(),
+                partial: Box::default(),
+            },
+            EngineError::StreamCut {
+                partial: Box::default(),
+            },
+            EngineError::StreamStalled {
+                idle: Millis::new(120_000),
+                partial: Box::default(),
+            },
+            EngineError::FirstTokenTimeout {
+                waited: Millis::new(30_000),
+            },
+        ]
+    };
+    for index in 0..broke().len() {
+        let error = broke().into_iter().nth(index).unwrap();
+        let text = play(PlayError::Run {
+            at: Place::Prompt,
+            error: RunError::Engine(error),
+        })
+        .to_string();
+        assert!(!text.contains("resume_run"), "{text}");
+        assert!(
+            text.ends_with(
+                "the session is saved up to there: `tongs run -c PROMPT` goes on from it (`--session ID` for another), and `tongs chat -c` opens it"
+            ),
+            "{text}"
+        );
+        assert_eq!(text.matches(" — ").count(), 1, "one next step: {text}");
+        let error = broke().into_iter().nth(index).unwrap();
+        let in_script = play(PlayError::Run {
+            at: line(2),
+            error: RunError::Engine(error),
+        })
+        .to_string();
+        assert!(
+            in_script.contains("`resume_run` (a `resume` line in a script)"),
+            "a script's line keeps the core's words: {in_script}"
+        );
+    }
+}
+
+/// Added 2026-12-13: a prompt run whose stream failed again and again ends `engine_unavailable`, and its line
+/// names the failure and the retries, never the embedder's `resume_run`. FAIL-first: `refused` wrote the engine error's own
+/// text there, advice and all, so the line ended with the embedder's `resume_run` advice.
+#[test]
+fn a_stream_that_failed_through_every_retry_ends_in_a_line_without_an_embedders_name() {
+    let gave_up = GaveUp::Exhausted {
+        retries: 5,
+        waited: Millis::new(31_000),
+    };
+    for error in [
+        EngineError::StreamError {
+            error: server_error(),
+            partial: Box::default(),
+        },
+        EngineError::StreamStalled {
+            idle: Millis::new(300_000),
+            partial: Box::default(),
+        },
+    ] {
+        let name = tongs_core::events::Refusal::of(&error)
+            .name()
+            .unwrap_or("")
+            .to_owned();
+        let text = play(PlayError::Run {
+            at: Place::Prompt,
+            error: RunError::EngineUnavailable {
+                error: Box::new(error),
+                gave_up,
+            },
+        })
+        .to_string();
+        assert!(!text.contains("resume_run"), "{text}");
+        assert!(
+            text.starts_with(&format!("engine_unavailable: {name}: ")),
+            "{text}"
+        );
+        assert!(text.contains("after 5 retries"), "{text}");
+    }
 }

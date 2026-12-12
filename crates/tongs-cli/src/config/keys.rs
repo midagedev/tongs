@@ -5,10 +5,11 @@
 //! before the session's first request, or it holds several values and is edited in the file.
 
 use std::fmt::Write as _;
+use std::num::NonZeroU64;
 
 use tongs_tui::{Show, ShowKey};
 
-use super::resolve::{Origin, Pick, Resolved, show_key};
+use super::resolve::{Given, Origin, Pick, Resolved, show_key};
 
 /// What a change of a key does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("sandbox", Kind::Session),
     ("max_turns", Kind::Session),
     ("timeout", Kind::Session),
+    ("idle_timeout", Kind::Session),
     ("effort", Kind::Session),
     ("shell_env", Kind::Structured),
     ("add_dirs", Kind::Structured),
@@ -147,6 +149,34 @@ fn page_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 2]
     ]
 }
 
+/// The rows of the bounds of `tongs run PROMPT`: the turn bound, the time bound and the idle limit of a stream, each with the
+/// value that is in force and where it came from.
+fn bound_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 3] {
+    let seconds = |given: &Option<Given<NonZeroU64>>| {
+        given
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |given| given.value.to_string())
+    };
+    let origin = |given: Option<&Origin>| given.map(source_of);
+    [
+        (
+            "max_turns",
+            max_turns_word(resolved),
+            origin(resolved.max_turns.as_ref().map(|given| &given.origin)),
+        ),
+        (
+            "timeout",
+            seconds(&resolved.timeout),
+            origin(resolved.timeout.as_ref().map(|given| &given.origin)),
+        ),
+        (
+            "idle_timeout",
+            idle_timeout_word(resolved),
+            origin(resolved.idle_timeout.as_ref().map(|given| &given.origin)),
+        ),
+    ]
+}
+
 /// The settings a person changes, in the order `/config` lists them, as `resolved` holds them.
 pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
     let mut rows = Vec::new();
@@ -240,19 +270,9 @@ pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
             .map_or_else(|| "-".to_owned(), |setting| setting.value.clone()),
         from(resolved.sandbox.as_ref().map(|setting| &setting.origin)),
     );
-    add(
-        "max_turns",
-        max_turns_word(resolved),
-        from(resolved.max_turns.as_ref().map(|given| &given.origin)),
-    );
-    add(
-        "timeout",
-        resolved
-            .timeout
-            .as_ref()
-            .map_or_else(|| "-".to_owned(), |given| given.value.to_string()),
-        from(resolved.timeout.as_ref().map(|given| &given.origin)),
-    );
+    for (key, value, source) in bound_rows(resolved) {
+        add(key, value, source);
+    }
     add(
         "effort",
         resolved
@@ -269,6 +289,14 @@ pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
         );
     }
     rows
+}
+
+/// The idle limit of a stream in seconds: the number the flag or the file gave, else the harness's default.
+fn idle_timeout_word(resolved: &Resolved) -> String {
+    resolved.idle_timeout.as_ref().map_or_else(
+        || (tongs_core::run::STREAM_IDLE.get() / 1_000).to_string(),
+        |given| given.value.to_string(),
+    )
 }
 
 /// The turn bound `tongs run PROMPT` goes under: the number the flag or the file gave, else the harness's own.

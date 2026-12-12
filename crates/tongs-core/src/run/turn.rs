@@ -10,15 +10,16 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::attempts::Phase;
+use super::attempts::{Attempt, Phase};
 use super::calls::{Answering, Halt, Open, TurnCalls};
 use super::compact::Summarized;
 use super::error::RunError;
+use super::idle::{Pulse, idle_within};
 use super::input::{RunEnd, Stop, UserInput};
 use super::price;
 use super::repeats::Repeats;
 use super::requests::{ThisRequest, reported};
-use super::retry::{Earlier, GaveUp, Tries};
+use super::retry::{Earlier, GaveUp};
 use super::session::{Seats, State};
 use super::site::Made;
 use super::timer::Timer;
@@ -490,7 +491,8 @@ pub(super) struct Run<'s, 'c> {
     /// What the run reads besides.
     pub(super) ctx: &'c Ctx<'c>,
     /// Whether the engine has answered a request of this run yet: a connection lost after that is a server that went away,
-    /// and before it a server that was never there (design §6.3).
+    /// and before it a server that was never there (design §6.3). Every way a turn's request ended feeds it
+    /// ([`Earlier::after`]), inside the retry loop and out of it.
     pub(super) earlier: Earlier,
     /// The turn it is in and the calls it answered.
     pub(super) made: Made,
@@ -558,7 +560,9 @@ impl<'s, 'c> Run<'s, 'c> {
                 .request(ask.fields(self.state.fields.clone()))
                 .map_err(JournalError::from)?;
             let sent = self.sent(&request);
-            let decided = match self.complete(&request, cancel, Asking::Turn).await {
+            let sending = self.complete(&request, cancel, Asking::Turn).await;
+            self.earlier = self.earlier.after(&sending);
+            let decided = match sending {
                 Sending::Answered(heard) => {
                     let asked = Asked {
                         ask,
@@ -566,22 +570,13 @@ impl<'s, 'c> Run<'s, 'c> {
                     };
                     self.answered(turns, &request, sent, *heard, asked).await?
                 }
-                Sending::GaveUp { error, why } => return Err(RunError::gave_up(error, why)),
+                Sending::GaveUp { error, why } => return self.spent(turns, sent, error, why).await,
                 Sending::Failed(error) => return self.send_failed(turns, sent, error, last).await,
                 Sending::Unreadable { error, answer } => {
-                    last = self.refused(turns, sent, answer, &error).await?;
-                    let all_constrainable = self.state.tools.all_constrainable();
-                    let Some(next) = ask.after_unreadable(all_constrainable) else {
-                        // The last turn asked for no call: an answer the server could not read ends the run at its
-                        // limit, as an answer that made no call does.
-                        if last_turn {
-                            break Stop::TurnLimit;
-                        }
-                        return Err(RunError::Unreadable { error });
+                    let unread = self.unreadable(turns, sent, answer, error, ask, &mut last);
+                    let Some(next) = unread.await? else {
+                        break Stop::TurnLimit;
                     };
-                    if let Some(note) = next.note() {
-                        last = self.append_retry_note(note).await?;
-                    }
                     ask = next;
                     continue;
                 }
@@ -746,6 +741,46 @@ impl<'s, 'c> Run<'s, 'c> {
             ) => stopped(self, Refusal::of_run(&error)),
             Err(error) => Err(error),
         }
+    }
+
+    /// What follows an answer the engine could not read (its `error` and the `answer` that arrived) to a request `ask` made in
+    /// turn `turns`: the answer is journaled off the path, and the request is made once more (design §6.3), after a note
+    /// when the way of asking calls for one, which moves `last`; `None` is the last turn, which asked for no call: an
+    /// answer the server could not read ends the run at its limit, as an answer that made no call does.
+    async fn unreadable(
+        &mut self,
+        turns: u32,
+        sent: Sent,
+        answer: Answer,
+        error: ServerError,
+        ask: Ask,
+        last: &mut Arc<Entry>,
+    ) -> Result<Option<Ask>, RunError> {
+        *last = self.refused(turns, sent, answer, &error).await?;
+        let all_constrainable = self.state.tools.all_constrainable();
+        let Some(next) = ask.after_unreadable(all_constrainable) else {
+            if ask == Ask::Limit {
+                return Ok(None);
+            }
+            return Err(RunError::Unreadable { error });
+        };
+        if let Some(note) = next.note() {
+            *last = self.append_retry_note(note).await?;
+        }
+        Ok(Some(next))
+    }
+
+    /// The end of a run whose request `sent` was given up on after its retries: a stream that failed on its last attempt
+    /// leaves what arrived as a `partial`, as a stream that failed always did, and a refusal before any stream writes none.
+    async fn spent(
+        &mut self,
+        turns: u32,
+        sent: Sent,
+        error: EngineError,
+        why: GaveUp,
+    ) -> Result<RunEnd, RunError> {
+        self.partial(turns, sent, &error).await?;
+        Err(RunError::gave_up(error, why))
     }
 
     /// The end of a run whose request `sent` failed with `error`: a request the token cancelled keeps what arrived of its
@@ -1026,8 +1061,9 @@ impl<'s, 'c> Run<'s, 'c> {
         }
     }
 
-    /// Sends `request`, with the retries design §6.3 gives a refusal before any stream began: attempt it, and when it is
-    /// refused wait the policy's wait and attempt it again, until it is answered, the policy gives up or the token fires.
+    /// Sends `request`, with the retries design §6.3 gives a refusal before any stream began and a stream that failed for
+    /// load or went silent: attempt it, and when it is refused wait the policy's wait and attempt it again, until it is
+    /// answered, the policy gives up or the token fires.
     /// The run's [`Run::earlier`] decides whether a lost connection is waited for.
     pub(super) async fn complete(
         &self,
@@ -1043,10 +1079,10 @@ impl<'s, 'c> Run<'s, 'c> {
             Asking::Summary => None,
         };
         let limit = first_token_limit(request, &self.state.facts);
-        let mut phase = Phase::Attempting(Tries::NONE);
+        let mut phase = Phase::Attempting(Attempt::first(self.earlier));
         loop {
             phase = match phase {
-                Phase::Attempting(tries) => {
+                Phase::Attempting(attempt) => {
                     let sent = self
                         .send_once(request, cancel, asking, reread_estimate, limit)
                         .await;
@@ -1056,8 +1092,7 @@ impl<'s, 'c> Run<'s, 'c> {
                     };
                     let refused = Phase::refused(
                         error,
-                        tries,
-                        self.earlier,
+                        attempt,
                         seats.clock.now(),
                         seats.jitter.as_ref(),
                         rule,
@@ -1107,14 +1142,29 @@ impl<'s, 'c> Run<'s, 'c> {
             since,
         });
         let arrived = AtomicBool::new(false);
+        let pulse = Pulse::default();
         let mut sink = Events {
             channel: self.ctx.events,
             clock: seats.clock.as_ref(),
             timing: Timing::sent(since),
             arrived: &arrived,
+            pulse: &pulse,
             asking,
         };
-        let call = engine.complete(request, &mut sink, cancel);
+        // The idle limit stops the engine through its own token, a child of the run's, so the answer that arrived comes back.
+        let stop = cancel.child_token();
+        let call = engine.complete(request, &mut sink, &stop);
+        let call: BoxFuture<'_, Result<Completion, EngineError>> = match seats.limits.idle {
+            None => call,
+            Some(idle) => Box::pin(idle_within(
+                call,
+                &pulse,
+                seats.timer.as_ref(),
+                idle,
+                &stop,
+                cancel,
+            )),
+        };
         let completion = match limit {
             None => call.await,
             Some(limit) => {
@@ -1151,7 +1201,6 @@ impl<'s, 'c> Run<'s, 'c> {
         heard: (Completion, Observed),
         asked: Asked,
     ) -> Result<Decided, RunError> {
-        self.earlier = Earlier::Answered;
         let (completion, observed) = heard;
         let Completion {
             answer,
@@ -1267,6 +1316,7 @@ impl<'s, 'c> Run<'s, 'c> {
             EngineError::FirstTokenTimeout { waited } => {
                 Ended::FirstTokenTimeout { waited: *waited }
             }
+            EngineError::StreamStalled { idle, .. } => Ended::Stalled { idle: *idle },
             EngineError::Connect { .. } | EngineError::Http { .. } => return Ok(None),
         };
         let answer = error.partial().cloned().unwrap_or_default();
@@ -1385,6 +1435,8 @@ struct Events<'a> {
     timing: Timing,
     /// Set by the first delta, for the first-token limit, which reads it while the engine holds this sink.
     arrived: &'a AtomicBool,
+    /// Told of every delta, for the idle limit, which reads it while the engine holds this sink.
+    pulse: &'a Pulse,
     /// What the request is for: a summary's deltas set `arrived` and are not sent.
     asking: Asking,
 }
@@ -1393,6 +1445,7 @@ impl Sink for Events<'_> {
     fn delta(&mut self, delta: Delta<'_>) {
         let (timing, arrival) = self.timing.arrive(self.clock.now());
         self.timing = timing;
+        self.pulse.beat();
         match arrival {
             Arrival::First { waited } => {
                 self.arrived.store(true, Ordering::Release);

@@ -129,6 +129,8 @@ fn the_flag_table_and_the_parser_agree() {
             "--mode",
             "--max-turns",
             "--timeout",
+            // 2026-12-13: the idle limit of a stream, beside the run's own `--timeout`.
+            "--idle-timeout",
             "--json",
             // 2026-12-12: how `--json` writes streamed text, beside the flag it modifies.
             "--json-deltas",
@@ -1325,6 +1327,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
             mode: ApprovalMode::Ask,
             max_turns: None,
             timeout: None,
+            idle_timeout: None,
             output: Output::Human,
             json_deltas: JsonDeltas::On,
             opening: Opening::New,
@@ -1345,7 +1348,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
 #[test]
 fn every_flag_of_a_prompt_run_is_read() {
     let args = agent(
-        "run --endpoint http://h:1 - --mode edits --max-turns 5 --timeout 30 --json --work /w \
+        "run --endpoint http://h:1 - --mode edits --max-turns 5 --timeout 30 --idle-timeout 120 --json --work /w \
          --session 0a --here --no-mcp --no-memory --no-page-check --sandbox work-folder --no-project-file --system none",
     )
     .unwrap_or_else(|error| panic!("{error}"));
@@ -1366,6 +1369,7 @@ fn every_flag_of_a_prompt_run_is_read() {
             mode: ApprovalMode::Edits,
             max_turns: std::num::NonZeroU32::new(5),
             timeout: std::num::NonZeroU64::new(30),
+            idle_timeout: std::num::NonZeroU64::new(120),
             output: Output::Json,
             json_deltas: JsonDeltas::On,
             opening: Opening::Resume {
@@ -1406,6 +1410,8 @@ fn a_value_a_flag_does_not_take_is_refused_by_the_flag_the_value_and_what_is_wan
         ("--max-turns many", "--max-turns", "many"),
         ("--timeout 0", "--timeout", "0"),
         ("--timeout 1.5", "--timeout", "1.5"),
+        ("--idle-timeout 0", "--idle-timeout", "0"),
+        ("--idle-timeout soon", "--idle-timeout", "soon"),
     ] {
         let error = agent(&format!("{PROMPT} {line}")).unwrap_err();
         assert_eq!(error.name(), "bad_value", "{line}");

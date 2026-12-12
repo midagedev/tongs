@@ -23,6 +23,7 @@ A file that changes how a run is bounded and what the chat shows:
   "theme": "light",
   "max_turns": 40,
   "timeout": 900,
+  "idle_timeout": 300,
   "show": {
     // the end-of-turn line says how long the turn took and how fast the first token came, and no more
     "speed": ["first_token"],
@@ -62,6 +63,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `sandbox` | `work-folder` or `off`: what holds a command the model runs | session |
 | `max_turns` | the most model turns of `tongs run PROMPT` (the chat has no such bound) | session |
 | `timeout` | the seconds `tongs run PROMPT` may take, counted from its first request | session |
+| `idle_timeout` | the seconds a stream that began may say nothing before the request is sent again (default 300; `tongs run PROMPT` only) | session |
 | `theme` | `dark` or `light` | read at start |
 | `reduced_motion` | `true` turns reduced motion on | read at start |
 | `notify` | `bell`, `osc9` or `off`: how the chat calls you back to a window you left | read at start |
@@ -83,8 +85,8 @@ request), and **structured** when it holds several values and is edited in the f
 | `show` | the table of the `show.*` keys | structured |
 
 What a session sends is recorded with the session already (its header holds the system text and the tools), so a session
-reopened later is read as it was made. `max_turns` and `timeout` change no byte of any request: they bound the run, and
-the run's result reports them. No `show` key changes a byte of a request either: they decide what is drawn, not what is
+reopened later is read as it was made. `max_turns`, `timeout` and `idle_timeout` change no byte of any request: they bound the run, and
+the run's result reports the first two. No `show` key changes a byte of a request either: they decide what is drawn, not what is
 sent. `effort` changes a request only when it is set (the engine's entry declares how it is sent; with none set the
 request is the one it always was), with one exception: an engine whose `effort_field` is `reasoning_budget` is asked for
 `medium` when no flag, engine key or file key sets an effort, and tongs says so once (`thinking capped at 4096 tokens (effort medium); --effort max lifts it`; for an engine that takes a budget by its kept facts and not its entry the line says so: `(effort medium, as this engine's saved facts say it takes a budget)`). The tokens
@@ -177,6 +179,7 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--no-page-check` | `page_check` |
 | `--max-turns` | `max_turns` |
 | `--timeout` | `timeout` |
+| `--idle-timeout` | `idle_timeout` |
 | `--shell-env` | `shell_env` |
 | `--add-dir` | `add_dirs` |
 | `--effort` | `effort` |
@@ -280,6 +283,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `browser` | the path of the Chrome, Chromium, Edge or Brave program the `page` tool and the page check open pages in (`$TONGS_BROWSER` wins); without either, tongs looks on `PATH` for `chromium`, `google-chrome`, `microsoft-edge`, `brave-browser` and the like, and on macOS in `Applications` |
 | `max_turns` | a whole number of 1 or more: the most model turns of `tongs run PROMPT` (`--max-turns` wins); the chat has no such bound |
 | `timeout` | a whole number of seconds, 1 or more: how long `tongs run PROMPT` may take from its first request (`--timeout` wins) |
+| `idle_timeout` | a whole number of seconds, 1 or more: how long a stream that began may say nothing between two pieces before tongs stops the request and sends it again under the retry rule, with a `waiting` row (`--idle-timeout` wins); read by `tongs run PROMPT` only: the chat, `-p` and `--script` stop a silent stream at the default, 300 s. The wait before the first piece is not under it. A server that stays silent ends the run after the five retries (exit 75) |
 | `show` | what the chat and the summary of `tongs run PROMPT` show, with the keys below; every key is optional |
 
 ### Keys of show

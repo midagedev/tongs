@@ -400,6 +400,10 @@ pub enum RetryCause {
     Status(u16),
     /// No answer: the connection was refused or reset after the run had been answered before.
     Connect,
+    /// A stream that began and then failed for now: an `error` event that names load, or silence past the idle limit. What
+    /// the attempt streamed is discarded and the same request goes again (design §6.3), so a consumer that kept the text
+    /// of the turn clears it at this event ([`RetryCause::discards`]).
+    Stream,
 }
 
 impl RetryCause {
@@ -408,8 +412,15 @@ impl RetryCause {
     pub const fn status(self) -> Option<u16> {
         match self {
             Self::Status(status) => Some(status),
-            Self::Connect => None,
+            Self::Connect | Self::Stream => None,
         }
+    }
+
+    /// Whether the attempt this retry follows had streamed part of an answer, which the retried request replaces: the one
+    /// word a consumer that showed or kept that text asks.
+    #[must_use]
+    pub const fn discards(self) -> bool {
+        matches!(self, Self::Stream)
     }
 
     /// Whether the server is limiting its clients (429, 529) and not failing: a person's next step differs.

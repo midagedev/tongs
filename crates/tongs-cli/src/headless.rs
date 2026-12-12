@@ -47,10 +47,13 @@ use tongs_core::engine::openai::{OpenAi, OpenAiConfig, Wait as LoadingWait};
 use tongs_core::engine::{CancellationToken, Engine, EngineId};
 use tongs_core::entry::EngineEntry;
 use tongs_core::events::{Event, EventStream, Wait};
-use tongs_core::run::{Harness, Limits, RunEnd, RunError, Session, Stop, TokioTimer, UserInput};
+use tongs_core::run::{
+    Harness, Limits, RunEnd, RunError, STREAM_IDLE, Session, Stop, TokioTimer, UserInput,
+};
 use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{AllPermit, ApprovalMode, Reopened};
+use tongs_core::units::Millis;
 use tongs_core::wire::ReasoningRule;
 use tongs_tui::{ToolOutcome, UiEvent};
 
@@ -112,7 +115,8 @@ fn context_of(settings: &Resolved, engine: &OpenAi) -> Context {
     )
 }
 
-/// The limits the run goes under: the harness's own, with the turn bound `--max-turns` or the file's `max_turns` gives.
+/// The limits the run goes under: the harness's own, with the turn bound `--max-turns` or the file's `max_turns` gives,
+/// and the idle limit of a stream `--idle-timeout` or the file's `idle_timeout` gives, else the default every command has.
 fn limits_of(settings: &Resolved) -> Limits {
     let defaults = Limits::default();
     Limits {
@@ -120,6 +124,9 @@ fn limits_of(settings: &Resolved) -> Limits {
             .max_turns
             .as_ref()
             .map_or(defaults.turns, |given| given.value.get()),
+        idle: Some(settings.idle_timeout.as_ref().map_or(STREAM_IDLE, |given| {
+            Millis::new(given.value.get().saturating_mul(1_000))
+        })),
         ..defaults
     }
 }
@@ -1112,3 +1119,6 @@ fn finish(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

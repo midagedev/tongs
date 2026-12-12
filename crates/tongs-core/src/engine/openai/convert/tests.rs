@@ -117,6 +117,8 @@ fn engine_name(failure: &EngineError) -> &'static str {
         EngineError::Http { .. } => "Http",
         EngineError::StreamError { .. } => "StreamError",
         EngineError::StreamCut { .. } => "StreamCut",
+        // The run makes these two, from the token and from the idle limit: the wire layer has no twin for either.
+        EngineError::StreamStalled { .. } => "StreamStalled",
         EngineError::FirstTokenTimeout { .. } => "FirstTokenTimeout",
         EngineError::Cancelled { .. } => "Cancelled",
         EngineError::Malformed { .. } => "Malformed",

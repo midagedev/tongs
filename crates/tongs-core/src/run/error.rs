@@ -5,6 +5,7 @@ use super::retry::GaveUp;
 use crate::compaction::Relief;
 use crate::engine::{EngineError, EngineId, ServerError, kind_suffix};
 use crate::entry::{CommandEntry, HeadName, Kind, NameError};
+use crate::events::Refusal;
 use crate::ids::{EntryId, SessionId};
 use crate::inbox::InboxError;
 use crate::journal::JournalError;
@@ -472,6 +473,16 @@ fn retries_words(retries: u32) -> String {
     }
 }
 
+/// An engine error's `<name>: <what>` without its next step: the step of a stream's error is for a host that sends the
+/// request again itself (`resume_run`), and a run that gave up its retries ends with its own, after its own count (else the next step would be said twice, the first one an embedder's).
+fn said(error: &EngineError) -> String {
+    let refusal = Refusal::of(error);
+    match refusal.name() {
+        Some(name) => format!("{name}: {}", refusal.what()),
+        None => refusal.what().to_owned(),
+    }
+}
+
 /// What a request that was retried no more leaves to say, for the middle and the end of [`RunError::RateLimited`] and
 /// [`RunError::EngineUnavailable`]: what the server answered, how it ended, and the next step.
 fn refused(error: &EngineError, gave_up: &GaveUp, trouble: Trouble) -> String {
@@ -484,9 +495,10 @@ fn refused(error: &EngineError, gave_up: &GaveUp, trouble: Trouble) -> String {
         EngineError::Connect { url, detail } => format!("no response from {url} ({detail})"),
         EngineError::StreamError { .. }
         | EngineError::StreamCut { .. }
+        | EngineError::StreamStalled { .. }
         | EngineError::FirstTokenTimeout { .. }
         | EngineError::Cancelled { .. }
-        | EngineError::Malformed { .. } => error.to_string(),
+        | EngineError::Malformed { .. } => said(error),
     };
     let spent = match *gave_up {
         GaveUp::Exhausted { retries: 0, .. } => "no retry was allowed".to_owned(),

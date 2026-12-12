@@ -457,6 +457,7 @@ impl Mapper {
 pub(crate) const fn retry_why(cause: RetryCause) -> RetryWhy {
     match cause {
         RetryCause::Connect => RetryWhy::NoAnswer,
+        RetryCause::Stream => RetryWhy::StreamFailed,
         RetryCause::Status(_) if cause.limits() => RetryWhy::RateLimited,
         RetryCause::Status(_) => RetryWhy::Unavailable,
     }
@@ -710,9 +711,10 @@ const ALONE_NEXT: &str = "this turn does not fit with anything before it: branch
 
 /// The names of the core's refusals of a request that did not finish: the stream broke, no first token came, or the run
 /// was cancelled.
-const UNFINISHED: [&str; 4] = [
+const UNFINISHED: [&str; 5] = [
     "stream_error",
     "stream_cut",
+    "stream_stalled",
     "first_token_timeout",
     "cancelled",
 ];

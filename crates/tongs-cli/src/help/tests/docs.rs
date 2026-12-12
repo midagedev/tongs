@@ -496,6 +496,7 @@ const FLAGS: &[(&str, Link)] = &[
     ("--no-page-check", Link::Key("page_check")),
     ("--max-turns", Link::Key("max_turns")),
     ("--timeout", Link::Key("timeout")),
+    ("--idle-timeout", Link::Key("idle_timeout")),
     ("--shell-env", Link::Key("shell_env")),
     ("--add-dir", Link::Key("add_dirs")),
     ("--effort", Link::Key("effort")),

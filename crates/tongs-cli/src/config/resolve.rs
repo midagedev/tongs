@@ -28,6 +28,7 @@ use super::load::Loaded;
 use super::memory::Memory;
 use super::overview::Overview;
 use super::page_check::PageCheck;
+use super::path::Place;
 use crate::adddir::{self, AddDir};
 use crate::app::Env;
 use crate::effort::{Budgets, Effort, EffortField};
@@ -140,6 +141,8 @@ pub(crate) struct Flags<'a> {
     pub(crate) max_turns: Option<NonZeroU32>,
     /// `--timeout`, in seconds.
     pub(crate) timeout: Option<NonZeroU64>,
+    /// `--idle-timeout`, in seconds.
+    pub(crate) idle_timeout: Option<NonZeroU64>,
     /// `--effort`.
     pub(crate) effort: Option<Effort>,
     /// Every `--add-dir`, in the order given.
@@ -224,6 +227,7 @@ impl Origins {
             ("page_check", flags.page_check.is_some()),
             ("max_turns", flags.max_turns.is_some()),
             ("timeout", flags.timeout.is_some()),
+            ("idle_timeout", flags.idle_timeout.is_some()),
         ] {
             if on {
                 origins.set(key, Origin::Flag);
@@ -242,6 +246,7 @@ impl Origins {
             ("page_check", file.page_check.is_some()),
             ("max_turns", file.max_turns.is_some()),
             ("timeout", file.timeout.is_some()),
+            ("idle_timeout", file.idle_timeout.is_some()),
         ] {
             if set {
                 self.set(key, Origin::file(path, key.to_owned()));
@@ -335,6 +340,39 @@ pub(crate) enum Address {
     },
 }
 
+/// What bounds `tongs run PROMPT`, each as its flag gives it, else as the file's key does.
+struct Bounds {
+    /// The most model turns.
+    max_turns: Option<Given<NonZeroU32>>,
+    /// The seconds the run may take.
+    timeout: Option<Given<NonZeroU64>>,
+    /// The seconds a stream that began may say nothing.
+    idle_timeout: Option<Given<NonZeroU64>>,
+}
+
+impl Bounds {
+    fn of(flags: &Flags<'_>, found: Option<(&Place, &File)>) -> Self {
+        let file = |key: &str, of: fn(&File) -> Option<NonZeroU64>| {
+            found.and_then(|(place, file)| {
+                Given::of(of(file), || Origin::file(&place.path, key.to_owned()))
+            })
+        };
+        Self {
+            max_turns: Given::of(flags.max_turns, || Origin::Flag).or_else(|| {
+                found.and_then(|(place, file)| {
+                    Given::of(file.max_turns, || {
+                        Origin::file(&place.path, "max_turns".to_owned())
+                    })
+                })
+            }),
+            timeout: Given::of(flags.timeout, || Origin::Flag)
+                .or_else(|| file("timeout", |file| file.timeout)),
+            idle_timeout: Given::of(flags.idle_timeout, || Origin::Flag)
+                .or_else(|| file("idle_timeout", |file| file.idle_timeout)),
+        }
+    }
+}
+
 /// The settings, each as the rule above leaves it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Resolved {
@@ -411,6 +449,9 @@ pub(crate) struct Resolved {
     pub(crate) max_turns: Option<Given<NonZeroU32>>,
     /// The bound of `tongs run PROMPT` in seconds: `--timeout`, else the file's `timeout`; `None` is no bound.
     pub(crate) timeout: Option<Given<NonZeroU64>>,
+    /// How long a stream that began may say nothing, in seconds: `--idle-timeout`, else the file's `idle_timeout`; `None`
+    /// is the harness's default.
+    pub(crate) idle_timeout: Option<Given<NonZeroU64>>,
     /// Where the settings that have no origin field of their own came from.
     pub(crate) origins: Origins,
     /// The servers the file lists, for the harness's MCP client; nothing on the command line changes them.
@@ -776,16 +817,12 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut memory = Memory::default();
     let mut show = Show::default();
     let mut origins = Origins::of_flags(flags);
-    let mut max_turns = Given::of(flags.max_turns, || Origin::Flag);
-    let mut timeout = Given::of(flags.timeout, || Origin::Flag);
+    let bounds = Bounds::of(flags, loaded.found());
     if let Some((place, file)) = loaded.found() {
-        let at = |key: &str| Origin::file(&place.path, key.to_owned());
         notify = file.notify.unwrap_or_default();
         history = file.history.unwrap_or_default();
         memory = file.memory.unwrap_or_default();
         show = origins.of_file(file, &place.path);
-        max_turns = max_turns.or_else(|| Given::of(file.max_turns, || at("max_turns")));
-        timeout = timeout.or_else(|| Given::of(file.timeout, || at("timeout")));
         if let Some((picked, listed)) = chosen {
             context = listed.context;
             compact_at = listed.compact_at.unwrap_or(CompactAt::DEFAULT);
@@ -853,8 +890,9 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         page_check: page_check_of(loaded, flags),
         browser: browser_of(loaded, env),
         show,
-        max_turns,
-        timeout,
+        max_turns: bounds.max_turns,
+        timeout: bounds.timeout,
+        idle_timeout: bounds.idle_timeout,
         origins,
         mcp_servers,
         rules,

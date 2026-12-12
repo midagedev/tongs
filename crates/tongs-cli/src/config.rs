@@ -50,9 +50,9 @@ pub(crate) use percent::Percent;
 pub(crate) use resolve::{
     Address, ENDPOINT_VAR, Flags, MOTION_WORDS, Origin, Pick, Resolved, Setting, show_key,
 };
-// Only the tests of other modules name a variable; the code reads one off an `Origin`.
+// Only the tests of other modules name a variable or build a value with its origin; the code reads them off a setting.
 #[cfg(test)]
-pub(crate) use resolve::Var;
+pub(crate) use resolve::{Given, Var};
 
 /// The settings for `flags`: the config file found by `config`, `$TONGS_CONFIG` or the platform, read and resolved
 /// against the environment.

@@ -530,6 +530,20 @@ fn off_path_goldens() -> Vec<(Entry, &'static str)> {
         ),
         (
             entry(
+                5,
+                Some(4),
+                EntryBody::Partial(PartialEntry {
+                    request: sent(),
+                    answer: Answer::default(),
+                    ended: Ended::Stalled {
+                        idle: Millis::new(120_000),
+                    },
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000005","parent":"00000000000000000000000000000004","at":1765000000000,"kind":"partial","request":{"digest":"abababababababababababababababababababababababababababababababab","messages":3,"engine":{"backend":"bloomery-cuda","served_model":"qwen","fingerprint":"unknown"},"fields":{"model":"qwen","max_tokens":64,"temperature":0.7,"tool_choice":"required","parallel_tool_calls":false}},"answer":{"text":""},"ended":{"stalled":{"idle":120000}}}"#,
+        ),
+        (
+            entry(
                 6,
                 Some(4),
                 EntryBody::Refused(RefusedEntry {

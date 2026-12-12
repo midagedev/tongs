@@ -102,6 +102,10 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
 // adds none (the key is new, no line moved). FAIL-first, observed: with the line written and these goldens not yet edited,
 // `the_example_of_the_design_is_shown_line_by_line` and `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set` were red
 // (and `tongs_config_prints_the_resolved_settings_as_key_value_lines` in tests/cli.rs).
+// RE-PIN(2026-12-13): and two lines, `idle_timeout` and `idle_timeout_source`, after `timeout_source`: the key is new (300 s
+// until the flag or the file says otherwise), no line moved. FAIL-first, observed: with the lines written and the goldens not
+// yet edited, `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set`, `the_example_of_the_design_is_shown_line_by_line`
+// and tests/cli.rs `tongs_config_prints_the_resolved_settings_as_key_value_lines` were red.
 #[test]
 fn the_example_of_the_design_is_shown_line_by_line() {
     let turns = tongs_core::run::Limits::default().turns;
@@ -155,6 +159,8 @@ max_turns {turns}
 max_turns_source -
 timeout -
 timeout_source -
+idle_timeout 300
+idle_timeout_source -
 show.speed all
 show.speed_source -
 show.meter true
@@ -407,6 +413,8 @@ max_turns {turns}
 max_turns_source -
 timeout -
 timeout_source -
+idle_timeout 300
+idle_timeout_source -
 show.speed all
 show.speed_source -
 show.meter true

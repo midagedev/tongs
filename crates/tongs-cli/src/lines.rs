@@ -44,6 +44,7 @@ pub(crate) fn end(end: &TurnEnd) -> String {
             }
             Ended::Malformed { .. } => "error:malformed".to_owned(),
             Ended::FirstTokenTimeout { .. } => "error:first_token_timeout".to_owned(),
+            Ended::Stalled { .. } => "error:stalled".to_owned(),
         },
         TurnEnd::Refused { error } => {
             format!("refused:{}", error.kind.as_deref().unwrap_or("unknown"))

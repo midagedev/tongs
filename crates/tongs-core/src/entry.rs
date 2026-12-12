@@ -767,6 +767,11 @@ pub enum Ended {
         /// How long tongs waited.
         waited: Millis,
     },
+    /// The stream began and then said nothing for the run's idle limit.
+    Stalled {
+        /// How long the stream was silent: the limit.
+        idle: Millis,
+    },
 }
 
 /// A `cut` entry: an answer the person stopped, carried into the next request. It is a path entry written by the first

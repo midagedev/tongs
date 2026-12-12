@@ -22,6 +22,7 @@
 //!   "sandbox": "work-folder",
 //!   "max_turns": 40,
 //!   "timeout": 600,
+//!   "idle_timeout": 300,
 //!   "show": { "speed": ["decode", "first_token"], "meter": false },
 //!   "checks": { "lua": ["luac", "-p"], "sh": [] }
 //! }
@@ -139,6 +140,10 @@ pub(crate) const TOP: Shape = Shape {
         (
             "timeout",
             "a whole number of seconds, 1 or more: stop `tongs run PROMPT` after this long, counted from its first request (exit 81); --timeout wins; no bound when it says nothing",
+        ),
+        (
+            "idle_timeout",
+            "a whole number of seconds, 1 or more: how long a stream that began may say nothing between two pieces before tongs stops the request and sends it again under the retry rule (a `waiting` row; the retries end as exit 75 when the server stays silent); `tongs run PROMPT --idle-timeout` wins; 300 when it says nothing; the wait before the first piece is not under it",
         ),
         (
             "shell_env",
@@ -463,6 +468,8 @@ pub(crate) struct File {
     pub(crate) max_turns: Option<NonZeroU32>,
     /// The bound of `tongs run PROMPT` in seconds, as the file says it; `None` when it says nothing.
     pub(crate) timeout: Option<NonZeroU64>,
+    /// How long a stream that began may say nothing, in seconds, as the file says it; `None` when it says nothing.
+    pub(crate) idle_timeout: Option<NonZeroU64>,
     /// The choices of `show` the file makes, each with the words it wrote it as, in the order [`ShowKey::ALL`] lists them;
     /// a key the file does not make is not here and keeps its default.
     pub(crate) show: Vec<(ShowKey, String)>,
@@ -722,6 +729,10 @@ impl Reader<'_> {
             .get("timeout")
             .map(|value| self.count(value, &root_key.child("timeout"), NonZeroU64::new))
             .transpose()?;
+        let idle_timeout = map
+            .get("idle_timeout")
+            .map(|value| self.count(value, &root_key.child("idle_timeout"), NonZeroU64::new))
+            .transpose()?;
         let show = match map.get("show") {
             Some(value) => self.show(value, &root_key.child("show"))?,
             None => Vec::new(),
@@ -759,6 +770,7 @@ impl Reader<'_> {
             sandbox,
             max_turns,
             timeout,
+            idle_timeout,
             show,
             shell_env,
             effort,
