@@ -219,3 +219,121 @@ fn a_token_must_be_one_header_safe_word_and_never_shows_itself() {
         "an error does not repeat the token"
     );
 }
+
+/// The reach of the endpoint written `given`.
+fn reach(given: &str) -> Reach {
+    Endpoint::parse(given).expect(given).reach()
+}
+
+#[test]
+fn loopback_addresses_localhost_and_the_unspecified_address_are_this_machine() {
+    for given in [
+        "http://localhost:8080",
+        "http://LOCALHOST",
+        "http://localhost.:8080",
+        "http://app.localhost:3000",
+        "http://127.0.0.1:8080",
+        "http://127.1.2.3",
+        "http://[::1]:8080",
+        "http://[::ffff:127.0.0.1]:8080",
+        "http://0.0.0.0:8080",
+        "http://[::]:8080",
+        "https://127.0.0.1/proxy",
+        "http://127.1:8080",
+        "http://0x7f.0.0.1",
+        "http://2130706433:8080",
+        "http://0",
+    ] {
+        assert_eq!(
+            reach(given),
+            Reach::ThisMachine,
+            "{given}: no request leaves the machine, so no line is owed"
+        );
+    }
+}
+
+#[test]
+fn addresses_in_a_private_range_are_a_private_network_at_both_edges_of_each_range() {
+    for given in [
+        "http://10.0.0.1",
+        "http://10.255.255.255:80",
+        "http://172.16.0.1",
+        "http://172.31.255.255",
+        "http://192.168.0.1",
+        "http://192.168.255.255:8080",
+        "http://169.254.0.1",
+        "http://169.254.255.255",
+        "http://100.64.0.1",
+        "http://100.127.255.255",
+        "http://[fe80::1]:8080",
+        "http://[fd00::1]",
+        "http://[fc00::1]",
+        "http://[::ffff:192.168.1.5]:8080",
+        "http://192.168.257",
+        "http://0xc0a80001",
+    ] {
+        assert_eq!(
+            reach(given),
+            Reach::PrivateNetwork,
+            "{given}: an address in a private range"
+        );
+    }
+}
+
+#[test]
+fn an_address_just_outside_a_private_range_and_every_other_name_is_elsewhere() {
+    for given in [
+        "http://172.15.255.255",
+        "http://172.32.0.1",
+        "http://100.63.255.255",
+        "http://100.128.0.1",
+        "http://169.253.255.255",
+        "http://192.169.0.1",
+        "http://11.0.0.1",
+        "http://8.8.8.8",
+        "http://[2001:db8::1]",
+        "http://[fec0::1]",
+        "http://[fe00::1]",
+        "https://api.example.com",
+        "http://gpubox:8080",
+        "http://printer.local:8080",
+        "http://machine.ts.net",
+        "http://localhost.example.com",
+        "http://notlocalhost",
+        "http://1.2.3.4.5",
+        "http://256.1.1.1",
+        "http://127.0.0.0x100",
+        // A leading zero is octal to one resolver and decimal to another, so the text does not say the address.
+        "http://0177.0.0.1",
+        "http://0300.0250.0.1",
+        "http://08.0.0.1",
+        "http://4294967296",
+        "http://12ab",
+        "http://0x",
+    ] {
+        assert_eq!(
+            reach(given),
+            Reach::Elsewhere,
+            "{given}: the text does not say whose machine it is; a name is never looked up"
+        );
+    }
+}
+
+#[test]
+fn the_authority_is_the_host_and_port_as_written_and_names_no_credential() {
+    for (given, authority) in [
+        ("http://10.0.3.7:8080/v1", "10.0.3.7:8080"),
+        ("https://Api.Example.com", "Api.Example.com"),
+        ("http://[::1]:8080", "[::1]:8080"),
+    ] {
+        assert_eq!(
+            Endpoint::parse(given).expect(given).authority(),
+            authority,
+            "{given}"
+        );
+    }
+    assert!(
+        Endpoint::parse("http://user:secret@host:1").is_err(),
+        "a URL with credentials is refused before it can be named"
+    );
+}

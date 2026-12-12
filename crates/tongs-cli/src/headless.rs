@@ -73,6 +73,7 @@ use crate::mail::{self, Mail};
 use crate::mcp::{InSession, Servers, Shutdown, Started};
 use crate::memory::notebook_of;
 use crate::player::{Incomplete, PlayError};
+use crate::reach;
 use crate::script::Place;
 use crate::served::ServedAs;
 use crate::signals::Signals;
@@ -758,6 +759,10 @@ impl Afloat<'_> {
             return Err(Failure::SessionEngine(unplaced));
         }
         let mut notes: Vec<String> = unlisted.into_iter().collect();
+        notes.extend(reach::row(
+            self.basis.config.endpoint(),
+            self.basis.settings.show,
+        ));
         notes.extend(servers.start_rows());
         if !agent.tooling.no_tools() {
             notes.extend(servers.rule_rows(&self.basis.settings.rules, &names));
@@ -882,6 +887,7 @@ async fn open_session(
 ) -> Result<Session, Failure> {
     match start {
         Start::New(parts, work) => {
+            notes.extend(parts.project_notice());
             let (reasoning, effort) = (basis.settings.reasoning, basis.effort);
             chat::new_session(harness, engine_id, names, reasoning, effort, &parts, work).await
         }

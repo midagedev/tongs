@@ -54,6 +54,15 @@ pub(crate) struct Replay {
 }
 
 impl Replay {
+    /// `rows`, each a sentence drawn as dim information after the transcript, as the opening's information rows are: the
+    /// chat's own words, never a journal entry and never sent.
+    pub(crate) fn inform(&mut self, rows: impl IntoIterator<Item = String>) {
+        self.messages.extend(
+            rows.into_iter()
+                .map(|text| Msg::Event(UiEvent::Info { text })),
+        );
+    }
+
     /// `rows`, each in the refusal grammar `<name>: <what> — <next step>`, drawn after the transcript, as named rows the
     /// person reads before the prompt. They are the chat's own words (an MCP tool this session lists is not here now),
     /// never a journal entry and never sent.

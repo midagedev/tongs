@@ -352,7 +352,11 @@ included) and `sandbox_machine` (what this machine can enforce).
   command cannot type into your terminal and press `y` on an approval card. The restriction is put on a thread made for
   the one command, which starts it; tongs itself is never restricted.
 - **macOS:** `/usr/bin/sandbox-exec` with a profile that denies everything and then allows what a command needs to run,
-  reads, and writes below the two folders (and `/dev/null`). The same profile refuses `TIOCSTI` too.
+  reads, and writes below the two folders (and `/dev/null`). The same profile refuses `TIOCSTI` too. The macOS sandbox
+  rests on this one tool, and Apple's manual page for it says `DEPRECATED` (read on macOS 27.2.1). If a macOS release no
+  longer has `/usr/bin/sandbox-exec`, tongs finds it missing when it starts and says `sandbox_unavailable:
+  /usr/bin/sandbox-exec is missing`; what follows is the rule below for any machine that cannot sandbox. The Linux path
+  does not use it: Landlock and a seccomp filter.
 
 **When the machine cannot.** Each of these has a name that the start line, `tongs config` and the error repeat:
 

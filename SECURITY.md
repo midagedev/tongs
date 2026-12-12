@@ -14,18 +14,19 @@ release; earlier 0.x releases are not patched.
 tongs is a harness that lets a model act on your machine, with your approval. Its sandbox limits where a `shell` command
 can write, and nothing more. Read this before you point it at a folder or a model you do not trust.
 
-- **`shell` runs as you.** A command is `sh -c` under your user, with no restriction on reads or the network: it can read
-  and send whatever you can. Where this machine can enforce it, the operating system holds its writes to the work folder
-  and a temp folder made for the session (Landlock on Linux, `sandbox-exec` on macOS; `sandbox` set to `off` in the config
-  file, or `--sandbox off`, lifts it); where it cannot, tongs says so by name and the commands run unconfined, unless
-  `work-folder` was asked for by name, when none runs (`docs/permissions.md`, "The sandbox"). Your own `!` lines and the
-  MCP servers are not held. It starts with a cleared environment that holds only `PATH`, `HOME`, `LANG`, `LC_ALL`,
-  `TERM`, `TMPDIR` and `USER` where they are set, and each variable you name with `--shell-env NAME` (or the config
-  file's `shell_env`) where it is set, so an API key you did not name is not passed to it. A name you give reaches the
-  MCP servers too, and tongs tells the model which extra names the shell has (names, not values). Its standard
-  input is closed and it runs in its own process group. In the mode `ask` (the default) every command asks before it
-  runs; the modes `all` and an `allow` rule of your config file let one run without asking (`docs/permissions.md`).
-  There is no `shell` on Windows, and no Windows build.
+- **`shell` runs as you.** A command is `sh -c` under your user, with no restriction on reads or the network: it can
+  read and send whatever you can. Where this machine can enforce it, the operating system holds its writes to the work
+  folder and a temp folder made for the session (Landlock and a seccomp filter on Linux; `sandbox-exec` on macOS, which
+  Apple's manual page marks deprecated and which tongs reports as `sandbox_unavailable` if a release removes it;
+  `sandbox` set to `off` in the config file, or `--sandbox off`, lifts it); where it cannot, tongs says so by name and
+  the commands run unconfined, unless `work-folder` was asked for by name, when none runs (`docs/permissions.md`, "The
+  sandbox"). Your own `!` lines and the MCP servers are not held. It starts with a cleared environment that holds only
+  `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` where they are set, and each variable you name with
+  `--shell-env NAME` (or the config file's `shell_env`) where it is set, so an API key you did not name is not passed to
+  it. A name you give reaches the MCP servers too, and tongs tells the model which extra names the shell has (names, not
+  values). Its standard input is closed and it runs in its own process group. In the mode `ask` (the default) every
+  command asks before it runs; the modes `all` and an `allow` rule of your config file let one run without asking
+  (`docs/permissions.md`). There is no `shell` on Windows, and no Windows build.
 - **The work folder is a path check, not a boundary.** A path the model names is resolved, symlinks followed, and must
   lie under the work folder. A change between the check and the use can slip through (`docs/design.md`, section 7), and
   it does not bind a process a `shell` command starts. `--work` defaults to the current folder: started from your home
@@ -33,7 +34,15 @@ can write, and nothing more. Read this before you point it at a folder or a mode
 - **`read`, `list` and `grep` inside the work folder do not ask.** A file such as `.env` is not excluded. With a hosted
   engine, whatever the model reads is sent to that engine.
 - **The whole request goes to the engine you configured**, `AGENTS.md` and every file the model read included. With a
-  hosted API that is a third party.
+  hosted API that is a third party. When the engine is not on this machine, tongs says so once at the start: in the
+  chat's opening rows and on the standard error of `tongs run PROMPT` (never in its `--json` events or its answer), and
+  again after `/model` moves a chat to another engine. It tells by the address as written and looks no name up.
+  `localhost` and a loopback address (`127.0.0.0/8`, `::1`, `0.0.0.0`) get no line. An address in a private range
+  (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `100.64.0.0/10`, `fc00::/7`, `fe80::/10`) is named
+  as another machine on a private network, which is not called a hosted service. Any other address and every other name
+  is named as not this machine, with the words that tongs cannot tell from a name whether it is on your network or
+  hosted. An engine's address is always an `http` or `https` URL, so there is no unix-socket case. `show.endpoint` set
+  to `false` hides the line.
 - **MCP servers are programs from your config file.** tongs starts the servers listed under `mcpServers` and nothing it
   finds in a work folder. A server gets the variables `shell` gets and its own `env`, and its process group is ended
   with the chat or the run, but nothing confines it, and a program it starts can write to the terminal directly

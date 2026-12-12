@@ -27,7 +27,7 @@ fails by name when one of them disagrees with it.
   the bell and `/sessions` says why by name; a card waiting for you keeps the keys, so nothing is typed there. `/tree`
   asks the chat for the key Ctrl-T is and the chat decides, as it does for the key: a tree that could not be read shows
   the reason row and opens nothing, for the command as for the key.
-- `/new` makes a session in the folder the chat works in, as `tongs chat --new` would: the project file (`AGENTS.md`)
+- `/new` makes a session in the folder the chat works in, as `tongs chat --new` would: the project file (`AGENTS.md`, else `CLAUDE.md`, said on the new screen)
   is read again, the opening is drawn with Gleed idle, and the session that was open stays saved as it was, as when
   Ctrl-O opens another. A turn that is running refuses it by name (`refused: /new needs no turn running`); it waits
   for a tree read that is out, as opening a session from the list does.

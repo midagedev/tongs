@@ -68,24 +68,27 @@ nothing saved: add --save to keep the reuse rule live-append:4 and the prompt
 
 The transcript was run against `tongs-fake`, the stand-in server the tests use, so its numbers are the stand-in's and
 yours will differ. A row is `✓` (it held, with the numbers it held on), `✗` (it was tried and failed, with the reason's
-name) or `–` (the server declares nothing of it, or it was not tried and why). Nothing is guessed: a key the server does
-not declare is `not declared`.
+name) or `–` (the server declares nothing of it, or it was not made and why: not tried, or an answer a length limit cut,
+which cannot be judged). Nothing is guessed: a key the server does not declare is `not declared`.
 
 - **What it asks.** First nothing: the model list and the server's `/props` (its name and build, its window, its slots,
   whether its template takes tools and parallel calls). Then four streamed requests, never at once, the whole run bound to
   one minute: a plain question (does the stream carry `usage`, does the server count cached tokens or send `timings`,
   how fast did it read the prompt), the same question again and once more with its answer and a follow-up (how much of
   the prompt it reports it did not read again, which gives the reuse rule), and one question with one tool offered (does
-  a native call come back with arguments that parse; two are asked for when `/props` declares parallel calls).
+  a native call come back with arguments that parse; two are asked for when `/props` declares parallel calls). The tool
+  question may write 512 tokens, room for a model that reasons first; an answer the limit still cut is `not checked`
+  (`cut_by_limit`), never a failed call.
 - **The exit.** 0 when the engine can run a tool session. Otherwise the named exit of what stopped it: 69 when the server
   is not there or the model never calls a tool (a model that writes the call out as text is named `call_as_text`), 75 for
-  a server that is loading, busy or cut, 77 for a key it refuses.
+  a server that is loading, busy or cut, 77 for a key it refuses, 79 when the tool answer was cut by its limit.
 - **`--json`** prints one object with the same facts. **`--save`** writes the reuse rule and the prompt rate it measured
   as this engine's facts, source `probed`, so that the reopen card's seconds and the first-token limit come from them;
-  without it nothing is written, and the last line says how to save. The rate is that of one short prompt, and a long
-  prompt reads slower per token, so the card's seconds are an estimate (`~`), and the first-token limit is 30 s plus four
-  times the read of the request at that rate: an engine that reads a long prompt three times slower than the probe saw
-  is not cut off while it is still reading.
+  without it nothing is written, and the last line says how to save. The rate is that of one short prompt (the first
+  request's, or the tool question's when the first read under half as fast, as a server's first request after it starts
+  does), and a long prompt reads slower per token, so the card's seconds are an estimate (`~`), and the first-token limit
+  is 30 s plus four times the read of the request at that rate: an engine that reads a long prompt three times slower
+  than the probe saw is not cut off while it is still reading.
 
 A server that is still loading its model, is busy or refuses the key is named, with the next step, by `tongs doctor`, by
 `tongs run` and by `tongs chat`: see "Attaching to a server".
@@ -376,8 +379,9 @@ says; tongs does not start or stop one.
   transcript and the chat goes on without it; `/mcp` shows how each one started. Servers come only from your config
   file, never from a folder you open. `--no-mcp` starts none. `tongs run PROMPT` starts them too. See `docs/mcp.md` and
   "The config file" below.
-- **A project file.** A new session reads `AGENTS.md` from the work folder and adds it to the system text, after the
-  built-in text; see "What the model is told" and "The first hour" below.
+- **A project file.** A new session reads `AGENTS.md` from the work folder, or `CLAUDE.md` where there is no
+  `AGENTS.md`, and adds it to the system text, after the built-in text; see "What the model is told" and "The first
+  hour" below.
 - **Stop anywhere.** `Esc` stops a run. The text that had arrived stays in the journal, and your next message carries it:
   the model reads the answer as far as it got, a line saying you stopped it, and your message. `r` on the node in
   `/tree` sends the stopped request again instead. A tool call the stopped answer had begun is not carried; the model is
@@ -469,13 +473,18 @@ $ tongs config                                       # its last line says whethe
 
 - **`AGENTS.md`.** When `tongs chat`, `tongs run PROMPT` or `tongs run -p` starts a new session it reads `AGENTS.md`
   from the work folder's root (`--work` for the chat and a PROMPT, the current folder for `run -p`) and adds its text,
-  as it is, to the session's system text, after the text `system` chose (see "What the model is told"). It is read once: a reopened session (`--session`, `-c`) keeps the system text its
-  journal holds, even if the file has changed. Only that one name is read: no `CLAUDE.md`, no file in a parent folder,
-  no file in your home folder. The name may be a link, which is read through. A link to nothing, a name that is not a
-  file, a file over 32768 bytes and one that is not UTF-8 are refused by name (exit 78), never cut; no file is no
-  refusal. `--no-project-file` leaves it unread. A script run (`tongs run --script`) never reads it, because a script
-  measures and what it sends must not depend on the folder it is run from; a script that wants a system text writes a
-  `system` line.
+  as it is, to the session's system text, after the text `system` chose (see "What the model is told"). It is read once:
+  a reopened session (`--session`, `-c`) keeps the system text its journal holds, even if the file has changed. Where
+  the folder has no `AGENTS.md`, its `CLAUDE.md` is read instead, under the heading `# Project instructions (from
+  CLAUDE.md)`, and the first screen of a chat and the standard error of a run say that it is the `CLAUDE.md` that was
+  read; when both are there `AGENTS.md` is read and the first screen names the `CLAUDE.md` as not read. A line in a
+  `CLAUDE.md` that imports another file (`@path`) is not followed: the model gets the line and not the file. Only those
+  two names are read: no other harness's file, no file in a parent folder, no file in your home folder. The name may be
+  a link, which is read through. A link to nothing, a name that is not a file, a file over 32768 bytes and one that is
+  not UTF-8 are refused by name (exit 78), never cut, and an `AGENTS.md` that is refused does not hand the session to
+  the `CLAUDE.md`; no file is no refusal. `--no-project-file` leaves both unread. A script run (`tongs run --script`)
+  never reads it, because a script measures and what it sends must not depend on the folder it is run from; a script
+  that wants a system text writes a `system` line.
 - **`tongs run -p TEXT`** (`--prompt`) runs one user turn with no tools (`tongs run PROMPT` has them). `--script` is
   then not needed, and giving both is a usage error. The answer's text goes to stdout and the outcome line to stderr, so
   `tongs run -p "..." > answer.txt` holds the answer alone. When standard input is not a terminal, it is read to its end
@@ -502,15 +511,17 @@ $ tongs config                                       # its last line says whethe
 ## What the model is told
 
 A new session's header carries a short text on how to work with the tools, check the work and finish, and notes tell the
-model what is true only now. In a folder with no `AGENTS.md`, that text is all the system text there is.
+model what is true only now. In a folder with neither `AGENTS.md` nor `CLAUDE.md`, that text is all the system text
+there is.
 
 - **The system text** is fixed for the life of a session and kept in its header, so it stays in the cached prefix. It is
-  the chosen text, then, when the folder has an `AGENTS.md`, a blank line, the heading `# Project instructions (from
-  AGENTS.md)`, a blank line and the file's text. The chosen text is the built-in one for a session with tools, a
-  shorter one for a session with none (`--no-tools`, and `tongs run -p`), or what `system` says. `tongs config --system`
-  prints exactly the text a new session started in this folder would send, and one line a part on stderr with its source
-  and byte length; with `--no-tools` it prints the text of a session with none. The built-in text is 2374 bytes for a
-  session with tools and 727 for one with none, as sent (a trailing newline is not sent), in the header once.
+  the chosen text, then, when the folder has an `AGENTS.md` (or a `CLAUDE.md` and no `AGENTS.md`), a blank line, the
+  heading `# Project instructions (from AGENTS.md)` (`from CLAUDE.md` for that file), a blank line and the file's text.
+  The chosen text is the built-in one for a session with tools, a shorter one for a session with none (`--no-tools`, and
+  `tongs run -p`), or what `system` says. `tongs config --system` prints exactly the text a new session started in this
+  folder would send, and one line a part on stderr with its source and byte length; with `--no-tools` it prints the text
+  of a session with none. The built-in text is 2374 bytes for a session with tools and 727 for one with none, as sent (a
+  trailing newline is not sent), in the header once.
 - **Replace it or switch it off.** `--system SETTING` (the config file's `system`; the flag wins) is `default`, `none`
   or the path of a text file. `none` is no text of its own: the project file alone, or no system message at all. A path
   replaces the built-in text with the file's, read once when the session starts, from the folder `tongs` was started
@@ -600,7 +611,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--no-mcp` | start none of the config file's MCP servers |
 | `--no-memory` | tell a new session none of the notes earlier sessions saved, give the model no `remember` or `forget`, and read and write no notes file |
 | `--allow-all` | let `/mode all` be chosen in this chat |
-| `--no-project-file` | do not read `AGENTS.md` into a new session |
+| `--no-project-file` | do not read `AGENTS.md` or `CLAUDE.md` into a new session |
 | `--system SETTING` | the system text of a new session: `default`, `none` or the path of a text file that replaces the default text |
 | `--theme NAME` | `dark` or `light` |
 | `--reduced-motion` | nothing moves on screen |
@@ -633,7 +644,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--key-env NAME` | the environment variable that holds the bearer key |
 | `--show` | also print the answer's text to stdout (with `-p` it is always on); not with a PROMPT |
 | `--events` | also print every event as a JSON line to stderr; not with a PROMPT |
-| `--no-project-file` | with `-p` or a PROMPT: do not read `AGENTS.md` |
+| `--no-project-file` | with `-p` or a PROMPT: do not read `AGENTS.md` or `CLAUDE.md` |
 | `--system SETTING` | with `-p` or a PROMPT: `default`, `none` or the path of a text file for the system text; not with `--script` |
 | `--mode MODE` | with a PROMPT: `ask` (the default), `edits`, `plan` or `all`; a call that would ask is refused by name |
 | `--max-turns N` | with a PROMPT: the most model turns before it stops (exit 79); default 100 |
@@ -817,6 +828,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `notes` | `true` (the default) or `false`: the dim rows that say what tongs told the model |
 | `splash` | `true` (the default) or `false`: the drawing that opens a chat; `false` opens it with the one-row header |
 | `eyes` | `true` (the default) or `false`: Gleed's eyes at the left of the status rule; `false` draws the rule as a narrow terminal has it, the words from its first cell |
+| `endpoint` | `true` (the default) or `false`: the line, once at the start and after a move to another engine, that says the engine is not on this machine and gets the whole conversation and every file the model reads; never said for an engine on this machine |
 
 No `show` key hides a refusal, an error, an approval, the warning that the sandbox is off, or the wait before a retry.
 
@@ -965,7 +977,9 @@ tongs commit `46991c0`, a GB10 (10 X925 cores at 3.9 GHz and 10 A725 cores at 2.
 - **install bytes** is the bytes of the install prefix (`du -sb`), a hard-linked binary counted once; the node runtime a
   JS tool needs is in its own column. Package caches and each tool's state folder are left out. The tongs build here is
   the default cargo release profile at that commit, before the repository had a release profile; with the profile of
-  0.1.0 the same target is 7.2 to 7.4 MB (`docs/size.md`).
+  0.1.0 the same target is 7.2 to 7.4 MB (`docs/size.md`). That commit is also before the workspace version moved from
+  0.0.0 to 0.1.0, so the version column says `tongs 0.0.0`, which is what that binary printed; a build of 0.1.0 prints
+  `tongs 0.1.0`.
 - **--version** and **--help** times are from hyperfine 2.0.0, 3 warm-up runs and 30 runs, the sd over the runs' wall
   time. **Peak RSS** is `/usr/bin/time -v`, median of 5.
 - **Idle** columns: the program started in a 120x40 pseudo-terminal; first byte is from just before the fork to the
@@ -1007,13 +1021,14 @@ tongs commit `46991c0`, a GB10 (10 X925 cores at 3.9 GHz and 10 A725 cores at 2.
 
 ### Apple, 2026-12-10
 
-tongs commit `89e81c0`, an Apple M4 Pro, Darwin 27.2.0. The first table is `--version`, median of 20 warm runs (max in
-brackets). The second is a 100x30 pseudo-terminal with a scratch HOME and 20 s idle, median of 3 runs; its file gives no
-version column, so the versions here are those of the same file's first table. In the second table each program shows
-whatever it shows a person on a fresh machine: for most a sign-in or first-run screen, and tongs, which has no sign-in,
-is pointed at a server on the machine that answers only the model list and shows its chat. The `--version` runs are
-warm: that machine cannot drop its file cache without root, so no run there is a cold start. opencode did not start on
-this machine and has no version in the file, so it is not in these tables.
+tongs commit `89e81c0`, an Apple M4 Pro, Darwin 27.2.0; that commit is before the workspace version moved from 0.0.0 to
+0.1.0, so the version column says `tongs 0.0.0`, which is what that binary printed. The first table is `--version`,
+median of 20 warm runs (max in brackets). The second is a 100x30 pseudo-terminal with a scratch HOME and 20 s idle,
+median of 3 runs; its file gives no version column, so the versions here are those of the same file's first table. In
+the second table each program shows whatever it shows a person on a fresh machine: for most a sign-in or first-run
+screen, and tongs, which has no sign-in, is pointed at a server on the machine that answers only the model list and
+shows its chat. The `--version` runs are warm: that machine cannot drop its file cache without root, so no run there is
+a cold start. opencode did not start on this machine and has no version in the file, so it is not in these tables.
 
 | harness | version | installed | counted | wall | CPU | peak memory |
 |---|---|---:|---|---:|---:|---:|

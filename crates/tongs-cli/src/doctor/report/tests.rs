@@ -41,12 +41,14 @@ fn passing() -> Findings {
         speed: Check::Passed(SpeedSeen {
             rate: tokens(909),
             computed: tokens(256),
+            startup: None,
         }),
         reuse: Check::Passed(ReuseSeen {
             model: model("live-append:4"),
             first: counts(256, 0),
             repeat: counts(256, 252),
             extended: counts(289, 271),
+            cut: None,
         }),
         tools: Check::Passed(ToolsSeen {
             calls: 2,
@@ -174,6 +176,23 @@ fn the_exit_is_zero_for_an_engine_that_runs_tools_and_the_named_one_of_what_stop
     let mut found = passing();
     found.tools = Check::NotChecked(Skipped::Bound);
     cases.push(("the bound ran out", found, Exit::TryAgain));
+    let mut found = passing();
+    found.tools = Check::NotChecked(Skipped::CutByLimit {
+        allowed: tokens(512),
+    });
+    cases.push((
+        "the answer was cut by its limit: not a model that never calls a tool",
+        found,
+        Exit::Incomplete,
+    ));
+    // The reuse check cut before any text does not stop a session that runs tools.
+    let mut found = passing();
+    found.reuse = Check::NotChecked(Skipped::CutNoRule {
+        allowed: tokens(32),
+        repeat: counts(256, 252),
+        extended: counts(289, 100),
+    });
+    cases.push(("only the reuse check was cut", found, Exit::Ok));
     for (request, exit) in [
         (
             OpenAiError::Connect {
@@ -352,5 +371,206 @@ fn a_first_request_that_failed_ends_the_lines_with_the_one_that_says_nothing_is_
         [
             "ask nothing more of this server: its first request failed, so what it can do is not known"
         ]
+    );
+}
+
+#[test]
+fn a_cut_answer_is_not_called_a_failure_and_the_lines_claim_no_trouble_with_tools() {
+    let mut found = passing();
+    found.tools = Check::NotChecked(Skipped::CutByLimit {
+        allowed: tokens(512),
+    });
+    let engine = id();
+    let shown = text(&seen(&engine, None, &found), &NOT_ASKED);
+    assert!(
+        shown.contains(
+            "– tools   not checked: the answer was cut at 512 tokens, before it was done, so\n          this check could not judge it\n"
+        ),
+        "not a ✗ row, and the reason says how many tokens were allowed: {shown}"
+    );
+    let lines = will(&seen(&engine, None, &found), &NOT_ASKED);
+    let first = lines.first().expect("a line about tools comes first");
+    assert!(
+        first.starts_with(
+            "not know whether the model calls tools: its answer was cut at 512 tokens"
+        ),
+        "{first}"
+    );
+    for word in [
+        "unknown_tool",
+        "bad_arguments",
+        "does not fit",
+        "write a call as text",
+    ] {
+        assert!(
+            !lines.iter().any(|line| line.contains(word)),
+            "no line speaks of a call that was not judged ({word}): {lines:?}"
+        );
+    }
+    let object = parsed(&json(&seen(&engine, None, &found), &Kept::Nothing));
+    assert_eq!(object["checks"]["tools"]["status"], "not_checked");
+    assert_eq!(object["checks"]["tools"]["why"], "cut_by_limit");
+    assert_eq!(object["can_run_tools"], false);
+    // The reuse check after answers the limit cut: its row shows the counts, its line says why no rule was read, and it
+    // still offers `--reuse`.
+    let mut found = passing();
+    found.reuse = Check::NotChecked(Skipped::CutNoRule {
+        allowed: tokens(32),
+        repeat: counts(256, 252),
+        extended: counts(289, 100),
+    });
+    let shown = flat(&text(&seen(&engine, None, &found), &NOT_ASKED));
+    assert!(
+        shown.contains("– reuse not checked: the answers were cut at 32 tokens, before any text, and the counts fit no rule (the repeat reused 252 of 256 tokens and the extension 100 of 289 tokens)"),
+        "{shown}"
+    );
+    assert_eq!(
+        parsed(&json(&seen(&engine, None, &found), &Kept::Nothing))["checks"]["reuse"]["why"],
+        "cut_by_limit"
+    );
+    let lines = will(&seen(&engine, None, &found), &NOT_ASKED);
+    assert!(
+        lines.iter().any(|line| line
+            .contains("the plain questions' answers were cut at 32 tokens before any text")
+            && line.contains("pass --reuse SPEC")),
+        "{lines:?}"
+    );
+    // A plain answer the model ended with nothing: a session asks again and sends none back, so no extension was asked and
+    // the reuse check says that, with the repeat's own counts still on the cached row.
+    let mut found = passing();
+    found.reuse = Check::NotChecked(Skipped::HeldNothing);
+    let shown = flat(&text(&seen(&engine, None, &found), &NOT_ASKED));
+    assert!(
+        shown.contains("– reuse not checked: the plain question's answer held nothing (the model ended its turn with no text and no call), which a session asks again instead of sending back, so there was no answer for an extension to carry"),
+        "{shown}"
+    );
+    assert_eq!(
+        parsed(&json(&seen(&engine, None, &found), &Kept::Nothing))["checks"]["reuse"]["why"],
+        "held_nothing"
+    );
+    let lines = will(&seen(&engine, None, &found), &NOT_ASKED);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("answered with nothing")
+                && line.contains("run doctor again")
+                && line.contains("pass --reuse SPEC")),
+        "{lines:?}"
+    );
+    assert_eq!(
+        exit(&found),
+        Exit::Ok,
+        "the tool check passed, so the exit says so: a reuse rule left unread is no failure"
+    );
+}
+
+/// The report's text with its line breaks and the indents after them read as single spaces.
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn a_rule_read_after_answers_the_limit_cut_says_so_and_the_object_keeps_the_limit() {
+    let mut found = passing();
+    let Check::Passed(mut seen_reuse) = found.reuse.clone() else {
+        panic!("the fixture passes");
+    };
+    seen_reuse.cut = Some(tokens(32));
+    found.reuse = Check::Passed(seen_reuse);
+    let engine = id();
+    let shown = flat(&text(&seen(&engine, None, &found), &NOT_ASKED));
+    assert!(
+        shown.contains("✓ reuse live-append:4 · the repeat kept 252 of 256, the extension 271 of 289 · the answers were cut at 32 tokens, before any text"),
+        "{shown}"
+    );
+    let object = parsed(&json(&seen(&engine, None, &found), &Kept::Nothing));
+    assert_eq!(object["checks"]["reuse"]["seen"]["answers_cut_at"], 32);
+    let plain = parsed(&json(&seen(&engine, None, &passing()), &Kept::Nothing));
+    assert!(plain["checks"]["reuse"]["seen"]["answers_cut_at"].is_null());
+}
+
+#[test]
+fn a_prompt_rate_that_left_out_a_start_up_read_says_so_and_the_object_keeps_it() {
+    let mut found = passing();
+    found.speed = Check::Passed(SpeedSeen {
+        rate: tokens(2613),
+        computed: tokens(209),
+        startup: Some(tokens(78)),
+    });
+    let engine = id();
+    let shown = text(&seen(&engine, None, &found), &NOT_ASKED);
+    assert!(
+        shown.contains("✓ speed   2613 tokens a second, reading 209 tokens of prompt (the first request\n          read 78 a second"),
+        "the row names the read it left out: {shown}"
+    );
+    for line in shown.lines() {
+        assert!(line.chars().count() <= WIDTH, "{line}");
+    }
+    let object = parsed(&json(&seen(&engine, None, &found), &Kept::Nothing));
+    assert_eq!(object["checks"]["speed"]["seen"]["tokens_a_second"], 2613);
+    assert_eq!(
+        object["checks"]["speed"]["seen"]["first_request_rate_left_out"],
+        78
+    );
+    let plain = parsed(&json(&seen(&engine, None, &passing()), &Kept::Nothing));
+    assert!(
+        plain["checks"]["speed"]["seen"]["first_request_rate_left_out"].is_null(),
+        "a rate that left nothing out says null: {plain}"
+    );
+}
+
+#[test]
+fn the_header_breaks_between_its_parts_never_inside_one_and_does_not_say_the_name_twice() {
+    // bloomery-serve names itself in its build: the software and the build are one part.
+    let declared = Declaration {
+        software: Some("bloomery".to_owned()),
+        build: Some("bloomery-serve 0.4.6 (abc85f3b6ee7)".to_owned()),
+        window: Some(tokens(262_144)),
+        slots: Some(4),
+        ..Declaration::default()
+    };
+    let found = passing();
+    let mut engine = id();
+    engine.served_model = ModelName::new("qwen4");
+    let shown = text(&seen(&engine, Some(&declared), &found), &NOT_ASKED);
+    let first = shown.lines().next().expect("a header");
+    assert_eq!(
+        first,
+        "bloomery-serve 0.4.6 (abc85f3b6ee7) · model qwen4 · 4 slots · window 262144"
+    );
+    assert!(first.chars().count() <= WIDTH, "{first}");
+    // The build does not begin with the software's name here, so the line is the 84 columns the first run showed: the
+    // window and its number move to the next line together.
+    let spelled = Declaration {
+        software: Some("Bloomery".to_owned()),
+        ..declared.clone()
+    };
+    let shown = text(&seen(&engine, Some(&spelled), &found), &NOT_ASKED);
+    let lines: Vec<&str> = shown.lines().take(2).collect();
+    assert_eq!(
+        lines,
+        [
+            "Bloomery bloomery-serve 0.4.6 (abc85f3b6ee7) · model qwen4 · 4 slots",
+            "  window 262144"
+        ],
+        "{shown}"
+    );
+    // A model name that fills the line moves the window to the next line, whole, and keeps every line inside the width.
+    engine.served_model =
+        ModelName::new("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf-with-a-long-name");
+    let shown = text(&seen(&engine, Some(&declared), &found), &NOT_ASKED);
+    let header: Vec<&str> = shown.lines().take_while(|line| !line.is_empty()).collect();
+    for line in &header {
+        assert!(line.chars().count() <= WIDTH, "{line}");
+    }
+    assert!(
+        header
+            .iter()
+            .any(|line| line.trim_start() == "window 262144" || line.ends_with(" · window 262144")),
+        "the window and its number are one piece: {header:?}"
+    );
+    assert!(
+        !header.iter().any(|line| line.ends_with(" window")),
+        "no line ends between `window` and its number: {header:?}"
     );
 }

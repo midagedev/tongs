@@ -59,8 +59,10 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   window, slots, the template's tool and parallel-call support, sight), then sends at most four small streamed requests,
   one after the other, the whole run bound to one minute: whether the stream carries `usage` and the server counts cached
   tokens or sends `timings`, how fast it read the prompt, the reuse rule its counts show, and whether a native tool call
-  comes back with arguments that parse. Each check is passed with its numbers, failed with a named reason, not declared
-  or not checked; the closing lines say what tongs will do about each gap. `--json` prints one object. `--save` writes
+  comes back with arguments that parse (the tool answer may write 512 tokens, and one the limit cut is `not checked`, exit
+  79, never a failed call; a plain answer cut before any text is sent back as a session would, and counts that then fit no
+  rule are `not checked`; one the model ended with nothing is not sent back, as a session asks again, and the reuse row says so). A first request that read under half as fast as a later one is left out of the rate. Each check
+  is passed with its numbers, failed with a named reason, not declared or not checked; the closing lines say what tongs will do about each gap. `--json` prints one object. `--save` writes
   the reuse rule and the prompt rate as the engine's facts, source `probed`, which the reopen card's seconds (an
   estimate: the rate is one short prompt's) and the first-token limit read. For a probed rate the limit is 30 s plus
   four times the read of the request at that rate, so an engine that reads a long prompt slower than the probe saw is
@@ -106,7 +108,7 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 
 - Choose what is shown. `show` in the config file switches the figures and rows the chat and `tongs run` draw, one by
   one: `speed` (all, off, or a list of `decode`, `prompt` and `first_token`; on the end-of-turn line and in the summary of
-  `tongs run`), `meter`, `thinking`, `notes`, `splash` and `eyes` (Gleed's eyes at the left of the status rule). Every default is what tongs drew before the key existed.
+  `tongs run`), `meter`, `thinking`, `notes`, `splash`, `eyes` (Gleed's eyes at the left of the status rule) and `endpoint` (the line that says the engine is not on this machine). Every default is what tongs drew before the key existed.
   `/stats` and `--json` carry every figure whatever is chosen, and a refusal, a note that the sandbox is off and an
   approval card are drawn whatever is chosen. `max_turns` and `timeout` in the file are the bounds `--max-turns` and
   `--timeout` give `tongs run PROMPT` (a flag wins). `tongs config` says where each value came from (`flag`, `$VAR`, the
@@ -120,6 +122,12 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 - Any server with an OpenAI-compatible `/v1/chat/completions` endpoint (`--endpoint`, or an engine in the config file),
   local or hosted over `https`. A hosted API's key is the environment variable `--key-env` or `key_env` names; the key is
   never a flag and never in the file.
+- When the engine is not on this machine, the chat's opening rows and the standard error of `tongs run PROMPT` say so
+  once, naming the host and that it receives the whole conversation and every file the model reads (`SECURITY.md`): an
+  address in a private range as another machine on a private network, any other address or name as not this machine,
+  with the words that tongs cannot tell from a name whether it is on your network or hosted. `localhost` and loopback
+  addresses get no line, no name is looked up, and `--json` never carries it. The line comes again after `/model` moves
+  to another engine. `show.endpoint` set to `false` hides it.
 - A request that is answered before any output with `429`, `529`, `502`, `503` or `504` is waited out and sent again, up
   to five times after 1, 2, 4, 8 and 16 seconds (each moved up to 20 % either way), or after the server's `Retry-After`
   (seconds or a date) when it is 60 seconds or less. A lost connection is retried the same way once the run has been
@@ -169,8 +177,14 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 - A run's limit is 100 turns (`--max-turns`). The turn after the last one is one more request, told that it is the last;
   a tool call in it is refused (`turn_limit`, exit 79), so the run ends with the model's words, not with a cut.
 - A new session's system text is a built-in text for the model (one for a session with tools, a shorter one for none),
-  then `AGENTS.md` of the work folder, if there is one, under its own heading. `--system` or the `system` key of the
-  config file (`default`, `none` or the path of a text file) chooses the text; `tongs config --system` prints it.
+  then `AGENTS.md` of the work folder, if there is one, under its own heading. Where the folder has no `AGENTS.md`, its
+  `CLAUDE.md` is read instead, under a heading that names it, and the first screen of a chat (and of a new session
+  `/new` makes) and the standard error of a run say that it is the `CLAUDE.md` that was read; where both are there,
+  `AGENTS.md` is read and the screen names the `CLAUDE.md` as not read. A line in a `CLAUDE.md` that imports another
+  file (`@path`) is not followed. An `AGENTS.md` that is refused is not answered with the `CLAUDE.md`, and
+  `--no-project-file` reads neither. A new session in a folder with an `AGENTS.md` sends the bytes it sent before.
+  `--system` or the `system` key of the config file (`default`, `none` or the path of a text file) chooses the text;
+  `tongs config --system` prints it.
 - The model is told, in notes the journal keeps, where the session works (the folder, the system, the shell when the
   session has a tool, the date in UTC, whether the folder is in a git repository), once, and whether a person is there
   to ask, when that changes. A journal that holds a note is not read by a tongs that does not know the `note` kind: it
@@ -199,7 +213,12 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 
 ### Tools, approval and the sandbox
 
-- The tools `read`, `list`, `grep`, `write`, `edit`, `move` and `shell`, limited to the work folder by a path check.
+- The tools `read`, `list`, `grep`, `write`, `edit`, `move` and `shell`, limited to the work folder by a path check. A
+  `write` or an `edit` puts the new file in place by renaming a temporary file over the old one and then syncs the
+  folder that holds it (and, for a folder the write made, the folder above it), so a power loss does not leave the old
+  file or no file where the call said it was done; a folder that cannot be synced is an error naming the step, and the
+  file is already replaced. A rename keeps neither a hard link to the old file nor its owner, group, extended
+  attributes or ACLs (`docs/design.md`, section 3.3, says what a crash can lose, entry kind by entry kind).
 - Four permission modes: `ask` (the default: a write, a move and a command ask before they run; reading inside the work
   folder does not), `edits` (file writes and moves inside the work folder run), `plan` (nothing that changes anything
   runs) and `all` (nothing asks; the chat needs `--allow-all`). Shift-Tab and `/mode` switch it, and the journal records
@@ -209,7 +228,9 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 - A command the model runs with `shell` is held by the operating system to writing in the work folder and a temp folder
   (Landlock on Linux, `sandbox-exec` on macOS), in the chat and in `tongs run PROMPT`. `--sandbox` or `sandbox` in the
   config file turns it off, and `work-folder` asked for by name ends a run with exit 78 where this machine cannot
-  enforce it. Reads, the network, MCP servers and your own `!` lines are not confined.
+  enforce it. Reads, the network, MCP servers and your own `!` lines are not confined. The macOS sandbox rests on
+  `sandbox-exec`, which Apple's manual page marks deprecated: where it is missing, the sandbox is reported as
+  unavailable by name and the rule above applies (`docs/permissions.md`).
 - MCP servers over stdio, listed under `mcpServers` in the config file and started with the chat or the run, each call
   approved unless a mode or a rule decides it first. Streamable HTTP, OAuth, resources, prompts and sampling are not
   supported (`docs/mcp.md`).
@@ -225,6 +246,9 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   are not signed or notarized.
 - The release profile is fat LTO, one codegen unit, stripped symbols and overflow checks on; a panic still unwinds, so the
   terminal is given back and MCP server process groups are ended. The cold dependencies are built for size (`docs/size.md`).
+- The release scripts (`tools/release/plan.sh`, `package.sh`) refuse the version `0.0.0` of an unreleased tree by name,
+  so an archive's binary cannot print it; the workspace version in `Cargo.toml` is the one source of what `tongs
+  --version` prints.
 - The crates are not published to crates.io.
 
 ### Files on disk

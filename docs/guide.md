@@ -94,8 +94,8 @@ true.
 
 From now on `tongs chat` uses the file's `default` engine, and `tongs chat --engine hosted` the other.
 
-The same file chooses what the chat and a run draw. `show` has six keys: `speed` (all, off, or a list of `decode`, `prompt`
-and `first_token`), `meter`, `thinking`, `notes`, `splash` and `eyes` (Gleed's eyes at the left of the status rule). Each default draws what tongs always drew, and `/stats` and
+The same file chooses what the chat and a run draw. `show` has seven keys: `speed` (all, off, or a list of `decode`, `prompt`
+and `first_token`), `meter`, `thinking`, `notes`, `splash`, `eyes` (Gleed's eyes at the left of the status rule) and `endpoint` (the line that says the engine is not on this machine). Each default draws what tongs always drew, and `/stats` and
 `--json` keep every figure whatever you choose. You can edit the file by hand, or let tongs do it without touching the
 rest of it, comments included:
 
@@ -352,7 +352,7 @@ name and the commands run as they would without it; `--sandbox off` turns it off
 ## 14. What the model is told
 
 A new session starts with a short built-in system text on how to work with the tools, check the work and finish. If the
-work folder has an `AGENTS.md`, its text follows, as it is, under its own heading; no other file is read. `tongs config
+work folder has an `AGENTS.md`, its text follows, as it is, under its own heading; where it has none, its `CLAUDE.md` is read instead and the first screen says so (a line in it that imports another file with `@path` is not followed), and when both are there `AGENTS.md` is read and the screen names `CLAUDE.md` as not read; no other file is read. `tongs config
 --system` prints exactly what a new session started in this folder would send, and says on standard error where each
 part came from:
 

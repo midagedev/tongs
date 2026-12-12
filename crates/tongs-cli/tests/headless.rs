@@ -341,6 +341,28 @@ async fn a_variable_named_by_shell_env_reaches_the_shell_and_only_its_name_is_ev
     Ok(())
 }
 
+/// The server of these tests is on this machine, so a run says nothing of where the conversation goes: not on the
+/// standard error, and never in the events or the text a script reads from the standard output. (The line for an engine
+/// that is not on this machine is `reach::text`'s, told per address in its own tests: the fake server cannot be reached
+/// at another address without a test that depends on the machine's network.)
+#[tokio::test]
+async fn a_run_against_an_engine_on_this_machine_says_nothing_of_where_the_conversation_goes()
+-> Res<()> {
+    let rig = Rig::new()?;
+    for flags in [&[][..], &["--json"][..]] {
+        let server = fake(vec![Reply::text("ok")]).await?;
+        let ran = rig.run(&server.url(), flags, "hello").await?;
+        assert_eq!(ran.code, Some(OK), "{flags:?} stderr: {}", ran.stderr);
+        for (channel, text) in [("stderr", &ran.stderr), ("stdout", &ran.stdout)] {
+            assert!(
+                !text.contains("the engine is") && !text.contains("not this machine"),
+                "{flags:?}: the {channel} of a run on this machine has no line about where the conversation goes: {text}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn with_no_shell_env_the_first_request_is_the_bytes_it_always_was() -> Res<()> {
     let rig = Rig::new()?;
@@ -3248,6 +3270,39 @@ async fn config_in(rig: &Rig, words: &[&str]) -> Res<Ran> {
         },
     )
     .await
+}
+
+/// What goes between the chosen system text and the text of a `CLAUDE.md` read in place of an `AGENTS.md`.
+const CLAUDE_HEADING: &str = "\n\n# Project instructions (from CLAUDE.md)\n\n";
+
+#[tokio::test]
+async fn a_prompt_run_in_a_folder_with_only_a_claude_md_sends_it_under_its_heading_and_names_it_on_stderr_alone()
+-> Res<()> {
+    let rig = Rig::new()?;
+    fs::write(rig.work().join("CLAUDE.md"), "Use spaces.\n")?;
+    let row = "the project file is CLAUDE.md, because this folder has no AGENTS.md: ";
+    for flags in [&[][..], &["--json"][..], &["--quiet"][..]] {
+        let server = fake(vec![Reply::text("ok")]).await?;
+        let ran = rig.run(&server.url(), flags, "hi").await?;
+        assert_eq!(ran.code, Some(OK), "{flags:?}: stderr: {}", ran.stderr);
+        assert_eq!(
+            system_in(&server)?,
+            Some(format!("{}{CLAUDE_HEADING}Use spaces.\n", trimmed(CORE))),
+            "{flags:?}: the built-in text of a session with tools, the heading that names the file, the file as it is"
+        );
+        assert_eq!(
+            ran.stderr.lines().any(|line| line.starts_with(row)),
+            flags != ["--quiet"],
+            "{flags:?}: the row is on standard error, which a quiet run leaves out: {}",
+            ran.stderr
+        );
+        assert!(
+            !ran.stdout.contains("the project file is"),
+            "{flags:?}: the answer and the events are not where it goes: {}",
+            ran.stdout
+        );
+    }
+    Ok(())
 }
 
 #[tokio::test]

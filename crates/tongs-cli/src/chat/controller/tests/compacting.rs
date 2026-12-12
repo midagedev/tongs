@@ -915,6 +915,7 @@ fn a_move_to_another_engine_takes_that_engine_s_window_and_share_with_it() {
         context: Context::of(Some(131_072), CompactAt::DEFAULT),
         reasoning: tongs_core::wire::ReasoningRule::Send,
         info: Vec::new(),
+        reach: None,
     })));
     drop(rig.prompts());
     answered_with(&mut rig, "one", 44_000);

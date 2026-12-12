@@ -5739,6 +5739,7 @@ mod model_switch {
             context: Context::Unknown,
             reasoning: ReasoningRule::Send,
             info: Vec::new(),
+            reach: None,
         })
     }
 
@@ -5822,6 +5823,49 @@ mod model_switch {
                 sent,
                 ["and then this"],
                 "{info:?}: the line queued behind the move is sent, not handed back to the composer"
+            );
+        }
+    }
+
+    /// A move to an engine that is not on this machine says so in its rows, as the start of a chat does, and the chat's own
+    /// `show.endpoint` decides whether it is drawn: `/set` may have changed it since the start.
+    #[test]
+    fn a_move_to_an_engine_that_is_not_on_this_machine_says_so_unless_the_chat_chose_not_to_show_it()
+     {
+        let line = crate::reach::text(
+            &tongs_core::engine::openai::Endpoint::parse("https://api.z.ai/v1")
+                .expect("an address"),
+        )
+        .expect("a hosted address has a line");
+        for (set, shown) in [(None, true), (Some("/set endpoint false"), false)] {
+            let mut rig = Rig::with_tree(Shown::default());
+            rig.chat.engines(
+                vec!["fast".to_owned(), "zai".to_owned()],
+                Some("fast".to_owned()),
+            );
+            if let Some(set) = set {
+                command(&mut rig, set);
+                drop(rig.draw());
+            }
+            command(&mut rig, "/model zai");
+            drop(rig.prompts());
+            let Connected::Moved(mut moved) = moved() else {
+                panic!("moved() is a move");
+            };
+            moved.reach = Some(line.clone());
+            rig.chat
+                .connected(Finish::Returned(Connected::Moved(moved)));
+            // The refusal-free sentence wraps at the screen's width: read it as one line.
+            let text = rig.draw().split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(text.contains("now on zai"), "{set:?}: {text}");
+            assert_eq!(
+                text.contains("the engine is api.z.ai, which is not this machine"),
+                shown,
+                "{set:?}: the row follows the chat's choice: {text}"
+            );
+            assert!(
+                !text.contains("refused"),
+                "{set:?}: information, not a refusal: {text}"
             );
         }
     }

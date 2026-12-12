@@ -94,6 +94,7 @@ use crate::mail::Mail;
 use crate::mcp::{self, Off, Servers, Shutdown, Started};
 use crate::memory::notebook_of;
 use crate::printed::Shell;
+use crate::reach;
 use crate::sessions::{self, Admitted};
 use crate::signals::Signals;
 use crate::situation::{Also, Today};
@@ -363,6 +364,17 @@ pub(crate) enum Start {
     /// A session saved before, admitted to the work folder: its header is in its journal and is not made again, so no
     /// project file is read for it and this variant has nowhere to hold one.
     Reopen(Admitted),
+}
+
+impl Start {
+    /// What the person is told of which project file a new session was made from, where it is not the plain case of an
+    /// `AGENTS.md` alone ([`Parts::project_notice`]); nothing for a saved session, which reads no file.
+    pub(crate) fn project_notice(&self) -> Option<String> {
+        match self {
+            Self::New(parts, _) => parts.project_notice(),
+            Self::Reopen(_) => None,
+        }
+    }
 }
 
 /// How the session `opening` asks for begins: the project file read for a new one, the id parsed for a saved one and
@@ -822,12 +834,17 @@ impl Afloat<'_> {
         let engine_id = engine.id().clone();
         // Read once, at the connect that made `engine`: what the server declared of its window.
         let window = Window::settle(self.engaged.basis.settings.context, engine.context_window());
-        let info = info_rows(
+        let mut info = info_rows(
             window,
             self.engaged.basis.settings.compact_at,
             engine.unlisted().map(|why| (&engine_id.served_model, why)),
             Sight::decide(self.engaged.basis.settings.vision, engine.declared_vision()),
         );
+        info.extend(self.start.project_notice());
+        info.extend(reach::row(
+            self.engaged.basis.config.endpoint(),
+            self.engaged.basis.settings.show,
+        ));
         let served = Served {
             engine,
             facts: self.engaged.basis.facts.clone(),

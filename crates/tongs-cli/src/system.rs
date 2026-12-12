@@ -26,7 +26,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use crate::app::project::Project;
+use crate::app::project::{Name, Project};
 use crate::args::ProjectFile;
 use crate::exit::Exit;
 
@@ -48,8 +48,21 @@ pub(crate) const OUTBOX: &str = include_str!("system/outbox.md");
 /// The default text of a session with no tool: `--no-tools` (and so no MCP server either), and `tongs run -p`.
 pub(crate) const NO_TOOLS: &str = include_str!("system/no_tools.md");
 
-/// What comes between the chosen text and the project file's text.
+/// What comes between the chosen text and the project file's text when the file is the folder's `AGENTS.md`: the bytes
+/// every session with one has had since the file was first read, so a request of such a session does not move.
 pub(crate) const PROJECT_JOIN: &str = "\n\n# Project instructions (from AGENTS.md)\n\n";
+
+/// What comes between the chosen text and the project file's text when the file is the folder's `CLAUDE.md`, read
+/// because the folder has no `AGENTS.md`: the same heading, naming the file the text came from.
+pub(crate) const CLAUDE_JOIN: &str = "\n\n# Project instructions (from CLAUDE.md)\n\n";
+
+/// The heading between the chosen text and the text of the project file that was read under `name`.
+pub(crate) const fn project_join(name: Name) -> &'static str {
+    match name {
+        Name::Agents => PROJECT_JOIN,
+        Name::Claude => CLAUDE_JOIN,
+    }
+}
 
 /// The most bytes of a file the `system` setting names; a longer file is refused.
 // PIN(2026-12-12): design value. A replacement text rides in the header of every request of the
@@ -210,13 +223,20 @@ impl Parts {
         Self { base, project }
     }
 
+    /// What the person is told of which project file the session was made from, where it is not the plain case
+    /// ([`Project::notice`]).
+    pub(crate) fn project_notice(&self) -> Option<String> {
+        self.project.notice()
+    }
+
     /// The system text of a new session that lists `tools`: the chosen text and the project file joined as the module
     /// says. `None` when there is no text at all, and then the session has no system message.
     pub(crate) fn text(&self, tools: Listing) -> Option<String> {
         let chosen = self.base.chosen(tools);
         let project = self.project.system_text();
+        let join = self.project.name().map_or(PROJECT_JOIN, project_join);
         match (chosen, project) {
-            (Some(chosen), Some(project)) => Some(format!("{chosen}{PROJECT_JOIN}{project}")),
+            (Some(chosen), Some(project)) => Some(format!("{chosen}{join}{project}")),
             (Some(chosen), None) => Some(chosen.to_owned()),
             (None, project) => project,
         }
@@ -249,7 +269,7 @@ impl Parts {
             if project.is_some() {
                 pieces.push(Piece {
                     from: "project heading (built in)".to_owned(),
-                    bytes: PROJECT_JOIN.len(),
+                    bytes: self.project.name().map_or(PROJECT_JOIN, project_join).len(),
                 });
             }
         }

@@ -127,22 +127,33 @@ fn cached_text(seen: &CachedSeen) -> String {
 }
 
 fn speed_text(seen: &SpeedSeen) -> String {
-    format!(
+    let read = format!(
         "{} tokens a second, reading {} of prompt",
         seen.rate.get(),
         seen.computed
-    )
+    );
+    match seen.startup {
+        Some(first) => format!(
+            "{read} (the first request read {} a second, which is what a server's first request after it starts reads, so it is left out)",
+            first.get()
+        ),
+        None => read,
+    }
 }
 
 fn reuse_text(seen: &ReuseSeen) -> String {
-    format!(
+    let counts = format!(
         "{} · the repeat kept {} of {}, the extension {} of {}",
         seen.model,
         seen.repeat.cached.get(),
         seen.repeat.prompt.get(),
         seen.extended.cached.get(),
         seen.extended.prompt.get()
-    )
+    );
+    match seen.cut {
+        Some(allowed) => format!("{counts} · the answers were cut at {allowed}, before any text"),
+        None => counts,
+    }
 }
 
 fn tools_text(seen: &ToolsSeen) -> String {
@@ -180,13 +191,21 @@ fn rows(found: &Findings) -> [Row; 5] {
     ]
 }
 
-/// `text` on lines of at most [`WIDTH`] columns, the first after `first` and each later one indented by `indent`; a word
-/// longer than a line is kept whole on its own.
-fn put(out: &mut String, first: &str, indent: usize, text: &str) {
+/// One piece of a line that is not split across two lines: the glue that joins it to the piece before it, and its text.
+struct Atom {
+    glue: &'static str,
+    text: String,
+}
+
+/// The `atoms` on lines of at most [`WIDTH`] columns, the first after `first` and each later one indented by `indent`; an
+/// atom longer than a line is kept whole on its own, and a line break stands in for the glue before the atom it ends.
+fn wrap(out: &mut String, first: &str, indent: usize, atoms: &[Atom]) {
     let mut line = first.to_owned();
     let mut empty = true;
-    for word in inert(text).split_whitespace() {
-        let width = line.chars().count() + usize::from(!empty) + word.chars().count();
+    for atom in atoms {
+        let width = line.chars().count()
+            + if empty { 0 } else { atom.glue.chars().count() }
+            + atom.text.chars().count();
         if !empty && width > WIDTH {
             out.push_str(&line);
             out.push('\n');
@@ -194,13 +213,53 @@ fn put(out: &mut String, first: &str, indent: usize, text: &str) {
             empty = true;
         }
         if !empty {
-            line.push(' ');
+            line.push_str(atom.glue);
         }
-        line.push_str(word);
+        line.push_str(&atom.text);
         empty = false;
     }
     out.push_str(&line);
     out.push('\n');
+}
+
+/// `text` on lines of at most [`WIDTH`] columns, the first after `first` and each later one indented by `indent`; a word
+/// longer than a line is kept whole on its own.
+fn put(out: &mut String, first: &str, indent: usize, text: &str) {
+    let atoms: Vec<Atom> = inert(text)
+        .split_whitespace()
+        .map(|word| Atom {
+            glue: " ",
+            text: word.to_owned(),
+        })
+        .collect();
+    wrap(out, first, indent, &atoms);
+}
+
+/// `parts` joined by ` · `, on lines of at most [`WIDTH`] columns that break between parts and never inside one, the first
+/// after `first` and each later one indented by `indent`. A part that is itself longer than a line breaks between its
+/// words, as [`put`] does.
+fn put_parts(out: &mut String, first: &str, indent: usize, parts: &[String]) {
+    const JOIN: &str = " · ";
+    let mut atoms = Vec::new();
+    for part in parts {
+        let part = inert(part);
+        let words: Vec<&str> = part.split_whitespace().collect();
+        let whole = words.join(" ");
+        if whole.chars().count() + indent.max(first.chars().count()) <= WIDTH {
+            atoms.push(Atom {
+                glue: JOIN,
+                text: whole,
+            });
+            continue;
+        }
+        for (n, word) in words.iter().enumerate() {
+            atoms.push(Atom {
+                glue: if n == 0 { JOIN } else { " " },
+                text: (*word).to_owned(),
+            });
+        }
+    }
+    wrap(out, first, indent, &atoms);
 }
 
 /// `yes` or `no`, for a declared boolean.
@@ -214,6 +273,8 @@ fn header(out: &mut String, seen: &Seen<'_>) {
     let declared = seen.declared.cloned().unwrap_or_default();
     let backend = (seen.id.backend != "unknown").then(|| seen.id.backend.clone());
     let name = match (declared.software.clone().or(backend), &declared.build) {
+        // A build that begins with the software's name (`bloomery-serve 0.4.6` of `bloomery`) already says it.
+        (Some(name), Some(build)) if build.starts_with(&name) => build.clone(),
         (Some(name), Some(build)) => format!("{name} {build}"),
         (Some(name), None) => name,
         (None, Some(build)) => format!("server build {build}"),
@@ -234,7 +295,7 @@ fn header(out: &mut String, seen: &Seen<'_>) {
         slots,
         window,
     ];
-    put(out, "", 2, &parts.join(" · "));
+    put_parts(out, "", 2, &parts);
     if seen.declared.is_none() {
         put(
             out,
@@ -294,6 +355,9 @@ fn about_tools(check: &Check<ToolsSeen>) -> String {
             | Failure::CachedAbovePrompt
             | Failure::NoRule { .. },
         ) => "not know whether the model calls tools, as the request failed; run doctor again, and start with --no-tools meanwhile".to_owned(),
+        Check::NotChecked(Skipped::CutByLimit { allowed }) => format!(
+            "not know whether the model calls tools: its answer was cut at {allowed} while it was still being written, so doctor could not judge it; a chat shows what the model does with the tools, and --no-tools leaves them out"
+        ),
         Check::NotDeclared | Check::NotChecked(_) => "not know whether the model calls tools, as that check was not made; run doctor again".to_owned(),
     }
 }
@@ -347,6 +411,13 @@ fn about_reuse(found: &Findings, kept: &Kept<'_>) -> Option<String> {
                 seen.model
             ),
         )),
+        Check::NotChecked(Skipped::CutNoRule { allowed, .. }) => Some(format!(
+            "judge no request against a floor, so verdicts stay no_floor: the plain questions' answers were cut at {allowed} before any text and the counts fit no rule, which answers with text might; pass --reuse SPEC if the server's documentation names a rule"
+        )),
+        Check::NotChecked(Skipped::HeldNothing) => Some(
+            "judge no request against a floor, so verdicts stay no_floor: the plain question was answered with nothing, so no extension was asked; run doctor again, or pass --reuse SPEC if the server's documentation names a rule"
+                .to_owned(),
+        ),
         Check::Failed(Failure::Request(_) | Failure::NotBuilt(_)) | Check::NotChecked(_) => None,
         Check::Failed(_) | Check::NotDeclared => Some("judge no request against a floor, so verdicts stay no_floor; pass --reuse SPEC if the server's documentation names a rule".to_owned()),
     }
@@ -453,6 +524,11 @@ pub(crate) fn exit(found: &Findings) -> Exit {
         Check::Passed(_) => Exit::Ok,
         Check::Failed(failure) => failure.request().map_or(Exit::Unavailable, of_probe),
         Check::NotChecked(Skipped::Bound) => Exit::TryAgain,
+        // The answer was cut by its limit, as `tongs run`'s is when it ends at the length limit: not a model that never
+        // calls a tool, which is what `Unavailable` says.
+        Check::NotChecked(
+            Skipped::CutByLimit { .. } | Skipped::CutNoRule { .. } | Skipped::HeldNothing,
+        ) => Exit::Incomplete,
         Check::NotChecked(Skipped::PlainRequestFailed | Skipped::CountsNotReported)
         | Check::NotDeclared => Exit::Unavailable,
     }
@@ -534,12 +610,14 @@ pub(crate) fn json(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
             "speed": check_json(&found.speed, |seen| json!({
                 "tokens_a_second": seen.rate.get(),
                 "prompt_tokens": seen.computed.get(),
+                "first_request_rate_left_out": seen.startup.map(Tokens::get),
             })),
             "reuse": check_json(&found.reuse, |seen| json!({
                 "rule": seen.model.to_string(),
                 "first": {"prompt": seen.first.prompt.get(), "cached": seen.first.cached.get()},
                 "repeat": {"prompt": seen.repeat.prompt.get(), "cached": seen.repeat.cached.get()},
                 "extension": {"prompt": seen.extended.prompt.get(), "cached": seen.extended.cached.get()},
+                "answers_cut_at": seen.cut.map(Tokens::get),
             })),
             "tools": check_json(&found.tools, |seen| json!({
                 "calls": seen.calls,

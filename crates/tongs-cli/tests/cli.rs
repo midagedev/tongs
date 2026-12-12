@@ -1233,6 +1233,8 @@ show.splash true
 show.splash_source -
 show.eyes true
 show.eyes_source -
+show.endpoint true
+show.endpoint_source -
 shell_env -
 effort -
 effort_source -

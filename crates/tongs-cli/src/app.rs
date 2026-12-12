@@ -36,6 +36,7 @@ use crate::config::{self, Origin, Resolved, Setting};
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure, KeyError};
 use crate::player::{self, Lines, Printer};
+use crate::reach;
 use crate::script::{self, Script};
 use crate::situation::Today;
 use crate::state_dir::{self, Os};
@@ -275,14 +276,17 @@ pub(crate) fn read_project(policy: ProjectFile, cwd: &Current) -> Result<Project
 
 /// The run's script: the file a script run names, or the one turn of `-p`, whose system text is what `system` chooses for a
 /// session with no tools and the folder's project file (a script's own `system` line is its text, whatever the setting).
+///
+/// With the script, what the person is told of which project file it was made from, where that is not the plain case of
+/// an `AGENTS.md` alone ([`Parts::project_notice`]); a script never reads one.
 fn load_source(
     source: &RunSource,
     system: &system::Source,
     input: Input<'_>,
     cwd: &Current,
-) -> Result<Script, Failure> {
+) -> Result<(Script, Option<String>), Failure> {
     match source {
-        RunSource::Script(path) => load_script(path),
+        RunSource::Script(path) => load_script(path).map(|script| (script, None)),
         RunSource::Prompt {
             text,
             project: policy,
@@ -290,9 +294,10 @@ fn load_source(
             let prompt = Prompt::compose(text, input).map_err(Failure::Prompt)?;
             let base = Base::read(system).map_err(Failure::SystemFile)?;
             let file = read_project(*policy, cwd)?;
-            Ok(Script::prompt(
-                prompt.into_text(),
-                Parts::new(base, file).text(Listing::NoTools),
+            let parts = Parts::new(base, file);
+            Ok((
+                Script::prompt(prompt.into_text(), parts.text(Listing::NoTools)),
+                parts.project_notice(),
             ))
         }
     }
@@ -385,8 +390,15 @@ fn run(
     if settings.endpoint.is_none() {
         return Err(Failure::Args(args::missing_endpoint()));
     }
-    let script = load_source(&args.source, &settings.system_source(), input, &cwd)?;
+    let (script, project_notice) =
+        load_source(&args.source, &settings.system_source(), input, &cwd)?;
     let (facts, config) = engine_config(&settings, env)?;
+    // Said once on stderr beside the loading line: which project file the prompt's text came from, and that the engine is
+    // not on this machine. Not with `--events`, whose stderr is JSON lines.
+    let told_first: Vec<String> = project_notice
+        .into_iter()
+        .chain(reach::row(config.endpoint(), settings.show))
+        .collect();
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
     let work = cwd.work().cloned();
@@ -416,6 +428,12 @@ fn run(
         })
         .await
         .map_err(|error| limit.ended(error, |error| Failure::connect(error, &settings)))?;
+        if !args.events {
+            for row in &told_first {
+                // R4 reason: a courtesy line, as the loading line above is.
+                writeln!(printer.err, "{row}").ok();
+            }
+        }
         let id = engine.id().clone();
         let journal = state.join(SESSIONS);
         // One directory holds the journals, the facts a probe records and the images of a session; the run reads all

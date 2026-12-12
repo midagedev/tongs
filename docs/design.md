@@ -181,6 +181,41 @@ image joins, so a branch before it can go on.
   idempotent; and a blob no line names is removed and counted (`blobs_removed`, §3.1, §3.5); (2) a call on the path with no `tool` entry gets one, synced: `interrupted` if a `started` entry names it,
   else `not_run`; (3) a path that ends in a `user` or `tool` entry stays so, for `resume_run` (§6.1).
 
+**What a crash can lose.** Every kind the journal writes, with the durability the code gives it. `Synced`: on the disk
+when the append returns, and every earlier line with it. `Written`: handed to the operating system, on the disk at the
+next sync. `floor` is what the journal gives the kind whatever the caller asks (`floor` in `journal.rs`); `run asks` is
+what the run loop asks above the floor (`run/`); a kind whose floor is `Synced` has nothing to ask. A kind with no
+sync of its own is made durable by the next one, so a crash loses a suffix of the journal: the lines after the last
+sync, and at worst a torn last line, which repair cuts (`journal_repaired`). It never loses the record of an effect:
+`started` is synced before its call runs, and so is the `tool` entry that follows an effect.
+
+| kind | floor | run asks | durable when |
+|---|---|---|---|
+| `header` | Written | Synced, for a compaction's header; the session's first header is its creation: the file is written whole, synced and renamed into place, and the directory is synced | at once |
+| `user` | Written | Written | the next sync |
+| `assistant` | Written | Written | the `started` of its first effectful call, else the run's last sync |
+| `tool` | Written | Synced after an effect, Written for a call with none (`read`, `list`, `grep`, a refusal) | at once after an effect, else the next sync |
+| `command` | Synced | - | at once |
+| `cut` | Written | Written | the next sync |
+| `note` | Written | Written | the next sync |
+| `partial` | Written | Synced | at once |
+| `refused` | Written | Written | the next sync |
+| `empty` | Written | Written | the next sync |
+| `head` | Synced | - | at once |
+| `started` | Synced | - | at once, before its call runs |
+| `fact` | Written | Written (nothing appends one yet) | the next sync |
+| `policy` | Synced | - | at once |
+| `engine` | Synced | - | at once |
+| `inbox` | Synced | - | at once |
+
+The run's last sync comes however the run ends, so a text turn is one sync: its `user` and `assistant` lines are
+`Written` and a crash before the run's end loses both, and the session is as it was before the prompt. A session
+opened again owes one sync, which its first run's end pays. The reserved kinds `job`, `item` and `cache` are written
+by no build. `crates/tongs-core/tests/durability_table.rs` reads this table: its kinds are the journal's, each `floor`
+cell is what the journal does when `Written` is asked, and `run asks` never claims less than the floor. The
+`run asks` cells themselves are read from the call sites (`run/turn.rs`, `run/calls.rs`, `run/compact.rs`); the run test
+`tests/run_api/tools.rs` holds the syncs of a turn with effectful calls, one append at a time.
+
 ### 3.4 The projection and the wire profile
 
 A request for the active head sends the header fields and system text of the last `header` H on the path, then the
@@ -868,7 +903,7 @@ context note, a user message: tongs never sends a system message after the first
 text is chosen once when a session starts and kept in its header, so it never moves the prefix: the built-in text for
 a session with tools (`crates/tongs-cli/src/system/core.md`) or with none (`no_tools.md`), or what the setting `system`
 names (`default`, `none`, or the path of a file, read once, at most 16 KiB), and after it, when the work folder holds
-one, the project file under the heading `# Project instructions (from AGENTS.md)`. One module owns the texts, the
+one, the project file under the heading `# Project instructions (from AGENTS.md)` (`CLAUDE.md` where the folder has no `AGENTS.md`, under `from CLAUDE.md`: the heading names the file the header's text came from). One module owns the texts, the
 join and the reading (`system`), and `tongs config --system` prints the same function's result. A fact that is true only
 now is a `note` entry (§3.1), a user message written by the host before the message of the run that needs it, so what a
 request sent is what the journal holds and the prefix before it never moves. Whether a note is due is a function of the
@@ -1182,7 +1217,7 @@ no global state, reads no environment variable and takes every path from the hos
   | 76 | `protocol` | the server sent bytes that are not an OpenAI chat stream |
   | 77 | `no_permission` | the server refused the key |
   | 78 | `config` | a setting does not fit: state directory, key, model, config or project file, terminal, the engine a saved session last ran on |
-  | 79 | `incomplete` | `tongs run`: the answer is not whole (cut, empty, not a normal stop) or the run stopped at its own bound (`--max-turns`, the slip and repeat guards) |
+  | 79 | `incomplete` | `tongs run`: the answer is not whole (cut, empty, not a normal stop) or the run stopped at its own bound (`--max-turns`, the slip and repeat guards); `tongs doctor`: the tool question's answer was cut by its length limit, so the check could not judge it |
   | 80 | `refused` | `tongs run PROMPT`: the answer is whole, but a call was refused (it would have asked, a deny rule, plan mode) |
   | 81 | `timed_out` | `tongs run PROMPT`: `--timeout` ran out; the run and the tool it had running were stopped |
   | 129 | `hung_up` | SIGHUP: the chat or the run was cancelled first |

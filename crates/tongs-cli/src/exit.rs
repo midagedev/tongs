@@ -42,7 +42,8 @@ pub(crate) enum Exit {
     Quit,
     /// `tongs run`: the run ended, but its answer is not whole: cut by the length limit, empty, ended on something other
     /// than a normal stop, or stopped by one of the run's own limits (`--max-turns`, the slip and repeat guards). What
-    /// arrived is on stdout.
+    /// arrived is on stdout. `tongs doctor`: the tool question's answer was cut by its length limit, so the check could
+    /// not judge it.
     Incomplete,
     /// `tongs run PROMPT`: the answer is whole, but a call the model made was refused (it would have asked, and a run has
     /// no one to ask; a deny rule; plan mode), so the work the answer speaks of may not have been done.
@@ -192,7 +193,7 @@ impl Exit {
                 "chat or run: SIGQUIT; the run (and its tools) was cancelled, and a chat's terminal given back, first"
             }
             Self::Incomplete => {
-                "run: the answer is not whole (cut by the length limit, empty, not ended by the model's stop, or stopped by --max-turns or the repeat guard); what arrived is on stdout"
+                "run: the answer is not whole (cut by the length limit, empty, not ended by the model's stop, or stopped by --max-turns or the repeat guard); what arrived is on stdout. doctor: the tool question's answer was cut by its length limit, so the check could not judge it"
             }
             Self::Refused => {
                 "run PROMPT: the answer is whole, but a call was refused (it needed approval, a deny rule, or plan mode); the result says how many"

@@ -473,9 +473,12 @@ fn line(out: &mut String, key: &str, text: &str) {
 fn project_line(out: &mut String, folder: &Path) {
     let (path, state) = match Presence::look(folder) {
         Ok(presence) => {
-            let state = match &presence {
-                Presence::Found(_) => "found".to_owned(),
-                Presence::Absent { .. } => "absent".to_owned(),
+            let state = match (&presence, presence.unread()) {
+                (Presence::Found(_), Some(other)) => {
+                    format!("found ({} is also there and was not read)", other.file())
+                }
+                (Presence::Found(_), None) => "found".to_owned(),
+                (Presence::Absent { .. }, _) => "absent".to_owned(),
             };
             (presence.path().to_path_buf(), state)
         }

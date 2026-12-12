@@ -2443,6 +2443,95 @@ fn continue_reopens_the_session_used_last_and_only_a_new_session_reads_the_proje
     Ok(())
 }
 
+/// The screen's text as one line of words: a row the screen wrapped reads as the sentence it is.
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn the_first_screen_says_which_project_file_a_new_session_read_when_it_is_the_claude_md_or_both_are_there()
+-> Res<()> {
+    let dir = Tmp::new("claude-md")?;
+    let work = dir.0.join("work");
+    let (_runtime, server) = fake(vec![
+        Reply::text("First."),
+        Reply::text("Second."),
+        Reply::text("Third."),
+    ])?;
+    let new = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let claude_row = "the project file is CLAUDE.md, because this folder has no AGENTS.md";
+    let both_row = "the project file is AGENTS.md; the CLAUDE.md beside it was not read";
+
+    // A folder with only a CLAUDE.md: it is read, and the first screen says so by name.
+    fs::write(work.join("CLAUDE.md"), "Prefer spaces.\n")?;
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &new)?;
+    chat.expect("send")?;
+    chat.until("the CLAUDE.md named on the first screen", |text| {
+        flat(text).contains(claude_row)
+    })?;
+    let shown = flat(&chat.text());
+    assert!(
+        shown.contains("`@path`) is not followed"),
+        "and that a line that imports a file is not followed: {shown}"
+    );
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.turn_over()?;
+    // `/new` reads the folder again, and says again which file the new session's text came from: the AGENTS.md added
+    // since is read and the CLAUDE.md beside it is named as not read.
+    fs::write(work.join("AGENTS.md"), "Prefer tabs.\n")?;
+    chat.command("/new")?;
+    chat.until(
+        "the AGENTS.md read and the CLAUDE.md named as not read",
+        |text| flat(text).contains(both_row),
+    )?;
+    chat.keys(b"two\r")?;
+    chat.expect("Second.")?;
+    chat.turn_over()?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+
+    // An AGENTS.md alone is the plain case: nothing is said of it.
+    fs::remove_file(work.join("CLAUDE.md"))?;
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &new)?;
+    chat.expect("send")?;
+    chat.keys(b"three\r")?;
+    chat.expect("Third.")?;
+    chat.turn_over()?;
+    let shown = flat(&chat.text());
+    assert!(
+        !shown.contains("the project file is"),
+        "an AGENTS.md alone is said nothing of: {shown}"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+
+    let systems: Vec<Option<String>> = chat_requests(&server)
+        .iter()
+        .map(system_of)
+        .collect::<Res<_>>()?;
+    let with = |heading: &str, project: &str| {
+        Some(format!(
+            "{}\n\n# Project instructions (from {heading})\n\n{project}",
+            NO_TOOLS.trim_end_matches('\n')
+        ))
+    };
+    assert_eq!(
+        systems,
+        [
+            with("CLAUDE.md", "Prefer spaces.\n"),
+            with("AGENTS.md", "Prefer tabs.\n"),
+            with("AGENTS.md", "Prefer tabs.\n"),
+        ],
+        "the first session's text is the CLAUDE.md under a heading that names it, the next two are the AGENTS.md: the \
+         CLAUDE.md beside it is not in the text"
+    );
+    Ok(())
+}
+
 /// A body of a chat request carries `text` as one message, its line breaks as `\n`.
 fn asked_with(server: &FakeServer, text: &str) -> bool {
     let wanted = text.replace('\n', "\\n");
@@ -8162,8 +8251,12 @@ fn set_draws_a_show_choice_at_once_for_this_chat_alone_and_config_says_where_eac
     chat.expect_n("in this chat only", 2)?;
     chat.command("/config")?;
     // The listing's last choice, not its first: a listing is read whole, and a long work-folder path wraps rows.
-    chat.expect("show.eyes false (this chat)")?;
+    chat.expect("show.endpoint true (default)")?;
     let listed = chat.text();
+    assert!(
+        listed.contains("show.eyes false (this chat)"),
+        "what `/set` changed names this chat as the source: {listed}"
+    );
     assert!(
         listed.contains("show.speed off (this chat)"),
         "what `/set` changed names this chat as the source: {listed}"

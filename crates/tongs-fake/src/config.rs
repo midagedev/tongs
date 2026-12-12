@@ -211,6 +211,8 @@ pub(crate) struct Config {
     pub(crate) gate: Option<Gate>,
     /// The prompt rate `timings` reports, in tokens a second, for the dialects that carry rates; `None` reports 0.
     pub(crate) prompt_rate: Option<u64>,
+    /// The prompt rate the first chat request reports, in place of `prompt_rate`: a server that has just started.
+    pub(crate) start_up_rate: Option<u64>,
     /// The model name every answer carries, in place of the request's own: a server that serves another model than the
     /// one asked for.
     pub(crate) answers_as: Option<String>,
@@ -266,6 +268,7 @@ impl Config {
             declares: Declares::default(),
             gate: None,
             prompt_rate: None,
+            start_up_rate: None,
             answers_as: None,
         }
     }

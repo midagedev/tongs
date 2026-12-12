@@ -154,6 +154,8 @@ show.splash true
 show.splash_source -
 show.eyes true
 show.eyes_source -
+show.endpoint true
+show.endpoint_source -
 shell_env -
 effort -
 effort_source -
@@ -396,6 +398,8 @@ show.splash true
 show.splash_source -
 show.eyes true
 show.eyes_source -
+show.endpoint true
+show.endpoint_source -
 shell_env -
 effort -
 effort_source -
@@ -863,6 +867,28 @@ fn the_project_file_line_names_the_path_and_whether_the_file_is_there() {
     assert_eq!(
         project_line_of(dir.path()),
         format!("project_file {} found\n", path.display())
+    );
+}
+
+#[test]
+fn the_project_file_line_names_the_claude_md_a_session_would_read_and_the_one_it_would_leave() {
+    let dir = TempDir::new("config-project-claude");
+    let agents = dir.path().join("AGENTS.md");
+    let claude = dir.path().join("CLAUDE.md");
+    dir.write("CLAUDE.md", "rules");
+    assert_eq!(
+        project_line_of(dir.path()),
+        format!("project_file {} found\n", claude.display()),
+        "no AGENTS.md: the file a session reads is the CLAUDE.md, and the line names it"
+    );
+    dir.write("AGENTS.md", "rules");
+    assert_eq!(
+        project_line_of(dir.path()),
+        format!(
+            "project_file {} found (CLAUDE.md is also there and was not read)\n",
+            agents.display()
+        ),
+        "both: the AGENTS.md is read and the line names the file left unread"
     );
 }
 

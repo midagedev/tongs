@@ -13,8 +13,8 @@ use std::ffi::OsStr;
 
 use serde_json::Value;
 use tongs_fake::{
-    Answer, Caps, CountsMode, DeadPort, Declares, FakeServer, Profile, PropsRoute, Reply,
-    StatusCode, ToolCallReply,
+    Answer, Caps, CountsMode, DeadPort, Declares, FakeServer, Finish, Profile, PropsRoute, Reply,
+    ReuseModel, StatusCode, Tokens, ToolCallReply,
 };
 
 use common::{DEADLINE, Ran, Res, Tmp, tongs};
@@ -236,6 +236,352 @@ async fn a_model_that_writes_its_call_as_text_is_named_and_the_exit_says_tools_d
     assert_eq!(
         count, 4,
         "one question about tools, with one call asked for"
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+/// A thinking model's answer to the tool question when the limit cuts it: the call is named and its arguments are not
+/// begun (what a server sends of a call the limit fell inside), after reasoning that used the tokens.
+fn cut_call() -> Reply {
+    Reply::Answer(
+        Answer::tool_call(ToolCallReply::new("call_1", "get_weather", ""))
+            .with_reasoning("The user asks for the weather in Paris, so I should call get_weather with the city")
+            .with_finish(Finish::Length),
+    )
+}
+
+/// The text of a report with its line breaks and the indents after them read as single spaces.
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The same cut with no call begun at all: the model was still reasoning.
+fn cut_thought() -> Reply {
+    Reply::Answer(
+        Answer::text("")
+            .with_reasoning(
+                "The user asks for the weather in Paris, so I should call get_weather with",
+            )
+            .with_finish(Finish::Length),
+    )
+}
+
+#[tokio::test]
+async fn a_tool_answer_the_limit_cut_is_not_judged_and_the_report_claims_no_trouble_with_tools()
+-> Res<()> {
+    for (what, cut) in [
+        ("the call named and its arguments not begun", cut_call()),
+        ("reasoning and no call", cut_thought()),
+    ] {
+        let server = full(then(cut)).await?;
+        let ran = doctor(&server, &[]).await?;
+        assert_eq!(
+            ran.code,
+            Some(79),
+            "{what}: incomplete, not unavailable: {}",
+            ran.stderr
+        );
+        assert_eq!(ran.stderr, "", "{what}: the report is the explanation");
+        fits(&ran.stdout);
+        let shown = flat(&ran.stdout);
+        assert!(
+            shown.contains("– tools not checked: the answer was cut at 512 tokens, before it was done, so this check could not judge it"),
+            "{what}: {}",
+            ran.stdout
+        );
+        for word in [
+            "bad_tool_call",
+            "unknown_tool",
+            "bad_arguments",
+            "no_tool_call",
+            "✗ tools",
+        ] {
+            assert!(
+                !shown.contains(word),
+                "{what}: a cut answer is no {word}: {}",
+                ran.stdout
+            );
+        }
+        assert!(
+            shown.contains(
+                "- not know whether the model calls tools: its answer was cut at 512 tokens"
+            ),
+            "{what}: {}",
+            ran.stdout
+        );
+        let limits: Vec<bool> = server
+            .requests()
+            .iter()
+            .filter(|request| request.path == "/v1/chat/completions")
+            .map(|request| request.body.contains(r#""max_tokens":512"#))
+            .collect();
+        assert_eq!(
+            limits,
+            [false, false, false, true],
+            "{what}: only the tool question, the fourth request, asks for room to reason"
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_json_says_a_cut_answer_was_not_checked_and_why() -> Res<()> {
+    let server = full(then(cut_call())).await?;
+    let ran = doctor(&server, &["--json"]).await?;
+    assert_eq!(ran.code, Some(79), "stderr: {}", ran.stderr);
+    let object: Value = serde_json::from_str(&ran.stdout)?;
+    assert_eq!(object["checks"]["tools"]["status"], "not_checked");
+    assert_eq!(object["checks"]["tools"]["why"], "cut_by_limit");
+    assert_eq!(object["can_run_tools"], false);
+    server.shutdown().await?;
+    Ok(())
+}
+
+/// A plain answer the limit cut with the model still reasoning: no text.
+fn cut_thought_plain() -> Reply {
+    Reply::Answer(
+        Answer::text("")
+            .with_reasoning("Reading the paragraph about the lighthouse and")
+            .with_finish(Finish::Length),
+    )
+}
+
+#[tokio::test]
+async fn answers_the_limit_cut_before_any_text_still_show_a_rule_and_save_keeps_it() -> Res<()> {
+    let replies = vec![
+        cut_thought_plain(),
+        cut_thought_plain(),
+        Reply::text("Keeper."),
+        two_calls(),
+    ];
+    let server = full(replies).await?;
+    let state = Tmp::new()?;
+    let ran = doctor_in(&server.url(), &state, &["--save"], &[]).await?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    fits(&ran.stdout);
+    let shown = flat(&ran.stdout);
+    assert!(
+        shown.contains("✓ reuse live-append:4 ·")
+            && shown.contains("the answers were cut at 32 tokens, before any text"),
+        "the rule is read from the answers the server held, and the row says what they were: {}",
+        ran.stdout
+    );
+    assert!(
+        shown.contains("saved as this engine's facts, source probed: the reuse rule live-append:4 and the prompt rate"),
+        "--save keeps the rule: {}",
+        ran.stdout
+    );
+    let sent: Vec<String> = server
+        .requests()
+        .iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .map(|request| request.body.clone())
+        .collect();
+    assert_eq!(sent.len(), 4, "the extension is sent: {}", sent.len());
+    assert!(
+        sent.get(2).is_some_and(|body| body
+            .contains(r#""reasoning_content":"Reading the paragraph about the lighthouse and""#)),
+        "it carries the reasoning the server wrote, as a session's request would"
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+/// A hosted prompt cache: nothing under 100 tokens, then whole steps of 100, which is no rule a three-request run can
+/// read. The repeat reuses 200 of its 256 and the extension, with 282, has a floor above 200.
+async fn steps_of_a_hundred(replies: Vec<Reply>) -> Res<FakeServer> {
+    Ok(FakeServer::builder(Profile::Slot)
+        .props(PropsRoute::Sees)
+        .declares(declares(true))
+        .prompt_rate(909)
+        .reuse(ReuseModel::Granular {
+            min: Tokens::new(100),
+            step: Tokens::new(100),
+        })
+        .replies(replies)
+        .start()
+        .await?)
+}
+
+#[tokio::test]
+async fn counts_that_fit_no_rule_are_not_checked_after_cut_answers_and_failed_after_answers_with_text()
+-> Res<()> {
+    let server = steps_of_a_hundred(vec![
+        cut_thought_plain(),
+        cut_thought_plain(),
+        Reply::text("Keeper."),
+        two_calls(),
+    ])
+    .await?;
+    let ran = doctor(&server, &[]).await?;
+    assert_eq!(ran.code, Some(0), "tools still pass: {}", ran.stderr);
+    let shown = flat(&ran.stdout);
+    assert!(
+        shown.contains("– reuse not checked: the answers were cut at 32 tokens, before any text, and the counts fit no rule (the repeat reused "),
+        "the numbers are shown: {}",
+        ran.stdout
+    );
+    assert!(!shown.contains("no_rule_fits"), "{}", ran.stdout);
+    assert!(
+        shown.contains("the plain questions' answers were cut at 32 tokens before any text"),
+        "{}",
+        ran.stdout
+    );
+    server.shutdown().await?;
+    let said = || {
+        Reply::Answer(
+            Answer::text("A keeper tends a lighthouse.")
+                .with_reasoning("Reading the paragraph first."),
+        )
+    };
+    let server =
+        steps_of_a_hundred(vec![said(), said(), Reply::text("Keeper."), two_calls()]).await?;
+    let ran = doctor(&server, &[]).await?;
+    let shown = flat(&ran.stdout);
+    assert!(
+        shown.contains("✗ reuse no_rule_fits:"),
+        "the same counts after answers with text are the server's: {}",
+        ran.stdout
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+// RE-PIN(2026-12-12): the second case here was "reasoning and no text, ended by the model" (finish `stop`), which this
+// test pinned as an answer the extension sends back. Since `Answer::held_nothing` (25f5c81) a session keeps such an answer
+// off its path as an `empty` entry and asks again, so it never sends one back and the probe sends none
+// (`Skipped::HeldNothing`, the test below). What a session still replays is an answer the limit cut, so that is the case
+// now. FAIL-first, for the test below: with the `held_nothing` guard in `probe::text` off, the extension is sent for a
+// `stop` answer, the three scripted replies run out a request early, and doctor exits 75 where the test expects 0.
+#[tokio::test]
+async fn a_thinking_models_answer_goes_back_in_the_extension_as_a_session_sends_it() -> Res<()> {
+    let thoughts = "Reading the paragraph first.";
+    for (what, text) in [
+        ("reasoning and text", "A keeper tends a lighthouse."),
+        ("reasoning and no text, cut by the limit", ""),
+    ] {
+        let finish = if text.is_empty() {
+            Finish::Length
+        } else {
+            Finish::Natural
+        };
+        let said = || {
+            Reply::Answer(
+                Answer::text(text)
+                    .with_reasoning(thoughts)
+                    .with_finish(finish),
+            )
+        };
+        let server = full(vec![said(), said(), Reply::text("Keeper."), two_calls()]).await?;
+        let ran = doctor(&server, &[]).await?;
+        assert_eq!(ran.code, Some(0), "{what}: {}", ran.stderr);
+        let shown = flat(&ran.stdout);
+        assert!(
+            shown.contains("✓ reuse live-append:4"),
+            "{what}: the server holds the reasoning it wrote, and the extension sends it back: {}",
+            ran.stdout
+        );
+        let extension = server
+            .requests()
+            .iter()
+            .filter(|request| request.path == "/v1/chat/completions")
+            .nth(2)
+            .map(|request| request.body.clone())
+            .unwrap_or_default();
+        assert!(
+            extension.contains(&format!(r#""reasoning_content":"{thoughts}""#)),
+            "{what}: {extension}"
+        );
+        assert!(
+            !extension.contains("Ok."),
+            "{what}: nothing is made up: {extension}"
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plain_answer_the_model_ended_with_nothing_is_not_sent_back_as_a_session_asks_again()
+-> Res<()> {
+    for (what, reasoning) in [
+        ("no text and no reasoning", None),
+        (
+            "reasoning and no text",
+            Some("Reading the paragraph first."),
+        ),
+    ] {
+        let said = || {
+            let answer = Answer::text("").with_finish(Finish::Natural);
+            Reply::Answer(match reasoning {
+                Some(thoughts) => answer.with_reasoning(thoughts),
+                None => answer,
+            })
+        };
+        let server = full(vec![said(), said(), two_calls()]).await?;
+        let ran = doctor(&server, &[]).await?;
+        assert_eq!(ran.code, Some(0), "{what}: {}", ran.stderr);
+        fits(&ran.stdout);
+        let shown = flat(&ran.stdout);
+        assert!(
+            shown.contains("– reuse not checked: the plain question's answer held nothing"),
+            "{what}: {}",
+            ran.stdout
+        );
+        assert!(
+            shown.contains("✓ cached "),
+            "{what}: the repeat's counts still stand: {}",
+            ran.stdout
+        );
+        let sent: Vec<String> = server
+            .requests()
+            .iter()
+            .filter(|request| request.path == "/v1/chat/completions")
+            .map(|request| request.body.clone())
+            .collect();
+        assert_eq!(
+            sent.len(),
+            3,
+            "{what}: the plain question, its repeat and the tool question: no extension"
+        );
+        assert!(
+            !sent
+                .iter()
+                .any(|body| body.contains(r#""role":"assistant""#)),
+            "{what}: no request carries an answer a session would not send back"
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_has_just_started_is_not_saved_at_the_rate_of_its_first_request() -> Res<()> {
+    let server = FakeServer::builder(Profile::Slot)
+        .props(PropsRoute::Sees)
+        .declares(declares(true))
+        .prompt_rate(2613)
+        .start_up_rate(78)
+        .replies(then(two_calls()))
+        .start()
+        .await?;
+    let state = Tmp::new()?;
+    let ran = doctor_in(&server.url(), &state, &["--save"], &[]).await?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    fits(&ran.stdout);
+    let shown = flat(&ran.stdout);
+    assert!(
+        shown.contains("✓ speed 2613 tokens a second, reading ")
+            && shown.contains("(the first request read 78 a second"),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        shown.contains("the prompt rate 2613 tokens a second, in "),
+        "what --save wrote is the later read, not 78: {}",
+        ran.stdout
     );
     server.shutdown().await?;
     Ok(())

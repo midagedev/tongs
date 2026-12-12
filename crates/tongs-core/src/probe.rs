@@ -6,10 +6,19 @@
 //! 1. a plain question, long enough that the server reads well over [`RATE_FLOOR`] tokens of it: whether `usage` comes
 //!    back with `include_usage`, whether the server counts cached tokens or sends `timings`, and how fast it read the prompt;
 //! 2. the same request again: how much of the prompt the server reports it did not read again;
-//! 3. the first request, its answer and one follow-up: whether that reuse holds when a session extends its prompt, which
-//!    with the second request settles a `live-append` rule (the one rule three counts can show);
+//! 3. the same request, the answer its repeat got as a session sends it back, and one follow-up: whether that reuse holds
+//!    when a session extends its prompt, which with the second request settles a `live-append` rule (the one rule three
+//!    counts can show);
 //! 4. one tool offered and a weather question: whether a native call comes back with arguments that parse, and, when the
-//!    server declares parallel calls, whether two come back in one turn.
+//!    server declares parallel calls, whether two come back in one turn. Its prompt is one the server has not read, so
+//!    its read is a second prompt rate, which stands where the first request's was a server's start-up.
+//!
+//! A model that spends its tokens reasoning can reach a request's limit before it writes what the check reads: the tool
+//! answer that happens to is [`Skipped::CutByLimit`], neither a pass nor a failure. A plain answer the limit cut before
+//! any text goes back in the extension as it is, as a session would replay it; a rule that fits is read from it and the
+//! row says so ([`ReuseSeen::cut`]), and counts that fit none are [`Skipped::CutNoRule`], not a failure. A plain answer
+//! the model ended with nothing ([`Skipped::HeldNothing`]) is one a session keeps off its path and asks again, so no
+//! extension is sent with it.
 //!
 //! Every result is a [`Check`]: it passed with evidence, it failed for a named reason, the server declares nothing and no
 //! request settles it, or it was not tried because an earlier step failed. The whole run has a bound ([`BOUND`]); each
@@ -24,11 +33,11 @@ use std::time::Duration;
 
 use crate::clock::Clock;
 use crate::engine::Engine;
-use crate::engine::openai::{Completion as Sampled, OpenAi, OpenAiError, Reused};
+use crate::engine::openai::{Completion as Sampled, OpenAi, OpenAiError, Reused, convert};
 use crate::facts::{EngineFacts, Fact, PrefillRate, ReuseModel};
 use crate::run::Timer;
 use crate::units::{Millis, Tokens, UnixMillis};
-use crate::wire::{ChatRequest, WireError};
+use crate::wire::{ChatRequest, ReasoningRule, WireError};
 
 use cases::Cases;
 
@@ -49,6 +58,14 @@ pub const BOUND: Millis = Millis::new(60_000);
 // PIN(2026-12-12): design value [u], not measured here: the prompts are a few hundred tokens, which a server that is up
 // reads in well under this; the bound above caps the sum.
 const FIRST_BYTE: Duration = Duration::from_secs(20);
+
+/// How many times slower than a later read the first request's must be to be left out of the prompt rate.
+// PIN(2026-12-12): design value [u]. Measured, on three starts of one llama-server, the first request's read against the
+// tool question's read in the same run: 78 and 2613 tokens a second (33 times), 851 and 2509 (2.9), 854 and 2590 (3.0);
+// the same server run again read its first request at 3018. Two servers on one model file read their first requests at
+// 3497 and 3018 (1.2 times). Under 2.9 sets all three start-ups aside, and 2 leaves room for the noise between two reads
+// of one warm server, which was not measured.
+pub const STARTUP_FACTOR: u64 = 2;
 
 /// How many requests a run sends at most.
 pub const MOST_REQUESTS: u32 = 4;
@@ -75,7 +92,7 @@ pub enum Check<E> {
     NotChecked(Skipped),
 }
 
-/// Why a check was not tried.
+/// Why a check was not made: it was not tried, or the answer it got could not be judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skipped {
     /// The plain request, the first, failed, so nothing was asked after it.
@@ -84,6 +101,28 @@ pub enum Skipped {
     CountsNotReported,
     /// The run's bound was spent.
     Bound,
+    /// The answer the check reads ended at the length limit it was asked with, before it was done: a model that spends
+    /// its tokens reasoning writes no call and no text inside a small limit, so what it would have said is not known.
+    /// Neither a failure of the model nor a pass.
+    CutByLimit {
+        /// The answer tokens the request allowed.
+        allowed: Tokens,
+    },
+    /// The plain question's repeat was answered with nothing, the model ending its turn by itself with no text and no call
+    /// ([`crate::engine::Answer::held_nothing`]). A session keeps such an answer off its path and asks again, so it never sends one back,
+    /// and an extension that carried it would be a request no session makes: the repeat's counts stand, the extension is
+    /// not asked.
+    HeldNothing,
+    /// The plain answers the extension sent back were cut at the limit before any text (all reasoning, or nothing), and the
+    /// counts fit no reuse rule: a rule might have shown with an answer that had text, so this is no failure of the server.
+    CutNoRule {
+        /// The answer tokens the plain questions allowed.
+        allowed: Tokens,
+        /// The exact repeat's counts.
+        repeat: PromptCounts,
+        /// The extension's counts.
+        extended: PromptCounts,
+    },
 }
 
 impl Skipped {
@@ -94,6 +133,8 @@ impl Skipped {
             Self::PlainRequestFailed => "plain_request_failed",
             Self::CountsNotReported => "counts_not_reported",
             Self::Bound => "bound",
+            Self::HeldNothing => "held_nothing",
+            Self::CutByLimit { .. } | Self::CutNoRule { .. } => "cut_by_limit",
         }
     }
 }
@@ -107,6 +148,25 @@ impl fmt::Display for Skipped {
                 f.write_str("the server reports no counts, so a repeat would show nothing")
             }
             Self::Bound => write!(f, "the {} bound was spent", BOUND.words()),
+            Self::HeldNothing => f.write_str(
+                "the plain question's answer held nothing (the model ended its turn with no text and no call), which a session asks again instead of sending back, so there was no answer for an extension to carry",
+            ),
+            Self::CutByLimit { allowed } => write!(
+                f,
+                "the answer was cut at {allowed}, before it was done, so this check could not judge it"
+            ),
+            Self::CutNoRule {
+                allowed,
+                repeat,
+                extended,
+            } => write!(
+                f,
+                "the answers were cut at {allowed}, before any text, and the counts fit no rule (the repeat reused {} of {} and the extension {} of {}), which an answer with text might",
+                repeat.cached.get(),
+                repeat.prompt,
+                extended.cached.get(),
+                extended.prompt
+            ),
         }
     }
 }
@@ -294,6 +354,9 @@ pub struct SpeedSeen {
     pub rate: Tokens,
     /// The prompt tokens the server read for it: at least [`RATE_FLOOR`].
     pub computed: Tokens,
+    /// The first request's rate, when it was left out for reading under a [`STARTUP_FACTOR`]th of a later request's: a
+    /// server's first request after it starts reads slowly, and that is no rate to keep. `None` when it is the rate here.
+    pub startup: Option<Tokens>,
 }
 
 /// The reuse rule the counts show.
@@ -307,6 +370,9 @@ pub struct ReuseSeen {
     pub repeat: PromptCounts,
     /// The extension's counts.
     pub extended: PromptCounts,
+    /// The answer tokens the plain questions allowed, when the answer the extension sent back was cut by that limit before
+    /// any text: the rule was read from an answer that was reasoning alone. `None` for an answer that had text.
+    pub cut: Option<Tokens>,
 }
 
 /// How a server answered a request for two calls in one turn.
@@ -341,7 +407,8 @@ pub struct Findings {
     pub usage: Check<UsageSeen>,
     /// Whether the server counts what it served from its cache.
     pub cached: Check<CachedSeen>,
-    /// How fast it read the first prompt, by its own `timings`.
+    /// How fast it read a prompt, by its own `timings`: the first request's, or the tool question's where the first was a
+    /// start-up.
     pub speed: Check<SpeedSeen>,
     /// The reuse rule its counts show.
     pub reuse: Check<ReuseSeen>,
@@ -476,13 +543,19 @@ impl Ask<'_> {
 
 /// Asks the server its questions. Stage 0 is what `engine` declared when it attached; this is stage 1. The run's [`BOUND`]
 /// is counted from `started`, the mark the host took before it began to attach, so a server that held the connect for a
-/// while leaves the questions the rest of the minute, not a new one.
+/// while leaves the questions the rest of the minute, not a new one. `reasoning` is the rule a session of this engine sends
+/// an answer's reasoning back under, which the extension follows.
 ///
 /// # Cancel safety
 ///
 /// Cancel safe: dropped at an await, the request in flight is cancelled and nothing is kept.
-pub async fn run(engine: &OpenAi, seats: &Seats<'_>, started: UnixMillis) -> Findings {
-    let cases = Cases::new(engine.id().served_model.clone(), started.get());
+pub async fn run(
+    engine: &OpenAi,
+    seats: &Seats<'_>,
+    started: UnixMillis,
+    reasoning: ReasoningRule,
+) -> Findings {
+    let cases = Cases::new(engine.id().served_model.clone(), started.get(), reasoning);
     let mut ask = Ask {
         engine,
         seats,
@@ -531,7 +604,17 @@ async fn text(ask: &mut Ask<'_>, cases: &Cases, found: &mut Findings) -> Option<
     };
     // The repeat is where reuse shows, so it is the one whose counts the row reports.
     found.cached = judge::cached(&repeat);
-    let extension = cases.extension(&first.answer.text);
+    // A session keeps an answer that held nothing off its path (the model ended its turn, no text, no call) and asks
+    // again, so it never sends one back: there is no extension of the kind a session makes to ask for.
+    let replay = convert::answer(repeat.answer.clone());
+    if replay.held_nothing() {
+        found.reuse = Check::NotChecked(Skipped::HeldNothing);
+        return None;
+    }
+    // The server's slot holds the repeat's answer, so that is the one a session would send back, and it goes back as it is:
+    // a session replays an answer the limit cut, text or none, as it replays any other. The row says when it was one.
+    let cut = judge::cut_before_text(&repeat.answer).then_some(cases::PLAIN_ANSWER);
+    let extension = cases.extension(&replay);
     let extended = match ask.sample(Ok(extension.clone())).await {
         Asked::Answer(done) => done,
         Asked::Failed(failure) => {
@@ -553,6 +636,7 @@ async fn text(ask: &mut Ask<'_>, cases: &Cases, found: &mut Findings) -> Option<
         first_counts,
         repeat_counts,
         extended_counts,
+        cut,
     );
     None
 }
@@ -560,7 +644,12 @@ async fn text(ask: &mut Ask<'_>, cases: &Cases, found: &mut Findings) -> Option<
 /// The tool question, and what its answer shows.
 async fn tools(ask: &mut Ask<'_>, cases: &Cases, two: bool, found: &mut Findings) {
     found.tools = match ask.sample(cases.tool(two)).await {
-        Asked::Answer(done) => judge::tools(&done.answer, two),
+        Asked::Answer(done) => {
+            // The tool question's prompt is one the server has not read, and the first request's is the one a server that
+            // has just started reads slowly: the later read is the rate where the first was start-up.
+            found.speed = judge::speed_after(&found.speed, &done.report);
+            judge::tools(&done.answer, two, cases::TOOL_ANSWER)
+        }
         Asked::Failed(failure) => Check::Failed(failure),
         Asked::Bound => Check::NotChecked(Skipped::Bound),
     };

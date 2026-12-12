@@ -233,8 +233,9 @@ fn mail_rules(out: &mut String, command: Commands) {
 
 /// The project file's rules, from the constants the code runs on.
 fn project_file(out: &mut String, command: Commands) {
-    let (name, limit) = (project::NAME, project::LIMIT);
+    let (name, fallback, limit) = (project::NAME, project::FALLBACK, project::LIMIT);
     let heading = system::PROJECT_JOIN.trim();
+    let fallback_heading = system::CLAUDE_JOIN.trim();
     let (when, folder, then) = match command {
         Commands::Run => (
             "tongs run -p or tongs run PROMPT starts its session",
@@ -250,7 +251,7 @@ fn project_file(out: &mut String, command: Commands) {
     paragraph(
         out,
         &format!(
-            "project file: when {when}, tongs reads {name} from the root of the work folder ({folder}) and adds its text, as it is, to the system text after the chosen text and the heading `{heading}` (with `system` set to none it is the system text alone, as it is). {then} Only that one name is read: no CLAUDE.md, no parent folder's file, no file in your home folder. The name may be a link, which is read through. A link to nothing, a name that is not a file, a file over {limit} bytes, and one that is not UTF-8 are refused by name (exit 78) and never cut; no file is no refusal. --no-project-file does not look for it. `tongs config` prints a `project_file` line for the current directory."
+            "project file: when {when}, tongs reads {name} from the root of the work folder ({folder}) and adds its text, as it is, to the system text after the chosen text and the heading `{heading}` (with `system` set to none it is the system text alone, as it is). {then} Where the folder has no {name}, its {fallback} is read instead, under the heading `{fallback_heading}`; the first screen of a chat and the standard error of a run say which file was read when it is the {fallback}, and when both are there ({name} wins, and the {fallback} is named as not read). A line in a {fallback} that imports another file (`@path`) is not followed: the model gets the line and not the file. Only those two names are read: no other harness's file, no parent folder's file, no file in your home folder. The name may be a link, which is read through. A link to nothing, a name that is not a file, a file over {limit} bytes, and one that is not UTF-8 are refused by name (exit 78) and never cut; no file is no refusal. An {name} that is there and cannot be used is refused, and the {fallback} is not read in its place. --no-project-file does not look for it (for either name). `tongs config` prints a `project_file` line for the current directory."
         ),
     );
 }
@@ -623,7 +624,7 @@ pub(crate) fn doctor(version: &str) -> String {
     out.push('\n');
     paragraph(
         &mut out,
-        "what it asks: first nothing: the model list and what the server declares at /props (its name and build, its window, its slots, whether its template takes tools and parallel calls, whether it takes images); a key the server does not declare is `not declared`, never guessed. Then four small streamed requests, one after the other, each with a limit of its own and the whole run bound to one minute: a plain question (does the stream carry usage, does the server count cached tokens or send timings, how fast did it read the prompt); the same question again, and once more with its answer and a follow-up (how much of the prompt the server reports it did not read again, which gives the reuse rule); and one question with one tool offered (does a native call come back with arguments that parse; when the server declares parallel calls, two are asked for in that same request).",
+        "what it asks: first nothing: the model list and what the server declares at /props (its name and build, its window, its slots, whether its template takes tools and parallel calls, whether it takes images); a key the server does not declare is `not declared`, never guessed. Then four small streamed requests, one after the other, each with a limit of its own and the whole run bound to one minute: a plain question (does the stream carry usage, does the server count cached tokens or send timings, how fast did it read the prompt); the same question again, and once more with its answer and a follow-up (how much of the prompt the server reports it did not read again, which gives the reuse rule); and one question with one tool offered (does a native call come back with arguments that parse; when the server declares parallel calls, two are asked for in that same request). That question may write 512 tokens, room for a model that reasons first; an answer the limit still cut is not checked (cut_by_limit), never a failed call, and a plain answer cut before it said anything is sent back in the extension as a session would send it, the row says it was cut, and counts that then fit no rule are not checked, not failed. A plain answer the model ended with nothing is one a session asks again instead of sending back, so no extension is sent and the reuse check says so (held_nothing).",
     );
     paragraph(
         &mut out,
@@ -631,11 +632,11 @@ pub(crate) fn doctor(version: &str) -> String {
     );
     paragraph(
         &mut out,
-        "--save: without it nothing is written. With it, the reuse rule the counts showed (only live-append can be read from three counts; any other shape is shown with its numbers and no rule is made up) and the prompt rate of a prompt of at least 100 tokens are written as this engine's facts in the state directory, with the source probed, over the facts already stored there (a fact the run did not measure stays). Sessions on the engine read them as they read a `--reuse` fact: the reopen card's seconds, the tree's prices and the first-token limit come from the rate. A flag or an engine entry that says a fact wins over the stored one. The usage, the cached counts and the tool check are shown and not stored: no part of tongs reads them as facts.",
+        "--save: without it nothing is written. With it, the reuse rule the counts showed (only live-append can be read from three counts; any other shape is shown with its numbers and no rule is made up) and the prompt rate of a prompt of at least 100 tokens (the first request's, or the tool question's when the first read under half as fast: a server's first request after it starts reads slowly) are written as this engine's facts in the state directory, with the source probed, over the facts already stored there (a fact the run did not measure stays). Sessions on the engine read them as they read a `--reuse` fact: the reopen card's seconds, the tree's prices and the first-token limit come from the rate. A flag or an engine entry that says a fact wins over the stored one. The usage, the cached counts and the tool check are shown and not stored: no part of tongs reads them as facts.",
     );
     paragraph(
         &mut out,
-        "exit: 0 when the engine can run a tool session (a native call came back). Otherwise the exit of what stopped it: 75 (try_again) for a server that is loading, busy or cut, or when the run's bound was spent; 77 (no_permission) for a refused key; 69 (unavailable) for a server that is not there, that refuses the request with tools in it, or whose model writes a call as text or never calls; 76 (protocol) for bytes that are not an OpenAI chat stream; 73 (cant_create) for a fact file that cannot be read or written; 78 (config) and 64 (usage) as for every command.",
+        "exit: 0 when the engine can run a tool session (a native call came back). Otherwise the exit of what stopped it: 75 (try_again) for a server that is loading, busy or cut, or when the run's bound was spent; 77 (no_permission) for a refused key; 69 (unavailable) for a server that is not there, that refuses the request with tools in it, or whose model writes a call as text or never calls; 79 (incomplete) when the tool question's answer was cut by its length limit, so the call could not be judged; 76 (protocol) for bytes that are not an OpenAI chat stream; 73 (cant_create) for a fact file that cannot be read or written; 78 (config) and 64 (usage) as for every command.",
     );
     out.push_str("state directory: as for tongs run (tongs run --help); `tongs doctor --save` writes the engine's facts beside the journals.\n\n");
     config_file(&mut out);

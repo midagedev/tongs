@@ -1,26 +1,33 @@
-//! The project's instruction file: `AGENTS.md` in the work folder's root, read once when a new session starts and made
-//! part of that session's system text. Seven of the seven agent harnesses surveyed in `docs/features.md` read a file
-//! of the repository first; this is tongs's.
+//! The project's instruction file, read once when a new session starts and made part of that session's system text:
+//! `AGENTS.md` in the work folder's root, or, where the folder has none, its `CLAUDE.md`. Seven of the seven agent
+//! harnesses surveyed in `docs/features.md` read a file of the repository first; this is tongs's.
 //!
 //! The rules of version 1, which `--help` states from the constants here:
 //!
-//! - one name, [`NAME`]: no other file name (no `CLAUDE.md`), no walk up through the parent folders, no file in the
-//!   user's home folder;
+//! - two names, [`Name`]: `AGENTS.md`, and `CLAUDE.md` only when `AGENTS.md` is not there. When both are there `AGENTS.md`
+//!   is read and `CLAUDE.md` is not, and the person is told that. A `CLAUDE.md` that is read is read as plain text: a
+//!   line in it that imports another file (`@path`) is not followed, and the person is told that too. No other file
+//!   name (no `GEMINI.md`), no walk up through the parent folders, no file in the user's home folder;
+//! - an `AGENTS.md` that is there and cannot be used is refused: the folder's `CLAUDE.md` is not read in its place, so a
+//!   broken file is never answered with a different one;
 //! - the name may be a link: it is read through, and a link whose target is missing is refused by name, not read as no
-//!   file;
+//!   file. `AGENTS.md` and `CLAUDE.md` that are one file (one a link to the other) are one file, and nothing is said
+//!   to be unread;
 //! - a file longer than [`LIMIT`] bytes is refused by name, never cut, and so is one that is not UTF-8 text;
-//! - no file of that name is not an error: the session starts without it;
-//! - `--no-project-file` does not look for it;
+//! - no file of either name is not an error: the session starts without one;
+//! - `--no-project-file` looks for neither;
 //! - the header of a session is fixed for the session's life, so the file is read once, when the session is made; a
-//!   reopened session keeps the system text its journal holds. The type says so: [`Project`] is built only where a new
-//!   session is, and the reopening code has no place to put one;
+//!   reopened session keeps the system text its journal holds, whose heading names the file it came from
+//!   (`# Project instructions (from CLAUDE.md)`). The type says so: [`Project`] is built only where a new session is,
+//!   and the reopening code has no place to put one;
 //! - a script run never reads it (`tongs run --script` measures, so its request bytes do not depend on the folder it is
 //!   run from): `tongs run -p` and `tongs chat` do. The choice is carried by `RunSource` in `crate::args`, so no run
 //!   holds both a script file's `system` line and a project file's text.
 //!
 //! The file's text goes into the system text as it is, after the chosen text and the heading `crate::system` puts
 //! between them (with the setting `system = none`, the file is the system text alone, as it is): what reaches the wire is
-//! what the project wrote.
+//! what the project wrote. A session whose folder holds an `AGENTS.md` is made of the same bytes it was before
+//! `CLAUDE.md` was read at all.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -29,8 +36,30 @@ use std::path::{Path, PathBuf};
 use crate::args::ProjectFile;
 use crate::exit::Exit;
 
-/// The one file name the project file has.
+/// The file name the project file has first.
 pub(crate) const NAME: &str = "AGENTS.md";
+
+/// The file name read when [`NAME`] is not there.
+pub(crate) const FALLBACK: &str = "CLAUDE.md";
+
+/// Which of the two names a project file was read under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Name {
+    /// [`NAME`].
+    Agents,
+    /// [`FALLBACK`].
+    Claude,
+}
+
+impl Name {
+    /// The file's name.
+    pub(crate) const fn file(self) -> &'static str {
+        match self {
+            Self::Agents => NAME,
+            Self::Claude => FALLBACK,
+        }
+    }
+}
 
 /// The most bytes of the project file that are read; a longer file is refused.
 // PIN(2026-12-10): design value [d]. The text rides in the header of every request of the session. 32 KiB is about
@@ -47,13 +76,21 @@ pub(crate) enum Project {
     Looked(Presence),
 }
 
-/// What a folder's root holds under [`NAME`].
+/// What a folder's root holds under [`NAME`], and, where it holds none, under [`FALLBACK`].
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Presence {
-    /// No file of that name; `path` is where it would be.
+    /// No file of either name; `path` is where [`NAME`]'s would be.
     Absent { path: PathBuf },
     /// The file, read.
     Found(Instructions),
+}
+
+/// What one name holds in a folder.
+enum Named {
+    /// Nothing under that name; the path it would have.
+    Absent(PathBuf),
+    /// The file, read.
+    Read(Instructions),
 }
 
 impl Presence {
@@ -65,42 +102,84 @@ impl Presence {
         }
     }
 
-    /// What `folder`'s root holds under [`NAME`]. Blocking file IO, done before the runtime starts (R19).
+    /// The name of the file that was read but not used because the other one took its place: [`Name::Claude`] when the
+    /// folder holds both and they are two files. Nothing for a folder with one, for none, and for two names of one file.
+    pub(crate) const fn unread(&self) -> Option<Name> {
+        match self {
+            Self::Found(found) => found.unread,
+            Self::Absent { .. } => None,
+        }
+    }
+
+    /// What `folder`'s root holds under [`NAME`], else under [`FALLBACK`]. Blocking file IO, done before the runtime starts
+    /// (R19).
     ///
     /// # Errors
     ///
     /// [`Error`] for a name that is there and cannot be used: unreadable, not a file, a link to nothing, over [`LIMIT`] or
-    /// not UTF-8. A name that is not there is [`Presence::Absent`], not an error.
+    /// not UTF-8. [`NAME`]'s refusal ends the look: [`FALLBACK`] is not read in place of a file that is there. A name that
+    /// is not there is [`Presence::Absent`] when neither is, not an error.
     pub(crate) fn look(folder: &Path) -> Result<Self, Error> {
-        let path = folder.join(NAME);
-        // The name itself first, a link not followed: only a name that is not there is `Absent`.
-        let named = match fs::symlink_metadata(&path) {
-            Ok(named) => named,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self::Absent { path });
+        match look_named(folder, Name::Agents)? {
+            Named::Read(mut found) => {
+                found.unread = left_unread(folder, &found.path);
+                Ok(Self::Found(found))
             }
-            Err(error) => return Err(Error::Unreadable { path, error }),
-        };
-        // Then what it leads to, looked at before it is opened: opening a named pipe waits for a writer, and a name
-        // that is not a file is refused, not waited for.
-        match fs::metadata(&path) {
-            Ok(found) if found.is_file() => {}
-            Ok(_) => return Err(Error::NotAFile { path }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return if named.file_type().is_symlink() {
-                    Err(dangling(path))
-                } else {
-                    // Not a link, and gone since it was looked at: it is not there.
-                    Ok(Self::Absent { path })
-                };
-            }
-            Err(error) => return Err(Error::Unreadable { path, error }),
+            Named::Absent(path) => match look_named(folder, Name::Claude)? {
+                Named::Read(found) => Ok(Self::Found(found)),
+                Named::Absent(_) => Ok(Self::Absent { path }),
+            },
         }
-        let file = File::open(&path).map_err(|error| Error::Unreadable {
-            path: path.clone(),
-            error,
-        })?;
-        read(file, path).map(Self::Found)
+    }
+}
+
+/// What `folder`'s root holds under `name`: the file read, or nothing.
+fn look_named(folder: &Path, name: Name) -> Result<Named, Error> {
+    let path = folder.join(name.file());
+    // The name itself first, a link not followed: only a name that is not there is absent.
+    let named = match fs::symlink_metadata(&path) {
+        Ok(named) => named,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Named::Absent(path));
+        }
+        Err(error) => return Err(Error::Unreadable { path, error }),
+    };
+    // Then what it leads to, looked at before it is opened: opening a named pipe waits for a writer, and a name
+    // that is not a file is refused, not waited for.
+    match fs::metadata(&path) {
+        Ok(found) if found.is_file() => {}
+        Ok(_) => return Err(Error::NotAFile { path }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return if named.file_type().is_symlink() {
+                Err(dangling(path))
+            } else {
+                // Not a link, and gone since it was looked at: it is not there.
+                Ok(Named::Absent(path))
+            };
+        }
+        Err(error) => return Err(Error::Unreadable { path, error }),
+    }
+    let file = File::open(&path).map_err(|error| Error::Unreadable {
+        path: path.clone(),
+        error,
+    })?;
+    read(file, path, name).map(Named::Read)
+}
+
+/// [`Name::Claude`], when `folder` holds it beside the [`NAME`] file at `read` and it is a file of its own. Only the name
+/// is looked at, never the contents: the file is not read, so it is not refused either. A link either way that makes the
+/// two names one file is not a file left unread: its text was read.
+fn left_unread(folder: &Path, read: &Path) -> Option<Name> {
+    let other = folder.join(FALLBACK);
+    match fs::symlink_metadata(&other) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        // A name that cannot be looked at is not proved absent: what is said is that it was not read, which is true.
+        Err(_) => return Some(Name::Claude),
+    }
+    match (fs::canonicalize(read), fs::canonicalize(&other)) {
+        (Ok(read), Ok(other)) if read == other => None,
+        _ => Some(Name::Claude),
     }
 }
 
@@ -108,12 +187,16 @@ impl Presence {
 /// that holds one checks it again.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Instructions {
+    /// The name it was read under.
+    name: Name,
     path: PathBuf,
     text: String,
+    /// The other name, when the folder holds a file of it that was not read ([`Presence::unread`]).
+    unread: Option<Name>,
 }
 
 impl Project {
-    /// What `folder`'s root holds under [`NAME`], unless `policy` says not to look.
+    /// What `folder`'s root holds under [`NAME`], else [`FALLBACK`], unless `policy` says not to look.
     ///
     /// # Errors
     ///
@@ -130,6 +213,34 @@ impl Project {
         match self {
             Self::Looked(Presence::Found(found)) => Some(&found.path),
             Self::Looked(Presence::Absent { .. }) | Self::Skipped => None,
+        }
+    }
+
+    /// The name the file was read under, when one was found: the name of the heading the system text carries.
+    pub(crate) fn name(&self) -> Option<Name> {
+        match self {
+            Self::Looked(Presence::Found(found)) => Some(found.name),
+            Self::Looked(Presence::Absent { .. }) | Self::Skipped => None,
+        }
+    }
+
+    /// What the person is told of which file was read, where it is not the plain case of an `AGENTS.md` alone: the
+    /// `CLAUDE.md` that was read because there is no `AGENTS.md` (and that an `@path` line in it is not followed), or the
+    /// `CLAUDE.md` that was left unread because there is. A sentence for the chat's information rows and a run's standard
+    /// error; the model is told nothing of it, so no byte of a request depends on it.
+    pub(crate) fn notice(&self) -> Option<String> {
+        let Self::Looked(Presence::Found(found)) = self else {
+            return None;
+        };
+        match (found.name, found.unread) {
+            (Name::Claude, _) => Some(format!(
+                "the project file is {FALLBACK}, because this folder has no {NAME}: a line in it that imports another file (`@path`) is not followed, the model gets the line and not the file"
+            )),
+            (Name::Agents, Some(other)) => Some(format!(
+                "the project file is {NAME}; the {} beside it was not read",
+                other.file()
+            )),
+            (Name::Agents, None) => None,
         }
     }
 
@@ -153,9 +264,9 @@ fn dangling(path: PathBuf) -> Error {
     }
 }
 
-/// The text of the opened file at `path`, checked: a file still (the name was a file when [`Presence::look`] looked, and
-/// may have been replaced since), at most [`LIMIT`] bytes, UTF-8.
-fn read(file: File, path: PathBuf) -> Result<Instructions, Error> {
+/// The text of the opened file at `path`, read under `name` and checked: a file still (the name was a file when
+/// [`look_named`] looked, and may have been replaced since), at most [`LIMIT`] bytes, UTF-8.
+fn read(file: File, path: PathBuf, name: Name) -> Result<Instructions, Error> {
     // The handle's own metadata, so a name that changes meaning between the check and the read is not trusted.
     let is_file = file
         .metadata()
@@ -180,7 +291,12 @@ fn read(file: File, path: PathBuf) -> Result<Instructions, Error> {
         return Err(Error::TooLarge { path });
     }
     match String::from_utf8(bytes) {
-        Ok(text) => Ok(Instructions { path, text }),
+        Ok(text) => Ok(Instructions {
+            name,
+            path,
+            text,
+            unread: None,
+        }),
         Err(error) => Err(Error::NotUtf8 {
             path,
             valid_up_to: error.utf8_error().valid_up_to(),

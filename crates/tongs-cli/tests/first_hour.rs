@@ -76,6 +76,12 @@ impl Place {
         Ok(())
     }
 
+    /// Writes the folder's `CLAUDE.md`, `bytes`.
+    fn claude(&self, bytes: impl AsRef<[u8]>) -> Res<()> {
+        fs::write(self.work().join("CLAUDE.md"), bytes)?;
+        Ok(())
+    }
+
     /// `tongs run --script` of `hi` against `url`, in the work folder, with `more` flags. A script run never reads the
     /// project file, whatever the work folder holds.
     async fn script(&self, url: &str, more: &[&str]) -> Res<Ran> {
@@ -209,10 +215,14 @@ async fn no_file_is_the_built_in_text_alone_and_only_the_name_agents_md_in_the_f
         "nothing was added to the built-in text"
     );
 
-    // The names of the other harnesses, and a parent folder's AGENTS.md: none is read.
+    // The names of the other harnesses, and a parent folder's AGENTS.md and CLAUDE.md: none is read.
     // 2026-12-12: marker words no built-in text can hold ("not read" is inside "cannot read").
-    fs::write(place.work().join("CLAUDE.md"), "OTHER-HARNESS-FILE")?;
+    // RE-PIN(2026-12-12): the other harness's name here was `CLAUDE.md`. A folder with no AGENTS.md now has its CLAUDE.md
+    // read (the tests below), so the folder's file of that name leaves this list for the parent's, and `GEMINI.md`, a
+    // name still not read, stands in the folder. FAIL-first: the mutant that reads every `.md` name of the folder.
+    fs::write(place.work().join("GEMINI.md"), "OTHER-HARNESS-FILE")?;
     fs::write(place.tmp.path().join("AGENTS.md"), "PARENT-FOLDER-FILE")?;
+    fs::write(place.tmp.path().join("CLAUDE.md"), "PARENT-FOLDER-CLAUDE")?;
     let ran = place.prompt(&server.url(), "hi", None, &[]).await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     let asked: Vec<_> = server
@@ -225,9 +235,147 @@ async fn no_file_is_the_built_in_text_alone_and_only_the_name_agents_md_in_the_f
         asked
             .iter()
             .all(|request| !request.body.contains("OTHER-HARNESS-FILE")
-                && !request.body.contains("PARENT-FOLDER-FILE")),
+                && !request.body.contains("PARENT-FOLDER-FILE")
+                && !request.body.contains("PARENT-FOLDER-CLAUDE")),
         "no other name, no parent folder"
     );
+    server.shutdown().await?;
+    Ok(())
+}
+
+/// What goes between the chosen system text and the text of a `CLAUDE.md` read in place of an `AGENTS.md`.
+const CLAUDE_HEADING: &str = "\n\n# Project instructions (from CLAUDE.md)\n\n";
+
+#[tokio::test]
+async fn a_folder_with_only_a_claude_md_has_it_read_under_its_own_heading_and_the_run_says_which_file_it_read()
+-> Res<()> {
+    let server = FakeServer::start([Reply::text("ok"), Reply::text("ok")]).await?;
+    let place = Place::new()?;
+    let text = "Use spaces.\n@docs/more.md\n";
+    place.claude(text)?;
+    let ran = place.prompt(&server.url(), "hi", None, &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(
+        messages(&server)?,
+        [
+            pair("system", &format!("{}{CLAUDE_HEADING}{text}", built_in())),
+            pair("user", "hi")
+        ],
+        "the built-in text, a heading that names the CLAUDE.md, and its text as it is, the import line too"
+    );
+    assert_eq!(
+        ran.stderr
+            .lines()
+            .filter(|line| line.starts_with(
+                "the project file is CLAUDE.md, because this folder has no AGENTS.md: "
+            ))
+            .count(),
+        1,
+        "the standard error says once which file it read, by name: {}",
+        ran.stderr
+    );
+    assert!(
+        !ran.stdout.contains("the project file is"),
+        "the answer on standard output is the answer alone: {}",
+        ran.stdout
+    );
+    // `--no-project-file` reads neither, and says nothing of either.
+    let ran = place
+        .prompt(&server.url(), "hi", None, &["--no-project-file"])
+        .await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    let asked: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .collect();
+    let body: serde_json::Value = serde_json::from_str(&asked[1].body)?;
+    assert_eq!(
+        body["messages"][0]["content"].as_str(),
+        Some(built_in().as_str()),
+        "the built-in text alone"
+    );
+    assert!(
+        !ran.stderr.contains("the project file is"),
+        "a file not looked for is not named: {}",
+        ran.stderr
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn with_both_files_the_agents_md_is_the_text_and_the_run_names_the_claude_md_as_not_read()
+-> Res<()> {
+    let server = FakeServer::start([Reply::text("ok")]).await?;
+    let place = Place::new()?;
+    place.project("AGENTS-RULES\n")?;
+    place.claude("CLAUDE-RULES\n")?;
+    let ran = place.prompt(&server.url(), "hi", None, &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(
+        messages(&server)?,
+        [
+            pair("system", &system_with("AGENTS-RULES\n")),
+            pair("user", "hi")
+        ],
+        "the AGENTS.md under its own heading, as before; nothing of the CLAUDE.md"
+    );
+    assert!(
+        ran.stderr
+            .lines()
+            .any(|line| line
+                == "the project file is AGENTS.md; the CLAUDE.md beside it was not read"),
+        "the standard error names the file left unread: {}",
+        ran.stderr
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agents_md_alone_is_the_request_it_always_was_and_says_nothing() -> Res<()> {
+    let server = FakeServer::start([Reply::text("ok")]).await?;
+    let place = Place::new()?;
+    place.project("Use tabs.\n")?;
+    let ran = place.prompt(&server.url(), "hi", None, &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(
+        messages(&server)?,
+        [
+            pair(
+                "system",
+                &format!(
+                    "{}\n\n# Project instructions (from AGENTS.md)\n\nUse tabs.\n",
+                    NO_TOOLS.trim_end_matches('\n')
+                )
+            ),
+            pair("user", "hi")
+        ],
+        "the bytes a session in such a folder has always sent: the heading is the literal, not built from a name"
+    );
+    assert!(
+        !ran.stderr.contains("the project file is"),
+        "the plain case is not announced: {}",
+        ran.stderr
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agents_md_that_is_refused_is_not_answered_with_the_claude_md_beside_it() -> Res<()> {
+    let server = FakeServer::start([Reply::text("ok")]).await?;
+    let place = Place::new()?;
+    place.project(vec![b'a'; PROJECT_LIMIT + 1])?;
+    place.claude("CLAUDE-RULES\n")?;
+    let ran = place.prompt(&server.url(), "hi", None, &[]).await?;
+    let text = refusal(&ran, 78, "project_file_too_large");
+    assert!(
+        text.contains("AGENTS.md") && !text.contains("CLAUDE.md"),
+        "the refusal names the AGENTS.md: {text}"
+    );
+    assert!(untouched(&server), "no request went out");
     server.shutdown().await?;
     Ok(())
 }

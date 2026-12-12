@@ -1,13 +1,16 @@
 //! The judgments on counts and answers, without a server: each closed case of each check.
 
-use super::cases::Cases;
+use super::cases::{Cases, PLAIN_ANSWER, TOOL_ANSWER};
 use super::judge;
-use super::{Check, CountSource, Failure, Parallel, PromptCounts, RATE_FLOOR};
-use crate::engine::ModelName;
+use super::{
+    Check, CountSource, Failure, Parallel, PromptCounts, RATE_FLOOR, STARTUP_FACTOR, Skipped,
+};
 use crate::engine::openai::{
     Answer, Call, Completion, Report, Reused, Timed, TimingsReport, Tokens as Wire,
 };
+use crate::engine::{Answer as Replayed, ModelName};
 use crate::units::Tokens;
+use crate::wire::{ReasoningRule, WireMessage};
 
 fn wire(count: u64) -> Wire {
     Wire::new(count)
@@ -53,6 +56,65 @@ fn a_rate_counts_only_over_a_prompt_the_server_read_and_only_when_it_gave_one() 
         panic!("a prompt of exactly the floor counts");
     };
     assert_eq!((seen.rate, seen.computed), (Tokens::new(900), RATE_FLOOR));
+}
+
+#[test]
+fn a_first_read_far_under_a_later_one_is_the_start_up_and_is_left_out_of_the_rate() {
+    let read = |tokens: u64, rate: u64| judge::speed(&timings(Some(tokens), Some(rate)));
+    // The server that had just started: 251 tokens at 78 a second, then the tool question's 209 at 2613.
+    let Check::Passed(seen) = judge::speed_after(&read(251, 78), &timings(Some(209), Some(2613)))
+    else {
+        panic!("two reads over the floor");
+    };
+    assert_eq!(
+        (seen.rate, seen.computed, seen.startup),
+        (Tokens::new(2613), Tokens::new(209), Some(Tokens::new(78))),
+        "the later read is the rate, and the first is kept beside it"
+    );
+    // Two reads of one warm server are within the factor: the first stays, nothing is left out.
+    let warm = read(251, 3018);
+    assert_eq!(
+        judge::speed_after(&warm, &timings(Some(209), Some(2613))),
+        warm,
+        "a later read that is slower changes nothing"
+    );
+    let first = 900;
+    assert_eq!(
+        judge::speed_after(
+            &read(251, first),
+            &timings(Some(209), Some(first * STARTUP_FACTOR))
+        ),
+        read(251, first),
+        "exactly the factor is not under it"
+    );
+    assert!(
+        matches!(
+            judge::speed_after(
+                &read(251, first),
+                &timings(Some(209), Some(first * STARTUP_FACTOR + 1))
+            ),
+            Check::Passed(seen) if seen.startup == Some(Tokens::new(first))
+        ),
+        "one tick over the factor is a start-up"
+    );
+    // A later request that is no rate (under the floor, no timings), or a first that is none, leaves the first alone.
+    for (what, later) in [
+        ("under the floor", timings(Some(99), Some(9000))),
+        ("no prompt rate", timings(Some(209), None)),
+        ("no timings", Report::default()),
+    ] {
+        assert_eq!(
+            judge::speed_after(&read(251, 78), &later),
+            read(251, 78),
+            "{what}"
+        );
+    }
+    let none = judge::speed(&Report::default());
+    assert_eq!(
+        judge::speed_after(&none, &timings(Some(209), Some(2613))),
+        none,
+        "a first read that was no rate is not made one here"
+    );
 }
 
 #[test]
@@ -140,12 +202,16 @@ fn answer(text: &str, calls: Vec<Call>) -> Answer {
 #[test]
 fn a_call_passes_only_as_the_offered_tool_with_arguments_that_parse_and_hold_a_city() {
     let good = call("get_weather", r#"{"city":"Paris"}"#);
-    let Check::Passed(seen) = judge::tools(&answer("", vec![good.clone()]), false) else {
+    let Check::Passed(seen) = judge::tools(&answer("", vec![good.clone()]), false, TOOL_ANSWER)
+    else {
         panic!("one good call");
     };
     assert_eq!((seen.calls, seen.parallel), (1, Parallel::NotAsked));
-    let Check::Passed(seen) = judge::tools(&answer("", vec![good.clone(), good.clone()]), true)
-    else {
+    let Check::Passed(seen) = judge::tools(
+        &answer("", vec![good.clone(), good.clone()]),
+        true,
+        TOOL_ANSWER,
+    ) else {
         panic!("two good calls");
     };
     assert_eq!(seen.parallel, Parallel::Seen { calls: 2 });
@@ -167,7 +233,7 @@ fn a_call_passes_only_as_the_offered_tool_with_arguments_that_parse_and_hold_a_c
     ] {
         assert!(
             matches!(
-                judge::tools(&answer("", calls), false),
+                judge::tools(&answer("", calls), false, TOOL_ANSWER),
                 Check::Failed(Failure::BadCall { .. })
             ),
             "{what}"
@@ -176,12 +242,13 @@ fn a_call_passes_only_as_the_offered_tool_with_arguments_that_parse_and_hold_a_c
     assert_eq!(
         judge::tools(
             &answer("I will call get_weather for Paris.", Vec::new()),
-            false
+            false,
+            TOOL_ANSWER
         ),
         Check::Failed(Failure::CallAsText)
     );
     assert_eq!(
-        judge::tools(&answer("Sunny.", Vec::new()), false),
+        judge::tools(&answer("Sunny.", Vec::new()), false, TOOL_ANSWER),
         Check::Failed(Failure::NoCall)
     );
 }
@@ -195,10 +262,10 @@ fn counts(prompt: u64, cached: u64) -> PromptCounts {
 
 #[test]
 fn the_reuse_rule_is_the_slack_the_repeat_re_read_and_only_when_the_extension_kept_up() {
-    let cases = Cases::new(ModelName::new("m"), 1);
-    let (base, extension) = (cases.base(), cases.extension("A keeper."));
+    let cases = Cases::new(ModelName::new("m"), 1, ReasoningRule::Send);
+    let (base, extension) = (cases.base(), cases.extension(&replayed("A keeper.", "")));
     let derive = |repeat: PromptCounts, extended: PromptCounts| {
-        judge::reuse(&base, &extension, counts(250, 0), repeat, extended)
+        judge::reuse(&base, &extension, counts(250, 0), repeat, extended, None)
     };
     // The repeat re-read 4 of 250; the extension of 270 kept the whole 250-token base: live-append:4 holds.
     let Check::Passed(seen) = derive(counts(250, 246), counts(270, 250)) else {
@@ -227,9 +294,68 @@ fn the_reuse_rule_is_the_slack_the_repeat_re_read_and_only_when_the_extension_ke
     );
 }
 
+/// The answer a session's journal would hold for these words.
+fn replayed(text: &str, reasoning: &str) -> Replayed {
+    Replayed {
+        text: text.to_owned(),
+        reasoning: reasoning.to_owned(),
+        ..Replayed::default()
+    }
+}
+
+#[test]
+fn counts_after_answers_the_limit_cut_show_a_rule_with_the_cut_said_and_are_never_a_failure_without_one()
+ {
+    let cases = Cases::new(ModelName::new("m"), 1, ReasoningRule::Send);
+    let (base, extension) = (
+        cases.base(),
+        cases.extension(&replayed("", "Thinking about")),
+    );
+    let cut = Some(PLAIN_ANSWER);
+    let derive = |repeat: PromptCounts, extended: PromptCounts, cut: Option<Tokens>| {
+        judge::reuse(&base, &extension, counts(250, 0), repeat, extended, cut)
+    };
+    // The extension kept the whole base and the reasoning the server held: the rule shows, and the row can say what the
+    // answers were.
+    let Check::Passed(seen) = derive(counts(250, 246), counts(270, 270), cut) else {
+        panic!("a repeat that re-reads 4 and an extension that kept it all");
+    };
+    assert_eq!(
+        (seen.model.to_string(), seen.cut),
+        ("live-append:4".to_owned(), cut)
+    );
+    // Counts that fit no rule: not the server's failure when the answers were reasoning alone, and the numbers stay.
+    assert_eq!(
+        derive(counts(250, 246), counts(270, 125), cut),
+        Check::NotChecked(Skipped::CutNoRule {
+            allowed: PLAIN_ANSWER,
+            repeat: counts(250, 246),
+            extended: counts(270, 125),
+        })
+    );
+    assert!(
+        matches!(
+            derive(counts(250, 246), counts(270, 125), None),
+            Check::Failed(Failure::NoRule { .. })
+        ),
+        "the same counts after answers that had text are a failure"
+    );
+    // What the cut cannot explain stays a failure: it never touches the repeat.
+    assert_eq!(
+        derive(counts(250, 0), counts(270, 0), cut),
+        Check::Failed(Failure::NoReuse {
+            prompt: Tokens::new(250)
+        })
+    );
+    assert!(matches!(
+        derive(counts(250, 250), counts(270, 250), cut),
+        Check::Failed(Failure::NoRule { .. })
+    ));
+}
+
 #[test]
 fn every_request_is_built_and_the_tool_question_carries_its_tool() {
-    let cases = Cases::new(ModelName::new("m"), 7);
+    let cases = Cases::new(ModelName::new("m"), 7, ReasoningRule::Send);
     assert!(
         cases.tool(false).is_ok() && cases.tool(true).is_ok(),
         "the tool's JSON is an array"
@@ -239,10 +365,9 @@ fn every_request_is_built_and_the_tool_question_carries_its_tool() {
         base.contains("Check 7.") && base.contains(r#""model":"m""#),
         "{base}"
     );
-    let extension = String::from_utf8(cases.extension("  ").body()).expect("UTF-8");
     assert!(
-        extension.contains(r#""content":"Ok.""#),
-        "an empty answer is sent back as one word: {extension}"
+        base.contains(&format!(r#""max_tokens":{}"#, PLAIN_ANSWER.get())),
+        "the plain question's limit is the one the judgment names: {base}"
     );
     let tool = cases.tool(true).expect("built");
     let body = String::from_utf8(tool.body()).expect("UTF-8");
@@ -251,4 +376,217 @@ fn every_request_is_built_and_the_tool_question_carries_its_tool() {
         "{body}"
     );
     assert!(body.contains("Paris and in Rome"), "{body}");
+    assert!(
+        body.contains(&format!(r#""max_tokens":{}"#, TOOL_ANSWER.get())),
+        "the tool question's limit is the one the judgment names: {body}"
+    );
+}
+
+// RE-PIN(2026-12-12): this test pinned `"content":"Ok."` for an answer with no text, a word the probe made up to send in
+// place of it. A session sends such an answer back as it is (`WireMessage::assistant` of the journaled answer, under the
+// header's reasoning rule: `run/requests.rs` reads the same call), and a server that kept the answer's tokens holds a
+// sequence the made-up word does not match, so the three counts read as no rule on a server whose sessions all met.
+// FAIL-first: with the word back in `Cases::extension` this test and the doctor tests of a reasoning answer are red.
+#[test]
+fn the_extension_sends_the_answer_back_as_a_session_would_and_adds_nothing() {
+    let reasoning = "The user wants one sentence about the lighthouse.";
+    let thought = replayed("", reasoning);
+    for (rule, kept) in [(ReasoningRule::Send, true), (ReasoningRule::Drop, false)] {
+        let cases = Cases::new(ModelName::new("m"), 7, rule);
+        let request = cases.extension(&thought);
+        let body = String::from_utf8(request.body()).expect("UTF-8");
+        let session = String::from_utf8(WireMessage::assistant(&thought, rule).as_bytes().to_vec())
+            .expect("UTF-8");
+        assert!(
+            body.contains(&session),
+            "the message is the bytes a session's request carries under {rule:?}: {session} in {body}"
+        );
+        assert_eq!(
+            body.contains(r#""reasoning_content""#),
+            kept,
+            "reasoning goes back under send only: {body}"
+        );
+        assert!(
+            body.contains(r#"{"role":"assistant","content":""#) && !body.contains("Ok."),
+            "an answer with no text goes back with none: {body}"
+        );
+        assert_eq!(
+            request.messages().len(),
+            4,
+            "system, question, answer, follow-up"
+        );
+    }
+    let said = replayed("A keeper tends a lighthouse.", "Reading it first.");
+    let cases = Cases::new(ModelName::new("m"), 7, ReasoningRule::Send);
+    let body = String::from_utf8(cases.extension(&said).body()).expect("UTF-8");
+    assert!(
+        body.contains(
+            r#""content":"A keeper tends a lighthouse.","reasoning_content":"Reading it first.""#
+        ),
+        "text then reasoning, as the wire writes an assistant message: {body}"
+    );
+}
+
+fn cut(mut answer: Answer) -> Answer {
+    answer.finish = Some("length".to_owned());
+    answer
+}
+
+#[test]
+fn an_answer_the_limit_cut_is_not_judged_and_never_read_as_the_models_failure() {
+    let allowed = TOOL_ANSWER;
+    let unjudged = Check::NotChecked(Skipped::CutByLimit { allowed });
+    let weather = |arguments: &str| call("get_weather", arguments);
+    let mut thinking = answer("", Vec::new());
+    thinking.reasoning = "The user asks for the weather in Paris, so".to_owned();
+    for (what, cut_answer) in [
+        ("reasoning and no call", thinking),
+        ("no call, no text", answer("", Vec::new())),
+        (
+            "text that names the tool, cut",
+            answer("I will call get_weather for", Vec::new()),
+        ),
+        (
+            "the call named, its arguments not begun",
+            answer("", vec![weather("")]),
+        ),
+        (
+            "the arguments cut half way",
+            answer("", vec![weather(r#"{"city":"Pa"#)]),
+        ),
+    ] {
+        assert_eq!(
+            judge::tools(&cut(cut_answer.clone()), false, allowed),
+            unjudged,
+            "{what}"
+        );
+        assert!(
+            matches!(
+                judge::tools(&cut_answer, false, allowed),
+                Check::Failed(Failure::NoCall | Failure::CallAsText | Failure::BadCall { .. })
+            ),
+            "{what}: the same words from a model that stopped by itself are its failure"
+        );
+    }
+    // What the cut did not touch still counts.
+    let whole = weather(r#"{"city":"Paris"}"#);
+    assert!(
+        matches!(
+            judge::tools(&cut(answer("", vec![whole.clone()])), false, allowed),
+            Check::Passed(seen) if seen.calls == 1
+        ),
+        "a whole call under the limit is a call"
+    );
+    assert_eq!(
+        judge::tools(&cut(answer("", vec![whole.clone()])), true, allowed),
+        unjudged,
+        "two were asked for and one came before the cut: whether a second would have is not known"
+    );
+    assert!(
+        matches!(
+            judge::tools(&cut(answer("", vec![whole.clone(), whole])), true, allowed),
+            Check::Passed(seen) if seen.parallel == Parallel::Seen { calls: 2 }
+        ),
+        "two whole calls are two"
+    );
+    assert!(
+        matches!(
+            judge::tools(
+                &cut(answer("", vec![weather("[]"), weather("")])),
+                true,
+                allowed
+            ),
+            Check::Failed(Failure::BadCall { .. })
+        ),
+        "a call that is bad before the last is the model's, cut or not"
+    );
+    let Check::NotChecked(skipped) = unjudged else {
+        panic!("built as not checked");
+    };
+    assert_eq!(skipped.name(), "cut_by_limit");
+    assert!(
+        skipped.to_string().contains(&allowed.to_string()),
+        "the reason says how many tokens were allowed: {skipped}"
+    );
+}
+
+#[test]
+fn a_plain_answer_counts_as_cut_before_text_only_when_the_limit_ended_it_with_none() {
+    let mut reasoning_only = answer("", Vec::new());
+    reasoning_only.reasoning = "Thinking about the lighthouse".to_owned();
+    assert!(judge::cut_before_text(&cut(reasoning_only.clone())));
+    assert!(judge::cut_before_text(&cut(answer("  \n", Vec::new()))));
+    assert!(
+        !judge::cut_before_text(&cut(answer("A keeper tends a", Vec::new()))),
+        "a sentence cut short is still an answer a session sends back as it is"
+    );
+    assert!(
+        !judge::cut_before_text(&reasoning_only),
+        "an answer with no finish reason was not cut: a session sends it back as it is"
+    );
+}
+
+/// The answer the repeat was given, as the engine's answer a session would journal.
+fn finished(text: &str, reasoning: &str, calls: Vec<Call>, finish: Option<&str>) -> Replayed {
+    let mut said = answer(text, calls);
+    said.reasoning = reasoning.to_owned();
+    said.finish = finish.map(str::to_owned);
+    super::convert::answer(said)
+}
+
+#[test]
+fn only_an_answer_the_model_ended_with_nothing_is_one_a_session_keeps_off_its_path() {
+    let whole = call("get_weather", r#"{"city":"Paris"}"#);
+    // (what it is, the answer, whether a session keeps it off its path and the probe sends no extension)
+    let cases = [
+        (
+            "stop, no text, no call",
+            finished("", "", vec![], Some("stop")),
+            true,
+        ),
+        (
+            "stop, blank text",
+            finished(" \n", "", vec![], Some("stop")),
+            true,
+        ),
+        (
+            "stop, reasoning only: reasoning is no answer",
+            finished("", "Reading it first.", vec![], Some("stop")),
+            true,
+        ),
+        (
+            "cut by the limit, reasoning only: a session replays it",
+            finished("", "Reading it", vec![], Some("length")),
+            false,
+        ),
+        (
+            "no finish reason, no text: a session replays it",
+            finished("", "", vec![], None),
+            false,
+        ),
+        (
+            "stop with text",
+            finished("A keeper tends a lighthouse.", "", vec![], Some("stop")),
+            false,
+        ),
+        (
+            "a call, whatever its finish",
+            finished("", "", vec![whole], Some("stop")),
+            false,
+        ),
+    ];
+    for (what, replay, held) in cases {
+        assert_eq!(replay.held_nothing(), held, "{what}");
+    }
+}
+
+#[test]
+fn a_skipped_extension_names_itself_and_says_why() {
+    let skipped = Skipped::HeldNothing;
+    assert_eq!(skipped.name(), "held_nothing");
+    let said = skipped.to_string();
+    assert!(
+        said.contains("held nothing") && said.contains("asks again"),
+        "the reason says what the model did and what a session does instead: {said}"
+    );
 }

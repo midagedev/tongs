@@ -400,7 +400,11 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         (Ok(base), Ok(project)) => (base, project),
         (Err(says), _) | (Ok(_), Err(says)) => return Err(Refusal::of(&says)),
     };
-    let (session, replay, _) = Start::New(Parts::new(base, project), saved.work.clone())
+    // Which file the new session's text came from is said as the first screen of a chat says it: the file may have
+    // changed since the chat began.
+    let parts = Parts::new(base, project);
+    let notice = parts.project_notice();
+    let (session, mut replay, _) = Start::New(parts, saved.work.clone())
         .begin(
             &saved.harness,
             &saved.servers,
@@ -411,6 +415,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         )
         .await
         .map_err(|failure| Refusal::of(&failure))?;
+    replay.inform(notice);
     // A new session in a chat that reads an inbox starts at the file's end: what was written before it opened was for the
     // sessions that were open then.
     mail.attach(&session, ReadFrom::End)

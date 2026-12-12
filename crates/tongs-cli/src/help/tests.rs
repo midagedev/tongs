@@ -464,10 +464,18 @@ fn both_helps_state_the_project_file_rules_with_the_name_and_limit_the_code_runs
         for rule in [
             "tongs reads AGENTS.md from the root of the work folder",
             "adds its text, as it is, to the system text after the chosen text and the heading `# Project instructions (from AGENTS.md)`",
-            "Only that one name is read: no CLAUDE.md, no parent folder's file, no file in your home folder",
+            // RE-PIN(2026-12-12): the rule said "Only that one name is read: no CLAUDE.md, no parent folder's file, ...". A
+            // folder with no AGENTS.md now has its CLAUDE.md read (a folder that kept its instructions in a CLAUDE.md had
+            // them left out of the session without a word); the rest of the rule holds. The derivation is the two names
+            // `project::Name` lists; FAIL-first is the mutant that reads one name only.
+            "Where the folder has no AGENTS.md, its CLAUDE.md is read instead, under the heading `# Project instructions (from CLAUDE.md)`",
+            "say which file was read when it is the CLAUDE.md, and when both are there (AGENTS.md wins, and the CLAUDE.md is named as not read)",
+            "A line in a CLAUDE.md that imports another file (`@path`) is not followed: the model gets the line and not the file",
+            "Only those two names are read: no other harness's file, no parent folder's file, no file in your home folder",
+            "An AGENTS.md that is there and cannot be used is refused, and the CLAUDE.md is not read in its place",
             "The name may be a link, which is read through. A link to nothing, a name that is not a file, a file over 32768 bytes, and one that is not UTF-8 are refused by name (exit 78) and never cut",
             "no file is no refusal",
-            "--no-project-file does not look for it",
+            "--no-project-file does not look for it (for either name)",
             "`tongs config` prints a `project_file` line",
         ] {
             assert!(

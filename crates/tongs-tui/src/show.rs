@@ -275,6 +275,8 @@ choices! {
         "true (the default) or false: the drawing that opens a chat; false opens it with the one-row header";
     Eyes: "eyes", Row,
         "true (the default) or false: Gleed's eyes at the left of the status rule; false draws the rule as a narrow terminal has it, the words from its first cell";
+    Endpoint: "endpoint", Row,
+        "true (the default) or false: the line, once at the start and after a move to another engine, that says the engine is not on this machine and gets the whole conversation and every file the model reads; never said for an engine on this machine";
 }
 
 impl ShowKey {

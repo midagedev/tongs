@@ -26,6 +26,8 @@ cd "$root"
 # The workspace version: the first `version = "..."` of the file, which is [workspace.package]'s.
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
 [ -n "$version" ] || { echo "package: no version in Cargo.toml" >&2; exit 65; }
+# 0.0.0 is the version of a tree that has never been released: the archive's binary would print `tongs 0.0.0`.
+[ "$version" != "0.0.0" ] || { echo "package: Cargo.toml says 0.0.0, the version of an unreleased tree: set the version this release carries" >&2; exit 65; }
 if [ -n "${TONGS_EXPECT_VERSION:-}" ] && [ "$TONGS_EXPECT_VERSION" != "$version" ]; then
     echo "package: wanted version $TONGS_EXPECT_VERSION, Cargo.toml says $version" >&2
     exit 65

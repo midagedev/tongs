@@ -147,6 +147,13 @@ impl FakeBuilder {
         self
     }
 
+    /// Has the first chat request report `tokens_per_second` as its prompt rate, and every later one the rate
+    /// [`prompt_rate`](Self::prompt_rate) set: a server that has just started reads its first prompt slowly.
+    pub fn start_up_rate(mut self, tokens_per_second: u64) -> Self {
+        self.config.start_up_rate = Some(tokens_per_second);
+        self
+    }
+
     /// Has every answer carry `model` as its `model`, whatever the request asked for: a server that serves another model
     /// than the one named, as a router or a silent swap does.
     pub fn answers_as(mut self, model: impl Into<String>) -> Self {
@@ -580,7 +587,12 @@ fn chat(
         counts: config.counts,
         dialect,
         spoken: config.spoken,
-        prompt_rate: config.prompt_rate,
+        // `replies` holds what has not been answered: one fewer than were scripted, now, is the first chat request.
+        prompt_rate: if state.replies.len() + 1 == state.scripted {
+            config.start_up_rate.or(config.prompt_rate)
+        } else {
+            config.prompt_rate
+        },
     };
     match delivery::answer_response(&request, &meta, &answer, ending, tap) {
         Ok(response) => Served {

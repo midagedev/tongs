@@ -87,7 +87,7 @@ pub(crate) fn run(
             clock: &SystemClock,
             timer: &TokioTimer,
         };
-        let found = probe::run(&engine, &seats, began).await;
+        let found = probe::run(&engine, &seats, began, settings.reasoning).await;
         let measured = found.facts(
             engine
                 .declared()

@@ -2,6 +2,7 @@
 //! the core's `BaseUrl` and `Secret` replace when the adapter maps this layer onto the engine contract (design §4.1).
 
 use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use hyper::Uri;
 use hyper::header::HeaderValue;
@@ -80,10 +81,129 @@ pub struct Endpoint {
     prefix: String,
 }
 
+/// Where an endpoint's host is, as far as the address as written can say. No name is looked up: a lookup would leave this
+/// machine to learn where the conversation goes, and its answer can change between the line that says it and the
+/// request. So only an address written as numbers (`127.1` and `0x7f.0.0.1` too, as the resolver reads them) and the name
+/// `localhost` are told; every other name is [`Reach::Elsewhere`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// This machine: `localhost` and every name below it (RFC 6761), a loopback address (`127.0.0.0/8`, `::1`, also
+    /// written as an IPv4-mapped IPv6 address), and the unspecified address (`0.0.0.0`, `::`), which a connect reaches
+    /// this machine with on Linux and macOS. Nothing leaves the machine.
+    ThisMachine,
+    /// An address in a private range: RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local
+    /// (`169.254.0.0/16`, `fe80::/10`), unique local (`fc00::/7`) or shared address space (`100.64.0.0/10`, which
+    /// Tailscale uses). Another machine, on a network that is not the internet at large; whose it is, the address does not
+    /// say.
+    PrivateNetwork,
+    /// Any other address, and every name but `localhost`: the text does not say whether it is a machine of the person's
+    /// or a hosted service.
+    Elsewhere,
+}
+
+impl Reach {
+    /// The reach of `host`, the authority's host: an IPv6 address with or without its brackets, an IPv4 address or a name.
+    fn of(host: &str) -> Self {
+        let bare = host
+            .strip_prefix('[')
+            .and_then(|inner| inner.strip_suffix(']'))
+            .unwrap_or(host);
+        let address = bare
+            .parse::<IpAddr>()
+            .ok()
+            .or_else(|| numeric_v4(host).map(IpAddr::V4));
+        match address.map(|address| address.to_canonical()) {
+            Some(IpAddr::V4(v4)) => Self::of_v4(v4),
+            Some(IpAddr::V6(v6)) => Self::of_v6(v6),
+            None => {
+                let name = host.trim_end_matches('.').to_ascii_lowercase();
+                if name == "localhost" || name.ends_with(".localhost") {
+                    Self::ThisMachine
+                } else {
+                    Self::Elsewhere
+                }
+            }
+        }
+    }
+
+    fn of_v4(address: Ipv4Addr) -> Self {
+        // 100.64.0.0/10: the first octet is 100 and the top two bits of the second are 01.
+        let shared = address.octets()[0] == 100 && address.octets()[1] & 0b1100_0000 == 0b0100_0000;
+        if address.is_loopback() || address.is_unspecified() {
+            Self::ThisMachine
+        } else if address.is_private() || address.is_link_local() || shared {
+            Self::PrivateNetwork
+        } else {
+            Self::Elsewhere
+        }
+    }
+
+    fn of_v6(address: Ipv6Addr) -> Self {
+        if address.is_loopback() || address.is_unspecified() {
+            Self::ThisMachine
+        } else if address.is_unique_local() || address.is_unicast_link_local() {
+            Self::PrivateNetwork
+        } else {
+            Self::Elsewhere
+        }
+    }
+}
+
+/// An IPv4 address written as the system's resolver reads one (`inet_aton`): one to four numbers joined by dots, each in
+/// decimal or hexadecimal (`0x`), the last filling the bytes the others leave. `127.1` is `127.0.0.1` and `2130706433`
+/// is too, and a connect to either goes there, so a host written so is told by what it is. A number with a leading zero
+/// is left out: glibc reads it as octal and macOS as decimal, so the text does not say which address it is. Standard
+/// `FromStr` takes only the four-part decimal form.
+fn numeric_v4(host: &str) -> Option<Ipv4Addr> {
+    let parts: Vec<u64> = host
+        .split('.')
+        .map(|part| {
+            let (digits, radix) = match part.strip_prefix("0x").or_else(|| part.strip_prefix("0X"))
+            {
+                Some(hex) => (hex, 16),
+                None if part.len() > 1 && part.starts_with('0') => return None,
+                None => (part, 10),
+            };
+            // `from_str_radix` takes a sign; a part that has one is a name.
+            if digits.starts_with(['+', '-']) {
+                return None;
+            }
+            u64::from_str_radix(digits, radix).ok()
+        })
+        .collect::<Option<_>>()?;
+    let (last, leading) = parts.split_last()?;
+    if leading.len() > 3 || leading.iter().any(|&part| part > 0xff) {
+        return None;
+    }
+    // The last number fills the remaining bytes: `a.b` is 8 + 24 bits, `a.b.c` 8 + 8 + 16, `a.b.c.d` four bytes.
+    let room = 8 * (4 - u32::try_from(leading.len()).ok()?);
+    if *last >= 1u64 << room {
+        return None;
+    }
+    let mut value = *last;
+    for (place, part) in leading.iter().enumerate() {
+        value |= part << (24 - 8 * place);
+    }
+    Some(Ipv4Addr::from(u32::try_from(value).ok()?))
+}
+
 impl Endpoint {
     /// Whether the endpoint is reached over TLS.
     pub(crate) fn is_https(&self) -> bool {
         self.scheme == Scheme::HTTPS
+    }
+
+    /// The host and port as the URL wrote them (`10.0.3.7:8080`, `api.example.com`, `[::1]:8080`): where the requests
+    /// go, with no credential, as [`Endpoint::parse`] refuses one.
+    #[must_use]
+    pub fn authority(&self) -> &str {
+        self.authority.as_str()
+    }
+
+    /// Where the host is, as far as the address as written says ([`Reach`]); no name is looked up.
+    #[must_use]
+    pub fn reach(&self) -> Reach {
+        Reach::of(self.authority.host())
     }
 
     /// Reads and checks a base URL. A trailing slash is dropped.

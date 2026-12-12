@@ -39,6 +39,7 @@ use crate::args::ChatArgs;
 use crate::config::{self, CompactAt, Flags, Resolved};
 use crate::effort::{self, Settled};
 use crate::failure::Failure;
+use crate::reach;
 use crate::state_dir::Os;
 
 /// What the chat's engine is settled from: the resolved settings and what connecting to the engine they name needs.
@@ -660,6 +661,9 @@ pub(crate) struct Moved {
     /// from when it is the server's or differs from the file's, and what a server without a readable model list left
     /// unknown.
     pub(crate) info: Vec<String>,
+    /// The line that says the engine moved to is not on this machine ([`crate::reach::text`]), whatever the chat shows now:
+    /// the controller draws it when the chat's `show.endpoint` says to, which `/set` may have changed since the start.
+    pub(crate) reach: Option<String>,
     /// Whether a new session on it sends reasoning back, as its entry in the config file says.
     pub(crate) reasoning: ReasoningRule,
     /// The reasoning effort its requests ask for, as its entry in the config file says: a move leaves the old engine's
@@ -795,6 +799,7 @@ pub(crate) async fn switch(
             served_by: served_by(&id.backend, &prepared.endpoint),
             context: Context::of(window.tokens(), prepared.compact_at),
             info,
+            reach: reach::text(prepared.config.endpoint()),
             reasoning: prepared.reasoning,
             effort: prepared.effort,
             engine: id,

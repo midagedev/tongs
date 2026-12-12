@@ -71,6 +71,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `show.notes` | `true` or `false`: the dim rows that say what tongs told the model | shown |
 | `show.splash` | `true` or `false`: the drawing that opens a chat | shown |
 | `show.eyes` | `true` or `false`: Gleed's eyes at the left of the status rule | shown |
+| `show.endpoint` | `true` or `false`: the line that says the engine is not on this machine | shown |
 | `engines` | the named engines | structured |
 | `mcpServers` | the named MCP servers | structured |
 | `permissions` | the `allow` and `deny` rules | structured |
@@ -97,6 +98,7 @@ existed.
 | `notes` | the dim `note:` rows that say what tongs told the model | the model is still told: a note is journaled whether it is drawn or not |
 | `splash` | the drawing that opens a chat: it opens with the one-row header instead | the header |
 | `eyes` | Gleed's eyes at the left of the status rule: the rule is drawn as a narrow terminal's is, its words from the first cell, at every width | the words, and the rule's own glow |
+| `endpoint` | the line, at the start of a chat or `tongs run PROMPT` and after a move to another engine, that says the engine is not on this machine (`SECURITY.md` says how an address is told) | the engine is still sent the conversation; nothing is said for an engine on this machine either way |
 
 No key hides a refusal, an error, an approval card, the warning that the sandbox is off, the wait before a retry, or the
 outcome of a tool call. Those are not choices.

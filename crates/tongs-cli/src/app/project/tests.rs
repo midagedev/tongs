@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use super::{Asker, Error, LIMIT, NAME, Presence, Project};
+use super::{Asker, Error, FALLBACK, LIMIT, NAME, Name, Presence, Project};
 use crate::app::tests::dir::TempDir;
 use crate::args::ProjectFile;
 use crate::exit::Exit;
@@ -68,18 +68,230 @@ fn no_file_is_not_an_error_and_names_where_it_would_be() {
 }
 
 #[test]
-fn only_that_one_name_in_that_one_folder_is_read() {
-    let dir = TempDir::new("project-one-name");
+fn only_the_two_names_in_that_one_folder_are_read() {
+    let dir = TempDir::new("project-two-names");
     let inner = dir.path().join("inner");
     fs::create_dir(&inner).unwrap_or_else(|error| panic!("{error}"));
-    // The other harnesses' names, and a file with the right name one folder up: none of them is read.
-    dir.write("CLAUDE.md", "not read");
+    // RE-PIN(2026-12-12): this test was `only_that_one_name_in_that_one_folder_is_read`, and its list of names that are
+    // not read held `CLAUDE.md` of the folder itself. A folder with no `AGENTS.md` now has its `CLAUDE.md` read (the
+    // two tests below), so that name leaves this list for the folder looked in and stays in it for the parent's. What
+    // holds is the rest: another harness's name is not read, and neither is a file one folder up under either name.
+    dir.write(FALLBACK, "the parent's, not read");
     dir.write("GEMINI.md", "not read");
     dir.write(NAME, "the parent's, not read");
+    dir.write("inner/GEMINI.md", "not read");
+    dir.write("inner/CONVENTIONS.md", "not read");
     match Presence::look(&inner) {
         Ok(Presence::Absent { path }) => assert_eq!(path, inner.join(NAME)),
         other => panic!("a name or a parent folder was read: {other:?}"),
     }
+}
+
+#[test]
+fn a_folder_with_no_agents_md_reads_its_claude_md_under_its_own_name_and_says_so() {
+    let dir = TempDir::new("project-claude-alone");
+    let path = dir.write(FALLBACK, "Rules of the CLAUDE.md.\n@docs/more.md\n");
+    let presence = Presence::look(dir.path()).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(
+        presence.path(),
+        path,
+        "the path names the file that was read"
+    );
+    assert_eq!(
+        presence.unread(),
+        None,
+        "there is no AGENTS.md to leave a file unread beside"
+    );
+    let project = read(&dir).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(project.name(), Some(Name::Claude));
+    assert_eq!(
+        project.system_text(),
+        Some("Rules of the CLAUDE.md.\n@docs/more.md\n".to_owned()),
+        "the file as it is: the import line is left in the text, and nothing is fetched for it"
+    );
+    let notice = project.notice().unwrap_or_default();
+    assert!(
+        notice.starts_with("the project file is CLAUDE.md, because this folder has no AGENTS.md")
+            && notice.contains("`@path`")
+            && notice.contains("is not followed"),
+        "which file, by name, and that an import is not followed: {notice}"
+    );
+}
+
+#[test]
+fn when_both_files_are_there_agents_md_is_read_and_the_claude_md_is_named_as_not_read() {
+    let dir = TempDir::new("project-both");
+    dir.write(NAME, "AGENTS-RULES\n");
+    dir.write(FALLBACK, "CLAUDE-RULES\n");
+    let presence = Presence::look(dir.path()).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(presence.path(), dir.path().join(NAME));
+    assert_eq!(presence.unread(), Some(Name::Claude));
+    let project = read(&dir).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(project.name(), Some(Name::Agents));
+    assert_eq!(
+        project.system_text(),
+        Some("AGENTS-RULES\n".to_owned()),
+        "nothing of the CLAUDE.md is in the text"
+    );
+    assert_eq!(
+        project.notice().as_deref(),
+        Some("the project file is AGENTS.md; the CLAUDE.md beside it was not read")
+    );
+}
+
+#[test]
+fn an_agents_md_alone_says_nothing_because_it_is_the_plain_case() {
+    let dir = TempDir::new("project-agents-alone");
+    dir.write(NAME, "rules");
+    let project = read(&dir).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(project.name(), Some(Name::Agents));
+    assert_eq!(project.notice(), None);
+    assert_eq!(
+        Presence::look(dir.path())
+            .map(|presence| presence.unread())
+            .ok(),
+        Some(None)
+    );
+}
+
+#[test]
+fn an_agents_md_that_is_there_and_refused_is_not_answered_with_the_claude_md() {
+    let dir = TempDir::new("project-no-fallback");
+    dir.write(FALLBACK, "fine rules");
+    dir.write(NAME, "a".repeat(limit() + 1));
+    let error = refused(&dir);
+    assert!(
+        matches!(&error, Error::TooLarge { path } if *path == dir.path().join(NAME)),
+        "the AGENTS.md is the file refused, by its own name: {error:?}"
+    );
+    dir.write(NAME, [0xff, 0xfe]);
+    assert!(matches!(refused(&dir), Error::NotUtf8 { .. }));
+    let project = read(&dir);
+    assert!(
+        project.is_err(),
+        "a project that cannot read its AGENTS.md has no project file, not another one: {project:?}"
+    );
+}
+
+#[test]
+fn a_claude_md_that_is_read_in_place_of_a_missing_agents_md_is_refused_by_its_own_name() {
+    let dir = TempDir::new("project-claude-refused");
+    dir.write(FALLBACK, "a".repeat(limit() + 1));
+    let error = refused(&dir);
+    assert!(
+        matches!(&error, Error::TooLarge { path } if *path == dir.path().join(FALLBACK)),
+        "the CLAUDE.md is named: {error:?}"
+    );
+    let text = error.says(Asker::CommandLine);
+    assert!(
+        text.starts_with("project_file_too_large: ") && text.contains("CLAUDE.md"),
+        "{text}"
+    );
+    dir.write(FALLBACK, [0xff, 0xfe]);
+    assert!(matches!(refused(&dir), Error::NotUtf8 { .. }));
+}
+
+#[test]
+fn a_blank_agents_md_still_wins_and_a_blank_claude_md_is_found_and_adds_nothing() {
+    let dir = TempDir::new("project-blank-names");
+    dir.write(FALLBACK, "CLAUDE-RULES");
+    dir.write(NAME, " \n");
+    let project = read(&dir).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(
+        project.name(),
+        Some(Name::Agents),
+        "AGENTS.md wins whatever it holds"
+    );
+    assert_eq!(project.system_text(), None, "and a blank one adds nothing");
+    assert_eq!(
+        project.notice().as_deref(),
+        Some("the project file is AGENTS.md; the CLAUDE.md beside it was not read")
+    );
+    fs::remove_file(dir.path().join(NAME)).unwrap_or_else(|error| panic!("{error}"));
+    dir.write(FALLBACK, "\t\n");
+    let project = read(&dir).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(project.name(), Some(Name::Claude));
+    assert_eq!(project.system_text(), None);
+}
+
+#[test]
+fn with_the_file_policy_off_neither_name_is_looked_for_or_named() {
+    let dir = TempDir::new("project-skip-both");
+    dir.write(NAME, "a".repeat(limit() + 1));
+    dir.write(FALLBACK, "rules");
+    let project = Project::read(ProjectFile::Skip, dir.path())
+        .unwrap_or_else(|error| panic!("the file was looked at: {error:?}"));
+    assert_eq!(project, Project::Skipped);
+    assert_eq!((project.name(), project.notice()), (None, None));
+}
+
+#[test]
+fn a_folder_with_neither_name_has_no_file_and_names_where_agents_md_would_be() {
+    let dir = TempDir::new("project-neither");
+    let project = read(&dir).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(
+        (project.name(), project.notice(), project.path()),
+        (None, None, None)
+    );
+    match Presence::look(dir.path()) {
+        Ok(Presence::Absent { path }) => assert_eq!(path, dir.path().join(NAME)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_two_names_are_the_two_the_help_and_the_headings_name() {
+    assert_eq!(
+        (Name::Agents.file(), Name::Claude.file()),
+        (NAME, FALLBACK),
+        "one constant for each name"
+    );
+    assert_eq!((NAME, FALLBACK), ("AGENTS.md", "CLAUDE.md"));
+}
+
+/// Two names of one file: the text was read, so no file was left unread, whichever name is the link.
+#[cfg(unix)]
+#[test]
+fn two_names_of_one_file_are_one_file_and_nothing_is_said_to_be_unread() {
+    let dir = TempDir::new("project-one-file");
+    let target = dir.write("shared.md", "Shared rules.\n");
+    std::os::unix::fs::symlink(&target, dir.path().join(NAME))
+        .unwrap_or_else(|error| panic!("symlink: {error}"));
+    std::os::unix::fs::symlink(&target, dir.path().join(FALLBACK))
+        .unwrap_or_else(|error| panic!("symlink: {error}"));
+    let project = read(&dir).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(project.name(), Some(Name::Agents));
+    assert_eq!(
+        project.notice(),
+        None,
+        "both names lead to the file that was read"
+    );
+    // AGENTS.md a link to CLAUDE.md, and the other way round.
+    fs::remove_file(dir.path().join(NAME)).unwrap_or_else(|error| panic!("{error}"));
+    fs::remove_file(dir.path().join(FALLBACK)).unwrap_or_else(|error| panic!("{error}"));
+    let claude = dir.write(FALLBACK, "CLAUDE.md is the file.\n");
+    link(&dir, &claude);
+    let project = read(&dir).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(
+        (project.name(), project.system_text(), project.notice()),
+        (
+            Some(Name::Agents),
+            Some("CLAUDE.md is the file.\n".to_owned()),
+            None
+        ),
+        "AGENTS.md is a link to CLAUDE.md: the text is CLAUDE.md's, and nothing is left unread"
+    );
+    fs::remove_file(dir.path().join(NAME)).unwrap_or_else(|error| panic!("{error}"));
+    let agents = dir.write(NAME, "AGENTS.md is the file.\n");
+    fs::remove_file(dir.path().join(FALLBACK)).unwrap_or_else(|error| panic!("{error}"));
+    std::os::unix::fs::symlink(&agents, dir.path().join(FALLBACK))
+        .unwrap_or_else(|error| panic!("symlink: {error}"));
+    let project = read(&dir).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(
+        (project.name(), project.notice()),
+        (Some(Name::Agents), None),
+        "CLAUDE.md is a link to AGENTS.md: one file"
+    );
 }
 
 #[test]

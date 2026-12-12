@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::cases::{TOOL_ARGUMENT, TOOL_NAME};
 use super::{
     CachedSeen, Check, CountSource, Failure, Parallel, PromptCounts, RATE_FLOOR, ReuseSeen,
-    Skipped, SpeedSeen, ToolsSeen, UsageSeen,
+    STARTUP_FACTOR, Skipped, SpeedSeen, ToolsSeen, UsageSeen,
 };
 use crate::digest::PrefixDigest;
 use crate::engine::openai::{Answer, Completion as Sampled, Report, Reused};
@@ -66,7 +66,24 @@ pub(super) fn speed(report: &Report) -> Check<SpeedSeen> {
     Check::Passed(SpeedSeen {
         rate: tokens(rate),
         computed,
+        startup: None,
     })
+}
+
+/// The prompt rate once a later request that read a prompt has answered: that request's when the first request's rate
+/// (`first`) is under a [`STARTUP_FACTOR`]th of it, with the first's kept beside it, else `first` as it was. A later read
+/// that is no rate leaves `first` alone, as does a first read that is no rate: this only sets a start-up aside.
+pub(super) fn speed_after(first: &Check<SpeedSeen>, later: &Report) -> Check<SpeedSeen> {
+    let (Check::Passed(seen), Check::Passed(next)) = (first, speed(later)) else {
+        return first.clone();
+    };
+    if seen.rate.get().saturating_mul(STARTUP_FACTOR) < next.rate.get() {
+        return Check::Passed(SpeedSeen {
+            startup: Some(seen.rate),
+            ..next
+        });
+    }
+    first.clone()
 }
 
 /// The digest after each whole-message prefix of the request: element 0 is `d₀`.
@@ -85,13 +102,16 @@ fn chain(request: &ChatRequest) -> Vec<PrefixDigest> {
 
 /// The reuse rule the three counts show, if one of tongs' rules fits them: the slack the exact repeat re-read, as
 /// `live-append`, kept only when the extension reused at least what that rule's floor says (the same floor a session's
-/// verdict reads). Anything else is named, with the numbers, and no rule is made up for it.
+/// verdict reads). Anything else is named, with the numbers, and no rule is made up for it. `cut` is the limit the plain
+/// answers were cut at before any text, when the answer the extension sent back was: a rule that fits is then shown with
+/// it, and counts that fit none are [`Skipped::CutNoRule`], where an answer with text would be [`Failure::NoRule`].
 pub(super) fn reuse(
     base: &ChatRequest,
     extension: &ChatRequest,
     first: PromptCounts,
     repeat: PromptCounts,
     extended: PromptCounts,
+    cut: Option<Tokens>,
 ) -> Check<ReuseSeen> {
     if repeat.cached > repeat.prompt || extended.cached > extended.prompt {
         return Check::Failed(Failure::CachedAbovePrompt);
@@ -135,15 +155,46 @@ pub(super) fn reuse(
             first,
             repeat,
             extended,
+            cut,
         }),
-        _ => Check::Failed(Failure::NoRule { repeat, extended }),
+        // Counts that fit no rule after an answer that was reasoning alone are not the server's failure.
+        _ => cut.map_or(
+            Check::Failed(Failure::NoRule { repeat, extended }),
+            |allowed| {
+                Check::NotChecked(Skipped::CutNoRule {
+                    allowed,
+                    repeat,
+                    extended,
+                })
+            },
+        ),
     }
 }
 
+/// The finish reason of an answer a token limit ended.
+const LENGTH: &str = "length";
+
+/// Whether the answer ended at the limit it was asked with.
+fn ended_by_limit(answer: &Answer) -> bool {
+    answer.finish.as_deref() == Some(LENGTH)
+}
+
+/// Whether a plain answer was cut before it said anything: the limit ended it with no text (reasoning alone, or nothing).
+pub(super) fn cut_before_text(answer: &Answer) -> bool {
+    ended_by_limit(answer) && answer.text.trim().is_empty()
+}
+
 /// Whether the answer is a native call of the offered tool with arguments that parse, and, when two were asked for, how
-/// many came.
-pub(super) fn tools(answer: &Answer, two_asked: bool) -> Check<ToolsSeen> {
+/// many came. An answer the limit `allowed` cut is judged only by what it finished: a whole call stands, and anything the
+/// cut could account for (no call, a last call whose arguments stop short, one call where two were asked) is not judged,
+/// never read as the model's failure.
+pub(super) fn tools(answer: &Answer, two_asked: bool, allowed: Tokens) -> Check<ToolsSeen> {
+    let cut = ended_by_limit(answer);
+    let unjudged = Check::NotChecked(Skipped::CutByLimit { allowed });
     if answer.calls.is_empty() {
+        if cut {
+            return unjudged;
+        }
         let looks_like_a_call = answer.text.contains(TOOL_NAME);
         return Check::Failed(if looks_like_a_call {
             Failure::CallAsText
@@ -151,13 +202,16 @@ pub(super) fn tools(answer: &Answer, two_asked: bool) -> Check<ToolsSeen> {
             Failure::NoCall
         });
     }
-    for call in &answer.calls {
+    for (at, call) in answer.calls.iter().enumerate() {
         let parsed: Option<Value> = serde_json::from_str(&call.arguments).ok();
         let named = parsed
             .as_ref()
             .and_then(|arguments| arguments.get(TOOL_ARGUMENT))
             .is_some_and(Value::is_string);
         if call.name != TOOL_NAME || !named {
+            if cut && at + 1 == answer.calls.len() {
+                return unjudged;
+            }
             return Check::Failed(Failure::BadCall {
                 name: call.name.clone(),
                 arguments: call.arguments.chars().take(80).collect(),
@@ -165,6 +219,9 @@ pub(super) fn tools(answer: &Answer, two_asked: bool) -> Check<ToolsSeen> {
         }
     }
     let calls = u32::try_from(answer.calls.len()).unwrap_or(u32::MAX);
+    if cut && two_asked && calls < 2 {
+        return unjudged;
+    }
     let parallel = match (two_asked, calls) {
         (false, _) => Parallel::NotAsked,
         (true, 0 | 1) => Parallel::OneCall,

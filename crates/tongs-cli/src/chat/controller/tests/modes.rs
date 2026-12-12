@@ -792,6 +792,7 @@ mod yours {
             context: Context::Unknown,
             reasoning: tongs_core::wire::ReasoningRule::Send,
             info: Vec::new(),
+            reach: None,
         })
     }
 

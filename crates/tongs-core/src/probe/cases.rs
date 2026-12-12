@@ -39,11 +39,21 @@ const TOOL_SYSTEM: &str = "You answer weather questions by calling the get_weath
 /// The answer tokens a plain question may take.
 // PIN(2026-12-12): short enough that the question ends in about a second on any engine that streams, long enough for a
 // sentence.
-const PLAIN_ANSWER: Tokens = Tokens::new(32);
+pub(super) const PLAIN_ANSWER: Tokens = Tokens::new(32);
 
-/// The answer tokens the tool question may take: a call with its arguments is about thirty tokens, and two are sixty.
-// PIN(2026-12-12): room for two calls of the one tool, with the template's own wrapping.
-const TOOL_ANSWER: Tokens = Tokens::new(128);
+/// The answer tokens the tool question may take.
+// RE-PIN(2026-12-12): was 128 on "a call is about thirty tokens", which holds for a model that does not reason: two
+// calls to the tool came back in 61 generated tokens (measured, two servers). One capture of a thinking model behind a
+// streaming server: at a limit of 64 the answer was 62 tokens of reasoning and the stream ended with finish `length` and
+// a call of `get_weather` with arguments `""`; at 512 the same model sent a whole call, arguments `{"city":"Paris"}`, in
+// 136 completion tokens, 70 of them reasoning, so the call took 66 [derived: 136 - 70] and 128 would have cut it too.
+// The ask for two cities of a model that reasons was not captured: 70 + 2 x 66 = 202 [derived, taking the second call to
+// cost what the first did]. 512 is the one limit seen to work: 3.8 times the one call and 2.5 times the two-call estimate
+// [derived]. A model that reasons longer ends as `cut_by_limit`, never judged. The minute is held by `BOUND`, not by this
+// limit: it is a ceiling, and a model that stops by itself pays only for what it writes. A server that fills it and
+// writes under about 11 tokens a second [derived: 512 + 3 x 32 tokens in the 55 s the run has after its prompt reads, 5 s
+// being a design value] ends the run as "bound spent" (75), as one that is stuck.
+pub(super) const TOOL_ANSWER: Tokens = Tokens::new(512);
 
 /// What the questions are made from: the model asked and a mark that makes this run's prompt one no earlier run left in
 /// the server's cache, so the first request reads every token of it.
@@ -51,11 +61,13 @@ const TOOL_ANSWER: Tokens = Tokens::new(128);
 pub(super) struct Cases {
     model: ModelName,
     mark: u64,
+    /// What a session of this engine does with the reasoning of an answer it sends back: the extension does the same.
+    rule: ReasoningRule,
 }
 
 impl Cases {
-    pub(super) fn new(model: ModelName, mark: u64) -> Self {
-        Self { model, mark }
+    pub(super) fn new(model: ModelName, mark: u64, rule: ReasoningRule) -> Self {
+        Self { model, mark, rule }
     }
 
     fn fields(&self, answer: Tokens) -> RequestFields {
@@ -85,23 +97,18 @@ impl Cases {
         )
     }
 
-    /// The base and one turn more: the answer to it, as a session sends it back, and a short follow-up.
-    pub(super) fn extension(&self, answer: &str) -> ChatRequest {
-        let said = Answer {
-            text: if answer.trim().is_empty() {
-                "Ok.".to_owned()
-            } else {
-                answer.to_owned()
-            },
-            ..Answer::default()
-        };
+    /// The base and one turn more: `answer` as a session sends it back, under the engine's reasoning rule, and a short
+    /// follow-up. Nothing is added to the answer and nothing is taken from it: an answer with no text (a model that spent
+    /// its tokens reasoning) goes back with no text, as a session's journal would send it, so the server is shown the
+    /// sequence it holds and no other.
+    pub(super) fn extension(&self, answer: &Answer) -> ChatRequest {
         ChatRequest::new(
             WireVersion::CURRENT,
             WireHeader::new(None, None),
             vec![
                 self.system(),
                 Self::user(ASK_SUMMARY),
-                WireMessage::assistant(&said, ReasoningRule::Drop),
+                WireMessage::assistant(answer, self.rule),
                 Self::user(ASK_FOLLOW_UP),
             ],
             self.fields(PLAIN_ANSWER),

@@ -41,7 +41,7 @@
 mod adapter;
 mod answer;
 mod chunk;
-mod convert;
+pub(crate) mod convert;
 mod endpoint;
 mod error;
 mod http_date;
@@ -58,7 +58,7 @@ pub use adapter::{ConnectError, NoList, OpenAi, OpenAiConfig};
 pub use answer::{
     Answer, Call, Completion, Delta, Figures, Report, Reused, Sink, Timed, TimingsReport,
 };
-pub use endpoint::{Bearer, Endpoint, SetupError};
+pub use endpoint::{Bearer, Endpoint, Reach, SetupError};
 pub use error::{OpenAiError, Retry, RetryAfter, ServerError, ServerState};
 pub use identity::IdentityError;
 pub use props::Declaration;

@@ -48,8 +48,9 @@ fn told(timed: wire::Timed) -> Told {
     }
 }
 
-/// An answer, or as much of one as arrived: the strings move, none is copied or rewritten (R24).
-pub(super) fn answer(arrived: wire::Answer) -> Answer {
+/// An answer, or as much of one as arrived: the strings move, none is copied or rewritten (R24). `tongs doctor`'s
+/// questions replay the answers they get through this one function, so they are the bytes a session's journal holds.
+pub(crate) fn answer(arrived: wire::Answer) -> Answer {
     Answer {
         text: arrived.text,
         reasoning: arrived.reasoning,

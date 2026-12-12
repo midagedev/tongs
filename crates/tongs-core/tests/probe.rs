@@ -14,6 +14,7 @@ use tongs_core::probe::{
 };
 use tongs_core::run::{FixedTimer, TokioTimer};
 use tongs_core::units::{Tokens, UnixMillis};
+use tongs_core::wire::ReasoningRule;
 use tongs_fake::{
     Answer, Caps, CountsMode, Declares, FakeServer, Profile, PropsRoute, Reply, StatusCode,
     ToolCallReply,
@@ -74,7 +75,7 @@ async fn probe(server: &FakeServer) -> Res<Findings> {
         clock: &SystemClock,
         timer: &TokioTimer,
     };
-    Ok(run(&engine, &seats, SystemClock.now()).await)
+    Ok(run(&engine, &seats, SystemClock.now(), ReasoningRule::Send).await)
 }
 
 /// The three answers to the text questions and then `tool`.
@@ -317,7 +318,7 @@ async fn a_server_that_goes_silent_ends_the_run_at_its_bound_with_every_check_no
         "the whole doctor, its connect and its questions, is bound to one minute"
     );
     let before = clock.now();
-    let found = run(&engine, &seats, before).await;
+    let found = run(&engine, &seats, before, ReasoningRule::Send).await;
     server.shutdown().await?;
     assert_eq!(found.requests, 1, "{found:#?}");
     assert_eq!(
@@ -356,7 +357,7 @@ async fn a_connect_that_took_part_of_the_minute_leaves_the_questions_the_rest_of
     };
     let connect_took = 45_000;
     let began = UnixMillis::new(clock.now().get() - connect_took);
-    let found = run(&engine, &seats, began).await;
+    let found = run(&engine, &seats, began, ReasoningRule::Send).await;
     server.shutdown().await?;
     assert_eq!(found.requests, 1, "{found:#?}");
     assert_eq!(

@@ -4,7 +4,7 @@ use tongs_core::wire::WireVersion;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::app::project::{Presence, Project};
+use crate::app::project::{Name, Presence, Project};
 use crate::args::ProjectFile;
 
 /// The digest a pin below holds: the prefix chain's root over the text's bytes as the header (a SHA-256 with the chain's
@@ -75,6 +75,13 @@ fn folder(name: &str) -> PathBuf {
 fn found(text: &str) -> Project {
     let dir = folder("project");
     std::fs::write(dir.join("AGENTS.md"), text).unwrap();
+    Project::read(ProjectFile::Read, &dir).unwrap()
+}
+
+/// The project file of a folder whose only project file is a `CLAUDE.md` holding `text`.
+fn found_claude(text: &str) -> Project {
+    let dir = folder("claude");
+    std::fs::write(dir.join("CLAUDE.md"), text).unwrap();
     Project::read(ProjectFile::Read, &dir).unwrap()
 }
 
@@ -174,6 +181,59 @@ fn the_project_file_follows_the_default_text_after_the_heading_exactly_as_writte
             CORE.trim_end_matches('\n')
         )),
         "the chosen text, a blank line, the heading, a blank line, the file as it is (its own newline kept)"
+    );
+}
+
+#[test]
+fn the_agents_md_heading_is_the_bytes_every_session_with_one_has_had() {
+    // The bytes of a request must not move for a session whose folder holds an AGENTS.md: the heading is pinned as the
+    // literal it has always been, and the text is the chosen text, the heading and the file, as before CLAUDE.md was read.
+    assert_eq!(
+        project_join(Name::Agents),
+        "\n\n# Project instructions (from AGENTS.md)\n\n"
+    );
+    assert_eq!(project_join(Name::Agents), PROJECT_JOIN);
+    assert_eq!(
+        parts(&Source::Default, found("Use tabs.\n")).text(Listing::Tools),
+        Some(format!(
+            "{}\n\n# Project instructions (from AGENTS.md)\n\nUse tabs.\n",
+            CORE.trim_end_matches('\n')
+        ))
+    );
+}
+
+#[test]
+fn a_claude_md_follows_the_chosen_text_under_a_heading_that_names_it() {
+    assert_eq!(
+        project_join(Name::Claude),
+        "\n\n# Project instructions (from CLAUDE.md)\n\n"
+    );
+    let parts = parts(&Source::Default, found_claude("Use spaces.\n"));
+    assert_eq!(
+        parts.text(Listing::Tools),
+        Some(format!(
+            "{}\n\n# Project instructions (from CLAUDE.md)\n\nUse spaces.\n",
+            CORE.trim_end_matches('\n')
+        )),
+        "the chosen text, a blank line, a heading that says CLAUDE.md, a blank line, the file as it is"
+    );
+    let pieces = parts.pieces(Listing::Tools);
+    let froms: Vec<&str> = pieces.iter().map(|piece| piece.from.as_str()).collect();
+    assert!(
+        froms
+            .last()
+            .is_some_and(|from| from.starts_with("project file ") && from.ends_with("CLAUDE.md")),
+        "`tongs config --system` names the file that was read: {froms:?}"
+    );
+    assert_eq!(
+        pieces.iter().map(|piece| piece.bytes).collect::<Vec<_>>()[1..],
+        [project_join(Name::Claude).len(), "Use spaces.\n".len()],
+        "the heading's length is the CLAUDE.md heading's"
+    );
+    // With `system` set to none the file alone is the text, under no heading: the same for either name.
+    assert_eq!(
+        Parts::new(Base::Nothing, found_claude("Use spaces.\n")).text(Listing::Tools),
+        Some("Use spaces.\n".to_owned())
     );
 }
 

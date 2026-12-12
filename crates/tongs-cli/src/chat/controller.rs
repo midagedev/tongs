@@ -103,8 +103,8 @@ use tongs_core::tools::{ApprovalMode, Decision, ModeSeat, Recorded, ToolError, W
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::{
     Config, Decision as UiDecision, Effect, Engine, Held, Key, KeyCode, Mono, MoveKind, Msg,
-    NodeId, Notice, Notify, Pacer, SandboxShown, SessionId as CardId, Show, ShowKey, State, Stop,
-    Tokens, Ui, UiEvent, copy_to_clipboard, opens_editor,
+    NodeId, Notice, Notify, Pacer, Row, SandboxShown, SessionId as CardId, Show, ShowKey, State,
+    Stop, Tokens, Ui, UiEvent, copy_to_clipboard, opens_editor,
 };
 
 pub(crate) use self::job::Unworked;
@@ -2771,6 +2771,12 @@ impl Controller {
                 // Information beside the turn: a refusal here would end the move's turn, and the line queued behind it
                 // would go back to the composer.
                 for text in moved.info {
+                    self.show(UiEvent::Info { text });
+                }
+                // Whether it is drawn is this chat's choice now: `/set show.endpoint` may have changed it since the start.
+                if self.chosen.row(ShowKey::Endpoint) == Row::Shown
+                    && let Some(text) = moved.reach
+                {
                     self.show(UiEvent::Info { text });
                 }
                 self.show(UiEvent::TurnEnded { stop: Stop::Done });

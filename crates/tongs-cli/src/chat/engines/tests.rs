@@ -311,6 +311,7 @@ fn one_transition_moves_the_chat_and_every_reading_of_where_it_is_follows() {
         context: Context::Unknown,
         reasoning: ReasoningRule::Send,
         info: Vec::new(),
+        reach: None,
     });
     assert_eq!(
         (
@@ -690,6 +691,10 @@ async fn a_move_onto_an_engine_with_no_model_list_goes_with_the_model_named_and_
         panic!("not moved: {moved:?}");
     };
     assert_eq!(moved.engine.served_model.as_str(), "hosted-model");
+    assert_eq!(
+        moved.reach, None,
+        "the fake server is on this machine: a move to it has no line about where the conversation goes"
+    );
     assert_eq!(
         moved.info,
         [

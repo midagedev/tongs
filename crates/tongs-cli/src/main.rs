@@ -31,6 +31,7 @@ mod mcp;
 mod memory;
 mod player;
 mod printed;
+mod reach;
 mod script;
 mod served;
 mod sessions;
