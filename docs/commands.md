@@ -1,7 +1,7 @@
 # Slash commands
 
 A command is a line typed in the composer that starts with `/`. There is one table of them, in `tongs-tui`'s `slash`
-module; `/help`, the hint row's completion, the README's table and the table below are all read from it, and a test
+module; `/help`, the hint row's completion, the table of `docs/chat.md` and the table below are all read from it, and a test
 fails by name when one of them disagrees with it.
 
 ## The commands
@@ -181,7 +181,7 @@ fails by name when one of them disagrees with it.
   a blocking thread and drawn in the transcript; nothing is sent to the model or journaled. With memory off (the config
   file's `memory`, or `--no-memory`) it says so and shows no file. A file that cannot be read shows its reason by name.
   What the model was told of these files is what they held when the session was created; `/memory` shows what they hold
-  now (README, "Memory").
+  now (`docs/model-context.md`, "Memory").
 - `/stats` lists what the requests measured: a row for each model request of the newest run that has an answered
   request (what it reused and computed of the prompt, the tokens it wrote, tokens a second, prompt processing, the wait
   for the first token and the request's wall time), then the session's totals over every answered request on the path
@@ -190,7 +190,7 @@ fails by name when one of them disagrees with it.
   marked `(sample)`, and a session whose requests were written before speed was kept lists none of them. The
   figures are read from the journal entries, so a reopened session lists the same rows; the card reads the path as the
   last tree read left it, so a run that is still streaming is not in it. Nothing is sent to the model or journaled.
-  The sources and the 250 ms rule are those of the end-of-turn line (README, "What works today", "Speed").
+  The sources and the 250 ms rule are those of the end-of-turn line (`docs/chat.md`, "Speed").
 - `/config` lists every setting in force with where its value came from (`flag`, `$NAME`, the file's key, `default`, or
   `this chat` for one `/set` changed), as `tongs config` does for a command started here. `/set KEY VALUE` changes one
   of the choices of what is shown (the keys of `show`; `docs/config.md`) for this chat
@@ -379,7 +379,7 @@ composer with the caret at its end, and **nothing is sent**: Enter sends, and a 
 - **The window.** Focus reports are off while the editor is out (the modes are undone), so the chat does not know
   whether the window was left meanwhile. At the return the window is read as seen, until the next report says
   otherwise: a turn that ended while you were in the editor rings nothing, and a window you leave later rings as before.
-  A terminal that reports no focus never rings (the README says so); in tmux, focus reports need `set -g focus-events
+  A terminal that reports no focus never rings (`docs/chat.md` says so); in tmux, focus reports need `set -g focus-events
   on`, and an OSC 9 notification does not arrive: tmux drops it silently, with `allow-passthrough` on too (it passes
   only a sequence wrapped for it, and the chat writes the plain one), so `"notify": "bell"` is the setting there.
 - **The file.** A private file of the chat's own: a `tmp` folder under its state directory (mode 0700), a file in it
@@ -821,4 +821,4 @@ What is not built, and what no test covers. Each is a fact about today's program
 One row in the table (`crates/tongs-tui/src/slash.rs`): its word, argument shape, one-line help, and what it asks of the
 chat. A row without a field does not compile. Then a variant of `Command` and its arm in `Command::build` and in the
 state's `run` (both are matches on every name, so the compiler lists what is missing), a row in this file and in the
-README's table (a test fails by the command's name until both match the table), and a test for what it does.
+table of `docs/chat.md` (a test fails by the command's name until both match the table), and a test for what it does.

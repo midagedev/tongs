@@ -480,7 +480,7 @@ fn the_table_is_well_formed() {
         words.push(word);
         assert!(
             !name.help().is_empty() && !name.help().contains('\n'),
-            "/{word} has a one-line help: `/help`, the README and completion print it as a row"
+            "/{word} has a one-line help: `/help`, `docs/chat.md` and completion print it as a row"
         );
         assert!(
             !name.asks().is_empty(),
@@ -489,7 +489,8 @@ fn the_table_is_well_formed() {
     }
 }
 
-const README: &str = include_str!("../../../../README.md");
+// 2026-12-12: the README's table of the commands moved, whole, to `docs/chat.md`.
+const CHAT_DOC: &str = include_str!("../../../../docs/chat.md");
 const COMMANDS_DOC: &str = include_str!("../../../../docs/commands.md");
 
 /// The command rows of the markdown tables in `text`: the cells of each row whose first cell is a command in code
@@ -535,8 +536,10 @@ fn check_rows(file: &str, text: &str, cells: impl Fn(Name) -> Vec<String>) {
 }
 
 #[test]
-fn the_readme_lists_every_command_with_the_table_s_help() {
-    check_rows("README.md", README, |name| vec![name.help().to_owned()]);
+fn the_chat_doc_lists_every_command_with_the_table_s_help() {
+    check_rows("docs/chat.md", CHAT_DOC, |name| {
+        vec![name.help().to_owned()]
+    });
 }
 
 #[test]

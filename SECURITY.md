@@ -38,7 +38,9 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   (`PR_SET_DUMPABLE`), so a process of the same user can read neither its `/proc/PID/environ` nor its memory
   (`/proc/PID/mem`), and no core file holds the key. What this does not hold: root and a process with `CAP_SYS_PTRACE`;
   a debugger of the same user (on macOS `lldb` with Developer Tools access may attach to a program that is not signed
-  with the hardened runtime, which these are not; tongs does not set `PT_DENY_ATTACH`); swap and a hibernation image; and
+  with the hardened runtime, which a binary built from source is not; the release's macOS binaries are signed with it
+  (the signing step sets it and the release workflow's `verify-mac` job checks that the flag is on), and whether that keeps
+  a debugger of the same user out was not tested here; tongs does not set `PT_DENY_ATTACH`); swap and a hibernation image; and
   **every other process that holds your environment**: the shell you started tongs from, your terminal, and the programs
   you start from inside tongs yourself (a `!` line, `$EDITOR`), which get your whole environment. A command of the model can
   read such a process's environment while it runs, as it can read any file of yours. An environment that the system's

@@ -118,9 +118,9 @@ checks their signatures, and checks that they were made by a workflow of the rep
 non-zero otherwise. `gh attestation verify --help` lists stricter checks, such as pinning the workflow file or the tag.
 The attestation of `SHA256SUMS` is checked the same way.
 
-`--version` prints `tongs VERSION (COMMIT TARGET)`. On macOS a file downloaded by a browser is marked as downloaded; the
-signature and the notarization (above) are what let the system open it. If it still stops the binary, `xattr -d
-com.apple.quarantine tongs` removes the mark once the checksum matches.
+`--version` prints `tongs VERSION (COMMIT TARGET)`, and `tongs VERSION` alone for a build that cannot name its commit.
+On macOS the signature and the notarization (above) are what let the system open the binary, and `codesign --verify
+--strict --verbose=2 tongs` checks the signature of your copy.
 
 ## 3. Homebrew
 

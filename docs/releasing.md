@@ -96,6 +96,9 @@ Pushing the tag is the decision to release. The `release` workflow runs, in this
 | `attest` | `SHA256SUMS` of the four archives as they will be released (the signed macOS ones), and a signed build-provenance attestation for each archive and for `SHA256SUMS` (`contents: read`, `id-token: write`, `attestations: write`) |
 | `draft` | checks the files against `SHA256SUMS` again, then `gh release create --draft` with the four archives, `SHA256SUMS`, `THIRD-PARTY-LICENSES` and the changelog section as the body (`contents: write`) |
 
+A manual run of the workflow (`workflow_dispatch`, no tag) builds the same archives and keeps them as artifacts of that run, and
+makes no release; ticking `sign` also signs and notarizes the two macOS archives and keeps the signed ones.
+
 No job holds both the OIDC token and write access to the repository, and no job that builds holds a secret. An unsigned
 macOS archive is never a release asset: the release takes `tongs-*` artifacts, and the macOS ones with that name come
 only from `sign`. A wrong tag is removed with `git push --delete origin vX.Y.Z` and `git tag -d vX.Y.Z` before the next

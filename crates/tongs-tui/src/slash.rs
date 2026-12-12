@@ -3,7 +3,7 @@
 //! [`classify`] reads the composer's text once and says what it is: a message for the model, a [`Command`] with its
 //! typed argument, a word that names no command, or a command given an argument it does not take. Nothing else in the
 //! crate looks at a `/`: the state matches on [`Line`], the hint row and Tab ask [`offer`] and [`completed`], `/help`
-//! draws [`Name::ALL`], and the README and `docs/commands.md` are checked against the same table by the tests here.
+//! draws [`Name::ALL`], and `docs/chat.md` and `docs/commands.md` are checked against the same table by the tests here.
 //!
 //! # The line rule
 //!

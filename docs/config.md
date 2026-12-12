@@ -172,3 +172,181 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--outbox` | none |
 | `--to` | none |
 | `--from` | none |
+
+## The config file
+
+`tongs` reads one JSON file, so a server you use every day is a name and not four flags. A line that starts with `//` is
+a comment (the starter file explains its keys that way; no other form of comment is read). No file means the flags and
+`$TONGS_ENDPOINT` are all there is, as before.
+
+```
+{
+  "default": "local",
+  "engines": {
+    "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true },
+    "hosted": { "endpoint": "https://api.example.com/v1", "model": "MODEL-NAME", "key_env": "EXAMPLE_API_KEY" }
+  },
+  "mcpServers": {
+    "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "LOG_LEVEL": "warn" } }
+  },
+  "theme": "dark",
+  "reduced_motion": false,
+  "notify": "bell"
+}
+```
+
+```
+$ tongs config --init              # writes a starter file with comments where none exists, never over one that is there
+$ tongs chat                       # the default engine
+$ tongs chat --engine hosted       # another one
+$ tongs run --engine hosted --script s.txt --model other   # a flag beats the engine's field
+$ tongs config --engine hosted     # what that resolves to, as `key value` lines, secrets left out
+```
+
+- **Where it is.** `--config FILE`, then `$TONGS_CONFIG`, then `$XDG_CONFIG_HOME/tongs/config.json`, then
+  `$HOME/.config/tongs/config.json` (on macOS too). A file named by `--config` or `$TONGS_CONFIG` must exist; a missing
+  file at the platform's place is simply no config. The first two are taken as typed, so a relative path is read
+  against the folder tongs was started in (not `--work`). `tongs config` prints the place as `config_path`.
+- **What wins.** A flag wins over the chosen engine's field. `--engine` names the engine; with none, `default` applies,
+  unless the server's address was given by hand with `--endpoint` or `$TONGS_ENDPOINT`: then no engine is chosen, so
+  the default engine's model and key never ride along to an address it did not name. With `--engine NAME`,
+  `$TONGS_ENDPOINT` is not read at all: the engine's key goes to the engine's own address, or to one you typed as
+  `--endpoint`, never to one that was only exported. `tongs config` prints `tongs_endpoint ignored (an engine is
+  named)` when that happens. The one other variable is `$TONGS_REDUCED_MOTION`: `1`, `true`, `on` or `yes` turns
+  reduced motion on, `0`, `false`, `off` or `no` turns it off (any case), empty is as unset, and any other value is
+  refused by name (exit code 78). The flag wins over it and it wins over the file, whichever engine is named;
+  `tongs config` shows what set it as `reduced_motion_source`.
+- **The keys are checked strictly.** An unknown key, a wrong type, a repeated key or invalid JSON is refused by its key
+  path (or line and column) with exit code 78, before the server is asked. The file's shape is checked then, and its
+  values when a command uses them.
+
+### Keys of the file
+
+| key | what it is |
+|---|---|
+| `default` | the engine used when `--engine` is not given: a name under `engines` |
+| `engines` | named engines, each with the keys of an engine below |
+| `mcpServers` | named MCP servers, each with the keys of an MCP server below (`tongs chat` and `tongs run PROMPT`) |
+| `permissions` | the `allow` and `deny` lists of rules (`tongs chat` and `tongs run PROMPT`) |
+| `system` | `default`, `none` or the path of a text file: the system text of a new session of `tongs chat` and `tongs run` (`--system` wins) |
+| `theme` | `dark` or `light`, for `tongs chat` |
+| `reduced_motion` | `true` turns `--reduced-motion` on, for `tongs chat` |
+| `sandbox` | `work-folder` or `off`: whether a command the model runs may write only in the work folder and a temp folder (`tongs chat` and `tongs run PROMPT`; `--sandbox` wins) |
+| `shell_env` | a list of variable names of tongs's own environment the shell and the MCP servers get besides the default ones (`tongs chat` and `tongs run PROMPT`; `--shell-env` names add to it) |
+| `add_dirs` | a list of folders, `PATH` or `PATH:ro`, the file tools reach beside the work folder (`tongs chat` and `tongs run PROMPT`; `--add-dir` adds to it) |
+| `effort` | `off`, `low`, `medium`, `high`, `xhigh` or `max`: the reasoning effort of an engine whose entry declares it takes it (`effort_field`, `effort_levels`); an engine's own `effort` wins, `--effort` wins over both |
+| `notify` | `bell` (the default), `osc9` or `off`: how the chat calls you back to a window you left |
+| `history` | `on` (the default) or `off`: whether the chat keeps the prompts you send |
+| `memory` | `on` (the default) or `off`: whether a new session is told the notes earlier sessions saved and the model can save and remove notes (`tongs chat` and `tongs run PROMPT`; `--no-memory` wins) |
+| `max_turns` | a whole number of 1 or more: the most model turns of `tongs run PROMPT` (`--max-turns` wins); the chat has no such bound |
+| `timeout` | a whole number of seconds, 1 or more: how long `tongs run PROMPT` may take from its first request (`--timeout` wins) |
+| `show` | what the chat and the summary of `tongs run PROMPT` show, with the keys below; every key is optional |
+
+### Keys of show
+
+| key | what it is |
+|---|---|
+| `speed` | `all` (the default), `off`, or a list of `decode`, `prompt` and `first_token`: which parts of the speed figures stand after `done in` on the end-of-turn line and in the summary of `tongs run`; `/stats` and `--json` always carry every figure |
+| `meter` | `true` (the default) or `false`: the reuse meter row after a turn; a turn whose reuse fell below the floor is drawn whatever this says |
+| `thinking` | `true` (the default) or `false`: the rows of the model's reasoning, live and as `thought for 3s` |
+| `notes` | `true` (the default) or `false`: the dim rows that say what tongs told the model |
+| `splash` | `true` (the default) or `false`: the drawing that opens a chat; `false` opens it with the one-row header |
+| `eyes` | `true` (the default) or `false`: Gleed's eyes at the left of the status rule; `false` draws the rule as a narrow terminal has it, the words from its first cell |
+| `endpoint` | `true` (the default) or `false`: the line, once at the start and after a move to another engine, that says the engine is not on this machine and gets the whole conversation and every file the model reads; never said for an engine on this machine |
+
+No `show` key hides a refusal, an error, an approval, the warning that the sandbox is off, or the wait before a retry.
+
+### Keys of an engine
+
+| key | what it is |
+|---|---|
+| `endpoint` | the server's address, as `--endpoint` |
+| `model` | the model to ask for, as `--model` |
+| `reuse` | the reuse rule, as `--reuse` |
+| `exclusive` | `true` when tongs is the server's only client, as `--exclusive` |
+| `key_env` | the name of the variable that holds the bearer key, as `--key-env`; never the key |
+| `context` | the server's context window in tokens (1 to 1000000000), for `tongs chat` and `tongs run PROMPT` |
+| `compact_at` | percent of `context` (1 to 99) or `"off"`: when the chat compacts by itself, and a `tongs run PROMPT` after its answer; 75 if absent |
+| `reasoning` | `send` (the default) or `drop`: whether the model's reasoning text goes back to the server, for sessions started on this engine |
+| `effort_levels` | a list of `low`, `medium`, `high`, `xhigh` and `max`: the `reasoning_effort` values this server is known to take (only you can say); with none listed `--effort` is refused by name |
+| `effort` | `off` or one of those levels: what this engine's requests ask for when `--effort` says none; wins over the file's `effort`, and must be a value the engine declares it takes |
+| `effort_field` | `reasoning_effort`, `thinking`, `template_kwargs` or `reasoning_budget`: how this server takes an effort, declared and never guessed from the address; `reasoning_effort` sends that request field for each level in `effort_levels`, `thinking` sends `"thinking":{"type":"disabled"}` for `off`, `template_kwargs` writes `{"enable_thinking":false}` as the session's render settings for `off`, in its first header, so only a session's start can ask for it, and `reasoning_budget` sends `"reasoning_budget":N`, a cap on the thinking in tokens, for every level (`effort_levels` is not read: the number is the level's) and writes the same render settings for `off`; with none declared `--effort` is refused by name, unless the kept facts of the connected engine say it takes a budget (`tongs doctor --save` of a server whose `/props` declares `reasoning_budget` as `request`), which then reads as `reasoning_budget`; an entry that declares a field keeps it |
+| `effort_budgets` | for `effort_field` `reasoning_budget` only: an object that gives a level its own tokens, a whole number from 0 up or `-1` for no cap (`low`, `medium`, `high`, `xhigh`, `max`; the defaults are low 1024, medium 4096, high 16384, xhigh 32768, max -1); the whole table must rise with the level, and `-1` is allowed only on the last |
+| `vision` | `true` or `false`: whether the engine takes images; `false` is final, `true` is believed unless the server declares it takes none (`/props` `modalities.vision`), and with none written the server's declaration decides |
+
+### Keys of an MCP server
+
+| key | what it is |
+|---|---|
+| `command` | the program to start (required) |
+| `args` | an array of strings passed to it |
+| `env` | an object of variable names and the values it is started with |
+
+### Keys of permissions
+
+| key | what it is |
+|---|---|
+| `allow` | an array of rules: a call one of them matches runs without asking |
+| `deny` | an array of rules: a call one of them matches is refused |
+
+- **`history`** is `on` (the default) or `off`: whether `tongs chat` keeps the prompts you send, in plain text, in a
+  history file of the folder under the state directory and reads them back in the next chat of the folder. Another word
+  is refused by key path. `tongs config` prints the value as `history`.
+- **`memory`** is `on` (the default) or `off`: `off` is `--no-memory` for every command: no note, no `remember` or
+  `forget` tool, and no notes file read or written. Another word is refused by key path. `tongs config` prints the
+  value as `memory`. See `docs/model-context.md`, "Memory".
+- **`notify`** is `bell` (the default), `osc9` or `off`: how `tongs chat` calls you back to a window you left. `osc9`
+  writes `ESC ] 9 ; <text> BEL` with the fixed text `tongs: turn ended` or `tongs: approval needed`, for terminals
+  that show it as a desktop notification; tongs does not detect the terminal. Another word is refused by key path.
+  `tongs config` prints the value as `notify`.
+- **`context` and `compact_at`**, in an engine's entry, are for `tongs chat` and `tongs run PROMPT`. `context` is the
+  server's context window in tokens (1 to 1000000000). With none written, the chat reads it from the server's `/props`
+  (`llama-server` and `bloomery-serve` both declare it there) and says so at the start, as a row that names the number
+  and where it came from (and again after a `/model` switch); a server that declares none leaves the window unknown, and
+  it is never guessed. A `context` in the file is your own word and wins: when the server declares another number the
+  chat names both, uses the file's, and says how to settle it. The window lets the status line show the share of the
+  window the last prompt took, and it is what makes automatic compaction possible. `compact_at` is the percent of that
+  window (1 to 99) at which the chat compacts by itself between turns, or `"off"`; with none written it is 75. A
+  `tongs run PROMPT` does the same once, after a whole answer, before it exits (`docs/commands.md`), and knows only a
+  `context` written in the file: a run does not read the server's. A percent with no `context` in the file is refused
+  by key path, since it would be a share of nothing the file names. With no window known at all, nothing compacts by
+  itself; `/compact` and the server's own refusal (which names what can succeed) are left. `tongs config` prints both
+  as `context` and `compact_at` (what the file says: the server's number is read only by a chat, when it connects).
+- **`reuse` and `exclusive`**, in an engine's entry, are the flags of the same names written once. `"reuse":
+  "live-append:1"` with `"exclusive": true` is the rule `tongs run --help` gives for `llama-server` and `bloomery-serve`,
+  with tongs as their only client; a server that is shared reads `exclusive` off. With no `reuse`, a request that
+  reports counts gets `no_floor`. `tongs config --init` writes both on its `local` engine.
+- **`reasoning`**, in an engine's entry, is `send` (the default) or `drop`: whether a model's reasoning text goes back to
+  the server with the answer it came in, for sessions started on that engine. `drop` is for a server that refuses the
+  field; a session keeps the rule it started with. Another word is refused by key path.
+- **`vision`**, in an engine's entry, is `true` or `false`: whether the engine takes images. `false` is final; `true` is
+  believed unless the server declares that it takes none at `/props` (`modalities.vision`), which it knows better; with
+  none written, the server's declaration decides, and with neither no image is sent and `read` says how to set the key.
+  A server that is believed to take images and says in its own words that it takes none fails the run `image_refused` with
+  that message (any other 400 keeps its own error and gains one hint); set `vision = false` for that engine and
+  branch before the call that made the picture. `tongs config` prints the value as
+  `vision`, `-` when none is written.
+- **No secret in the file.** `key_env` names the environment variable that holds the key. An MCP server's `env` is
+  written in the file as values: tongs has no form yet that takes a server's variable from your environment by name,
+  so a secret a server needs is in the file in plain text if you put it there, which is your choice until there is
+  one. `tongs config` prints the names of a server's variables, never their values.
+- **`permissions`** has two lists of rules, `allow` and `deny`: `"read"`, `"shell(git status)"`,
+  `"shell(cargo test *)"`, `"mcp__files__*"`. A deny rule refuses the call and the model is told which rule; an allow
+  rule lets it run without asking, but a shell command with an operator (`;` `&` `|` `` ` `` `$` and the like) never
+  matches one. Plan mode and deny rules come before allow rules. A rule that does not parse stops the chat before it
+  starts, naming the rule and its column. Rules match text and are not a sandbox. The grammar and the order are in
+  `docs/permissions.md`.
+  What does hold a command is the operating system: a command the model runs with `shell`, in `tongs chat` and in
+  `tongs run PROMPT`, can write only in the work folder and a temp folder made for the session (Landlock on Linux 6.2
+  or later, `sandbox-exec` on macOS), unless you set `sandbox` to `off`; it limits writes, not reads or the network, and
+  where the machine cannot enforce it the session says so by name (`docs/permissions.md`, "The sandbox").
+- **`mcpServers`** lists MCP servers that speak stdio: a name, the `command` and its `args` (run without a shell), and
+  the `env` that is set for that server beside the variables a `shell` command gets. `tongs chat` starts them all at
+  once before the first session, and `tongs run PROMPT` before its session, in the folder the tools work in (`--work`,
+  else the current one), so a path a server takes as `.` is that folder. The model sees each tool as `mcp__NAME__TOOL`,
+  and every call asks unless the mode or a rule of the config file decides it first (`docs/permissions.md`). A
+  `tongs run PROMPT` has nobody to ask, so it refuses a call that would ask, by name. A server's name is 1 to 32 of
+  `a-z`, `0-9` and `_` (it becomes part of a tool name, so no `-`). `--no-mcp` starts none and says nothing;
+  `--no-tools` starts none either. A server that fails to start is named (`mcp_start_failed`) and the chat or the run
+  goes on without it. `tongs run -p` and `tongs run --script` have no tools, so they start no server. Details,
+  including how the servers are ended, are in `docs/mcp.md`.

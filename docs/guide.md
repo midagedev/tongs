@@ -1,10 +1,10 @@
 # Your first session with tongs
 
 This page goes from a server address to a first useful session. It uses only what the program does today; the README
-is the reference, and each section says where the detail is.
+has the map of the reference files, and each section says where the detail is.
 
 You need a server that is already running and speaks the OpenAI chat protocol, such as `llama-server` or
-`bloomery-serve`, and a `tongs` binary (README, "Install" and "Build"). tongs does not start a server.
+`bloomery-serve`, and a `tongs` binary (README, "Install", and `docs/install.md`). tongs does not start a server.
 
 **About the transcripts.** Every command and output below was run against a small stand-in server that answers from a
 script, so the model's words are the script's and the token counts are the stand-in's own. Yours will differ. The work
@@ -78,7 +78,7 @@ says it too (`tongs run --help` lists them). A key the server refuses, for examp
 tongs: http_401: the server refused the key: bad key (the prompt) — set the variable that holds the key and pass its name with --key-env NAME
 ```
 
-That exits 77. For a hosted API see the README, "Attaching to a server".
+That exits 77. For a hosted API see `docs/servers.md`, "Attaching to a server".
 
 ## 2. Write a config file once
 
@@ -90,7 +90,7 @@ config_file created
 
 The file it writes has a `local` engine for a server on this machine and a `hosted` one whose address and model are
 placeholders, with comments that explain the keys. It never overwrites a file that is there. `tongs config` shows what the
-flags, the environment and the file come to, with secrets left out. The README's "The config file" has every key.
+flags, the environment and the file come to, with secrets left out. `docs/config.md` has every key.
 
 Two keys matter first. `"reuse": "live-append:1"` and `"exclusive": true` are the rule `tongs run --help` gives for
 `llama-server` and `bloomery-serve`: the server keeps the last sequence it read, and tongs is its only client. With them
@@ -166,20 +166,20 @@ an empty string is one of those parts.
   `re-read` are the ones the server had to process again.
 - The status line at the right of the key row shows the prompt the server counted for the last request, and with its
   window known the share of the window that is used: `1.4k/33k ctx (4%)`. When the share gets high, `/compact` summarizes
-  the earlier turns, and with the window known the chat does it by itself (README, "What works today": "Compaction and
+  the earlier turns, and with the window known the chat does it by itself (`docs/chat.md`: "Compaction and
   the context meter").
 - A turn ends with its speed on the line at the left of the rule (a turn under a second only when it measured a rate
   that is no sample, as `done in 0.4s · 224 tok/s · pp 3.7k tok/s`): `done in 17s · 142 tok/s · pp 2.1k
   tok/s · first token 0.4s`. `tok/s` is how fast the model wrote, `pp` how fast the server read your prompt, and `first
   token` how long you waited for the first piece. A tilde, `~142 tok/s`, says tongs timed the rate itself because the
   server gave none; a part that could not be measured is not shown, nor a rate over only a few tokens (under 32 written or 100 read), which would say how short the turn was. `/stats` lists the same numbers for each request of
-  the last run and for the session (README, "What works today": "Speed").
+  the last run and for the session (`docs/chat.md`: "Speed").
 
 `Esc` stops a run. The text that had arrived stays, and your next message carries it. `Ctrl-D` on an empty composer ends
 the chat.
 
 **How long the model thinks.** `--effort off|low|medium|high|xhigh|max` asks for less or more thinking, in the way the
-engine's entry in the config file says it takes one (`effort_field`, README "Keys of an engine"). `tongs doctor` cannot read
+engine's entry in the config file says it takes one (`effort_field`, `docs/config.md`, "Keys of an engine"). `tongs doctor` cannot read
 that from the server, so tongs sends nothing until the entry says it, or until `tongs doctor --save` has kept a server's own
 declaration of it (`reasoning_budget` as `request` in `/props`), which an entry that declares no field is then read as. One way, `"effort_field": "reasoning_budget"`, sends a
 cap on the thinking in tokens: low 1024, medium 4096, high 16384, xhigh 32768, max -1 (no cap), and
@@ -349,7 +349,7 @@ The rows, the `tongs: partial_result` line and the last `stop` line are on stand
 standard output. `--mode edits` let the edit run and the command was refused, which the exit code says: 0 done, 79 the
 run did not end whole or reached its bound (`--max-turns`), 80 the answer is whole but a call was refused, 81 `--timeout`
 ran out. Add `--json` for one JSON object a line, and `--quiet` for the final text alone. The session opens in
-`tongs chat -c`, and `tongs run -c "PROMPT"` goes on in it. The README's "Scripts and CI" has the rest.
+`tongs chat -c`, and `tongs run -c "PROMPT"` goes on in it. `docs/run.md`, "Scripts and CI", has the rest.
 
 ## 12. The folder you work in
 
@@ -476,7 +476,8 @@ What to know when you build on this:
 
 ## Where next
 
-- `README.md`: every command, flag and config key; "Attaching to a server" for a hosted API.
+- `README.md`: the map of every file below; `docs/cli.md`: every command and flag; `docs/servers.md`: attaching to a server
+  and to a hosted API; `docs/run.md`: scripts and CI.
 - `docs/commands.md`: the slash commands, the editor (`Ctrl-G`), compaction and the history search.
 - `docs/config.md`: every key of the config file, what `show` chooses, and the flag each key matches.
 - `docs/permissions.md`: the modes, the allow and deny rules and the sandbox.

@@ -6,7 +6,7 @@ child's stdin and stdout, written with serde_json and tokio.
 
 ## In `tongs chat` and `tongs run PROMPT`
 
-`tongs chat` and `tongs run PROMPT` start the servers the config file's `mcpServers` lists (README, "The config file"). The
+`tongs chat` and `tongs run PROMPT` start the servers the config file's `mcpServers` lists (`docs/config.md`, "The config file"). The
 rest of this page is the client in `tongs-core` that they use; this section is what the binary does with it. `tongs run -p`
 and `--script` have no tools, so they start no server. A prompt run starts them as the chat does (before its session, all
 at once, in the work folder) and ends them when the run is over, also after a signal or `--timeout`: it leaves no server

@@ -1,7 +1,7 @@
 # Ideas not built yet
 
 What tongs could do that other harnesses do not, in the order they would be built. None of this exists; the README
-says what does.
+and `docs/features.md` say what does.
 
 The two things only tongs has are the conversation as a tree and what it knows about the engine's memory. Each idea
 below comes from one of them.

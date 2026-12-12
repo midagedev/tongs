@@ -1,7 +1,7 @@
 //! The documents say what the parser and the config tables say. Every command, flag and exit code a document names is
-//! one the program has, and every command, flag and config key the program has is a row of the README's tables. The
-//! slash commands are held the same way, by the table in `tongs-tui`'s `slash` module (its tests read the README and
-//! `docs/commands.md`).
+//! one the program has, and every command, flag and config key the program has is a row of the tables of `docs/cli.md`
+//! and `docs/config.md`. The slash commands are held the same way, by the table in `tongs-tui`'s `slash` module (its
+//! tests read `docs/chat.md` and `docs/commands.md`).
 
 use crate::args::{
     CHAT_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SEND_FLAGS,
@@ -20,12 +20,21 @@ const MCP: &str = include_str!("../../../../../docs/mcp.md");
 const FEATURES: &str = include_str!("../../../../../docs/features.md");
 const CONFIG_DOC: &str = include_str!("../../../../../docs/config.md");
 const SIZE: &str = include_str!("../../../../../docs/size.md");
+// 2026-12-12: the README's reference sections moved to these files, whole; each is held to the parser as the README was.
+const DOCTOR_DOC: &str = include_str!("../../../../../docs/doctor.md");
+const SERVERS: &str = include_str!("../../../../../docs/servers.md");
+const CHAT: &str = include_str!("../../../../../docs/chat.md");
+const RUN: &str = include_str!("../../../../../docs/run.md");
+const MODEL_CONTEXT: &str = include_str!("../../../../../docs/model-context.md");
+const CLI: &str = include_str!("../../../../../docs/cli.md");
+const SESSIONS: &str = include_str!("../../../../../docs/sessions.md");
+const COMPARED: &str = include_str!("../../../../../docs/compared.md");
 
 /// Every document that says what the program does, with whether its prose is about tongs alone: a document that is not
 /// (the contract's `cargo` lines) has its `tongs …` lines held to the parser and its other `--flags` left alone.
 /// `docs/design.md` and `docs/ideas.md` are not here: they say what is planned or was designed, and name commands that
 /// are not built (`tongs acp`).
-const DOCS: [(&str, &str, bool); 10] = [
+const DOCS: [(&str, &str, bool); 18] = [
     ("README.md", README, true),
     ("AGENTS.md", AGENTS, false),
     ("SECURITY.md", SECURITY, true),
@@ -36,20 +45,37 @@ const DOCS: [(&str, &str, bool); 10] = [
     ("docs/mcp.md", MCP, true),
     ("docs/features.md", FEATURES, true),
     ("docs/size.md", SIZE, true),
+    ("docs/doctor.md", DOCTOR_DOC, true),
+    ("docs/servers.md", SERVERS, true),
+    ("docs/chat.md", CHAT, true),
+    ("docs/run.md", RUN, true),
+    ("docs/model-context.md", MODEL_CONTEXT, true),
+    ("docs/cli.md", CLI, true),
+    ("docs/sessions.md", SESSIONS, true),
+    ("docs/compared.md", COMPARED, true),
 ];
 
 /// The flags the documents name that no tongs command has, each with whose it is.
-const FOREIGN: [(&str, &str); 6] = [
+const FOREIGN: [(&str, &str); 11] = [
     (
         "--no-reasoning-preserve",
-        "llama-server's, in the README's section on attaching to it",
+        "llama-server's, in `docs/servers.md`'s section on attaching to it",
     ),
     (
         "--root",
-        "the example MCP server's own flag, in the README's config file",
+        "the example MCP server's own flag, in `docs/config.md`'s config file",
     ),
     ("--release", "cargo's, in the README's build lines"),
     ("--locked", "cargo's, in the README's build lines"),
+    // 2026-12-12: the README's install lines, copied from `docs/install.md`, name these programs' own flags.
+    (
+        "--check",
+        "sha256sum's and shasum's, in the README's install lines",
+    ),
+    ("--repo", "gh's, in the README's install lines"),
+    ("--verify", "codesign's, in the README's install lines"),
+    ("--strict", "codesign's, in the README's install lines"),
+    ("--verbose", "codesign's, in the README's install lines"),
     ("--wait", "an editor's, in `VISUAL='code --wait'`"),
     (
         "--output",
@@ -347,29 +373,29 @@ fn same_rows(what: &str, mut rows: Vec<String>, mut want: Vec<String>) {
 }
 
 #[test]
-fn the_readme_has_a_row_for_every_command_the_parser_has_and_for_no_other() {
+fn the_cli_doc_has_a_row_for_every_command_the_parser_has_and_for_no_other() {
     let heading = "## Commands and flags";
-    let rows = rows_under(README, heading)
-        .unwrap_or_else(|| panic!("README.md has no `{heading}` section with a command table"));
+    let rows = rows_under(CLI, heading)
+        .unwrap_or_else(|| panic!("docs/cli.md has no `{heading}` section with a command table"));
     let mut want: Vec<String> = VERBS
         .iter()
         .map(|verb| format!("tongs {}", verb.word()))
         .collect();
     want.push("tongs --help".to_owned());
     want.push("tongs --version".to_owned());
-    same_rows("README.md's command table", rows, want);
+    same_rows("docs/cli.md's command table", rows, want);
 }
 
 #[test]
-fn the_readme_has_a_row_for_every_flag_of_every_command_and_for_no_other() {
+fn the_cli_doc_has_a_row_for_every_flag_of_every_command_and_for_no_other() {
     for verb in VERBS {
         let heading = format!("### `tongs {}`", verb.word());
-        let rows = rows_under(README, &heading)
-            .unwrap_or_else(|| panic!("README.md has no `{heading}` section with a flag table"));
+        let rows = rows_under(CLI, &heading)
+            .unwrap_or_else(|| panic!("docs/cli.md has no `{heading}` section with a flag table"));
         let mut want: Vec<String> = flags_of(verb).iter().map(label).collect();
         want.push("-h, --help".to_owned());
         same_rows(
-            &format!("README.md's flags of `tongs {}`", verb.word()),
+            &format!("docs/cli.md's flags of `tongs {}`", verb.word()),
             rows,
             want,
         );
@@ -377,14 +403,15 @@ fn the_readme_has_a_row_for_every_flag_of_every_command_and_for_no_other() {
 }
 
 #[test]
-fn the_readme_has_a_row_for_every_key_of_the_config_file_and_for_no_other() {
+fn the_config_doc_has_a_row_for_every_key_of_every_shape_of_the_file_and_for_no_other() {
     for shape in [&TOP, &SHOW, &ENGINE, &MCP_SERVER, &PERMISSIONS] {
         let Shape { of, .. } = shape;
         let heading = format!("### Keys of {of}");
-        let rows = rows_under(README, &heading)
-            .unwrap_or_else(|| panic!("README.md has no `{heading}` section with a key table"));
+        let rows = rows_under(CONFIG_DOC, &heading).unwrap_or_else(|| {
+            panic!("docs/config.md has no `{heading}` section with a key table")
+        });
         let want = shape.names().into_iter().map(str::to_owned).collect();
-        same_rows(&format!("README.md's keys of {of}"), rows, want);
+        same_rows(&format!("docs/config.md's keys of {of}"), rows, want);
     }
 }
 
@@ -397,6 +424,12 @@ fn an_exit_code_a_document_gives_is_one_tongs_ends_with() {
         ("SECURITY.md", SECURITY),
         ("docs/permissions.md", PERMISSIONS_DOC),
         ("docs/mcp.md", MCP),
+        ("docs/doctor.md", DOCTOR_DOC),
+        ("docs/servers.md", SERVERS),
+        ("docs/chat.md", CHAT),
+        ("docs/run.md", RUN),
+        ("docs/model-context.md", MODEL_CONTEXT),
+        ("docs/cli.md", CLI),
     ] {
         for (at, line) in text.lines().enumerate() {
             for (start, _) in line.match_indices("exit ") {

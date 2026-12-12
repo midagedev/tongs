@@ -29,7 +29,7 @@ would do and wait. The turn goes on; the transcript row for the call reads `plan
 
 ## Notes: `remember` and `forget`
 
-When memory is on (the default; the README's "Memory"), the model has two more tools, `remember` and `forget`, which add
+When memory is on (the default; `docs/model-context.md`, "Memory"), the model has two more tools, `remember` and `forget`, which add
 and remove one line of a notes file under the state directory. Each call is one effect of its own kind, a note saved or
 removed, and the modes judge it as a file write:
 

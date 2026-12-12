@@ -1,7 +1,7 @@
 # tongs — design
 
 Status: the design the code was written from (2026-12-09, before any code, revised after its review). It is a design
-and not a manual: `README.md` says what the program does, and `docs/features.md` and `docs/ideas.md` say what is built
+and not a manual: `README.md` and the files of `docs/` say what the program does, and `docs/features.md` and `docs/ideas.md` say what is built
 and what is planned. Where this file and the program differ, the program is right. A section about something that is
 not built says so under its heading: §5 (the cache policy), §10 (jobs), §11.3 (ACP), the tasks of §15.3, the VM tests
 of §15.4, §17 (the kill check), and the parts of §11.2 and §16 that name `tongs acp` and jobs, and the sweep of extensions of `tongs doctor` (§11.2). Decisions
@@ -1252,7 +1252,7 @@ no global state, reads no environment variable and takes every path from the hos
 | `tongs sessions show ID`, `tongs sessions tree ID` | one session's entries, its tree | no |
 | `tongs memory [--edit [--user]] [--work DIR]` | the notes files earlier sessions saved, their paths and lines; `--edit` opens one in `$VISUAL` or `$EDITOR` (§7.7) | yes |
 | `tongs send (--to SESSION \| --inbox FILE) [--from NAME] TEXT` | one message appended to the inbox of a run or a chat started with `--inbox FILE`; `--to` finds the file in the session's journal (§7.8) | yes |
-| `tongs config [--init]` | the config file and the settings it gives (`docs/commands.md`, `README.md`) | yes (added after the first design) |
+| `tongs config [--init]` | the config file and the settings it gives (`docs/commands.md`, `docs/cli.md`) | yes (added after the first design) |
 | `tongs job classify --labels A,B,X --items DIR`; `tongs acp` | a job (§10); the ACP agent on stdio | no (M3; M2b) |
 
 - **The line** of `tongs run --script` and `-p`, one a model turn: `turn prompt cached reread floor verdict end`, space-separated; `-` for

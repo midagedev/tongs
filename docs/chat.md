@@ -1,0 +1,169 @@
+# The chat: what each part does
+
+What `tongs chat` and the `tongs run` that shares its tools do, one part at a time. `docs/commands.md` has the rules of the
+slash commands, the editor, the `@` row and the shell line; `docs/features.md` counts what a developer expects and what
+is built.
+
+- **`tongs chat`**: a terminal chat with tools in the work folder (`read`, `list`, `grep`, `edit`, `write`, `move`,
+  `shell`) against any OpenAI-compatible `/v1/chat/completions` server. It draws inline, so the conversation stays in
+  your scrollback.
+- **The model sees the picture it reads.** `read` of a `png` or `jpeg` file (within 2048 px a side and about 3.75 MiB) shows
+  it to an engine that takes images, so a model that has `shell` write `shot.png` and then reads it sees the shot in its
+  next request. An engine takes images when its `vision` key in the config file says so or its server declares it
+  (`/props` `modalities.vision`); an engine that does not, or that nothing says anything of, is told why by name
+  (`cannot_see`) and gets no image. Other formats and larger files are refused by name. The card of such a read shows the
+  file, the format, the size in pixels and the size of the file on one line, and no picture; the session keeps the bytes
+  in `blobs/` beside its journal. There is no paste or attach yet.
+- **The terminal is yours again when the chat ends.** The chat takes it in one place and gives it back at the end, on
+  a signal, and on a panic (before the panic's message prints, so it is readable). A `kill -9`, an abort or a stop
+  sent from outside gives no program the chance to undo what it set, and leaves the terminal in the chat's modes
+  until `reset`. Colour follows the environment:
+  `NO_COLOR` set and not empty draws none (bold and underline mark what must be noticed), else `COLORTERM`, else
+  `TERM`; a `TERM` that is unset, empty or `dumb` is refused by name, with `tongs run -p` as the way there.
+  Shift-Enter adds a line where the terminal speaks the kitty keyboard protocol (the chat asks it once at the start);
+  Alt-Enter and Ctrl-J work everywhere.
+- **One sign for whose turn it is.** On a terminal 41 columns wide or more, the first three cells of the status line are
+  Gleed's eyes and a space while a turn runs. The eyes wink, in the ember's colour, while the model works: the open
+  eyes, the left one shut and open again, then the right one. They are narrowed and still when the chat waits for you
+  (an approval, a question); open and still while another row carries the ember (a running tool, the thinking, the
+  answer streaming); shut and still while a stop is on its way, and for four ticks when a turn ends well, then the line
+  says how long the turn took (`done in 9s`; a turn under a second says it only when it measured a rate, see
+  "Speed"). Up to 40 columns the eyes are not drawn and the words start at the line's first cell. The opening shows what
+  the server still holds of a reopened session in the pose of Gleed: eyes shut when the engine keeps at least as much of it as it may read again (the session list and the
+  resume card say `warm`; the card shows both numbers), eyes narrowed when it may read again more than it keeps, no
+  ember colour when it cannot be known (a new session has Gleed idle, eyes open). `TONGS_REDUCED_MOTION=1` keeps every
+  sign and drops the movement (the winking eyes hold one frame, the right one shut, and a turn that ended well has its
+  words at once); a counter on screen turns on the second.
+- **Keys typed too early do nothing.** An approval card takes `y`, `a`, `n` and Enter only 400 ms after it showed,
+  judged by when each key was typed, so type-ahead never answers a card you had not seen. Keys typed while a
+  session opens or a move is drawn wait and are played on it when it is there; an Enter that would run a command is
+  kept back, and when the opening fails they all come back as a draft, with nothing sent.
+- **Your own editor.** `Ctrl-G` (or `/edit`, on an empty file) hands the terminal to the editor named by `$VISUAL`,
+  then `$EDITOR`, on a private file holding the composer's text, and puts back what you saved: nothing is sent, Enter
+  sends. With neither variable set the key says so by name and guesses no editor. An editor that fails, saves an empty
+  or oversized file or ends on a signal leaves the composer as it was, with a row that says why. It opens only where
+  the composer takes keys: not on an approval card, in the tree or the session list, or while a session opens. The
+  rules are in `docs/commands.md`.
+- **A file by `@`.** Type `@` at the start of a word and a few letters of a path: the row under the composer offers the
+  files of the work folder (`.gitignore` honoured, `.git` and symbolic links left out; a large tree is read only as far
+  as a fixed bound, and the row says when the list is cut), Tab writes the path in the text (Enter still sends what you
+  typed), `Ctrl-N` and `Ctrl-P` pick another match, Esc closes the row. The path is plain text: what you send is the
+  composer's text, a name that draws nothing is never offered, and tongs attaches no file content (the model reads the
+  file with its own tool).
+- **Earlier prompts.** Up and Down at the first and last line recall earlier prompts, including those of earlier chats
+  in the same folder; `Ctrl-R` searches them (Enter takes one, Esc puts back what you typed). The prompts are kept in
+  plain text in a history file of the folder under the state directory (readable by you alone on Unix). A prompt of
+  more than 4096 bytes is sent and not kept, and the newest 1000 are read back. `"history": "off"` in the config file
+  reads and writes no file.
+- **A call back when you are away.** In a terminal that reports focus, a turn that ends, and an approval card that
+  shows (once while you are away, not again for the next card of the turn), ring the bell when the window is out of
+  focus; `notify` in the config file picks `bell` (the default), `osc9` (a desktop notification, with fixed text) or
+  `off`. `TONGS_REDUCED_MOTION` does not silence it. A terminal that reports no focus (Terminal.app, say) never rings:
+  the window is read as seen. In tmux the reports need `set -g focus-events on`, and `osc9` does not
+  arrive at all (tmux drops it without a word): use `bell` there. Focus reports are off while your editor has
+  the terminal.
+- **Approval before effect.** A write shows the diff it would make and a command shows itself; `y` allows once, `a`
+  allows the same again without asking, for the branch you are on (that exact command; that tool writing in the work
+  folder; that one tool of that MCP server), `n` rejects. Nothing is written or run before the answer, unless the mode
+  (`edits`, `all`) or an allow rule of your config lets that call through (`docs/permissions.md`).
+- **The reuse meter.** After every run: how many prompt tokens the server reused and how many it read again, as the
+  server reported them. Each request also gets a verdict, which `tongs run` prints by name: `met`, `missed`,
+  `displaced` or `unknown` when a stated reuse rule (`--reuse`) backs a floor; `no_floor` when none does, and
+  `not_reported` when the server sent no counts. The chat's meter shows a request that fell below its floor with the
+  cause.
+- **The conversation is a tree.** `Ctrl-T` opens it. Edit an earlier message and the conversation branches there;
+  `r` asks for an answer again; `Enter` switches to another branch. Each place shows the most the next request would
+  read again ("re-read up to 889"), and the meter of the next run shows what it really was.
+- **Sessions.** Every session is an append-only journal on disk, and it belongs to the folder it was started in.
+  `Ctrl-O` lists this folder's sessions and `tongs sessions` lists all of them with their folder,
+  `tongs chat --session ID` opens one again where it stopped, and `tongs chat -c` (`--continue`) opens the one of this
+  folder used last. A session of another folder is opened only on purpose, with `--here`.
+- **Slash commands.** A line that starts with `/` and a word of letters is a command, not a message; `//` sends the
+  text with one slash dropped (`//help` sends `/help`), and a path such as `/usr/bin` is a message. Type `/` and the
+  hint row lists them; Tab writes out the one that matches. The rules are in `docs/commands.md`.
+
+  | command | what it does |
+  |---|---|
+  | `/help` | list these commands |
+  | `/sessions` | the saved sessions of this folder; Enter opens one (Ctrl-O) |
+  | `/tree` | the conversation's tree; Enter goes to a node (Ctrl-T) |
+  | `/new` | a new session in this folder, here; this one stays saved |
+  | `/edit` | write the message in your editor (Ctrl-G) |
+  | `/compact` | summarize the conversation so far to free context |
+  | `/model [NAME]` | the model and engine in use; a name switches to another engine of the config |
+  | `/mode [NAME]` | how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles) |
+  | `/mcp` | the MCP servers of the config file and how each started |
+  | `/memory` | the notes earlier sessions saved, and the files they are in |
+  | `/stats` | last run and session speed: tokens a second, prompt processing, first token |
+  | `/config` | the settings in force, each with where it came from |
+  | `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written |
+  | `/quit` | leave the chat (Ctrl-D) |
+
+- **Compaction and the context meter.** The status line shows the prompt the server counted for the last request
+  (`44k ctx`; with the engine's window known, `44k/131k ctx (33%)`). `/compact` asks the engine
+  for a summary of the earlier turns and keeps the last turn whole, answered or not: one new journal entry holds the
+  summary, the transcript keeps every row, and the next request is the system text, the summary and the turns after it.
+  After the server refused a request as too long (`context_full`) it summarizes the turns before the one that did not
+  fit and leaves that one unfinished; a row says so, and the next message goes on from it. It changes nothing when the
+  summary cannot be had (the engine failed, the answer was empty, a tool call or cut short, or you pressed `Esc`), or
+  when nothing stands before the turn that did not fit: a row says which. With the window known (`context` in the
+  file, else what the server declares at `/props`), the chat also compacts by itself between turns once the prompt is
+  at `compact_at` percent of the window (75 when the file says nothing); see `docs/config.md`, "The config file". Details are in
+  `docs/commands.md`.
+- **Speed.** A turn ends with `done in 17s · 142 tok/s · pp 2.1k tok/s · first token 0.4s`. Each
+  part is a figure with a named source, and a part that was not measured is left out, never shown as zero. A turn under
+  a second says its line too when it measured a rate that is not a sample (`done in 0.4s · 224 tok/s · pp 3.7k tok/s`,
+  the time in tenths of a second or in milliseconds); one with no rate, or only samples, says nothing, as before.
+  - `142 tok/s` is how fast the model wrote. A rate the server reported (the `timings` of `llama-server` and
+    `bloomery-serve`) is shown as it said it. Where the server reported none, tongs divides the tokens the server counted
+    (`usage`) by the time between the first and the last piece that arrived, when that is at least 250 ms, and marks the
+    result with a tilde, `~142 tok/s`: it is the rate seen from here, network included. No count, or a span under
+    250 ms, gives no rate.
+  - `pp 2.1k tok/s` is how fast the server read the prompt, over the tokens it computed (not the ones it reused). Only a
+    server can say it, so no tilde form exists: with no `timings` the part is absent.
+  - `first token 0.4s` is the time from the request being sent to the first piece of text, reasoning or a tool call.
+  - A rate over too few tokens is a sample, not a rate: a decode rate over fewer than 32 completion tokens and a prompt
+    rate over fewer than 100 computed prompt tokens are left off the line (a short tool call would print a rate that says
+    how short the call was). A run's rates are judged on their sums over all its requests, so two short requests can
+    make a rate. `/stats` and `--json` keep the value and mark it (`(sample)` on the card, `decode_sample` and `prompt_sample` in the JSON).
+  - A turn of several requests (a tool call makes two) shows tokens over time summed over its requests, and the first
+    request's wait, which is the one you sat through. Under 60 columns the speed parts are left out and `done in` stays.
+    The chat shows no rate while a turn streams: tongs counts no tokens as they arrive, and a guess would not be a
+    measurement.
+  - `/stats` lists each request of the last run and the session's totals. `tongs run` adds the same parts to its summary
+    line, and `--json` adds a `speed` object to the `result` and to each `turn_ended` event (`decode_tps`,
+    `decode_source`, `decode_sample`, `prompt_tps`, `prompt_source`, `prompt_sample`, `first_token_ms`; a figure not
+    measured is `null`, a source is `server` or `clock`). The figures are kept in the journal entry, so a reopened session still has them.
+- **Permission modes.** The status line says how much the chat may do without asking: `ask` (the default), `edits`
+  (file writes and moves inside the work folder run), `plan` (no call of the model's that changes anything runs; it is
+  told and you are not asked) or `all`. Your own `!` lines and `/model NAME` are not the model's calls: they run in
+  every mode. Shift-Tab goes `ask`, `edits`, `plan`, `ask`; `/mode NAME` sets any. `all` needs `tongs chat
+  --allow-all` and is never entered by a key. A switch is written to the session at once, or when the run or move that
+  holds the session ends, so a reopened one is in it (a session left in `all` is in `all` again only if the chat is
+  started with the flag; otherwise `ask`). A write or a move into `.git`, the config file or the state directory (or a
+  move of a folder that holds the config file or the state directory) asks in every mode but `all`. `tongs run PROMPT`
+  takes its mode from `--mode` and refuses what would ask (see `docs/run.md`, "Scripts and CI"). See `docs/permissions.md`.
+- **Shell lines.** A line that starts with `!` runs as a command in the work folder, with no approval and no model turn;
+  the model reads what it printed with your next message (so `!env` shows your environment to the model too). `Esc`
+  stops it. A space before the `!` sends the line as a message. It runs in every permission mode, `plan` included: the
+  modes judge the model's calls, not your own command. See "The shell line" in `docs/commands.md`.
+- **MCP tools.** The servers under `mcpServers` in your config file start with the chat, and the model can call the
+  tools they list; every call asks first, like a command does. A server that cannot start is a named row in the
+  transcript and the chat goes on without it; `/mcp` shows how each one started. Servers come only from your config
+  file, never from a folder you open. `--no-mcp` starts none. `tongs run PROMPT` starts them too. See `docs/mcp.md` and
+  `docs/config.md`, "The config file".
+- **A project file.** A new session reads `AGENTS.md` from the work folder, or `CLAUDE.md` where there is no
+  `AGENTS.md`, and adds it to the system text, after the built-in text; see `docs/model-context.md`, "What the model is told", and `docs/run.md`, "The first hour".
+- **Stop anywhere.** `Esc` stops a run. The text that had arrived stays in the journal, and your next message carries it:
+  the model reads the answer as far as it got, a line saying you stopped it, and your message. `r` on the node in
+  `/tree` sends the stopped request again instead. A tool call the stopped answer had begun is not carried; the model is
+  told it did not run. A tool call that was running is ended and the model is told it was cancelled. On an approval
+  card `Esc` rejects that one call and the run goes on; `Ctrl-C` stops the run. Ctrl-D quits on an empty composer, and
+  so does Ctrl-C on an idle one (with text in it, Ctrl-C clears it). Ctrl-Y copies the answer so far, or the last one,
+  as an OSC 52 sequence; it rings the bell when there is none.
+- **`tongs run`**: `tongs run "PROMPT"` runs one task with the chat's tools and nobody to ask, for scripts and CI (see
+  `docs/run.md`, "Scripts and CI"). `tongs run --script FILE` runs a script, one line of counts and a verdict per model turn, for
+  checking a server's cache behaviour, and `tongs run -p "TEXT"` runs one prompt with no tools.
+- **A config file.** Name your servers once and pick one with `--engine NAME`; see `docs/config.md`, "The config file".
+
+Checked against llama.cpp's `llama-server` and [bloomery](https://github.com/midagedev/bloomery)'s `bloomery-serve`.

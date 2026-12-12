@@ -225,5 +225,7 @@ store is instantiated for 11 closures (an estimated 60–100 KB of duplicated ta
 
 The same day, on the same machine, the installed size of other agent CLIs was between 104 MB and 640 MB, and their
 `--version` start between 2 ms and 750 ms; tongs's was 0.59 ms, for an unstripped default-profile build of an earlier
-commit (12.5 MB, before the release profile). Those rows, with each tool's version, how it was installed and what was
-counted, are in `tools/bench/results/`.
+commit (12.5 MB, before the release profile; with the release profile the same target is 7,410,680 to 7,476,216 bytes, as
+measured above). Those rows, with each tool's version, how it was installed and what was counted, are in
+`tools/bench/results/`. The Linux result file's own sentence, "7.2–7.4 MB" for that target, is an older figure that this
+page does not support; the file is left as it was written.

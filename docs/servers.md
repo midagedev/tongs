@@ -1,0 +1,103 @@
+# Servers: the first run and attaching to one
+
+## First run
+
+tongs does not start a server. It talks to one that is running and speaks the OpenAI chat protocol
+(`/v1/chat/completions`); the next section says how to attach to the two it was checked on, and to a hosted API.
+
+```
+$ tongs run --endpoint http://127.0.0.1:8080 -p "say hello"   # the answer on stdout, a line of counts on stderr
+$ tongs chat --endpoint http://127.0.0.1:8080                 # the chat
+$ tongs config --init                                         # writes a starter config file; `tongs config` shows it
+```
+
+- The `tongs run -p` line is the check that the address is right: it needs no terminal and no config file. Its stderr
+  line has the columns `turn prompt cached reread floor verdict end`; `tongs run --help` explains each. When its
+  standard input is not a terminal it reads that input to the end first, so a script that leaves input open waits:
+  redirect it (`< /dev/null`).
+- `tongs chat` needs a terminal. With `TERM` unset, empty or `dumb` it is refused as `dumb_terminal` (exit 78).
+- `tongs config --init` writes a file with one engine for a server on this machine and one for a hosted API (its
+  address and model name are placeholders to replace), and never over a file that is there. Then `tongs chat` uses the
+  file's default engine, and `tongs chat --engine hosted` the other. See `docs/config.md`, "The config file".
+- A new chat starts in the mode `ask`: every write and every command asks first (`docs/permissions.md`).
+
+## Attaching to a server
+
+The server's address is the first of these that is set: `--endpoint`; `$TONGS_ENDPOINT`; the `endpoint` of the engine
+the file's `default` names. `--engine NAME` picks the engine instead, and then `$TONGS_ENDPOINT` is not read at all
+(the full rule is "What wins" in `docs/config.md`). To an address whose last part is a version (`/v1`, `/api/v4`) tongs adds
+`/chat/completions`; to any other address it adds `/v1/chat/completions`. Start the server as its own documentation
+says; tongs does not start or stop one.
+
+- **`llama-server` and `bloomery-serve`.** The repository keeps what both answered to the same requests, and the
+  adapter is read against those answers: `bloomery-serve` 0.4.6 and `llama-server` at llama.cpp commit `79fb30779`
+  (`tests/shapes/README.md` names the builds, the model and the flags). `tongs run --help` gives both the same reuse
+  rule, which an engine of the config file writes as:
+
+  ```
+  "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true }
+  ```
+
+  `live-append:1` says the server keeps the last sequence it read and reads at least one token of it again.
+  `--exclusive` says tongs is the only client of the server: with other clients a request below its floor is `unknown`
+  and not `missed`. Set it only when it is true. The verdict of each request says whether the rule held: `met`, or
+  `missed` when the server reused less than the floor.
+- **Without `--reuse`** every verdict with counts is `no_floor`: `tongs run` still prints `cached` and `reread` as the
+  server reported them, and judges nothing. The other forms of `--reuse` are listed by `tongs run --help`.
+- **`llama-server --no-reasoning-preserve`.** On one machine with one model (`docs/records/2026-12-12-servers.md`, R4), five
+  sessions of three prompts with tools on a `llama-server` started with that option each had a `missed` request, 6 of 39
+  judged, always the first request after a new prompt; five sessions with the option on (the default at that commit) had
+  0 of 38. The record infers the cause from the journal, not from the server's code. If you see `missed`, look at the
+  server's options first.
+- **The context window** is read from the server's `/props` (both declare it): with no `context` in the engine's entry
+  the chat uses the server's number, and with one it uses yours and names a difference. With the window known, the
+  status line shows how full the context is and the chat can compact by itself. `docs/config.md`, "The config file", has the rule.
+- **A server that serves several models** is refused as `model_ambiguous` until you pass `--model NAME` (or `model` in
+  the engine's entry).
+- **A server that is not ready** is named by what it is doing, with its own next step, never by a bare status. While
+  it loads its model (`llama-server` and `bloomery-serve` answer 503 `unavailable_error` "Loading model" until it is
+  loaded), `tongs chat` shows one live line, `tongs: ADDRESS is loading the model · 48 s`, and opens by itself when the
+  server is ready; Ctrl-C stops waiting, since the chat has not taken the terminal yet. `tongs run` says it once on
+  standard error (not with `--json`, `--quiet` or `--events`) and waits as long as the transport waits for a silent
+  server (ten minutes), or `--timeout` seconds when that is shorter. A server that answers 503 `unavailable_error` with
+  `Retry-After` is `busy` (exit 75), and one that answers 401 or 403 is `key_refused` (exit 77): neither is waited for at
+  the start, and when `--model` names the model the start goes on without the list, so the request meets the refusal
+  itself (a busy one is the next bullet's, a refused key is `http_401`). Any other refusal stays the generic
+  `http_<status>`. `tongs doctor` names the same three. The loading words are the two servers' own (`llama-server`'s are
+  in `tools/server/server-http.cpp` at the commit `tests/shapes` names); `tests/shapes` holds no loading answer. This
+  wait is for the start alone: it ends when the server first answers its model list, and no time in it counts toward
+  the first-token time of the first request. A 503 that comes back to a request (a server that loads again, or is
+  busy) is the next bullet's retry policy, never this wait.
+- **A hosted API** is an engine with the API's base address (the one that ends in its version, as `/v1`), a `model`,
+  and `key_env`, the name of the environment variable that holds the key: the key is never a flag and never in the
+  file. `https` is supported. `--model` names the model to ask for: a server that lists several is refused as
+  `model_ambiguous` without it. tongs does not use `HTTP_PROXY` or `HTTPS_PROXY`, and it sends the whole request, `AGENTS.md` and
+  the files the model read included, to the engine you configured (`SECURITY.md`). The same two lines as for a local
+  server, with the key kept in the environment:
+
+  ```
+  $ export EXAMPLE_API_KEY=...        # your key; the name is yours, and only the name goes on the command line
+  $ tongs run --endpoint https://api.example.com/v1 --model MODEL-NAME --key-env EXAMPLE_API_KEY -p "say hello"
+  $ tongs chat --endpoint https://api.example.com/v1 --model MODEL-NAME --key-env EXAMPLE_API_KEY
+  ```
+
+  Without `--reuse` the verdicts are `no_floor` (see above). A key the server refuses is `key_refused` when it refuses
+  the model list and `http_401` when it refuses a request, exit 77 either way, and says to pass the variable's name with
+  `--key-env`.
+- **A server that says "not now" is waited for.** A request answered before any output with `429` or `529` (a hosted
+  service limiting its clients) or `502`, `503` or `504` is sent again, up to five times, after 1, 2, 4, 8 and 16 seconds
+  (each moved up to 20 % either way) or after the `Retry-After` the server gave, in seconds or as a date, when that is
+  60 seconds or less. A lost connection is retried the same way once the run has been answered; a server that was never
+  reached fails at once (`connect`, exit 69). Nothing is retried once any of the answer has arrived. Each wait is shown:
+  `rate limited · retry 2 of 5 in 4s` in the chat's status row, one line on stderr in `tongs run` (`--quiet` hides it),
+  a `waiting` event of `kind` `retry` in `--json`, and `retries` and `retry_wait_ms` in the `result`. The retried request
+  is byte for byte the first, so the cache prefix and the journal are what they would have been without the wait;
+  `--timeout` counts the waits, and Esc, Ctrl-C or a signal ends one at once. When the retries run out the run ends
+  `rate_limited` (429, 529) or `engine_unavailable` (the rest), exit 75, with the server's own message and the next step;
+  a `Retry-After` over 60 seconds is not waited for, and the run says how long the server asked.
+- **A model that answers with nothing is asked once more.** An answer that ends with `stop` and holds no text and no tool
+  call (a model that reasoned, then stopped) is kept in the journal off the path and sent in no request. The run asks
+  again in the same turn, after a note that says the last answer held neither text nor a tool call, and goes on if the
+  answer is readable. A second empty answer in the turn ends the run: exit 79, and the line says it was asked twice. The
+  re-ask counts as a turn toward `--max-turns` and as a request in the speed figures. It is shown: one row in the chat,
+  an outcome line of `tongs run` that ends `empty:asked`, and the same word on `turn_ended` in `--json`.

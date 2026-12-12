@@ -17,6 +17,13 @@ const DESIGN: &str = include_str!("../../../../docs/design.md");
 const README: &str = include_str!("../../../../README.md");
 const COMMANDS: &str = include_str!("../../../../docs/commands.md");
 const PERMISSIONS_DOC: &str = include_str!("../../../../docs/permissions.md");
+// 2026-12-12: the README's reference sections moved here, whole; each gives its exit codes beside their names as it did.
+const DOCTOR_DOC: &str = include_str!("../../../../docs/doctor.md");
+const SERVERS: &str = include_str!("../../../../docs/servers.md");
+const CHAT: &str = include_str!("../../../../docs/chat.md");
+const RUN: &str = include_str!("../../../../docs/run.md");
+const MODEL_CONTEXT: &str = include_str!("../../../../docs/model-context.md");
+const CLI: &str = include_str!("../../../../docs/cli.md");
 
 /// What `tongs run --help` must name, written out by hand.
 const FLAGS: [&str; 14] = [
@@ -928,6 +935,12 @@ fn an_exit_code_a_document_gives_beside_its_name_is_the_number_of_that_exit() {
         ("README.md", README),
         ("docs/commands.md", COMMANDS),
         ("docs/permissions.md", PERMISSIONS_DOC),
+        ("docs/doctor.md", DOCTOR_DOC),
+        ("docs/servers.md", SERVERS),
+        ("docs/chat.md", CHAT),
+        ("docs/run.md", RUN),
+        ("docs/model-context.md", MODEL_CONTEXT),
+        ("docs/cli.md", CLI),
     ] {
         for (code, name) in named_codes(text) {
             given += 1;

@@ -155,15 +155,32 @@ nothing saved: add --save to keep the reuse rule live-append:4 and the prompt
 /// The documents that show the output of `FULL`: what they print is what the program printed, not a copy that drifts.
 const README: &str = include_str!("../../../README.md");
 const GUIDE: &str = include_str!("../../../docs/guide.md");
+const DOCTOR_DOC: &str = include_str!("../../../docs/doctor.md");
 
 #[test]
-fn the_readme_and_the_guide_show_what_doctor_prints_for_the_engine_that_does_everything() {
-    for (name, text) in [("README.md", README), ("docs/guide.md", GUIDE)] {
+fn the_doctor_doc_and_the_guide_show_what_doctor_prints_for_the_engine_that_does_everything() {
+    // 2026-12-12: the README's whole transcript moved to `docs/doctor.md`; the README keeps its rows (the next test).
+    for (name, text) in [("docs/doctor.md", DOCTOR_DOC), ("docs/guide.md", GUIDE)] {
         assert!(
             text.contains(FULL),
             "{name} holds the transcript of the full-featured engine exactly as the test above pins it"
         );
     }
+}
+
+#[test]
+fn the_readme_shows_the_rows_doctor_prints_for_the_engine_that_does_everything_exactly() {
+    let rows = FULL
+        .split_once("\n\ntongs will:")
+        .map_or("", |(rows, _)| rows);
+    assert!(
+        rows.lines().count() >= 8 && rows.contains("✓ tools"),
+        "the rows are the transcript up to the line `tongs will:`, tools row included: {rows:?}"
+    );
+    assert!(
+        README.contains(rows),
+        "README.md holds the header and the five rows of the full-featured engine exactly as the test above pins them"
+    );
 }
 
 #[tokio::test]

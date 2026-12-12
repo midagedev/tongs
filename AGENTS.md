@@ -2,9 +2,9 @@
 
 An agent harness in Rust: a library a desktop app links (`tongs-core`), the terminal UI (`tongs-tui`) and the `tongs`
 command (`tongs-cli`) over both. It works with any OpenAI-compatible chat endpoint. This file is the working contract
-for everyone who changes the code, people and their agents alike. What the program does is in `README.md`; the design
-is `docs/design.md` (part of it is not built: `docs/features.md` says which); the code-shape rules are
-`docs/rust-quality.md` (R1–R42).
+for everyone who changes the code, people and their agents alike. What the program does is in `README.md`, which maps the
+files of `docs/`; the design is `docs/design.md` (part of it is not built: `docs/features.md` says which); the code-shape
+rules are `docs/rust-quality.md` (R1–R42).
 
 ## Never
 

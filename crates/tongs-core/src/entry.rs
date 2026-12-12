@@ -759,7 +759,7 @@ pub enum Ended {
 
 /// A `cut` entry: an answer the person stopped, carried into the next request. It is a path entry written by the first
 /// prompt after a `partial` entry that holds a cancelled answer with text, so a person who stops a run and writes on
-/// goes on from what they saw (README, "Stop anywhere"), where without it the answer would be off the path and the model
+/// goes on from what they saw (`docs/chat.md`, "Stop anywhere"), where without it the answer would be off the path and the model
 /// would read the next message as the first thing said after the question.
 ///
 /// It renders as two things, both fixed by this entry alone (design §3.4): an `assistant` message with the text and
