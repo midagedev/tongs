@@ -7768,8 +7768,27 @@ fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_agai
     chat.until_turn_over("one")?;
     // A turn this quick (milliseconds) says its line for the speed it measured: the engine's prompt rate is no sample
     // (249 computed tokens), the decode rate over the 14 tokens it wrote is, and the line leaves a sample out.
-    chat.expect("pp 498 tok/s · first token")?;
+    chat.expect(" tok/s · first token")?;
     let screen = chat.text();
+    // 2026-12-12: the count of computed tokens is the fake's count of the prompt's bytes, and the prompt holds the work
+    // folder's path (the place note), whose length is the machine's: 249 on one, 248 on another. So the count is read
+    // off the meter row of this screen, and the rate is derived from it: the fake claims 500 ms for the prompt.
+    let computed: u32 = screen
+        .lines()
+        .find_map(|line| {
+            let (before, _) = line.split_once(" re-read")?;
+            before.rsplit(' ').next()?.parse().ok()
+        })
+        .ok_or_else(|| format!("no `re-read` count on the meter row:\n{screen}"))?;
+    assert!(
+        computed >= 100,
+        "over the prompt floor, so no sample: {computed}"
+    );
+    let rate = computed * 2;
+    assert!(
+        screen.contains(&format!("pp {rate} tok/s · first token")),
+        "the prompt rate is {computed} tokens in 0.5 s: {screen}"
+    );
     let said = screen
         .lines()
         .find(|line| line.starts_with("done in "))
@@ -7782,12 +7801,15 @@ fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_agai
     chat.expect("session 1 request")?;
     let card = stats_card(&chat.text());
     // The engine said both rates (the fake claims 250 ms for the 14 tokens it wrote and 500 ms for the 249 it computed):
-    // its own figures, bare, in tokens a second (14 / 0.25 s = 56.0, 249 / 0.5 s = 498); 14 tokens are under the decode
-    // floor of 32, so that rate is marked a sample, and 249 are over the prompt floor of 100; the wait is
+    // its own figures, bare, in tokens a second (14 / 0.25 s = 56.0, the computed count / 0.5 s); 14 tokens are under the
+    // decode floor of 32, so that rate is marked a sample, and the computed count is over the prompt floor of 100; the wait is
     // the clock's, so only its place is pinned.
     assert!(
-        card.starts_with("last run 1 request 1 reused 0 · computed 249 · wrote 14 · 56.0 tok/s (sample) · pp 498 tok/s · first token ")
-            && card.contains(" session 1 request reused 0 · computed 249 · wrote 14 · 56.0 tok/s (sample) · pp 498 tok/s · first token median "),
+        card.starts_with(&format!(
+            "last run 1 request 1 reused 0 · computed {computed} · wrote 14 · 56.0 tok/s (sample) · pp {rate} tok/s · first token "
+        )) && card.contains(&format!(
+            " session 1 request reused 0 · computed {computed} · wrote 14 · 56.0 tok/s (sample) · pp {rate} tok/s · first token median "
+        )),
         "{card}"
     );
     assert!(
