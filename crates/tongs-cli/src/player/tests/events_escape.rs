@@ -133,6 +133,16 @@ fn run_cases() -> Vec<Case> {
             },
             places(&[("/text", HAZARD)]),
         ),
+        (
+            "checked",
+            Event::Checked {
+                entry: Some(entry(2)),
+                check: Arc::new(tongs_core::run::StopCheck::Failing {
+                    lines: vec![HAZARD.to_owned()],
+                }),
+            },
+            places(&[("/check/lines/0", HAZARD)]),
+        ),
         ("turn_started", Event::TurnStarted { turn: 1 }, places(&[])),
         (
             "waiting",
@@ -472,6 +482,7 @@ fn session_cases() -> Vec<Case> {
                         text: HAZARD.to_owned(),
                         exit: None,
                         images: Vec::new(),
+                        check: None,
                     },
                 }],
                 blobs_removed: 2,

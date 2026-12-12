@@ -784,6 +784,7 @@ fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers(
         ),
         ("forget", r#"{"text":"tests run with just test"}"#),
         ("tell", r#"{"text":"the build is green"}"#),
+        ("page", r#"{"path":"http://localhost:8000/"}"#),
     ];
     let mut covered = Vec::new();
     for (name, arguments) in calls {

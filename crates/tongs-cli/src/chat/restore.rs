@@ -109,7 +109,7 @@ impl Shows {
     fn of(tool: &str) -> Option<Self> {
         match tool {
             "shell" => Some(Self::Command),
-            "read" | "write" | "edit" => Some(Self::Path { none: None }),
+            "read" | "write" | "edit" | "page" => Some(Self::Path { none: None }),
             "list" | "grep" => Some(Self::Path { none: Some(".") }),
             "move" => Some(Self::Source),
             "remember" | "forget" => Some(Self::Note),
