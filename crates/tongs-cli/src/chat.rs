@@ -62,8 +62,8 @@ use tongs_core::run::{
 use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{
-    AllPermit, Approver, ForgetTool, LocalExecutor, ModeSeat, Protected, RememberTool, Rules,
-    SchemaSubset, ShellConfig, ShellEnv, TellTool, Toolbox,
+    AllPermit, Approver, ForgetTool, HeldEnv, LocalExecutor, ModeSeat, PersonEnv, Protected,
+    RememberTool, Rules, SchemaSubset, ShellConfig, ShellEnv, TellTool, Toolbox,
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::{Access, WorkFolder};
@@ -585,11 +585,11 @@ impl Prepared {
         args: &ChatArgs,
         env: Env<'_>,
         here: Here<'_>,
-        process: Process,
+        process: &Process,
     ) -> Result<Self, Failure> {
         let Process {
             os, holder, today, ..
-        } = process;
+        } = *process;
         let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
             .map_err(Failure::ConfigFile)?;
         let theme = theme(settings.theme.as_ref())?;
@@ -656,7 +656,7 @@ pub(crate) fn chat(
     args: &ChatArgs,
     env: Env<'_>,
     here: Here<'_>,
-    process: Process,
+    process: &Process,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Exit, Failure> {
@@ -688,7 +688,7 @@ pub(crate) fn chat(
     // The debug build's seam for the panic hook's pty test, read here with the rest of the environment.
     #[cfg(debug_assertions)]
     let seam = term::Seam::new(env(term::SEAM_VAR));
-    let editing = editing_of(env, &state, holder);
+    let editing = editing_of(env, &state, holder, &process.person);
     let protected = protected_of(&work, settings.config_path.as_deref(), &state, here)?;
     let (tools, mcp, sandbox, shell_names) = tools_of(
         args.all,
@@ -701,7 +701,10 @@ pub(crate) fn chat(
     )?;
     // Memory on gives the session a notebook: its tools save into it, and the first message reads it into a note.
     let memory = notebook_of(settings.memory, &state, &root, today);
-    let tools = tools.remembering(memory.clone()).telling(mail.outbox());
+    let tools = tools
+        .remembering(memory.clone())
+        .telling(mail.outbox())
+        .holding(&process.person);
     let afloat = Afloat {
         sandbox_row: sandbox.row(),
         shell_names,
@@ -1009,11 +1012,12 @@ async fn sail(mcp: &Mcp, afloat: Afloat<'_>, out: &mut dyn Write) -> Result<Ran,
 /// The person's editor: `$VISUAL`, then `$EDITOR`, read once here with the rest of the environment, and the folder of the
 /// chat's own that its files are made in; what an earlier chat that was killed left in that folder (its files' locks are
 /// let go) is swept: the prompt text it held.
-fn editing_of(env: Env<'_>, state: &Path, holder: Holder) -> editor::Editing {
+fn editing_of(env: Env<'_>, state: &Path, holder: Holder, person: &HeldEnv) -> editor::Editing {
     let editing = editor::Editing {
         editor: editor::Editor::of(env("VISUAL"), env("EDITOR")),
         dir: state.join(EDITOR_DIR),
         holder,
+        person: person.clone(),
     };
     editor::sweep(&editing.dir);
     editing
@@ -1053,6 +1057,13 @@ impl Tools {
     /// after the built-in tools, before the MCP servers' tools.
     pub(crate) fn remembering(self, memory: Option<Arc<Notebook>>) -> Self {
         Self { memory, ..self }
+    }
+
+    /// These tools with the person's environment, which their own `!` lines are started with whole: this process's own
+    /// holds only what a library reads (`launch`), so a line never inherits it.
+    pub(crate) fn holding(mut self, person: &HeldEnv) -> Self {
+        self.shell.person_env = PersonEnv::Held(person.clone());
+        self
     }
 }
 

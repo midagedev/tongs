@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::tree::{Budget, Cut, Flow, Found, Kind, Walker};
 use crate::tools::error::ToolError;
-use crate::tools::support::blocking;
+use crate::tools::support::{blocking, io_error};
 use crate::workfolder::WorkFolder;
 
 /// The bounds of one walk.
@@ -95,6 +95,9 @@ pub async fn list_work_files(
     let work = work.clone();
     blocking(cancel, move |stop| {
         let start = work.resolve(".")?;
+        let held = start
+            .open_dir()
+            .map_err(|error| io_error("list", &start, &error))?;
         let mut walker = Walker::new(&start, stop)
             .skipping_unreadable()
             .without_sizes()
@@ -104,7 +107,7 @@ pub async fn list_work_files(
             });
         let mut files = Vec::new();
         let (mut links, mut at_depth) = (0_usize, false);
-        walker.walk(start.as_path(), bounds.depth, &mut |found: Found| {
+        walker.walk(&held, bounds.depth, &mut |found: Found| {
             match found.kind {
                 Kind::File(_) => files.push(found.rel),
                 Kind::Link => links += 1,

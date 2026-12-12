@@ -1,6 +1,7 @@
 //! `grep`: a regular expression over the lines of the files below a path.
 
-use std::fs;
+use std::fs::File;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
 use ignore::Match;
@@ -16,10 +17,11 @@ use crate::tools::error::ToolError;
 use crate::tools::output::ToolOutput;
 use crate::tools::plan::{Effect, Plan};
 use crate::tools::registry::Tool;
-use crate::tools::seam::BoxFuture;
+use crate::tools::seam::{BoxFuture, Bytes};
 use crate::tools::spec::ToolSpec;
 use crate::tools::support::{Stop, blocking, io_error, parse_args, push_fmt};
 use crate::workfolder::WorkPath;
+use crate::workfolder::beneath::Dir;
 
 const DESCRIPTION: &str = "Search the lines of the files under a path for a regular expression and list each matching line as path:line: text. Files that .gitignore hides, the .git folder and binary files are skipped, and the result says how many. Set literal to search for the text as written.";
 
@@ -146,7 +148,9 @@ impl Tool for GrepTool {
             blocking(cancel, move |stop| {
                 let regex = compile(&args)?;
                 let start = work.recheck(&planned)?;
-                let meta = fs::metadata(start.as_path())
+                let meta = start
+                    .open_file()
+                    .and_then(|file| file.metadata())
                     .map_err(|error| io_error("grep", &start, &error))?;
                 let glob = args
                     .glob
@@ -156,15 +160,17 @@ impl Tool for GrepTool {
                 let mut search = Search::new(regex, glob, &start, &limits, stop);
                 let mut walker = Walker::new(&start, stop);
                 if meta.is_dir() {
-                    walker.walk(start.as_path(), usize::MAX, &mut |found| {
-                        search.visit(found)
-                    })?;
+                    // Every file is opened below this directory, held open, with no link followed.
+                    let held = start
+                        .open_dir()
+                        .map_err(|error| io_error("grep", &start, &error))?;
+                    walker.walk(&held, usize::MAX, &mut |found| search.visit(found, &held))?;
                     if let Some(error) = search.failure.take() {
                         return Err(error);
                     }
                 } else {
                     let shown = start.shown().to_owned();
-                    search.file(start.as_path(), &shown)?;
+                    search.file(start.open_file(), &shown)?;
                 }
                 Ok(ToolOutput::new(report(
                     &args.pattern,
@@ -217,8 +223,8 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Called for each entry the walk finds.
-    fn visit(&mut self, found: Found) -> Flow {
+    /// Called for each entry the walk finds, below `held`.
+    fn visit(&mut self, found: Found, held: &Dir) -> Flow {
         match found.kind {
             Kind::Dir => return Flow::Continue,
             Kind::Link => {
@@ -233,12 +239,13 @@ impl<'a> Search<'a> {
         {
             return Flow::Continue;
         }
+        let opened = held.open(&found.rel.split('/').collect::<Vec<_>>());
         let shown = if self.base == "." {
             found.rel
         } else {
             format!("{}/{}", self.base, found.rel)
         };
-        match self.file(&path, &shown) {
+        match self.file(opened, &shown) {
             Ok(flow) => flow,
             Err(error) => {
                 self.failure = Some(error);
@@ -247,19 +254,34 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Searches one file; a file that cannot be read, or is not text, is counted or passed over.
-    fn file(&mut self, path: &Path, shown: &str) -> Result<Flow, ToolError> {
+    /// Searches one file, opened by the caller below a held directory; a file that cannot be opened or read, or is not
+    /// text, is counted or passed over.
+    fn file(&mut self, opened: io::Result<File>, shown: &str) -> Result<Flow, ToolError> {
         self.stop.check()?;
-        let Ok(meta) = fs::metadata(path) else {
+        let Ok(mut file) = opened else {
             return Ok(Flow::Continue);
         };
-        if meta.len() > self.limits.grep_file_bytes.get() {
+        let Ok(meta) = file.metadata() else {
+            return Ok(Flow::Continue);
+        };
+        let limit = self.limits.grep_file_bytes.get();
+        if meta.len() > limit {
             self.skipped.large += 1;
             return Ok(Flow::Continue);
         }
-        let Ok(bytes) = fs::read(path) else {
+        // One byte past the limit is enough to tell a file that grew since its length was read.
+        let mut bytes = Vec::new();
+        if (&mut file)
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
             return Ok(Flow::Continue);
-        };
+        }
+        if Bytes::of_len(bytes.len()).get() > limit {
+            self.skipped.large += 1;
+            return Ok(Flow::Continue);
+        }
         let probe = bytes
             .get(..BINARY_PROBE_BYTES.min(bytes.len()))
             .unwrap_or(&[]);

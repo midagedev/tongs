@@ -1,6 +1,5 @@
 //! `move`: rename a file or a directory inside the work folder.
 
-use std::fs;
 use std::io;
 
 use serde::Deserialize;
@@ -90,11 +89,31 @@ impl Tool for MoveTool {
                 // The plan refused a read-only root already; the place that renames asks again.
                 from.ensure_writable()?;
                 to.ensure_writable()?;
-                match fs::symlink_metadata(from.as_path()) {
-                    Ok(_) => {}
-                    Err(error) => return Err(io_error("move", &from, &error)),
-                }
-                match fs::symlink_metadata(to.as_path()) {
+                let (Some((from_above, from_name)), Some((to_above, to_name))) =
+                    (from.split(), to.split())
+                else {
+                    return Err(ToolError::IsRoot {
+                        path: from.shown().to_owned(),
+                    });
+                };
+                // Both folders are held open below their roots, no link followed, and the rename is made between
+                // them: no step looks a path up again after the plan, so a folder swapped for a link meanwhile is a
+                // refusal and never a move to or from a place outside.
+                let from_dir = from
+                    .root_dir()
+                    .and_then(|root| root.dir(&from_above))
+                    .map_err(|error| io_error("move", &from, &error))?;
+                from_dir
+                    .stat(from_name)
+                    .map_err(|error| io_error("move", &from, &error))?;
+                let to_root = to
+                    .root_dir()
+                    .map_err(|error| io_error("move", &to, &error))?;
+                let taken = match to_root.dir(&to_above) {
+                    Ok(parent) => parent.stat(to_name),
+                    Err(error) => Err(error),
+                };
+                match taken {
                     Ok(_) => {
                         return Err(ToolError::AlreadyExists {
                             path: to.shown().to_owned(),
@@ -104,20 +123,22 @@ impl Tool for MoveTool {
                     Err(error) => return Err(io_error("move", &to, &error)),
                 }
                 stop.check()?;
-                if let Some(parent) = to.as_path().parent() {
-                    fs::create_dir_all(parent).map_err(|error| io_error("move", &to, &error))?;
-                }
+                let made = to_root
+                    .make_dirs(&to_above)
+                    .map_err(|error| io_error("move", &to, &error))?;
                 stop.check()?;
-                fs::rename(from.as_path(), to.as_path()).map_err(|error| {
-                    if error.kind() == io::ErrorKind::CrossesDevices {
-                        ToolError::CrossDevice {
-                            from: from.shown().to_owned(),
-                            to: to.shown().to_owned(),
+                from_dir
+                    .rename(from_name, &made.dir, to_name)
+                    .map_err(|error| {
+                        if error.kind() == io::ErrorKind::CrossesDevices {
+                            ToolError::CrossDevice {
+                                from: from.shown().to_owned(),
+                                to: to.shown().to_owned(),
+                            }
+                        } else {
+                            io_error("move", &from, &error)
                         }
-                    } else {
-                        io_error("move", &from, &error)
-                    }
-                })?;
+                    })?;
                 Ok(ToolOutput::new(format!(
                     "moved {} to {}",
                     from.shown(),

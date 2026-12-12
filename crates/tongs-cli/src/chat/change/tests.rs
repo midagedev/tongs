@@ -97,20 +97,55 @@ fn a_removed_line_that_starts_with_dashes_is_a_line_of_the_diff() {
     assert_eq!(change.size(), "−1");
 }
 
+/// A work folder at a temporary folder `name`, which is made again empty, and the folder's own canonical name.
+fn granted(name: &str) -> (tongs_core::workfolder::WorkFolder, std::path::PathBuf) {
+    let top = std::env::temp_dir().join(format!("tongs-{name}-{}", std::process::id()));
+    fs::remove_dir_all(&top).ok();
+    fs::create_dir_all(&top).unwrap();
+    let top = fs::canonicalize(&top).unwrap();
+    (
+        tongs_core::workfolder::WorkFolder::new([&top]).unwrap(),
+        top,
+    )
+}
+
 #[test]
 fn the_file_is_read_as_it_is_or_refused_by_name() {
-    let dir = std::env::temp_dir().join(format!("tongs-change-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let (work, dir) = granted("change");
     let text = dir.join("lib.rs");
     fs::write(&text, LIB).unwrap();
-    assert_eq!(current(&text), Ok(Some(LIB.to_owned())));
-    assert_eq!(current(&dir.join("none.rs")), Ok(None), "no file");
-    assert_eq!(current(&dir), Err(NoDiff::Folder));
-    let binary = dir.join("blob");
-    fs::write(&binary, [0xff, 0xfe, 0]).unwrap();
-    assert_eq!(current(&binary), Err(NoDiff::NotText));
-    let large = dir.join("large");
-    fs::write(&large, vec![b'a'; 1024 * 1024 + 1]).unwrap();
-    assert_eq!(current(&large), Err(NoDiff::TooLarge));
+    let at = |name: &str| work.resolve(name).unwrap();
+    assert_eq!(current(&at("lib.rs")), Ok(Some(LIB.to_owned())));
+    assert_eq!(current(&at("none.rs")), Ok(None), "no file");
+    assert_eq!(current(&at(".")), Err(NoDiff::Folder));
+    fs::write(dir.join("blob"), [0xff, 0xfe, 0]).unwrap();
+    assert_eq!(current(&at("blob")), Err(NoDiff::NotText));
+    fs::write(dir.join("large"), vec![b'a'; 1024 * 1024 + 1]).unwrap();
+    assert_eq!(current(&at("large")), Err(NoDiff::TooLarge));
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_after_the_call_was_planned_shows_no_file_from_outside_the_work_folder()
+ {
+    let (work, top) = granted("change-swap");
+    fs::create_dir(top.join("d")).unwrap();
+    let outside = top.with_file_name(format!(
+        "{}-outside",
+        top.file_name().unwrap().to_string_lossy()
+    ));
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), "secret").unwrap();
+    // The path is resolved while `d` is a folder, as the plan of a `write` holds it, and then `d` becomes a link.
+    let planned = work.resolve("d/secret.txt").unwrap();
+    fs::rename(top.join("d"), top.join("d.moved")).unwrap();
+    std::os::unix::fs::symlink(&outside, top.join("d")).unwrap();
+    let shown = current(&planned);
+    fs::remove_dir_all(&top).unwrap();
+    fs::remove_dir_all(&outside).unwrap();
+    assert!(
+        matches!(shown, Err(NoDiff::Unreadable(_))),
+        "the card shows no file, and above all not the one the link leads to: {shown:?}"
+    );
 }

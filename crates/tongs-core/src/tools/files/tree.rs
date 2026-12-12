@@ -13,8 +13,8 @@
 //! millions of ignored names cannot make the walk unbounded either; and the stop flag is read at every name. Names read
 //! and not yet visited count against the entries bound too, so the walk holds at most one more name than it may visit.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::{self, Read as _};
+use std::path::Path;
 
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -22,6 +22,7 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use crate::tools::error::ToolError;
 use crate::tools::support::Stop;
 use crate::workfolder::WorkPath;
+use crate::workfolder::beneath::{self, Dir};
 
 /// What the walk found at one name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,13 +137,18 @@ pub(super) struct Walker<'a> {
 
 impl<'a> Walker<'a> {
     /// A walk of `start`. The `.gitignore` files from the granted root down to `start` apply to everything below it;
-    /// none above the root is read.
+    /// none above the root is read. Each is read from the directory held open, so a name swapped for a link is not read.
     pub(super) fn new(start: &WorkPath, stop: &'a Stop) -> Self {
-        let mut dir = PathBuf::from(start.root_path());
-        let mut ignores: Vec<Gitignore> = load_ignore(&dir).into_iter().collect();
-        for name in start.below() {
-            dir.push(name);
+        let mut ignores = Vec::new();
+        if let Ok(mut dir) = start.root_dir() {
             ignores.extend(load_ignore(&dir));
+            for name in start.below() {
+                let Ok(next) = dir.dir(&[name.as_str()]) else {
+                    break;
+                };
+                dir = next;
+                ignores.extend(load_ignore(&dir));
+            }
         }
         Self {
             stop,
@@ -179,7 +185,7 @@ impl<'a> Walker<'a> {
     /// for each. A directory is visited before what it holds.
     pub(super) fn walk(
         &mut self,
-        dir: &Path,
+        dir: &Dir,
         depth: usize,
         visit: &mut dyn FnMut(Found) -> Flow,
     ) -> Result<Flow, ToolError> {
@@ -188,7 +194,7 @@ impl<'a> Walker<'a> {
 
     fn descend(
         &mut self,
-        dir: &Path,
+        dir: &Dir,
         prefix: &str,
         depth: usize,
         visit: &mut dyn FnMut(Found) -> Flow,
@@ -225,11 +231,20 @@ impl<'a> Walker<'a> {
             }
             // A walk the set-aside bound ended hands on the names it had read and goes no deeper.
             if kind == Kind::Dir && depth > 1 && self.cut == Cut::Whole {
-                let path = dir.join(&name);
-                let pushed = load_ignore(&path);
+                // Held open below this directory with no link followed: a folder swapped for a link since it was
+                // listed is not entered.
+                let child = match dir.dir(&[name.as_str()]) {
+                    Ok(child) => child,
+                    Err(_unreadable) if self.unreadable == Unreadable::Skip => {
+                        self.left.unreadable += 1;
+                        continue;
+                    }
+                    Err(error) => return Err(io_failed(&dir.path().join(&name), &error)),
+                };
+                let pushed = load_ignore(&child);
                 let has_rules = pushed.is_some();
                 self.ignores.extend(pushed);
-                let flow = self.descend(&path, &rel, depth - 1, visit);
+                let flow = self.descend(&child, &rel, depth - 1, visit);
                 if has_rules {
                     self.ignores.pop();
                 }
@@ -247,24 +262,19 @@ impl<'a> Walker<'a> {
     /// The names in `dir` with their kinds, `.git` left out, names `.gitignore` hides and non-UTF-8 names counted and
     /// left out. Reading stops once the walk has as many names as it may still visit plus one, or has set aside more
     /// names than its budget allows ([`Cut::AtSetAside`]); the stop flag is read at every name.
-    fn read_sorted(&mut self, dir: &Path) -> Result<Vec<(String, Kind)>, ToolError> {
-        let io_failed = |error: &std::io::Error| ToolError::Io {
-            op: "list",
-            path: dir.file_name().map_or_else(
-                || ".".to_owned(),
-                |name| name.to_string_lossy().into_owned(),
-            ),
-            kind: error.kind(),
-        };
+    fn read_sorted(&mut self, dir: &Dir) -> Result<Vec<(String, Kind)>, ToolError> {
         let room = self
             .budget
             .entries
             .saturating_sub(self.visited.saturating_add(self.queued));
         let mut found = Vec::new();
-        for entry in fs::read_dir(dir).map_err(|error| io_failed(&error))? {
+        for entry in dir
+            .entries()
+            .map_err(|error| io_failed(dir.path(), &error))?
+        {
             self.stop.check()?;
-            let entry = entry.map_err(|error| io_failed(&error))?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            let entry = entry.map_err(|error| io_failed(dir.path(), &error))?;
+            let Some(name) = entry.name.to_str().map(str::to_owned) else {
                 self.left.not_utf8 += 1;
                 if self.set_aside_is_over() {
                     break;
@@ -274,23 +284,24 @@ impl<'a> Walker<'a> {
             if name == ".git" {
                 continue;
             }
-            let kind_of = entry.file_type().map_err(|error| io_failed(&error))?;
-            let is_dir = !kind_of.is_symlink() && kind_of.is_dir();
-            if self.is_ignored(&dir.join(&name), is_dir) {
+            let is_dir = entry.kind == beneath::Kind::Dir;
+            if self.is_ignored(&dir.path().join(&name), is_dir) {
                 self.left.ignored += 1;
                 if self.set_aside_is_over() {
                     break;
                 }
                 continue;
             }
-            let kind = if kind_of.is_symlink() {
+            let kind = if entry.kind == beneath::Kind::Link {
                 Kind::Link
             } else if is_dir {
                 Kind::Dir
             } else {
                 match self.sizes {
                     Sizes::Read => Kind::File(Size::Bytes(
-                        entry.metadata().map_err(|error| io_failed(&error))?.len(),
+                        dir.stat(&name)
+                            .map_err(|error| io_failed(dir.path(), &error))?
+                            .len,
                     )),
                     Sizes::Skip => Kind::File(Size::Unread),
                 }
@@ -325,16 +336,33 @@ impl<'a> Walker<'a> {
     }
 }
 
-/// The rules of `dir`'s own `.gitignore`, if it has a usable one. A file that cannot be read, and a malformed line in
-/// one, are skipped as git skips them.
-fn load_ignore(dir: &Path) -> Option<Gitignore> {
-    let file = dir.join(".gitignore");
-    if !file.is_file() {
+/// The error for a directory that could not be read, named by its last name.
+fn io_failed(at: &Path, error: &io::Error) -> ToolError {
+    ToolError::Io {
+        op: "list",
+        path: at.file_name().map_or_else(
+            || ".".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+        kind: error.kind(),
+    }
+}
+
+/// The rules of `dir`'s own `.gitignore`, if it has a usable one. The file is opened below `dir` with no link followed (git
+/// itself no longer reads a `.gitignore` that is a link), a file that cannot be read, and a malformed line in one, are
+/// skipped as git skips them.
+fn load_ignore(dir: &Dir) -> Option<Gitignore> {
+    let mut file = dir.open(&[".gitignore"]).ok()?;
+    if !file.metadata().ok()?.is_file() {
         return None;
     }
-    let mut builder = GitignoreBuilder::new(dir);
-    // `add` returns the first malformed line as an error and keeps the rest of the file's rules.
-    builder.add(&file);
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    let mut builder = GitignoreBuilder::new(dir.path());
+    for line in text.lines() {
+        // `add_line` returns the malformed line as an error and keeps the rest of the rules.
+        builder.add_line(None, line).ok();
+    }
     builder.build().ok()
 }
 

@@ -213,6 +213,23 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 
 ### Tools, approval and the sandbox
 
+- A command of the model can no longer read tongs's own environment, the `--key-env` key and the variables of your shell
+  among it, through the system (`/proc/$PPID/environ`, `ps eww`): tongs starts itself again at once in place with a small
+  environment, keeps the rest in memory, and on Linux stops being dumpable. A `!` line and your editor still get your whole
+  environment. The environment crosses in an anonymous memory file (Linux) or socket (macOS), whole, never on disk and with no
+  size limit a real environment reaches; one the system cannot take is refused by name (`launch_environment_too_large`).
+  `SECURITY.md` says what it does not hold.
+- A folder of the work folder swapped for a link while a call runs can no longer take a file tool outside it. The path is
+  still checked first, as a friendly refusal, but the tools now open it through a descriptor of the granted folder with no
+  link followed, `write`, `edit` and `move` create, write, rename and sync through the same descriptors, and a link found
+  where the check saw a folder is refused (`path_changed`). A link inside the folder that leads inside it keeps working;
+  `--add-dir PATH:ro` keeps its meaning. A `.gitignore` that is a link is no longer read, as `git` does not read it.
+  `SECURITY.md` says what this does not hold (a hard link, a mount point, the folder above the work folder).
+- What a `tongs run` or `tongs run -p` answer holds is written out when standard output is a terminal: a control character
+  the model put in its text (an escape sequence that moves the cursor, sets the title or writes the clipboard) is shown
+  as `\u{1b}` and does not act; a pipe or a file gets the bytes as the model wrote them. The lines of `tongs run --json` on
+  a terminal write out DEL, the C1 controls and the bidirectional overrides as `\u` escapes, which still parse as the same
+  strings. The file an approval card previews is opened through the granted folder like the file tools' own.
 - The tools `read`, `list`, `grep`, `write`, `edit`, `move` and `shell`, limited to the work folder by a path check. A
   `write` or an `edit` puts the new file in place by renaming a temporary file over the old one and then syncs the
   folder that holds it (and, for a folder the write made, the folder above it), so a power loss does not leave the old

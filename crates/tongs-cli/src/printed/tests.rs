@@ -323,3 +323,33 @@ fn what_a_posix_shell_reads_from_a_printed_argument_is_the_text() {
         "no shell of {SHELLS:?} reads $'…' here, so no control character was checked"
     );
 }
+
+#[test]
+fn a_json_line_on_a_terminal_writes_out_what_json_leaves_raw_and_a_parser_reads_back_the_same() {
+    let value =
+        serde_json::json!({"text": "a\u{9b}31m\u{7f}\u{202e}b\u{1b}[2J\nc\u{2066}", "n": 1});
+    let line = value.to_string();
+    assert!(
+        line.chars().any(|c| c == '\u{9b}' && is_terminal_hazard(c)),
+        "the writer leaves a C1 control raw, which is why the line is written out here: {line:?}"
+    );
+    let shown = Stdout::Terminal.json_line(&line);
+    assert!(
+        !shown.chars().any(is_terminal_hazard),
+        "no character a terminal acts on is left: {shown:?}"
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&shown).expect("still JSON"),
+        value,
+        "the same value comes back"
+    );
+    assert_eq!(
+        Stdout::Elsewhere.json_line(&line),
+        line,
+        "a pipe or a file gets the line as it was"
+    );
+    assert!(
+        matches!(Stdout::Terminal.json_line("{}"), Cow::Borrowed(_)),
+        "a line with nothing to write out is not copied"
+    );
+}

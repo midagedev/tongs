@@ -14,6 +14,7 @@ use super::{Budget, Cut, Flow, Found, Kind, Size, Walker};
 use crate::tools::error::ToolError;
 use crate::tools::support::blocking;
 use crate::workfolder::WorkFolder;
+use crate::workfolder::beneath::Dir;
 
 struct Scratch(PathBuf);
 
@@ -54,7 +55,8 @@ async fn walk_with_a_vanishing_folder(
             walker
         };
         let mut seen = Vec::new();
-        let ended = walker.walk(start.as_path(), 5, &mut |found: Found| {
+        let held = start.open_dir().expect("the start folder opens");
+        let ended = walker.walk(&held, 5, &mut |found: Found| {
             if found.rel == "gone" {
                 fs::remove_dir_all(root.join("gone")).expect("remove the folder");
             }
@@ -101,7 +103,13 @@ async fn the_start_folder_that_cannot_be_read_fails_even_a_walk_that_skips() {
         let start = work.resolve(".")?;
         fs::remove_dir_all(&root).expect("remove the start folder");
         let mut walker = Walker::new(&start, stop).skipping_unreadable();
-        walker.walk(start.as_path(), 5, &mut |_: Found| Flow::Continue)
+        // The start folder is opened by the caller, which hands the walk a held directory: its failure is the failure.
+        let held = start.open_dir().map_err(|error| ToolError::Io {
+            op: "list",
+            path: ".".to_owned(),
+            kind: error.kind(),
+        })?;
+        walker.walk(&held, 5, &mut |_: Found| Flow::Continue)
     })
     .await;
     assert!(
@@ -143,7 +151,7 @@ impl Drop for Crowded {
 async fn on_walker<T: Send + 'static>(
     crowd: &Crowded,
     fired: bool,
-    work: impl FnOnce(Walker<'_>, &std::path::Path) -> T + Send + 'static,
+    work: impl FnOnce(Walker<'_>, &Dir) -> T + Send + 'static,
 ) -> T {
     let granted = WorkFolder::new([&crowd.0]).expect("grant the folder");
     let token = CancellationToken::new();
@@ -152,7 +160,7 @@ async fn on_walker<T: Send + 'static>(
     }
     blocking(&token, move |stop| {
         let start = granted.resolve(".")?;
-        let dir = start.as_path().to_path_buf();
+        let dir = start.open_dir().expect("the folder opens");
         Ok(work(Walker::new(&start, stop), &dir))
     })
     .await

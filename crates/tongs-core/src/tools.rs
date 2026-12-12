@@ -32,7 +32,7 @@ pub use approval::{
     Admission, AllowAll, Allowance, Answer, ApprovalError, ApprovalGate, ApprovalPolicy,
     ApprovalRequest, Approver, Bar, Decision, DenyAll, Judgment, ReadPolicy, Scripted,
 };
-pub use cx::{CallSite, FileLimits, ShellConfig, ShellEnv, ToolCx};
+pub use cx::{CallSite, FileLimits, HeldEnv, PersonEnv, ShellConfig, ShellEnv, ToolCx};
 pub use error::{Near, ToolError};
 pub use files::{
     EditTool, GrepTool, ListTool, MoveTool, Reach, ReadTool, WalkBounds, WorkFiles, WriteTool,

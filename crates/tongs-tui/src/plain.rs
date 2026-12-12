@@ -85,4 +85,89 @@ mod tests {
         assert!(row.ends_with("needs approval"), "{row}");
         assert!(row.chars().count() <= 40, "{row}");
     }
+
+    /// What an escape sequence in a tool's name, a command, a path or a failure's name would do on a terminal if it were
+    /// printed as it came: a cursor move and an erase, a window title, the clipboard (OSC 52), a C1 control, a carriage
+    /// return that starts the line again, a line feed that starts a line the model wrote (a fake approval), and a
+    /// bidirectional override. A row is one line in which none of them is a character.
+    const HOSTILE: [&str; 8] = [
+        "a\u{1b}[2J\u{1b}[H",
+        "a\u{1b}]0;pwned\u{7}b",
+        "a\u{1b}]52;c;ZXZpbA==\u{7}b",
+        "a\u{9b}2Jb\u{9d}0;x\u{9c}",
+        "a\rApproved: yes",
+        "a\nApproved: yes (always)",
+        "a\u{202e}txt.exe",
+        "a\u{8}\u{8}\u{8}rm -rf",
+    ];
+
+    #[test]
+    fn no_text_a_call_carries_reaches_a_row_as_a_control_character_or_a_second_line() {
+        use crate::event::UiImage;
+        use crate::is_terminal_hazard;
+
+        let outcomes = [
+            ToolOutcome::Done { exit: Some(0) },
+            ToolOutcome::Done { exit: Some(1) },
+            ToolOutcome::Done { exit: None },
+            ToolOutcome::Rejected,
+            ToolOutcome::NeedsApproval,
+            ToolOutcome::DeniedByRule,
+        ];
+        for hostile in HOSTILE {
+            let mut rows = Vec::new();
+            for outcome in &outcomes {
+                rows.push(tool_row(hostile, Some(hostile), outcome, Some(7), &[], 80));
+                rows.push(tool_row("shell", Some(hostile), outcome, None, &[], 3));
+                rows.push(tool_row(hostile, None, outcome, Some(7), &[], 80));
+            }
+            rows.push(tool_row(
+                "read",
+                Some("shot.png"),
+                &ToolOutcome::Failed {
+                    name: hostile.to_owned(),
+                },
+                None,
+                &[],
+                80,
+            ));
+            let picture = UiImage {
+                media: hostile.to_owned(),
+                width: 1,
+                height: 1,
+                size: hostile.to_owned(),
+            };
+            rows.push(tool_row(
+                "read",
+                Some("shot.png"),
+                &ToolOutcome::Done { exit: Some(0) },
+                Some(7),
+                &[picture],
+                80,
+            ));
+            for row in rows {
+                assert!(
+                    !row.chars().any(is_terminal_hazard),
+                    "{hostile:?} reached a row as a character a terminal acts on: {row:?}"
+                );
+                assert_eq!(
+                    row.lines().count(),
+                    1,
+                    "{hostile:?} made a second line: {row:?}"
+                );
+            }
+        }
+        assert!(
+            tool_row(
+                "shell",
+                Some(HOSTILE[1]),
+                &ToolOutcome::NeedsApproval,
+                None,
+                &[],
+                80
+            )
+            .contains('\u{241b}'),
+            "what was dropped is shown as its symbol, not left out: the person sees that something was there"
+        );
+    }
 }

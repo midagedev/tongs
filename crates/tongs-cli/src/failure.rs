@@ -24,6 +24,7 @@ use crate::args::ArgError;
 use crate::chat::{ChatError, Unplaced};
 use crate::config::{self, Address, ENDPOINT_VAR, Origin, Pick, Resolved};
 use crate::exit::Exit;
+use crate::launch::LaunchError;
 use crate::mail;
 use crate::memory;
 use crate::player::PlayError;
@@ -99,6 +100,9 @@ pub(crate) enum Failure {
     },
     /// The id seat could not start.
     Ids(IdsError),
+    /// The environment could not be taken in: the process could not start itself again with a small one, or receive
+    /// what the first start handed over (`launch`). Boxed: it holds a path and the system's error.
+    Launch(Box<LaunchError>),
     /// The harness refused its configuration.
     Config(ConfigError),
     /// The session could not be made.
@@ -575,6 +579,14 @@ impl Failure {
             // The spec `tongs run -p` builds lists no tools, so a tool list that cannot be made is a defect in tongs, and so
             // is a built-in tool whose spec stopped passing its checks; it runs one run on a session it just made, so
             // a busy one is the same; and it records no facts, so a missing fact store is too.
+            Self::Launch(error) => match &**error {
+                LaunchError::TooLarge { .. } | LaunchError::Marker { .. } => Exit::Config,
+                LaunchError::Exec { .. }
+                | LaunchError::Handover { .. }
+                | LaunchError::Receive { .. }
+                | LaunchError::Handoff(_)
+                | LaunchError::Hardening(_) => Exit::Internal,
+            },
             Self::Ids(_)
             | Self::Config(_)
             | Self::Runtime(_)
@@ -847,6 +859,7 @@ impl fmt::Display for Failure {
             }
             Self::Connect { error, from } => connect_text(error, from.as_deref(), f),
             Self::Ids(error) => error.fmt(f),
+            Self::Launch(error) => error.fmt(f),
             Self::Config(error) => error.fmt(f),
             Self::Session(error) | Self::Open(error) => error.fmt(f),
             Self::SessionTooLarge(error) => write!(

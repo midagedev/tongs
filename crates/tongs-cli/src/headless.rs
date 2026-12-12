@@ -73,6 +73,7 @@ use crate::mail::{self, Mail};
 use crate::mcp::{InSession, Servers, Shutdown, Started};
 use crate::memory::notebook_of;
 use crate::player::{Incomplete, PlayError};
+use crate::printed::Stdout;
 use crate::reach;
 use crate::script::Place;
 use crate::served::ServedAs;
@@ -125,14 +126,18 @@ pub(crate) fn run(
     args: &Agent,
     env: Env<'_>,
     here: Here<'_>,
-    process: Process,
+    process: &Process,
     input: Input<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Exit, Failure> {
     let Process {
-        os, holder, today, ..
-    } = process;
+        os,
+        holder,
+        today,
+        stdout,
+        ..
+    } = *process;
     let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
         .map_err(Failure::ConfigFile)?;
     if settings.endpoint.is_none() {
@@ -242,6 +247,7 @@ pub(crate) fn run(
             slips: limits.slips,
         },
         limits,
+        stdout,
     };
     let sailed = runtime.block_on(sail(basis.config.clone(), &mcp, tools, afloat, out, err));
     chat::end_runtime(runtime, chat::BLOCKING_GRACE);
@@ -272,6 +278,8 @@ struct Afloat<'a> {
     mail: Mail,
     bounds: Bounds,
     limits: Limits,
+    /// Where the run's standard output goes: the answer is written out for a terminal.
+    stdout: Stdout,
 }
 
 /// The part that needs the runtime: the engine's connect, the servers' start, the run and the servers' end, with the
@@ -414,11 +422,19 @@ struct Sink<'a> {
     mapper: Mapper,
     /// The calls whose rows are open: the tool, and the short argument its row shows.
     open: Vec<(u64, String, Option<String>)>,
+    /// Where `out` goes: on a terminal the answer is written out for the screen.
+    stdout: Stdout,
 }
 
 impl<'a> Sink<'a> {
     /// The sink of a run of `agent` that asked the server for `asked`.
-    fn new(out: &'a mut dyn Write, err: &'a mut dyn Write, agent: &Agent, asked: &str) -> Self {
+    fn new(
+        out: &'a mut dyn Write,
+        err: &'a mut dyn Write,
+        agent: &Agent,
+        asked: &str,
+        stdout: Stdout,
+    ) -> Self {
         Self {
             out,
             err,
@@ -429,6 +445,7 @@ impl<'a> Sink<'a> {
             served: ServedAs::default(),
             mapper: Mapper::new(None),
             open: Vec::new(),
+            stdout,
         }
     }
 }
@@ -445,7 +462,7 @@ impl Sink<'_> {
 
     /// One line on stdout, flushed, with nothing held back ahead of it.
     fn write_line(&mut self, line: &str) -> Result<(), PlayError> {
-        writeln!(self.out, "{line}")
+        writeln!(self.out, "{}", self.stdout.json_line(line))
             .and_then(|()| self.out.flush())
             .map_err(PlayError::Output)
     }
@@ -777,7 +794,13 @@ impl Afloat<'_> {
         let mut driver = Driver {
             events: session.events(),
             tally: Tally::default(),
-            sink: Sink::new(out, err, agent, engine_id.served_model.as_str()),
+            sink: Sink::new(
+                out,
+                err,
+                agent,
+                engine_id.served_model.as_str(),
+                self.stdout,
+            ),
             signals,
             cancel: CancellationToken::new(),
             deadline: deadline_of(&self.basis.settings),
@@ -1019,7 +1042,7 @@ fn finish(
             let text = report.tally.text();
             if !text.is_empty() {
                 let end = if text.ends_with('\n') { "" } else { "\n" };
-                write!(sink.out, "{text}{end}")
+                write!(sink.out, "{}{end}", sink.stdout.text(text))
                     .and_then(|()| sink.out.flush())
                     .map_err(PlayError::Output)?;
             }

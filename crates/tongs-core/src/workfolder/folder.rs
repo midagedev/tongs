@@ -1,9 +1,10 @@
 //! The granted roots, the resolver that places a path under one of them, and the proof it was placed: `WorkPath`.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::beneath::Dir;
 use super::error::{RootFault, WorkFolderError};
 use super::lexical::{CaseRule, Lexical, PathFault, PathStyle};
 use super::walk::{Kind, Probe, ProbeError, WalkError, walk};
@@ -113,6 +114,47 @@ impl WorkPath {
         &self.below
     }
 
+    /// The names below the root as text slices: what a [`Dir`] walk takes.
+    pub(crate) fn names(&self) -> Vec<&str> {
+        self.below.iter().map(String::as_str).collect()
+    }
+
+    /// The names above the last one, and the last one; `None` for a root.
+    pub(crate) fn split(&self) -> Option<(Vec<&str>, &str)> {
+        let (last, above) = self.below.split_last()?;
+        Some((above.iter().map(String::as_str).collect(), last.as_str()))
+    }
+
+    /// The granted root that holds this path, held open: opened from `/` by its canonical path with no link followed.
+    /// Every use of this path starts here and walks [`names`](Self::names) below it, so none looks a string up again.
+    ///
+    /// # Errors
+    ///
+    /// The `open` that failed, and a link where the root's path had none ([`beneath::link_in_the_way`]).
+    pub(crate) fn root_dir(&self) -> io::Result<Dir> {
+        Dir::root(&self.root_path)
+    }
+
+    /// The directory this path names, opened below its root with no link followed.
+    ///
+    /// # Errors
+    ///
+    /// The `open` that failed, [`io::ErrorKind::NotADirectory`] for a file.
+    pub(crate) fn open_dir(&self) -> io::Result<Dir> {
+        self.root_dir()?.dir(&self.names())
+    }
+
+    /// What this path names, open read-only, opened below its root with no link followed: what is read through it is the
+    /// file that was opened, not a name looked up again. A directory opens too; its metadata says what it is. This is how
+    /// a host reads a file of a work folder that a tool named (the card of an approval shows the file a call would change).
+    ///
+    /// # Errors
+    ///
+    /// The `open` that failed, and a link where the resolver found none (the path changed since it was resolved).
+    pub fn open_file(&self) -> io::Result<File> {
+        self.root_dir()?.open(&self.names())
+    }
+
     /// The last name, or `None` for a root.
     #[must_use]
     pub fn file_name(&self) -> Option<&str> {
@@ -174,7 +216,8 @@ impl Root {
 
 /// The folders a session may touch, each resolved once: symlinks followed, so a root that is itself a link is the
 /// place it leads to. A limit, not a sandbox (design §7.4): it binds the file tools' paths, no process a command
-/// starts, and a change between a check and its use can slip through.
+/// starts. The tools open a path below a root through `beneath::Dir`, so a change between the check and the
+/// use is a refusal and not a place outside.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkFolder {
     roots: Vec<Root>,

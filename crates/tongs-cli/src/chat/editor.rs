@@ -30,9 +30,11 @@ use std::path::{Path, PathBuf};
 
 use tokio::sync::mpsc;
 use tongs_core::store::{Holder, HolderToken};
+use tongs_core::tools::HeldEnv;
 use tongs_tui::Edited;
 
 use crate::exit::Exit;
+use crate::launch::person_command;
 
 /// The most bytes of text the editor may bring back. Over it the composer keeps its old text.
 // PIN(2026-12-11): design value; 1 MiB is far past any prompt a person writes, and a composer that held more would be
@@ -52,6 +54,9 @@ pub(crate) struct Editing {
     /// This process, whose token names the file so that two chats never share one, and tells a dead chat's files from a
     /// live one's.
     pub(crate) holder: Holder,
+    /// The person's environment, which the editor is started with whole: this process's own holds only what a library
+    /// reads (`launch`).
+    pub(crate) person: HeldEnv,
 }
 
 /// The words of an editor's command line: the program and its arguments, at least the program.
@@ -369,9 +374,13 @@ pub(crate) trait Run: Send + Sync {
     ) -> impl Future<Output = Result<Ended, NotStarted>> + Send;
 }
 
-/// The real editor: a process with the chat's standard input, output and error, which are the terminal.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Spawn;
+/// The real editor: a process with the chat's standard input, output and error, which are the terminal, and the person's
+/// environment.
+#[derive(Clone, Debug)]
+pub(crate) struct Spawn {
+    /// What the editor is started with.
+    pub(crate) person: HeldEnv,
+}
 
 impl Run for Spawn {
     async fn run(
@@ -384,7 +393,7 @@ impl Run for Spawn {
             program: line.program().to_owned(),
             error,
         };
-        let mut child = tokio::process::Command::new(line.program())
+        let mut child = tokio::process::Command::from(person_command(&self.person, line.program()))
             .args(line.arguments())
             .arg(file)
             .kill_on_drop(true)

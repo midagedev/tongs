@@ -9,7 +9,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::error::ToolError;
 use super::name::ToolName;
-use crate::workfolder::WorkPath;
+use crate::workfolder::beneath::link_in_the_way;
+use crate::workfolder::{WorkFolderError, WorkPath};
 
 /// Appends formatted text to `out`. Writing to a `String` cannot fail, so the `Result` carries nothing.
 pub(crate) fn push_fmt(out: &mut String, args: fmt::Arguments<'_>) {
@@ -69,6 +70,12 @@ where
 )]
 pub(crate) fn io_error(op: &'static str, path: &WorkPath, error: &io::Error) -> ToolError {
     let shown = path.shown().to_owned();
+    // A link where the plan found a directory or a file: the path leads somewhere else than it did.
+    if link_in_the_way(error) {
+        return ToolError::WorkFolder(WorkFolderError::Changed {
+            requested: path.requested().to_owned(),
+        });
+    }
     match error.kind() {
         io::ErrorKind::NotFound => ToolError::NotFound { path: shown },
         io::ErrorKind::AlreadyExists => ToolError::AlreadyExists { path: shown },

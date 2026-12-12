@@ -7,7 +7,7 @@ use std::io;
 use thiserror::Error;
 
 use super::sandbox::{Confine, SandboxError};
-use crate::tools::cx::ShellEnv;
+use crate::tools::cx::{HeldEnv, ShellEnv};
 use crate::tools::seam::BoxFuture;
 use crate::workfolder::WorkPath;
 
@@ -31,8 +31,11 @@ pub enum ExecEnv {
     /// allow-list so).
     Only(ShellEnv),
     /// The environment of the process that starts it, whole (the lines a person types get what the chat was started
-    /// with).
+    /// with, for a host that did not hand its environment over).
     Inherited,
+    /// Exactly these variables, as bytes, the child's own cleared first: the person's environment, held by a host that
+    /// keeps it out of its own process ([`crate::tools::PersonEnv::Held`]).
+    Held(HeldEnv),
 }
 
 impl From<ShellEnv> for ExecEnv {

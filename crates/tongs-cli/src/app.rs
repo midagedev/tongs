@@ -25,7 +25,7 @@ use tongs_core::engine::{Engine, ModelName};
 use tongs_core::facts::{EngineFacts, Tenancy};
 use tongs_core::run::{Harness, SessionSpec, TokioTimer};
 use tongs_core::store::Holder;
-use tongs_core::tools::{Kept, Probe, Protected, Sandbox, SandboxChoice, SandboxState};
+use tongs_core::tools::{HeldEnv, Kept, Probe, Protected, Sandbox, SandboxChoice, SandboxState};
 use tongs_core::wire::WireProfile;
 
 use self::current::Current;
@@ -36,6 +36,7 @@ use crate::config::{self, Origin, Resolved, Setting};
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure, KeyError};
 use crate::player::{self, Lines, Printer};
+use crate::printed::Stdout;
 use crate::reach;
 use crate::script::{self, Script};
 use crate::situation::Today;
@@ -78,7 +79,7 @@ pub(crate) type Here<'a> = &'a dyn Fn() -> io::Result<PathBuf>;
 /// the platform whose rules place the state, and the holder the process names itself as in a session's lock file, so
 /// that
 /// a lock one of its stores took is this process's to every other store of it and no other process's.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Process {
     /// The platform.
     pub(crate) os: Os,
@@ -86,18 +87,33 @@ pub(crate) struct Process {
     pub(crate) holder: Holder,
     /// Whether a person is at a terminal: what `tongs` typed alone means.
     pub(crate) attached: Attached,
+    /// Whether standard output is a terminal: the model's text is written out for a screen there and left as it is
+    /// elsewhere.
+    pub(crate) stdout: Stdout,
     /// Where the date of a place note comes from: the clock (what a test through the binary measures by `date -u`).
     pub(crate) today: Today,
+    /// The person's environment, whole: what their own commands and their editor are started with. It is held here
+    /// because this process's own environment holds only what a library reads (`launch`).
+    pub(crate) person: HeldEnv,
 }
 
 impl Process {
-    /// A process on platform `os` that calls itself `holder`, started `attached` as it is.
-    pub(crate) const fn new(os: Os, holder: Holder, attached: Attached) -> Self {
+    /// A process on platform `os` that calls itself `holder`, started `attached` as it is with standard output
+    /// `stdout`, for a person whose environment is `person`.
+    pub(crate) const fn new(
+        os: Os,
+        holder: Holder,
+        attached: Attached,
+        stdout: Stdout,
+        person: HeldEnv,
+    ) -> Self {
         Self {
             os,
             holder,
             attached,
+            stdout,
             today: Today::CLOCK,
+            person,
         }
     }
 }
@@ -108,7 +124,7 @@ pub(crate) fn execute(
     arguments: &[OsString],
     env: Env<'_>,
     here: Here<'_>,
-    process: Process,
+    process: &Process,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Exit {
@@ -120,7 +136,7 @@ pub(crate) fn execute_with(
     arguments: &[OsString],
     env: Env<'_>,
     here: Here<'_>,
-    process: Process,
+    process: &Process,
     input: Input<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -142,7 +158,7 @@ fn command(
     arguments: &[OsString],
     env: Env<'_>,
     here: Here<'_>,
-    process: Process,
+    process: &Process,
     input: Input<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -362,12 +378,14 @@ fn run(
     args: &RunArgs,
     env: Env<'_>,
     here: Here<'_>,
-    process: Process,
+    process: &Process,
     input: Input<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), Failure> {
-    let Process { os, holder, .. } = process;
+    let Process {
+        os, holder, stdout, ..
+    } = *process;
     let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
         .map_err(Failure::ConfigFile)?;
     // Asked for once: for the sandbox's rule, which may end the run here; for the project file a prompt reads; and for
@@ -407,7 +425,7 @@ fn run(
         .build()
         .map_err(Failure::Runtime)?;
     let (show, lines) = layout(args);
-    let mut printer = Printer::new(out, err, show, args.events, lines);
+    let mut printer = Printer::new(out, err, show, args.events, lines, stdout);
     runtime.block_on(async {
         // A server that is loading its model is waited for as long as the transport waits for a silent one, and said once
         // on stderr (not with `--events`, whose stderr is JSON lines).

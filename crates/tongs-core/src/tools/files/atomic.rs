@@ -16,13 +16,13 @@
 //! A directory sync that fails after the rename is returned as [`ToolError::Io`] with the op [`SYNC_OP`]. The file has
 //! been replaced when that error comes back: it says the new name may not survive a crash, not that nothing was written.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
 
-use crate::store::dir::durable::{Durable, sync_dir};
+use crate::store::dir::durable::Durable;
 use crate::tools::error::ToolError;
 use crate::tools::support::{Stop, io_error};
+use crate::workfolder::beneath::{Dir, Kind, Made, Meta};
 use crate::workfolder::{WorkFolderError, WorkPath};
 
 /// What a failed directory sync is called in [`ToolError::Io`]: the step after the rename, which the file has survived.
@@ -58,59 +58,73 @@ pub(super) fn atomic_write(
     bytes: &[u8],
     stop: &Stop,
 ) -> Result<Written, ToolError> {
-    atomic_write_synced(path, bytes, stop, sync_dir)
+    atomic_write_synced(path, bytes, stop, Dir::sync)
 }
 
 /// [`atomic_write`] with the directory sync it makes handed in, so that a test sees which directories are synced and
-/// what the file system held when each was. The sync returns [`Durable`], which only [`sync_dir`] makes: a write cannot
+/// what the file system held when each was. The sync returns [`Durable`], which only [`Dir::sync`] makes: a write cannot
 /// be handed a sync that does nothing (R41), as the store's blob put cannot.
+///
+/// Every step is made on a directory this function holds open: the folder that holds the target is opened once, below
+/// the granted root with no link followed, and the temporary file's creation, its rename over the target, the cleanup
+/// and each sync are made on that descriptor. A directory swapped for a link while this runs changes nothing it
+/// touches: the write goes where the name list led when the directory was opened, or is refused.
 fn atomic_write_synced(
     path: &WorkPath,
     bytes: &[u8],
     stop: &Stop,
-    sync: impl Fn(&Path) -> io::Result<Durable>,
+    sync: impl Fn(&Dir) -> io::Result<Durable>,
 ) -> Result<Written, ToolError> {
     // The plan refused a read-only root already; the one place that writes a file asks again.
     path.ensure_writable()?;
-    let target = path.as_path();
-    let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+    let Some((above, name)) = path.split() else {
         return Err(ToolError::IsRoot {
             path: path.shown().to_owned(),
         });
     };
-    let existing = match fs::symlink_metadata(target) {
-        Ok(meta) => Some(meta),
+    let failed = |error: &io::Error| io_error("write", path, error);
+    let root = path.root_dir().map_err(|error| failed(&error))?;
+    // A folder that is not there yet holds no target.
+    let existing = match root.dir(&above) {
+        Ok(parent) => match parent.stat(name) {
+            Ok(meta) => Some(meta),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(failed(&error)),
+        },
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(io_error("write", path, &error)),
+        Err(error) => return Err(failed(&error)),
     };
-    if let Some(meta) = &existing {
-        if meta.is_dir() {
+    match existing.as_ref().map(|meta| meta.kind) {
+        Some(Kind::Dir) => {
             return Err(ToolError::NotAFile {
                 path: path.shown().to_owned(),
             });
         }
-        if meta.file_type().is_symlink() {
+        Some(Kind::Link) => {
             // A link appeared where the plan found none: renaming over it would replace the link itself.
             return Err(ToolError::WorkFolder(WorkFolderError::Changed {
                 requested: path.requested().to_owned(),
             }));
         }
+        Some(Kind::File | Kind::Other) | None => {}
     }
     stop.check()?;
-    // Read before the directories are made: a directory that is not there yet is one whose own name must be synced.
-    let made = missing_dirs(parent);
-    fs::create_dir_all(parent).map_err(|error| io_error("write", path, &error))?;
-    let (temp, mut file) = create_temp(parent, &name.to_string_lossy(), path)?;
-    let finished = finish(&mut file, bytes, existing.as_ref(), stop)
-        .and_then(|()| fs::rename(&temp, target).map_err(|error| io_error("write", path, &error)));
+    // The directories this makes are synced where they were made, so the whole path of a new file is durable.
+    let made = root.make_dirs(&above).map_err(|error| failed(&error))?;
+    let (temp, mut file) = create_temp(&made.dir, name, path)?;
+    let finished = finish(&mut file, bytes, existing.as_ref(), stop).and_then(|()| {
+        made.dir
+            .rename(&temp, &made.dir, name)
+            .map_err(|error| failed(&error))
+    });
     drop(file);
     if let Err(error) = finished {
-        discard(&temp);
+        discard(&made.dir, &temp);
         return Err(error);
     }
     // The rename is done: the new file is in place, so a failure from here on does not remove it.
     // Always `Io` with the sync's op, whatever the kind: a folder that vanished is not "the file was not found".
-    sync_names(parent, &made, &sync).map_err(|error| ToolError::Io {
+    sync_names(&made, &sync).map_err(|error| ToolError::Io {
         op: SYNC_OP,
         path: path.shown().to_owned(),
         kind: error.kind(),
@@ -122,26 +136,11 @@ fn atomic_write_synced(
     })
 }
 
-/// The directories at and above `parent` that are not there yet, `parent` first: what [`fs::create_dir_all`] will make.
-fn missing_dirs(parent: &Path) -> Vec<&Path> {
-    parent
-        .ancestors()
-        .take_while(|dir| {
-            !dir.as_os_str().is_empty()
-                && matches!(fs::symlink_metadata(dir), Err(error) if error.kind() == io::ErrorKind::NotFound)
-        })
-        .collect()
-}
-
-/// Makes the names a write made durable: the file's own, in `parent`, then each directory in `made` in the directory
-/// that holds it. The first failure ends it.
-fn sync_names(
-    parent: &Path,
-    made: &[&Path],
-    sync: &impl Fn(&Path) -> io::Result<Durable>,
-) -> io::Result<()> {
-    sync(parent)?;
-    for above in made.iter().filter_map(|dir| dir.parent()) {
+/// Makes the names a write made durable: the file's own, in the folder that holds it, then each folder the write made in
+/// the folder it was made in. The first failure ends it.
+fn sync_names(made: &Made, sync: &impl Fn(&Dir) -> io::Result<Durable>) -> io::Result<()> {
+    sync(&made.dir)?;
+    for above in &made.above {
         sync(above)?;
     }
     Ok(())
@@ -151,7 +150,7 @@ fn sync_names(
 fn finish(
     file: &mut File,
     bytes: &[u8],
-    existing: Option<&fs::Metadata>,
+    existing: Option<&Meta>,
     stop: &Stop,
 ) -> Result<(), ToolError> {
     let failed = |error: &io::Error| ToolError::Io {
@@ -162,17 +161,17 @@ fn finish(
     file.write_all(bytes).map_err(|error| failed(&error))?;
     file.sync_all().map_err(|error| failed(&error))?;
     if let Some(meta) = existing {
-        file.set_permissions(meta.permissions())
+        meta.keep_permissions(file)
             .map_err(|error| failed(&error))?;
     }
     stop.check()
 }
 
-/// Creates a new file next to the target, trying numbered names until one is free.
-fn create_temp(parent: &Path, name: &str, path: &WorkPath) -> Result<(PathBuf, File), ToolError> {
+/// Creates a new file next to the target, trying numbered names until one is free; its name and the open file.
+fn create_temp(parent: &Dir, name: &str, path: &WorkPath) -> Result<(String, File), ToolError> {
     for attempt in 0..TEMP_ATTEMPTS {
-        let temp = parent.join(format!(".{name}.tongs-{attempt}"));
-        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+        let temp = format!(".{name}.tongs-{attempt}");
+        match parent.create_new(&temp) {
             Ok(file) => return Ok((temp, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(io_error("write", path, &error)),
@@ -187,8 +186,8 @@ fn create_temp(parent: &Path, name: &str, path: &WorkPath) -> Result<(PathBuf, F
 
 /// Removes a temporary file after a failure. The failure that led here is the one reported; a temp file this cannot
 /// remove is named `.<name>.tongs-<n>` beside the target and is harmless.
-fn discard(temp: &Path) {
-    fs::remove_file(temp).ok();
+fn discard(parent: &Dir, temp: &str) {
+    parent.remove_file(temp).ok();
 }
 
 #[cfg(test)]

@@ -67,6 +67,12 @@ thiserror = { workspace = true, features = ["std"] }
 # nix: MIT. `killpg`: ending a process group is a signal to a group id, which std exposes only through `unsafe` libc
 # calls (R1 sends that need to a dependency).
 nix = { version = "0.32", default-features = false, features = ["signal"] }
+# rustix: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (taken as MIT); already in the tree under tongs-cli and
+# crossterm. The `fs` functions the work folder's file tools open with: `openat`, `openat2`, `mkdirat`, `statat`,
+# `renameat`, `unlinkat` and a directory listing, all relative to a directory descriptor, so a path checked once is
+# never looked up by name again (design §7.4). std offers none of them without `unsafe` (R1), and `cap-std` would be a
+# new crate for the same calls.
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 
 # The sandbox of the `shell` tool on Linux (docs/permissions.md "The sandbox"). Neither is built elsewhere.
 [target.'cfg(target_os = "linux")'.dependencies]

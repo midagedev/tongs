@@ -22,3 +22,12 @@ pub(crate) fn sync_dir(path: &Path) -> io::Result<Durable> {
     }
     Ok(Durable(()))
 }
+
+/// Syncs a directory that is held open, so a rename or a new file in it survives a crash: the same proof as
+/// [`sync_dir`], for a caller that holds the directory by descriptor and so never names it again (the work folder's
+/// file tools, `workfolder::Dir`). Unix only: a directory is not a file there to Windows.
+#[cfg(unix)]
+pub(crate) fn sync_held(dir: &File) -> io::Result<Durable> {
+    dir.sync_all()?;
+    Ok(Durable(()))
+}

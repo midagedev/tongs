@@ -2,6 +2,8 @@
 //! and the limits. A host builds one per session; nothing in it is read from the environment (R18).
 
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::sync::Arc;
 
 use super::seam::{Bytes, Millis};
@@ -43,11 +45,62 @@ impl ShellEnv {
     }
 }
 
+/// An environment as the operating system holds it: names and values are bytes, not text. `Debug` shows the names and
+/// never a value, since a value may be a secret (design §7.5).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct HeldEnv(Arc<[(OsString, OsString)]>);
+
+impl HeldEnv {
+    /// An environment of `vars`.
+    #[must_use]
+    pub fn new<I, K, V>(vars: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<OsString>,
+        V: Into<OsString>,
+    {
+        Self(
+            vars.into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+        )
+    }
+
+    /// The variables, in the order they were given.
+    pub fn vars(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+        self.0
+            .iter()
+            .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
+    }
+}
+
+impl fmt::Debug for HeldEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(name, _)| name))
+            .finish()
+    }
+}
+
+/// The environment the person's own commands (`!cmd` in the chat) get.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PersonEnv {
+    /// The environment of the process that runs the chat, whole: what a host that never replaced its own environment
+    /// wants.
+    #[default]
+    Process,
+    /// Exactly these variables, the child's own environment cleared first: a host that keeps the person's environment
+    /// out of its own process (the CLI, so that no command of the model can read it there) hands it over here.
+    Held(HeldEnv),
+}
+
 /// How `shell` runs a command: the host's environment, timeouts, output cap and sandbox.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellConfig {
-    /// The variables the child gets.
+    /// The variables the model's commands get.
     pub env: ShellEnv,
+    /// The environment the person's own lines get; the default is this process's, whole.
+    pub person_env: PersonEnv,
     /// The timeout when the call names none.
     pub default_timeout: Millis,
     /// The longest timeout a call may have; a model that asks for more gets this, and the result says so.
@@ -74,6 +127,7 @@ impl ShellConfig {
     pub fn under(sandbox: SandboxState) -> Self {
         Self {
             env: ShellEnv::default(),
+            person_env: PersonEnv::default(),
             default_timeout: DEFAULT_SHELL_TIMEOUT,
             max_timeout: MAX_SHELL_TIMEOUT,
             output_cap: DEFAULT_SHELL_OUTPUT,

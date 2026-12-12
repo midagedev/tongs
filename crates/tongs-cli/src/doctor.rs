@@ -47,10 +47,10 @@ const UNKNOWN_BUILD: &str = "unknown";
 pub(crate) fn run(
     args: &DoctorArgs,
     env: Env<'_>,
-    process: Process,
+    process: &Process,
     out: &mut dyn Write,
 ) -> Result<Exit, Failure> {
-    let Process { os, holder, .. } = process;
+    let Process { os, holder, .. } = *process;
     let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
         .map_err(Failure::ConfigFile)?;
     if settings.endpoint.is_none() {

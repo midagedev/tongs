@@ -1379,6 +1379,7 @@ name = "tongs-cli"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "nix",
  "rustix",
  "serde",
  "serde_json",
@@ -1407,6 +1408,7 @@ dependencies = [
  "rcgen",
  "regex",
  "ring",
+ "rustix",
  "rustls",
  "seccompiler",
  "serde",

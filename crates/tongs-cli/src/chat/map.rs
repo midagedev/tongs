@@ -32,7 +32,6 @@
 
 use std::fmt;
 use std::mem;
-use std::path::Path;
 
 use tongs_core::compaction::{Kept, Relief};
 use tongs_core::engine::{CallId, ServerError};
@@ -58,7 +57,7 @@ use super::change::{self, Change, NoDiff};
 use crate::speed;
 
 /// Reads a file as it is, for a file tool's card: [`change::current`], or a test's own.
-pub(crate) type Reader = fn(&Path) -> Result<Option<String>, NoDiff>;
+pub(crate) type Reader = fn(&WorkPath) -> Result<Option<String>, NoDiff>;
 
 /// The two clocks at the instant an event is mapped: the UI's monotonic one and the wall clock the core stamps its
 /// waits with, so a wait's start lands on the UI's clock where it really began.
@@ -510,8 +509,8 @@ fn preview(request: &ApprovalRequest, read: Reader) -> Option<(&WorkPath, Result
     if !change::previews(tool) {
         return None;
     }
-    let change = read(path.as_path())
-        .and_then(|before| change::change(tool, request.arguments(), before.as_deref()));
+    let change =
+        read(path).and_then(|before| change::change(tool, request.arguments(), before.as_deref()));
     Some((path, change))
 }
 

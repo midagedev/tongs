@@ -50,8 +50,14 @@ tokio = { workspace = true, features = ["fs", "macros", "process", "rt", "signal
 # rustix: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (taken as MIT); already in the tree under crossterm. The
 # size of the terminal on standard output: crossterm asks /dev/tty first, which is the controlling terminal and not
 # necessarily the one `tongs chat` draws on; its attributes, kept while the person's editor has it; and, with the `process`
-# feature (already on for the tests below), the signal the chat passes on to that editor's process, by its pid.
-rustix = { version = "1", default-features = false, features = ["std", "process", "termios"] }
+# feature (already on for the tests below), the signal the chat passes on to that editor's process, by its pid. With `fs`
+# and `net`, the environment hand-over of `launch`: a sealed memory file (Linux) or a socket pair with sized buffers
+# (macOS), opened again by name, its kind checked, and on Linux the process made undumpable (`process`).
+rustix = { version = "1", default-features = false, features = ["std", "fs", "net", "process", "termios"] }
+# nix: MIT; already in the tree under tongs-core (`killpg`). `close`, a function whose signature takes the descriptor's
+# number: the second image of `launch` closes the descriptor its first image left open, which neither std nor rustix
+# lets safe code do (they take an owned handle, and an inherited descriptor has only a number; R1).
+nix = { version = "0.32", default-features = false }
 
 [dev-dependencies]
 # The fake server the integration tests run the binary against (AGENTS.md: the default suite never reaches an engine).

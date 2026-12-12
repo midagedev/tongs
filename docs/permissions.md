@@ -261,7 +261,10 @@ folder may not overlap another granted folder, so a path never has two accesses.
 
 The shell gets seven variables of tongs's environment and no more (`docs/design.md` §7.5). `--shell-env NAME` and the config
 key `shell_env` add named ones, for the shell and the MCP servers alike; the journal and the policy record the names and
-never a value. A secret the model's command can read is a secret it can print, so name only what the job needs.
+never a value. A secret the model's command can read is a secret it can print, so name only what the job needs. A command
+cannot get the others by reading tongs's own environment from the system either: tongs holds them in memory and its own
+process is started with a small environment (`SECURITY.md`, "The environment"). The processes you start yourself, a `!` line
+and `$EDITOR`, get your whole environment, and a command of the model can read theirs while they run.
 
 ## Protected paths
 
@@ -302,8 +305,9 @@ rule is derived from how NTFS numbers short names and was never run on Windows. 
 "always": a grant for a write is for the whole folder, so pressing `a` there would allow every write. A work folder that
 is your home folder or the root of a volume gets a row when the chat starts (`work_folder_is_home`,
 `work_folder_is_root`): in `edits` every file there is written without asking. These are limits on what a tool's path
-says, not a sandbox: a command you allow can write anywhere you can, a hard link or a bind mount is not seen, and a file
-replaced between the check and the write can slip through (`docs/design.md` §7.4).
+says, not a sandbox: a command you allow can write anywhere you can, and a hard link or a bind mount is not seen. A
+folder in a path that is swapped for a link between the check and the write is refused (`path_changed`): the file tools
+open the path through the granted folder with no link followed (`docs/design.md` §7.4).
 
 ## The sandbox
 
@@ -384,7 +388,8 @@ does not run.
 
 **What it does not hold.**
 
-- **Reads.** A command reads whatever you can: `~/.ssh`, `~/.aws`, a `.env` in the work folder.
+- **Reads.** A command reads whatever you can: `~/.ssh`, `~/.aws`, a `.env` in the work folder, and the environment of
+  any process of yours except tongs's own (`SECURITY.md`, "The environment").
 - **The network.** It is not confined: a command can fetch and upload.
 - **What is not a `shell` command of the model's.** Your own `!` lines run outside the sandbox (you typed them), as does
   `$EDITOR`; the MCP servers of the config file are started as programs you chose and are not sandboxed; the file tools

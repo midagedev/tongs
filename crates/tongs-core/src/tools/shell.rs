@@ -32,7 +32,7 @@ pub use sandbox::{
 };
 
 pub(crate) use self::capture::Capture;
-use super::cx::{ShellConfig, ToolCx};
+use super::cx::{PersonEnv, ShellConfig, ToolCx};
 use super::error::ToolError;
 use super::name::ToolName;
 use super::output::ToolOutput;
@@ -359,7 +359,8 @@ pub struct ShellTool {
 enum Whose {
     /// The model's: a command gets the variables the host lists ([`ShellConfig::env`]) and nothing else.
     Model,
-    /// The person's: a command gets the environment of the process that runs the chat, whole.
+    /// The person's: a command gets the environment the host holds for them ([`ShellConfig::person_env`]): by default
+    /// that of the process that runs the chat, whole.
     Person,
 }
 
@@ -368,7 +369,10 @@ impl Whose {
     fn env(self, config: &ShellConfig) -> ExecEnv {
         match self {
             Self::Model => ExecEnv::Only(config.env.clone()),
-            Self::Person => ExecEnv::Inherited,
+            Self::Person => match &config.person_env {
+                PersonEnv::Process => ExecEnv::Inherited,
+                PersonEnv::Held(held) => ExecEnv::Held(held.clone()),
+            },
         }
     }
 }
@@ -383,9 +387,10 @@ impl ShellTool {
         Self::made(Whose::Model)
     }
 
-    /// The person's tool, for the lines they type (`!cmd` in the chat): a command gets the environment of the process
-    /// that runs the chat, whole (their `SSH_AUTH_SOCK`, cloud credentials, proxies), because it is their own command.
-    /// Everything else is the model's tool's: the same process group, output bound and cancel.
+    /// The person's tool, for the lines they type (`!cmd` in the chat): a command gets the person's environment, whole
+    /// (their `SSH_AUTH_SOCK`, cloud credentials, proxies), because it is their own command: the host's
+    /// [`ShellConfig::person_env`], by default the environment of the process that runs the chat. Everything else is the
+    /// model's tool's: the same process group, output bound and cancel.
     ///
     /// # Errors
     ///
@@ -535,11 +540,9 @@ async fn recheck_directory(
     let planned = planned.clone();
     blocking(cancel, move |_| {
         let path = work.recheck(&planned)?;
-        match std::fs::metadata(path.as_path()) {
-            Ok(meta) if meta.is_dir() => Ok(path),
-            Ok(_) => Err(ToolError::NotADirectory {
-                path: path.shown().to_owned(),
-            }),
+        // The folder is opened below its root with no link followed: a file in its place is `NotADirectory`.
+        match path.open_dir() {
+            Ok(_) => Ok(path),
             Err(error) => Err(super::support::io_error("run in", &path, &error)),
         }
     })

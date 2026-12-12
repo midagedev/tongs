@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use tongs_core::memory::{Day, MemoryError, Notebook, Notes, Places, Scope};
 use tongs_core::store::HistoryKey;
+use tongs_core::tools::HeldEnv;
 
 use crate::app::{Env, Here, Process};
 use crate::args::MemoryArgs;
@@ -24,6 +25,7 @@ use crate::civil::Date;
 use crate::config::Memory;
 use crate::exit::Exit;
 use crate::failure::Failure;
+use crate::launch::person_command;
 use crate::printed::{as_written, inert};
 use crate::situation::Today;
 use crate::state_dir;
@@ -134,7 +136,7 @@ pub(crate) fn command(
     args: &MemoryArgs,
     env: Env<'_>,
     here: Here<'_>,
-    process: Process,
+    process: &Process,
     out: &mut dyn Write,
 ) -> Result<Exit, Failure> {
     let state = state_dir::resolve(process.os, args.state_dir.as_deref(), env)
@@ -153,7 +155,7 @@ pub(crate) fn command(
         } else {
             Scope::Folder
         };
-        edit(&places, scope, env)?;
+        edit(&places, scope, env, &process.person)?;
         return Ok(Exit::Ok);
     }
     let text = listing(&places).map_err(|error| Failure::Memory(Failed::Notes(error)))?;
@@ -163,7 +165,7 @@ pub(crate) fn command(
 
 /// Runs the person's editor (`VISUAL`, else `EDITOR`: [`editor::Editor`]) on the file of `scope`, with its folder made.
 /// The editor owns the terminal until it ends; no shell runs its command.
-fn edit(places: &Places, scope: Scope, env: Env<'_>) -> Result<(), Failure> {
+fn edit(places: &Places, scope: Scope, env: Env<'_>, person: &HeldEnv) -> Result<(), Failure> {
     let editor = editor::Editor::of(env("VISUAL"), env("EDITOR"));
     let line = editor
         .command()
@@ -171,7 +173,7 @@ fn edit(places: &Places, scope: Scope, env: Env<'_>) -> Result<(), Failure> {
     let file = places
         .prepare(scope)
         .map_err(|error| Failure::Memory(Failed::Notes(error)))?;
-    let status = std::process::Command::new(line.program())
+    let status = person_command(person, line.program())
         .args(line.arguments())
         .arg(file)
         .status()

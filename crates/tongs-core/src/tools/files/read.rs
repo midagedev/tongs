@@ -1,6 +1,5 @@
 //! `read`: a file, or a range of its lines.
 
-use std::fs::{self, File};
 use std::io::Read as _;
 
 use serde::Deserialize;
@@ -116,7 +115,10 @@ enum Found {
 /// nothing there), and is named by its format when it is not ([`show_image`]); over the read limit it is refused on its
 /// head (`unsupported_image_format`) unless the head is text, and then it is as large as any file.
 fn open(path: &WorkPath, limit: Bytes, sight: Sight, stop: &Stop) -> Result<Found, ToolError> {
-    let meta = fs::metadata(path.as_path()).map_err(|error| io_error("read", path, &error))?;
+    let meta = path
+        .open_file()
+        .and_then(|file| file.metadata())
+        .map_err(|error| io_error("read", path, &error))?;
     if meta.is_dir() {
         return Err(ToolError::NotAFile {
             path: path.shown().to_owned(),
@@ -169,7 +171,9 @@ fn open(path: &WorkPath, limit: Bytes, sight: Sight, stop: &Stop) -> Result<Foun
 
 /// The first [`HEAD_BYTES`] of the file at `path`, or all of it when it is shorter.
 fn read_head(path: &WorkPath) -> Result<Vec<u8>, ToolError> {
-    let file = File::open(path.as_path()).map_err(|error| io_error("read", path, &error))?;
+    let file = path
+        .open_file()
+        .map_err(|error| io_error("read", path, &error))?;
     head_of(file).map_err(|error| io_error("read", path, &error))
 }
 

@@ -24,7 +24,11 @@ is `docs/design.md` (part of it is not built: `docs/features.md` says which); th
   the guest, so the rule is held by review.
 - **Never hand `shell` the whole environment.** It gets a short fixed list of variables (`SECURITY.md` has it) and the
   names the person lists by `--shell-env` or the config file's `shell_env`, one name each; never a pattern, never "all",
-  never a value in a record (design §7.5).
+  never a value in a record (design §7.5). tongs's own environment holds only what a library reads, and the CLI starts a
+  program of the person's through `launch::person_command`, never by inheritance (design §7.5).
+- **Never open a file tool's path by its name.** A path a tool got from the model is opened through `workfolder::beneath::Dir`
+  (a descriptor of the granted folder, nothing followed), never with `std::fs` or `tokio::fs` on `WorkPath::as_path()`: a
+  name checked is not the place used later (design §7.4).
 - **Never write a number you did not measure.** Mark it [m: source], [d], [r: source] or [u], as `docs/design.md` does.
 - **Never add global state.** No mutable statics, no `thread_local!`, no environment reads in `tongs-core` (R18).
 - **Never add a dependency without its licence and a one-line reason** in the change (MIT, Apache-2.0, BSD, ISC, Zlib or

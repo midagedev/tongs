@@ -29,6 +29,7 @@ use tongs_core::events::{Event, EventStream};
 use tongs_core::run::{RunEnd, RunError, Session, UserInput};
 
 pub(crate) use self::whole::Incomplete;
+use crate::printed::Stdout;
 use crate::script::{Input, Place, Run, Script, ScriptLine};
 use crate::{eventlog, lines};
 
@@ -102,6 +103,8 @@ pub(crate) struct Printer<'a> {
     written: u32,
     /// Whether the text written last did not end in a line end.
     mid_line: bool,
+    /// Where `out` goes: on a terminal the model's text is written out for the screen.
+    stdout: Stdout,
 }
 
 impl<'a> Printer<'a> {
@@ -112,6 +115,7 @@ impl<'a> Printer<'a> {
         show: bool,
         events: bool,
         lines: Lines,
+        stdout: Stdout,
     ) -> Self {
         Self {
             out,
@@ -121,6 +125,7 @@ impl<'a> Printer<'a> {
             lines,
             written: 0,
             mid_line: false,
+            stdout,
         }
     }
 
@@ -146,7 +151,7 @@ impl<'a> Printer<'a> {
                 tally.delta(cancel);
                 if self.show {
                     self.mid_line = !text.ends_with('\n');
-                    write!(self.out, "{text}")
+                    write!(self.out, "{}", self.stdout.text(text))
                         .and_then(|()| self.out.flush())
                         .map_err(PlayError::Output)?;
                 }

@@ -62,3 +62,38 @@ fn a_head_is_the_start_of_text_unless_it_holds_a_nul_or_bytes_that_are_no_utf8()
         "a png's first byte starts no character"
     );
 }
+
+/// A work folder holding a real folder `d`, and a folder outside it that holds a file, under one temporary folder.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_below_a_folder_swapped_for_a_link_after_the_resolve_is_refused_and_the_file_outside_is_not_read()
+ {
+    use crate::workfolder::{WorkFolder, WorkFolderError};
+
+    let top = std::env::temp_dir().join(format!("tongs-swap-read-{}", std::process::id()));
+    std::fs::remove_dir_all(&top).ok();
+    std::fs::create_dir_all(top.join("root/d")).expect("the work folder and a folder in it");
+    std::fs::create_dir_all(top.join("outside")).expect("the folder outside");
+    let top = std::fs::canonicalize(&top).expect("the folder resolves");
+    std::fs::write(top.join("outside/secret.txt"), "secret").expect("a file outside");
+    let work = WorkFolder::new([top.join("root")]).expect("grant the folder");
+    // Resolved while `d` is a folder: the path is a list of link-free names, as the plan of a `read` holds it.
+    let planned = work.resolve("d/secret.txt").expect("inside the folder");
+    std::fs::rename(top.join("root/d"), top.join("root/d.moved")).expect("move the folder aside");
+    std::os::unix::fs::symlink(top.join("outside"), top.join("root/d"))
+        .expect("a link in its place");
+    let read = crate::tools::support::blocking(&CancellationToken::new(), move |stop| {
+        super::super::read_content(&planned, Bytes::new(1 << 20), stop)
+    })
+    .await;
+    std::fs::remove_dir_all(&top).ok();
+    // What was read is named only when it is an error: a file the link led to would be `Ok`, whatever it held.
+    let read = read.map(|_| "a file was read");
+    assert!(
+        matches!(
+            read,
+            Err(ToolError::WorkFolder(WorkFolderError::Changed { .. }))
+        ),
+        "the read is refused as a path that changed, and the file the link leads to is not opened: {read:?}"
+    );
+}

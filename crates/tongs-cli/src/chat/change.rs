@@ -6,13 +6,12 @@
 //! must match in exactly one place, overlapping places counted). A call the core would refuse, and a file that is not
 //! text or is too large to read here, get no diff: the card says why instead, never a diff of a guess.
 
-use std::fs;
-use std::io::ErrorKind;
-use std::path::Path;
+use std::io::{ErrorKind, Read as _};
 use std::time::Duration;
 
 use serde::Deserialize;
 use similar::{Algorithm, ChangeTag, TextDiff};
+use tongs_core::workfolder::WorkPath;
 
 /// The largest file read for a card: the read and the diff run on the chat's thread, between two frames.
 pub(crate) const PREVIEW_BYTES: u64 = 1024 * 1024;
@@ -97,24 +96,34 @@ struct EditArgs {
     new_text: String,
 }
 
-/// The file as it is: its text, or `None` when there is no file.
+/// The file as it is: its text, or `None` when there is no file. It is opened below its work folder's root with no link
+/// followed ([`WorkPath::open_file`]), and what is shown is the file that was opened: a folder of the path swapped for a link
+/// since the call was planned is `Unreadable`, never a file outside the folder shown in a card.
 ///
 /// # Errors
 ///
 /// A folder, a file over [`PREVIEW_BYTES`], one that is not text, or one that could not be read.
-pub(crate) fn current(path: &Path) -> Result<Option<String>, NoDiff> {
-    let meta = match fs::metadata(path) {
-        Ok(meta) => meta,
+pub(crate) fn current(path: &WorkPath) -> Result<Option<String>, NoDiff> {
+    let mut file = match path.open_file() {
+        Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(NoDiff::Unreadable(error.kind())),
     };
+    let meta = file
+        .metadata()
+        .map_err(|error| NoDiff::Unreadable(error.kind()))?;
     if meta.is_dir() {
         return Err(NoDiff::Folder);
     }
     if meta.len() > PREVIEW_BYTES {
         return Err(NoDiff::TooLarge);
     }
-    let bytes = fs::read(path).map_err(|error| NoDiff::Unreadable(error.kind()))?;
+    // One byte past the bound is enough to tell a file that grew since its length was read.
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(PREVIEW_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| NoDiff::Unreadable(error.kind()))?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > PREVIEW_BYTES {
         return Err(NoDiff::TooLarge);
     }

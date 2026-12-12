@@ -3,7 +3,8 @@
 //! it. These are the only two ways a refusal or a list writes such text.
 //!
 //! One policy decides what must not reach a terminal as itself: [`tongs_tui::is_terminal_hazard`], the predicate the
-//! UI's own text cleaning uses.
+//! UI's own text cleaning uses. The model's own text, which a run writes on standard output, follows it too where a
+//! person's terminal reads it ([`Stdout`]).
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -34,6 +35,67 @@ fn written_out(text: &str, double_backslash: bool) -> Cow<'_, str> {
         if c == '\\' && double_backslash {
             out.push_str("\\\\");
         } else if is_terminal_hazard(c) {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Where a command's standard output goes, read once where the process is built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stdout {
+    /// A terminal: a person's screen acts on the bytes it is sent, so the text a model wrote is written out
+    /// ([`Stdout::text`]) before it is printed.
+    Terminal,
+    /// A pipe, a file or a service: the text is written exactly as it is, which is what a script that reads the answer
+    /// relies on.
+    Elsewhere,
+}
+
+impl Stdout {
+    /// The model's text as it is written on standard output: on a terminal, every character that must not reach it raw
+    /// written out (`\u{1b}`), the line feed and the tab kept; anywhere else, as it is.
+    pub(crate) fn text(self, text: &str) -> Cow<'_, str> {
+        match self {
+            Self::Terminal => answer(text),
+            Self::Elsewhere => Cow::Borrowed(text),
+        }
+    }
+}
+
+impl Stdout {
+    /// One line of JSON as it is written on standard output: on a terminal, every character that must not reach it raw
+    /// that JSON may hold raw (DEL, the C1 controls and the bidirectional overrides: `serde_json` escapes the C0 range and
+    /// no more) written as its `\uXXXX` escape, which a parser reads back as the same string; anywhere else, as it is.
+    pub(crate) fn json_line(self, line: &str) -> Cow<'_, str> {
+        if self == Self::Elsewhere || !line.chars().any(is_terminal_hazard) {
+            return Cow::Borrowed(line);
+        }
+        let mut out = String::with_capacity(line.len() + 8);
+        for c in line.chars() {
+            if is_terminal_hazard(c) {
+                // Every such character is in the Basic Multilingual Plane: one four-digit escape.
+                write!(out, "\\u{:04x}", u32::from(c)).ok();
+            } else {
+                out.push(c);
+            }
+        }
+        Cow::Owned(out)
+    }
+}
+
+/// `text` as an answer is printed on a terminal: [`as_written`], except that a line feed and a tab, which an answer is
+/// made of and which move nothing a person did not expect, stay.
+fn answer(text: &str) -> Cow<'_, str> {
+    let kept = |c: char| c == '\n' || c == '\t';
+    if !text.chars().any(|c| is_terminal_hazard(c) && !kept(c)) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        if is_terminal_hazard(c) && !kept(c) {
             out.extend(c.escape_default());
         } else {
             out.push(c);

@@ -794,10 +794,32 @@ matches), and a deny rule over-approximates. `docs/permissions.md` is the user's
 ### 7.4 The work-folder limit and the executor seat
 
 Every path in a plan is resolved, symlinks followed, and must lie under a root the host granted; one outside is
-`outside_work_folder` before any approval, and the run checks again. A limit on a path, not a jail: a change between
-check and use can slip through, and it binds no process by itself. Where a command runs is a seat,
+`outside_work_folder` before any approval, and the run checks again. A limit on a path, not a jail: it binds the file
+tools and no process by itself. The check reads names, and a name read once is not a place, so the check is the early,
+friendly refusal and the use is what holds (next paragraph). Where a command runs is a seat,
 `Executor::spawn(argv, cwd, env, limits)`; v0 ships `LocalExecutor`, a child in its own process group. A client's terminal
 or a VM guest are later executors; none changes a tool's schema, so none moves the prefix.
+
+**The use holds, not the check.** The resolver follows the links inside a root (a link in the work folder that leads to
+another place in it keeps working) and returns the path as a list of link-free names. Every file tool then opens that
+list through one type, `workfolder::beneath::Dir`: a descriptor of the granted root, and below it nothing is followed.
+`read`, `list`, `grep`, `write`, `edit` and `move` take their descriptors, create files and folders, write the temporary
+file, rename it over the target, and sync the folders through the `Dir` they hold, so a name is never looked up again by
+path between two steps of one call. A link where the list says a directory or a file is `path_changed` (the resolver
+found no link there, so one was put there since); it is not followed, and not read. On Linux a list is opened in one
+`openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS`; on `ENOSYS` (a kernel before 5.6) and on the
+`ENOTDIR` a link opened as a directory gives, the walk is one `openat` with `O_NOFOLLOW` a name at a time, which is the
+same refusal one step at a time. macOS has only that walk (`O_NOFOLLOW_ANY` is not used, so no minimum version is
+asked). The code is safe Rust over the `rustix` crate (R1). A `.gitignore` that is a link is not read (as `git` does
+not read it). Other platforms compile a version of `Dir` over `std::fs` paths that checks and then uses; it was not
+compiled on a Windows target in the round that wrote it [u]. What this does not hold: a hard link (a name for a file
+that is also outside), a bind or other mount point inside the folder, a swap of a folder above the granted root by
+someone who can write there, and the folder a `shell` command starts in, which is still given by name (the sandbox, not the
+path, confines a command). The approval card's preview of a `write` or `edit` opens the file the same way
+(`WorkPath::open_file`). The tests: the swap is simulated between the resolve and the open with no timing, on both
+walks of `Dir` and through `write` and `read`, and one ignored test runs a swapper and writers against each other for ten seconds and
+counts the files outside [m: Linux aarch64: 4,008,554 swaps, 16,663 writes tried, 13,459 refused, 0 files outside;
+with the string path in place of the held descriptor the same test finds 25 outside].
 
 **The sandbox.** What a command may write once it runs is not a seat but a fact of the call, the request's `confine`
 (`Confine::Unconfined`, or `Confine::Work`), so the one executor holds both. It confines writes; the network and reads are not yet confined. The level is `Sandbox::{Off, WorkFolder}`, and what a session's commands run under is one of four
@@ -871,6 +893,37 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   model does not hunt for others; a session that names none sends the bytes it always sent. The same set goes to the MCP
   servers (`docs/mcp.md`). Never its whole environment, so an API key or `SSH_AUTH_SOCK` that was not named does not reach a
   command.
+- **Nor can a command read it from tongs.** The child is of the same user, so it can read its parent's initial environment
+  block (`/proc/$PPID/environ`; `sysctl(KERN_PROCARGS2)`, which `ps eww` reads, on macOS), and neither `unsetenv` nor an
+  overwrite empties that block (it needs `unsafe`, R1, and races libc's copies). `launch` (the CLI's, run first in `main`,
+  before any thread) therefore makes two images of one process: the first packs every variable into an anonymous object
+  (below), fills it whole and `exec`s the same program (same pid, process group, session and terminal; `arg0` kept) with
+  `RETAINED` (the seven the shell gets, `COLORTERM` and `NO_COLOR` for `crossterm`, `SSL_CERT_FILE` and `SSL_CERT_DIR` for the
+  TLS root loader, `RUST_BACKTRACE`) and `TONGS_LAUNCH=<descriptor>`; the second reads the object once, closes the descriptor,
+  and on Linux calls `prctl(PR_SET_DUMPABLE, 0)`, which `exec` would have reset, so `/proc/PID/environ` and `/proc/PID/mem`
+  are not the same user's to read. Every read of the environment (`var`) is answered from the snapshot, so the key, the
+  config's `key_env` and `--shell-env` work as before, and the person's own `!` lines and editor are started with the whole
+  snapshot as a value (`PersonEnv::Held`, `launch::person_command`), never by inheritance. Considered and not used: a launcher
+  that stays alive (a new pid, signal and terminal semantics, and it holds the secret); `PR_SET_DUMPABLE` alone (nothing on
+  macOS); a sandbox profile or Landlock rule (a second layer that `--sandbox off` and a `!` line step around). `exec` returns
+  only when it failed, and that is `launch_exec_failed`; the cost is one more start of the same binary [d: the release
+  profile's `--version` start is about 0.7 ms, Cargo.toml, 2026-12-11; not measured separately]. A signal that arrives in that
+  window takes the default action: the window was always there, a start-up long. The object is a sealed `memfd` on Linux
+  (any size) and one end of a socket pair on macOS, both of whose ends ask for a buffer as large as the handoff, so that
+  one write with no reader takes it whole [m: macOS 27.2.1, python: 70,000, 400,000 and 1,000,000 bytes sent whole with
+  4,096 bytes more than the payload as the buffer size; the kernel's bound, `kern.ipc.maxsockbuf`, is 8,388,608]. A pipe is
+  not used: it takes 65,536 bytes on macOS [m: the same machine, one `os.write`] and, on Linux, up to the pipe maximum for the
+  user. A POSIX shared-memory object is not used either: `read`, `write` and `pwrite` on one fail on macOS (`ENXIO`,
+  `ESPIPE` [m: the same machine]), so it can only be mapped, and mapping needs `unsafe` (R1). A handoff the object does not
+  take is `launch_environment_too_large` or `launch_handover_failed` naming the step, never a cut; no environment one `exec`
+  could have started with comes near it (2 MiB on a default Linux stack, 1 MiB on macOS). The memory file is not on disk
+  and has no name; the second image opens it again through `/dev/fd/N`, reads it, and closes both descriptors before it
+  starts anything, so no child of it (a `shell` command, an MCP server) can inherit one. The dump rights [m: Linux 7.0 aarch64, ptrace_scope 1, a user who is not root: a
+  process with them had its `environ` read and its `mem` opened by a sibling, one without refused both; root read either way,
+  with `CAP_SYS_PTRACE` dropped from its sets too]. Not held: root, `CAP_SYS_PTRACE`, a debugger of the same user, swap, and every
+  other process that holds the same environment (SECURITY.md). Tests: `crates/tongs-cli/tests/environment.rs` (a command
+  reads `/proc/$PPID/environ` or `ps eww` and finds neither the key nor a canary of the launching shell; its parent is the
+  pid tongs was started as; no handoff descriptor is open) and the unit tests of `launch`.
 - **A timeout always exists** (the host's default; the model may ask for less, never more). At the timeout or on cancel
   the whole process group ends: terminate, then kill after a grace period. The result names
   which happened (`timed_out`, `cancelled`); neither is reported as an exit code.
@@ -1244,6 +1297,15 @@ no global state, reads no environment variable and takes every path from the hos
   run. A run that ends with a non-zero exit says, before the summary line, what its tool calls changed in the work
   folder (`partial_result`, from the events' tool calls that returned, never a scan; shell and MCP calls only
   counted), and the `result` object's `changed` key holds the same with every path.
+  **What reaches a terminal.** Text the model, a tool or the disk chose is never written to a terminal as it came: the
+  chat's screen passes every span through `tongs_tui::clean` (a control character, C1 included, is shown as its symbol; a
+  bidirectional override as U+FFFD), a tool call's row on stderr is the chat's own row (so the same), a path in a
+  refusal is written out by `printed` (`\u{1b}`), and the final text of `tongs run` and `tongs run -p` is written out the
+  same way when standard output is a terminal (the line feed and the tab stay) and exactly as it is when it is a pipe or
+  a file, where a script reads it (`printed::Stdout`, read once in `main`). `--json` writes JSON, whose strings escape the
+  C0 controls and not DEL, the C1 range or the bidirectional overrides; on a terminal each of those is written as its
+  `\uXXXX` escape (`Stdout::json_line`), which a parser reads back as the same string. The `--events` lines of `tongs run
+  -p`, which go to standard error, are not written out this way [u: not tested on a terminal].
 - **`tongs chat`** (M1): `--endpoint` or `TONGS_ENDPOINT`; the v0 tools over `--work DIR`, asked in the terminal.
   Ctrl-O lists the other saved sessions, priced against the chat's engine; Enter opens one in the chat's place.
   A `write` or `edit` approval shows the file as it is against what the call would leave, as a unified diff.

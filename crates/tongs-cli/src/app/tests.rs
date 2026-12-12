@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use tongs_core::store::Holder;
-use tongs_core::tools::Kept;
+use tongs_core::tools::{HeldEnv, Kept};
 
 use self::dir::TempDir;
 use super::current::Current;
@@ -23,6 +23,7 @@ use super::{
 use crate::args::Attached;
 use crate::exit::Exit;
 use crate::failure::Failure;
+use crate::printed::Stdout;
 use crate::state_dir::Os;
 
 /// What one command wrote.
@@ -34,7 +35,13 @@ struct Ran {
 
 /// The process the tests run as: Linux's rules, and a holder that is the same on every run.
 fn process() -> Process {
-    Process::new(Os::Unix, Holder::fixed(1), Attached::Elsewhere)
+    Process::new(
+        Os::Unix,
+        Holder::fixed(1),
+        Attached::Elsewhere,
+        Stdout::Elsewhere,
+        HeldEnv::default(),
+    )
 }
 
 fn words(line: &str) -> Vec<OsString> {
@@ -51,7 +58,7 @@ fn run_with(line: &[OsString], vars: &[(&str, &str)]) -> Ran {
     let folder = TempDir::new("run-here");
     let here = || Ok(folder.path().to_path_buf());
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = execute(line, &env, &here, process(), &mut out, &mut err);
+    let exit = execute(line, &env, &here, &process(), &mut out, &mut err);
     Ran {
         exit,
         out: String::from_utf8_lossy(&out).into_owned(),
@@ -76,7 +83,15 @@ fn run_input_in(line: &str, extra: &[&str], input: Input<'_>, here: Here<'_>) ->
     arguments.extend(extra.iter().map(OsString::from));
     let env = |name: &str| (name == "HOME").then(|| OsString::from("/home/test"));
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = execute_with(&arguments, &env, here, process(), input, &mut out, &mut err);
+    let exit = execute_with(
+        &arguments,
+        &env,
+        here,
+        &process(),
+        input,
+        &mut out,
+        &mut err,
+    );
     Ran {
         exit,
         out: String::from_utf8_lossy(&out).into_owned(),

@@ -11,6 +11,7 @@ use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::units::Tokens;
 
 use super::{Lines, PlayError, Printer, Tally};
+use crate::printed::Stdout;
 
 fn text(piece: &str) -> Event {
     Event::TextDelta {
@@ -53,7 +54,7 @@ fn print_lines(
     list: &[Event],
 ) -> (Result<(), PlayError>, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut printer = Printer::new(&mut out, &mut err, show, events, lines);
+    let mut printer = Printer::new(&mut out, &mut err, show, events, lines, Stdout::Elsewhere);
     let cancel = CancellationToken::new();
     let mut tally = Tally {
         after: None,
@@ -180,7 +181,14 @@ fn a_closed_output_is_an_output_error_not_a_panic() {
         }
     }
     let (mut out, mut err) = (Closed, Vec::new());
-    let mut printer = Printer::new(&mut out, &mut err, false, false, Lines::Stdout);
+    let mut printer = Printer::new(
+        &mut out,
+        &mut err,
+        false,
+        false,
+        Lines::Stdout,
+        Stdout::Elsewhere,
+    );
     let mut tally = Tally {
         after: None,
         seen: 0,

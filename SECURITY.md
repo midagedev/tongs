@@ -23,14 +23,36 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   sandbox"). Your own `!` lines and the MCP servers are not held. It starts with a cleared environment that holds only
   `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` where they are set, and each variable you name with
   `--shell-env NAME` (or the config file's `shell_env`) where it is set, so an API key you did not name is not passed to
-  it. A name you give reaches the MCP servers too, and tongs tells the model which extra names the shell has (names, not
-  values). Its standard input is closed and it runs in its own process group. In the mode `ask` (the default) every
+  it, and it cannot read tongs's own environment either (the next item). A name you give reaches the MCP servers too, and
+  tongs tells the model which extra names the shell has (names, not values). Its standard input is closed and it runs in its own process group. In the mode `ask` (the default) every
   command asks before it runs; the modes `all` and an `allow` rule of your config file let one run without asking
   (`docs/permissions.md`). There is no `shell` on Windows, and no Windows build.
-- **The work folder is a path check, not a boundary.** A path the model names is resolved, symlinks followed, and must
-  lie under the work folder. A change between the check and the use can slip through (`docs/design.md`, section 7), and
-  it does not bind a process a `shell` command starts. `--work` defaults to the current folder: started from your home
-  folder, the model can read everything under it.
+- **tongs's own environment is not readable from a `shell` command; everything else that holds it still is.** A command
+  is a child of tongs, and a process of the same user can read its parent's environment through the system
+  (`/proc/PID/environ` on Linux, `sysctl(KERN_PROCARGS2)`, which `ps eww` uses, on macOS): that would hand the model the
+  key `--key-env` names and every variable of your shell, and with a hosted engine send them on. So the first thing tongs
+  does is start itself again, once, in place (`exec`: the same process, terminal and process group, not a child) with a small
+  environment (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`, `USER`, `COLORTERM`, `NO_COLOR`, `SSL_CERT_FILE`,
+  `SSL_CERT_DIR`, `RUST_BACKTRACE`, and `TONGS_LAUNCH`, which names a descriptor and holds no secret). The rest, the key
+  included, is read once from an anonymous memory file or socket (no name, never on disk) and held in memory. On Linux the process also gives up being dumpable
+  (`PR_SET_DUMPABLE`), so a process of the same user can read neither its `/proc/PID/environ` nor its memory
+  (`/proc/PID/mem`), and no core file holds the key. What this does not hold: root and a process with `CAP_SYS_PTRACE`;
+  a debugger of the same user (on macOS `lldb` with Developer Tools access may attach to a program that is not signed
+  with the hardened runtime, which these are not; tongs does not set `PT_DENY_ATTACH`); swap and a hibernation image; and
+  **every other process that holds your environment**: the shell you started tongs from, your terminal, and the programs
+  you start from inside tongs yourself (a `!` line, `$EDITOR`), which get your whole environment. A command of the model can
+  read such a process's environment while it runs, as it can read any file of yours. An environment that the system's
+  memory or socket buffers cannot take (more than the 8 MiB macOS allows a socket, far over what one `exec` can start
+  with) is refused by name (`launch_environment_too_large`), never cut, and a `TONGS_LAUNCH` that you set by hand is
+  refused by name. `docs/design.md`, section 7.5, has the design.
+- **The work folder binds the file tools, not a process a `shell` command starts.** A path the model names is resolved,
+  symlinks followed, and must lie under the work folder; the file tools (`read`, `list`, `grep`, `write`, `edit`,
+  `move`) then open it through a descriptor of the granted folder, one directory at a time with no link followed, so a
+  directory swapped for a link between the check and the use is refused (`path_changed`), never a place outside
+  (`docs/design.md`, section 7.4); the file an approval card previews is opened the same way. What that does not hold: a
+  hard link, a bind mount, a swap of a folder above the work folder by someone who can write there, and the folder a
+  `shell` command starts in. `--work` defaults to the current folder: started from your home folder, the model can read
+  everything under it.
 - **`read`, `list` and `grep` inside the work folder do not ask.** A file such as `.env` is not excluded. With a hosted
   engine, whatever the model reads is sent to that engine.
 - **The whole request goes to the engine you configured**, `AGENTS.md` and every file the model read included. With a

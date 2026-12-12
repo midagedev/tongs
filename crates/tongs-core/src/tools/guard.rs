@@ -19,7 +19,6 @@
 //! what a tool's path says, not a sandbox: a path that was resolved at start (the config file, the state directory)
 //! is not resolved again, and a command the person allows can write anywhere they can.
 
-use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -210,18 +209,20 @@ fn gitdir_line(file: &WorkPath) -> Result<Option<String>, WorkFolderError> {
         at: file.shown().to_owned(),
         kind: error.kind(),
     };
-    let meta = match fs::metadata(file.as_path()) {
-        Ok(meta) => meta,
+    // Opened below its root with no link followed, and what is read is the file that was opened. A link that appeared since
+    // the place was resolved is an unreadable gitfile, never a quiet `None`: the guard fails closed.
+    let open = match file.open_file() {
+        Ok(open) => open,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(unreadable(&error)),
     };
-    if !meta.is_file() {
-        return Ok(None);
+    match open.metadata() {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(error) => return Err(unreadable(&error)),
     }
     let mut text = String::new();
-    match fs::File::open(file.as_path())
-        .and_then(|open| open.take(GITFILE_READ).read_to_string(&mut text))
-    {
+    match open.take(GITFILE_READ).read_to_string(&mut text) {
         Ok(_) => {}
         // Not text: no gitfile.
         Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(None),

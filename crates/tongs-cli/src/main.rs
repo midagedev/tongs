@@ -24,6 +24,7 @@ mod exit;
 mod failure;
 mod headless;
 mod help;
+mod launch;
 mod lines;
 mod loading;
 mod mail;
@@ -42,7 +43,7 @@ mod state_dir;
 mod system;
 
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -51,14 +52,16 @@ use tongs_core::store::Holder;
 use crate::app::Process;
 use crate::args::Attached;
 use crate::failure::Failure;
+use crate::printed::Stdout;
 
-/// The environment, read in one place (R18: the CLI alone reads the process's inputs).
+/// The process's environment, read in one place (R18: the CLI alone reads the process's inputs). Only [`launch::enter`]
+/// takes it, once, and every read after it is answered from what it returns.
 #[expect(
     clippy::disallowed_methods,
     reason = "R18: the one place the CLI reads the environment; every other module gets it as a function"
 )]
-fn var(name: &str) -> Option<OsString> {
-    std::env::var_os(name)
+fn process_vars() -> Vec<(OsString, OsString)> {
+    std::env::vars_os().collect()
 }
 
 /// The current directory, read in one place like the environment: every other module gets it as a function.
@@ -75,23 +78,54 @@ fn attached() -> Attached {
     }
 }
 
+/// Whether standard output is a terminal, read in one place like the environment: the text a run writes there is written
+/// out for a person's screen and left exactly as it is for a script.
+fn stdout() -> Stdout {
+    if io::stdout().is_terminal() {
+        Stdout::Terminal
+    } else {
+        Stdout::Elsewhere
+    }
+}
+
 /// This process's name in session lock files, made once from its pid and the operating system's randomness: the pid and
 /// the random source are process inputs, read here and nowhere else (R18).
 fn holder() -> Result<Holder, Failure> {
     Holder::random(std::process::id()).map_err(Failure::Ids)
 }
 
-/// Reads the arguments, runs the command and turns its end into an exit code.
+/// Takes the environment in, reads the arguments, runs the command and turns its end into an exit code.
 fn main() -> ExitCode {
     // `args_os`, unlike `args`, cannot panic on a non-UTF-8 argument.
-    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let argv: Vec<OsString> = std::env::args_os().collect();
+    let arguments: Vec<OsString> = argv.iter().skip(1).cloned().collect();
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
+    // First thing, before any thread: the environment leaves this process's own block (`launch`).
+    let environment = std::env::current_exe()
+        .map_err(|error| launch::LaunchError::Exec {
+            program: PathBuf::from("the running program"),
+            error,
+        })
+        .and_then(|program| launch::enter(&process_vars(), &launch::Start { program, argv }));
+    let environment = match environment {
+        Ok(environment) => environment,
+        Err(error) => {
+            return ExitCode::from(app::refuse(&Failure::Launch(Box::new(error)), &mut err).code());
+        }
+    };
+    let var = |name: &str| environment.get(name);
     let exit = match holder() {
         Ok(holder) => app::execute(
             &arguments,
             &var,
             &here,
-            Process::new(state_dir::Os::host(), holder, attached()),
+            &Process::new(
+                state_dir::Os::host(),
+                holder,
+                attached(),
+                stdout(),
+                environment.person(),
+            ),
             &mut out,
             &mut err,
         ),

@@ -1153,8 +1153,11 @@ fn hand_over(
     }
     let (words, mut heard) = mpsc::unbounded_channel();
     let (dir, holder) = (editing.dir.clone(), editing.holder);
+    let spawn = Spawn {
+        person: editing.person.clone(),
+    };
     tasks.spawn(async move {
-        Done::Edited(editor::session(&Spawn, &line, dir, holder, given, &mut heard).await)
+        Done::Edited(editor::session(&spawn, &line, dir, holder, given, &mut heard).await)
     });
     Ok(Hand::Out(words))
 }

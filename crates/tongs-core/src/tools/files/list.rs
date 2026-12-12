@@ -1,7 +1,5 @@
 //! `list`: the entries of a directory, to a depth.
 
-use std::fs;
-
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
@@ -95,16 +93,14 @@ impl Tool for ListTool {
             let max_entries = cx.files().list_entries;
             blocking(cancel, move |stop| {
                 let dir = work.recheck(&planned)?;
-                let meta = fs::metadata(dir.as_path()).map_err(|error| io_error("list", &dir, &error))?;
-                if !meta.is_dir() {
-                    return Err(ToolError::NotADirectory {
-                        path: dir.shown().to_owned(),
-                    });
-                }
+                // Held open below its root with no link followed; a file in its place is `NotADirectory`.
+                let held = dir
+                    .open_dir()
+                    .map_err(|error| io_error("list", &dir, &error))?;
                 let mut walker = Walker::new(&dir, stop);
                 let mut lines: Vec<String> = Vec::new();
                 let mut more = false;
-                walker.walk(dir.as_path(), depth, &mut |found: Found| {
+                walker.walk(&held, depth, &mut |found: Found| {
                     if lines.len() >= max_entries {
                         more = true;
                         return Flow::Stop;

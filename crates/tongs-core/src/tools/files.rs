@@ -15,7 +15,7 @@ mod tree;
 mod work_files;
 mod write;
 
-use std::fs;
+use std::io::Read as _;
 
 pub use edit::EditTool;
 pub use grep::GrepTool;
@@ -55,7 +55,13 @@ enum Content {
 
 /// Reads a whole file no larger than `limit`, as text when it is UTF-8 with no NUL and as bytes when it is not.
 fn read_content(path: &WorkPath, limit: Bytes, stop: &Stop) -> Result<Content, ToolError> {
-    let meta = fs::metadata(path.as_path()).map_err(|error| io_error("read", path, &error))?;
+    // Opened below the granted root by descriptor, no link followed; what is read is the file that was opened.
+    let mut file = path
+        .open_file()
+        .map_err(|error| io_error("read", path, &error))?;
+    let meta = file
+        .metadata()
+        .map_err(|error| io_error("read", path, &error))?;
     if meta.is_dir() {
         return Err(ToolError::NotAFile {
             path: path.shown().to_owned(),
@@ -70,7 +76,12 @@ fn read_content(path: &WorkPath, limit: Bytes, stop: &Stop) -> Result<Content, T
         return Err(too_large(meta.len()));
     }
     stop.check()?;
-    let bytes = fs::read(path.as_path()).map_err(|error| io_error("read", path, &error))?;
+    // One byte past the limit is enough to tell a file that grew since its length was read.
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(limit.get().saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| io_error("read", path, &error))?;
     if Bytes::of_len(bytes.len()) > limit {
         return Err(too_large(Bytes::of_len(bytes.len()).get()));
     }

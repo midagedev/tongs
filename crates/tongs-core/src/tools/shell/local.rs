@@ -226,8 +226,14 @@ mod unix {
             // what lets the reader see the end of the output.
             let mut command = Command::new(program);
             command.args(arguments).current_dir(request.cwd.as_path());
-            if let ExecEnv::Only(only) = &request.env {
-                command.env_clear().envs(only.vars());
+            match &request.env {
+                ExecEnv::Only(only) => {
+                    command.env_clear().envs(only.vars());
+                }
+                ExecEnv::Held(held) => {
+                    command.env_clear().envs(held.vars());
+                }
+                ExecEnv::Inherited => {}
             }
             if let Some(temp) = request.confine.temp() {
                 command.env("TMPDIR", temp);

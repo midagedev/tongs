@@ -344,7 +344,7 @@ pub(crate) fn send(
     args: &SendArgs,
     env: Env<'_>,
     here: Here<'_>,
-    process: Process,
+    process: &Process,
     input: Input<'_>,
     out: &mut dyn Write,
 ) -> Result<Exit, Failure> {
@@ -379,7 +379,7 @@ pub(crate) fn send(
                 .build()
                 .map_err(Failure::Runtime)?;
             runtime
-                .block_on(recorded(&state, session, &process))
+                .block_on(recorded(&state, session, process))
                 .map_err(Failure::Mail)?
         }
     };
