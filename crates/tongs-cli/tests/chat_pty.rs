@@ -7996,7 +7996,13 @@ fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_agai
         "the decode rate is a sample and is not on the line: {said:?}"
     );
     chat.command("/stats")?;
-    chat.expect("session 1 request")?;
+    // 2026-12-12: the card's last words, not its first: a long work-folder path wraps the session row, and a screen read
+    // after the row's first words can lack the rest of it.
+    chat.until("the whole stats card", |text| {
+        let card = stats_card(text);
+        card.find("first token median")
+            .is_some_and(|at| card[at..].contains("wall"))
+    })?;
     let card = stats_card(&chat.text());
     // The engine said both rates (the fake claims 250 ms for the 14 tokens it wrote and 500 ms for the 249 it computed):
     // its own figures, bare, in tokens a second (14 / 0.25 s = 56.0, the computed count / 0.5 s); 14 tokens are under the
@@ -8030,7 +8036,13 @@ fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_agai
     chat.expect("send")?;
     chat.expect("Hello from the fake.")?;
     chat.command("/stats")?;
-    chat.expect("session 1 request")?;
+    // 2026-12-12: the card's last words, not its first: a long work-folder path wraps the session row, and a screen read
+    // after the row's first words can lack the rest of it.
+    chat.until("the whole stats card", |text| {
+        let card = stats_card(text);
+        card.find("first token median")
+            .is_some_and(|at| card[at..].contains("wall"))
+    })?;
     assert_eq!(
         stats_card(&chat.text()),
         first_card,
