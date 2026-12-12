@@ -22,7 +22,11 @@ grep -E '^(NAME|VERSION)=' /etc/os-release | sed 's/^/in-container: /' || true
 echo "in-container: $(ldd --version 2>&1 | head -n 1)"
 echo "in-container: $(gcc --version 2>&1 | head -n 1)"
 
-installer="$(mktemp)"
+# rustup-init picks its mode from the name it is started under: a file called anything else (`mktemp` gives
+# `tmp.XXXXXXXXXX`) is read as a toolchain proxy and refused with "unknown proxy name: 'tmp'". So it is saved as
+# `rustup-init`, in a directory of its own.
+installer_dir="$(mktemp -d)"
+installer="$installer_dir/rustup-init"
 curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
     --output "$installer" \
     "https://static.rust-lang.org/rustup/archive/$rustup_version/$target/rustup-init"
@@ -32,7 +36,7 @@ echo "$sha  $installer" | sha256sum --check --status || {
 }
 chmod +x "$installer"
 "$installer" -y --profile minimal --default-toolchain none --no-modify-path
-rm -f "$installer"
+rm -rf "$installer_dir"
 export PATH="$HOME/.cargo/bin:$PATH"
 # With no argument this installs the toolchain `rust-toolchain.toml` names, with its components.
 rustup toolchain install
