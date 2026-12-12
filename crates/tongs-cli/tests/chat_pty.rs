@@ -6079,6 +6079,8 @@ fn a_chat_on_a_budget_engine_with_no_effort_says_its_default_at_the_start_and_at
     );
     chat.keys(b"hello\r")?;
     chat.expect("One says.")?;
+    // `/model` is refused while a turn runs, and the answer's text reaches the screen before its turn ends: wait for the end.
+    chat.until_turn_over("start › hello")?;
     // The move onto an engine that takes a budget says it as the start does, with the engine's name before it.
     chat.keys(b"/model second\r")?;
     chat.until("the move drawn with the default said", |text| {
@@ -6086,6 +6088,7 @@ fn a_chat_on_a_budget_engine_with_no_effort_says_its_default_at_the_start_and_at
     })?;
     chat.keys(b"and you?\r")?;
     chat.expect("Two says.")?;
+    chat.turn_over()?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0));
     assert_eq!(
@@ -6104,6 +6107,7 @@ fn a_chat_on_a_budget_engine_with_no_effort_says_its_default_at_the_start_and_at
     let mut chat = again.chat(&["--effort", "medium"])?;
     chat.keys(b"hello\r")?;
     chat.expect("One says.")?;
+    chat.turn_over()?;
     assert!(
         !one_line(&chat.text()).contains("thinking capped"),
         "a set effort says no default:\n{}",
@@ -6126,6 +6130,7 @@ fn a_move_onto_a_budget_engine_from_a_session_started_with_thinking_off_asks_for
     let mut chat = pair.chat(&["--effort", "off"])?;
     chat.keys(b"hello\r")?;
     chat.expect("One says.")?;
+    chat.until_turn_over("start › hello")?;
     chat.keys(b"/model second\r")?;
     chat.until("the move drawn", |text| {
         one_line(text).contains("now on second · m-two")
@@ -6220,6 +6225,7 @@ fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doct
     let mut chat = pair.chat(&[])?;
     chat.keys(b"hello\r")?;
     chat.expect("One says.")?;
+    chat.until_turn_over("start › hello")?;
     chat.keys(b"/model second\r")?;
     chat.until("the move drawn with where the default comes from", |text| {
         one_line(text).contains(
@@ -6228,6 +6234,7 @@ fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doct
     })?;
     chat.keys(b"and you?\r")?;
     chat.expect("Two says.")?;
+    chat.turn_over()?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0));
     assert_eq!(
@@ -6261,6 +6268,7 @@ fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doct
     );
     chat.keys(b"again\r")?;
     chat.expect("Two again.")?;
+    chat.turn_over()?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0));
     assert_eq!(

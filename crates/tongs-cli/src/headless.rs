@@ -751,6 +751,27 @@ impl Afloat<'_> {
         })
     }
 
+    /// The rows the run says of how it starts, in the order they are written: what the server's list could not tell
+    /// (`unlisted`), the endpoint's reach, the servers' starts, and unless `--no-tools` the rules the servers' tools are
+    /// under, for the tools `names`.
+    fn opening_notes(
+        &self,
+        unlisted: Option<String>,
+        servers: &Servers,
+        names: &[String],
+    ) -> Vec<String> {
+        let mut notes: Vec<String> = unlisted.into_iter().collect();
+        notes.extend(reach::row(
+            self.basis.config.endpoint(),
+            self.basis.settings.show,
+        ));
+        notes.extend(servers.start_rows());
+        if !self.agent.tooling.no_tools() {
+            notes.extend(servers.rule_rows(&self.basis.settings.rules, names));
+        }
+        notes
+    }
+
     /// The harness, the session, the run, the compaction when the policy says, and what is written of them.
     ///
     /// # Errors
@@ -776,15 +797,7 @@ impl Afloat<'_> {
         {
             return Err(Failure::SessionEngine(unplaced));
         }
-        let mut notes: Vec<String> = unlisted.into_iter().collect();
-        notes.extend(reach::row(
-            self.basis.config.endpoint(),
-            self.basis.settings.show,
-        ));
-        notes.extend(servers.start_rows());
-        if !agent.tooling.no_tools() {
-            notes.extend(servers.rule_rows(&self.basis.settings.rules, &names));
-        }
+        let mut notes = self.opening_notes(unlisted, servers, &names);
         let placed = Placed::started(self.basis, engine_id.clone());
         // The effort is settled with the facts kept for the engine, read by the id the connect made known: an ask that no
         // entry field takes is refused here, before the first request, unless a kept fact says the engine takes a budget.
