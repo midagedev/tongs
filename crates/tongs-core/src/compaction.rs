@@ -21,8 +21,11 @@
 //! The summary request is the projection of the entries *before* the kept turn and the instruction ([`Cut::request`]):
 //! a prefix of what the engine last read, so it is a hit on an engine that reuses, and a kept turn that is large is not
 //! read again. (A prefix under the same header: one written after the cut, a changed system text or tool list, is not
-//! applied to it.) A path with fewer than two turns in what the projection sends has nothing to compact ([`cut`] is
-//! [`NoCut`]), because the kept turn would be all of it.
+//! applied to it.) The cut can fall inside the span an earlier compaction kept (a refused tool loop and the message sent
+//! after it are two turns, and both are kept): that compaction's header then stands after the cut, and the request
+//! carries it, so it sends the summary and the kept entries up to the cut, never the turns the summary stands for. A
+//! path with fewer than two turns in what the projection sends has nothing to compact ([`cut`] is [`NoCut`]), because
+//! the kept turn would be all of it.
 
 //!
 //! # Inside a run
@@ -37,7 +40,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::entry::{Entry, EntryBody, Why};
+use crate::entry::{Entry, EntryBody, Folder, HeaderEntry, Why};
 use crate::ids::EntryId;
 use crate::image::ImageSource;
 use crate::projection::{Projection, ProjectionError};
@@ -233,7 +236,8 @@ impl Cut {
     /// request is therefore a prefix of what the engine last read (every request of this path reads the entries before
     /// the kept turn first, in this order, under the header in force at the cut: a header after it, a changed system text
     /// or tool list, is not applied), and a kept turn too large for the window does not make the summary request too
-    /// long.
+    /// long. A compaction whose header stands after the cut (the cut is inside the span it kept) is part of what the
+    /// engine read before the cut, so the request holds its summary in place of the turns it covers.
     ///
     /// # Errors
     ///
@@ -268,8 +272,54 @@ impl Cut {
             .position(|entry| entry.id == self.tail_start)
             .ok_or_else(off_path)?;
         let before = path.get(..at).ok_or_else(off_path)?;
-        Projection::with_images(before.to_vec(), images)?.request_ending_with(fields, INSTRUCTION)
+        let after = path.get(at..).ok_or_else(off_path)?;
+        Projection::with_images(before_cut(before, after), images)?
+            .request_ending_with(fields, INSTRUCTION)
     }
+}
+
+/// The entries a summary request projects for a cut that splits `path` into `before` and `after`: `before`, and the last
+/// compaction's header when it stands in `after` (design §3.4: a compaction is the only thing that leaves history out,
+/// so the engine read the entries before the cut as that summary and the kept span from its `tail_start`; the slice
+/// alone has lost the header and would send the covered turns again, root first).
+///
+/// The carried header keeps the compaction (summary, kept tail, instruction) and takes the fields of the header in force
+/// at the cut, as the request does without a compaction: a break between the cut and the compaction is not applied to the
+/// summary request. It hangs off `before`'s last entry, which makes it the path's next entry; it stands for the one in the
+/// journal and is never written. With no compaction in `after`, or no entry or header in `before` to hang it from (the
+/// projection then names the path's fault), `before` as it is.
+fn before_cut(before: &[Arc<Entry>], after: &[Arc<Entry>]) -> Vec<Arc<Entry>> {
+    let carried = after.iter().rev().find_map(|entry| {
+        let EntryBody::Header(header) = &entry.body else {
+            return None;
+        };
+        matches!(header.why, Why::Compaction(_)).then_some((entry, header))
+    });
+    let in_force = before.iter().rev().find_map(|entry| {
+        let EntryBody::Header(header) = &entry.body else {
+            return None;
+        };
+        Some(header)
+    });
+    let mut entries = before.to_vec();
+    if let (Some((carried, compaction)), Some(in_force), Some(tip)) =
+        (carried, in_force, before.last())
+    {
+        entries.push(Arc::new(Entry {
+            id: carried.id,
+            parent: Some(tip.id),
+            at: carried.at,
+            body: EntryBody::Header(HeaderEntry {
+                system: in_force.system.clone(),
+                tools: in_force.tools.clone(),
+                settings: in_force.settings.clone(),
+                wire: in_force.wire,
+                why: compaction.why.clone(),
+                folder: Folder::Unrecorded,
+            }),
+        }));
+    }
+    entries
 }
 
 /// Where the compaction of `path` (root first) cuts: before the start of its last turn, finished or not, or earlier when

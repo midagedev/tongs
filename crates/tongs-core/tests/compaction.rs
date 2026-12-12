@@ -350,9 +350,18 @@ fn path_call(entry: &Entry) -> Option<String> {
     }
 }
 
+/// How many cases each property runs: 512, or what `PROPTEST_CASES` says when that is more. (A struct literal's `cases`
+/// beats the variable, which proptest reads into its own default config, so the default is the one place read here and
+/// this test reads no environment itself, R18: a longer sitting looks for another shape.)
+fn cases() -> u32 {
+    ProptestConfig::default().cases.max(512)
+}
+
 proptest! {
     // No failure file: a failing case shrinks and prints; the tree stays as checked out.
-    #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
+    // `max_global_rejects` follows the case count: a case a `prop_assume!` drops counts against it (a few in a hundred here),
+    // and its default of 1024 would end a long sitting by name before it ran its cases.
+    #![proptest_config(ProptestConfig { cases: cases(), max_global_rejects: cases().saturating_mul(4).max(1024), failure_persistence: None, ..ProptestConfig::default() })]
 
     // RE-PIN 2026-12-11: the cut falls before the last turn, or before the earlier turn that holds the first
     // result after the last answer: a result no answered request held is not put in the summary request. Derived: the
@@ -469,6 +478,17 @@ proptest! {
         );
     }
 
+    // RE-PIN 2026-12-13: three changes, found with the history in `the_second_summary_request_of_the_shrunk_counterexample_is_the_first_summary_and_the_round_after_it`.
+    // (1) The prefix check compares the request the summary asks with the request the whole path sends, message by message
+    // (the old model projected `path[..at]`, which is the slice that lost the compaction after the cut, so it agreed with
+    // the code it checked). (2) `prop_assume!` drops only a break after the cut, not a compaction: the old assumption
+    // skipped every history of this shape (21 of 512 cases were rejected there). (3) The summary of the compaction the
+    // floor came from must be sent: the loop over labels could not see a request that lost it together with what it
+    // covers. Derived: design §3.4 (a compaction is the only thing that leaves history out) and §8 (the summary request is
+    // a prefix of what the engine last read). FAIL-first: with the old `Cut::request` the property shrank to
+    // `<u0> at 1 (the floor is 3, the cut 6): sent is ["<u0>", "<a0>", "<u1>", "<r1_0>", "<tc1_0_0>"]` (after 1245 passing
+    // cases in one run, 505 in another); with the fix and a request that holds no summary text, to `the summary <s3> of
+    // the compaction at the floor 3 is not sent: ["<u1>", "<r1_0>", "<tc1_0_0>"]` (after 8162 passing cases).
     #[test]
     fn the_summary_request_holds_what_comes_before_the_kept_turn_and_the_instruction(parts in history()) {
         let (path, _) = build(&parts);
@@ -488,23 +508,189 @@ proptest! {
                 "{} at {} (the floor is {}, the cut {}): sent is {:?}", label, i, from, at, sent
             );
         }
+        // The summary of the compaction the floor came from stands in place of what lies before the floor.
+        let floor_came_from = path.iter().rev().find_map(|entry| {
+            if let EntryBody::Header(h) = &entry.body
+                && let Why::Compaction(c) = &h.why
+            {
+                Some(c)
+            } else {
+                None
+            }
+        });
+        if let Some(c) = floor_came_from {
+            for held in labels(&c.summary) {
+                prop_assert!(sent.contains(&held), "the summary {held} of the compaction at the floor {from} is not sent: {sent:?}");
+            }
+        }
         // The instruction ends it, once, and nothing is sent after it.
         prop_assert_eq!(body.matches(INSTRUCTION).count(), 1, "the instruction is in the request once: {}", body);
         let after = &body[body.rfind(INSTRUCTION).expect("it is in the request")..];
         prop_assert!(labels(after).is_empty(), "no entry's text follows the instruction: {}", after);
-        // The request is a prefix of what the engine last read: its closed messages are the first messages of the
-        // request the whole path sends, by their chain of digests. Under the same header: one written after the cut (a
-        // changed system text) is not applied to the summary request, so a path with one is not compared.
-        prop_assume!(path[at..].iter().all(|entry| entry.kind() != Kind::Header));
-        let whole = Projection::new(path.clone()).expect("the path projects");
-        let before = Projection::new(path[..at].to_vec()).expect("the part before the cut projects");
-        for len in 0..=before.messages().len() {
-            prop_assert_eq!(
-                before.digest_at(len), whole.digest_at(len),
-                "the first {} messages are the same in the summary request and in the request the whole path sends", len
-            );
-        }
+        // The request is a prefix of what the engine last read: its messages but the last (the open user run and the
+        // instruction) are the first messages of the request the whole path sends. Under the same header:
+        // a break written after the cut (a changed system text or tool list) is not applied to the summary request, so a
+        // path with one is not compared. A compaction written after the cut is part of what the engine read: the cut can
+        // fall inside the span an earlier compaction kept, and the request then holds that summary.
+        prop_assume!(path[at..].iter().all(|entry| {
+            !matches!(&entry.body, EntryBody::Header(h) if !matches!(h.why, Why::Compaction(_)))
+        }));
+        let whole = Projection::new(path.clone()).expect("the path projects").request(fields()).expect("it sends");
+        let whole = String::from_utf8(whole.body()).expect("utf-8");
+        prop_assert!(prefix_fault(&body, &whole).is_none(), "{:?}", prefix_fault(&body, &whole));
     }
+}
+
+/// A request body as the wire has it: the fields beside the messages, and the messages.
+fn wire_body(body: &str) -> (serde_json::Value, Vec<serde_json::Value>) {
+    let mut parsed: serde_json::Value = serde_json::from_str(body).expect("a request body is JSON");
+    let messages = parsed
+        .as_object_mut()
+        .and_then(|fields| fields.remove("messages"))
+        .and_then(|messages| messages.as_array().cloned())
+        .expect("a request body has messages");
+    (parsed, messages)
+}
+
+/// What is wrong with `asked` as a prefix of what `whole` sends, when something is: the fields beside the messages are the
+/// same, and every message of `asked` but the last (which holds the instruction) is a first message of `whole`, as the
+/// JSON parses (key order is not compared; the wire function fixes it), which is what makes the summary request a hit on
+/// an engine that reuses.
+fn prefix_fault(asked: &str, whole: &str) -> Option<String> {
+    let (asked_fields, asked) = wire_body(asked);
+    let (whole_fields, whole) = wire_body(whole);
+    if asked_fields != whole_fields {
+        return Some(format!(
+            "the fields differ: {asked_fields} and {whole_fields}"
+        ));
+    }
+    let Some(closed) = asked.len().checked_sub(1) else {
+        return Some("the request holds no message".to_owned());
+    };
+    (whole.get(..closed) != asked.get(..closed))
+        .then(|| format!("the first {closed} messages differ: {asked:?} and {whole:?}"))
+}
+
+/// The second compaction of `path`, which a first one is in: its cut and the labels its summary request sends, in
+/// order. The request is a prefix of what the whole path sends, and ends with the instruction, once.
+fn second_summary_request(path: &[Arc<Entry>]) -> (tongs_core::compaction::Cut, Vec<String>) {
+    let found = cut(path).expect("a second compaction has turns to summarize");
+    let request = found
+        .request(path, fields())
+        .expect("the summary request is sendable");
+    let body = String::from_utf8(request.body()).expect("utf-8");
+    let whole = Projection::new(path.to_vec())
+        .expect("the path projects")
+        .request(fields())
+        .expect("it sends");
+    let whole = String::from_utf8(whole.body()).expect("utf-8");
+    assert_eq!(
+        prefix_fault(&body, &whole),
+        None,
+        "the summary request is a prefix of what the engine last read: {body}"
+    );
+    assert_eq!(
+        body.matches(INSTRUCTION).count(),
+        1,
+        "the instruction, once: {body}"
+    );
+    assert!(
+        labels(&body[body.rfind(INSTRUCTION).expect("it is in the request")..]).is_empty(),
+        "nothing follows the instruction: {body}"
+    );
+    (found, labels(&body))
+}
+
+// 2026-12-13: found by the property above (one run in several, shrunk to the history below). A refused tool loop (`<u1>`
+// with a call whose result no answer read) and a message after it (`<u2>`): the first compaction keeps both turns
+// (design §8: the kept span starts at the turn that holds the first unread result), so a later cut can fall before
+// `<u2>`, which is inside the first compaction's kept span, with that compaction's header after it. The summary request
+// is the projection of what comes before the cut, which is the first summary and `<u1>`'s round (design §3.4: a
+// compaction is the only thing that leaves history out); it sent `<u0>` and `<a0>` again, the turn the first summary
+// stands for, and no summary.
+#[test]
+fn a_second_compaction_inside_the_first_ones_kept_turns_asks_about_the_first_summary_and_what_followed_it()
+ {
+    let mut p = PathBuilder::new();
+    let mut path = vec![Arc::new(p.path(header("S")))];
+    for body in [
+        user("<u0>"),
+        assistant("<a0>", &[]),
+        user("<u1>"),
+        assistant("<r1>", &["c1"]),
+        tool("c1", "<tc1>"),
+        user("<u2>"),
+    ] {
+        path.push(Arc::new(p.path(body)));
+    }
+    let first = cut(&path).expect("the history has a first cut");
+    assert_eq!(
+        (first.tail_start, first.summarized, first.kept),
+        (path[3].id, 1, Kept::Unfinished),
+        "the first cut keeps the turn with the unread result, and the message after it"
+    );
+    let body = compaction(&path, 1, first.tail_start);
+    path.push(Arc::new(p.path(body)));
+    path.push(Arc::new(p.path(assistant("<a2>", &[]))));
+
+    let (second, sent) = second_summary_request(&path);
+    assert_eq!(
+        (second.tail_start, second.summarized, second.kept),
+        (path[6].id, 1, Kept::Answered),
+        "the second cut keeps `<u2>`'s turn and summarizes the one before it, from the first compaction's floor"
+    );
+    assert_eq!(
+        sent,
+        ["<s1>", "<u1>", "<r1>", "<tc1>"],
+        "the first summary stands for `<u0>` and `<a0>`; the round of `<u1>` follows it; `<u2>` and its answer are kept"
+    );
+}
+
+// The history the property shrank to (the counterexample as printed): a turn, a refused loop, a message, a compaction,
+// a note, and a turn with a loop whose result is unread. The note joins `<u5>` into one user run with it, so `<u5>`
+// opens no turn of its own and the second cut falls at `<u2>` again.
+#[test]
+fn the_second_summary_request_of_the_shrunk_counterexample_is_the_first_summary_and_the_round_after_it()
+ {
+    let (path, _) = build(&[
+        Part::Turn {
+            rounds: vec![],
+            finished: true,
+            merged: false,
+            noted: 0,
+        },
+        Part::Turn {
+            rounds: vec![1],
+            finished: false,
+            merged: false,
+            noted: 0,
+        },
+        Part::Turn {
+            rounds: vec![],
+            finished: false,
+            merged: false,
+            noted: 0,
+        },
+        Part::Compact,
+        Part::Note,
+        Part::Turn {
+            rounds: vec![1],
+            finished: false,
+            merged: false,
+            noted: 0,
+        },
+    ]);
+    let (second, sent) = second_summary_request(&path);
+    assert_eq!(
+        (second.tail_start, second.summarized, second.kept),
+        (path[6].id, 1, Kept::Unfinished),
+        "the cut falls before `<u2>`, before the first compaction's header at 7"
+    );
+    assert_eq!(
+        sent,
+        ["<s3>", "<u1>", "<r1_0>", "<tc1_0_0>"],
+        "the summary of the first compaction, then what it kept before the cut"
+    );
 }
 
 /// What a compaction header written before the end line existed holds as its summary: the earlier mark, a blank line and

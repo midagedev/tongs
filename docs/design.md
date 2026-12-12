@@ -1287,7 +1287,11 @@ the loop into the summary request (2026-12-11: before, that message made `/compa
 `summary_too_long` while the chat still advised it);
 the run is still resumable after it (`resume_run` reads the last entry that is not a header). The summary request is the
 projection of the entries before the kept turn plus the instruction, so it is a prefix of what the engine last read (under
-the header in force at the cut) and a kept turn too large for the window does not make it too long. Fewer than two turn
+the header in force at the cut) and a kept turn too large for the window does not make it too long. The cut can fall inside
+the span an earlier compaction kept (that span holds two turns when a refused tool loop was followed by a message, above),
+so that compaction's header stands after the cut: the request carries it, and holds its summary and the kept entries up to
+the cut, never the turns the summary stands for (2026-12-13: before, it held those turns again from the root and no
+summary, a request as large as the one the first compaction relieved, and no prefix the engine had read). Fewer than two turn
 starts there is `nothing_to_compact`, and so is one turn that has no answer yet (its text differs: that turn alone does not
 fit however it is cut, and its next step is a branch from an earlier turn, `/new` or a larger context). The same split
 is what a refusal as too long names as its next step, typed (`Relief`, from `compaction::cut`, carried by
