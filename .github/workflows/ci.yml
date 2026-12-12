@@ -1,6 +1,6 @@
 # The commands of AGENTS.md "Verification" (R2's grep with its self-test among them), the dependency policy (R35: licences,
-# advisories, bans, sources), the third-party notices, and the release build with its smoke run, on every pull request and
-# every push to main. The toolchain is the one rust-toolchain.toml pins. The fake server runs in-process on loopback: no
+# advisories, bans, sources), the third-party notices, the release build with its smoke run, `install.sh` with its tests
+# and the lint of the shell scripts and workflows, on every pull request and every push to main. The toolchain is the one rust-toolchain.toml pins. The fake server runs in-process on loopback: no
 # engine and no network beyond crates.io (and, for the advisory database, GitHub). Every action is pinned by commit, the
 # release it is, in the comment.
 name: ci
@@ -132,3 +132,51 @@ jobs:
         env:
           TONGS_SMOKE_BIN: ${{ github.workspace }}/target/release/tongs
         run: cargo test --release --locked -p tongs-cli --test smoke -- --ignored --nocapture
+
+  # `install.sh` is what a person pipes into a shell: shellcheck on it and on the release scripts, and its own tests
+  # (`tools/release/test-install.sh`: the dry run for every release target, the refusals, a real install from a fake
+  # release, a tampered archive) under sh, dash (the `sh` of Debian and Ubuntu) and bash, on Linux and macOS. The tests of
+  # the macOS signing script (`test-sign.sh`: stubs for codesign and notarytool) and of the Homebrew formula's generator
+  # (`test-formula.sh`) run with them: none of the three needs a secret or a release.
+  release-scripts:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: shellcheck
+        if: runner.os == 'Linux'
+        run: |
+          command -v shellcheck > /dev/null || sudo apt-get install --yes --no-install-recommends shellcheck
+          shellcheck --version
+          shellcheck install.sh tools/release/*.sh
+      - run: tools/release/test-install.sh sh dash bash
+      - run: tools/release/test-sign.sh
+      - run: tools/release/test-formula.sh
+
+  # The workflows themselves: actionlint (it runs shellcheck on every `run:` block).
+  workflows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned actionlint
+        env:
+          # PIN(2026-12-12): actionlint 1.7.12, the latest release that day. The sum is the one in the release's own
+          # actionlint_1.7.12_checksums.txt for the linux_amd64 archive. A bump is its own commit.
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          command -v shellcheck > /dev/null || sudo apt-get install --yes --no-install-recommends shellcheck
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --output "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+      - run: '"$RUNNER_TEMP/actionlint" -color'

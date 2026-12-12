@@ -41,8 +41,10 @@ Every change, before it is pushed (seconds to a few minutes):
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
     tools/check-asserts.sh                     # no `assert!` outside tests (R2)
 
-CI runs the same on every pull request, and `cargo deny` (R35). Then a review round on the
-diff, by another agent or person, reported as `path:line — R-number — one line — size` (R39); a change is not merged
+CI runs the same on every pull request, and `cargo deny` (R35). A change to `install.sh` or to `tools/release/` also
+runs `tools/release/test-install.sh sh dash bash`, `tools/release/test-sign.sh`, `tools/release/test-formula.sh` and
+`shellcheck install.sh tools/release/*.sh`; CI runs all four, and `actionlint` on the workflows. Then a review round on
+the diff, by another agent or person, reported as `path:line — R-number — one line — size` (R39); a change is not merged
 with an open finding that has no disposition.
 
 Opt-in, never in CI: `TONGS_LIVE=1 TONGS_ENDPOINT=http://host:port cargo test -p tongs-cli --test live -- --ignored`
@@ -72,7 +74,8 @@ workspace's tests in a disposable guest.
     tests/mcp/           the stand-in MCP server and the numbers its tests read
     tests/shapes/        real servers' response shapes, captured by `tools/live/capture.sh`
     tools/               `check-asserts.sh`; `live/`, real servers for the live tests; `vm/`, the VM lane; `bench/`,
-                         the size and speed measurements; `release/`, the release archive scripts
+                         the size and speed measurements; `release/`, the release archive, signing,
+                         Homebrew-formula and install-script scripts
     docs/                what the program does, how it is built and what is planned, one file each
 
 ## Conventions

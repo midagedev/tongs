@@ -76,7 +76,14 @@ impl Tree {
             format!("## {version}\n\nA change.\n"),
         )?;
         for (name, text) in scripts {
-            fs::write(root.join("tools/release").join(name), text)?;
+            let path = root.join("tools/release").join(name);
+            fs::write(&path, text)?;
+            // `plan.sh` runs `changelog-section.sh` itself, not through `bash`.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+            }
         }
         Ok(Self(root))
     }
@@ -87,6 +94,16 @@ impl Tree {
 
     /// `bash tools/release/<script> <args>` in the tree: the exit code and the standard error.
     fn run(&self, script: &str, args: &[&str]) -> Res<(Option<i32>, String, String)> {
+        self.run_with(script, args, &[])
+    }
+
+    /// [`Tree::run`] with `env` set, as a workflow sets `GITHUB_REF_TYPE` and `GITHUB_REF_NAME` on a tag.
+    fn run_with(
+        &self,
+        script: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Res<(Option<i32>, String, String)> {
         let out = Command::new("bash")
             .arg(format!("tools/release/{script}"))
             .args(args)
@@ -94,6 +111,7 @@ impl Tree {
             .env_remove("GITHUB_REF_TYPE")
             .env_remove("GITHUB_REF_NAME")
             .env_remove("GITHUB_OUTPUT")
+            .envs(env.iter().copied())
             .output()?;
         Ok((
             out.status.code(),
@@ -162,6 +180,67 @@ fn the_package_script_refuses_the_placeholder_version_before_it_builds_anything(
     assert!(
         err.starts_with("package: Cargo.toml says 0.0.0"),
         "the refusal names the file and the version: {err}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_release_plan_refuses_a_tag_that_is_not_the_manifest_s_version_by_name() -> Res<()> {
+    let scripts = [
+        ("plan.sh", PLAN),
+        ("changelog-section.sh", CHANGELOG_SECTION),
+    ];
+    let tree = Tree::new("plan-tag", "0.1.0", &scripts)?;
+    let on_tag = |name: &str| {
+        tree.run_with(
+            "plan.sh",
+            &[],
+            &[("GITHUB_REF_TYPE", "tag"), ("GITHUB_REF_NAME", name)],
+        )
+    };
+
+    let (code, out, err) = on_tag("v0.1.0")?;
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(0), "version=0.1.0\n", ""),
+        "control: the tag `v` + the manifest's version plans"
+    );
+
+    for wrong in ["v0.1.1", "0.1.0", "v0.1.0-rc1", "release-0.1.0"] {
+        let (code, out, err) = on_tag(wrong)?;
+        assert_eq!(code, Some(65), "the tag {wrong} stops the plan: {err}");
+        assert_eq!(out, "", "nothing is planned for the tag {wrong}");
+        assert!(
+            err.starts_with(&format!(
+                "plan: the tag is {wrong}, Cargo.toml says 0.1.0: tag v0.1.0 or change the version"
+            )),
+            "the refusal names the tag and the version: {err}"
+        );
+    }
+
+    // A tag that is the version, over a changelog with no section for it.
+    fs::write(
+        tree.path().join("CHANGELOG.md"),
+        "## 0.0.9\n\nAn older change.\n",
+    )?;
+    let (code, out, err) = on_tag("v0.1.0")?;
+    assert_eq!(
+        code,
+        Some(65),
+        "a version with no changelog section stops the plan: {err}"
+    );
+    assert_eq!(out, "", "nothing is planned without release notes");
+    assert!(
+        err.starts_with("changelog-section: CHANGELOG.md has no text under a `## 0.1.0` heading"),
+        "the refusal names the file and the heading: {err}"
+    );
+
+    // Without a tag (a manual run) the tag's name is not asked for.
+    let (code, out, _) = tree.run("plan.sh", &[])?;
+    assert_eq!(
+        (code, out.as_str()),
+        (Some(0), "version=0.1.0\n"),
+        "a run that is not on a tag plans the manifest's version"
     );
     Ok(())
 }

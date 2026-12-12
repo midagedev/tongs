@@ -83,5 +83,15 @@ can write, and nothing more. Read this before you point it at a folder or a mode
 ## The release
 
 The archives on a GitHub release are built by `.github/workflows/release.yml` from the tagged commit, and `SHA256SUMS`
-lists their checksums. Dependencies are pinned by `Cargo.lock`, and `cargo deny` checks their licences, advisories, bans
-and sources (`deny.toml`). The binaries are not signed or notarized.
+lists their checksums. The `tongs` binary in each macOS archive is signed with a Developer ID Application certificate,
+with the hardened runtime, and accepted by Apple's notary service before the archive is packed; a bare binary cannot be
+stapled, so the notarization ticket is checked online the first time a downloaded copy is opened. The Linux binaries are
+not signed. The signing secrets (the certificate and the notary key) are read by one job of the workflow, which builds
+nothing, and a macOS binary that is not signed and notarized is never a release asset. Each archive and `SHA256SUMS`
+carry a signed build-provenance attestation made by that workflow, over the archives as released: `gh attestation
+verify` checks that a file was built by a workflow of this repository and from which commit (`docs/install.md` has the
+command and the macOS checks). `install.sh` checks an archive against `SHA256SUMS`, which shows that the download is the
+listed file; it does not check the attestation, and whoever can change an archive on a release can change `SHA256SUMS`
+beside it. The Homebrew formula carries the SHA-256 of each archive from that file. Dependencies are pinned by
+`Cargo.lock`, and `cargo deny` checks their licences, advisories, bans and sources (`deny.toml`). The crates are not
+published to crates.io.

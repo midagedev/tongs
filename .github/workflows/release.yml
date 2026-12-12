@@ -1,6 +1,22 @@
-# Builds the release archives of `tongs` and, for a `v*` tag, makes a DRAFT GitHub release of them. The workflow never
-# publishes: the maintainer reads the draft and publishes it. A manual run (workflow_dispatch) builds the same archives
-# and keeps them as artifacts of the run, and publishes nothing.
+# Builds the release archives of `tongs` and, for a `v*` tag, makes a DRAFT GitHub release of them: the four archives,
+# `SHA256SUMS`, the notices file `THIRD-PARTY-LICENSES`, and the changelog section of the version as the body. The macOS
+# binaries are Developer ID signed and notarized before they are archived, and each archive and `SHA256SUMS` carry a
+# signed build-provenance attestation (`gh attestation verify`, docs/install.md), made over the archives as released. The
+# workflow never publishes: the maintainer reads the draft and publishes it (docs/releasing.md). A manual run
+# (workflow_dispatch) builds the same archives and keeps them as artifacts of the run, and publishes nothing; ticking
+# `sign` also signs and notarizes the two macOS archives and keeps the signed ones as artifacts, which proves the signing
+# end to end without a tag.
+#
+# The macOS archives are built unsigned by `macos` (artifacts `unsigned-<target>`, which no later job downloads by the
+# release's pattern), then signed by `sign` (artifacts `tongs-<target>`, the name the release's archives have). `sign` is
+# the one job that holds the signing secrets, and it runs no build: a tag, or a manual run with `sign` ticked, runs it,
+# and a missing secret fails it by name, so a macOS binary that is not signed and notarized is never a release asset.
+# Secrets, in the repository's settings: MAC_CERT_P12_BASE64 and MAC_CERT_PASSWORD (the Developer ID Application
+# certificate and its private key, a .p12, base64, and its password), NOTARY_KEY_ID, NOTARY_ISSUER_ID and
+# NOTARY_KEY_P8_BASE64 (an App Store Connect API key, its ids and the .p8 file, base64).
+#
+# A tag runs only when it is `v<version>` of Cargo.toml and CHANGELOG.md has a section for that version, and the version
+# is not 0.0.0 (`tools/release/plan.sh`); any other tag stops the run at `plan`, by name.
 #
 # Targets and why they are built the way they are:
 #   x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu: on a native runner of each CPU (ubuntu-24.04, ubuntu-24.04-arm),
@@ -9,8 +25,13 @@
 #     computed. The other way to the same floor is cross-compiling with cargo-zigbuild; it was not taken because it puts a
 #     second compiler and linker in the chain and never runs the binary on the old glibc.
 #   aarch64-apple-darwin, x86_64-apple-darwin: on macos-latest (arm64). The Intel binary is cross-built and its smoke run
-#     goes through Rosetta.
+#     goes through Rosetta. The signed binaries run the same smoke test again (`verify-mac`) before anything is attested.
 # No Windows asset: the `shell` tool and MCP servers are not supported there.
+#
+# Permissions: the workflow starts with none, and each job names what it needs. A job that reads the repository has
+# `contents: read`. Two jobs ask for more and no job asks for both: `attest` the OIDC token and the attestation write
+# (it holds no write to the repository), `draft` `contents: write` (it holds no OIDC token). No job that builds holds a
+# secret, and the job that holds them runs only this repository's scripts and pinned actions.
 #
 # Every action is pinned by commit, the release it is, in the comment. JavaScript actions run on the runner, never in
 # the old-glibc container, which only compiles and tests.
@@ -20,13 +41,17 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      sign:
+        description: "Also sign and notarize the macOS archives (needs the signing secrets); the run keeps them as artifacts and makes no release"
+        type: boolean
+        default: false
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-permissions:
-  contents: read
+permissions: {}
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,6 +62,8 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.plan.outputs.version }}
     steps:
@@ -50,6 +77,8 @@ jobs:
   deny:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,6 +91,8 @@ jobs:
   notices:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,6 +119,8 @@ jobs:
             image: quay.io/pypa/manylinux_2_28_aarch64@sha256:dfe4867a17a887bb249f5a293a001e063c4a2a28b063b1a3a6d72f479cada460
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -118,6 +151,8 @@ jobs:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
     runs-on: macos-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
     env:
       # What the binary asks of macOS, set for both CPUs: without it the SDK of the runner decides.
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -139,16 +174,187 @@ jobs:
           TONGS_EXPECT_VERSION: ${{ needs.plan.outputs.version }}
           TARGET: ${{ matrix.target }}
         run: tools/release/package.sh "$TARGET"
+      # Named `unsigned`: this archive is never a release asset. `sign` takes it, and a manual run without `sign` keeps it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-${{ matrix.target }}
+          path: dist/tongs-*.tar.gz
+          if-no-files-found: error
+
+  # A tag, or a manual run with `sign` ticked: Developer ID signs the `tongs` binary of each macOS archive (the hardened
+  # runtime and a secure timestamp), Apple's notary service accepts it, and the archive is packed again
+  # (`tools/release/sign-mac.sh`). The certificate and the notary key go into a keychain that lives for this job only and
+  # is deleted by the last step, whatever happened before it. A bare binary cannot be stapled: the notarization ticket
+  # stays with Apple (docs/install.md).
+  sign:
+    if: github.event_name == 'push' || inputs.sign
+    needs: [plan, macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-${{ matrix.target }}
+          path: unsigned
+      # The five secrets are read by this step and by the next one only. A missing one fails the job by name.
+      - name: Import the signing identity and the notary key into a temporary keychain
+        env:
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+        run: |
+          set -euo pipefail
+          for name in MAC_CERT_P12_BASE64 MAC_CERT_PASSWORD NOTARY_KEY_ID NOTARY_ISSUER_ID NOTARY_KEY_P8_BASE64; do
+            [ -n "${!name}" ] || { echo "sign: the secret $name is not set: a macOS binary is never released unsigned" >&2; exit 1; }
+          done
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          echo "RELEASE_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          # shellcheck disable=SC2046 # the existing list is a few quoted paths, split on purpose
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -s "$keychain"
+          printf '%s' "$MAC_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # The identity is found in the keychain, not named here: the first Developer ID Application one.
+          security find-identity -v -p codesigning "$keychain" | sed 's/^/sign: /'
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/^ *[0-9][0-9]*) \([0-9A-F]*\) "Developer ID Application:.*/\1/p' | head -n 1)"
+          [ -n "$identity" ] || { echo "sign: the imported certificate holds no Developer ID Application identity" >&2; exit 1; }
+          printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          echo "MAC_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "NOTARY_KEY_FILE=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+      - name: Sign, notarize and pack again
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: tools/release/sign-mac.sh "unsigned/tongs-$VERSION-$TARGET.tar.gz" dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tongs-${{ matrix.target }}
           path: dist/tongs-*.tar.gz
           if-no-files-found: error
+      - name: Remove the temporary keychain and the key files
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8"
+          [ -z "${RELEASE_KEYCHAIN:-}" ] || security delete-keychain "$RELEASE_KEYCHAIN" || true
+
+  # The signed archives, run as a person gets them, on a job that holds no secret: the signature checks out; the smoke
+  # test passes (the version line, and one scripted turn against the fake server, which calls no tool); and `tongs config`
+  # runs its sandbox probe, which spawns `/usr/bin/sandbox-exec` from the signed binary with the hardened runtime on.
+  # The binary uses no JIT and asks for no entitlement. What no step here runs: a model turn that calls the shell tool.
+  verify-mac:
+    needs: [plan, sign]
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Rosetta, to run the Intel binary on this arm64 runner
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: softwareupdate --install-rosetta --agree-to-license || true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tongs-${{ matrix.target }}
+          path: signed
+      - name: The signature, and the smoke test of the signed binary
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          TONGS_SMOKE_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          name="tongs-$VERSION-$TARGET"
+          tar -C signed -xzf "signed/$name.tar.gz"
+          binary="signed/$name/tongs"
+          codesign --verify --strict --verbose=2 "$binary"
+          signature="$(codesign -dvv "$binary" 2>&1)"
+          echo "$signature"
+          grep -q '^Authority=Developer ID Application' <<< "$signature" || { echo "verify-mac: the binary is not signed by a Developer ID Application identity" >&2; exit 1; }
+          grep -q 'flags=[^ ]*runtime' <<< "$signature" || { echo "verify-mac: the binary has no hardened runtime flag" >&2; exit 1; }
+          # `tongs config` asks the machine what the sandbox can do: one `sandbox-exec` spawned by this binary.
+          mkdir -p "$RUNNER_TEMP/home"
+          config="$(env -i HOME="$RUNNER_TEMP/home" PATH="$PATH" "$PWD/$binary" config)"
+          grep '^sandbox_machine' <<< "$config" || { echo "verify-mac: tongs config has no sandbox_machine line:" >&2; echo "$config" >&2; exit 1; }
+          if grep -q '^sandbox_machine unavailable' <<< "$config"; then
+            echo "verify-mac: the signed binary cannot use sandbox-exec (the line above says why)" >&2
+            exit 1
+          fi
+          TONGS_SMOKE_BIN="$PWD/$binary" TONGS_SMOKE_VERSION="$VERSION" TONGS_SMOKE_TARGET="$TARGET" \
+            cargo test --release --locked -p tongs-cli --test smoke -- --ignored --nocapture
+
+  # A tag only: the checksums of the archives, and a signed build-provenance attestation for each archive and for the
+  # checksum file. A job of its own, so that the OIDC token and the attestation write never share a job with
+  # `contents: write`. The archives are downloaded, not rebuilt: what is attested is the bytes `draft` uploads, and the
+  # macOS ones are the signed archives (`tongs-*`; the unsigned ones are `unsigned-*`, which this pattern does not take).
+  attest:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [plan, linux, sign, verify-mac]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tongs-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do
+            [ -f "dist/tongs-$VERSION-$target.tar.gz" ] || { echo "attest: dist/tongs-$VERSION-$target.tar.gz is missing" >&2; exit 1; }
+          done
+          count="$(find dist -type f | wc -l | tr -d ' ')"
+          [ "$count" = "4" ] || { echo "attest: wanted 4 files in dist, found $count" >&2; find dist -type f >&2; exit 1; }
+          (cd dist && sha256sum tongs-*.tar.gz > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/tongs-*.tar.gz
+            dist/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tongs-checksums
+          path: dist/SHA256SUMS
+          if-no-files-found: error
 
   # A tag only: the draft release. Nothing here publishes it.
   draft:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [plan, linux, macos]
+    needs: [plan, attest]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -162,16 +368,17 @@ jobs:
           pattern: tongs-*
           path: dist
           merge-multiple: true
-      - name: Checksums, notes and the draft
+      - name: The draft
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          # The files are the ones `attest` summed and attested.
+          (cd dist && sha256sum --check SHA256SUMS)
           count="$(find dist -name 'tongs-*.tar.gz' | wc -l | tr -d ' ')"
           [ "$count" = "4" ] || { echo "draft: wanted 4 archives, found $count" >&2; exit 1; }
-          (cd dist && sha256sum tongs-*.tar.gz > SHA256SUMS && cat SHA256SUMS)
           tools/release/changelog-section.sh "$VERSION" > notes.md
-          gh release create "$TAG" dist/tongs-*.tar.gz dist/SHA256SUMS \
+          gh release create "$TAG" dist/tongs-*.tar.gz dist/SHA256SUMS THIRD-PARTY-LICENSES \
             --draft --verify-tag --title "tongs $VERSION" --notes-file notes.md

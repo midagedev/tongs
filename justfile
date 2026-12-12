@@ -39,6 +39,18 @@ notices-check:
 package TARGET:
     tools/release/package.sh {{TARGET}}
 
+# The tests of install.sh (the dry run for every target, the refusals, a real install from a fake release), under each
+# shell named; none named is `sh`. shellcheck on it and on the release scripts is `shellcheck install.sh tools/release/*.sh`.
+# install.sh's tests, e.g. `just install-test sh dash bash`
+install-test *SHELLS:
+    tools/release/test-install.sh {{SHELLS}}
+
+# The tests of the macOS signing script (stubs for codesign and notarytool) and of the Homebrew formula's generator.
+# the tests of tools/release/sign-mac.sh and tools/release/formula.sh
+release-scripts-test:
+    tools/release/test-sign.sh
+    tools/release/test-formula.sh
+
 # format the tree
 fmt:
     cargo fmt --all

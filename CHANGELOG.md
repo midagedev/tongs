@@ -242,8 +242,18 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 - `tongs --version` prints `tongs 0.1.0 (<commit> <target>)` for a build that knows its commit, else `tongs 0.1.0`.
 - Release archives for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` (glibc 2.28 or newer),
   `aarch64-apple-darwin` and `x86_64-apple-darwin`, each with `LICENSE`, `README.md` and `THIRD-PARTY-LICENSES`, and a
-  `SHA256SUMS` file. There is no Windows build: the `shell` tool and MCP servers are not supported there. The binaries
-  are not signed or notarized.
+  `SHA256SUMS` file; `THIRD-PARTY-LICENSES` is also a file of the release. The `tongs` binary in a macOS archive is
+  Developer ID signed with the hardened runtime and notarized before it is archived (the notarization ticket cannot be
+  stapled to a bare binary, so it is checked online the first time a downloaded copy is opened); the Linux binaries are
+  not signed. Each archive and `SHA256SUMS` carry a signed build-provenance attestation, made over the archives as
+  released (`gh attestation verify`, `docs/install.md`). There is no Windows build: the `shell` tool and MCP servers are
+  not supported there.
+- `install.sh` installs the archive of the machine into one folder (`$TONGS_INSTALL_DIR`, default `~/.local/bin`) after
+  checking it against `SHA256SUMS`. It uses no `sudo`, edits no shell startup file, prints how to remove what it
+  installed, and refuses musl, a glibc older than 2.28, Windows and other CPUs by name. A Homebrew formula in the tap
+  `midagedev/homebrew-tap` installs the same archives (`brew install midagedev/tap/tongs`); `tools/release/formula.sh`
+  writes it from a release's `SHA256SUMS`. `docs/install.md` has the four ways to install; `docs/releasing.md` is the
+  maintainer's checklist.
 - The release profile is fat LTO, one codegen unit, stripped symbols and overflow checks on; a panic still unwinds, so the
   terminal is given back and MCP server process groups are ended. The cold dependencies are built for size (`docs/size.md`).
 - The release scripts (`tools/release/plan.sh`, `package.sh`) refuse the version `0.0.0` of an unreleased tree by name,
