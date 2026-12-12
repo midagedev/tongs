@@ -56,7 +56,7 @@ use std::sync::Arc;
 
 use crate::compaction::Kept;
 use crate::engine::{CallId, EngineId, ModelName, ServerError, ToolName};
-use crate::entry::{Ended, ErrorName, HeadName, NoteKind};
+use crate::entry::{Ended, ErrorName, HeadName, NoteKind, Reask};
 use crate::ids::EntryId;
 use crate::inbox::{Offset, Sender};
 use crate::journal::RepairedCall;
@@ -162,7 +162,8 @@ pub enum Event {
     TurnEnded {
         /// The turn, counted from 1 within the run.
         turn: u32,
-        /// The `assistant` entry, or the `partial` entry of an answer that did not finish.
+        /// The `assistant` entry, the `partial` entry of an answer that did not finish, or the `empty` entry of one that held
+        /// nothing.
         entry: EntryId,
         /// How the answer ended.
         end: TurnEnd,
@@ -419,5 +420,13 @@ pub enum TurnEnd {
     Refused {
         /// The engine's error, as sent.
         error: ServerError,
+    },
+    /// The model ended its turn by itself with no text and no call (finish reason `stop`); an `empty` entry holds it, off
+    /// the path. A [`Reask::Asked`] answer is followed by an [`Event::Noted`] of kind `empty` and the turn's second
+    /// request; the answer to that one, if it is empty too, ends the run ([`Reask::Twice`]). Its `usage` and `speed`
+    /// are the attempt's own: each request counts as one.
+    Empty {
+        /// What the run does next.
+        reask: Reask,
     },
 }

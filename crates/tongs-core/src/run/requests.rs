@@ -1,5 +1,5 @@
-//! What the session sent, as the floor reads it (design §4.3): every request an `assistant`, `partial` or `refused`
-//! entry records, grouped by the engine that answered it, and the tally of the active path's tip. It is read from the
+//! What the session sent, as the floor reads it (design §4.3): every request an `assistant`, `partial`, `refused` or
+//! `empty` entry records, grouped by the engine that answered it, and the tally of the active path's tip. It is read from the
 //! journal at open and after a repair, and kept by the run between, so a verdict reads the same from a session that
 //! was reopened as from one that ran on.
 
@@ -52,6 +52,7 @@ impl Tally {
             EntryBody::Tool(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
+            | EntryBody::Empty(_)
             | EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
@@ -165,6 +166,12 @@ impl Requests {
                 }
                 EntryBody::Refused(refused) => {
                     requests.record_sent(&refused.request, None, before, entry, None);
+                }
+                // An empty answer is off the path, so no list of a later request holds it, and the engine reported its
+                // counts, which the floor reads as it does an answer's.
+                EntryBody::Empty(empty) => {
+                    let prompt = reported(empty.usage.reused);
+                    requests.record_sent(&empty.request, prompt, before, entry, None);
                 }
                 // A cut answer's request is its `partial` entry's, recorded there: the `cut` adds no request.
                 EntryBody::Header(_)

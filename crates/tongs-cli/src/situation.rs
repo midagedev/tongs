@@ -276,8 +276,9 @@ pub(crate) async fn notes(
             }
             NoteKind::Unattended => UNATTENDED.to_owned(),
             NoteKind::Attended => ATTENDED.to_owned(),
-            // The limit note and a message are the run's own, written by the harness at a turn boundary.
-            NoteKind::Limit | NoteKind::Message => continue,
+            // The limit, message and empty notes are the run's own, written by the harness in the middle of a run or at a
+            // turn boundary.
+            NoteKind::Limit | NoteKind::Message | NoteKind::Empty => continue,
         };
         notes.push(NoteEntry::of(kind, text));
     }

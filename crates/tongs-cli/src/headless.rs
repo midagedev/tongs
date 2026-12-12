@@ -568,6 +568,10 @@ impl Sink<'_> {
         for ui in mapped {
             if let UiEvent::ToolStarted { id, name, command } = &ui {
                 self.open.push((*id, name.clone(), command.clone()));
+            } else if let UiEvent::Note { reason, next_step } = &ui {
+                // An answer that held nothing: the chat's own row, as a line, so a person watching a run sees why a
+                // second request follows.
+                self.stderr_line(&format!("{reason} — {next_step}"))?;
             } else if let UiEvent::ToolFinished {
                 id,
                 outcome,

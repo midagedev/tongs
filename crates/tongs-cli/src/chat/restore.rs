@@ -20,8 +20,8 @@ use serde_json::Value;
 use tongs_core::compaction;
 use tongs_core::engine::{Answer, CallId};
 use tongs_core::entry::{
-    Class, CommandEnd, CommandEntry, Ended, Entry, EntryBody, HeadName, Origin, ToolResult, Why,
-    note_said,
+    Class, CommandEnd, CommandEntry, Ended, Entry, EntryBody, HeadName, NoteKind, Origin,
+    ToolResult, Why, note_said,
 };
 use tongs_core::events::Refusal;
 use tongs_core::ids::EntryId;
@@ -33,8 +33,8 @@ use tongs_core::tree::Tree;
 use tongs_tui::{Mono, MoveKind, Msg, SETTLE_MS, ShellEnd, Stop, ToolOutcome, UiEvent};
 
 use super::map::{
-    IMAGE_REFUSAL_NEXT, compacted_event, failed, image_refusal, message_row, move_read_event,
-    note_of, refusal_of, ui_image, unreadable, usage_event,
+    IMAGE_REFUSAL_NEXT, compacted_event, empty_row, failed, image_refusal, message_row,
+    move_read_event, note_of, refusal_of, ui_image, unreadable, usage_event,
 };
 use crate::mcp::SessionTools;
 
@@ -119,7 +119,10 @@ fn firsts(tree: &Tree) -> HashMap<EntryId, MoveKind> {
                     open.typed = true;
                 }
             }
-            EntryBody::Assistant(_) | EntryBody::Partial(_) | EntryBody::Refused(_) => {
+            EntryBody::Assistant(_)
+            | EntryBody::Partial(_)
+            | EntryBody::Refused(_)
+            | EntryBody::Empty(_) => {
                 if let Some(open) = open.take() {
                     let what = match (open.new, open.typed) {
                         (false, _) => MoveKind::Switch,
@@ -347,6 +350,20 @@ impl Player<'_> {
                     "tongs asked the model once more",
                 ));
             }
+            // An answer that held nothing: its meter, as an answer's, and the row that says what the run did next, where
+            // the journal holds it. It ends no turn: the request after it is the same turn's.
+            EntryBody::Empty(empty) => {
+                self.at(at);
+                self.answer(&empty.answer, &empty.usage, &empty.verdict);
+                if let Some(read) = self
+                    .firsts
+                    .get(&entry.id)
+                    .and_then(|what| move_read_event(*what, None, &empty.usage))
+                {
+                    self.event(read);
+                }
+                self.event(empty_row(empty.reask));
+            }
             EntryBody::Tool(tool) => self.tool(&tool.call, &tool.result, at, *answer),
             // A command the person ran: drawn as it was when it ended, between the turns around it.
             EntryBody::Command(command) => {
@@ -362,19 +379,23 @@ impl Player<'_> {
                     self.close(Stop::Done);
                 }
                 // A message's row is its sender's text, which the note holds after the words it adds for the model; a note
-                // this build did not word is shown whole.
+                // this build did not word is shown whole. The `empty` note has no row: its answer's row says what the run
+                // did next, as it did live, and the note's words are the model's.
                 let row = match &note.mail {
                     Some(mail) => match text_of(&note.text, &mail.from) {
-                        Some(text) => message_row(&mail.from, text),
-                        None => UiEvent::Noted {
+                        Some(text) => Some(message_row(&mail.from, text)),
+                        None => Some(UiEvent::Noted {
                             text: note_said(&note.text).to_owned(),
-                        },
+                        }),
                     },
-                    None => UiEvent::Noted {
+                    None if note.note == NoteKind::Empty => None,
+                    None => Some(UiEvent::Noted {
                         text: note_said(&note.text).to_owned(),
-                    },
+                    }),
                 };
-                self.event(row);
+                if let Some(row) = row {
+                    self.event(row);
+                }
             }
             // A compaction is drawn as it was live: the rule where it happened, with the counts its header kept. The
             // turns it covered are read from the path, which the header does not count.

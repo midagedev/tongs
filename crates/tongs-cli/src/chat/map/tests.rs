@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use tongs_core::engine::{CallId, ServerError};
-use tongs_core::entry::{Ended, ErrorName, NoteKind};
+use tongs_core::entry::{Ended, ErrorName, NoteKind, Reask};
 use tongs_core::events::{CallOutcome, Event, Refusal, RetryCause, TurnEnd, Wait};
 use tongs_core::ids::EntryId;
 use tongs_core::mcp::{McpToolName, ServerName};
@@ -597,6 +597,56 @@ fn each_request_is_counted_with_what_it_reported_and_never_an_invented_zero() {
 }
 
 #[test]
+fn an_answer_that_held_nothing_is_one_row_whose_words_say_what_the_run_does_next_and_ends_no_turn()
+{
+    let mut mapper = Mapper::new(None);
+    let mut said = |reask| {
+        map(
+            &mut mapper,
+            &turn_ended(reported(50, 0), Verdict::NoFloor, TurnEnd::Empty { reask }),
+        )
+    };
+    let note = |reason: &str, next_step: &str| UiEvent::Note {
+        reason: reason.to_owned(),
+        next_step: next_step.to_owned(),
+    };
+    let rows = [
+        (
+            Reask::Asked,
+            note(
+                "empty_answer: the model answered with no text and no call",
+                "tongs asks it once more",
+            ),
+        ),
+        (
+            Reask::Twice,
+            note(
+                "empty_answer: the model answered with no text and no call, twice",
+                "say it another way, or try another model",
+            ),
+        ),
+        (
+            Reask::Barred,
+            note(
+                "empty_answer: the model answered with no text and no call",
+                "this run does not ask again",
+            ),
+        ),
+    ];
+    for (reask, row) in rows {
+        let out = said(reask);
+        assert_eq!(out.len(), 2, "{reask:?}: its counts, then the row: {out:?}");
+        assert!(matches!(out[0], UiEvent::Usage { .. }), "{reask:?}");
+        assert_eq!(out[1], row, "{reask:?}");
+        assert!(
+            !out.iter()
+                .any(|event| matches!(event, UiEvent::TurnEnded { .. } | UiEvent::Refusal { .. })),
+            "{reask:?}: the row ends no turn: the run's end does"
+        );
+    }
+}
+
+#[test]
 fn a_run_ends_once_done_stopped_or_cut_and_a_misbehaving_model_is_a_refusal() {
     let mut mapper = Mapper::new(None);
     let ended = |stop| Event::RunEnded { stop, turns: 3 };
@@ -684,6 +734,45 @@ fn a_note_is_one_row_of_what_it_says_without_the_lead_every_note_has() {
         }],
         "a text without the opening words is shown whole"
     );
+}
+
+#[test]
+fn the_empty_note_is_not_drawn_because_the_answer_it_follows_has_the_row_that_says_so() {
+    let mut mapper = Mapper::new(None);
+    let noted = |note| Event::Noted {
+        entry: EntryId::from_bytes([3; 16]),
+        note,
+        text: Arc::from(
+            "Context from tongs, not from the user: your last answer held neither text nor a tool call. Call a tool, or answer in text.",
+        ),
+    };
+    assert_eq!(
+        map(&mut mapper, &noted(NoteKind::Empty)),
+        [],
+        "its words are the model's: the person reads the row of the empty answer instead"
+    );
+    assert_eq!(
+        map(&mut mapper, &noted(NoteKind::Unattended)).len(),
+        1,
+        "every other note is still its row"
+    );
+    // An answer that held nothing and was asked again, as the run sends it: the turn's end, then the note.
+    let mut drawn = map(
+        &mut mapper,
+        &turn_ended(
+            reported(50, 0),
+            Verdict::NoFloor,
+            TurnEnd::Empty {
+                reask: Reask::Asked,
+            },
+        ),
+    );
+    drawn.extend(map(&mut mapper, &noted(NoteKind::Empty)));
+    let rows = drawn
+        .iter()
+        .filter(|event| matches!(event, UiEvent::Note { .. } | UiEvent::Noted { .. }))
+        .count();
+    assert_eq!(rows, 1, "one row for an empty answer, not two: {drawn:?}");
 }
 
 #[test]

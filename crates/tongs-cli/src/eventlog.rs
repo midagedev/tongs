@@ -34,7 +34,7 @@ pub(crate) const EVENTS: [(&str, &str); 28] = [
     ),
     (
         "noted",
-        "entry (the note entry), note (place, unattended, attended or limit), text (the note, as stored and sent)",
+        "entry (the note entry), note (place, memory, unattended, attended, limit or empty), text (the note, as stored and sent)",
     ),
     (
         "received",
@@ -56,7 +56,7 @@ pub(crate) const EVENTS: [(&str, &str); 28] = [
     ("call_args", "index, piece"),
     (
         "turn_ended",
-        "turn, entry, end (the outcome line's last field), usage (prompt, cached, completion: each only when reported), reread, verdict (as the journal writes it), speed ({decode_tps, decode_source, decode_sample, prompt_tps, prompt_source, prompt_sample, first_token_ms}: this request's own figures, each null when it was not measured; the sources are `server` or `clock`; a `_sample` is true when the rate is over too few tokens to be one (under 32 completion or 100 computed prompt tokens); null as a whole for a request that was cut or refused), model (the `model` the response's chunks named, as sent, only when it named one: what the server says answered, which a router or a swap can make another than the one asked for)",
+        "turn, entry, end (the outcome line's last field: the finish reason, `refused:<type>` for an answer the engine could not read, `empty:asked`, `empty:twice` or `empty:barred` for an answer with no text and no call), usage (prompt, cached, completion: each only when reported), reread, verdict (as the journal writes it), speed ({decode_tps, decode_source, decode_sample, prompt_tps, prompt_source, prompt_sample, first_token_ms}: this request's own figures, each null when it was not measured; the sources are `server` or `clock`; a `_sample` is true when the rate is over too few tokens to be one (under 32 completion or 100 computed prompt tokens); null as a whole for a request that was cut or refused), model (the `model` the response's chunks named, as sent, only when it named one: what the server says answered, which a router or a swap can make another than the one asked for)",
     ),
     ("slip", "call, tool, error"),
     (

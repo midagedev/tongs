@@ -6,7 +6,7 @@ behaviour, and a few cells could not be verified from the pages read. This table
 `yes` in the commit that builds it.
 
 Size: S is a day or less, M a few days, L a project. A `-` in the "of seven" column is a feature the first survey did not
-list: its row was added when it was built (the system text, the notes, the last turn, the retries, the engine check and the connection states, the choice of what is shown, the shell's variables by name, folders beside the work folder, the reasoning effort, the served model and the size of `--json`, 2026-12-12), and no count is
+list: its row was added when it was built (the system text, the notes, the last turn, the retries, the engine check and the connection states, the choice of what is shown, the shell's variables by name, folders beside the work folder, the reasoning effort, the served model, the size of `--json` and the empty answer asked again, 2026-12-12), and no count is
 written for it.
 
 | feature | what it is | of seven | tongs | size |
@@ -89,5 +89,6 @@ written for it.
 | Reasoning effort | ask the model to reason less, more or not at all | - | yes (`--effort off|low|medium|high|xhigh|max` or the config keys, sent the way the engine's entry declares in `effort_field`: `reasoning_effort` for a level, `thinking` or `template_kwargs` for `off`; any other is refused by name before the first request; unset, the request is unchanged) | - |
 | Served model | say which model a server answered with when it is not the one asked for | - | yes (`model` on `turn_ended` and the journal's `assistant` entry, and one `model_served_differs` line a session) | - |
 | Event stream size | a smaller `--json` stream for a long run | - | yes (`--json-deltas off` writes one event a finished text or reasoning block; the other events and the `result` are unchanged) | - |
+| Empty answer asked again | a model that thinks and then ends its turn with nothing is asked once more, visibly, instead of ending the run | - | yes (an answer that ends with `stop` and holds no text and no call is kept off the path as an `empty` entry, and the run asks once more after an `empty` note, with the answer and its reasoning in no request; a second empty answer in the turn ends the run, `tongs run` exit 79 saying it was asked twice; the chat shows one row, `tongs run` an outcome line ending `empty:asked`, `empty:twice` or `empty:barred`, `--json` the same word on `turn_ended` and a `noted` event; each request counts in the speed figures; the re-ask counts toward `--max-turns`) | - |
 
-78 rows: 42 yes, 11 partial, 0 in progress, 25 no.
+79 rows: 43 yes, 11 partial, 0 in progress, 25 no.

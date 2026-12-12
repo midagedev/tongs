@@ -6,14 +6,11 @@
 
 use std::fmt;
 
-use tongs_core::engine::Answer;
-use tongs_core::entry::{Entry, EntryBody};
+use tongs_core::engine::{Answer, FINISH_STOP};
+use tongs_core::entry::{Entry, EntryBody, Reask};
 use tongs_core::run::{RunEnd, Stop};
 
 use crate::exit::Exit;
-
-/// The finish reason of a model that ended its turn by itself: OpenAI chat's word for it.
-const STOP: &str = "stop";
 
 /// Why the run of a prompt ended without a whole answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,8 +21,12 @@ pub(crate) enum Incomplete {
     /// The model ended its turn with a finish reason that is not `stop` (`content_filter`, a server's own word), or
     /// with none.
     Finish(Option<String>),
-    /// The model ended its turn with `stop` and no text.
+    /// The model ended its turn with `stop`, no text and no call ([`Answer::held_nothing`]), and the run did not ask
+    /// again: it had no turn left, or the request was the retry of an unreadable call.
     Empty,
+    /// The model ended its turn with nothing twice: the run asked once more after a note, and the answer to that was
+    /// empty too.
+    EmptyTwice,
     /// The run ended its turn with no answer of the model to read; the run's own record says there is one, so this is
     /// a defect in tongs.
     NoAnswer,
@@ -38,19 +39,24 @@ impl Incomplete {
     ///
     /// The [`Incomplete`] that says why what the run ended with is not a whole answer.
     pub(crate) fn of_end(end: &RunEnd) -> Result<(), Self> {
-        Self::of(end.stop, answer_of(&end.last))
+        let whole = Self::of(end.stop, answer_of(&end.last));
+        if let Err(Self::Empty) = whole
+            && let EntryBody::Empty(empty) = &end.last.body
+            && empty.reask == Reask::Twice
+        {
+            return Err(Self::EmptyTwice);
+        }
+        whole
     }
 
     /// The check of a run that stopped as `stop` says, with `answer` its last entry's answer, when that entry has one.
     pub(crate) fn of(stop: Stop, answer: Option<&Answer>) -> Result<(), Self> {
         match (stop, answer) {
-            (Stop::EndTurn, Some(answer)) => {
-                match (answer.finish.as_deref(), answer.text.trim().is_empty()) {
-                    (Some(STOP), false) => Ok(()),
-                    (Some(STOP), true) => Err(Self::Empty),
-                    (finish, _) => Err(Self::Finish(finish.map(str::to_owned))),
-                }
-            }
+            (Stop::EndTurn, Some(answer)) => match answer.finish.as_deref() {
+                _ if answer.held_nothing() => Err(Self::Empty),
+                Some(FINISH_STOP) => Ok(()),
+                finish => Err(Self::Finish(finish.map(str::to_owned))),
+            },
             (Stop::EndTurn, None) => Err(Self::NoAnswer),
             (
                 Stop::Length
@@ -68,7 +74,9 @@ impl Incomplete {
     /// The name a script can match on.
     pub(crate) const fn name(&self) -> &'static str {
         match self {
-            Self::Stopped(_) | Self::Finish(_) | Self::Empty => "incomplete_answer",
+            Self::Stopped(_) | Self::Finish(_) | Self::Empty | Self::EmptyTwice => {
+                "incomplete_answer"
+            }
             Self::NoAnswer => "internal",
         }
     }
@@ -76,7 +84,7 @@ impl Incomplete {
     /// The exit code: an answer that is not whole is its own code; a run with no answer to read is a defect.
     pub(crate) const fn exit(&self) -> Exit {
         match self {
-            Self::Stopped(_) | Self::Finish(_) | Self::Empty => Exit::Incomplete,
+            Self::Stopped(_) | Self::Finish(_) | Self::Empty | Self::EmptyTwice => Exit::Incomplete,
             Self::NoAnswer => Exit::Internal,
         }
     }
@@ -86,6 +94,7 @@ impl Incomplete {
 fn answer_of(entry: &Entry) -> Option<&Answer> {
     match &entry.body {
         EntryBody::Assistant(assistant) => Some(&assistant.answer),
+        EntryBody::Empty(empty) => Some(&empty.answer),
         EntryBody::Header(_)
         | EntryBody::User(_)
         | EntryBody::Command(_)
@@ -121,13 +130,16 @@ impl fmt::Display for Incomplete {
             ),
             Self::Finish(Some(finish)) => write!(
                 f,
-                "the model ended its turn with the finish reason `{finish}`, not `{STOP}`, and what arrived is on stdout — read the server's log for why, or ask again"
+                "the model ended its turn with the finish reason `{finish}`, not `{FINISH_STOP}`, and what arrived is on stdout — read the server's log for why, or ask again"
             ),
             Self::Finish(None) => f.write_str(
                 "the model ended its turn with no finish reason, and what arrived is on stdout — read the server's log for why, or ask again",
             ),
             Self::Empty => f.write_str(
                 "the model ended its turn with no text — ask again, or check the model and the server's chat template",
+            ),
+            Self::EmptyTwice => f.write_str(
+                "the model ended its turn with no text twice: tongs asked it once more and the second answer was empty too — ask again, or check the model and the server's chat template",
             ),
             Self::NoAnswer => f.write_str(
                 "the run ended with no answer of the model to read — this is a defect in tongs; report it",

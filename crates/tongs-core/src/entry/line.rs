@@ -13,9 +13,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use super::{
-    AssistantEntry, CommandEntry, CutEntry, EngineEntry, Entry, EntryBody, FactEntry, HeadEntry,
-    HeaderEntry, InboxEntry, Kind, NoteEntry, NoteKind, Origin, PartialEntry, PolicyEntry,
-    RESERVED_KINDS, RefusedEntry, StartedEntry, ToolEntry, UserEntry,
+    AssistantEntry, CommandEntry, CutEntry, EmptyEntry, EngineEntry, Entry, EntryBody, FactEntry,
+    HeadEntry, HeaderEntry, InboxEntry, Kind, NoteEntry, NoteKind, Origin, PartialEntry,
+    PolicyEntry, RESERVED_KINDS, RefusedEntry, StartedEntry, ToolEntry, UserEntry,
 };
 use crate::ids::EntryId;
 use crate::units::UnixMillis;
@@ -227,6 +227,7 @@ fn entry_rule(parent: Option<EntryId>, body: &EntryBody) -> Result<(), &'static 
         | EntryBody::Note(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
+        | EntryBody::Empty(_)
         | EntryBody::Head(_)
         | EntryBody::Started(_)
         | EntryBody::Fact(_)
@@ -248,6 +249,7 @@ fn declared_fields(kind: Kind) -> &'static [&'static str] {
         Kind::Note => fields_of::<NoteEntry>(),
         Kind::Partial => fields_of::<PartialEntry>(),
         Kind::Refused => fields_of::<RefusedEntry>(),
+        Kind::Empty => fields_of::<EmptyEntry>(),
         Kind::Head => fields_of::<HeadEntry>(),
         Kind::Started => fields_of::<StartedEntry>(),
         Kind::Fact => fields_of::<FactEntry>(),
@@ -296,6 +298,7 @@ impl<'a> TopFields<'a> {
             Kind::Note => EntryBody::Note(self.read_as()?),
             Kind::Partial => EntryBody::Partial(self.read_as()?),
             Kind::Refused => EntryBody::Refused(self.read_as()?),
+            Kind::Empty => EntryBody::Empty(self.read_as()?),
             Kind::Head => EntryBody::Head(self.read_as()?),
             Kind::Started => EntryBody::Started(self.read_as()?),
             Kind::Fact => EntryBody::Fact(self.read_as()?),

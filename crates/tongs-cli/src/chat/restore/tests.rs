@@ -442,6 +442,76 @@ async fn a_note_in_a_journal_replays_as_the_dim_row_where_the_journal_holds_it()
     );
 }
 
+/// The rows an empty answer can draw, from `events` in order: its own row, and the dim row of its note, which is not
+/// drawn.
+fn empty_rows(events: &[UiEvent]) -> Vec<&UiEvent> {
+    events
+        .iter()
+        .filter(|event| {
+            if let UiEvent::Note { reason, .. } = event {
+                reason.starts_with("empty_answer: ")
+            } else if let UiEvent::Noted { text } = event {
+                text.contains("neither text nor a tool call")
+            } else {
+                false
+            }
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_answer_a_run_asked_again_replays_as_the_rows_it_drew_live_once_and_in_order() {
+    let dir = Dir::new("empty");
+    let nothing = Reply::Answer(tongs_fake::Answer::text("").with_reasoning("a long plan"));
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([nothing, Reply::text("Seen.")])
+        .start()
+        .await
+        .unwrap();
+    let (harness, store, _) = harness(&dir.0, &fake, None).await;
+    let session = harness.new_session(SessionSpec::new()).await.unwrap();
+    let mut live = session.events();
+    session
+        .prompt(UserInput::typed("hello"), CancellationToken::new())
+        .await
+        .unwrap();
+    // What the chat drew as the run went: every core event through the mapper, as the controller does.
+    let mut mapper = crate::chat::map::Mapper::new(None);
+    let mut drawn_live = Vec::new();
+    while let Some(event) = live.try_next() {
+        mapper.map(
+            &event,
+            Running::Turns,
+            Now {
+                mono: Mono(0),
+                unix: 0,
+            },
+            &mut drawn_live,
+        );
+    }
+    let tree = Journal::view(&*store, session.id()).await.unwrap();
+    let replayed = events_of(&tree);
+    let (live_rows, replay_rows) = (empty_rows(&drawn_live), empty_rows(&replayed));
+    assert_eq!(
+        replay_rows.len(),
+        1,
+        "one row for the empty answer, not two: the note's words are the model's and draw nothing: {replayed:?}"
+    );
+    assert_eq!(
+        replay_rows, live_rows,
+        "a reopened session shows the rows the live one drew, in the same order"
+    );
+    assert!(
+        matches!(replay_rows[0], UiEvent::Note { next_step, .. } if next_step == "tongs asks it once more"),
+        "the row of the empty answer: {replay_rows:?}"
+    );
+    assert_eq!(
+        live_rows.len(),
+        1,
+        "and live drew that one row too: {drawn_live:?}"
+    );
+}
+
 #[test]
 fn an_unfinished_answer_in_a_journal_names_how_it_ended() {
     assert!(

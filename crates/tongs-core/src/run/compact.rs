@@ -152,6 +152,7 @@ impl Run<'_, '_> {
                 | EntryBody::Tool(_)
                 | EntryBody::Partial(_)
                 | EntryBody::Refused(_)
+                | EntryBody::Empty(_)
                 | EntryBody::Head(_)
                 | EntryBody::Started(_)
                 | EntryBody::Fact(_)

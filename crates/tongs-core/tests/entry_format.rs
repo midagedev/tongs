@@ -7,10 +7,11 @@ use tongs_core::digest::PrefixDigest;
 use tongs_core::engine::{Answer, Call, CallId, EngineId, ModelName, ServerError, ToolName};
 use tongs_core::entry::{
     Added, ApproverKind, AssistantEntry, Capability, CommandEnd, CommandEntry, Compaction,
-    CutEntry, Ended, EngineEntry, EngineName, Entry, EntryBody, EnvName, ErrorName, FactEntry,
-    FactSource, Folder, FolderPath, FormatError, HeadEntry, HeadName, HeaderEntry, InboxEntry,
-    InboxEvent, InboxPath, Kind, NoteEntry, NoteKind, Origin, PartialEntry, PolicyEntry,
-    PolicyEvent, RefusedEntry, Sent, StartedEntry, ToolEntry, ToolResult, UserEntry, Why,
+    CutEntry, EmptyEntry, Ended, EngineEntry, EngineName, Entry, EntryBody, EnvName, ErrorName,
+    FactEntry, FactSource, Folder, FolderPath, FormatError, HeadEntry, HeadName, HeaderEntry,
+    InboxEntry, InboxEvent, InboxPath, Kind, NoteEntry, NoteKind, Origin, PartialEntry,
+    PolicyEntry, PolicyEvent, Reask, RefusedEntry, Sent, StartedEntry, ToolEntry, ToolResult,
+    UserEntry, Why,
 };
 use tongs_core::ids::EntryId;
 use tongs_core::image::{BlobHash, ImageMedia, ImageRef, ToolImage};
@@ -444,10 +445,22 @@ fn cut_goldens() -> Vec<(Entry, &'static str)> {
             ),
             r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"note","note":"message","text":"Context from tongs, not from the user: a message for this run from lead.\n\nstop after the tests","mail":{"from":"lead","offset":52}}"#,
         ),
+        (
+            entry(
+                7,
+                Some(4),
+                EntryBody::Note(NoteEntry::of(
+                    NoteKind::Empty,
+                    "Context from tongs, not from the user: your last answer held neither text nor a tool call. Call a tool, or answer in text.",
+                )),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000007","parent":"00000000000000000000000000000004","at":1765000000000,"kind":"note","note":"empty","text":"Context from tongs, not from the user: your last answer held neither text nor a tool call. Call a tool, or answer in text."}"#,
+        ),
     ]
 }
 
-/// The off-path kinds: a partial answer of two endings and a refused request.
+/// The off-path kinds: a partial answer of two endings, a refused request and an answer that held nothing, which the run
+/// asked again after or ended on.
 fn off_path_goldens() -> Vec<(Entry, &'static str)> {
     let arrived = Answer {
         text: "The sea".into(),
@@ -496,6 +509,45 @@ fn off_path_goldens() -> Vec<(Entry, &'static str)> {
                 }),
             ),
             r#"{"v":1,"id":"00000000000000000000000000000006","parent":"00000000000000000000000000000004","at":1765000000000,"kind":"refused","request":{"digest":"abababababababababababababababababababababababababababababababab","messages":3,"engine":{"backend":"bloomery-cuda","served_model":"qwen","fingerprint":"unknown"},"fields":{"model":"qwen","max_tokens":64,"temperature":0.7,"tool_choice":"required","parallel_tool_calls":false}},"answer":{"text":"The sea"},"error":{"type":"server_error","code":"500","message":"tool-call markup: unclosed"}}"#,
+        ),
+        (
+            entry(
+                8,
+                Some(4),
+                EntryBody::Empty(EmptyEntry {
+                    answer: Answer {
+                        reasoning: "the plan".into(),
+                        finish: Some("stop".into()),
+                        ..Answer::default()
+                    },
+                    request: sent(),
+                    usage: reported(),
+                    speed: None,
+                    verdict: Verdict::NoFloor,
+                    reask: Reask::Asked,
+                    model: None,
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000008","parent":"00000000000000000000000000000004","at":1765000000000,"kind":"empty","answer":{"text":"","reasoning":"the plan","finish":"stop"},"request":{"digest":"abababababababababababababababababababababababababababababababab","messages":3,"engine":{"backend":"bloomery-cuda","served_model":"qwen","fingerprint":"unknown"},"fields":{"model":"qwen","max_tokens":64,"temperature":0.7,"tool_choice":"required","parallel_tool_calls":false}},"usage":{"prompt":120,"cached":100,"completion":9},"verdict":"no_floor","reask":"asked"}"#,
+        ),
+        (
+            entry(
+                8,
+                Some(4),
+                EntryBody::Empty(EmptyEntry {
+                    answer: Answer {
+                        finish: Some("stop".into()),
+                        ..Answer::default()
+                    },
+                    request: sent(),
+                    usage: reported(),
+                    speed: None,
+                    verdict: Verdict::NoFloor,
+                    reask: Reask::Twice,
+                    model: Some(ModelName::new("served-as")),
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000008","parent":"00000000000000000000000000000004","at":1765000000000,"kind":"empty","answer":{"text":"","finish":"stop"},"request":{"digest":"abababababababababababababababababababababababababababababababab","messages":3,"engine":{"backend":"bloomery-cuda","served_model":"qwen","fingerprint":"unknown"},"fields":{"model":"qwen","max_tokens":64,"temperature":0.7,"tool_choice":"required","parallel_tool_calls":false}},"usage":{"prompt":120,"cached":100,"completion":9},"verdict":"no_floor","reask":"twice","model":"served-as"}"#,
         ),
     ]
 }

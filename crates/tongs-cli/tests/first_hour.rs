@@ -824,21 +824,93 @@ async fn an_answer_cut_by_the_length_limit_is_exit_79_with_what_arrived_on_stdou
     Ok(())
 }
 
+/// The answer the defect was measured on: the model reasoned, then stopped with no text and no call.
+fn nothing() -> Reply {
+    Reply::Answer(Answer::text("").with_reasoning("a long plan, and no answer"))
+}
+
 #[tokio::test]
-async fn an_empty_answer_is_exit_79_and_says_so() -> Res<()> {
-    let server = FakeServer::start([Reply::text("")]).await?;
+async fn an_empty_answer_is_asked_again_once_and_a_whole_answer_after_it_is_exit_0() -> Res<()> {
+    let server = FakeServer::start([nothing(), Reply::text("Here it is.")]).await?;
+    let place = Place::new()?;
+    let ran = place
+        .prompt(&server.url(), "say something", None, &[])
+        .await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(
+        ran.stdout, "Here it is.\n",
+        "only the second answer is the answer"
+    );
+    let ends: Vec<&str> = ran
+        .stderr
+        .lines()
+        .filter_map(|line| line.split_whitespace().last())
+        .collect();
+    assert_eq!(
+        ends,
+        ["empty:asked", "stop"],
+        "one outcome line a request: the first says it was empty and asked again, the second is the answer: {}",
+        ran.stderr
+    );
+    let bodies: Vec<String> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .map(|request| request.body)
+        .collect();
+    assert_eq!(bodies.len(), 2, "each attempt is a request");
+    assert!(
+        bodies[1].contains("your last answer held neither text nor a tool call")
+            && !bodies[1].contains("a long plan"),
+        "the second request carries the note and nothing of the empty answer: {}",
+        bodies[1]
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+// RE-PIN(2026-12-12): this was `an_empty_answer_is_exit_79_and_says_so`, one scripted empty answer and exit 79. The run
+// now asks once more after an empty answer, so one empty answer is followed by a second request and the script, out of
+// replies, answers 500 (exit 75); exit 79 is two empty answers in a row, and its line says it was asked twice. FAIL-first:
+// the old test against the new run read `left: Some(75) right: Some(79)` on `1 201 0 201 - no_floor empty:asked`.
+#[tokio::test]
+async fn two_empty_answers_in_a_row_are_exit_79_and_say_it_was_asked_twice() -> Res<()> {
+    let server = FakeServer::start([nothing(), nothing(), Reply::text("never asked")]).await?;
     let place = Place::new()?;
     let ran = place
         .prompt(&server.url(), "say nothing", None, &[])
         .await?;
-    let (outcome, refusal) = incomplete(&ran)?;
+    assert_eq!(ran.code, Some(79), "stderr: {}", ran.stderr);
     assert_eq!(ran.stdout, "", "nothing arrived");
-    assert_eq!(
-        outcome.split_whitespace().last(),
-        Some("stop"),
-        "the model did stop: {outcome}"
+    let last = ran.stderr.lines().last().unwrap_or_default().to_owned();
+    assert!(
+        last.starts_with("tongs: incomplete_answer: ")
+            && last.contains("no text twice")
+            && last.contains(" — "),
+        "the refusal line names the reason, that it was asked twice, and a next step: {}",
+        ran.stderr
     );
-    assert!(refusal.contains("no text"), "{refusal}");
+    let ends: Vec<&str> = ran
+        .stderr
+        .lines()
+        .filter(|line| !line.starts_with("tongs: "))
+        .filter_map(|line| line.split_whitespace().last())
+        .collect();
+    assert_eq!(
+        ends,
+        ["empty:asked", "empty:twice"],
+        "an outcome line a request, ending in the word for what the run did with its answer: {}",
+        ran.stderr
+    );
+    let sent = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .count();
+    assert_eq!(
+        sent, 2,
+        "asked once more and no more: the third reply was not taken"
+    );
     server.shutdown().await?;
     Ok(())
 }

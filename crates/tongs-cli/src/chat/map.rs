@@ -20,7 +20,7 @@
 //! | `Waiting` | `Wait` (request sent: first token, or the engine re-reading the estimate; the summary of a compaction; retry; tool); an approval's wait is the card's, which the UI times itself |
 //! | `FirstToken`, `ApprovalDecided` | `WaitEnded` |
 //! | `TextDelta`, `ThoughtDelta` | `TextDelta`, `ReasoningDelta` |
-//! | `TurnEnded` | `Usage`, its counts and verdict each absent when the core has none; a refusal row for an answer the engine could not read (the run asks once more); the request's speed is held for the run's end |
+//! | `TurnEnded` | `Usage`, its counts and verdict each absent when the core has none; a refusal row for an answer the engine could not read (the run asks once more); a note row for an answer that held nothing, which ends no turn (the `empty` note that follows it draws nothing: one row for the answer); the request's speed is held for the run's end |
 //! | `ApprovalRequested` | `ApprovalRequested`: the command and its folder; for `write` and `edit`, the file's diff (or why there is none); else what the effects would do; what "always" covers; for a protected write, `protected: .git` (or the config or the state) as the first row |
 //! | `CallStarted` | `ToolStarted` |
 //! | `CallFinished` | `ToolFinished` with the outcome and the measured time; a call that never started gets its row first |
@@ -36,7 +36,7 @@ use std::path::Path;
 
 use tongs_core::compaction::{Kept, Relief};
 use tongs_core::engine::{CallId, ServerError};
-use tongs_core::entry::note_said;
+use tongs_core::entry::{NoteKind, Reask, note_said};
 use tongs_core::events::{CallOutcome, Event, Refusal, RetryCause, TurnEnd, Wait};
 use tongs_core::image::{ImageRef, SizeText};
 use tongs_core::inbox::Sender;
@@ -278,8 +278,12 @@ impl Mapper {
                     self.speed = self.speed.with(speed);
                 }
                 out.push(usage_event(usage, verdict));
-                if let TurnEnd::Refused { error } = end {
-                    out.push(unreadable(error, "tongs asks the model once more"));
+                match end {
+                    TurnEnd::Refused { error } => {
+                        out.push(unreadable(error, "tongs asks the model once more"));
+                    }
+                    TurnEnd::Empty { reask } => out.push(empty_row(*reask)),
+                    TurnEnd::Answered { .. } | TurnEnd::Partial { .. } => {}
                 }
             }
             Event::CallPlanned {
@@ -304,9 +308,15 @@ impl Mapper {
                 usage,
                 ..
             } => out.push(compacted_event(*summarized, *kept, usage)),
-            Event::Noted { text, .. } => out.push(UiEvent::Noted {
-                text: note_said(text).to_owned(),
-            }),
+            // The `empty` note is not drawn: the answer it follows has its row, `empty_row` at its turn's end, which says
+            // what the run does next in the person's words, and the note's own words are the model's.
+            Event::Noted { note, text, .. } => {
+                if *note != NoteKind::Empty {
+                    out.push(UiEvent::Noted {
+                        text: note_said(text).to_owned(),
+                    });
+                }
+            }
             Event::Received { from, text, .. } => out.push(message_row(from, text)),
             Event::InboxRefused { refusal, .. } => {
                 out.push(note_of(refusal, "write each line as one JSON object, or use `tongs send`"));
@@ -627,6 +637,30 @@ pub(crate) fn unreadable(error: &ServerError, next_step: &str) -> UiEvent {
 pub(crate) fn message_row(from: &Sender, text: &str) -> UiEvent {
     UiEvent::Noted {
         text: format!("message from {from}: {text}"),
+    }
+}
+
+/// The row of an answer the model ended with nothing in it (finish reason `stop`, no text, no call), by what the run does
+/// next: a note beside the run, which ends no turn (the request after it is the same turn's). The one owner of the words,
+/// for the live event, a journal's `empty` entry and `tongs run`'s standard error alike.
+pub(crate) fn empty_row(reask: Reask) -> UiEvent {
+    let (reason, next_step) = match reask {
+        Reask::Asked => (
+            "empty_answer: the model answered with no text and no call",
+            "tongs asks it once more",
+        ),
+        Reask::Twice => (
+            "empty_answer: the model answered with no text and no call, twice",
+            "say it another way, or try another model",
+        ),
+        Reask::Barred => (
+            "empty_answer: the model answered with no text and no call",
+            "this run does not ask again",
+        ),
+    };
+    UiEvent::Note {
+        reason: reason.to_owned(),
+        next_step: next_step.to_owned(),
     }
 }
 

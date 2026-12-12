@@ -13,17 +13,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tongs_core::BoxFuture;
 use tongs_core::clock::FixedClock;
 use tongs_core::engine::CancellationToken;
-use tongs_core::entry::{EntryBody, InboxEntry, InboxEvent, InboxPath, NoteKind};
-use tongs_core::events::Event;
+use tongs_core::entry::{EntryBody, InboxEntry, InboxEvent, InboxPath, NoteKind, Reask};
+use tongs_core::events::{Event, TurnEnd};
 use tongs_core::inbox::{
     Cause, Inbox, InboxError, Item, Letter, Offset, Sender, Standing, Start, framed, standing,
 };
 use tongs_core::journal::Journal;
-use tongs_core::run::{Limits, Session, SessionSpec, Stop, UserInput};
+use tongs_core::run::{Limits, Session, SessionSpec, Stop, UnreadableMark, UserInput};
 use tongs_core::speed::{Decode, Pace, Prefill, Rate, Speed, Told};
+use tongs_core::tools::AllowAll;
 use tongs_core::units::{Millis, Tokens};
 
-use super::support::{Rig, Scripted, Step, drain, http, kinds, rig};
+use super::empty::{note_text, silent};
+use super::support::{
+    End, Rig, Scripted, Step, TempDir, drain, http, kinds, rig, server_error, tool_spec,
+};
 
 /// A line of the script: readable once the engine has seen `after` requests.
 struct Line {
@@ -667,5 +671,299 @@ async fn reading_the_inbox_at_a_boundary_is_outside_the_speed_of_the_request_tha
     assert_eq!(
         slow, quick,
         "5 s of reading changed no rate, no first-token time and no wall"
+    );
+}
+
+/// The text of the message `lead` sends in the tests below, as the model reads its note.
+fn message() -> String {
+    framed(&Sender::new("lead").unwrap(), "stop after the tests")
+}
+
+/// The last message of a request as the engine saw it, for a user message of `text`: the bytes the model reads.
+fn user(text: &str) -> String {
+    format!(
+        r#"{{"role":"user","content":{}}}"#,
+        serde_json::to_string(text).unwrap()
+    )
+}
+
+/// A session of `rig` reading an inbox that holds one line from `lead`, readable once the engine has been asked `after`
+/// times, and the inbox, which counts its reads.
+async fn with_message(rig: &Rig, after: usize) -> (Session, Arc<Counted>) {
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let bag = Mailbag::new(rig, vec![(after, letter("lead", "stop after the tests"))]);
+    let inbox = Counted::new(rig, bag, 0);
+    session
+        .attach_inbox(Arc::clone(&inbox) as Arc<dyn Inbox>, Start::Beginning)
+        .await
+        .unwrap();
+    (session, inbox)
+}
+
+// An answer that held nothing and the inbox (design §7.8, §6.3). The inbox is read at a turn boundary and at the end of
+// an answer that made no call, and nowhere else: the re-ask of an empty answer is a request of the same turn, not a
+// boundary, so it reads nothing and carries nothing new. Nothing is lost by that: a line that is not read stays in the
+// file at the position the journal holds, and the next boundary, the end of the re-ask's own answer or the next run
+// reads it.
+
+#[tokio::test]
+async fn a_message_that_was_waiting_comes_before_the_empty_note_in_the_re_ask_and_the_re_ask_reads_nothing()
+ {
+    let rig = rig().build(vec![silent(), Step::reply(&["Done."])]);
+    let (session, inbox) = with_message(&rig, 0).await;
+    let end = session.prompt(typed("Fix it."), token()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 2));
+
+    let seen = rig.engine.seen();
+    assert_eq!(
+        seen[0].last,
+        user(&format!("Fix it.\n\n{}", message())),
+        "the boundary before the first request wrote the message after the prompt"
+    );
+    assert_eq!(
+        seen[1].last,
+        user(&format!("Fix it.\n\n{}\n\n{}", message(), note_text())),
+        "the re-ask's one user message: the prompt, the message, then the empty note, which comes last as it is written last"
+    );
+    assert_eq!(
+        seen[1].messages, seen[0].messages,
+        "both notes joined the prompt's message: nothing of the empty answer was added"
+    );
+    assert_eq!(
+        kinds(&rig.entries(session.id()).await),
+        [
+            "header",
+            "inbox",
+            "user",
+            "note",
+            "empty",
+            "note",
+            "assistant"
+        ],
+        "the message note, then the empty answer off the path, then the empty note"
+    );
+    assert_eq!(notes(&rig, &session).await.len(), 1, "delivered once");
+    assert_eq!(
+        inbox.reads(),
+        2,
+        "the boundary before the first request and the look at the end of the answer; the re-ask between them read none"
+    );
+    let plain = rig_reads(vec![Step::reply(&["Done."])]).await;
+    assert_eq!(
+        inbox.reads(),
+        plain,
+        "an empty answer and its re-ask change the reads of the inbox by none"
+    );
+    rig.path_is_whole(session.id()).await;
+}
+
+/// The reads of the inbox by a run of `steps` with no message in it.
+async fn rig_reads(steps: Vec<Step>) -> usize {
+    let rig = rig().build(steps);
+    let (session, inbox) = with_message(&rig, usize::MAX).await;
+    session.prompt(typed("Fix it."), token()).await.unwrap();
+    inbox.reads()
+}
+
+#[tokio::test]
+async fn a_message_that_arrives_while_the_empty_answer_is_given_waits_for_the_end_of_the_re_asks_answer()
+ {
+    // The message is readable once the engine has been asked once: while the first, empty, answer is given. The re-ask
+    // is built after it arrived and does not carry it. The re-ask's answer made no call, so the run looks at the inbox
+    // before it ends, finds the message, and goes on with a fresh request, whose empty answer is asked again once.
+    let rig = rig().build(vec![
+        silent(),
+        Step::reply(&["Done."]),
+        silent(),
+        Step::reply(&["Noted."]),
+    ]);
+    let (session, _) = with_message(&rig, 1).await;
+    let mut events = session.events();
+    let end = session.prompt(typed("Fix it."), token()).await.unwrap();
+    assert_eq!(
+        (end.stop, end.turns),
+        (Stop::EndTurn, 4),
+        "four requests: the empty answer, its re-ask, the message's turn, and its own re-ask: the bound is one re-ask a turn, not a run"
+    );
+
+    let seen = rig.engine.seen();
+    assert_eq!(
+        seen[1].last,
+        user(&format!("Fix it.\n\n{}", note_text())),
+        "the re-ask carries the empty note and nothing from the inbox, though the message was readable"
+    );
+    assert_eq!(
+        seen[2].last,
+        user(&message()),
+        "the message is a user message of its own after the answer the re-ask got"
+    );
+    assert_eq!(
+        seen[3].last,
+        user(&format!("{}\n\n{}", message(), note_text())),
+        "and the empty answer to it is asked again with the message before the note"
+    );
+    assert_eq!(
+        kinds(&rig.entries(session.id()).await),
+        [
+            "header",
+            "inbox",
+            "user",
+            "empty",
+            "note",
+            "assistant",
+            "note",
+            "empty",
+            "note",
+            "assistant"
+        ],
+        "each note where it was written; each empty answer off the path"
+    );
+    let delivered = notes(&rig, &session).await;
+    assert_eq!(delivered.len(), 1, "the message was delivered once");
+    assert_eq!(delivered[0].0, "lead");
+    let ends: Vec<_> = drain(&mut events)
+        .into_iter()
+        .filter_map(|event| {
+            if let Event::TurnEnded { end, .. } = event {
+                Some(end)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        ends.iter()
+            .map(|end| matches!(
+                end,
+                TurnEnd::Empty {
+                    reask: Reask::Asked
+                }
+            ))
+            .collect::<Vec<_>>(),
+        [true, false, true, false],
+        "no empty answer of the run was its second in a turn"
+    );
+    rig.path_is_whole(session.id()).await;
+}
+
+#[tokio::test]
+async fn a_message_that_arrives_during_an_empty_answer_follows_the_results_of_the_calls_the_re_ask_got()
+ {
+    let rig = rig().build(vec![
+        silent(),
+        Step::reply(&[]).calls(&[("c1", "read")]),
+        Step::reply(&["Done."]),
+    ]);
+    let (session, _) = with_message(&rig, 1).await;
+    let end = session.prompt(typed("Fix it."), token()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 3));
+
+    let seen = rig.engine.seen();
+    assert_eq!(
+        seen[1].last,
+        user(&format!("Fix it.\n\n{}", note_text())),
+        "the re-ask reads nothing"
+    );
+    assert_eq!(
+        seen[2].last,
+        user(&message()),
+        "the boundary after the call's result delivers the message, a user message after the result"
+    );
+    assert_eq!(
+        kinds(&rig.entries(session.id()).await),
+        [
+            "header",
+            "inbox",
+            "user",
+            "empty",
+            "note",
+            "assistant",
+            "tool",
+            "note",
+            "assistant"
+        ],
+        "the message note after the result, the empty note before the answer that called"
+    );
+    rig.path_is_whole(session.id()).await;
+}
+
+#[tokio::test]
+async fn a_run_that_ends_on_its_second_empty_answer_leaves_the_message_unread_for_the_next_run() {
+    let rig = rig().build(vec![silent(), silent(), Step::reply(&["Ok."])]);
+    let (session, _) = with_message(&rig, 1).await;
+    let first = session.prompt(typed("Fix it."), token()).await.unwrap();
+    assert_eq!((first.stop, first.turns), (Stop::EndTurn, 2));
+    assert_eq!(
+        notes(&rig, &session).await,
+        [],
+        "the run ended on its second empty answer without a look at the inbox: nothing was delivered"
+    );
+    assert_eq!(
+        kinds(&rig.entries(session.id()).await),
+        ["header", "inbox", "user", "empty", "note", "empty"],
+        "and nothing of the message is in the journal, so the file still holds it past the journal's position"
+    );
+
+    let second = session.prompt(typed("Again."), token()).await.unwrap();
+    assert_eq!((second.stop, second.turns), (Stop::EndTurn, 1));
+    assert_eq!(
+        rig.engine.seen()[2].last,
+        user(&format!(
+            "Fix it.\n\n{}\n\nAgain.\n\n{}",
+            note_text(),
+            message()
+        )),
+        "the next run's boundary delivers it once, after its prompt, behind the empty note the first run's re-ask left"
+    );
+    assert_eq!(
+        notes(&rig, &session).await,
+        [(
+            "lead".to_owned(),
+            letter("lead", "stop after the tests").len() as u64,
+            message()
+        )],
+        "delivered once, with the position just past its line"
+    );
+    rig.path_is_whole(session.id()).await;
+}
+
+/// The error bloomery streams for a call it could not read.
+fn unreadable() -> tongs_core::engine::ServerError {
+    server_error("server_error", "tool-call markup: unclosed arguments")
+}
+
+#[tokio::test]
+async fn the_request_that_carries_a_message_after_a_retried_answer_is_a_fresh_one() {
+    // The first answer is unreadable and its retry, which requires a call, got a text: the run looks at the inbox before
+    // it ends and finds the message. The retry does not carry over: the request with the message does not require a call.
+    let dir = TempDir::new("inbox-retry");
+    let mut limits = Limits::default();
+    limits.retries.unreadable = Some(UnreadableMark::bloomery());
+    let rig = rig().limits(limits).tools(Arc::new(AllowAll)).build(vec![
+        Step::reply(&["Let me "]).ending(End::Error(unreadable())),
+        Step::reply(&["Done."]),
+        Step::reply(&["Going on."]),
+    ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let bag = Mailbag::new(&rig, vec![(2, letter("lead", "stop after the tests"))]);
+    session.attach_inbox(bag, Start::Beginning).await.unwrap();
+    let end = session.prompt(typed("Fix it."), token()).await.unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::EndTurn, 3));
+
+    let required = r#""tool_choice":"required""#;
+    let forced: Vec<bool> = rig
+        .engine
+        .seen()
+        .iter()
+        .map(|seen| {
+            String::from_utf8(seen.body.clone())
+                .unwrap()
+                .contains(required)
+        })
+        .collect();
+    assert_eq!(
+        forced,
+        [false, true, false],
+        "only the retry requires a call, not the request after it"
     );
 }

@@ -39,6 +39,7 @@ fn places(entry: &Entry) -> Option<Offset> {
         | EntryBody::Cut(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
+        | EntryBody::Empty(_)
         | EntryBody::Head(_)
         | EntryBody::Started(_)
         | EntryBody::Fact(_)

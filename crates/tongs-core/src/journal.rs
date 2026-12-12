@@ -313,6 +313,7 @@ const fn floor(kind: Kind) -> Durability {
         | Kind::Note
         | Kind::Partial
         | Kind::Refused
+        | Kind::Empty
         | Kind::Fact => Durability::Written,
     }
 }
@@ -805,6 +806,7 @@ impl Journal {
             | EntryBody::Note(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
+            | EntryBody::Empty(_)
             | EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)

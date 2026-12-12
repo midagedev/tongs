@@ -20,6 +20,7 @@
 //! | `note` | path | [`NoteEntry`] |
 //! | `partial` | off-path | [`PartialEntry`] |
 //! | `refused` | off-path | [`RefusedEntry`] |
+//! | `empty` | off-path | [`EmptyEntry`] |
 //! | `head` | side | [`HeadEntry`] |
 //! | `started` | side | [`StartedEntry`] |
 //! | `fact` | side | [`FactEntry`] |
@@ -98,6 +99,8 @@ pub enum EntryBody {
     Partial(PartialEntry),
     /// A `refused` answer: one tongs could not use.
     Refused(RefusedEntry),
+    /// An `empty` answer: the model ended its turn by itself and said nothing.
+    Empty(EmptyEntry),
     /// A `head` move.
     Head(HeadEntry),
     /// A `started` mark: an effectful call is about to run.
@@ -126,6 +129,7 @@ impl EntryBody {
             Self::Note(_) => Kind::Note,
             Self::Partial(_) => Kind::Partial,
             Self::Refused(_) => Kind::Refused,
+            Self::Empty(_) => Kind::Empty,
             Self::Head(_) => Kind::Head,
             Self::Started(_) => Kind::Started,
             Self::Fact(_) => Kind::Fact,
@@ -158,6 +162,8 @@ pub enum Kind {
     Partial,
     /// `refused`
     Refused,
+    /// `empty`
+    Empty,
     /// `head`
     Head,
     /// `started`
@@ -177,7 +183,7 @@ pub const RESERVED_KINDS: &[&str] = &["job", "item", "cache"];
 
 impl Kind {
     /// Every kind, in the table's order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Header,
         Self::User,
         Self::Assistant,
@@ -187,6 +193,7 @@ impl Kind {
         Self::Note,
         Self::Partial,
         Self::Refused,
+        Self::Empty,
         Self::Head,
         Self::Started,
         Self::Fact,
@@ -208,6 +215,7 @@ impl Kind {
             Self::Note => "note",
             Self::Partial => "partial",
             Self::Refused => "refused",
+            Self::Empty => "empty",
             Self::Head => "head",
             Self::Started => "started",
             Self::Fact => "fact",
@@ -234,7 +242,7 @@ impl Kind {
             | Self::Command
             | Self::Cut
             | Self::Note => Class::Path,
-            Self::Partial | Self::Refused => Class::OffPath,
+            Self::Partial | Self::Refused | Self::Empty => Class::OffPath,
             Self::Head | Self::Started | Self::Fact | Self::Policy | Self::Engine | Self::Inbox => {
                 Class::Side
             }
@@ -253,7 +261,7 @@ impl std::fmt::Display for Kind {
 pub enum Class {
     /// Makes paths and renders: `header`, `user`, `assistant`, `tool`, `command`, `cut`, `note`.
     Path,
-    /// Hangs off the last path entry of its request and never renders: `partial`, `refused`.
+    /// Hangs off the last path entry of its request and never renders: `partial`, `refused`, `empty`.
     OffPath,
     /// Hangs off the active head's entry when written and never renders: `head`, `started`, `fact`, `policy`.
     Side,
@@ -510,17 +518,20 @@ pub enum NoteKind {
     /// A message that reached the run through its inbox while it worked (design §7.8): written at a turn boundary, with
     /// the sender and the position of its line in the entry's `mail`.
     Message,
+    /// The model's last answer held neither text nor a tool call, and it is asked again once.
+    Empty,
 }
 
 impl NoteKind {
     /// Every kind, in the order a run writes them.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Place,
         Self::Memory,
         Self::Unattended,
         Self::Attended,
         Self::Limit,
         Self::Message,
+        Self::Empty,
     ];
 
     /// The name the entry's `note` field and an event's carry.
@@ -533,18 +544,19 @@ impl NoteKind {
             Self::Attended => "attended",
             Self::Limit => "limit",
             Self::Message => "message",
+            Self::Empty => "empty",
         }
     }
 }
 
 impl NoteKind {
     /// Whether the note is written before a prompt and belongs to the turn that prompt opens (`place`, `memory`,
-    /// `unattended`, `attended`), as against one written in the middle of a turn (`limit`).
+    /// `unattended`, `attended`), as against one written in the middle of a turn (`limit`, `empty`).
     #[must_use]
     pub const fn precedes_prompt(self) -> bool {
         match self {
             Self::Place | Self::Memory | Self::Unattended | Self::Attended => true,
-            Self::Limit | Self::Message => false,
+            Self::Limit | Self::Message | Self::Empty => false,
         }
     }
 }
@@ -826,6 +838,61 @@ pub struct RefusedEntry {
     pub answer: Answer,
     /// The engine's error, as sent.
     pub error: ServerError,
+}
+
+/// An `empty` entry: an answer the model ended by itself (finish reason `stop`) with no text and no call
+/// ([`Answer::held_nothing`]). It is off the path, so nothing of it, its reasoning included, is in any later request:
+/// the request that asks again is the path as it was, ended with a `note` entry of kind `empty`
+/// ([`NoteKind::Empty`]). It carries what an `assistant` entry carries of its request (the counts, the
+/// speed and the floor's verdict, so what the attempt cost is read from the journal) and what the run did next.
+///
+/// It hangs off the last path entry its request sent, as a `refused` entry does: a meaning of its own, not an unreadable
+/// call, so a build that does not know the kind refuses the journal by name (`unknown_kind`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmptyEntry {
+    /// The answer as the server sent it: its reasoning, which the model spent its tokens on, and no text and no call.
+    pub answer: Answer,
+    /// The request it answers.
+    pub request: Sent,
+    /// The counts the response reported: `completion` is what the attempt cost in tokens.
+    pub usage: Usage,
+    /// What the request measured of the engine, as an `assistant` entry's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<Speed>,
+    /// The floor beside what the engine reported.
+    pub verdict: Verdict,
+    /// What the run did after it.
+    pub reask: Reask,
+    /// The `model` the response's chunks named, as an `assistant` entry's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelName>,
+}
+
+/// What a run does after an empty answer (the one bound is the turn's: one re-ask, then the run ends). A closed set, so
+/// the compiler finds every match (R14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reask {
+    /// The run asks once more: a `note` entry of kind `empty` follows, and the next request ends with it.
+    Asked,
+    /// This was the answer to that second ask: the model answered with nothing twice in one turn, and the run ends.
+    Twice,
+    /// The run ends without asking: the request was an unreadable call's retry (the turn's one extra request is spent),
+    /// or the limit's last turn (which asks for no call), or the run had no turn left, or its token had fired.
+    Barred,
+}
+
+impl Reask {
+    /// The word the journal and the event log spell it with.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Asked => "asked",
+            Self::Twice => "twice",
+            Self::Barred => "barred",
+        }
+    }
 }
 
 /// A `head` entry: sets the named head to a path entry and makes it active (design §3.3).

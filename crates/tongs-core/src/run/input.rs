@@ -116,7 +116,8 @@ pub struct RunEnd {
     /// The model turns it began, each opened by an [`crate::events::Event::TurnStarted`]: answered, cut, or refused.
     /// A compaction begins none: its summary request is not a turn.
     pub turns: u32,
-    /// The last entry it wrote (an `assistant`, `tool`, `partial` or `user` entry, or a compaction's `header`), or the
-    /// path's last entry when it wrote none. A host reads the final answer here.
+    /// The last entry it wrote (an `assistant`, `tool`, `partial`, `empty` or `user` entry, or a compaction's `header`),
+    /// or the path's last entry when it wrote none. A host reads the final answer here: a run that ends on an answer that
+    /// held nothing ends on its `empty` entry, which is off the path.
     pub last: Arc<Entry>,
 }

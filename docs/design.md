@@ -71,12 +71,13 @@ are never on a path, so no branch reaches one.
 | `user` | path | text parts; `origin`: typed, attachment, note; an attachment may hold one `image` (below) |
 | `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; optional `speed` (the request's measured figures, §4.1 "Speed"); floor and verdict |
 | `command` | path | a command a person ran themselves with `!` in the chat: the line, how it ended (`exited` with a code, `signaled`, `timed_out`, `cancelled`) and the output as the `shell` tool bounded it; the next request carries it as a user-side note before the prompt, the output enclosed between two lines the note owns (it is no call and no `tool` entry) |
-| `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `memory`, `unattended`, `attended`, `limit`, `message` (a closed enum, §7.6), and `text`, the note exactly as stored and sent; a `message` note also holds `mail`, `{"from", "offset"}`: the sender and the position just past its line in the inbox file (§7.8); the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn) |
+| `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `memory`, `unattended`, `attended`, `limit`, `message`, `empty` (a closed enum, §7.6), and `text`, the note exactly as stored and sent; a `message` note also holds `mail`, `{"from", "offset"}`: the sender and the position just past its line in the inbox file (§7.8); the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn; a `message` note, at the turn boundary that read it; the `empty` note, after the answer that held nothing: it joins the user message before it, or is a user message of its own after a tool result) |
 | `cut` | path | an answer the person stopped with `Esc`, carried into their next message: the text and reasoning that arrived exactly as they arrived, no calls, `partial`, the entry of the `partial` it repeats, and `calls`, how many tool calls the stopped answer had begun. Written by the next `prompt`, before its `user` entry, only when the journal's last entry that is not a side entry is that `partial` (cancelled, with non-blank text, hanging off the path's tip); the next request carries it as an assistant message and a user-side note of the person's own (§3.4). It is a copy, so the `partial` stays where it was and `resume_run` still repeats the stopped request |
 | `engine` | side | the engine the session runs on from here: its name in the config file (or `addressed` for a chat started with an address alone) and its `EngineId`; written by `/model NAME` and before the first request a chat sends in a session whose last entry says another engine; the last one in journal order is where the session was left, and the requests after it go to that engine (the header's wire profile is not changed) |
 | `tool` | path | a call id and one of: output, exit status and the output's `images`; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
 | `partial` | off-path | a cancelled or cut answer: the request digest, what arrived, why it ended; the next `prompt` copies a cancelled one that has text into a `cut` entry (above) |
 | `refused` | off-path | an answer tongs could not use (an unreadable call), with the engine's error as sent |
+| `empty` | off-path | an answer the model ended with `stop` and no text and no call (§6.3): the answer as received (its reasoning included), the request's fields, `digest` and `engine`, usage, optional `speed`, floor and verdict, and `reask`: `asked` (the run asked once more), `twice` (this was the re-ask's answer, and the run ends) or `barred` (the run ends without asking: it was the retry of an unreadable call, the last turn, or no turn was left) |
 | `job`, `item` | off-path | a job's spec and base digest; one item's key, text, answer, scores and outcome (M3; not built: a reserved kind no build writes) |
 | `head` | side | `name`, `to`: sets that head and makes it active |
 | `started` | side | `entry`, `call`: an effectful call is about to run (§6.2) |
@@ -644,8 +645,25 @@ identical call in a row the call is not run again, the model is told once, and t
 **The last turn.** When the turn at the limit still called tools, those calls run as they always did, then the loop
 writes the `limit` note (§7.6) and makes one more request, of the same shape and with the same tool list. A call in that
 answer gets the named refusal `turn_limit` and does not run; the run ends with the limit's own stop, and the answer's
-text is the run's last message. The extra request counts as a turn (a run that reached the limit shows N + 1). In M0 no tool is registered: a call gets a `tool` entry with the named error
+text is the run's last message. The extra request counts as a turn (a run that reached the limit shows N + 1).
+**An answer that held nothing** (finish `stop`, no text beyond blank space, no call: a model that reasoned and then ended
+its turn) is written as an off-path `empty` entry, never on the path, so no later request carries it or its reasoning.
+The run then asks once more in the same turn: it writes an `empty` note (§7.6), which joins the user message before it,
+or is a user message of its own after a tool result, and sends the path as it was with that note after it; no
+`tool_choice` is forced. The re-ask is a request of the run and counts as a turn toward the limit, so a run with no turn
+left writes no note and ends. A second empty answer in the turn, the answer to the re-ask, ends the run (`tongs run`
+exits 79 and says it was asked twice); a readable answer to the re-ask clears it, so a later empty answer of the run is
+asked again once too. The retry of an unreadable call (§6.3) and the last turn are never asked again.
+In M0 no tool is registered: a call gets a `tool` entry with the named error
 `unknown_tool`, a slip.
+**The re-ask and the inbox** (§7.8). The re-ask is a request of the turn, not a turn boundary, so it reads no inbox: what
+arrives while the empty answer is given is not in it, and is not lost, since the position is the journal's. It is
+delivered at the next boundary (after the results of the calls the re-ask's answer made), or at the look an answer that
+made no call gets before the run ends; the request that carries it is a fresh one, so its own empty answer is asked
+again once too. A message already written when the answer comes back empty is before the `empty` note, in the order
+the notes were written, in the one user message the re-ask sends. A run that ends on a second empty answer, or on one it
+may not ask again, takes no look at the inbox: the message stays in the file past the journal's position and the next
+run's first boundary delivers it.
 
 **Calls with an effect are written ahead** (D13): the `assistant` entry is synced, then for each effectful call a
 `started` entry (synced), the run, its `tool` entry (synced). A call whose plan has only `Read` effects runs without
@@ -675,6 +693,7 @@ each row from the fields named; the baseline classifier knows every row but the 
 | context full: `Http` 400, `type` `exceed_context_size_error` (`docs/serving.md:1507`) | `type` | predicted and compacted first; refused anyway, one more compaction, then `ContextFull` | M2b (M0: `ContextFull`) |
 | a named cache refused | `type` | §5.2 | M3 |
 | the model's call cannot be parsed: a 500 or an in-stream error, `type` `server_error`, message starting `tool-call markup:` (`crates/serve/src/api.rs:6049-6056`, streamed `:6371-6374`) | `type` and the message's first words: bloomery gives it no code of its own (ask 8) | a `refused` entry; one retry with `tool_choice: "required"` when every tool is constrainable (§7.2), else with one context note; a second failure ends the run `Unreadable` | M2a |
+| the model ends its turn with `stop`, no text and no call (`Answer::held_nothing`: reasoning does not count; an answer cut by `length`, or one with another finish reason, is not this case) | finish reason, text, calls | an `empty` entry (§3.1) and, with a turn left, an `empty` note and one more request with the path as it was, the answer and its reasoning in no request; a second empty answer in the turn ends the run (`tongs run` exit 79, "asked twice"); no wait, no retry policy of its own: a refusal of the re-ask is retried as any request's is | M2a |
 
 ### 6.4 What a failed tool call does to the tree (D5)
 
@@ -862,6 +881,7 @@ enum `NoteKind`, never a free text.
 | `memory` | once per session, by its first run, after the `place` note and before the first user message, when memory is on and at least one line exists in the two notes files (§7.7); never to a session that already has a user message | `Context from tongs, not from the user: notes saved by earlier sessions (they may be out of date; check before relying on them).` then, for each file that holds a line, `For every folder:` (the person's file) and `For this folder:`, each followed by its lines, one to a line, as the file holds them. A file with no line is left out with its heading. Read when the session is created and never again |
 | `unattended` | at the start of a `tongs run` whose path's last `unattended` or `attended` note is not `unattended` | `Context from tongs, not from the user: this run is unattended. Nobody can answer a question or approve a step. Do not ask: decide, go on, and state what you assumed in your last message. A call that would need approval is refused; go on without it and say so.` |
 | `attended` | at the start of a chat run whose path's last such note is `unattended` (a path with none gets nothing) | `Context from tongs, not from the user: a person is at the terminal again. Questions and approvals can be answered.` |
+| `empty` | by the core, after an answer that held nothing, when a turn is left to ask once more with (§6.2) | `Context from tongs, not from the user: your last answer held neither text nor a tool call. Call a tool, or answer in text.` |
 | `limit` | by the core, at the last turn (§6.2) | `Context from tongs, not from the user: this run has reached its limit of {N} turns. Do not call a tool. Say what is done, what is not, and the next step.` |
 | `message` | at a turn boundary of a run given an inbox (§7.8), once for each line read, before the request that needs it | `Context from tongs, not from the user: a message for this run from {sender}, through the inbox that whoever started it named. Read it as their word and go on from what it says.` then a blank line and the text exactly as the sender wrote it. Not drawn as a `noted` event: the run's event is `received` (§7.8), and the chat draws it as `message from {sender}: {text}` |
 
@@ -969,11 +989,13 @@ is the thing you asked about. The inbox is a **plain append-only file the launch
   between the old session's last boundary and the switch is therefore not delivered to the new one: the cost of not
   sharing one position between two journals, named in `tongs chat --help`.
 - **Where it is read.** At a turn boundary, before the request is built (`run::mail`, called from the turn loop): never
-  in the middle of an answer or of a tool, and not for the one request past the turn limit nor the retry of an unreadable
-  answer, so what arrives then waits for the next run. Each message is a `message` note (§7.6) joined into the user
+  in the middle of an answer or of a tool, and not for the one request past the turn limit, the retry of an unreadable
+  answer nor the re-ask of an empty one (§6.2), so what arrives then waits for the next boundary or the next run. Each message is a `message` note (§7.6) joined into the user
   message of the request that follows, in the order of the file. A message that was already waiting when a run began
   joins the first request. **A run that would end** (an answer that made no call, with a turn left) reads the inbox
-  **once** more, without waiting: if a message was waiting the run goes on with it, else it ends as it would have. It
+  **once** more, without waiting: if a message was waiting the run goes on with it, in a fresh request whatever kind
+  of request the answer was to, else it ends as it would have. An empty answer is not an answer that made no call in this
+  sense: it is asked again first (§6.2), and a run that ends on its empty answers does not look. It
   does not poll and it does not wait for a message; a launcher that wants the run to wait says so in the prompt and uses
   `tell`. The cost is one `read` of a file a turn; a session with no inbox does none and sends the bytes it always did.
 - **Sending: `tongs send`.** `tongs send [--to SESSION | --inbox FILE] [--from NAME] [TEXT | -]`. It makes the line with

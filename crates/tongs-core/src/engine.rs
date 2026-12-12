@@ -124,6 +124,23 @@ pub struct Answer {
     pub finish: Option<String>,
 }
 
+/// The finish reason of a model that ended its turn by itself: OpenAI chat's word for it.
+pub const FINISH_STOP: &str = "stop";
+
+impl Answer {
+    /// Whether the model ended its turn by itself (finish reason `stop`) and said nothing: no text (blank space is no
+    /// text) and no call. The one place the rule is written: the run asks again once for such an answer, and
+    /// `tongs run -p` names it when the run ends on one, so the two cannot disagree. Reasoning does not count as an
+    /// answer: a model that thought and then stopped has not answered. An answer cut at its length limit, one with no
+    /// finish reason and one that ended in another finish reason are not this case, whatever they hold.
+    #[must_use]
+    pub fn held_nothing(&self) -> bool {
+        self.finish.as_deref() == Some(FINISH_STOP)
+            && self.calls.is_empty()
+            && self.text.trim().is_empty()
+    }
+}
+
 /// An engine's error object as it sent it: `type`, `code` and `message`, each as received.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -325,3 +342,6 @@ pub trait Engine: Send + Sync {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<Completion, EngineError>>;
 }
+
+#[cfg(test)]
+mod tests;

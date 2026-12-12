@@ -297,6 +297,7 @@ impl Pass {
             }
             EntryBody::Partial(partial) => self.engine = Some(partial.request.engine.clone()),
             EntryBody::Refused(refused) => self.engine = Some(refused.request.engine.clone()),
+            EntryBody::Empty(empty) => self.engine = Some(empty.request.engine.clone()),
             EntryBody::Tool(tool) => {
                 let owner = entry
                     .parent
@@ -361,6 +362,7 @@ fn node(entry: &Arc<Entry>, parent: Option<&Node>) -> Node {
         | EntryBody::Cut(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
+        | EntryBody::Empty(_)
         | EntryBody::Head(_)
         | EntryBody::Started(_)
         | EntryBody::Fact(_)
@@ -453,6 +455,7 @@ fn label(entry: &Entry) -> String {
         EntryBody::Note(note) => cap(&format!("note: {}", note.note)),
         EntryBody::Partial(_)
         | EntryBody::Refused(_)
+        | EntryBody::Empty(_)
         | EntryBody::Head(_)
         | EntryBody::Started(_)
         | EntryBody::Fact(_)

@@ -19,6 +19,8 @@ mod compaction;
 mod dropped;
 #[path = "run_api/effort.rs"]
 mod effort;
+#[path = "run_api/empty.rs"]
+mod empty;
 #[path = "run_api/engines.rs"]
 mod engines;
 #[path = "run_api/events.rs"]

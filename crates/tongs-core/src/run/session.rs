@@ -403,6 +403,7 @@ impl Session {
                 EntryBody::Assistant(assistant) => Some(&assistant.request.fields),
                 EntryBody::Partial(partial) => Some(&partial.request.fields),
                 EntryBody::Refused(refused) => Some(&refused.request.fields),
+                EntryBody::Empty(empty) => Some(&empty.request.fields),
                 EntryBody::Header(_)
                 | EntryBody::User(_)
                 | EntryBody::Command(_)
@@ -1086,6 +1087,7 @@ impl Kind {
             | Self::Assistant
             | Self::Partial
             | Self::Refused
+            | Self::Empty
             | Self::Head
             | Self::Started
             | Self::Fact

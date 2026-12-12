@@ -159,6 +159,7 @@ pub(crate) fn ledger_of(path: &[Arc<Entry>]) -> Ledger {
             | EntryBody::Note(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
+            | EntryBody::Empty(_)
             | EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)

@@ -219,6 +219,12 @@ says; tongs does not start or stop one.
   `--timeout` counts the waits, and Esc, Ctrl-C or a signal ends one at once. When the retries run out the run ends
   `rate_limited` (429, 529) or `engine_unavailable` (the rest), exit 75, with the server's own message and the next step;
   a `Retry-After` over 60 seconds is not waited for, and the run says how long the server asked.
+- **A model that answers with nothing is asked once more.** An answer that ends with `stop` and holds no text and no tool
+  call (a model that reasoned, then stopped) is kept in the journal off the path and sent in no request. The run asks
+  again in the same turn, after a note that says the last answer held neither text nor a tool call, and goes on if the
+  answer is readable. A second empty answer in the turn ends the run: exit 79, and the line says it was asked twice. The
+  re-ask counts as a turn toward `--max-turns` and as a request in the speed figures. It is shown: one row in the chat,
+  an outcome line of `tongs run` that ends `empty:asked`, and the same word on `turn_ended` in `--json`.
 
 ## What works today
 

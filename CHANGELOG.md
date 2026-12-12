@@ -130,6 +130,16 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   run ends `rate_limited` or `engine_unavailable` (exit 75) with the server's own message; a `Retry-After` over 60
   seconds is not waited for, and the run says how long the server asked.
 - Where the server declares it (`/props`), the context window is read from it.
+- A model that reasons and then ends its turn with `stop`, no text and no tool call is asked once more in the same turn,
+  where the run used to end at once (`incomplete_answer`, exit 79, after a long wait for nothing). The empty answer is
+  kept in the journal off the path (an `empty` entry that holds what arrived, what it cost and whether the run asked
+  again) and in no request; the request that asks again is the path as it was with a context note after it (an `empty`
+  note) that says the last answer held neither text nor a tool call. A second empty answer in the turn ends the run,
+  and exit 79 says it was asked twice. An answer cut by `length`, or one with another finish reason, is not this case.
+  The re-ask counts as a turn toward `--max-turns` and as a request in the speed figures. The chat draws one row, `tongs
+  run` ends the outcome line of the empty turn with `empty:asked`, `empty:twice` or `empty:barred`, and `--json` says the
+  same on `turn_ended` and adds the `noted` event. A journal that holds an `empty` entry or note is refused by name
+  (`unknown_kind`) by an older tongs.
 - `--reuse` and `--exclusive` state the server's reuse rule, which backs the floor and the verdict of each request
   (`met`, `missed`, `displaced`, `unknown`, `no_floor`, `not_reported`).
 - Images: a `read` of a `png` or `jpeg` file is shown to an engine that takes images (`vision` in the config file, or the

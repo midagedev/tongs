@@ -187,6 +187,7 @@ fn images_of(entry: &Entry) -> usize {
         | EntryBody::Note(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
+        | EntryBody::Empty(_)
         | EntryBody::Head(_)
         | EntryBody::Started(_)
         | EntryBody::Fact(_)
@@ -221,6 +222,7 @@ pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
             | EntryBody::Note(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
+            | EntryBody::Empty(_)
             | EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
@@ -252,6 +254,7 @@ pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
             | EntryBody::Note(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
+            | EntryBody::Empty(_)
             | EntryBody::Head(_)
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
@@ -294,6 +297,7 @@ pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<CoreTokens> {
         | EntryBody::Tool(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
+        | EntryBody::Empty(_)
         | EntryBody::Head(_)
         | EntryBody::Started(_)
         | EntryBody::Fact(_)
@@ -421,6 +425,7 @@ const fn listed(node: &Node, continued: bool) -> bool {
         Kind::Note
         | Kind::Partial
         | Kind::Refused
+        | Kind::Empty
         | Kind::Head
         | Kind::Started
         | Kind::Fact

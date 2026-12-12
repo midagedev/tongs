@@ -3,11 +3,15 @@
 
 use std::sync::Arc;
 
+use tongs_core::digest::PrefixDigest;
 use tongs_core::engine::Answer;
-use tongs_core::entry::{Entry, EntryBody, Origin, UserEntry};
+use tongs_core::engine::{Call, CallId, EngineId, ModelName, ToolName};
+use tongs_core::entry::{EmptyEntry, Entry, EntryBody, Origin, Reask, Sent, UserEntry};
 use tongs_core::ids::EntryId;
+use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::{RunEnd, Stop};
 use tongs_core::units::UnixMillis;
+use tongs_core::wire::RequestFields;
 
 use super::Incomplete;
 use crate::exit::Exit;
@@ -60,6 +64,87 @@ fn an_answer_with_no_text_is_empty_and_blank_space_is_no_text() {
             "{text:?}"
         );
     }
+}
+
+#[test]
+fn an_answer_with_a_call_is_never_empty_whatever_its_text() {
+    let call = Call {
+        id: CallId::new("c1"),
+        name: ToolName::new("read"),
+        arguments: "{}".to_owned(),
+    };
+    let with_call = Answer {
+        calls: vec![call],
+        ..answer("", Some("stop"))
+    };
+    assert_ne!(
+        Incomplete::of(Stop::EndTurn, Some(&with_call)),
+        Err(Incomplete::Empty),
+        "an answer that holds a call is not the empty case"
+    );
+}
+
+/// A run that ended on an `empty` entry the run's own record says was `reask`.
+fn ended_empty(reask: Reask, stop: Stop) -> RunEnd {
+    RunEnd {
+        stop,
+        turns: 2,
+        last: Arc::new(Entry {
+            id: EntryId::from_bytes([2; 16]),
+            parent: None,
+            at: UnixMillis::new(0),
+            body: EntryBody::Empty(EmptyEntry {
+                answer: answer("", Some("stop")),
+                request: Sent {
+                    digest: PrefixDigest::from_bytes([0; 32]),
+                    messages: 1,
+                    engine: EngineId {
+                        backend: "b".to_owned(),
+                        served_model: ModelName::new("m"),
+                        fingerprint: "f".to_owned(),
+                    },
+                    fields: RequestFields {
+                        model: ModelName::new("m"),
+                        max_tokens: None,
+                        temperature: None,
+                        tool_choice: None,
+                        parallel_tool_calls: None,
+                        reasoning_effort: None,
+                        thinking: None,
+                    },
+                },
+                usage: Usage {
+                    reused: Reused::NotReported,
+                    completion: None,
+                },
+                speed: None,
+                verdict: Verdict::NoFloor,
+                reask,
+                model: None,
+            }),
+        }),
+    }
+}
+
+#[test]
+fn a_run_that_ended_on_a_second_empty_answer_says_it_was_asked_twice_and_one_not_asked_again_does_not()
+ {
+    assert_eq!(
+        Incomplete::of_end(&ended_empty(Reask::Twice, Stop::EndTurn)),
+        Err(Incomplete::EmptyTwice)
+    );
+    for reask in [Reask::Barred, Reask::Asked] {
+        assert_eq!(
+            Incomplete::of_end(&ended_empty(reask, Stop::EndTurn)),
+            Err(Incomplete::Empty),
+            "{reask:?}: the run did not ask again after this one, whatever its journal entry says of asking"
+        );
+    }
+    assert_eq!(
+        Incomplete::of_end(&ended_empty(Reask::Barred, Stop::TurnLimit)),
+        Err(Incomplete::Stopped(Stop::TurnLimit)),
+        "a run that stopped at its limit says the limit"
+    );
 }
 
 #[test]
@@ -126,6 +211,11 @@ fn every_case_has_its_name_its_exit_code_and_a_line_that_reads_as_a_refusal() {
             Exit::Incomplete,
         ),
         (Incomplete::Empty, "incomplete_answer", Exit::Incomplete),
+        (
+            Incomplete::EmptyTwice,
+            "incomplete_answer",
+            Exit::Incomplete,
+        ),
         (Incomplete::NoAnswer, "internal", Exit::Internal),
     ];
     for (case, name, exit) in cases {

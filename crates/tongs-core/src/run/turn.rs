@@ -1,8 +1,9 @@
 //! The turns of one run (design §6.2): render, send with retries, decide, answer the calls, and again.
 //!
 //! The loop's state between two requests is explicit, and each part moves by a named transition from its state and
-//! the one input that arrived: what the next request is ([`Ask`]: a fresh one, or the one retry of an unreadable
-//! answer; [`Ask::after_readable`], [`Ask::after_unreadable`]), how many turns in a row slipped ([`Slips::after`]),
+//! the one input that arrived: what the next request is ([`Ask`]: a fresh one, the one retry of an unreadable answer,
+//! or the one re-ask of an empty one; [`Ask::after_readable`], [`Ask::after_unreadable`], [`Ask::after_empty`]), how
+//! many turns in a row slipped ([`Slips::after`]),
 //! the repeat rule's streak ([`Repeats`]) and the run's last entry. The run's closing sync is one step after the loop,
 //! on every way out of it ([`Run::end`], [`closing`]), and the journal knows whether a line waits for it.
 
@@ -25,12 +26,13 @@ use crate::clock::Clock;
 use crate::compaction::Relief;
 use crate::engine::image_words::refuses_images;
 use crate::engine::{
-    Answer, Call, CallId, CancellationToken, Completion, Delta, EngineError, ServerError, Sink,
+    Answer, CallId, CancellationToken, Completion, Delta, EngineError, EngineId, ServerError, Sink,
     ToolName,
 };
 use crate::entry::{
-    AssistantEntry, Class, CutEntry, Ended, Entry, EntryBody, FactSource, NOTE_LEAD, NoteEntry,
-    NoteKind, Origin, PartialEntry, PolicyEntry, PolicyEvent, RefusedEntry, Sent, UserEntry,
+    AssistantEntry, Class, CutEntry, EmptyEntry, Ended, Entry, EntryBody, FactSource, NOTE_LEAD,
+    NoteEntry, NoteKind, Origin, PartialEntry, PolicyEntry, PolicyEvent, Reask, RefusedEntry, Sent,
+    UserEntry,
 };
 use crate::events::{Channel, Event, TurnEnd, Wait};
 use crate::facts::EngineFacts;
@@ -63,6 +65,15 @@ fn limit_note(turns: u32) -> String {
     )
 }
 
+/// The `empty` note's text: the model's last answer held neither text nor a call, and it is asked once more (design
+/// §6.3). Stored as sent, so a reopened session sends the same bytes.
+// PIN(2026-12-12): design value, design §7.6 (the `empty` row of the notes' table).
+fn empty_note() -> String {
+    format!(
+        "{NOTE_LEAD}your last answer held neither text nor a tool call. Call a tool, or answer in text."
+    )
+}
+
 /// The context note a run adds when the engine could not read the model's call and not every tool can be forced
 /// (design §6.3): one user message, which the next request ends with.
 // PIN(2026-12-09): design value, design §6.3 ("else with one context note").
@@ -89,6 +100,8 @@ enum Ask {
     Fresh,
     /// The one retry of an unreadable answer.
     Retry(Retry),
+    /// The one re-ask of an empty answer: the path as it was, ended with the `empty` note.
+    Reasked,
     /// The last request of a run that made its limit of turns and whose last turn still called tools: it goes after
     /// the `limit` note, in the shape of every other (the tool list does not change, so the prefix holds), and no
     /// call it makes is run.
@@ -104,11 +117,41 @@ enum Retry {
     Noted,
 }
 
+/// Whether the run's turns leave a request to ask once more with: the re-ask is a request, so it counts toward
+/// [`super::Limits::turns`] as the retry of an unreadable answer does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Room {
+    /// A turn is left and the token has not fired.
+    Left,
+    /// The turns are spent, or the token fired: no request follows.
+    Spent,
+}
+
+impl Room {
+    /// The room a run has after `turns` requests under `limit`, with the token fired or not (`cancelled`).
+    const fn after(turns: u32, limit: u32, cancelled: bool) -> Self {
+        if turns < limit && !cancelled {
+            Self::Left
+        } else {
+            Self::Spent
+        }
+    }
+}
+
+/// What reading an answer needs besides the answer: which request it answered and the room after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Asked {
+    /// The request the answer is to.
+    ask: Ask,
+    /// What the run has left to ask with.
+    room: Room,
+}
+
 impl Ask {
     /// The fields the request goes with: the session's `fields`, with a call required for the forced retry.
     fn fields(self, fields: RequestFields) -> RequestFields {
         match self {
-            Self::Fresh | Self::Retry(Retry::Noted) | Self::Limit => fields,
+            Self::Fresh | Self::Retry(Retry::Noted) | Self::Reasked | Self::Limit => fields,
             Self::Retry(Retry::Forced) => {
                 let mut fields = fields;
                 fields.tool_choice = Some(ToolChoice::Required);
@@ -117,29 +160,56 @@ impl Ask {
         }
     }
 
-    /// The context note a request of this kind ends with: the noted retry's, and no other's.
+    /// The context note a request of this kind ends with as a `user` entry: the noted retry's, and no other's (the
+    /// re-ask's is a `note` entry, [`Run::reask`]).
     const fn note(self) -> Option<&'static str> {
         match self {
             Self::Retry(Retry::Noted) => Some(UNREADABLE_NOTE),
-            Self::Fresh | Self::Retry(Retry::Forced) | Self::Limit => None,
+            Self::Fresh | Self::Retry(Retry::Forced) | Self::Reasked | Self::Limit => None,
         }
     }
 
-    /// The request after a readable answer to this one, retry or not: a fresh one.
+    /// The request after a readable answer to this one, retry or re-ask or not: a fresh one.
     const fn after_readable(self) -> Self {
         match self {
-            Self::Fresh | Self::Retry(Retry::Forced | Retry::Noted) | Self::Limit => Self::Fresh,
+            Self::Fresh
+            | Self::Retry(Retry::Forced | Retry::Noted)
+            | Self::Reasked
+            | Self::Limit => Self::Fresh,
         }
     }
 
     /// The request after an unreadable answer to this one: the retry, forced when every tool can be constrained
-    /// (`all_constrainable`), else noted; `None` when this request was the retry, whose unreadable answer ends the run,
-    /// or the last turn's, which asks for no call and so has nothing to force.
+    /// (`all_constrainable`), else noted; `None` when this request was the retry or the re-ask, whose unreadable answer
+    /// ends the run, or the last turn's, which asks for no call and so has nothing to force.
     const fn after_unreadable(self, all_constrainable: bool) -> Option<Self> {
         match self {
             Self::Fresh if all_constrainable => Some(Self::Retry(Retry::Forced)),
             Self::Fresh => Some(Self::Retry(Retry::Noted)),
-            Self::Retry(Retry::Forced | Retry::Noted) | Self::Limit => None,
+            Self::Retry(Retry::Forced | Retry::Noted) | Self::Reasked | Self::Limit => None,
+        }
+    }
+
+    /// What the run does after an empty answer to this request, with `room` left: it asks once more after a fresh
+    /// request, and only then. The re-ask's own empty answer is the second in the turn and ends the run; the retry of
+    /// an unreadable answer spent the turn's one extra request; the last turn asks for no call, so nothing is asked of
+    /// it again. Every state but a fresh request ends on an empty answer, so no loop runs without a usable answer in it.
+    const fn after_empty(self, room: Room) -> Reask {
+        match self {
+            Self::Fresh => match room {
+                Room::Left => Reask::Asked,
+                Room::Spent => Reask::Barred,
+            },
+            Self::Reasked => Reask::Twice,
+            Self::Retry(Retry::Forced | Retry::Noted) | Self::Limit => Reask::Barred,
+        }
+    }
+
+    /// The request that follows `reask`: the re-ask when the run asks again, none when it ends.
+    const fn after_reask(reask: Reask) -> Option<Self> {
+        match reask {
+            Reask::Asked => Some(Self::Reasked),
+            Reask::Twice | Reask::Barred => None,
         }
     }
 }
@@ -238,14 +308,17 @@ enum Then {
     Stop(Stop),
     /// Its calls, to answer in order.
     Calls(TurnCalls),
+    /// It held nothing ([`Answer::held_nothing`]): the `empty` entry says what the run does next.
+    Empty(Reask),
 }
 
 impl Then {
-    /// What an answer with `calls` and `finish` leaves to do.
-    fn of(calls: Vec<Call>, finish: Option<&str>) -> Self {
-        match TurnCalls::of(calls) {
+    /// What `answer`, to the request `asked` says, leaves to do.
+    fn of(answer: &Answer, asked: Asked) -> Self {
+        match TurnCalls::of(answer.calls.clone()) {
             Some(calls) => Self::Calls(calls),
-            None if finish == Some(LENGTH) => Self::Stop(Stop::Length),
+            None if answer.finish.as_deref() == Some(LENGTH) => Self::Stop(Stop::Length),
+            None if answer.held_nothing() => Self::Empty(asked.ask.after_empty(asked.room)),
             None => Self::Stop(Stop::EndTurn),
         }
     }
@@ -333,19 +406,15 @@ impl<'s, 'c> Run<'s, 'c> {
                 .map_err(JournalError::from)?;
             let sent = self.sent(&request);
             let decided = match self.complete(&request, cancel, Asking::Turn).await {
-                Sending::Answered(heard) => self.answered(turns, &request, sent, *heard).await?,
-                Sending::GaveUp { error, why } => return Err(RunError::gave_up(error, why)),
-                Sending::Failed(error) => {
-                    let partial = self.partial(turns, sent, &error).await?;
-                    if let EngineError::Cancelled { .. } = error {
-                        return Ok(RunEnd {
-                            stop: Stop::Cancelled,
-                            turns,
-                            last: partial.unwrap_or(last),
-                        });
-                    }
-                    return Err(self.refusal_of(error));
+                Sending::Answered(heard) => {
+                    let asked = Asked {
+                        ask,
+                        room: Room::after(turns, limits.turns, cancel.is_cancelled()),
+                    };
+                    self.answered(turns, &request, sent, *heard, asked).await?
                 }
+                Sending::GaveUp { error, why } => return Err(RunError::gave_up(error, why)),
+                Sending::Failed(error) => return self.send_failed(turns, sent, error, last).await,
                 Sending::Unreadable { error, answer } => {
                     last = self.refused(turns, sent, answer, &error).await?;
                     let all_constrainable = self.state.tools.all_constrainable();
@@ -358,13 +427,7 @@ impl<'s, 'c> Run<'s, 'c> {
                         return Err(RunError::Unreadable { error });
                     };
                     if let Some(note) = next.note() {
-                        last = self
-                            .append_path(EntryBody::User(UserEntry {
-                                text: note.to_owned(),
-                                origin: Origin::Note,
-                                image: None,
-                            }))
-                            .await?;
+                        last = self.append_retry_note(note).await?;
                     }
                     ask = next;
                     continue;
@@ -372,21 +435,37 @@ impl<'s, 'c> Run<'s, 'c> {
                 Sending::ContextFull(error) => return Err(self.context_full(error)),
                 Sending::Cancelled => break Stop::Cancelled,
             };
-            ask = ask.after_readable();
             last = Arc::clone(&decided.entry);
             let calls = match decided.then {
                 // The last turn's answer, whatever it is, ends the run at its limit, its text the run's last message.
-                Then::Stop(_) if last_turn => break Stop::TurnLimit,
+                Then::Stop(_) | Then::Empty(_) if last_turn => break Stop::TurnLimit,
                 // An answer that made no call ends the run, unless a message arrived while it was given and a turn is
-                // left: the inbox is read once here, nothing is waited for (design §7.8).
+                // left: the inbox is read once here, nothing is waited for (design §7.8). The message is new input, so
+                // the request that carries it is a fresh one, whatever this answer was the answer to: a re-ask or a
+                // retry does not carry over to it, and an empty answer to it is asked again once as any is.
+                //
+                // An answer that held nothing takes none of the inbox's looks (design §7.8): the re-ask is not a turn
+                // boundary, so what arrives meanwhile is read at the next boundary or at the end of the re-ask's own
+                // answer, and a run that ends on its empty answers leaves the rest of the file for the next run.
                 Then::Stop(Stop::EndTurn) if turns < limits.turns => {
                     if !self.goes_on(&mut last).await? {
                         break Stop::EndTurn;
                     }
+                    ask = ask.after_readable();
                     continue;
                 }
                 Then::Stop(stop) => break stop,
-                Then::Calls(calls) => calls,
+                Then::Empty(reask) => {
+                    let Some((next, note)) = self.reask(reask).await? else {
+                        break Stop::EndTurn;
+                    };
+                    (ask, last) = (next, note);
+                    continue;
+                }
+                Then::Calls(calls) => {
+                    ask = ask.after_readable();
+                    calls
+                }
             };
             if last_turn {
                 // None of its calls runs: each is answered `turn_limit`, and the run ends.
@@ -421,6 +500,27 @@ impl<'s, 'c> Run<'s, 'c> {
         Ok(RunEnd { stop, turns, last })
     }
 
+    /// The end of a run whose request `sent` failed with `error`: a request the token cancelled keeps what arrived of its
+    /// answer as a `partial` and ends the run `Cancelled`, with that entry its last (or `last` when nothing arrived); any
+    /// other failure is the run's error, after the `partial` is written.
+    async fn send_failed(
+        &mut self,
+        turns: u32,
+        sent: Sent,
+        error: EngineError,
+        last: Arc<Entry>,
+    ) -> Result<RunEnd, RunError> {
+        let partial = self.partial(turns, sent, &error).await?;
+        if let EngineError::Cancelled { .. } = error {
+            return Ok(RunEnd {
+                stop: Stop::Cancelled,
+                turns,
+                last: partial.unwrap_or(last),
+            });
+        }
+        Err(self.refusal_of(error))
+    }
+
     /// Appends the run's input after `last`: a cut answer carried first, then the notes due, then the person's parts. The
     /// answer is the last entry written.
     async fn enter(
@@ -437,6 +537,17 @@ impl<'s, 'c> Run<'s, 'c> {
             last = self.append_path(EntryBody::User(part)).await?;
         }
         Ok(last)
+    }
+
+    /// Appends the context note the noted retry of an unreadable answer ends with: a `user` entry, which the request
+    /// carries joined with the entries around it.
+    async fn append_retry_note(&mut self, note: &str) -> Result<Arc<Entry>, JournalError> {
+        self.append_path(EntryBody::User(UserEntry {
+            text: note.to_owned(),
+            origin: Origin::Note,
+            image: None,
+        }))
+        .await
     }
 
     /// Ends the run `ended` with the journal synced (design §3.3: a run's last entry is synced however the run
@@ -767,13 +878,30 @@ impl<'s, 'c> Run<'s, 'c> {
         Ok((completion, observed))
     }
 
-    /// Journals a completed answer with its verdict (Deciding), and records the request for later floors.
+    /// What follows an empty answer, as its `empty` entry says (`reask`): when the run asks again, the `note` entry the next
+    /// request ends with, which says so to the model, and that request's [`Ask`]; `None` when the run ends. The note is
+    /// written ahead of the request, as every entry of a run is: [`Room`] already counted the turns and the token, so a
+    /// note is never written for a request the limit forbids, and a token that fires after it ends the run with the
+    /// note on the path, which the next prompt carries.
+    async fn reask(&mut self, reask: Reask) -> Result<Option<(Ask, Arc<Entry>)>, JournalError> {
+        let Some(next) = Ask::after_reask(reask) else {
+            return Ok(None);
+        };
+        let note = self
+            .append_note(NoteEntry::of(NoteKind::Empty, empty_note()))
+            .await?;
+        Ok(Some((next, note)))
+    }
+
+    /// Journals a completed answer with its verdict (Deciding), and records the request for later floors: an `assistant`
+    /// entry on the path, or, for an answer that held nothing, an `empty` entry off it.
     async fn answered(
         &mut self,
         turn: u32,
         request: &ChatRequest,
         sent: Sent,
         heard: (Completion, Observed),
+        asked: Asked,
     ) -> Result<Decided, RunError> {
         self.earlier = Earlier::Answered;
         let (completion, observed) = heard;
@@ -797,38 +925,55 @@ impl<'s, 'c> Run<'s, 'c> {
             usage.reused,
             cache_refused.as_deref(),
         );
-        let tally = state.requests.tip();
-        let parent = self.tip();
-        let prior = Prior {
-            digest: sent.digest,
-            messages: sent.messages,
-            prompt: reported(usage.reused),
-            reasoning_after_user: tally.reasoning_after_user,
-            users: tally.users,
-        };
-        let engine = sent.engine.clone();
+        let seen = self.seen(&sent, reported(usage.reused));
         let finish = answer.finish.clone();
-        let then = Then::of(answer.calls.clone(), finish.as_deref());
-        let entry = self
-            .append_path(EntryBody::Assistant(AssistantEntry {
-                answer,
-                request: sent,
-                usage,
-                speed: Some(speed),
-                verdict: verdict.clone(),
-                model: model.clone(),
-            }))
-            .await?;
-        // The list plus its answer: the chain one message past the request, now that the answer closed it.
-        let held = self
-            .state
-            .projection
-            .digest_at(request.messages().len().saturating_add(1));
-        self.state.requests.record(&engine, prior, parent, held);
+        let then = Then::of(&answer, asked);
+        let (entry, end, held) = match then {
+            Then::Empty(reask) => {
+                let entry = self
+                    .state
+                    .journal
+                    .append(
+                        self.entry(EntryBody::Empty(EmptyEntry {
+                            answer,
+                            request: sent,
+                            usage,
+                            speed: Some(speed),
+                            verdict: verdict.clone(),
+                            reask,
+                            model: model.clone(),
+                        })),
+                        Durability::Written,
+                    )
+                    .await?;
+                (entry, TurnEnd::Empty { reask }, None)
+            }
+            Then::Stop(_) | Then::Calls(_) => {
+                let entry = self
+                    .append_path(EntryBody::Assistant(AssistantEntry {
+                        answer,
+                        request: sent,
+                        usage,
+                        speed: Some(speed),
+                        verdict: verdict.clone(),
+                        model: model.clone(),
+                    }))
+                    .await?;
+                // The list plus its answer: the chain one message past the request, now that the answer closed it.
+                let held = self
+                    .state
+                    .projection
+                    .digest_at(request.messages().len().saturating_add(1));
+                (entry, TurnEnd::Answered { finish }, held)
+            }
+        };
+        self.state
+            .requests
+            .record(&seen.engine, seen.prior, seen.parent, held);
         self.ctx.events.send(Event::TurnEnded {
             turn,
             entry: entry.id,
-            end: TurnEnd::Answered { finish },
+            end,
             usage,
             reread: usage.reused.reread(),
             verdict,
@@ -836,6 +981,24 @@ impl<'s, 'c> Run<'s, 'c> {
             model,
         });
         Ok(Decided { entry, then })
+    }
+
+    /// Where `sent`, a request of the run, stands as the floor reads it: its `prior` (with `prompt` the count the engine
+    /// reported for it, when it did) and the path entry it hangs off, read before the answer's entry is written. The one
+    /// owner of the record, for an answer, a `partial`, a `refused` and an `empty` entry alike.
+    fn seen(&self, sent: &Sent, prompt: Option<Tokens>) -> Seen {
+        let tally = self.state.requests.tip();
+        Seen {
+            prior: Prior {
+                digest: sent.digest,
+                messages: sent.messages,
+                prompt,
+                reasoning_after_user: tally.reasoning_after_user,
+                users: tally.users,
+            },
+            parent: self.tip(),
+            engine: sent.engine.clone(),
+        }
     }
 
     /// Journals what arrived of an answer that did not finish as a synced `partial` entry, and records the request;
@@ -859,23 +1022,16 @@ impl<'s, 'c> Run<'s, 'c> {
             EngineError::Connect { .. } | EngineError::Http { .. } => return Ok(None),
         };
         let answer = error.partial().cloned().unwrap_or_default();
-        let tally = self.state.requests.tip();
-        let parent = self.tip();
-        let prior = Prior {
-            digest: sent.digest,
-            messages: sent.messages,
-            prompt: None,
-            reasoning_after_user: tally.reasoning_after_user,
-            users: tally.users,
-        };
-        let engine = sent.engine.clone();
+        let seen = self.seen(&sent, None);
         let entry = self.entry(EntryBody::Partial(PartialEntry {
             request: sent,
             answer,
             ended: ended.clone(),
         }));
         let entry = self.state.journal.append(entry, Durability::Synced).await?;
-        self.state.requests.record(&engine, prior, parent, None);
+        self.state
+            .requests
+            .record(&seen.engine, seen.prior, seen.parent, None);
         self.ctx.events.send(Event::TurnEnded {
             turn,
             entry: entry.id,
@@ -893,6 +1049,16 @@ impl<'s, 'c> Run<'s, 'c> {
     }
 }
 
+/// A request of the run as the floor reads it, taken before its answer's entry is written ([`Run::seen`]).
+struct Seen {
+    /// The request's own record.
+    prior: Prior,
+    /// The last path entry it sent.
+    parent: EntryId,
+    /// The engine that answered it.
+    engine: EngineId,
+}
+
 impl Run<'_, '_> {
     /// Journals an answer the engine could not read as a `refused` entry, off the path (design §3.1, §6.3), and
     /// records its request; its turn ends [`TurnEnd::Refused`].
@@ -903,16 +1069,7 @@ impl Run<'_, '_> {
         answer: Answer,
         error: &ServerError,
     ) -> Result<Arc<Entry>, RunError> {
-        let tally = self.state.requests.tip();
-        let parent = self.tip();
-        let prior = Prior {
-            digest: sent.digest,
-            messages: sent.messages,
-            prompt: None,
-            reasoning_after_user: tally.reasoning_after_user,
-            users: tally.users,
-        };
-        let engine = sent.engine.clone();
+        let seen = self.seen(&sent, None);
         let entry = self.entry(EntryBody::Refused(RefusedEntry {
             request: sent,
             answer,
@@ -923,7 +1080,9 @@ impl Run<'_, '_> {
             .journal
             .append(entry, Durability::Written)
             .await?;
-        self.state.requests.record(&engine, prior, parent, None);
+        self.state
+            .requests
+            .record(&seen.engine, seen.prior, seen.parent, None);
         self.ctx.events.send(Event::TurnEnded {
             turn,
             entry: entry.id,
@@ -1130,6 +1289,139 @@ mod tests {
             .map(Ask::after_readable)
             .and_then(|ask| ask.after_unreadable(true));
         assert_eq!(again, Some(Ask::Retry(Retry::Forced)));
+    }
+
+    fn fields() -> RequestFields {
+        RequestFields {
+            model: crate::engine::ModelName::new("m"),
+            max_tokens: None,
+            temperature: None,
+            tool_choice: None,
+            parallel_tool_calls: None,
+            reasoning_effort: None,
+            thinking: None,
+        }
+    }
+
+    /// Every request the loop can be at.
+    const ASKS: [Ask; 5] = [
+        Ask::Fresh,
+        Ask::Retry(Retry::Forced),
+        Ask::Retry(Retry::Noted),
+        Ask::Reasked,
+        Ask::Limit,
+    ];
+
+    #[test]
+    fn an_empty_answer_is_asked_again_after_a_fresh_request_with_room_and_never_otherwise() {
+        // The whole table: request kind x room -> what the run does with an empty answer to it.
+        for room in [Room::Left, Room::Spent] {
+            for ask in ASKS {
+                let want = match (ask, room) {
+                    (Ask::Fresh, Room::Left) => Reask::Asked,
+                    (Ask::Reasked, Room::Left | Room::Spent) => Reask::Twice,
+                    (Ask::Fresh, Room::Spent)
+                    | (Ask::Retry(_) | Ask::Limit, Room::Left | Room::Spent) => Reask::Barred,
+                };
+                assert_eq!(ask.after_empty(room), want, "{ask:?} with {room:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_asking_again_goes_on_and_the_re_ask_is_the_one_state_that_follows_it() {
+        assert_eq!(Ask::after_reask(Reask::Asked), Some(Ask::Reasked));
+        assert_eq!(Ask::after_reask(Reask::Twice), None);
+        assert_eq!(Ask::after_reask(Reask::Barred), None);
+    }
+
+    #[test]
+    fn no_request_kind_loops_on_empty_answers_alone() {
+        // From any request, follow empty answers only: the walk ends (a `None`) within two steps, whichever it starts at.
+        for start in ASKS {
+            let mut ask = start;
+            let mut steps = 0;
+            while let Some(next) = Ask::after_reask(ask.after_empty(Room::Left)) {
+                ask = next;
+                steps += 1;
+                assert!(steps <= 1, "{start:?}: empty answers alone loop");
+            }
+        }
+    }
+
+    #[test]
+    fn a_re_ask_unreadable_answer_ends_the_run_and_a_usable_one_asks_afresh() {
+        assert_eq!(Ask::Reasked.after_unreadable(true), None);
+        assert_eq!(Ask::Reasked.after_unreadable(false), None);
+        assert_eq!(Ask::Reasked.after_readable(), Ask::Fresh);
+        assert_eq!(
+            Ask::Reasked.note(),
+            None,
+            "the re-ask's note is a `note` entry the run wrote, not a user entry"
+        );
+        assert_eq!(
+            Ask::Reasked.fields(fields()),
+            fields(),
+            "no call is required"
+        );
+    }
+
+    #[test]
+    fn the_room_is_what_the_turns_and_the_token_leave() {
+        assert_eq!(Room::after(0, 1, false), Room::Left);
+        assert_eq!(Room::after(1, 2, false), Room::Left);
+        assert_eq!(
+            Room::after(1, 1, false),
+            Room::Spent,
+            "the limit's own turn"
+        );
+        assert_eq!(Room::after(2, 1, false), Room::Spent);
+        assert_eq!(Room::after(0, 5, true), Room::Spent, "a fired token");
+    }
+
+    /// What `answer` leaves the loop to do when it answered a fresh request with room.
+    fn then_of(answer: &Answer) -> Then {
+        Then::of(
+            answer,
+            Asked {
+                ask: Ask::Fresh,
+                room: Room::Left,
+            },
+        )
+    }
+
+    #[test]
+    fn an_answer_leaves_to_do_what_its_calls_its_finish_and_its_text_say() {
+        let nothing = Answer {
+            finish: Some("stop".to_owned()),
+            ..Answer::default()
+        };
+        assert!(matches!(then_of(&nothing), Then::Empty(Reask::Asked)));
+        let text = Answer {
+            text: "Fine.".to_owned(),
+            ..nothing
+        };
+        assert!(matches!(then_of(&text), Then::Stop(Stop::EndTurn)));
+        for finish in [Some("length"), Some("content_filter"), None] {
+            let cut = Answer {
+                finish: finish.map(str::to_owned),
+                ..Answer::default()
+            };
+            assert!(
+                !matches!(then_of(&cut), Then::Empty(_)),
+                "finish {finish:?}: only a `stop` with nothing is the empty case"
+            );
+        }
+        assert!(
+            matches!(
+                then_of(&Answer {
+                    finish: Some("length".to_owned()),
+                    ..Answer::default()
+                }),
+                Then::Stop(Stop::Length)
+            ),
+            "a length finish is the length stop, empty as it is"
+        );
     }
 
     #[test]

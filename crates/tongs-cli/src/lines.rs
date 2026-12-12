@@ -15,7 +15,9 @@
 //!   short. A malformed stream is `error:malformed`, a first token that did not come `error:first_token_timeout`, an
 //!   error event with no `type` `error:unknown`. A turn whose tool call the engine could not read is
 //!   `refused:<type>` (`refused:unknown` with no `type`): the run sends the request once more, so the next line is
-//!   that retry's.
+//!   that retry's. A turn the model ended by itself (`stop`) with no text and no call is `empty:asked` (the run asks
+//!   once more, so the next line is that re-ask's), `empty:twice` (the re-ask's answer was empty too: the run ends) or
+//!   `empty:barred` (the run ends without asking: the turn's one extra request was spent, or none was left).
 
 use tongs_core::entry::Ended;
 use tongs_core::events::TurnEnd;
@@ -46,6 +48,7 @@ pub(crate) fn end(end: &TurnEnd) -> String {
         TurnEnd::Refused { error } => {
             format!("refused:{}", error.kind.as_deref().unwrap_or("unknown"))
         }
+        TurnEnd::Empty { reask } => format!("empty:{}", reask.as_str()),
     }
 }
 

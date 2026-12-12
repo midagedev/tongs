@@ -542,6 +542,10 @@ fn run_failures() -> Vec<(Failure, Exit)> {
             Exit::Incomplete,
         ),
         (
+            play(PlayError::Incomplete(Incomplete::EmptyTwice)),
+            Exit::Incomplete,
+        ),
+        (
             play(PlayError::Incomplete(Incomplete::NoAnswer)),
             Exit::Internal,
         ),
@@ -1228,6 +1232,11 @@ fn an_answer_that_is_not_whole_says_what_ended_it_and_where_what_arrived_is() {
     );
     let text = play(PlayError::Incomplete(Incomplete::Empty)).to_string();
     assert!(text.contains("no text"), "{text}");
+    let text = play(PlayError::Incomplete(Incomplete::EmptyTwice)).to_string();
+    assert!(
+        text.contains("no text") && text.contains("twice") && text.contains("asked it once more"),
+        "{text}"
+    );
 }
 
 /// `no_session_to_continue` with the counts, as a person reads it.

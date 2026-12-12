@@ -1634,6 +1634,120 @@ async fn an_allow_rule_of_the_config_file_lets_the_exact_command_run_under_ask()
     Ok(())
 }
 
+// ---- an answer that held nothing ----------------------------------------------------------------------------------
+
+/// The answer the defect was measured on: the model reasoned, then stopped with no text and no call.
+fn nothing() -> Reply {
+    Reply::Answer(Answer::text("").with_reasoning("a long plan, and no answer"))
+}
+
+#[tokio::test]
+async fn an_empty_answer_is_asked_again_once_said_in_one_line_and_the_run_ends_ok() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        nothing(),
+        call("c1", "read", &json!({"path": "a.txt"})),
+        Reply::text("alpha."),
+    ])
+    .await?;
+    let ran = rig.run(&server.url(), &[], "read a.txt").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(chats(&server).len(), 3, "each attempt is a request");
+    let said: Vec<&str> = ran
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("empty_answer: "))
+        .collect();
+    assert_eq!(
+        said,
+        ["empty_answer: the model answered with no text and no call — tongs asks it once more"],
+        "one line says it happened: {}",
+        ran.stderr
+    );
+    let second: Value = serde_json::from_str(&chats(&server)[1].body)?;
+    let messages = second["messages"].as_array().ok_or("no messages")?;
+    let last = messages.last().ok_or("no messages")?;
+    assert!(
+        last["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("your last answer held neither text nor a tool call"))
+            && !chats(&server)[1].body.contains("a long plan"),
+        "the re-ask carries the note and nothing of the empty answer: {last}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn json_says_an_empty_answer_in_its_turn_end_and_its_note_and_counts_each_attempt() -> Res<()>
+{
+    let rig = Rig::new()?;
+    let server = fake(vec![nothing(), Reply::text("alpha.")]).await?;
+    let ran = rig.run(&server.url(), &["--json"], "say it").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(ran.stderr, "", "--json leaves stderr empty on a clean run");
+    let lines = objects(&ran.stdout)?;
+    let ends: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["event"] == "turn_ended")
+        .map(|line| &line["end"])
+        .collect();
+    assert_eq!(ends, [&json!("empty:asked"), &json!("stop")]);
+    let noted = lines
+        .iter()
+        .find(|line| line["event"] == "noted" && line["note"] == "empty")
+        .ok_or("no noted event of the empty kind")?;
+    assert!(
+        noted["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("neither text nor a tool call")),
+        "{noted}"
+    );
+    let first_turn = position(&lines, "turn_ended", 0)?;
+    let at_note = lines
+        .iter()
+        .position(|line| line["event"] == "noted" && line["note"] == "empty")
+        .ok_or("no note")?;
+    let second_turn = position(&lines, "turn_started", first_turn)?;
+    assert!(
+        first_turn < at_note && at_note < second_turn,
+        "the attempt ends, the note says what is asked, the second request begins: {:?}",
+        kinds(&lines)
+    );
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(result["stop"], "end_turn");
+    assert_eq!(result["turns"], 2, "each attempt is a turn of the run");
+    assert_eq!(result["text"], "alpha.");
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_empty_answers_in_a_turn_are_exit_79_and_the_refusal_says_it_was_asked_twice() -> Res<()>
+{
+    let rig = Rig::new()?;
+    let server = fake(vec![nothing(), nothing(), Reply::text("never asked")]).await?;
+    let ran = rig.run(&server.url(), &["--json"], "say it").await?;
+    assert_eq!(ran.code, Some(INCOMPLETE), "stderr: {}", ran.stderr);
+    assert_eq!(chats(&server).len(), 2, "asked once more and no more");
+    assert!(
+        ran.stderr.contains("incomplete_answer: ")
+            && ran.stderr.contains("no text twice")
+            && ran.stderr.contains(" — "),
+        "the named refusal on stderr says it was asked twice: {}",
+        ran.stderr
+    );
+    let lines = objects(&ran.stdout)?;
+    let ends: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["event"] == "turn_ended")
+        .map(|line| &line["end"])
+        .collect();
+    assert_eq!(ends, [&json!("empty:asked"), &json!("empty:twice")]);
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(result["exit"], "incomplete");
+    assert_eq!(result["turns"], 2);
+    Ok(())
+}
+
 // ---- the bounds ---------------------------------------------------------------------------------------------
 
 #[tokio::test]
