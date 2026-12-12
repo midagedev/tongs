@@ -7,22 +7,25 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser
 
-  /help          list these commands
-  /sessions      the saved sessions of this folder; Enter opens one (Ctrl-O)
-  /tree          the conversation's tree; Enter goes to a node (Ctrl-T)
-  /new           a new session in this folder, here; this one stays saved
-  /edit          write the message in your editor (Ctrl-G)
-  /compact       summarize the conversation so far to free context
-  /model [NAME]  the model and engine in use; a name switches to another engine
-                 of the config
-  /mode [NAME]   how much the chat may do without asking: ask, edits, plan or
-                 all (Shift-Tab cycles)
-  /mcp           the MCP servers of the config file and how each started
-  /memory        the notes earlier sessions saved, and the files they are in
-  /stats         last run and session speed: tokens a second, prompt processing,
-                 first token
-  /quit          leave the chat (Ctrl-D)
-  //WORD         send /WORD as a message, not as a command
+  /help           list these commands
+  /sessions       the saved sessions of this folder; Enter opens one (Ctrl-O)
+  /tree           the conversation's tree; Enter goes to a node (Ctrl-T)
+  /new            a new session in this folder, here; this one stays saved
+  /edit           write the message in your editor (Ctrl-G)
+  /compact        summarize the conversation so far to free context
+  /model [NAME]   the model and engine in use; a name switches to another engine
+                  of the config
+  /mode [NAME]    how much the chat may do without asking: ask, edits, plan or
+                  all (Shift-Tab cycles)
+  /mcp            the MCP servers of the config file and how each started
+  /memory         the notes earlier sessions saved, and the files they are in
+  /stats          last run and session speed: tokens a second, prompt
+                  processing, first token
+  /config         the settings in force, each with where it came from
+  /set KEY VALUE  change what is shown, for this chat only (a bare /set names
+                  the keys); the config file is not written
+  /quit           leave the chat (Ctrl-D)
+  //WORD          send /WORD as a message, not as a command
 
 ────────────────────────────────────────────────────────────────────────────────
 ›
@@ -34,25 +37,25 @@ cursor (2, 22)
 TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
- 0: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
- 1: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
- 2: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
- 4: [17..36) ash
- 5: [17..76) ash
- 6: [17..71) ash
- 7: [17..73) ash
- 8: [17..58) ash
- 9: [17..66) ash
-10: [17..79) ash
-11: [17..30) ash
-12: [17..77) ash
-13: [17..39) ash
-14: [17..72) ash
-15: [17..76) ash
-16: [17..80) ash
-17: [17..28) ash
-18: [17..40) ash
-19: [17..58) ash
+ 1: [18..37) ash
+ 2: [18..77) ash
+ 3: [18..72) ash
+ 4: [18..74) ash
+ 5: [18..59) ash
+ 6: [18..67) ash
+ 7: [18..80) ash
+ 8: [18..31) ash
+ 9: [18..78) ash
+10: [18..40) ash
+11: [18..73) ash
+12: [18..77) ash
+13: [18..69) ash
+14: [18..41) ash
+15: [18..69) ash
+16: [18..77) ash
+17: [18..59) ash
+18: [18..41) ash
+19: [18..59) ash
 21: [0..80) faint
 22: [0..2) accent+bold
 23: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [45..59) ash [59..62) faint [65..66) faint [66..80) ash
@@ -61,25 +64,25 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
- 0: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
- 1: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
- 2: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
- 4: [17..36) ash
- 5: [17..76) ash
- 6: [17..71) ash
- 7: [17..73) ash
- 8: [17..58) ash
- 9: [17..66) ash
-10: [17..79) ash
-11: [17..30) ash
-12: [17..77) ash
-13: [17..39) ash
-14: [17..72) ash
-15: [17..76) ash
-16: [17..80) ash
-17: [17..28) ash
-18: [17..40) ash
-19: [17..58) ash
+ 1: [18..37) ash
+ 2: [18..77) ash
+ 3: [18..72) ash
+ 4: [18..74) ash
+ 5: [18..59) ash
+ 6: [18..67) ash
+ 7: [18..80) ash
+ 8: [18..31) ash
+ 9: [18..78) ash
+10: [18..40) ash
+11: [18..73) ash
+12: [18..77) ash
+13: [18..69) ash
+14: [18..41) ash
+15: [18..69) ash
+16: [18..77) ash
+17: [18..59) ash
+18: [18..41) ash
+19: [18..59) ash
 21: [0..80) faint
 22: [0..2) accent+bold
 23: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [45..59) ash [59..62) faint [65..66) faint [66..80) ash

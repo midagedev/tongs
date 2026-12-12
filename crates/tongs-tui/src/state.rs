@@ -40,6 +40,7 @@ use crate::permission::{ModeShown, SandboxShown, cycles_mode};
 use crate::sessions::SessionsModel;
 use crate::settle::{Settle, Settling};
 use crate::shell::shell_rows;
+use crate::show::{Row, Show, ShowKey};
 use crate::slash;
 use crate::slash::rows::{engine_rows, mcp_rows, memory_rows, stats_rows};
 use crate::speed::{Figures, StatsCard};
@@ -198,6 +199,8 @@ pub struct State {
     pub(crate) motion: Motion,
     /// How the terminal reports keys, which decides the words for the key that adds a line.
     pub(crate) keys: Keys,
+    /// What the person chose to see ([`UiEvent::ShowIs`]); everything until told otherwise.
+    pub(crate) show: Show,
     pub(crate) now: Mono,
     /// Whether the person sees the window, and whether a card has called them since they looked away
     /// ([`Window`]): what the clock's pace and the notices read.
@@ -263,6 +266,7 @@ impl State {
             palette: Palette::new(config.theme, config.depth),
             motion: config.motion,
             keys: config.keys,
+            show: Show::default(),
             now: Mono(0),
             window: Window::Seen,
             lent: Lent::Held,
@@ -922,7 +926,7 @@ impl State {
         self.last = Last::Spaced;
         // One meter per run, after the answer: the last request's counts, and how many requests there were.
         match (usage, read) {
-            (Some(reuse), read) => {
+            (Some(reuse), read) if self.show.draws_meter(reuse.verdict.as_ref()) => {
                 self.last_usage = Some(reuse.clone());
                 self.settle(Settling::Meter {
                     reused: reuse.reused,
@@ -932,14 +936,23 @@ impl State {
                     read,
                 });
             }
-            (None, Some(read)) => {
-                // No meter (the last request came without counts): the move's row stands alone, spaced as a meter.
-                let row = move_read_row(read, self.cols, self.palette);
-                self.push_lines([Line::new(), row, Line::new()]);
-            }
-            (None, None) => {
-                if self.ends_with_text() {
-                    self.push_lines([Line::new()]);
+            (kept, read) => {
+                // No meter is drawn: the last request came without counts, or the person hides it (a verdict of `missed`
+                // is drawn whatever they chose). Its counts still go to the hint row.
+                if let Some(reuse) = kept {
+                    self.last_usage = Some(reuse);
+                }
+                match read {
+                    // The move's row stands alone, spaced as a meter.
+                    Some(read) => {
+                        let row = move_read_row(read, self.cols, self.palette);
+                        self.push_lines([Line::new(), row, Line::new()]);
+                    }
+                    None => {
+                        if self.ends_with_text() {
+                            self.push_lines([Line::new()]);
+                        }
+                    }
                 }
             }
         }
@@ -1005,7 +1018,7 @@ impl State {
                 run.requests += 1;
                 run.usage = reuse;
             }
-            (Mode::Idle { .. }, Some(reuse)) => {
+            (Mode::Idle { .. }, Some(reuse)) if self.show.draws_meter(reuse.verdict.as_ref()) => {
                 let verdict = reuse.verdict.as_ref();
                 let mut lines = meter_rows(
                     reuse.reused,
@@ -1019,6 +1032,8 @@ impl State {
                 self.last_usage = Some(reuse);
                 self.push_spaced(lines);
             }
+            // The meter is hidden: its counts still go to the hint row.
+            (Mode::Idle { .. }, Some(reuse)) => self.last_usage = Some(reuse),
             (Mode::Idle { .. }, None) => {}
         }
     }
@@ -1116,6 +1131,9 @@ impl State {
 
     /// A note tongs wrote for the model: one dim row, below whatever streamed before it, as a card is.
     fn noted(&mut self, text: &str) {
+        if self.show.row(ShowKey::Notes) == Row::Hidden {
+            return;
+        }
         self.card_follows();
         let row = note_row(text, self.cols, self.palette);
         self.push_lines([row]);
@@ -1137,6 +1155,12 @@ impl State {
     /// The speed of the requests, as `/stats` lists it: drawn beside whatever runs.
     fn stats_listed(&mut self, card: &StatsCard) {
         let rows = stats_rows(card, self.cols, self.palette);
+        self.put_notice(rows);
+    }
+
+    /// The settings in force, as `/config` lists them: drawn beside whatever runs.
+    fn config_listed(&mut self, text: &str) {
+        let rows = memory_rows(text, self.cols, self.palette);
         self.put_notice(rows);
     }
 
@@ -1175,8 +1199,10 @@ impl State {
     fn open(&mut self, model: &str, engine: &str, folder: &str, held: Held) {
         self.commit_settle();
         let rows = match opening_form(self.cols) {
-            Opening::Drawing => splash(model, engine, folder, held, self.cols, self.palette),
-            Opening::Header => vec![
+            Opening::Drawing if self.show.row(ShowKey::Splash) == Row::Shown => {
+                splash(model, engine, folder, held, self.cols, self.palette)
+            }
+            Opening::Drawing | Opening::Header => vec![
                 header(model, engine, folder, self.cols, self.palette),
                 Line::new(),
             ],
@@ -1214,6 +1240,15 @@ impl State {
         }
     }
 
+    /// The model's reasoning arrived. Hidden by the person's choice, the model's output has begun all the same: the turn's
+    /// stage moves, and no row opens.
+    fn reasoned(&mut self, text: &str) {
+        match self.show.row(ShowKey::Thinking) {
+            Row::Shown => self.step(|mode, now| mode.thought(text, now)),
+            Row::Hidden => self.step(Mode::thought_unseen),
+        }
+    }
+
     fn on_event(&mut self, event: UiEvent) -> Vec<Effect> {
         match event {
             UiEvent::Opened {
@@ -1224,6 +1259,9 @@ impl State {
             } => self.session_opened(&model, &engine, &folder, held),
             UiEvent::McpListed { listing } => self.mcp_listed(&listing),
             UiEvent::StatsListed { card } => self.stats_listed(&card),
+            UiEvent::ConfigListed { text } | UiEvent::SetDone { text } => self.config_listed(&text),
+            UiEvent::ShowIs { show } => self.show = show,
+            UiEvent::SetRefused { reason, next_step } => self.say_refusal(&(reason, next_step)),
             UiEvent::MemoryListed { text } => self.memory_listed(&text),
             UiEvent::FilesListed { listing } => self.files_listed(listing),
             UiEvent::FilesFailed { reason } => self.files_arrived(Arrival::failed(&reason)),
@@ -1232,8 +1270,7 @@ impl State {
             UiEvent::HistoryFailed => self.earlier = self.earlier.failed(),
             // A host note and a refused mode switch are drawn alike: a row of the refusal grammar beside whatever runs.
             UiEvent::Note { reason, next_step } | UiEvent::ModeRefused { reason, next_step } => {
-                let rows = refusal_rows(&reason, &next_step, self.cols, self.palette);
-                self.put_notice(rows);
+                self.say_refusal(&(reason, next_step));
             }
             UiEvent::Info { text } => self.informed(&text),
             UiEvent::SessionsListed { sessions, left_out } => {
@@ -1244,7 +1281,7 @@ impl State {
             UiEvent::TurnStarted => self.step(Mode::begin),
             UiEvent::TurnRestored => self.step(Mode::restore),
             UiEvent::TextDelta { text } => self.text(&text),
-            UiEvent::ReasoningDelta { text } => self.step(|mode, now| mode.thought(&text, now)),
+            UiEvent::ReasoningDelta { text } => self.reasoned(&text),
             UiEvent::ToolStarted { id, name, command } => self.tool_started(id, name, command),
             UiEvent::ToolFinished {
                 id,
@@ -5090,5 +5127,6 @@ mod tests {
     mod mention;
     mod modes;
     mod sandbox;
+    mod show;
     mod stats;
 }

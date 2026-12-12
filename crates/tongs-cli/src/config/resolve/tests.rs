@@ -4,7 +4,9 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use super::{Address, Chosen, Flags, Origin, Pick, Resolved, Setting, Var, resolve};
+use super::{
+    Address, Chosen, Flags, Given, Origin, Origins, Pick, Resolved, Setting, Var, resolve,
+};
 use crate::config::Error;
 use crate::config::file::{File, Name};
 use crate::config::load::Loaded;
@@ -723,11 +725,16 @@ fn without_a_file_the_flags_and_the_variable_are_all_there_is() {
         &env(&[]),
     )
     .unwrap_or_else(|error| panic!("{error}"));
+    // RE-PIN(2026-12-12): `Resolved` gains `origins`, which records the command line as the source of the model: the
+    // flag's value and every other field are what they were.
+    let mut origins = Origins::default();
+    origins.set("model", Origin::Flag);
     assert_eq!(
         got,
         Resolved {
             endpoint: Some(setting("http://h:1", Origin::Flag)),
             model: Some("m".to_owned()),
+            origins,
             ..Resolved::default()
         }
     );
@@ -1060,4 +1067,103 @@ fn memory_is_the_files_word_on_when_it_says_nothing_and_the_flag_only_turns_it_o
         "--no-memory turns it off for the command whatever the file says"
     );
     assert_eq!(memory("{}", &off), Memory::Off);
+}
+
+// 2026-12-12: `max_turns` and `timeout` resolve flag over file, and every setting that has no field of its own records
+// where it came from.
+#[test]
+fn the_bounds_of_a_run_come_from_the_flag_then_the_file_and_say_which() {
+    use std::num::{NonZeroU32, NonZeroU64};
+    let text =
+        r#"{"max_turns": 40, "timeout": 900, "memory": "off", "notify": "osc9", "history": "off"}"#;
+    let from_file = resolve(&loaded(text), &Flags::default(), &env(&[]))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let located = |key: &str| Origin::file(Path::new(PATH), key.to_owned());
+    assert_eq!(
+        from_file.max_turns.as_ref().map(|given| given.value.get()),
+        Some(40)
+    );
+    assert_eq!(
+        from_file
+            .max_turns
+            .as_ref()
+            .map(|given| given.origin.clone()),
+        Some(located("max_turns"))
+    );
+    assert_eq!(
+        from_file.timeout.as_ref().map(|given| given.value.get()),
+        Some(900)
+    );
+    assert_eq!(from_file.origins.of("memory"), Some(&located("memory")));
+    assert_eq!(from_file.origins.of("notify"), Some(&located("notify")));
+    assert_eq!(from_file.origins.of("history"), Some(&located("history")));
+
+    let flagged = Flags {
+        max_turns: NonZeroU32::new(3),
+        timeout: NonZeroU64::new(5),
+        no_memory: true,
+        ..Flags::default()
+    };
+    let by_flag =
+        resolve(&loaded(text), &flagged, &env(&[])).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        by_flag.max_turns,
+        Some(Given {
+            value: NonZeroU32::new(3).unwrap(),
+            origin: Origin::Flag
+        }),
+        "the flag wins over the file"
+    );
+    assert_eq!(
+        by_flag.timeout.as_ref().map(|given| given.value.get()),
+        Some(5)
+    );
+    assert_eq!(
+        by_flag.timeout.as_ref().map(|given| given.origin.clone()),
+        Some(Origin::Flag)
+    );
+    assert_eq!(
+        by_flag.origins.of("memory"),
+        Some(&Origin::Flag),
+        "--no-memory is the source, over the file's word"
+    );
+
+    let nothing = resolve(&loaded("{}"), &Flags::default(), &env(&[]))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!((nothing.max_turns, nothing.timeout), (None, None));
+    assert_eq!(
+        nothing.origins,
+        Origins::default(),
+        "nothing set: nothing recorded"
+    );
+}
+
+#[test]
+fn the_choices_of_show_come_from_the_file_alone_and_a_key_the_file_leaves_out_keeps_its_default() {
+    use tongs_tui::{Show, ShowKey};
+    let text = r#"{"show": {"speed": "off", "meter": false}}"#;
+    let got = resolve(&loaded(text), &Flags::default(), &env(&[]))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        got.show,
+        Show::default()
+            .set(ShowKey::Speed, "off")
+            .and_then(|show| show.set(ShowKey::Meter, "false"))
+            .unwrap()
+    );
+    assert_eq!(
+        got.origins.of("show.speed"),
+        Some(&Origin::file(Path::new(PATH), "show.speed".to_owned()))
+    );
+    assert_eq!(
+        got.origins.of("show.thinking"),
+        None,
+        "a key the file does not make has no source"
+    );
+    assert_eq!(
+        resolve(&loaded("{}"), &Flags::default(), &env(&[]))
+            .unwrap_or_else(|error| panic!("{error}"))
+            .show,
+        Show::default()
+    );
 }

@@ -778,3 +778,144 @@ fn the_help_of_the_keys_tongs_run_prompt_reads_says_so_and_none_says_a_run_has_n
         }
     }
 }
+
+// 2026-12-12: the keys `max_turns`, `timeout` and `show`.
+#[test]
+fn the_bounds_of_a_run_and_the_choices_of_show_read_into_typed_values() {
+    use tongs_tui::ShowKey;
+    let file = parse(
+        r#"{"max_turns": 40, "timeout": 900,
+            "show": {"speed": ["decode", "first_token"], "meter": false, "thinking": false, "notes": false, "splash": false}}"#,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(file.max_turns.map(std::num::NonZeroU32::get), Some(40));
+    assert_eq!(file.timeout.map(std::num::NonZeroU64::get), Some(900));
+    assert_eq!(
+        file.show,
+        vec![
+            (ShowKey::Speed, "decode,first_token".to_owned()),
+            (ShowKey::Meter, "false".to_owned()),
+            (ShowKey::Thinking, "false".to_owned()),
+            (ShowKey::Notes, "false".to_owned()),
+            (ShowKey::Splash, "false".to_owned()),
+        ],
+        "each choice with the words it was written as, in the order the keys are listed"
+    );
+    let nothing = parse("{}").unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        (nothing.max_turns, nothing.timeout, nothing.show.len()),
+        (None, None, 0)
+    );
+    let word = parse(r#"{"show": {"speed": "off"}}"#).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(word.show, vec![(ShowKey::Speed, "off".to_owned())]);
+}
+
+#[test]
+fn a_show_key_or_value_that_is_none_of_the_table_s_is_refused_by_its_path_with_what_is_allowed() {
+    use tongs_tui::ShowKey;
+    for (text, key) in [
+        (r#"{"show": {"colour": true}}"#, "show.colour"),
+        (r#"{"show": {"motion": true}}"#, "show.motion"),
+    ] {
+        let Error::UnknownKey {
+            key: said, shape, ..
+        } = refused(text)
+        else {
+            panic!("{text}: not an unknown key");
+        };
+        assert_eq!(said, key);
+        assert_eq!(
+            shape.names(),
+            ShowKey::ALL.map(ShowKey::word),
+            "the refusal lists the keys the table has"
+        );
+    }
+    for (text, key, why) in [
+        (
+            r#"{"show": {"speed": ["fast"]}}"#,
+            "show.speed",
+            "decode, prompt and first_token",
+        ),
+        (r#"{"show": {"speed": []}}"#, "show.speed", "empty list"),
+        (
+            r#"{"show": {"speed": "decode"}}"#,
+            "show.speed",
+            "neither all nor off",
+        ),
+        (
+            r#"{"show": {"speed": "decode,prompt"}}"#,
+            "show.speed",
+            "an array",
+        ),
+        (
+            r#"{"show": {"speed": ["decode", "decode"]}}"#,
+            "show.speed",
+            "decode, prompt and first_token",
+        ),
+        (
+            r#"{"show": {"speed": ["pp"]}}"#,
+            "show.speed",
+            "decode, prompt and first_token",
+        ),
+    ] {
+        let Error::BadValue {
+            key: said,
+            why: reason,
+            ..
+        } = refused(text)
+        else {
+            panic!("{text}: not a bad value");
+        };
+        assert_eq!(said, key, "{text}");
+        assert!(reason.contains(why), "{text}: {reason}");
+    }
+    for (text, key, wanted) in [
+        (
+            r#"{"show": {"meter": "off"}}"#,
+            "show.meter",
+            "true or false",
+        ),
+        (
+            r#"{"show": {"speed": 3}}"#,
+            "show.speed",
+            "a string or an array of strings",
+        ),
+        (r#"{"show": 3}"#, "show", "an object"),
+        (r#"{"max_turns": "ten"}"#, "max_turns", "a whole number"),
+    ] {
+        let Error::WrongType {
+            key: said,
+            wanted: want,
+            ..
+        } = refused(text)
+        else {
+            panic!("{text}: not a wrong type");
+        };
+        assert_eq!((said.as_str(), want), (key, wanted), "{text}");
+    }
+    for text in [
+        r#"{"max_turns": 0}"#,
+        r#"{"max_turns": -1}"#,
+        r#"{"max_turns": 1.5}"#,
+        r#"{"timeout": 0}"#,
+        r#"{"timeout": 4294967296000}"#,
+    ] {
+        let result = parse(text);
+        if text.contains("4294967296000") {
+            // A number beyond 32 bits is a fine timeout in seconds and a refused turn count.
+            assert!(result.is_ok(), "{text}: {result:?}");
+            continue;
+        }
+        assert!(
+            matches!(
+                result,
+                Err(Error::BadValue { .. } | Error::WrongType { .. })
+            ),
+            "{text}: {result:?}"
+        );
+    }
+    assert!(matches!(
+        refused(r#"{"max_turns": 4294967296}"#),
+        Error::BadValue { .. }
+    ));
+}

@@ -18,21 +18,28 @@ use std::path::Path;
 
 use tongs_core::tools::{Kept, Probe, Protected, Rules, SandboxState, Sense};
 use tongs_core::workfolder::WorkFolder;
+use tongs_tui::ShowKey;
 
+use super::edit::{self, Op};
+use super::error::{EditRefused, Error};
+use super::file::File;
+use super::keys::{Listed, listed};
 use super::load::{self, Loaded};
-use super::resolve::{Flags, Origin, Pick, Resolved, resolve};
+use super::path::{self, Named, Place};
+use super::resolve::{Flags, Origin, Pick, Resolved, resolve, show_key};
 use crate::app::project::{Presence, Project};
 use crate::app::{Env, Here};
-use crate::args::{ConfigArgs, ProjectFile};
+use crate::args::{ConfigArgs, ConfigEdit, ProjectFile};
+use crate::chat;
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
 use crate::printed::inert;
 use crate::state_dir::{self, Os};
 use crate::system::{self, Base, Listing, Parts};
 
-/// The lines of `tongs config`, in order, with what each says; `mcp.NAME.…` repeats for each server. The table also
-/// writes `--help`, and a test holds it to what [`report`] writes.
-pub(crate) const LINES: &[(&str, &str)] = &[
+/// The lines of `tongs config` before those of `show`, in order, with what each says; `mcp.NAME.…` repeats for each
+/// server. [`lines`] is the whole table.
+const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
     ("config_path", "where the config file is, or would be"),
     (
         "config_file",
@@ -53,6 +60,10 @@ pub(crate) const LINES: &[(&str, &str)] = &[
         "only when $TONGS_ENDPOINT is set and not used because --engine names an engine: `ignored (an engine is named)`",
     ),
     ("model", "the model to ask for"),
+    (
+        "model_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
     ("reuse", "the reuse fact"),
     ("exclusive", "true or false"),
     (
@@ -68,16 +79,32 @@ pub(crate) const LINES: &[(&str, &str)] = &[
         "the chosen engine's context window in tokens, for tongs chat (the file's `context`); - when it names none",
     ),
     (
+        "context_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
+    (
         "compact_at",
         "the percent of that window at which tongs chat compacts on its own between turns, or off (the file's `compact_at`; 75 when it says nothing); it compacts on its own only with a `context`",
+    ),
+    (
+        "compact_at_source",
+        "flag, or the key of the file it came from; - when nothing set it",
     ),
     (
         "reasoning",
         "send or drop: whether a new session on the chosen engine sends a model's reasoning back with its answer (the file's `reasoning`; send when it says nothing)",
     ),
     (
+        "reasoning_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
+    (
         "vision",
         "true or false: whether the chosen engine takes images (the file's `vision`); - when it says nothing, and the session then believes what the server declares at /props, and with none sends no image",
+    ),
+    (
+        "vision_source",
+        "flag, or the key of the file it came from; - when nothing set it",
     ),
     (
         "system",
@@ -88,6 +115,10 @@ pub(crate) const LINES: &[(&str, &str)] = &[
         "the key of the file the setting came from; - when nothing set it and the built-in default text is in force",
     ),
     ("theme", "dark or light, for tongs chat"),
+    (
+        "theme_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
     ("reduced_motion", "true or false, for tongs chat"),
     (
         "reduced_motion_source",
@@ -98,12 +129,24 @@ pub(crate) const LINES: &[(&str, &str)] = &[
         "bell, osc9 or off, for tongs chat: how it calls you back to a window you left (the file's notify; bell when it says nothing)",
     ),
     (
+        "notify_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
+    (
         "history",
         "on or off, for tongs chat: whether the prompts you send are kept in the project's history file (the file's history; on when it says nothing)",
     ),
     (
+        "history_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
+    (
         "memory",
         "on or off, for tongs chat and tongs run PROMPT: whether a new session is told the notes earlier sessions saved and lists the remember and forget tools (the file's memory; on when it says nothing)",
+    ),
+    (
+        "memory_source",
+        "flag, or the key of the file it came from; - when nothing set it",
     ),
     (
         "sandbox",
@@ -121,6 +164,26 @@ pub(crate) const LINES: &[(&str, &str)] = &[
         "sandbox_machine",
         "what this machine can enforce for the sandbox: the engine, or unavailable and the named reason in full",
     ),
+    (
+        "max_turns",
+        "the most model turns `tongs run PROMPT` takes (--max-turns, else the file's `max_turns`, else the harness's own limit); the chat has no such bound",
+    ),
+    (
+        "max_turns_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
+    (
+        "timeout",
+        "the seconds `tongs run PROMPT` is bounded to (--timeout, else the file's `timeout`); - for no bound",
+    ),
+    (
+        "timeout_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
+];
+
+/// The lines of `tongs config` after those of `show`.
+const LINES_AFTER_SHOW: &[(&str, &str)] = &[
     ("allow_rules", "how many allow rules `permissions` lists"),
     ("deny_rules", "how many deny rules `permissions` lists"),
     (
@@ -147,6 +210,34 @@ pub(crate) const LINES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The lines of `tongs config`, in order, with what each says. A choice of `show` has two, its value and its source,
+/// written from [`ShowKey::ALL`]. The table also writes `--help`, and a test holds it to what [`report`] writes.
+pub(crate) fn lines() -> Vec<(String, String)> {
+    let owned = |(key, about): &(&str, &str)| ((*key).to_owned(), (*about).to_owned());
+    let shown = ShowKey::ALL.into_iter().flat_map(|choice| {
+        let path = show_key(choice);
+        [
+            (
+                path.to_owned(),
+                format!(
+                    "what the chat and `tongs run PROMPT` show of it (the file's `{path}`; the default shows it); \
+                     `docs/config.md` lists the values"
+                ),
+            ),
+            (
+                format!("{path}_source"),
+                "the key of the file it came from; - when nothing set it".to_owned(),
+            ),
+        ]
+    });
+    LINES_BEFORE_SHOW
+        .iter()
+        .map(owned)
+        .chain(shown)
+        .chain(LINES_AFTER_SHOW.iter().map(owned))
+        .collect()
+}
+
 /// Runs `tongs config`.
 ///
 /// # Errors
@@ -164,6 +255,9 @@ pub(crate) fn show(
 ) -> Result<Exit, Failure> {
     if args.system {
         return show_system(args, env, here, os, out, err);
+    }
+    if let Some(edit) = &args.edit {
+        return edited(edit, args, env, os, out, err);
     }
     let text = if args.init {
         let place = load::init(os, args.config.as_deref(), env).map_err(Failure::ConfigFile)?;
@@ -189,6 +283,110 @@ pub(crate) fn show(
     };
     out.write_all(text.as_bytes()).map_err(Failure::Output)?;
     Ok(Exit::Ok)
+}
+
+/// `tongs config get|set|unset`: one key read, written or removed. `get` prints the value in force alone on `out` and what
+/// set it on `err`; `set` and `unset` change the config file by a splice (`edit`), and say what they did on `out`.
+fn edited(
+    edit: &ConfigEdit,
+    args: &ConfigArgs,
+    env: Env<'_>,
+    os: Os,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<Exit, Failure> {
+    let refused = Failure::ConfigFile;
+    match edit {
+        ConfigEdit::Get { key } => {
+            let path = edit::settable_path(key).map_err(refused)?;
+            let loaded = load::load(os, args.config.as_deref(), env).map_err(refused)?;
+            let resolved = resolve(&loaded, &Flags::default(), env).map_err(refused)?;
+            let (value, source) = if path == "default" {
+                let named = loaded
+                    .found()
+                    .and_then(|(place, file)| file.default.as_ref().map(|name| (place, name)));
+                (
+                    named.map_or("-", |(_, name)| name.as_str()).to_owned(),
+                    named.map(|_| "default".to_owned()),
+                )
+            } else {
+                let row = listed(&resolved).into_iter().find(|row| row.key == path);
+                (
+                    row.as_ref()
+                        .map_or_else(|| "-".to_owned(), |row| row.value.clone()),
+                    row.and_then(|row| row.source),
+                )
+            };
+            writeln!(out, "{}", inert(&value)).map_err(Failure::Output)?;
+            let said = match (source.as_deref(), loaded.found()) {
+                (None, _) => "not set: the default holds".to_owned(),
+                (Some(variable), _) if variable.starts_with('$') => format!("set by {variable}"),
+                (Some(_), Some((place, _))) => format!("set in {}", place.path.display()),
+                (Some(key), None) => format!("set by {key}"),
+            };
+            writeln!(err, "{path}: {said}").map_err(Failure::Output)?;
+            Ok(Exit::Ok)
+        }
+        ConfigEdit::Set { key, value } => {
+            let path = edit::settable_path(key).map_err(refused)?;
+            let literal = edit::literal(&path, value).map_err(refused)?;
+            let place = path::resolve(os, args.config.as_deref(), env)
+                .map_err(|error| refused(Error::NoPlace(error)))?;
+            let existing = edit::read_text(&place).map_err(refused)?;
+            let text = edit::changed(
+                existing.as_deref(),
+                &path,
+                &Op::Set(literal.clone()),
+                &place.path,
+                key,
+            )
+            .map_err(refused)?;
+            resolves(&text, &place.path, key)?;
+            edit::write_atomic(&place, &text).map_err(refused)?;
+            writeln!(out, "{path} {literal} written to {}", place.path.display())
+                .map_err(Failure::Output)?;
+            Ok(Exit::Ok)
+        }
+        ConfigEdit::Unset { key } => {
+            let path = edit::settable_path(key).map_err(refused)?;
+            let place = path::resolve(os, args.config.as_deref(), env)
+                .map_err(|error| refused(Error::NoPlace(error)))?;
+            let existing = edit::read_text(&place).map_err(refused)?;
+            let text = edit::changed(existing.as_deref(), &path, &Op::Unset, &place.path, key)
+                .map_err(refused)?;
+            edit::write_atomic(&place, &text).map_err(refused)?;
+            writeln!(out, "{path} removed from {}", place.path.display())
+                .map_err(Failure::Output)?;
+            Ok(Exit::Ok)
+        }
+    }
+}
+
+/// Whether the settings the file `text` would be (at `path`) resolve and pass the checks a command makes of them when it
+/// uses them: the sandbox word and the theme. The file's shape is already checked; these are its values. No environment
+/// variable takes part, so a fault of the environment is not the change's.
+fn resolves(text: &str, path: &Path, key: &str) -> Result<(), Failure> {
+    let refuse = |why: String| {
+        Failure::ConfigFile(Error::EditRefused(EditRefused::Result {
+            key: key.to_owned(),
+            error: why,
+        }))
+    };
+    let file = File::parse(text, path).map_err(|error| refuse(error.to_string()))?;
+    let loaded = Loaded {
+        place: Some(Place {
+            path: path.to_path_buf(),
+            named: Named::Flag,
+        }),
+        file: Some(file),
+    };
+    let resolved = resolve(&loaded, &Flags::default(), &|_| None)
+        .map_err(|error| refuse(error.to_string()))?;
+    resolved
+        .sandbox_choice()
+        .map_err(|error| refuse(error.to_string()))?;
+    chat::theme(resolved.theme.as_ref()).map_err(|error| refuse(error.to_string()))?;
+    Ok(())
 }
 
 /// `tongs config --system`: the bytes a new session started here would send as its system text on `out`, and a line a
@@ -324,19 +522,41 @@ fn system_lines(out: &mut String, resolved: &Resolved) {
 
 /// The chosen engine's context window and the share of it at which `tongs chat` compacts, as the two lines the report
 /// prints for them: `-` for a window the file does not name.
-fn window_lines(out: &mut String, resolved: &Resolved) {
+fn window_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
     optional(
         out,
         "context",
         resolved.context.map(|tokens| tokens.to_string()).as_deref(),
     );
+    source_line(out, rows, "context");
     line(out, "compact_at", &resolved.compact_at.words());
+    source_line(out, rows, "compact_at");
     line(out, "reasoning", resolved.reasoning.word());
+    source_line(out, rows, "reasoning");
     optional(
         out,
         "vision",
         resolved.vision.map(|vision| vision.to_string()).as_deref(),
     );
+    source_line(out, rows, "vision");
+}
+
+/// The `KEY_source` line of the setting `key`: what set it, or `-` for nothing. The rows are the ones `/config` lists, so
+/// the two say the same.
+fn source_line(out: &mut String, rows: &[Listed], key: &str) {
+    let source = rows
+        .iter()
+        .find(|row| row.key == key)
+        .and_then(|row| row.source.as_deref());
+    optional(out, &format!("{key}_source"), source);
+}
+
+/// The `KEY` line and the `KEY_source` line of the setting `key`, both from the rows `/config` lists.
+fn pair_lines(out: &mut String, rows: &[Listed], key: &str) {
+    if let Some(row) = rows.iter().find(|row| row.key == key) {
+        line(out, key, &row.value);
+    }
+    source_line(out, rows, key);
 }
 
 /// The lines of the `permissions` rules: each list's count, then each rule as written, one line each.
@@ -477,7 +697,9 @@ fn report(
     if resolved.endpoint_var_ignored {
         line(&mut out, "tongs_endpoint", "ignored (an engine is named)");
     }
+    let rows = listed(resolved);
     optional(&mut out, "model", resolved.model.as_deref());
+    source_line(&mut out, &rows, "model");
     optional(
         &mut out,
         "reuse",
@@ -488,7 +710,7 @@ fn report(
     );
     line(&mut out, "exclusive", &resolved.exclusive.to_string());
     key_lines(&mut out, resolved, env);
-    window_lines(&mut out, resolved);
+    window_lines(&mut out, resolved, &rows);
     system_lines(&mut out, resolved);
     optional(
         &mut out,
@@ -498,6 +720,7 @@ fn report(
             .as_ref()
             .map(|setting| setting.value.as_str()),
     );
+    source_line(&mut out, &rows, "theme");
     line(
         &mut out,
         "reduced_motion",
@@ -513,9 +736,18 @@ fn report(
             .as_deref(),
     );
     line(&mut out, "notify", resolved.notify.name());
+    source_line(&mut out, &rows, "notify");
     line(&mut out, "history", resolved.history.name());
+    source_line(&mut out, &rows, "history");
     line(&mut out, "memory", resolved.memory.name());
+    source_line(&mut out, &rows, "memory");
     sandbox_lines(&mut out, resolved, probe, kept);
+    for key in ["max_turns", "timeout"] {
+        pair_lines(&mut out, &rows, key);
+    }
+    for choice in ShowKey::ALL {
+        pair_lines(&mut out, &rows, show_key(choice));
+    }
     rule_lines(&mut out, &resolved.rules);
     line(
         &mut out,

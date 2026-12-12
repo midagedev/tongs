@@ -193,7 +193,7 @@ impl fmt::Display for ChatError {
 impl std::error::Error for ChatError {}
 
 /// The theme `--theme` or the config file's `theme` names; dark when neither does.
-fn theme(given: Option<&Setting>) -> Result<Theme, Failure> {
+pub(crate) fn theme(given: Option<&Setting>) -> Result<Theme, Failure> {
     match given {
         None => Ok(Theme::Dark),
         Some(setting) => match setting.value.as_str() {

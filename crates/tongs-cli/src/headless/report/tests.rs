@@ -10,6 +10,7 @@ use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop;
 use tongs_core::tools::{Engine, Probe, Sandbox, SandboxChoice, SandboxState, Unavailable};
 use tongs_core::units::{Millis, Tokens};
+use tongs_tui::Show;
 
 use super::{Bounds, Cause, Compaction, Ended, RESULT, Report, Sandboxing, exit_of};
 use crate::exit::Exit;
@@ -98,6 +99,7 @@ fn report(tally: &crate::headless::tally::Tally) -> Report<'_> {
         error: None,
         sandbox: &Sandboxing::Enforced,
         tally,
+        show: Show::default(),
     }
 }
 
@@ -360,5 +362,81 @@ fn the_result_says_the_state_and_for_a_run_that_went_on_unconfined_the_name_of_w
             reason: "sandbox_unavailable"
         }),
         json!({"state": "no_sandbox", "reason": "sandbox_unavailable"})
+    );
+}
+
+/// A tally of one answered request that measured every figure of the speed.
+fn tally_with_a_measured_request() -> crate::headless::tally::Tally {
+    let speed: tongs_core::speed::Speed = serde_json::from_str(
+        r#"{"first_token":412,"decode":{"clock":{"tokens":400,"milli_per_second":142300}},"prompt":{"tokens":900,"milli_per_second":2113000},"wall":4000}"#,
+    )
+    .unwrap();
+    let mut tally = crate::headless::tally::Tally::default();
+    tally.see(&Event::TurnStarted { turn: 1 });
+    tally.see(&Event::TurnEnded {
+        turn: 1,
+        speed: Some(speed),
+        entry: EntryId::from_bytes([1; 16]),
+        end: TurnEnd::Answered { finish: None },
+        usage: Usage {
+            reused: Reused::Reported {
+                prompt: Tokens::new(1_000),
+                cached: Tokens::new(100),
+            },
+            completion: Some(Tokens::new(400)),
+        },
+        reread: None,
+        verdict: Verdict::NoFloor,
+    });
+    tally
+}
+
+#[test]
+fn the_summary_leaves_out_the_speed_parts_show_leaves_out_and_the_result_carries_them_all() {
+    use tongs_tui::{ShowKey, SpeedParts};
+    let tally = tally_with_a_measured_request();
+    let with = |speed: SpeedParts| {
+        let mut show = Show::default().set(ShowKey::Meter, "false").unwrap();
+        show.speed = speed;
+        Report {
+            show,
+            ..report(&tally)
+        }
+    };
+    let all = with(SpeedParts::ALL);
+    let summary = all.summary();
+    assert!(
+        summary.contains("tok/s") && summary.contains("pp ") && summary.contains("first token"),
+        "the default says every part: {summary}"
+    );
+    let off = with(SpeedParts::NONE);
+    let said = off.summary();
+    assert_eq!(
+        said,
+        summary
+            .split(" · ")
+            .filter(|part| !part.contains("tok/s")
+                && !part.starts_with("pp ")
+                && !part.starts_with("first token"))
+            .collect::<Vec<_>>()
+            .join(" · "),
+        "`speed` off removes exactly the speed parts and no other part of the line: {said}"
+    );
+    let named = with(SpeedParts::of(&[tongs_tui::Part::FirstToken]));
+    let line = named.summary();
+    assert!(
+        line.contains("first token") && !line.contains("tok/s") && !line.contains("pp "),
+        "a list keeps the parts it names: {line}"
+    );
+    assert_eq!(
+        all.result_json(),
+        off.result_json(),
+        "the result a script reads carries every figure whatever the summary shows"
+    );
+    let result: Value = serde_json::from_str(&off.result_json()).unwrap();
+    assert!(
+        result["speed"]["decode_tps"].is_number()
+            && result["speed"]["first_token_ms"] == json!(412),
+        "{result}"
     );
 }

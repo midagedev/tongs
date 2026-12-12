@@ -19,6 +19,8 @@ fails by name when one of them disagrees with it.
 | `/mcp` | the MCP servers of the config file and how each started | the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript |
 | `/memory` | the notes earlier sessions saved, and the files they are in | the notes files read now: the chat answers with each file's path and lines, in the transcript |
 | `/stats` | last run and session speed: tokens a second, prompt processing, first token | the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript |
+| `/config` | the settings in force, each with where it came from | the settings read now: the chat answers with a row a setting, its value and its source (a flag, an environment variable, the config file, the default, or this chat's own /set), which the UI draws in the transcript |
+| `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written | the choice changed in this chat's screen and drawn at once, or refused by name (a setting that would change what the session sends is refused, with the reason); nothing is written to the config file |
 | `/quit` | leave the chat (Ctrl-D) | the chat ended, as Ctrl-D on an empty composer ends it |
 
 - `/sessions` and `/tree` are Ctrl-O and Ctrl-T: the same request, by the same rule. With a turn running, Ctrl-O rings
@@ -189,6 +191,13 @@ fails by name when one of them disagrees with it.
   figures are read from the journal entries, so a reopened session lists the same rows; the card reads the path as the
   last tree read left it, so a run that is still streaming is not in it. Nothing is sent to the model or journaled.
   The sources and the 250 ms rule are those of the end-of-turn line (README, "What works today", "Speed").
+- `/config` lists every setting in force with where its value came from (`flag`, `$NAME`, the file's key, `default`, or
+  `this chat` for one `/set` changed), as `tongs config` does for a command started here. `/set KEY VALUE` changes one
+  of the choices of what is shown (the keys of `show`; `docs/config.md`) for this chat
+  only: the rows and parts are drawn that way from the next draw on, what was committed to the scrollback stays, and
+  the config file is not written (`tongs config set` writes it). A key that is not one of those is refused by name with
+  its reason: a setting that changes what the session sends (the system text, memory, the tools, the sandbox) is
+  read when the chat starts, and the refusal says to start a new chat with the flag or `tongs config set`.
 - `/quit` ends the chat as Ctrl-D does on an empty composer, including the line that names the command which opens the
   session again.
 

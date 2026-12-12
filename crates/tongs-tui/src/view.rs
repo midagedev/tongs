@@ -28,6 +28,7 @@ use crate::meter::{at_most, format_tokens, percent_warm};
 use crate::permission::{ModeShown, SEPARATOR, mode_fitting, mode_line, with_sandbox};
 use crate::present::Frame;
 use crate::sessions::{SessionsModel, hints};
+use crate::show::{Row, ShowKey};
 use crate::slash::Offer;
 use crate::slash::rows::{Form, completion_forms};
 use crate::state::{
@@ -190,6 +191,17 @@ impl Room {
         }
     }
 
+    /// What the status rule of `state` keeps: what its width keeps, less the eyes when the person turned them off
+    /// (`show.eyes`), so the rule is drawn as a narrow terminal's is, the words from its first cell, at every width.
+    pub(crate) fn of(state: &State) -> Room {
+        let room = Room::at(state.cols);
+        if room == Room::Whole && state.show.row(ShowKey::Eyes) == Row::Hidden {
+            Room::Words
+        } else {
+            room
+        }
+    }
+
     /// Whether the rule has room for the breadcrumb.
     pub(crate) const fn crumb(self) -> bool {
         matches!(self, Room::Whole | Room::Words)
@@ -199,7 +211,7 @@ impl Room {
 /// The cells that stand at the rule's left end with nothing after them but the rule: Gleed's eyes, two cells, on a
 /// terminal that draws them; nothing on one too narrow for them. The rule's own space follows.
 fn eyes_line(state: &State, eyes: Eyes) -> Line {
-    match Room::at(state.cols) {
+    match Room::of(state) {
         Room::Whole => eyes.line(state.now, state.motion, state.palette),
         Room::Words | Room::State => Line::new(),
     }
@@ -208,7 +220,7 @@ fn eyes_line(state: &State, eyes: Eyes) -> Line {
 /// The cells that stand at the rule's left end before words: Gleed's eyes and a space, three cells, on a terminal that
 /// draws them; nothing on one too narrow for them, where the words start at the rule's first cell.
 fn lead_line(state: &State, eyes: Eyes) -> Line {
-    match Room::at(state.cols) {
+    match Room::of(state) {
         Room::Whole => eyes.lead(state.now, state.motion, state.palette),
         Room::Words | Room::State => Line::new(),
     }
@@ -290,9 +302,9 @@ fn after_line(state: &State, after: After, width: u16) -> Option<Line> {
     let palette = state.palette;
     match after {
         After::Nothing => None,
-        After::Done { took } => done_line(took, width, palette),
+        After::Done { took } => done_line(took.masked(state.show.speed), width, palette),
         After::Cooling { said: _, since: _ } => {
-            (Room::at(state.cols) == Room::Whole).then(|| eyes_line(state, Eyes::Done))
+            (Room::of(state) == Room::Whole).then(|| eyes_line(state, Eyes::Done))
         }
     }
 }

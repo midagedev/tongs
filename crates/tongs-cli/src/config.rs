@@ -13,10 +13,12 @@
 //! - [`error`]: the refusals, one enum.
 
 mod command;
+mod edit;
 mod error;
 mod file;
 mod history;
 mod json;
+mod keys;
 mod load;
 mod memory;
 mod path;
@@ -28,14 +30,19 @@ use std::path::Path;
 use crate::app::Env;
 use crate::state_dir::Os;
 
-pub(crate) use command::{LINES, show};
+pub(crate) use command::{lines, show};
 pub(crate) use error::Error;
-pub(crate) use file::{CompactAt, ENGINE, MCP_SERVER, McpServer, PERMISSIONS, Shape, TOP};
+#[cfg(test)]
+pub(crate) use file::File;
+pub(crate) use file::{CompactAt, ENGINE, MCP_SERVER, McpServer, PERMISSIONS, SHOW, Shape, TOP};
 pub(crate) use history::History;
+#[cfg(test)]
+pub(crate) use keys::every_key;
+pub(crate) use keys::{Listed, chat_text, listed, settable};
 pub(crate) use memory::Memory;
 pub(crate) use percent::Percent;
 pub(crate) use resolve::{
-    Address, ENDPOINT_VAR, Flags, MOTION_WORDS, Origin, Pick, Resolved, Setting,
+    Address, ENDPOINT_VAR, Flags, MOTION_WORDS, Origin, Pick, Resolved, Setting, show_key,
 };
 // Only the tests of other modules name a variable; the code reads one off an `Origin`.
 #[cfg(test)]

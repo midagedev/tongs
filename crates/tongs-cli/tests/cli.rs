@@ -1171,6 +1171,76 @@ async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() 
     Ok(())
 }
 
+/// What `tongs config` prints for the file of the test below, less the two lines of the machine it runs on.
+// RE-PIN(2026-12-12): the report gains the `KEY_source` line of each setting that had none (model, context, compact_at,
+// reasoning, vision, theme, notify, history, memory), and the lines of `max_turns`, `timeout` and `show.*`, each with its
+// source: the same lines the unit test of `tongs config` pins in src/config/command/tests.rs. No line that was there
+// changed or moved. FAIL-first: this test against the tree before those lines.
+fn example_report(config: &str, project: &str) -> String {
+    let turns = tongs_core::run::Limits::default().turns;
+    format!(
+        "\
+config_path {config}
+config_file found
+engine local
+engine_source default
+endpoint http://127.0.0.1:8080
+endpoint_source engines.local.endpoint
+model -
+model_source -
+reuse live-append:1
+exclusive true
+key_env -
+key_env_status -
+context -
+context_source -
+compact_at 75
+compact_at_source -
+reasoning send
+reasoning_source -
+vision -
+vision_source -
+system default
+system_source -
+theme dark
+theme_source theme
+reduced_motion false
+reduced_motion_source -
+notify bell
+notify_source -
+history on
+history_source -
+memory on
+memory_source -
+sandbox -
+sandbox_source -
+max_turns {turns}
+max_turns_source -
+timeout -
+timeout_source -
+show.speed all
+show.speed_source -
+show.meter true
+show.meter_source -
+show.thinking true
+show.thinking_source -
+show.notes true
+show.notes_source -
+show.splash true
+show.splash_source -
+show.eyes true
+show.eyes_source -
+allow_rules 0
+deny_rules 0
+mcp_servers 1
+mcp.files.command some-mcp-server
+mcp.files.args 2
+mcp.files.env TOKEN_ENV
+project_file {project} absent
+"
+    )
+}
+
 #[tokio::test]
 async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<()> {
     let setup = Setup::new(
@@ -1230,45 +1300,7 @@ async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<(
         stdout.push_str(kept);
         stdout.push('\n');
     }
-    assert_eq!(
-        stdout,
-        format!(
-            "\
-config_path {config}
-config_file found
-engine local
-engine_source default
-endpoint http://127.0.0.1:8080
-endpoint_source engines.local.endpoint
-model -
-reuse live-append:1
-exclusive true
-key_env -
-key_env_status -
-context -
-compact_at 75
-reasoning send
-vision -
-system default
-system_source -
-theme dark
-reduced_motion false
-reduced_motion_source -
-notify bell
-history on
-memory on
-sandbox -
-sandbox_source -
-allow_rules 0
-deny_rules 0
-mcp_servers 1
-mcp.files.command some-mcp-server
-mcp.files.args 2
-mcp.files.env TOKEN_ENV
-project_file {project} absent
-"
-        )
-    );
+    assert_eq!(stdout, example_report(&config, &project));
     let zai = tongs(
         DEADLINE,
         &[

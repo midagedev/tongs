@@ -7,23 +7,23 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser
 
-  /help          list these commands
-  /sessions      the saved sessions of this folder; Enter opens one (Ctrl-O)
-  /tree          the conversation's tree; Enter goes to a node (Ctrl-T)
-  /new           a new session in this folder, here; this one stays saved
-  /edit          write the message in your editor (Ctrl-G)
-  /compact       summarize the conversation so far to free context
-  /model [NAME]  the model and engine in use; a name switches to another engine of the config
-  /mode [NAME]   how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles)
-  /mcp           the MCP servers of the config file and how each started
-  /memory        the notes earlier sessions saved, and the files they are in
-  /stats         last run and session speed: tokens a second, prompt processing, first token
-  /quit          leave the chat (Ctrl-D)
-  //WORD         send /WORD as a message, not as a command
-
-
-
-
+  /help           list these commands
+  /sessions       the saved sessions of this folder; Enter opens one (Ctrl-O)
+  /tree           the conversation's tree; Enter goes to a node (Ctrl-T)
+  /new            a new session in this folder, here; this one stays saved
+  /edit           write the message in your editor (Ctrl-G)
+  /compact        summarize the conversation so far to free context
+  /model [NAME]   the model and engine in use; a name switches to another engine of the config
+  /mode [NAME]    how much the chat may do without asking: ask, edits, plan or all (Shift-Tab
+                  cycles)
+  /mcp            the MCP servers of the config file and how each started
+  /memory         the notes earlier sessions saved, and the files they are in
+  /stats          last run and session speed: tokens a second, prompt processing, first token
+  /config         the settings in force, each with where it came from
+  /set KEY VALUE  change what is shown, for this chat only (a bare /set names the keys); the config
+                  file is not written
+  /quit           leave the chat (Ctrl-D)
+  //WORD          send /WORD as a message, not as a command
 
 
 
@@ -42,19 +42,23 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
- 6: [17..36) ash
- 7: [17..76) ash
- 8: [17..71) ash
- 9: [17..73) ash
-10: [17..58) ash
-11: [17..66) ash
-12: [17..93) ash
-13: [17..100) ash
-14: [17..72) ash
-15: [17..76) ash
-16: [17..92) ash
-17: [17..40) ash
-18: [17..58) ash
+ 6: [18..37) ash
+ 7: [18..77) ash
+ 8: [18..72) ash
+ 9: [18..74) ash
+10: [18..59) ash
+11: [18..67) ash
+12: [18..94) ash
+13: [18..93) ash
+14: [18..25) ash
+15: [18..73) ash
+16: [18..77) ash
+17: [18..93) ash
+18: [18..69) ash
+19: [18..99) ash
+20: [18..37) ash
+21: [18..41) ash
+22: [18..59) ash
 27: [0..100) faint
 28: [0..2) accent+bold
 29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash
@@ -67,19 +71,23 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
- 6: [17..36) ash
- 7: [17..76) ash
- 8: [17..71) ash
- 9: [17..73) ash
-10: [17..58) ash
-11: [17..66) ash
-12: [17..93) ash
-13: [17..100) ash
-14: [17..72) ash
-15: [17..76) ash
-16: [17..92) ash
-17: [17..40) ash
-18: [17..58) ash
+ 6: [18..37) ash
+ 7: [18..77) ash
+ 8: [18..72) ash
+ 9: [18..74) ash
+10: [18..59) ash
+11: [18..67) ash
+12: [18..94) ash
+13: [18..93) ash
+14: [18..25) ash
+15: [18..73) ash
+16: [18..77) ash
+17: [18..93) ash
+18: [18..69) ash
+19: [18..99) ash
+20: [18..37) ash
+21: [18..41) ash
+22: [18..59) ash
 27: [0..100) faint
 28: [0..2) accent+bold
 29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash

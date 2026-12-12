@@ -383,3 +383,79 @@ async fn a_run_of_two_requests_totals_its_tokens_over_its_time_and_each_event_ke
     );
     Ok(())
 }
+
+/// `tongs run` against `server` with the config file `text` (and `--json` when `json`).
+async fn run_with_config(server: &FakeServer, text: &str, json: bool) -> Res<Ran> {
+    let tmp = Tmp::new()?;
+    let file = tmp.path().join("config.json");
+    fs::write(&file, text)?;
+    let file = file.display().to_string();
+    let mut flags = vec!["--config", file.as_str()];
+    if json {
+        flags.push("--json");
+    }
+    run(server, &flags, "what is in a.txt").await
+}
+
+#[tokio::test]
+async fn show_speed_leaves_parts_out_of_the_summary_line_and_never_out_of_the_result() -> Res<()> {
+    // 2026-12-12: the line is a display; what a script reads is the result, and it carries every figure whatever the
+    // person chose to see.
+    let server = fake(
+        Profile::Bloomery,
+        CountsMode::UsageAndTimings,
+        Spoken::Rates {
+            prompt_ms: PROMPT_MS,
+            predicted_ms: PREDICTED_MS,
+        },
+        (0..7).map(|_| Reply::text(LONG)).collect(),
+    )
+    .await?;
+    let parts_of = |ran: &Ran| -> Res<Vec<String>> {
+        Ok(summary_of(ran)?.split(" · ").map(str::to_owned).collect())
+    };
+    let is_speed = |part: &String| {
+        part.contains("tok/s") || part.starts_with("pp ") || part.starts_with("first token ")
+    };
+    // The parts that are the same from one run to the next: the fake's slot reuses a prompt from the run before, and each
+    // run is a session of its own.
+    let is_fixed = |part: &&String| {
+        !is_speed(part) && !part.starts_with("tokens prompt") && !part.starts_with("session ")
+    };
+    let all = parts_of(&run_with_config(&server, "{}", false).await?)?;
+    assert!(
+        all.iter().filter(|part| is_speed(part)).count() == 3,
+        "the control: the default says decode, prompt and wait: {all:?}"
+    );
+    let rest: Vec<&String> = all.iter().filter(is_fixed).collect();
+    for (word, kept) in [
+        (r#""off""#, 0),
+        (r#"["first_token"]"#, 1),
+        (r#"["decode", "prompt"]"#, 2),
+    ] {
+        let config = format!(r#"{{"show": {{"speed": {word}}}}}"#);
+        let ran = run_with_config(&server, &config, false).await?;
+        assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+        let parts = parts_of(&ran)?;
+        assert_eq!(
+            parts.iter().filter(|part| is_speed(part)).count(),
+            kept,
+            "{word}: {parts:?}"
+        );
+        assert_eq!(
+            parts.iter().filter(is_fixed).collect::<Vec<_>>(),
+            rest,
+            "{word}: the other parts of the line are the default's"
+        );
+        let json = run_with_config(&server, &config, true).await?;
+        let speed = &result_of(&json)?["speed"];
+        assert!(
+            speed["decode_tps"].is_number()
+                && speed["prompt_tps"].is_number()
+                && speed["first_token_ms"].is_u64(),
+            "{word}: the result carries every figure: {speed}"
+        );
+    }
+    server.shutdown().await?;
+    Ok(())
+}

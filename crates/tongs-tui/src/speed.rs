@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::event::Tokens;
+use crate::show::{Part, SpeedParts};
 
 /// Who said a decode rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +59,18 @@ impl Figures {
         prompt_sample: false,
         first_token_ms: None,
     };
+
+    /// These figures with the parts `parts` leaves out removed, as if they had not been measured: what the end-of-turn
+    /// line and `tongs run`'s summary say of them under the person's `show.speed`. `/stats` and `--json` never call it.
+    #[must_use]
+    pub fn masked(self, parts: SpeedParts) -> Figures {
+        Figures {
+            decode: self.decode.filter(|_| parts.has(Part::Decode)),
+            prompt_milli: self.prompt_milli.filter(|_| parts.has(Part::Prompt)),
+            prompt_sample: self.prompt_sample && parts.has(Part::Prompt),
+            first_token_ms: self.first_token_ms.filter(|_| parts.has(Part::FirstToken)),
+        }
+    }
 
     /// Whether a rate was measured that is no sample: what a turn under a second speaks for.
     #[must_use]

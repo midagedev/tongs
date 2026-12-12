@@ -7,6 +7,7 @@ use super::{Name, Offer, ShellWhy, Why, completed};
 use crate::cards::wrap_pieces;
 use crate::event::{Engine, McpCard, McpListing, McpState, Tokens};
 use crate::meter::format_tokens;
+use crate::show::ShowKey;
 use crate::speed::{Figures, StatsCard, wait_words};
 use crate::style::{Palette, Role, Style};
 use crate::text::Line;
@@ -546,6 +547,18 @@ pub(crate) fn unknown_engine_refusal(name: &str, engines: &[Engine]) -> (String,
             format!("the engines are {}", names(engines)),
         )
     }
+}
+
+/// The refusal of `/set` typed with nothing after it: it says what the command takes and which keys the screen has.
+pub(crate) fn set_bare_refusal() -> (String, String) {
+    let keys: Vec<&str> = ShowKey::ALL.into_iter().map(ShowKey::word).collect();
+    (
+        "/set takes a KEY and a VALUE".to_owned(),
+        format!(
+            "the keys are {}; the change holds for this chat only, `tongs config set KEY VALUE` writes the file",
+            keys.join(", ")
+        ),
+    )
 }
 
 /// The refusal of a command that needs the chat idle, typed while a turn runs.

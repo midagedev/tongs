@@ -62,6 +62,9 @@ pub(crate) enum Shape {
     NoArgument,
     /// At most one word, written as the placeholder in the usage (`/model [NAME]`).
     OptionalWord(&'static str),
+    /// Exactly two words, written as the placeholders in the usage (`/set KEY VALUE`); none at all is the command bare,
+    /// which the chat answers by naming what it takes.
+    TwoWords(&'static str, &'static str),
 }
 
 /// The table: every command is one row, and a row that lacks a field does not compile. The columns are the variant, the
@@ -160,6 +163,12 @@ table! {
     Stats: "stats", Shape::NoArgument,
         "last run and session speed: tokens a second, prompt processing, first token",
         "the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript";
+    Config: "config", Shape::NoArgument,
+        "the settings in force, each with where it came from",
+        "the settings read now: the chat answers with a row a setting, its value and its source (a flag, an environment variable, the config file, the default, or this chat's own /set), which the UI draws in the transcript";
+    Set: "set", Shape::TwoWords("KEY", "VALUE"),
+        "change what is shown, for this chat only (a bare /set names the keys); the config file is not written",
+        "the choice changed in this chat's screen and drawn at once, or refused by name (a setting that would change what the session sends is refused, with the reason); nothing is written to the config file";
     Quit: "quit", Shape::NoArgument,
         "leave the chat (Ctrl-D)",
         "the chat ended, as Ctrl-D on an empty composer ends it";
@@ -177,6 +186,7 @@ impl Name {
         match self.shape() {
             Shape::NoArgument => format!("/{}", self.word()),
             Shape::OptionalWord(placeholder) => format!("/{} [{placeholder}]", self.word()),
+            Shape::TwoWords(first, second) => format!("/{} {first} {second}", self.word()),
         }
     }
 }
@@ -219,6 +229,10 @@ pub(crate) enum Command {
     Memory,
     /// `/stats`.
     Stats,
+    /// `/config`.
+    Config,
+    /// `/set` with the key and the value typed after it, when both were.
+    Set(Option<(Word, Word)>),
     /// `/quit`.
     Quit,
 }
@@ -238,6 +252,11 @@ impl Command {
             Name::Mcp => Command::Mcp,
             Name::Memory => Command::Memory,
             Name::Stats => Command::Stats,
+            Name::Config => Command::Config,
+            Name::Set => Command::Set(argument.and_then(|rest| {
+                rest.split_once(char::is_whitespace)
+                    .map(|(key, value)| (Word(key.to_owned()), Word(value.trim().to_owned())))
+            })),
             Name::Quit => Command::Quit,
         }
     }
@@ -247,9 +266,11 @@ impl Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Why {
     /// The command takes no argument and was given one.
-    TakesNoArgument,
+    NoArgument,
     /// The command takes one word, written as the placeholder, and was given more.
-    TakesOneWord(&'static str),
+    OneWord(&'static str),
+    /// The command takes two words, written as the placeholders, and was given one or more.
+    TwoWords(&'static str, &'static str),
 }
 
 impl Why {
@@ -257,9 +278,12 @@ impl Why {
     #[must_use]
     pub(crate) fn says(self, command: Name) -> String {
         match self {
-            Why::TakesNoArgument => format!("/{} takes no argument", command.word()),
-            Why::TakesOneWord(placeholder) => {
+            Why::NoArgument => format!("/{} takes no argument", command.word()),
+            Why::OneWord(placeholder) => {
                 format!("/{} takes at most one {placeholder}", command.word())
+            }
+            Why::TwoWords(first, second) => {
+                format!("/{} takes a {first} and a {second}", command.word())
             }
         }
     }
@@ -272,12 +296,19 @@ impl Shape {
             return Ok(None);
         }
         match self {
-            Shape::NoArgument => Err(Why::TakesNoArgument),
+            Shape::NoArgument => Err(Why::NoArgument),
             Shape::OptionalWord(placeholder) => {
                 if rest.contains(char::is_whitespace) {
-                    Err(Why::TakesOneWord(placeholder))
+                    Err(Why::OneWord(placeholder))
                 } else {
                     Ok(Some(rest))
+                }
+            }
+            Shape::TwoWords(first, second) => {
+                if rest.split_whitespace().count() == 2 {
+                    Ok(Some(rest))
+                } else {
+                    Err(Why::TwoWords(first, second))
                 }
             }
         }
@@ -497,7 +528,7 @@ pub(crate) fn completed(text: &str) -> Option<String> {
     };
     let tail = match name.shape() {
         Shape::NoArgument => "",
-        Shape::OptionalWord(_) => " ",
+        Shape::OptionalWord(_) | Shape::TwoWords(..) => " ",
     };
     Some(format!("/{}{tail}", name.word())).filter(|written| written != text)
 }

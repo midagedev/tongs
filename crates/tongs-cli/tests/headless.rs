@@ -677,6 +677,136 @@ async fn max_turns_stops_the_run_by_name_with_its_exit_and_the_result_says_what_
 }
 
 #[tokio::test]
+async fn the_file_s_max_turns_bounds_the_run_as_the_flag_does_and_the_flag_wins() -> Res<()> {
+    // 2026-12-12: the key and the flag are one bound: a file with `max_turns: 2` ends the run where `--max-turns 2` does,
+    // and a flag over a file's number is the flag's.
+    let replies = || {
+        vec![
+            call("c1", "read", &json!({"path": "a.txt"})),
+            call("c2", "read", &json!({"path": "b.txt"})),
+            Reply::text("Read a.txt and b.txt; c.txt is left."),
+        ]
+    };
+    let by_flag = {
+        let rig = Rig::new()?;
+        let server = fake(replies()).await?;
+        let ran = rig
+            .run(
+                &server.url(),
+                &["--max-turns", "2", "--json"],
+                "read them all",
+            )
+            .await?;
+        (ran, chats(&server).len())
+    };
+    for (text, flags) in [
+        (r#"{"max_turns": 2}"#, vec!["--json"]),
+        (r#"{"max_turns": 50}"#, vec!["--max-turns", "2", "--json"]),
+    ] {
+        let rig = Rig::new()?;
+        let server = fake(replies()).await?;
+        let config = rig.tmp.path().join("config.json");
+        fs::write(&config, text)?;
+        let file = config.display().to_string();
+        let mut words = vec!["--config", file.as_str()];
+        words.extend_from_slice(&flags);
+        let ran = rig.run(&server.url(), &words, "read them all").await?;
+        assert_eq!(
+            ran.code,
+            Some(INCOMPLETE),
+            "{text} {flags:?}: {}",
+            ran.stderr
+        );
+        let lines = objects(&ran.stdout)?;
+        let result = lines.last().ok_or("no lines")?;
+        assert_eq!(
+            (
+                &result["stop"],
+                &result["bounds"]["max_turns"],
+                &result["turns"]
+            ),
+            (&json!("turn_limit"), &json!(2), &json!(3)),
+            "{text} {flags:?}"
+        );
+        assert_eq!(
+            chats(&server).len(),
+            by_flag.1,
+            "{text} {flags:?}: as many requests as the flag's run"
+        );
+        assert_eq!(
+            result["text"],
+            objects(&by_flag.0.stdout)?.last().ok_or("no lines")?["text"],
+            "{text} {flags:?}: the same answer"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_choice_of_show_and_the_bounds_of_the_run_change_no_request_byte() -> Res<()> {
+    // The one comparison a request-changing key would fail: the same prompt, sent from the same folder under a file that
+    // chooses what to show and bounds the run, is byte for byte the request the plain file sends.
+    let rig = Rig::new()?;
+    let body_under = |extra: &'static str| {
+        let rig = &rig;
+        async move {
+            let server = fake(vec![Reply::text("Done.")]).await?;
+            let config = rig.tmp.path().join("config.json");
+            fs::write(
+                &config,
+                format!(
+                    r#"{{"default": "fake", "engines": {{"fake": {{"endpoint": "{}"}}}}{extra}}}"#,
+                    server.url()
+                ),
+            )?;
+            let ran = rig.run_engine(&config, &["--json"], "say done").await?;
+            assert_eq!(ran.code, Some(OK), "{extra}: {}", ran.stderr);
+            first_body(&server)
+        }
+    };
+    let plain = body_under("").await?;
+    let chosen = body_under(
+        r#", "max_turns": 7, "timeout": 600, "show": {"speed": "off", "meter": false, "thinking": false, "notes": false, "splash": false}"#,
+    )
+    .await?;
+    assert_eq!(
+        chosen, plain,
+        "no key of show, and no bound of the run, is in a request"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_file_s_timeout_ends_the_run_as_the_flag_does() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![call("c1", "shell", &sleeper())]).await?;
+    let config = rig.tmp.path().join("config.json");
+    fs::write(&config, r#"{"timeout": 2}"#)?;
+    let file = config.display().to_string();
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--config", &file, "--mode", "all", "--json"],
+            "sleep",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(TIMED_OUT), "stderr: {}", ran.stderr);
+    gone(&rig.work().join("sh.pid"))?;
+    gone(&rig.work().join("child.pid"))?;
+    let lines = objects(&ran.stdout)?;
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(
+        (
+            &result["cause"],
+            &result["exit"],
+            &result["bounds"]["timeout_seconds"]
+        ),
+        (&json!("timeout"), &json!("timed_out"), &json!(2))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn timeout_ends_a_sleeping_command_and_its_process_group_and_the_session_reopens() -> Res<()>
 {
     let rig = Rig::new()?;

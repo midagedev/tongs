@@ -313,6 +313,8 @@ says; tongs does not start or stop one.
   | `/mcp` | the MCP servers of the config file and how each started |
   | `/memory` | the notes earlier sessions saved, and the files they are in |
   | `/stats` | last run and session speed: tokens a second, prompt processing, first token |
+  | `/config` | the settings in force, each with where it came from |
+  | `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written |
   | `/quit` | leave the chat (Ctrl-D) |
 
 - **Compaction and the context meter.** The status line shows the prompt the server counted for the last request
@@ -439,7 +441,7 @@ with every exit but 0 of a run that began: here a call was refused, so the run s
   moved b.txt to c.txt — …`, read from its own tool calls and not from a scan of the folder (a shell command or an MCP
   call is counted, not listed). `--json` carries it as the `changed` key of `result`. The exit code does not change.
 - **Bounds.** `--max-turns N` (default 100) and `--timeout
-  SECONDS`, counted from the first request; the repeat and slip guards stop a model that loops. When the last turn
+  SECONDS`, counted from the first request (the config file's `max_turns` and `timeout` give the same bounds, and a flag wins); the repeat and slip guards stop a model that loops. When the last turn
   still called tools, those calls run and the model is asked once more, with no call allowed, to say what is done, what
   is not and the next step: that answer is the run's last message, the run ends at its limit (exit 79), and its summary
   line counts that request, so a run that reached the limit shows N + 1 turns. A signal (SIGINT, SIGTERM, SIGHUP or SIGQUIT) or the
@@ -663,6 +665,8 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--no-tools` | with `--system`: the text of a session with no tools |
 | `-h, --help` | the help text |
 
+`tongs config get KEY`, `tongs config set KEY VALUE` and `tongs config unset KEY` read, write and remove one key of the file: see "Make it yours".
+
 ### `tongs doctor`
 
 | flag | what it does |
@@ -676,6 +680,34 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--json` | print one JSON object with the same facts instead of the rows |
 | `--save` | keep what was measured (the reuse rule, the prompt rate) as this engine's facts, source probed; without it nothing is written |
 | `-h, --help` | the help text |
+
+## Make it yours
+
+Every setting that is a choice has a key in the config file, and where a flag or a variable exists it wins: flag, then
+variable, then file, then the built-in default. `tongs config` prints every setting and where it came from.
+This file bounds a run and quietens the end-of-turn line:
+
+```json
+{
+  "default": "local",
+  "engines": {
+    "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true }
+  },
+  "theme": "light",
+  "max_turns": 40,
+  "timeout": 900,
+  "show": {
+    "speed": ["first_token"],
+    "meter": false,
+    "splash": false
+  }
+}
+```
+
+`tongs config set show.speed off` changes one key in the file without touching the rest of it (your comments and spacing
+stay), `tongs config get show.speed` prints the value in force and `tongs config unset show.speed` removes it. In the chat,
+`/config` lists the settings and `/set speed off` changes what the chat shows for that chat only. The whole list of keys,
+which flag has which key, and what each `show` key leaves alone is in [`docs/config.md`](docs/config.md).
 
 ## The config file
 
@@ -739,6 +771,22 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `notify` | `bell` (the default), `osc9` or `off`: how the chat calls you back to a window you left |
 | `history` | `on` (the default) or `off`: whether the chat keeps the prompts you send |
 | `memory` | `on` (the default) or `off`: whether a new session is told the notes earlier sessions saved and the model can save and remove notes (`tongs chat` and `tongs run PROMPT`; `--no-memory` wins) |
+| `max_turns` | a whole number of 1 or more: the most model turns of `tongs run PROMPT` (`--max-turns` wins); the chat has no such bound |
+| `timeout` | a whole number of seconds, 1 or more: how long `tongs run PROMPT` may take from its first request (`--timeout` wins) |
+| `show` | what the chat and the summary of `tongs run PROMPT` show, with the keys below; every key is optional |
+
+### Keys of show
+
+| key | what it is |
+|---|---|
+| `speed` | `all` (the default), `off`, or a list of `decode`, `prompt` and `first_token`: which parts of the speed figures stand after `done in` on the end-of-turn line and in the summary of `tongs run`; `/stats` and `--json` always carry every figure |
+| `meter` | `true` (the default) or `false`: the reuse meter row after a turn; a turn whose reuse fell below the floor is drawn whatever this says |
+| `thinking` | `true` (the default) or `false`: the rows of the model's reasoning, live and as `thought for 3s` |
+| `notes` | `true` (the default) or `false`: the dim rows that say what tongs told the model |
+| `splash` | `true` (the default) or `false`: the drawing that opens a chat; `false` opens it with the one-row header |
+| `eyes` | `true` (the default) or `false`: Gleed's eyes at the left of the status rule; `false` draws the rule as a narrow terminal has it, the words from its first cell |
+
+No `show` key hides a refusal, an error, an approval, the warning that the sandbox is off, or the wait before a retry.
 
 ### Keys of an engine
 

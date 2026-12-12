@@ -21,8 +21,8 @@ use crate::permission::{
     ApprovalMode, ModeShown, mode_rows, no_modes_refusal, unknown_mode_refusal,
 };
 use crate::slash::rows::{
-    busy_refusal, engine_rows, help_rows, malformed_refusal, model_rows, shell_refusal,
-    unknown_engine_refusal, unknown_refusal,
+    busy_refusal, engine_rows, help_rows, malformed_refusal, model_rows, set_bare_refusal,
+    shell_refusal, unknown_engine_refusal, unknown_refusal,
 };
 use crate::slash::{self, Command, Name, Offer};
 use crate::text::Line;
@@ -172,6 +172,15 @@ impl State {
             Command::Memory => Answered::Used(vec![Effect::ListMemory]),
             // The speed of the requests is the host's to read, from what it kept and the journal: the command asks.
             Command::Stats => Answered::Used(vec![Effect::ListStats]),
+            // The settings in force are the host's to read: the command asks, and the answer is drawn when it comes.
+            Command::Config => Answered::Used(vec![Effect::ListConfig]),
+            // The host knows every setting and the UI only what it shows: the command asks, and the answer is the new
+            // choice or a refusal by name.
+            Command::Set(Some((key, value))) => Answered::Used(vec![Effect::Set {
+                key: key.as_str().to_owned(),
+                value: value.as_str().to_owned(),
+            }]),
+            Command::Set(None) => self.refuse(&set_bare_refusal()),
             Command::Sessions => match self.sessions_ask() {
                 Some(effect) => Answered::Used(vec![effect]),
                 None => self.refuse(&busy_refusal(Name::Sessions)),
@@ -290,10 +299,15 @@ impl State {
     /// A refusal in the refusal grammar, in the transcript beside whatever runs: it ends nothing (a refusal of the core's
     /// ends the turn it refuses; this one refuses a command the person typed, and the turn goes on). The line it
     /// refuses is [`Answered::Refused`]: it stays in the composer.
-    fn refuse(&mut self, (reason, next_step): &(String, String)) -> Answered {
+    fn refuse(&mut self, refusal: &(String, String)) -> Answered {
+        self.say_refusal(refusal);
+        Answered::Refused
+    }
+
+    /// The rows of a refusal, in the transcript: what the line typed or the host's answer could not do, and the next step.
+    pub(super) fn say_refusal(&mut self, (reason, next_step): &(String, String)) {
         let rows = refusal_rows(reason, next_step, self.cols, self.palette);
         self.put_notice(rows);
-        Answered::Refused
     }
 
     /// Rows the person asked for, in the transcript. They go in at once, even in the middle of an answer: the open

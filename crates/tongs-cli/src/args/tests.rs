@@ -771,6 +771,7 @@ fn a_bare_config_shows_the_file_and_each_flag_is_read_in_both_value_forms() {
         init: false,
         system: false,
         no_tools: false,
+        edit: None,
     };
     for line in [
         "config --config /c.json --engine e",
@@ -784,6 +785,84 @@ fn a_bare_config_shows_the_file_and_each_flag_is_read_in_both_value_forms() {
     }
     let init = config("config --init --config /c.json").unwrap_or_else(|error| panic!("{error}"));
     assert!(init.init && init.engine.is_none(), "{init:?}");
+}
+
+#[test]
+fn config_get_set_and_unset_take_their_words_and_the_one_flag_that_names_a_file() {
+    use crate::args::ConfigEdit;
+    let parsed = |line: &str| config(line).unwrap_or_else(|error| panic!("{line}: {error}"));
+    assert_eq!(
+        parsed("config get show.speed").edit,
+        Some(ConfigEdit::Get {
+            key: "show.speed".to_owned()
+        })
+    );
+    assert_eq!(
+        parsed("config set show.speed off").edit,
+        Some(ConfigEdit::Set {
+            key: "show.speed".to_owned(),
+            value: "off".to_owned()
+        })
+    );
+    assert_eq!(
+        parsed("config unset memory").edit,
+        Some(ConfigEdit::Unset {
+            key: "memory".to_owned()
+        })
+    );
+    for line in [
+        "config set memory off --config /c.json",
+        "config set --config /c.json memory off",
+        "config set memory --config=/c.json off",
+    ] {
+        let args = parsed(line);
+        assert_eq!(args.config, Some(PathBuf::from("/c.json")), "{line}");
+        assert_eq!(
+            args.edit,
+            Some(ConfigEdit::Set {
+                key: "memory".to_owned(),
+                value: "off".to_owned()
+            }),
+            "{line}"
+        );
+    }
+    // PIN(2026-12-12): the words of a refusal name the count and the usage, so a person types the next line from it.
+    for (line, verb, given) in [
+        ("config get", "get", 0),
+        ("config get a b", "get", 2),
+        ("config set memory", "set", 1),
+        ("config set a b c", "set", 3),
+        ("config unset", "unset", 0),
+    ] {
+        match config(line) {
+            Err(ArgError::ConfigWords {
+                verb: said,
+                given: counted,
+                ..
+            }) => assert_eq!((said, counted), (verb, given), "{line}"),
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+    for flag in ["--init", "--system", "--engine e", "--no-tools"] {
+        let line = format!("config set memory off {flag}");
+        assert!(
+            matches!(
+                config(&line),
+                Err(ArgError::ConflictingFlags { first: "set", .. })
+            ),
+            "{line}"
+        );
+    }
+    assert!(
+        matches!(
+            config("config frobnicate"),
+            Err(ArgError::UnexpectedArgument {
+                verb: Verb::Config,
+                ..
+            })
+        ),
+        "a word that is none of the three is still `tongs config` taking flags only"
+    );
 }
 
 #[test]

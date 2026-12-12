@@ -6,7 +6,7 @@
 use crate::args::{
     CHAT_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SESSIONS_FLAGS, Verb,
 };
-use crate::config::{ENGINE, MCP_SERVER, PERMISSIONS, Shape, TOP};
+use crate::config::{ENGINE, MCP_SERVER, PERMISSIONS, SHOW, Shape, TOP};
 use crate::exit::Exit;
 
 const README: &str = include_str!("../../../../../README.md");
@@ -17,18 +17,20 @@ const COMMANDS: &str = include_str!("../../../../../docs/commands.md");
 const PERMISSIONS_DOC: &str = include_str!("../../../../../docs/permissions.md");
 const MCP: &str = include_str!("../../../../../docs/mcp.md");
 const FEATURES: &str = include_str!("../../../../../docs/features.md");
+const CONFIG_DOC: &str = include_str!("../../../../../docs/config.md");
 const SIZE: &str = include_str!("../../../../../docs/size.md");
 
 /// Every document that says what the program does, with whether its prose is about tongs alone: a document that is not
 /// (the contract's `cargo` lines) has its `tongs …` lines held to the parser and its other `--flags` left alone.
 /// `docs/design.md` and `docs/ideas.md` are not here: they say what is planned or was designed, and name commands that
 /// are not built (`tongs acp`).
-const DOCS: [(&str, &str, bool); 9] = [
+const DOCS: [(&str, &str, bool); 10] = [
     ("README.md", README, true),
     ("AGENTS.md", AGENTS, false),
     ("SECURITY.md", SECURITY, true),
     ("CHANGELOG.md", CHANGELOG, true),
     ("docs/commands.md", COMMANDS, true),
+    ("docs/config.md", CONFIG_DOC, true),
     ("docs/permissions.md", PERMISSIONS_DOC, true),
     ("docs/mcp.md", MCP, true),
     ("docs/features.md", FEATURES, true),
@@ -373,7 +375,7 @@ fn the_readme_has_a_row_for_every_flag_of_every_command_and_for_no_other() {
 
 #[test]
 fn the_readme_has_a_row_for_every_key_of_the_config_file_and_for_no_other() {
-    for shape in [&TOP, &ENGINE, &MCP_SERVER, &PERMISSIONS] {
+    for shape in [&TOP, &SHOW, &ENGINE, &MCP_SERVER, &PERMISSIONS] {
         let Shape { of, .. } = shape;
         let heading = format!("### Keys of {of}");
         let rows = rows_under(README, &heading)
@@ -413,5 +415,262 @@ fn an_exit_code_a_document_gives_is_one_tongs_ends_with() {
     assert!(
         given > 5,
         "the documents give exit codes and the scan saw {given}"
+    );
+}
+
+/// What a flag stands for in the config file.
+enum Link {
+    /// A choice that lasts: the key of the file it is written as.
+    Key(&'static str),
+    /// A task or a choice made each time, belonging to the commands that have the flag, and why.
+    PerCommand(&'static str),
+}
+
+/// Every flag of every command, each classified once. A flag added to a table without a row here is red, and so is a row
+/// no table has any more: a persistent choice has a key (and a row in `docs/config.md`), or it says why it has none.
+const FLAGS: &[(&str, Link)] = &[
+    ("--endpoint", Link::Key("engines.NAME.endpoint")),
+    ("--engine", Link::Key("default")),
+    ("--model", Link::Key("engines.NAME.model")),
+    ("--reuse", Link::Key("engines.NAME.reuse")),
+    ("--exclusive", Link::Key("engines.NAME.exclusive")),
+    ("--key-env", Link::Key("engines.NAME.key_env")),
+    ("--system", Link::Key("system")),
+    ("--theme", Link::Key("theme")),
+    ("--reduced-motion", Link::Key("reduced_motion")),
+    ("--sandbox", Link::Key("sandbox")),
+    ("--no-memory", Link::Key("memory")),
+    ("--max-turns", Link::Key("max_turns")),
+    ("--timeout", Link::Key("timeout")),
+    ("--config", Link::PerCommand("names the config file itself")),
+    ("--script", Link::PerCommand("what to run: a task")),
+    ("--prompt", Link::PerCommand("what to run: a task")),
+    (
+        "--show",
+        Link::PerCommand("the output form of one script run"),
+    ),
+    (
+        "--events",
+        Link::PerCommand("the output form of one script run"),
+    ),
+    ("--json", Link::PerCommand("the output form of one run")),
+    ("--quiet", Link::PerCommand("the output form of one run")),
+    (
+        "--session",
+        Link::PerCommand("which session this command opens"),
+    ),
+    (
+        "--here",
+        Link::PerCommand("which folder's session this command opens"),
+    ),
+    (
+        "--continue",
+        Link::PerCommand("which session this command opens"),
+    ),
+    (
+        "--new",
+        Link::PerCommand("which session this command opens"),
+    ),
+    ("--work", Link::PerCommand("the folder a command works in")),
+    (
+        "--state-dir",
+        Link::PerCommand("where the sessions are kept: the machine's, not a preference"),
+    ),
+    (
+        "--mode",
+        Link::PerCommand(
+            "how much a run may do unasked; a file that held `all` would let every run act unasked",
+        ),
+    ),
+    (
+        "--allow-all",
+        Link::PerCommand("the same: unasked action is asked for each time"),
+    ),
+    (
+        "--no-tools",
+        Link::PerCommand("a session's tools are chosen when it is made, each time"),
+    ),
+    (
+        "--no-mcp",
+        Link::PerCommand("the servers are the file's own `mcpServers`: leave them out of the file"),
+    ),
+    (
+        "--no-project-file",
+        Link::PerCommand("a per-folder choice made each time"),
+    ),
+    ("--edit", Link::PerCommand("an action of `tongs memory`")),
+    ("--user", Link::PerCommand("an action of `tongs memory`")),
+    ("--init", Link::PerCommand("an action of `tongs config`")),
+    (
+        "--save",
+        Link::PerCommand(
+            "an action of `tongs doctor`: whether what it measured is kept, each time",
+        ),
+    ),
+];
+
+/// The first two cells of the rows of the table under `heading`, without backticks.
+fn pairs_under(text: &str, heading: &str) -> Option<Vec<(String, String)>> {
+    let mut lines = text.lines().skip_while(|line| *line != heading);
+    lines.next()?;
+    Some(
+        lines
+            .take_while(|line| !line.starts_with('#'))
+            .filter(|line| line.starts_with("| "))
+            .filter_map(|line| {
+                let mut cells = line
+                    .trim_matches('|')
+                    .split('|')
+                    .map(|cell| cell.trim().replace('`', ""));
+                Some((cells.next()?, cells.next()?))
+            })
+            .filter(|(first, _)| first != "flag" && first != "key" && !first.starts_with("---"))
+            .collect(),
+    )
+}
+
+/// Whether `path` is a key of the config file as a flag's row names it: a top-level key, a `show` key, or an engine's key
+/// written with the placeholder `NAME`.
+fn is_key_path(path: &str) -> bool {
+    if let Some(key) = path.strip_prefix("engines.NAME.") {
+        return ENGINE.names().contains(&key);
+    }
+    if let Some(key) = path.strip_prefix("show.") {
+        return SHOW.names().contains(&key);
+    }
+    TOP.names().contains(&path)
+}
+
+#[test]
+fn every_flag_is_a_key_of_the_config_file_or_belongs_to_one_command_and_the_doc_says_which() {
+    let mut in_tables: Vec<&str> = [
+        RUN_FLAGS.as_slice(),
+        CHAT_FLAGS.as_slice(),
+        SESSIONS_FLAGS.as_slice(),
+        MEMORY_FLAGS.as_slice(),
+        CONFIG_FLAGS.as_slice(),
+        DOCTOR_FLAGS.as_slice(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|flag| flag.name)
+    .collect();
+    in_tables.sort_unstable();
+    in_tables.dedup();
+    let classified: Vec<&str> = FLAGS.iter().map(|(flag, _)| *flag).collect();
+    for flag in &in_tables {
+        assert!(
+            classified.contains(flag),
+            "`{flag}` is a flag of a command and is in no row of FLAGS: say which key of the config file it is, or why it \
+             belongs to its command alone (and give the row to `docs/config.md`)"
+        );
+    }
+    for flag in &classified {
+        assert!(
+            in_tables.contains(flag),
+            "`{flag}` is in FLAGS and no command has it any more: drop the row"
+        );
+    }
+    let rows = pairs_under(CONFIG_DOC, "## Flags and keys")
+        .unwrap_or_else(|| panic!("docs/config.md has no `## Flags and keys` table"));
+    for (flag, link) in FLAGS {
+        let said = match link {
+            Link::Key(path) => {
+                assert!(
+                    is_key_path(path),
+                    "`{flag}` names `{path}`, which is no key of the file"
+                );
+                (*path).to_owned()
+            }
+            Link::PerCommand(why) => {
+                assert!(
+                    !why.is_empty(),
+                    "`{flag}` belongs to its command and says no why"
+                );
+                "none".to_owned()
+            }
+        };
+        let row = rows.iter().find(|(first, _)| first == flag);
+        assert_eq!(
+            row.map(|(_, second)| second.as_str()),
+            Some(said.as_str()),
+            "docs/config.md's row for `{flag}`"
+        );
+    }
+    let docs: Vec<&str> = rows.iter().map(|(first, _)| first.as_str()).collect();
+    for flag in docs {
+        assert!(
+            classified.contains(&flag),
+            "docs/config.md has a row for `{flag}`, which no command has"
+        );
+    }
+}
+
+#[test]
+fn every_key_of_the_config_file_has_a_row_in_the_config_doc() {
+    let rows = pairs_under(CONFIG_DOC, "## Every key")
+        .unwrap_or_else(|| panic!("docs/config.md has no `## Every key` table"));
+    let mut want: Vec<String> = crate::config::every_key()
+        .into_iter()
+        .map(|(key, _)| key.to_owned())
+        .collect();
+    want.extend(
+        ENGINE
+            .names()
+            .into_iter()
+            .map(|key| format!("engines.NAME.{key}")),
+    );
+    let have: Vec<String> = rows.into_iter().map(|(key, _)| key).collect();
+    for key in &want {
+        assert!(
+            have.contains(key),
+            "`{key}` is a key of the config file and has no row in docs/config.md's `## Every key`"
+        );
+    }
+    for key in &have {
+        assert!(
+            want.contains(key),
+            "docs/config.md's `## Every key` has a row for `{key}`, which the file does not take"
+        );
+    }
+}
+
+#[test]
+fn the_config_doc_s_example_file_is_one_the_parser_takes() {
+    let start = CONFIG_DOC.find("```json\n").map(|at| at + 8);
+    let text = start
+        .and_then(|at| CONFIG_DOC.get(at..))
+        .and_then(|rest| rest.split("```").next())
+        .unwrap_or_default();
+    let parsed = crate::config::File::parse(text, std::path::Path::new("config.json"));
+    assert!(
+        parsed.is_ok(),
+        "the example of docs/config.md is refused: {parsed:?}"
+    );
+    let file = parsed.unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(file.max_turns.map(std::num::NonZeroU32::get), Some(40));
+    assert_eq!(file.timeout.map(std::num::NonZeroU64::get), Some(900));
+    assert_eq!(file.show.len(), 3, "the example sets three show keys");
+}
+
+#[test]
+fn the_readme_s_make_it_yours_example_is_one_the_parser_takes() {
+    let section = README
+        .split("## Make it yours")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .unwrap_or_default();
+    let text = section
+        .split("```json\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .unwrap_or_default();
+    let file = crate::config::File::parse(text, std::path::Path::new("config.json"))
+        .unwrap_or_else(|error| panic!("the README's example is refused: {error}"));
+    assert_eq!(file.max_turns.map(std::num::NonZeroU32::get), Some(40));
+    assert_eq!(file.show.len(), 3);
+    assert!(
+        section.contains("docs/config.md"),
+        "the section points to the whole list of keys"
     );
 }

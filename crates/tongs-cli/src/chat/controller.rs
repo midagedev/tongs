@@ -103,8 +103,8 @@ use tongs_core::tools::{ApprovalMode, Decision, ModeSeat, Recorded, ToolError, W
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::{
     Config, Decision as UiDecision, Effect, Engine, Held, Key, KeyCode, Mono, MoveKind, Msg,
-    NodeId, Notice, Notify, Pacer, SandboxShown, SessionId as CardId, State, Stop, Tokens, Ui,
-    UiEvent, copy_to_clipboard, opens_editor,
+    NodeId, Notice, Notify, Pacer, SandboxShown, SessionId as CardId, Show, ShowKey, State, Stop,
+    Tokens, Ui, UiEvent, copy_to_clipboard, opens_editor,
 };
 
 pub(crate) use self::job::Unworked;
@@ -130,7 +130,7 @@ use super::map::{
 use super::memory::memory_event;
 use super::restore::{Replay, shell_ran_event};
 use super::tree::{Moved, PathImages, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
-use crate::config::History;
+use crate::config::{History, Listed, chat_text, settable, show_key};
 use crate::exit::Exit;
 use crate::mcp::{Off, Servers, SessionTools};
 use crate::sessions::Admitted;
@@ -603,6 +603,12 @@ pub(crate) struct Controller {
     /// The permission mode in force, which every session's gate reads; none for a chat with no tools, where the UI shows
     /// no mode and a key or a command that asks for one is refused.
     mode: Option<Arc<ModeSeat>>,
+    /// What this chat shows now: the file's `show`, with the choices `/set` made.
+    chosen: Show,
+    /// The choices `/set` made in this chat: their source in `/config` is this chat.
+    chosen_here: Vec<ShowKey>,
+    /// The settings in force when the chat started, as `/config` lists them.
+    entries: Vec<Listed>,
 }
 
 impl Controller {
@@ -629,7 +635,51 @@ impl Controller {
             context: Context::Unknown,
             history: History::Off,
             mode: None,
+            chosen: Show::default(),
+            chosen_here: Vec::new(),
+            entries: Vec::new(),
         }
+    }
+
+    /// Tells the controller what the chat shows and the settings `/config` lists. Said once, before the chat opens: the UI
+    /// is told first, so its opening is drawn as chosen.
+    pub(crate) fn shown(&mut self, show: Show, entries: Vec<Listed>) {
+        self.chosen = show;
+        self.entries = entries;
+        self.show(UiEvent::ShowIs { show });
+    }
+
+    /// `/set KEY VALUE`: a choice of what the chat shows, for this chat only, or the refusal by name.
+    fn set(&mut self, key: &str, value: &str) {
+        let choice = match settable(key) {
+            Ok(choice) => choice,
+            Err((reason, next_step)) => {
+                self.show(UiEvent::SetRefused { reason, next_step });
+                return;
+            }
+        };
+        let path = show_key(choice);
+        let made = match self.chosen.set(choice, value) {
+            Ok(made) => made,
+            Err(why) => {
+                self.show(UiEvent::SetRefused {
+                    reason: format!("`{value}` is not a value of `{path}`"),
+                    next_step: why.to_owned(),
+                });
+                return;
+            }
+        };
+        self.chosen = made;
+        if !self.chosen_here.contains(&choice) {
+            self.chosen_here.push(choice);
+        }
+        let now = made.value(choice);
+        self.show(UiEvent::ShowIs { show: made });
+        self.show(UiEvent::SetDone {
+            text: format!(
+                "{path} is {now} in this chat only; the file is not written (`tongs config set {path} {now}` writes it)"
+            ),
+        });
     }
 
     /// Tells the controller whether the prompts sent are kept in the project's history file. On, the file is read at the
@@ -2510,6 +2560,10 @@ impl Controller {
                 Effect::ListStats => self.show(UiEvent::StatsListed {
                     card: speed::card(&self.here.speeds),
                 }),
+                Effect::ListConfig => self.show(UiEvent::ConfigListed {
+                    text: chat_text(&self.entries, self.chosen, &self.chosen_here),
+                }),
+                Effect::Set { key, value } => self.set(&key, &value),
                 Effect::OpenTree => self.tree_asked(),
                 Effect::NewSession => self.ask_for(Want::New),
                 Effect::Compact => self.compact(),

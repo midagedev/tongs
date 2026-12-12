@@ -9,6 +9,7 @@
 
 use crate::event::{Mono, RetryWhy, WaitKind};
 use crate::meter::format_tokens;
+use crate::show::SpeedParts;
 use crate::speed::{Figures, wait_words};
 use crate::style::{EMBER_HEAT, Palette, Role, Style, breath};
 use crate::text::Line;
@@ -94,6 +95,15 @@ pub(crate) struct Said {
 }
 
 impl Said {
+    /// The same time with the speed parts `parts` leaves out removed (the person's `show.speed`): the time is said as it
+    /// was, and a part not in the set is as if it had not been measured.
+    pub(crate) fn masked(self, parts: SpeedParts) -> Said {
+        Said {
+            speed: self.speed.masked(parts),
+            ..self
+        }
+    }
+
     /// The time of a turn that took `took_ms` and measured `speed`, when the rule says it: a turn of a second or more
     /// always, a quicker one when `speed` holds a rate that is no sample (the speed is what it speaks for: a turn with
     /// only samples, or with no rate, stays silent).

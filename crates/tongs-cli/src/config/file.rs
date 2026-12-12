@@ -17,20 +17,24 @@
 //!   "notify": "bell",
 //!   "history": "on",
 //!   "memory": "on",
-//!   "sandbox": "work-folder"
+//!   "sandbox": "work-folder",
+//!   "max_turns": 40,
+//!   "timeout": 600,
+//!   "show": { "speed": ["decode", "first_token"], "meter": false }
 //! }
 //! ```
 
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::Path;
 
 use serde_json::{Map, Value};
 
 use tongs_core::tools::{BUILTIN, Rules, Sandbox};
 use tongs_core::wire::ReasoningRule;
-use tongs_tui::Notify;
+use tongs_tui::{Form, Notify, Show, ShowKey};
 
 use super::error::Error;
 use super::history::History;
@@ -107,7 +111,25 @@ pub(crate) const TOP: Shape = Shape {
             "sandbox",
             "work-folder or off: work-folder lets a command the model runs write only in the work folder and the session's temp folder ($TMPDIR), in tongs chat and in tongs run PROMPT; reads, the network, MCP servers and your own `!` lines are not confined; without the key it is on where this machine can enforce it, and where it cannot the chat and the run start and say so, while a `work-folder` written here runs no command there; off confines nothing. A `work-folder` written here also ends tongs run PROMPT, and tongs run -p and --script (which have no tools to confine), before the first model turn where this machine cannot enforce it, or where on Linux the run's folder holds tongs's own config file or state directory (exit 78)",
         ),
+        (
+            "max_turns",
+            "a whole number of turns, 1 or more: the most model turns `tongs run PROMPT` takes before it stops as turn_limit (exit 79); --max-turns wins; the harness's own limit when it says nothing; the chat has no such bound",
+        ),
+        (
+            "timeout",
+            "a whole number of seconds, 1 or more: stop `tongs run PROMPT` after this long, counted from its first request (exit 81); --timeout wins; no bound when it says nothing",
+        ),
+        (
+            "show",
+            "what the chat and the run's summary show, with the keys below; every key is optional and without them everything is shown; a refusal, an error, an approval, the sandbox state and a wait before a retry are never a choice here",
+        ),
     ],
+};
+
+/// The `show` object: one key for each choice of [`ShowKey`], written as the table says.
+pub(crate) const SHOW: Shape = Shape {
+    of: "show",
+    keys: ShowKey::TABLE,
 };
 
 /// The `permissions` object.
@@ -352,6 +374,13 @@ pub(crate) struct File {
     /// How far the model's shell commands are confined; `None` when the file says nothing, which is on where the machine
     /// can enforce it.
     pub(crate) sandbox: Option<Sandbox>,
+    /// The most model turns of `tongs run PROMPT`, as the file says it; `None` when it says nothing.
+    pub(crate) max_turns: Option<NonZeroU32>,
+    /// The bound of `tongs run PROMPT` in seconds, as the file says it; `None` when it says nothing.
+    pub(crate) timeout: Option<NonZeroU64>,
+    /// The choices of `show` the file makes, each with the words it wrote it as, in the order [`ShowKey::ALL`] lists them;
+    /// a key the file does not make is not here and keeps its default.
+    pub(crate) show: Vec<(ShowKey, String)>,
 }
 
 impl File {
@@ -360,7 +389,7 @@ impl File {
     /// # Errors
     ///
     /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `theme`, `reduced_motion`, `notify`, `history`, `memory`, `sandbox`, the first key that is unknown, of the wrong
+    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `theme`, `reduced_motion`, `notify`, `history`, `memory`, `sandbox`, `max_turns`, `timeout`, `show`, the first key that is unknown, of the wrong
     /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         // A byte order mark is what some Windows editors put before UTF-8 text.
@@ -575,6 +604,22 @@ impl Reader<'_> {
                 })
             })
             .transpose()?;
+        let max_turns = map
+            .get("max_turns")
+            .map(|value| {
+                self.count(value, &root_key.child("max_turns"), |number| {
+                    u32::try_from(number).ok().and_then(NonZeroU32::new)
+                })
+            })
+            .transpose()?;
+        let timeout = map
+            .get("timeout")
+            .map(|value| self.count(value, &root_key.child("timeout"), NonZeroU64::new))
+            .transpose()?;
+        let show = match map.get("show") {
+            Some(value) => self.show(value, &root_key.child("show"))?,
+            None => Vec::new(),
+        };
         Ok(File {
             default,
             engines,
@@ -587,7 +632,75 @@ impl Reader<'_> {
             history,
             memory,
             sandbox,
+            max_turns,
+            timeout,
+            show,
         })
+    }
+
+    /// A whole number of at least 1, made into `T` by `make` (which refuses 0), or the refusal that names the key.
+    fn count<T>(
+        &self,
+        value: &Value,
+        key: &Key,
+        make: impl Fn(u64) -> Option<T>,
+    ) -> Result<T, Error> {
+        let Value::Number(number) = value else {
+            return Err(self.wrong(key, "a whole number", value));
+        };
+        number
+            .as_u64()
+            .and_then(make)
+            .ok_or_else(|| self.bad(key, "is not a whole number of 1 or more"))
+    }
+
+    /// The choices of the `show` object at `key`, each as the words the setting is written with. The types are checked
+    /// here; whether the words are a value of the choice is [`Show::set`]'s to say, the one place that knows.
+    fn show(&self, value: &Value, key: &Key) -> Result<Vec<(ShowKey, String)>, Error> {
+        let map = self.object(value, key, &SHOW)?;
+        let mut made = Vec::new();
+        for choice in ShowKey::ALL {
+            let Some(member) = map.get(choice.word()) else {
+                continue;
+            };
+            let at = key.child(choice.word());
+            let words = self.show_words(choice, member, &at)?;
+            Show::default()
+                .set(choice, &words)
+                .map_err(|why| self.bad(&at, why))?;
+            made.push((choice, words));
+        }
+        Ok(made)
+    }
+
+    /// The words a `show` member is written with: a boolean for a row, and for `speed` a string or an array of strings
+    /// (joined by commas, which is how a list is typed in the chat). A string is `all` or `off`: a list is never a string.
+    fn show_words(&self, choice: ShowKey, value: &Value, key: &Key) -> Result<String, Error> {
+        match (choice.form(), value) {
+            (Form::Parts, Value::String(word)) if matches!(word.as_str(), "all" | "off") => {
+                Ok(word.clone())
+            }
+            (Form::Parts, Value::String(_)) => Err(self.bad(
+                key,
+                "is a word that is neither all nor off: a list of parts is an array, [\"decode\", \"prompt\"]",
+            )),
+            (Form::Parts, Value::Array(items)) => {
+                if items.is_empty() {
+                    return Err(self.bad(key, "is an empty list: write \"off\" for none"));
+                }
+                let words: Vec<String> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| self.argument(item, &key.item(index)))
+                    .collect::<Result<_, _>>()?;
+                Ok(words.join(","))
+            }
+            (Form::Parts, other) => {
+                Err(self.wrong(key, "a string or an array of strings", other))
+            }
+            (Form::Row, Value::Bool(flag)) => Ok(flag.to_string()),
+            (Form::Row, other) => Err(self.wrong(key, "true or false", other)),
+        }
     }
 
     /// The rules of the `permissions` object at `key`: every item a string, then each parsed against the built-in

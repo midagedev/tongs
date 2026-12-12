@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use tongs_core::tools::{Engine, Kept, Probe, Unavailable};
 
-use super::{KeptHere, LINES, kept_here, project_line, report, show};
+use super::{KeptHere, kept_here, lines, project_line, report, show};
 use crate::app::tests::dir::TempDir;
 use crate::args::ConfigArgs;
 use crate::config::file::File;
@@ -89,11 +89,17 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
 
 // 2026-12-11: every report below gains one line, `reasoning`, after `compact_at`: the engine key it shows
 // (send where the file says nothing) did not exist before, and no other line moved.
+// RE-PIN(2026-12-12): every report below gains the `KEY_source` line of each setting that had none (model, context,
+// compact_at, reasoning, vision, theme, notify, history, memory), and the lines of the keys `max_turns`, `timeout` and
+// `show.*`, each with its source, after `sandbox_machine`: a setting's value and where it came from are now both on
+// every key. No line that was there changed or moved. FAIL-first: this test against the tree before the lines.
 #[test]
 fn the_example_of_the_design_is_shown_line_by_line() {
+    let turns = tongs_core::run::Limits::default().turns;
     assert_eq!(
         shown(EXAMPLE, &Flags::default(), &[]),
-        "\
+        format!(
+            "\
 config_path /home/u/.config/tongs/config.json
 config_file found
 engine local
@@ -101,26 +107,51 @@ engine_source default
 endpoint http://127.0.0.1:8080
 endpoint_source engines.local.endpoint
 model -
+model_source -
 reuse live-append:1
 exclusive true
 key_env -
 key_env_status -
 context -
+context_source -
 compact_at 75
+compact_at_source -
 reasoning send
+reasoning_source -
 vision -
+vision_source -
 system default
 system_source -
 theme dark
+theme_source theme
 reduced_motion false
 reduced_motion_source -
 notify bell
+notify_source -
 history on
+history_source -
 memory on
+memory_source -
 sandbox -
 sandbox_source -
 sandbox_state work-folder, enforced by landlock ABI 3
 sandbox_machine landlock ABI 3
+max_turns {turns}
+max_turns_source -
+timeout -
+timeout_source -
+show.speed all
+show.speed_source -
+show.meter true
+show.meter_source -
+show.thinking true
+show.thinking_source -
+show.notes true
+show.notes_source -
+show.splash true
+show.splash_source -
+show.eyes true
+show.eyes_source -
 allow_rules 1
 allow.0 read
 deny_rules 1
@@ -130,6 +161,7 @@ mcp.files.command some-mcp-server
 mcp.files.args 2
 mcp.files.env TOKEN_ENV
 "
+        )
     );
 }
 
@@ -150,16 +182,16 @@ fn reduced_motion_shows_what_set_it_as_the_address_does() {
 
 #[test]
 fn notify_is_the_files_word_and_the_bell_when_the_file_says_nothing() {
-    for (text, shown_word) in [
-        (r#"{"notify": "osc9"}"#, "osc9"),
-        (r#"{"notify": "off"}"#, "off"),
-        (r#"{"notify": "bell"}"#, "bell"),
-        ("{}", "bell"),
+    for (text, shown_word, source) in [
+        (r#"{"notify": "osc9"}"#, "osc9", "notify"),
+        (r#"{"notify": "off"}"#, "off", "notify"),
+        (r#"{"notify": "bell"}"#, "bell", "notify"),
+        ("{}", "bell", "-"),
     ] {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "reduced_motion_source -\nnotify {shown_word}\nhistory on\nmemory on\nsandbox -"
+                "reduced_motion_source -\nnotify {shown_word}\nnotify_source {source}\nhistory on\nhistory_source -\nmemory on\nmemory_source -\nsandbox -"
             )),
             "{text}: the line follows the motion's:\n{out}"
         );
@@ -168,15 +200,15 @@ fn notify_is_the_files_word_and_the_bell_when_the_file_says_nothing() {
 
 #[test]
 fn history_is_the_files_word_and_on_when_the_file_says_nothing() {
-    for (text, shown_word) in [
-        (r#"{"history": "off"}"#, "off"),
-        (r#"{"history": "on"}"#, "on"),
-        ("{}", "on"),
+    for (text, shown_word, source) in [
+        (r#"{"history": "off"}"#, "off", "history"),
+        (r#"{"history": "on"}"#, "on", "history"),
+        ("{}", "on", "-"),
     ] {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "notify bell\nhistory {shown_word}\nmemory on\nsandbox -"
+                "notify bell\nnotify_source -\nhistory {shown_word}\nhistory_source {source}\nmemory on\nmemory_source -\nsandbox -"
             )),
             "{text}: the line follows notify's:\n{out}"
         );
@@ -187,14 +219,16 @@ fn history_is_the_files_word_and_on_when_the_file_says_nothing() {
 // other line moved.
 #[test]
 fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns_it_off() {
-    for (text, shown_word) in [
-        (r#"{"memory": "off"}"#, "off"),
-        (r#"{"memory": "on"}"#, "on"),
-        ("{}", "on"),
+    for (text, shown_word, source) in [
+        (r#"{"memory": "off"}"#, "off", "memory"),
+        (r#"{"memory": "on"}"#, "on", "memory"),
+        ("{}", "on", "-"),
     ] {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
-            out.contains(&format!("history on\nmemory {shown_word}\nsandbox -")),
+            out.contains(&format!(
+                "history_source -\nmemory {shown_word}\nmemory_source {source}\nsandbox -"
+            )),
             "{text}: the line follows history's:\n{out}"
         );
     }
@@ -204,8 +238,8 @@ fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns
     };
     let out = shown(r#"{"memory": "on"}"#, &flagged, &[]);
     assert!(
-        out.contains("history on\nmemory off\nsandbox -"),
-        "--no-memory wins over the file:\n{out}"
+        out.contains("history_source -\nmemory off\nmemory_source flag\nsandbox -"),
+        "--no-memory wins over the file, and the source says so:\n{out}"
     );
 }
 
@@ -297,9 +331,11 @@ fn a_servers_arguments_and_variable_values_are_never_printed() {
 #[test]
 fn a_file_with_nothing_in_it_and_no_file_show_what_is_not_set() {
     let empty = shown("{}", &Flags::default(), &[]);
+    let turns = tongs_core::run::Limits::default().turns;
     assert_eq!(
         empty,
-        "\
+        format!(
+            "\
 config_path /home/u/.config/tongs/config.json
 config_file found
 engine -
@@ -307,30 +343,56 @@ engine_source -
 endpoint -
 endpoint_source -
 model -
+model_source -
 reuse -
 exclusive false
 key_env -
 key_env_status -
 context -
+context_source -
 compact_at 75
+compact_at_source -
 reasoning send
+reasoning_source -
 vision -
+vision_source -
 system default
 system_source -
 theme -
+theme_source -
 reduced_motion false
 reduced_motion_source -
 notify bell
+notify_source -
 history on
+history_source -
 memory on
+memory_source -
 sandbox -
 sandbox_source -
 sandbox_state work-folder, enforced by landlock ABI 3
 sandbox_machine landlock ABI 3
+max_turns {turns}
+max_turns_source -
+timeout -
+timeout_source -
+show.speed all
+show.speed_source -
+show.meter true
+show.meter_source -
+show.thinking true
+show.thinking_source -
+show.notes true
+show.notes_source -
+show.splash true
+show.splash_source -
+show.eyes true
+show.eyes_source -
 allow_rules 0
 deny_rules 0
 mcp_servers 0
 "
+        )
     );
     let absent = Loaded::default();
     let resolved = resolve(&absent, &Flags::default(), &env(&[])).unwrap_or_else(|e| panic!("{e}"));
@@ -601,8 +663,9 @@ fn a_place_that_cannot_be_placed_shows_the_state_as_unsettled_by_name() {
 
 #[test]
 fn the_table_the_help_is_written_from_is_the_lines_the_command_writes() {
-    let table: BTreeSet<&str> = LINES.iter().map(|(key, _)| *key).collect();
-    assert_eq!(table.len(), LINES.len(), "no key twice");
+    let rows = lines();
+    let table: BTreeSet<&str> = rows.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(table.len(), rows.len(), "no key twice");
     // The default engine's lines, and the engine named with the variable exported (which adds `tongs_endpoint`).
     let ignored = Flags {
         engine: Some("zai"),
@@ -865,17 +928,19 @@ fn the_vision_of_the_chosen_engine_is_shown_as_true_false_or_the_dash() {
     // precede `theme` (`report` writes the window lines, then the system lines, then the theme), so each expected line
     // gains those two, same values; red first: the merged tree failed this test on `vision true\ntheme` alone.
     for (engine, line) in [
+        // RE-PIN(2026-12-12): each fragment gains the `reasoning_source` and `vision_source` lines (the engine key's file
+        // path, or `-`); the values are the same.
         (
             None,
-            "reasoning send\nvision true\nsystem default\nsystem_source -\ntheme",
+            "reasoning send\nreasoning_source -\nvision true\nvision_source engines.sees.vision\nsystem default\nsystem_source -\ntheme",
         ),
         (
             Some("blind"),
-            "reasoning send\nvision false\nsystem default\nsystem_source -\ntheme",
+            "reasoning send\nreasoning_source -\nvision false\nvision_source engines.blind.vision\nsystem default\nsystem_source -\ntheme",
         ),
         (
             Some("silent"),
-            "reasoning send\nvision -\nsystem default\nsystem_source -\ntheme",
+            "reasoning send\nreasoning_source -\nvision -\nvision_source -\nsystem default\nsystem_source -\ntheme",
         ),
     ] {
         let report = shown(
@@ -905,7 +970,7 @@ fn the_window_and_the_share_are_shown_as_the_chosen_engine_gives_them() {
     let big = shown(text, &Flags::default(), &[]);
     assert!(
         big.contains(
-            "key_env_status -\ncontext 131072\ncompact_at 60\nreasoning send\nvision -\nsystem default\nsystem_source -\ntheme",
+            "key_env_status -\ncontext 131072\ncontext_source engines.big.context\ncompact_at 60\ncompact_at_source engines.big.compact_at\nreasoning send\nreasoning_source -\nvision -\nvision_source -\nsystem default\nsystem_source -\ntheme",
         ),
         "the window in tokens and the share in percent, after the key: {big}"
     );
@@ -918,7 +983,7 @@ fn the_window_and_the_share_are_shown_as_the_chosen_engine_gives_them() {
         &[],
     );
     assert!(
-        manual.contains("context -\ncompact_at off\n"),
+        manual.contains("context -\ncontext_source -\ncompact_at off\n"),
         "no window shown as the dash every unset setting has, and off as the word: {manual}"
     );
 }
@@ -952,19 +1017,366 @@ fn the_system_setting_is_shown_with_where_it_came_from_and_the_flag_wins_over_th
 
 #[test]
 fn the_sandbox_line_says_it_holds_a_prompt_run_s_commands_as_well_as_the_chat_s() {
-    let (_, what) = LINES
+    let rows = lines();
+    let (_, what) = rows
         .iter()
-        .find(|(key, _)| *key == "sandbox")
-        .copied()
+        .find(|(key, _)| key == "sandbox")
         .unwrap_or_else(|| panic!("`tongs config` has no sandbox line"));
     assert!(
         what.contains("tongs run PROMPT"),
         "a prompt run's commands are held by it too: {what}"
     );
-    for (key, what) in LINES {
+    for (key, what) in &rows {
         assert!(
             !what.contains("no tools yet"),
             "`{key}`: a run of a prompt has tools: {what}"
         );
     }
+}
+
+/// A file that sets every key a person sets by one word, so each line of the report has a value and a source.
+const FULL: &str = r#"{
+  "default": "local",
+  "engines": {
+    "local": {
+      "endpoint": "http://127.0.0.1:8080", "model": "m", "context": 8192, "compact_at": 60,
+      "reasoning": "drop", "vision": true, "reuse": "live-append:1", "exclusive": true
+    }
+  },
+  "system": "none",
+  "theme": "light",
+  "reduced_motion": true,
+  "notify": "osc9",
+  "history": "off",
+  "memory": "off",
+  "sandbox": "off",
+  "max_turns": 7,
+  "timeout": 90,
+  "show": { "speed": ["decode", "prompt"], "meter": false, "thinking": false, "notes": false, "splash": false }
+}"#;
+
+/// The lines of `report` as `(key, rest)`.
+fn lines_of(report: &str) -> Vec<(&str, &str)> {
+    report
+        .lines()
+        .map(|line| line.split_once(' ').unwrap_or((line, "")))
+        .collect()
+}
+
+#[test]
+fn every_setting_the_chat_lists_is_a_line_and_a_source_line_of_the_report_and_says_the_same() {
+    use std::num::NonZeroU32;
+    let cases: [(&str, Flags<'_>); 3] = [
+        (EXAMPLE, Flags::default()),
+        ("{}", Flags::default()),
+        (
+            FULL,
+            Flags {
+                model: Some("flagged"),
+                no_memory: true,
+                max_turns: NonZeroU32::new(3),
+                ..Flags::default()
+            },
+        ),
+    ];
+    let mut checked = 0_usize;
+    for (text, flags) in cases {
+        let file = loaded(text);
+        let resolved = resolve(&file, &flags, &env(&[])).unwrap_or_else(|error| panic!("{error}"));
+        let out = report(
+            &file,
+            &resolved,
+            &env(&[]),
+            &landlock(),
+            &KeptHere::Places(vec![]),
+        );
+        let lines = lines_of(&out);
+        for row in crate::config::listed(&resolved) {
+            let value = lines.iter().find(|(key, _)| *key == row.key);
+            assert_eq!(
+                value.map(|(_, rest)| *rest),
+                Some(row.value.as_str()),
+                "`{}` is listed by /config and is a line of `tongs config`: {out}",
+                row.key
+            );
+            let name = format!("{}_source", row.key);
+            let source = lines.iter().find(|(key, _)| *key == name);
+            assert_eq!(
+                source.map(|(_, rest)| *rest),
+                Some(row.source.as_deref().unwrap_or("-")),
+                "`{name}` says what /config says: {out}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(
+        checked >= 60,
+        "{checked} rows were compared: the walk reads nothing"
+    );
+}
+
+#[test]
+fn every_key_of_the_file_has_its_line_in_the_report_and_its_row_in_the_help() {
+    use crate::config::{ENGINE, SHOW, TOP};
+    let file = loaded(FULL);
+    let resolved =
+        resolve(&file, &Flags::default(), &env(&[])).unwrap_or_else(|error| panic!("{error}"));
+    let out = report(
+        &file,
+        &resolved,
+        &env(&[]),
+        &landlock(),
+        &KeptHere::Places(vec![]),
+    );
+    let lines = lines_of(&out);
+    let has = |key: &str| lines.iter().any(|(line, _)| *line == key);
+    let rows = super::lines();
+    let table: BTreeSet<&str> = rows.iter().map(|(key, _)| key.as_str()).collect();
+    // A key whose line has another name: the engine's `default` is the line `engine`; a table of several values is its
+    // count line (`mcp_servers`, `allow_rules`) and the rows under it.
+    let line_of = |key: &str| match key {
+        "default" | "engines" => "engine".to_owned(),
+        "mcpServers" => "mcp_servers".to_owned(),
+        "permissions" => "allow_rules".to_owned(),
+        "show" => "show.speed".to_owned(),
+        other => other.to_owned(),
+    };
+    for key in TOP.names() {
+        let line = line_of(key);
+        assert!(
+            has(&line),
+            "the file's key `{key}` has no line `{line}` in `tongs config`: {out}"
+        );
+        assert!(
+            table.contains(line.as_str()),
+            "`{line}` is a line of the report and no row of `--help`"
+        );
+    }
+    for key in SHOW.names() {
+        let line = format!("show.{key}");
+        assert!(
+            has(&line) && has(&format!("{line}_source")),
+            "`{line}` and its source: {out}"
+        );
+        assert!(
+            table.contains(line.as_str()),
+            "`{line}` has no row of `--help`"
+        );
+    }
+    for key in ENGINE.names() {
+        // An engine's keys are lines of the chosen engine (`endpoint`, `model`, ...): the file's name for the engine's
+        // `key_env` and `reuse` is the same line.
+        assert!(
+            has(key),
+            "the engine key `{key}` has no line in `tongs config`: {out}"
+        );
+    }
+}
+
+/// `tongs config get|set|unset` on the file `path`, with what it wrote to standard output and standard error.
+fn edit_run(
+    change: crate::args::ConfigEdit,
+    path: &Path,
+) -> (Result<Exit, Failure>, String, String) {
+    let args = ConfigArgs {
+        config: Some(path.to_path_buf()),
+        edit: Some(change),
+        ..ConfigArgs::default()
+    };
+    let folder = TempDir::new("config-edit-here");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let here = || Ok(folder.path().to_path_buf());
+    let exit = show(&args, &env(&[]), &here, Os::Unix, &mut out, &mut err);
+    (
+        exit,
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+    )
+}
+
+#[test]
+fn set_get_and_unset_change_the_file_by_one_key_and_get_names_what_set_the_value() {
+    use crate::args::ConfigEdit::{Get, Set, Unset};
+    let dir = Dir::new("edit-cycle");
+    let path = dir.0.join("c.json");
+    let original = "{\n  // my notes\n  \"theme\": \"dark\"\n}\n";
+    fs::write(&path, original).unwrap_or_else(|error| panic!("{error}"));
+    let key = |name: &str| name.to_owned();
+
+    let (exit, out, _) = edit_run(
+        Set {
+            key: key("show.speed"),
+            value: "decode,first_token".to_owned(),
+        },
+        &path,
+    );
+    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+    assert_eq!(
+        out,
+        format!(
+            "show.speed [\"decode\",\"first_token\"] written to {}\n",
+            path.display()
+        )
+    );
+    let written = fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(
+        written,
+        "{\n  // my notes\n  \"theme\": \"dark\",\n  \"show\": {\n    \"speed\": [\"decode\",\"first_token\"]\n  }\n}\n",
+        "only the member and its table were added: the comment and the other key are the same bytes"
+    );
+
+    let (exit, out, err) = edit_run(Get { key: key("speed") }, &path);
+    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+    assert_eq!(
+        out, "decode,first_token\n",
+        "the value in force, alone on standard output"
+    );
+    assert_eq!(
+        err,
+        format!("show.speed: set in {}\n", path.display()),
+        "and what set it on standard error"
+    );
+    let (_, out, err) = edit_run(
+        Get {
+            key: key("show.meter"),
+        },
+        &path,
+    );
+    assert_eq!(
+        (out.as_str(), err.as_str()),
+        ("true\n", "show.meter: not set: the default holds\n")
+    );
+
+    let (exit, _, _) = edit_run(
+        Unset {
+            key: key("show.speed"),
+        },
+        &path,
+    );
+    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap_or_default(),
+        "{\n  // my notes\n  \"theme\": \"dark\",\n  \"show\": {\n  }\n}\n",
+        "the table stays, empty, and the rest is as it was"
+    );
+    let (exit, _, _) = edit_run(
+        Unset {
+            key: key("show.speed"),
+        },
+        &path,
+    );
+    let Err(failure) = exit else {
+        panic!("removing a key that is not there");
+    };
+    assert!(
+        failure.to_string().starts_with("config_edit_not_set: "),
+        "{failure}"
+    );
+}
+
+#[test]
+fn a_change_that_cannot_be_made_is_refused_by_name_and_the_file_is_not_touched() {
+    use crate::args::ConfigEdit::Set;
+    let dir = Dir::new("edit-refused");
+    let path = dir.0.join("c.json");
+    let original = "{\n  \"theme\": \"dark\"\n}\n";
+    fs::write(&path, original).unwrap_or_else(|error| panic!("{error}"));
+    for (key, value, name) in [
+        ("show.speed", "fast", "config_edit_refused"),
+        ("show.meter", "maybe", "config_edit_refused"),
+        ("max_turns", "0", "config_edit_refused"),
+        ("theme", "purple", "config_edit_refused"),
+        ("sandbox", "wide", "config_edit_refused"),
+        ("engines", "x", "config_edit_key"),
+        ("show", "x", "config_edit_key"),
+        ("colour", "x", "config_edit_key"),
+        ("theme", "[1]", "config_edit_value"),
+    ] {
+        let (exit, out, _) = edit_run(
+            Set {
+                key: key.to_owned(),
+                value: value.to_owned(),
+            },
+            &path,
+        );
+        let Err(failure) = exit else {
+            panic!("set {key} {value} was accepted");
+        };
+        assert!(
+            failure.to_string().starts_with(&format!("{name}: ")),
+            "set {key} {value}: {failure}"
+        );
+        assert_eq!(out, "", "nothing is said of a change that was not made");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap_or_default(),
+            original,
+            "set {key} {value} left the file as it was"
+        );
+    }
+}
+
+#[test]
+fn set_makes_the_platforms_file_when_it_is_not_there_and_unset_has_nothing_to_remove() {
+    use crate::args::ConfigEdit::{Set, Unset};
+    let dir = Dir::new("edit-platform");
+    let home = dir.0.to_string_lossy().into_owned();
+    let vars = [("XDG_CONFIG_HOME", home.as_str())];
+    let run_edit = |edit| {
+        let args = ConfigArgs {
+            edit: Some(edit),
+            ..ConfigArgs::default()
+        };
+        let folder = TempDir::new("config-edit-platform-here");
+        let mut out = Vec::new();
+        let here = || Ok(folder.path().to_path_buf());
+        show(
+            &args,
+            &env(&vars),
+            &here,
+            Os::Unix,
+            &mut out,
+            &mut Vec::new(),
+        )
+    };
+    assert!(
+        run_edit(Unset {
+            key: "memory".to_owned()
+        })
+        .is_err()
+    );
+    let made = run_edit(Set {
+        key: "memory".to_owned(),
+        value: "off".to_owned(),
+    });
+    assert!(matches!(made, Ok(Exit::Ok)), "{made:?}");
+    assert_eq!(
+        fs::read_to_string(dir.0.join("tongs").join("config.json")).unwrap_or_default(),
+        "{\n  \"memory\": \"off\"\n}\n"
+    );
+}
+
+#[test]
+fn a_named_file_that_is_missing_is_a_mistake_for_set_and_for_get() {
+    use crate::args::ConfigEdit::{Get, Set};
+    let dir = Dir::new("edit-missing");
+    let path = dir.0.join("new").join("c.json");
+    let (exit, _, _) = edit_run(
+        Set {
+            key: "memory".to_owned(),
+            value: "off".to_owned(),
+        },
+        &path,
+    );
+    assert!(
+        exit.is_err(),
+        "a file a person named that is not there is a mistake, as everywhere else: {exit:?}"
+    );
+    assert!(!path.exists(), "nothing was made");
+    let (exit, _, _) = edit_run(
+        Get {
+            key: "memory".to_owned(),
+        },
+        &path,
+    );
+    assert!(exit.is_err(), "{exit:?}");
 }

@@ -18,6 +18,7 @@
 //! tongs config [--config FILE] [--engine NAME] [--init | --system [--no-tools]]
 //! tongs doctor [--endpoint URL | --engine NAME] [--config FILE] [--model NAME] [--key-env NAME] [--state-dir DIR]
 //!              [--json] [--save]
+//! tongs config (get KEY | set KEY VALUE | unset KEY) [--config FILE]
 //! tongs --help | -h | help        tongs --version | -V        tongs run --help        tongs chat --help
 //! ```
 //!
@@ -600,6 +601,19 @@ pub(crate) struct ConfigArgs {
     pub(crate) system: bool,
     /// `--no-tools`: for that text, a session with no tools.
     pub(crate) no_tools: bool,
+    /// `get`, `set` or `unset` with its words; `None` for the command that shows the settings.
+    pub(crate) edit: Option<ConfigEdit>,
+}
+
+/// What `tongs config get`, `set` and `unset` were asked to do, with the words typed after them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ConfigEdit {
+    /// `get KEY`: the value in force.
+    Get { key: String },
+    /// `set KEY VALUE`: write the key in the config file.
+    Set { key: String, value: String },
+    /// `unset KEY`: remove the key from the config file.
+    Unset { key: String },
 }
 
 /// The arguments of `tongs memory`.
@@ -832,6 +846,8 @@ impl Agent {
             sandbox: self.sandbox.as_deref(),
             system: self.system.as_ref(),
             no_memory: self.memory.is_off(),
+            max_turns: self.max_turns,
+            timeout: self.timeout,
             ..Flags::default()
         }
     }
@@ -904,6 +920,7 @@ impl ChatArgs {
             reduced_motion: self.reduced_motion,
             sandbox: self.sandbox.as_deref(),
             no_memory: self.memory.is_off(),
+            ..Flags::default()
         }
     }
 }
@@ -999,6 +1016,12 @@ pub(crate) enum ArgError {
         first: &'static str,
         second: &'static str,
     },
+    /// `tongs config get`, `set` or `unset` was given the wrong number of words.
+    ConfigWords {
+        verb: &'static str,
+        usage: &'static str,
+        given: usize,
+    },
     /// A flag that only goes with another was given without it.
     NeedsFlag {
         flag: &'static str,
@@ -1028,6 +1051,7 @@ impl ArgError {
             Self::NeedsPrompt { .. } => "needs_prompt",
             Self::PromptRefuses { .. } => "prompt_refuses_flag",
             Self::ConflictingFlags { .. } => "conflicting_flags",
+            Self::ConfigWords { .. } => "config_words",
             Self::NeedsFlag { .. } => "needs_flag",
             Self::TooManyArguments { .. } => "too_many_arguments",
             Self::NotUnicode { .. } => "not_unicode",
@@ -1046,6 +1070,36 @@ fn quoted(text: &str) -> String {
         shown.push('…');
     }
     shown
+}
+
+/// The refusal of a word that is not a flag, as the command `verb` that was given it says it: what that command takes.
+fn unexpected_argument(verb: Verb, given: &str) -> String {
+    match verb {
+        Verb::Run => format!(
+            "`{}` is not a flag — `tongs run` takes flags and one prompt: write the prompt as one quoted argument, as `-p TEXT`, or in a script file (a `user TEXT` line) with `--script FILE`",
+            quoted(given)
+        ),
+        Verb::Chat => format!(
+            "`{}` is not a flag, and `tongs chat` takes flags only — start the chat and type the prompt there",
+            quoted(given)
+        ),
+        Verb::Sessions => format!(
+            "`{}` is not `list` or a flag — `tongs sessions list` lists the sessions, and `tongs chat --session ID` opens one",
+            quoted(given)
+        ),
+        Verb::Memory => format!(
+            "`{}` is not a flag, and `tongs memory` takes flags only — `tongs memory` shows the notes, and `tongs memory --edit` opens this folder's file in your editor",
+            quoted(given)
+        ),
+        Verb::Config => format!(
+            "`{}` is not a flag, and `tongs config` takes flags, or `get KEY`, `set KEY VALUE` or `unset KEY` — `tongs config` shows the settings, and `tongs config --init` writes a starter file",
+            quoted(given)
+        ),
+        Verb::Doctor => format!(
+            "`{}` is not a flag, and `tongs doctor` takes flags only — `tongs doctor --endpoint URL` asks the server at URL what it can do",
+            quoted(given)
+        ),
+    }
 }
 
 impl fmt::Display for ArgError {
@@ -1080,54 +1134,9 @@ impl fmt::Display for ArgError {
                 write!(f, "{flag} takes no value — write `{flag}` alone")
             }
             Self::RepeatedFlag { flag } => write!(f, "{flag} was given twice — give it once"),
-            Self::UnexpectedArgument {
-                verb: Verb::Run,
-                given,
-            } => write!(
-                f,
-                "`{}` is not a flag — `tongs run` takes flags and one prompt: write the prompt as one quoted argument, as `-p TEXT`, or in a script file (a `user TEXT` line) with `--script FILE`",
-                quoted(given)
-            ),
-            Self::UnexpectedArgument {
-                verb: Verb::Chat,
-                given,
-            } => write!(
-                f,
-                "`{}` is not a flag, and `tongs chat` takes flags only — start the chat and type the prompt there",
-                quoted(given)
-            ),
-            Self::UnexpectedArgument {
-                verb: Verb::Sessions,
-                given,
-            } => write!(
-                f,
-                "`{}` is not `list` or a flag — `tongs sessions list` lists the sessions, and `tongs chat --session ID` opens one",
-                quoted(given)
-            ),
-            Self::UnexpectedArgument {
-                verb: Verb::Memory,
-                given,
-            } => write!(
-                f,
-                "`{}` is not a flag, and `tongs memory` takes flags only — `tongs memory` shows the notes, and `tongs memory --edit` opens this folder's file in your editor",
-                quoted(given)
-            ),
-            Self::UnexpectedArgument {
-                verb: Verb::Config,
-                given,
-            } => write!(
-                f,
-                "`{}` is not a flag, and `tongs config` takes flags only — `tongs config` shows the settings, and `tongs config --init` writes a starter file",
-                quoted(given)
-            ),
-            Self::UnexpectedArgument {
-                verb: Verb::Doctor,
-                given,
-            } => write!(
-                f,
-                "`{}` is not a flag, and `tongs doctor` takes flags only — `tongs doctor --endpoint URL` asks the server at URL what it can do",
-                quoted(given)
-            ),
+            Self::UnexpectedArgument { verb, given } => {
+                f.write_str(&unexpected_argument(*verb, given))
+            }
             Self::NothingToRun => f.write_str(
                 "`tongs run` was given neither --script nor --prompt nor a prompt — pass `--script FILE` to run a script, `-p TEXT` (`--prompt TEXT`) to run one prompt with no tools, or a PROMPT (`tongs run \"fix the failing test\"`, or `-` to read it from standard input) for the chat's tools; standard input only goes with a prompt",
             ),
@@ -1153,6 +1162,14 @@ impl fmt::Display for ArgError {
             Self::PromptRefuses { flag } => write!(
                 f,
                 "{flag} is of --script and -p runs, which print outcome lines — a `tongs run PROMPT` has --json for every event; leave {flag} out"
+            ),
+            Self::ConfigWords {
+                verb,
+                usage,
+                given,
+            } => write!(
+                f,
+                "{verb} takes {usage}, and was given {given} — for example `tongs config set show.speed off`, `tongs config get show.speed`, `tongs config unset show.speed`"
             ),
             Self::ConflictingFlags { first, second } => {
                 write!(f, "{first} and {second} exclude each other — give one of them")
@@ -1603,6 +1620,7 @@ fn parse_config(args: &[OsString]) -> Result<ConfigArgs, ArgError> {
         init: given.has("--init"),
         system: given.has("--system"),
         no_tools: given.has("--no-tools"),
+        edit: None,
     })
 }
 
@@ -1619,6 +1637,66 @@ fn parse_doctor(args: &[OsString]) -> Result<DoctorArgs, ArgError> {
         json: given.has("--json"),
         save: given.has("--save"),
     })
+}
+
+/// Reads `tongs config get KEY`, `set KEY VALUE` and `unset KEY`; `None` when the first word is none of the three, so the
+/// words are the command that shows the settings (which takes flags only).
+fn parse_config_edit(args: &[OsString]) -> Result<Option<ConfigArgs>, ArgError> {
+    let (verb, usage) = match args.first().and_then(|word| word.to_str()) {
+        Some("get") => ("get", "KEY"),
+        Some("set") => ("set", "KEY VALUE"),
+        Some("unset") => ("unset", "KEY"),
+        Some(_) | None => return Ok(None),
+    };
+    let mut flags: Vec<OsString> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        let Some(text) = arg.to_str() else {
+            return Err(ArgError::NotUnicode {
+                what: format!("the argument {}", arg.to_string_lossy()),
+            });
+        };
+        if text.starts_with("--") {
+            flags.push(arg.clone());
+            let name = text.split_once('=').map_or(text, |(name, _)| name);
+            let takes = flag_named(Verb::Config, name).is_some_and(|flag| flag.value.is_some());
+            if takes && !text.contains('=') {
+                flags.extend(rest.next().cloned());
+            }
+        } else {
+            words.push(text.to_owned());
+        }
+    }
+    let given = parse_flags(Verb::Config, &flags)?;
+    for other in ["--engine", "--init", "--system", "--no-tools"] {
+        if given.has(other) {
+            return Err(ArgError::ConflictingFlags {
+                first: verb,
+                second: other,
+            });
+        }
+    }
+    let edit = match (verb, words.as_slice()) {
+        ("get", [key]) => ConfigEdit::Get { key: key.clone() },
+        ("unset", [key]) => ConfigEdit::Unset { key: key.clone() },
+        ("set", [key, value]) => ConfigEdit::Set {
+            key: key.clone(),
+            value: value.clone(),
+        },
+        _ => {
+            return Err(ArgError::ConfigWords {
+                verb,
+                usage,
+                given: words.len(),
+            });
+        }
+    };
+    Ok(Some(ConfigArgs {
+        config: given.value("--config").map(PathBuf::from),
+        edit: Some(edit),
+        ..ConfigArgs::default()
+    }))
 }
 
 /// The refusal of `tongs run` when no flag, variable or engine gave the server's address: the flag's own entry in the
@@ -1689,7 +1767,10 @@ pub(crate) fn parse(args: &[OsString], attached: Attached) -> Result<Command, Ar
         "config" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
             Ok(Command::Help(Topic::Config))
         }
-        "config" => parse_config(rest).map(Command::Config),
+        "config" => match parse_config_edit(rest)? {
+            Some(args) => Ok(Command::Config(args)),
+            None => parse_config(rest).map(Command::Config),
+        },
         "doctor" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
             Ok(Command::Help(Topic::Doctor))
         }

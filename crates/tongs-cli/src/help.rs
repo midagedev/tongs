@@ -10,7 +10,7 @@ use crate::args::{
     CHAT_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SESSIONS_FLAGS,
 };
 use crate::chat::KEYS;
-use crate::config::{ENGINE, LINES, MCP_SERVER, MOTION_WORDS, PERMISSIONS, Shape, TOP};
+use crate::config::{ENGINE, MCP_SERVER, MOTION_WORDS, PERMISSIONS, SHOW, Shape, TOP, lines};
 use crate::eventlog::EVENTS;
 use crate::exit::Exit;
 use crate::headless::RESULT;
@@ -125,7 +125,7 @@ fn config_file(out: &mut String) {
     out.push_str("or $HOME/.config/tongs/config.json on Linux, macOS and the BSDs, %APPDATA%\\tongs\\config.json on Windows. A file named\n");
     out.push_str("by --config or $TONGS_CONFIG must exist. `tongs config` shows what it gives; `tongs config --init` writes a\n");
     out.push_str("starter. A key that is not listed is refused by name, never ignored.\n");
-    for shape in [&TOP, &ENGINE, &MCP_SERVER, &PERMISSIONS] {
+    for shape in [&TOP, &SHOW, &ENGINE, &MCP_SERVER, &PERMISSIONS] {
         shape_rows(out, shape);
     }
     out.push_str("\nsettings: a flag wins over the chosen engine's field. The engine is --engine NAME, else the file's `default`,\n");
@@ -248,8 +248,8 @@ pub(crate) fn top(version: &str) -> String {
             "the notes earlier sessions saved, and the files they are in; --edit opens one in your editor (tongs memory --help)",
         ),
         (
-            "tongs config (--init | [--system] [--engine NAME])",
-            "the config file and the settings it gives, the system text a new session would send (--system), or a starter file (--init) (tongs config --help)",
+            "tongs config (--init | [--system] [--engine NAME] | get KEY | set KEY VALUE | unset KEY)",
+            "the config file and the settings it gives (with where each came from), the system text a new session would send (--system), a starter file (--init), or one key read, written or removed (tongs config --help)",
         ),
         (
             "tongs run PROMPT [flags]",
@@ -360,7 +360,7 @@ fn agent_run(out: &mut String) {
     paragraph(
         out,
         &format!(
-            "bounds: --max-turns N is the most model turns the run takes (default {turns}, the limit the harness has for every client; the session is saved to continue from with `tongs run -c PROMPT`). When the last of them still called tools, those calls run, then tongs writes a note that the run has reached its limit and asks the model once more, with the tool list unchanged and no call allowed: its answer is the run's last message, and a call it makes anyway is not run and is answered turn_limit. The run then stops as turn_limit (exit 79, whichever the answer was), and its summary counts that extra request among its turns, so a run that stopped at the limit shows N + 1. --timeout SECONDS bounds the run from its first request to its end, the waits of retries and the compaction after the answer included; the engine's connect, the MCP servers' start and the opening of the session come before it and are not counted (the connect and the servers' start have their own timeouts). When the time is up the request and the running tool are cancelled (a tool's whole process group) and the run is journaled, exit 81. The repeat guard looks for one call made again with the same arguments and given the same result: after {repeats} such results in a row the next one is not run and the model is told once (repeat_blocked), and the same call once more ends the run (repeat_limit); any other call, or another result, starts the count again, so the guard catches identical calls only, not a model that varies them, which the turn limit bounds. The slip guard ends the run (slip_limit) when {slips} turns in a row hold no usable call where one was due. SIGINT, SIGTERM, SIGHUP and SIGQUIT cancel the run the same way and exit with their own code (130, 143, 129, 131); a second one ends the run at once. The result reports every bound. No MCP server and no tool process is left behind.",
+            "bounds: --max-turns N is the most model turns the run takes (default {turns}, the limit the harness has for every client; the config file's `max_turns` and `timeout` give the same two bounds, and a flag wins; the session is saved to continue from with `tongs run -c PROMPT`). When the last of them still called tools, those calls run, then tongs writes a note that the run has reached its limit and asks the model once more, with the tool list unchanged and no call allowed: its answer is the run's last message, and a call it makes anyway is not run and is answered turn_limit. The run then stops as turn_limit (exit 79, whichever the answer was), and its summary counts that extra request among its turns, so a run that stopped at the limit shows N + 1. --timeout SECONDS bounds the run from its first request to its end, the waits of retries and the compaction after the answer included; the engine's connect, the MCP servers' start and the opening of the session come before it and are not counted (the connect and the servers' start have their own timeouts). When the time is up the request and the running tool are cancelled (a tool's whole process group) and the run is journaled, exit 81. The repeat guard looks for one call made again with the same arguments and given the same result: after {repeats} such results in a row the next one is not run and the model is told once (repeat_blocked), and the same call once more ends the run (repeat_limit); any other call, or another result, starts the count again, so the guard catches identical calls only, not a model that varies them, which the turn limit bounds. The slip guard ends the run (slip_limit) when {slips} turns in a row hold no usable call where one was due. SIGINT, SIGTERM, SIGHUP and SIGQUIT cancel the run the same way and exit with their own code (130, 143, 129, 131); a second one ends the run at once. The result reports every bound. No MCP server and no tool process is left behind.",
             turns = limits.turns,
             repeats = limits.repeats,
             slips = limits.slips,
@@ -524,17 +524,16 @@ pub(crate) fn config(version: &str) -> String {
     );
     out.push_str("usage: tongs config [--config FILE] [--engine NAME]\n");
     out.push_str("       tongs config --init [--config FILE]\n");
-    out.push_str("       tongs config --system [--no-tools] [--config FILE] [--engine NAME]\n\n");
+    out.push_str("       tongs config --system [--no-tools] [--config FILE] [--engine NAME]\n");
+    out.push_str("       tongs config get KEY [--config FILE]\n");
+    out.push_str("       tongs config set KEY VALUE [--config FILE]\n");
+    out.push_str("       tongs config unset KEY [--config FILE]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &CONFIG_FLAGS);
     out.push_str("\noutput: one `key value` line a setting, `-` for one that is not set. Nothing secret is printed: a key is shown\n");
     out.push_str("by the name of its variable and whether it is set, an MCP server by its command and the names of its variables.\n");
     out.push_str("The file's shape is checked, not its values: a reuse fact or an address is checked when a command uses it.\n");
-    let rows: Vec<(String, String)> = LINES
-        .iter()
-        .map(|(key, about)| ((*key).to_owned(), (*about).to_owned()))
-        .collect();
-    columns(&mut out, "  ", &rows);
+    columns(&mut out, "  ", &lines());
     out.push('\n');
     config_file(&mut out);
     exit_codes(&mut out);

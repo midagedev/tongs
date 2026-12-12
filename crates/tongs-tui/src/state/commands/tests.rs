@@ -684,11 +684,13 @@ fn a_bare_slash_lists_every_name_and_tab_chooses_none_of_them() {
     // RE-PIN(2026-12-12): 110 columns, was 100. The twelve names are 93 columns, and the row keeps the model name at its
     // right end; at 100 columns the list was cut after `/stats` with an ellipsis (FAIL-first: this test, at 100, against
     // the table that holds `/memory` and `/stats` both). The check itself, every name in the table's order, is unchanged.
-    let mut s = opened_state(110, 24);
+    // RE-PIN(2026-12-12): 130 columns, was 110, for `/config` and `/set`: the fourteen names are 108 columns, and the row keeps
+    // the model name at its right end. FAIL-first: this test, at 110, against the table that holds both.
+    let mut s = opened_state(130, 24);
     type_text(&mut s, "/");
     assert!(
         hint_row(&s).starts_with(
-            "  /help  /sessions  /tree  /new  /edit  /compact  /model  /mode  /mcp  /memory  /stats  /quit"
+            "  /help  /sessions  /tree  /new  /edit  /compact  /model  /mode  /mcp  /memory  /stats  /config  /set  /quit"
         ),
         "every command, in the table's order: {:?}",
         hint_row(&s)

@@ -6,12 +6,12 @@ behaviour, and a few cells could not be verified from the pages read. This table
 `yes` in the commit that builds it.
 
 Size: S is a day or less, M a few days, L a project. A `-` in the "of seven" column is a feature the first survey did not
-list: its row was added when it was built (the system text, the notes, the last turn and the retries, the engine check and the connection states, 2026-12-12), and no count is
+list: its row was added when it was built (the system text, the notes, the last turn, the retries, the engine check and the connection states, and the choice of what is shown, 2026-12-12), and no count is
 written for it.
 
 | feature | what it is | of seven | tongs | size |
 |---|---|---:|---|---|
-| Config file | user and project settings file | 7 | partial (a user file; no project file) | M |
+| Config file | user and project settings file | 7 | partial (a user file, read and edited by `tongs config`, `get`, `set` and `unset`; no project file) | M |
 | Project instruction file | repo file the agent reads first (AGENTS.md, CLAUDE.md, GEMINI.md, CONVENTIONS.md) | 7 | yes (AGENTS.md only, added to a new session's system text after the chosen text) | - |
 | Built-in system text | a default instruction text for the model, which a person can read, replace or switch off | - | yes (a new session's header carries a built-in text, one for a session with tools and a shorter one for none; `tongs config --system` prints it; `--system` or the config key `system` is `default`, `none` or the path of a file, at most 16 KiB, that replaces it; a bad file is refused by name before any request) | - |
 | Context notes | tell the model what is true only now (the work folder, the platform, the date, whether anyone can answer) without touching the cached prefix | - | yes (a `note` entry written before the message of the run that needs it: `place` once per session, `unattended` and `attended` when the attention changes, `limit` at the last turn; the date is UTC, from arithmetic with no dependency; the chat shows each as a dim row, `--json` as a `noted` event) | - |
@@ -26,7 +26,7 @@ written for it.
 | Themes | colour theme choice | 7 | partial | S |
 | Notifications | alert when a turn ends or needs approval | 7 | yes (a bell or an OSC 9 notification, only while the window is out of focus and the terminal reports focus (a terminal that reports none never rings), and tmux needs `focus-events on` and drops OSC 9, so `bell` there; `notify` in the config file, `off` silences it) | - |
 | Logs and debug | a debug log or flag to find what went wrong | 7 | partial | S |
-| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/memory`, `/stats`, `/quit`, one typed table; no commands from files or skills) | M |
+| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/memory`, `/stats`, `/config`, `/set`, `/quit`, one typed table; no commands from files or skills) | M |
 | MCP client | use tools from MCP servers | 6 | yes (`tongs chat` and `tongs run PROMPT`: stdio servers listed under `mcpServers` in the config file, started with the chat or the run, each call asks unless the mode or a rule decides it first, and a `tongs run PROMPT` refuses a call that would ask, by name; Streamable HTTP, OAuth, resources, prompts and sampling are not supported; `docs/mcp.md`) | - |
 | Clear or new conversation | start empty context in place | 6 | yes (`/new`: a session in this folder, here; the one open stays saved) | - |
 | Continue the last session | one flag resumes the most recent | 6 | yes (`tongs chat -c`, the last one of this folder) | - |
@@ -58,6 +58,7 @@ written for it.
 | Branch or fork a session | continue from an earlier turn | 4 | yes | - |
 | Undo or rewind file edits | restore files to an earlier turn | 4 | no | L |
 | Speed readout | tokens a second, prompt processing and the wait for the first token, with where each figure came from | - | yes (a turn ends with `done in 17s · 142 tok/s · pp 2.1k tok/s · first token 0.4s`, and one under a second says its line too when it measured a rate that is no sample (`done in 0.4s · 224 tok/s`): the rate the server reported where it did, else tokens over the time between the first and last piece when that is 250 ms or more, marked `~`; the prompt rate only from a server; a part not measured is left out, and so is a rate over fewer than 32 completion or 100 computed prompt tokens (a sample, which `/stats` and `--json` keep and mark; a run's rates are judged on their sums); `/stats` lists each request of the last run and the session's totals; `tongs run` adds the parts to its summary line and a `speed` object to `--json`; the figures are in the journal, so a reopened session has them; no live rate while a turn streams) | - |
+| Choose what is shown | switch the figures and rows a chat or a run draws, one by one, without changing what is sent | - | yes (`show` in the config file: `speed` (all, off or a list of decode, prompt and first_token), `meter`, `thinking`, `notes`, `splash`, `eyes`; every default draws what tongs drew before the key existed; `/stats` and `--json` keep every figure whatever is chosen; `/set` changes a choice for one chat, `/config` and `tongs config` say each value and where it came from; a refusal, a note that the sandbox is off and an approval are drawn whatever is chosen) | - |
 | Context meter | share of the window used | 4 | yes (the status line shows the last request's prompt as the engine counted it, and with the engine's window known (`context` in the config file, else what the server declares at `/props`) the window and the share: `44k/131k ctx (33%)`) | - |
 | LSP or lint feedback | diagnostics or test output back to the agent | 4 | no | L |
 | Prompt-cache care | keep the cache warm or use it | 4 | partial | M |
@@ -82,4 +83,4 @@ written for it.
 | Repo map | compact map of the repo in the prompt | 1 | no | L |
 | Auto-commit | commit after each edit | 1 | no | M |
 
-70 rows: 34 yes, 11 partial, 0 in progress, 25 no.
+71 rows: 35 yes, 11 partial, 0 in progress, 25 no.

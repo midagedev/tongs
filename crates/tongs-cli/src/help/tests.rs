@@ -358,7 +358,11 @@ fn the_top_help_lists_the_config_command() {
     // RE-PIN(2026-12-12): the row said `[--init] [--engine NAME]`, which reads as both together, and the parser refuses
     // `--init` with `--engine` and with `--system` (`parse_config`); `--system` was not in it at all. The row is now
     // the grammar the parser has. Red first: the old row lacks `--system`.
-    assert!(top("0.0.0").contains("tongs config (--init | [--system] [--engine NAME])"));
+    // RE-PIN(2026-12-12): the row also names `get KEY`, `set KEY VALUE` and `unset KEY`, the three words `parse_config_edit`
+    // takes before the flags; the rest of the grammar is the row it was. Red first: the old row lacks them.
+    assert!(top("0.0.0").contains(
+        "tongs config (--init | [--system] [--engine NAME] | get KEY | set KEY VALUE | unset KEY)"
+    ));
 }
 
 #[test]

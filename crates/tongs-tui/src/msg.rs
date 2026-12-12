@@ -270,6 +270,18 @@ pub enum Effect {
     /// The person asked for the speed figures with `/stats`: the host reads the requests of the last run and of the
     /// session and answers with [`UiEvent::StatsListed`], which the UI draws.
     ListStats,
+    /// The person asked for the settings in force with `/config`: the host reads them, with where each came from, and
+    /// answers with [`UiEvent::ConfigListed`], which the UI draws.
+    ListConfig,
+    /// The person typed `/set KEY VALUE`: the host checks the key (the UI knows only what it shows, the host knows every
+    /// setting) and answers with [`UiEvent::ShowIs`] and a row that says it holds for this chat only, or with a refusal row
+    /// that names the key and why it cannot change in a chat. Nothing is written to the config file.
+    Set {
+        /// The key, as typed.
+        key: String,
+        /// The value, as typed.
+        value: String,
+    },
     /// The person chose a session to resume.
     Resume {
         /// The session.

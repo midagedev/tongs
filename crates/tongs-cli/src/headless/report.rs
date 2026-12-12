@@ -20,6 +20,7 @@ use tongs_core::ids::SessionId;
 use tongs_core::run::Stop;
 use tongs_core::tools::{SandboxState, Unavailable};
 use tongs_core::units::Millis;
+use tongs_tui::Show;
 
 use super::tally::{Refusal, Sum, Tally};
 use crate::exit::Exit;
@@ -217,6 +218,8 @@ pub(crate) struct Report<'a> {
     /// What held the run's commands.
     pub(crate) sandbox: &'a Sandboxing,
     pub(crate) tally: &'a Tally,
+    /// What the summary line shows of the speed (`show.speed`): the result and `/stats` carry every figure whatever it is.
+    pub(crate) show: Show,
 }
 
 impl Report<'_> {
@@ -331,8 +334,13 @@ impl Report<'_> {
             shown(tally.cached()),
             shown(tally.completion())
         ));
-        // What the run's requests measured, as the chat's end line says it; a figure that was not measured is not here.
-        parts.extend(speed::totals_figures(tally.speed()).parts());
+        // What the run's requests measured, as the chat's end line says it; a figure that was not measured is not here, and a
+        // part `show.speed` leaves out is not either. The result (`--json`) carries them all.
+        parts.extend(
+            speed::totals_figures(tally.speed())
+                .masked(self.show.speed)
+                .parts(),
+        );
         let verdicts: Vec<String> = tally
             .verdicts()
             .map(|(name, count)| format!("{name} {count}"))

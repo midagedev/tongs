@@ -1,0 +1,271 @@
+//! The keys of the config file by what a change of each does: the one table `tongs config get|set|unset`, `/set`, the
+//! parity tests and the docs read.
+//!
+//! A key is shown (a running chat draws it differently from the next frame on), read when the chat starts, read once
+//! before the session's first request, or it holds several values and is edited in the file.
+
+use std::fmt::Write as _;
+
+use tongs_tui::{Show, ShowKey};
+
+use super::resolve::{Origin, Pick, Resolved, show_key};
+
+/// What a change of a key does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A choice of what the chat draws: a running chat takes it from the next frame on (`/set`).
+    Shown(ShowKey),
+    /// Read when the chat starts: a running chat keeps the value it started with.
+    Start,
+    /// Changes what a session sends or does: read once, before the first request, and journaled with the session where it
+    /// changes what is sent.
+    Session,
+    /// Holds several values: it is edited in the file, not set by one word.
+    Structured,
+}
+
+/// Every key of the file that a person sets by one word, and the structured ones, each with what a change of it does. The
+/// choices of `show` are not rows here: [`ShowKey::ALL`] is their table, and [`kind_of`] reads it.
+pub(crate) const KEYS: &[(&str, Kind)] = &[
+    ("default", Kind::Session),
+    ("system", Kind::Session),
+    ("theme", Kind::Start),
+    ("reduced_motion", Kind::Start),
+    ("notify", Kind::Start),
+    ("history", Kind::Start),
+    ("memory", Kind::Session),
+    ("sandbox", Kind::Session),
+    ("max_turns", Kind::Session),
+    ("timeout", Kind::Session),
+    ("engines", Kind::Structured),
+    ("mcpServers", Kind::Structured),
+    ("permissions", Kind::Structured),
+    ("show", Kind::Structured),
+];
+
+/// Every key of the file that has a kind, with it: the rows of [`KEYS`] and one row for each choice of [`ShowKey::ALL`].
+pub(crate) fn every_key() -> Vec<(&'static str, Kind)> {
+    let shown = ShowKey::ALL
+        .into_iter()
+        .map(|choice| (choice.path(), Kind::Shown(choice)));
+    KEYS.iter().copied().chain(shown).collect()
+}
+
+/// What a change of `key` does, or `None` for a name that is not a key. A choice of `show` is also known by its bare name
+/// (`speed` for `show.speed`), as `/set` takes it.
+pub(crate) fn kind_of(key: &str) -> Option<Kind> {
+    let bare = key.strip_prefix("show.").unwrap_or(key);
+    match ShowKey::parse(bare) {
+        Some(choice) => Some(Kind::Shown(choice)),
+        None => KEYS
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, kind)| *kind),
+    }
+}
+
+/// The file key of `key` as written for the file: the bare name of a `show` choice gets its table.
+pub(crate) fn path_of(key: &str) -> String {
+    ShowKey::parse(key).map_or_else(|| key.to_owned(), |choice| show_key(choice).to_owned())
+}
+
+/// The choice of `show` that `/set` changes when it is typed `key`, or why it leaves `key` alone, by name, with the next
+/// step.
+pub(crate) fn settable(key: &str) -> Result<ShowKey, (String, String)> {
+    let Some(kind) = kind_of(key) else {
+        let shown: Vec<&str> = ShowKey::ALL.into_iter().map(ShowKey::word).collect();
+        return Err((
+            format!("`{key}` is not a setting /set takes"),
+            format!(
+                "/set takes {}; /config lists every setting, and `tongs config set` writes the file",
+                shown.join(", ")
+            ),
+        ));
+    };
+    let path = path_of(key);
+    let path = path.as_str();
+    match kind {
+        Kind::Shown(choice) => Ok(choice),
+        Kind::Start => Err((
+            format!("`{path}` is read when the chat starts"),
+            format!("`tongs config set {path} VALUE` writes the file, and the next chat takes it"),
+        )),
+        Kind::Session => Err((
+            format!(
+                "`{path}` changes what the session sends or does, and is read once before its first request"
+            ),
+            format!(
+                "start a chat with its flag, or `tongs config set {path} VALUE` for the next one; this one keeps what it began with"
+            ),
+        )),
+        Kind::Structured => Err((
+            format!("`{path}` holds several values"),
+            "edit the config file (`tongs config` says where it is)".to_owned(),
+        )),
+    }
+}
+
+/// One setting as `tongs config` and `/config` list it: its key, its value, and where the value came from (`None` when
+/// nothing set it and the built-in default holds).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Listed {
+    pub(crate) key: &'static str,
+    pub(crate) value: String,
+    pub(crate) source: Option<String>,
+}
+
+/// Where a value came from, as the lines say it: `flag`, `$NAME`, or the key of the file.
+pub(crate) fn source_of(origin: &Origin) -> String {
+    match origin {
+        Origin::Flag => "flag".to_owned(),
+        Origin::Env(var) => format!("${}", var.name()),
+        Origin::File(at) => at.key.clone(),
+    }
+}
+
+/// The settings a person changes, in the order `/config` lists them, as `resolved` holds them.
+pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
+    let mut rows = Vec::new();
+    let mut add = |key: &'static str, value: String, source: Option<String>| {
+        rows.push(Listed { key, value, source });
+    };
+    let from = |origin: Option<&Origin>| origin.map(source_of);
+    let set = |key: &str| from(resolved.origins.of(key));
+    add(
+        "engine",
+        resolved
+            .engine
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |chosen| chosen.name.to_string()),
+        resolved.engine.as_ref().map(|chosen| match chosen.pick {
+            Pick::Flag => "flag".to_owned(),
+            Pick::Default => "default".to_owned(),
+        }),
+    );
+    add(
+        "endpoint",
+        resolved
+            .endpoint
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |setting| setting.value.clone()),
+        from(resolved.endpoint.as_ref().map(|setting| &setting.origin)),
+    );
+    add(
+        "model",
+        resolved.model.clone().unwrap_or_else(|| "-".to_owned()),
+        set("model"),
+    );
+    add(
+        "context",
+        resolved
+            .context
+            .map_or_else(|| "-".to_owned(), |tokens| tokens.to_string()),
+        set("context"),
+    );
+    add("compact_at", resolved.compact_at.words(), set("compact_at"));
+    add(
+        "reasoning",
+        resolved.reasoning.word().to_owned(),
+        set("reasoning"),
+    );
+    add(
+        "vision",
+        resolved
+            .vision
+            .map_or_else(|| "-".to_owned(), |vision| vision.to_string()),
+        set("vision"),
+    );
+    add(
+        "system",
+        resolved.system.as_ref().map_or_else(
+            || crate::system::Source::Default.to_string(),
+            |setting| setting.value.to_string(),
+        ),
+        from(resolved.system.as_ref().map(|setting| &setting.origin)),
+    );
+    add(
+        "theme",
+        resolved
+            .theme
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |setting| setting.value.clone()),
+        from(resolved.theme.as_ref().map(|setting| &setting.origin)),
+    );
+    add(
+        "reduced_motion",
+        resolved.reduced_motion.to_string(),
+        from(resolved.reduced_motion_origin.as_ref()),
+    );
+    add("notify", resolved.notify.name().to_owned(), set("notify"));
+    add(
+        "history",
+        resolved.history.name().to_owned(),
+        set("history"),
+    );
+    add("memory", resolved.memory.name().to_owned(), set("memory"));
+    add(
+        "sandbox",
+        resolved
+            .sandbox
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |setting| setting.value.clone()),
+        from(resolved.sandbox.as_ref().map(|setting| &setting.origin)),
+    );
+    add(
+        "max_turns",
+        max_turns_word(resolved),
+        from(resolved.max_turns.as_ref().map(|given| &given.origin)),
+    );
+    add(
+        "timeout",
+        resolved
+            .timeout
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |given| given.value.to_string()),
+        from(resolved.timeout.as_ref().map(|given| &given.origin)),
+    );
+    for choice in ShowKey::ALL {
+        add(
+            show_key(choice),
+            resolved.show.value(choice),
+            set(show_key(choice)),
+        );
+    }
+    rows
+}
+
+/// The turn bound `tongs run PROMPT` goes under: the number the flag or the file gave, else the harness's own.
+fn max_turns_word(resolved: &Resolved) -> String {
+    resolved.max_turns.as_ref().map_or_else(
+        || tongs_core::run::Limits::default().turns.to_string(),
+        |given| given.value.to_string(),
+    )
+}
+
+/// The rows of `/config`: each setting's key, value and source, a line each. `show` is what this chat draws now, and `here`
+/// the choices `/set` changed in this chat, whose source is this chat.
+pub(crate) fn chat_text(entries: &[Listed], show: Show, here: &[ShowKey]) -> String {
+    let mut out = String::new();
+    for entry in entries {
+        let shown = ShowKey::ALL
+            .into_iter()
+            .find(|choice| show_key(*choice) == entry.key);
+        let (value, source) = match shown {
+            Some(choice) if here.contains(&choice) => (show.value(choice), "this chat".to_owned()),
+            Some(choice) => (
+                show.value(choice),
+                entry.source.clone().unwrap_or_else(|| "default".to_owned()),
+            ),
+            None => (
+                entry.value.clone(),
+                entry.source.clone().unwrap_or_else(|| "default".to_owned()),
+            ),
+        };
+        // Writing to a `String` cannot fail.
+        writeln!(out, "{} {value}  ({source})", entry.key).ok();
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

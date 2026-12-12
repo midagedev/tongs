@@ -1,7 +1,8 @@
 //! The settings a command runs with: the command line, the environment and the chosen engine of the config file,
 //! combined by one rule that [`crate::help`] prints and `tongs config` shows the result of.
 //!
-//! For each setting the command line wins over the chosen engine's field; two settings have an environment variable,
+//! For each setting the command line wins over the chosen engine's field (and a field of the file's top level wins over its
+//! default); two settings have an environment variable,
 //! which comes between the command line and the file: the server's address (`$TONGS_ENDPOINT`) and reduced motion
 //! (`$TONGS_REDUCED_MOTION`: on, off or not given by [`Wish`]'s words, and any other value refused by name). Which
 //! engine is chosen: `--engine NAME`; else the file's `default`, unless
@@ -10,15 +11,17 @@
 //! so a named engine's key goes to the engine's own address, or to one typed as `--endpoint`, and never to an address
 //! that only happened to be exported.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
 use tongs_core::tools::{Rules, Sandbox, SandboxChoice};
 use tongs_core::wire::ReasoningRule;
-use tongs_tui::Notify;
+use tongs_tui::{Notify, Show, ShowKey};
 
 use super::error::Error;
-use super::file::{CompactAt, Engine, McpServer, Name};
+use super::file::{CompactAt, Engine, File, McpServer, Name};
 use super::history::History;
 use super::load::Loaded;
 use super::memory::Memory;
@@ -118,6 +121,10 @@ pub(crate) struct Flags<'a> {
     pub(crate) sandbox: Option<&'a str>,
     /// `--no-memory`; a switch can only turn the setting off.
     pub(crate) no_memory: bool,
+    /// `--max-turns`.
+    pub(crate) max_turns: Option<NonZeroU32>,
+    /// `--timeout`, in seconds.
+    pub(crate) timeout: Option<NonZeroU64>,
 }
 
 /// Where a setting's value came from, so a refusal names the place to change.
@@ -145,6 +152,107 @@ impl Origin {
             path: path.to_path_buf(),
             key,
         }))
+    }
+}
+
+/// A value and where it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Given<T> {
+    pub(crate) value: T,
+    pub(crate) origin: Origin,
+}
+
+impl<T> Given<T> {
+    /// `value`, when there is one, with the origin `origin` makes.
+    fn of(value: Option<T>, origin: impl FnOnce() -> Origin) -> Option<Self> {
+        value.map(|value| Self {
+            value,
+            origin: origin(),
+        })
+    }
+}
+
+/// The report key of a choice of `show`: the line `tongs config` prints for it and the key `config set` takes.
+pub(crate) const fn show_key(choice: ShowKey) -> &'static str {
+    choice.path()
+}
+
+/// Where each setting that has no field of its own for it came from: the report key (`memory`, `show.speed`) of every
+/// setting the command line or the file set, each with the place. A key that is not here was set by nothing, so its value
+/// is the built-in default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Origins(BTreeMap<&'static str, Origin>);
+
+impl Origins {
+    /// Where the setting `key` came from; `None` when nothing set it.
+    pub(crate) fn of(&self, key: &str) -> Option<&Origin> {
+        self.0.get(key)
+    }
+
+    /// Records that `origin` set `key`, unless a stronger source already did (the first record wins, so the command line
+    /// is recorded before the file).
+    fn set(&mut self, key: &'static str, origin: Origin) {
+        self.0.entry(key).or_insert(origin);
+    }
+
+    /// What the command line set, each recorded as the flag.
+    fn of_flags(flags: &Flags<'_>) -> Self {
+        let mut origins = Self::default();
+        for (key, on) in [
+            ("model", flags.model.is_some()),
+            ("exclusive", flags.exclusive),
+            ("memory", flags.no_memory),
+            ("max_turns", flags.max_turns.is_some()),
+            ("timeout", flags.timeout.is_some()),
+        ] {
+            if on {
+                origins.set(key, Origin::Flag);
+            }
+        }
+        origins
+    }
+
+    /// What the file's top-level keys set, each recorded with its key, and the choices of `show` they make.
+    fn of_file(&mut self, file: &File, path: &Path) -> Show {
+        for (key, set) in [
+            ("notify", file.notify.is_some()),
+            ("history", file.history.is_some()),
+            ("memory", file.memory.is_some()),
+            ("max_turns", file.max_turns.is_some()),
+            ("timeout", file.timeout.is_some()),
+        ] {
+            if set {
+                self.set(key, Origin::file(path, key.to_owned()));
+            }
+        }
+        let mut show = Show::default();
+        for (choice, words) in &file.show {
+            // The words were checked when the file was read, so this cannot refuse; a refusal would keep the default.
+            if let Ok(made) = show.set(*choice, words) {
+                show = made;
+                self.set(
+                    show_key(*choice),
+                    Origin::file(path, format!("show.{}", choice.word())),
+                );
+            }
+        }
+        show
+    }
+
+    /// What the chosen engine's entry sets, each recorded with its place under `engines`.
+    fn of_engine(&mut self, name: &Name, listed: &Engine, path: &Path) {
+        for (key, set) in [
+            ("model", listed.model.is_some()),
+            ("exclusive", listed.exclusive),
+            ("context", listed.context.is_some()),
+            ("compact_at", listed.compact_at.is_some()),
+            ("reasoning", listed.reasoning.is_some()),
+            ("vision", listed.vision.is_some()),
+        ] {
+            if set {
+                self.set(key, Origin::file(path, format!("engines.{name}.{key}")));
+            }
+        }
     }
 }
 
@@ -245,6 +353,15 @@ pub(crate) struct Resolved {
     pub(crate) history: History,
     /// Whether sessions read and save notes (design §7.7): off for `--no-memory`, else the file's `memory`, else on.
     pub(crate) memory: Memory,
+    /// What the chat and the run's summary show: the file's `show`, else everything. No flag or variable sets it.
+    pub(crate) show: Show,
+    /// The most model turns of `tongs run PROMPT`: `--max-turns`, else the file's `max_turns`; `None` is the harness's own
+    /// limit.
+    pub(crate) max_turns: Option<Given<NonZeroU32>>,
+    /// The bound of `tongs run PROMPT` in seconds: `--timeout`, else the file's `timeout`; `None` is no bound.
+    pub(crate) timeout: Option<Given<NonZeroU64>>,
+    /// Where the settings that have no origin field of their own came from.
+    pub(crate) origins: Origins,
     /// The servers the file lists, for the harness's MCP client; nothing on the command line changes them.
     pub(crate) mcp_servers: Vec<McpServer>,
     /// The allow and deny rules the file lists, parsed; nothing on the command line changes them.
@@ -522,15 +639,24 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut vision = None;
     let mut history = History::default();
     let mut memory = Memory::default();
+    let mut show = Show::default();
+    let mut origins = Origins::of_flags(flags);
+    let mut max_turns = Given::of(flags.max_turns, || Origin::Flag);
+    let mut timeout = Given::of(flags.timeout, || Origin::Flag);
     if let Some((place, file)) = loaded.found() {
+        let at = |key: &str| Origin::file(&place.path, key.to_owned());
         notify = file.notify.unwrap_or_default();
         history = file.history.unwrap_or_default();
         memory = file.memory.unwrap_or_default();
+        show = origins.of_file(file, &place.path);
+        max_turns = max_turns.or_else(|| Given::of(file.max_turns, || at("max_turns")));
+        timeout = timeout.or_else(|| Given::of(file.timeout, || at("timeout")));
         if let Some((picked, listed)) = chosen {
             context = listed.context;
             compact_at = listed.compact_at.unwrap_or(CompactAt::DEFAULT);
             reasoning = listed.reasoning.unwrap_or_default();
             vision = listed.vision;
+            origins.of_engine(&picked.name, listed, &place.path);
             layer = layer.over(Layer::of_engine(&picked.name, listed, &place.path));
             engine = Some(picked);
         }
@@ -571,6 +697,10 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         vision,
         history,
         memory: if flags.no_memory { Memory::Off } else { memory },
+        show,
+        max_turns,
+        timeout,
+        origins,
         mcp_servers,
         rules,
         endpoint_var_ignored,

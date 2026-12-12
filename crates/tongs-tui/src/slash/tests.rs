@@ -37,6 +37,8 @@ fn name_of(command: &Command) -> Name {
         Command::Mcp => Name::Mcp,
         Command::Memory => Name::Memory,
         Command::Stats => Name::Stats,
+        Command::Config => Name::Config,
+        Command::Set(_) => Name::Set,
         Command::Quit => Name::Quit,
     }
 }
@@ -124,7 +126,10 @@ fn a_word_of_letters_that_names_no_command_is_answered_by_name_and_never_sent() 
         classify("/etc is wrong"),
         Line::Unknown {
             name: "etc".to_owned(),
-            near: None
+            // RE-PIN(2026-12-12): was `None`. `/set` joined the table, and `etc` is two edits from `set` (insert `s`, delete
+            // `c`), inside the two the offer allows. The line is still refused and never sent. FAIL-first: with `/set` out of
+            // the table the earlier `None` comes back.
+            near: Some("set")
         },
         "a command line of letters that is not in the table is refused, not sent to the model"
     );
@@ -187,7 +192,7 @@ fn an_argument_a_command_does_not_take_is_malformed() {
         classify("/new now"),
         Line::Malformed {
             command: Name::New,
-            why: Why::TakesNoArgument
+            why: Why::NoArgument
         },
         "/new takes no argument, and is not run with one ignored"
     );
@@ -195,7 +200,7 @@ fn an_argument_a_command_does_not_take_is_malformed() {
         classify("/quit  please now"),
         Line::Malformed {
             command: Name::Quit,
-            why: Why::TakesNoArgument
+            why: Why::NoArgument
         },
         "any amount of words after a command that takes none"
     );
@@ -216,7 +221,7 @@ fn model_takes_no_word_or_one_and_never_two() {
         classify("/model a b"),
         Line::Malformed {
             command: Name::Model,
-            why: Why::TakesOneWord("NAME")
+            why: Why::OneWord("NAME")
         },
         "two words are not an engine's name"
     );
@@ -252,9 +257,11 @@ fn names_are_exact_and_the_nearest_is_offered_within_two_edits() {
         classify("/sess"),
         Line::Unknown {
             name: "sess".to_owned(),
-            near: None
+            // RE-PIN(2026-12-12): was `None`. `sess` is two edits from `set` (delete `s`, replace `s` by `t`). That `sessions` is
+            // four edits away is unchanged: a prefix is still not a command line, and Tab is how it is written out.
+            near: Some("set")
         },
-        "three letters short is not near, and a prefix is not a command line: Tab is how a prefix is written out"
+        "a prefix is not a command line, and the nearest name within two edits is offered: Tab is how a prefix is written out"
     );
     assert_eq!(
         classify("/xyzzy"),
@@ -282,17 +289,23 @@ fn a_bare_slash_offers_every_command_and_letters_offer_those_they_start() {
         "a slash alone lists what can follow it"
     );
     // 2026-12-12: `/stats` was added to the table, so `/s` starts two names (`sessions` and `stats`); `/se` is the one
-    // that starts `/sessions` alone, as `/s` did before. FAIL-first: with `/stats` out of the table the earlier line comes
-    // back.
+    // that starts `/sessions` alone, as `/s` did before. RE-PIN(2026-12-12): `/set` was added, so `/s` starts three names and
+    // `/se` starts two (`sessions` and `set`); `/ses` is the one that starts `/sessions` alone. FAIL-first: with `/set` out of
+    // the table the earlier lines come back.
     assert_eq!(
         offer("/s"),
-        Some(Offer::Names(vec![Name::Sessions, Name::Stats])),
-        "two commands start with s"
+        Some(Offer::Names(vec![Name::Sessions, Name::Stats, Name::Set])),
+        "three commands start with s"
     );
     assert_eq!(
         offer("/se"),
+        Some(Offer::Names(vec![Name::Sessions, Name::Set])),
+        "two commands start with se"
+    );
+    assert_eq!(
+        offer("/ses"),
         Some(Offer::Names(vec![Name::Sessions])),
-        "one command starts with se"
+        "one command starts with ses"
     );
     assert_eq!(
         offer("/ne"),
@@ -381,10 +394,16 @@ fn tab_writes_out_exactly_one_name_and_only_that() {
         None,
         "two names start with s: Tab chooses none"
     );
+    // RE-PIN(2026-12-12): `/set` was added, so `/se` starts two names; `/ses` is the one that completes to `/sessions`.
     assert_eq!(
-        completed("/se").as_deref(),
+        completed("/se"),
+        None,
+        "two names start with se, `sessions` and `set`: Tab chooses none"
+    );
+    assert_eq!(
+        completed("/ses").as_deref(),
         Some("/sessions"),
-        "one name starts with se"
+        "one name starts with ses"
     );
     // 2026-12-11: `/mcp` was added to the table, so `/m` starts two names and Tab has no one to choose; `/mo` is the
     // one that starts `/model` alone, as `/m` did before. 2026-12-11 (permission modes): `/mode` was added, so `/m` starts

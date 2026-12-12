@@ -94,6 +94,24 @@ true.
 
 From now on `tongs chat` uses the file's `default` engine, and `tongs chat --engine hosted` the other.
 
+The same file chooses what the chat and a run draw. `show` has six keys: `speed` (all, off, or a list of `decode`, `prompt`
+and `first_token`), `meter`, `thinking`, `notes`, `splash` and `eyes` (Gleed's eyes at the left of the status rule). Each default draws what tongs always drew, and `/stats` and
+`--json` keep every figure whatever you choose. You can edit the file by hand, or let tongs do it without touching the
+rest of it, comments included:
+
+```
+$ tongs config set show.speed first_token
+show.speed ["first_token"] written to ~/.config/tongs/config.json
+$ tongs config get show.speed
+first_token
+show.speed: set in ~/.config/tongs/config.json
+```
+
+`tongs config unset show.speed` takes the key out again, and `tongs config` lists every setting with where its value came
+from (`flag`, a variable, a key of the file, or `-` when nothing set it and the default holds). In a chat, `/config` lists
+the same, and `/set speed off` changes a choice of `show` for that chat alone: it is drawn at once and nothing is written.
+`docs/config.md` has every key.
+
 ## 3. Start the chat
 
 ```
@@ -372,6 +390,7 @@ config_file found
 
 - `README.md`: every command, flag and config key; "Attaching to a server" for a hosted API.
 - `docs/commands.md`: the slash commands, the editor (`Ctrl-G`), compaction and the history search.
+- `docs/config.md`: every key of the config file, what `show` chooses, and the flag each key matches.
 - `docs/permissions.md`: the modes, the allow and deny rules and the sandbox.
 - `docs/mcp.md`: MCP servers.
 - `SECURITY.md`: what tongs does not protect you from.

@@ -34,7 +34,7 @@ mod unattended;
 
 use std::future::Future;
 use std::io::Write;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -92,11 +92,20 @@ fn prompt_of(said: &Said, input: Input<'_>) -> Result<Prompt, Failure> {
     .map_err(Failure::Prompt)
 }
 
-/// The limits the run goes under: the harness's own, with `--max-turns` where given.
-fn limits_of(agent: &Agent) -> Limits {
+/// When the whole run must end, and the seconds it was given: `--timeout` or the file's `timeout`, counted from now.
+fn deadline_of(settings: &Resolved) -> Option<(Instant, NonZeroU64)> {
+    let seconds = settings.timeout.as_ref()?.value;
+    Some((Instant::now() + Duration::from_secs(seconds.get()), seconds))
+}
+
+/// The limits the run goes under: the harness's own, with the turn bound `--max-turns` or the file's `max_turns` gives.
+fn limits_of(settings: &Resolved) -> Limits {
     let defaults = Limits::default();
     Limits {
-        turns: agent.max_turns.map_or(defaults.turns, NonZeroU32::get),
+        turns: settings
+            .max_turns
+            .as_ref()
+            .map_or(defaults.turns, |given| given.value.get()),
         ..defaults
     }
 }
@@ -187,7 +196,7 @@ pub(crate) fn run(
     // nothing sent. Nothing asked is no refusal: the state is said below and the run goes on.
     let sandboxing =
         Sandboxing::of(args.tooling.no_tools(), &sandbox.state()).map_err(Failure::SandboxRun)?;
-    let limits = limits_of(args);
+    let limits = limits_of(&basis.settings);
     let afloat = Afloat {
         agent: args,
         basis: &basis,
@@ -211,7 +220,7 @@ pub(crate) fn run(
         },
         bounds: Bounds {
             max_turns: limits.turns,
-            timeout: args.timeout,
+            timeout: basis.settings.timeout.as_ref().map(|given| given.value),
             repeats: limits.repeats,
             slips: limits.slips,
         },
@@ -263,6 +272,7 @@ async fn sail(
     let mut signals =
         Signals::new().map_err(|error| Failure::Chat(chat::ChatError::Signals(error)))?;
     let (output, bounds, sandbox) = (afloat.agent.output, afloat.bounds, afloat.sandbox.clone());
+    let show = afloat.basis.settings.show;
     let nothing = |exit: Exit, out: &mut dyn Write| -> Result<Exit, Failure> {
         let tally = Tally::default();
         let report = Report {
@@ -275,6 +285,7 @@ async fn sail(
             error: None,
             sandbox: &sandbox,
             tally: &tally,
+            show,
         };
         match output {
             Output::Json => writeln!(out, "{}", report.result_json()).map_err(Failure::Output)?,
@@ -638,9 +649,7 @@ impl Afloat<'_> {
             },
             signals,
             cancel: CancellationToken::new(),
-            deadline: agent
-                .timeout
-                .map(|seconds| (Instant::now() + Duration::from_secs(seconds.get()), seconds)),
+            deadline: deadline_of(&self.basis.settings),
             cause: None,
         };
         let play = |error: PlayError| Failure::Play(Box::new(error));
@@ -718,6 +727,7 @@ impl Afloat<'_> {
             error: line.clone(),
             sandbox: &self.sandbox,
             tally: &driver.tally,
+            show: self.basis.settings.show,
         };
         finish(&mut driver.sink, &report, line.as_deref()).map_err(play)?;
         Ok(exit)

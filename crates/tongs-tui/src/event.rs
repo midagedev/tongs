@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::permission::{ApprovalMode, SandboxShown};
+use crate::show::Show;
 pub use crate::speed::{DecodeRate, Figures, RateSource, StatsCard, StatsRequest, StatsSession};
 
 /// A point on the UI's one monotonic clock, in milliseconds. The runtime counts it from its own start; the core of the
@@ -625,6 +626,32 @@ pub enum UiEvent {
     StatsListed {
         /// What the command lists.
         card: StatsCard,
+    },
+    /// What the person chose to see, told once before the chat opens and again when `/set` changes it: the UI draws the
+    /// rows and parts it allows from now on. A log without this event replays with the defaults, which draw everything.
+    ShowIs {
+        /// What is shown.
+        show: Show,
+    },
+    /// The settings in force, answering [`crate::Effect::ListConfig`]: the UI draws the lines in the transcript, as rows
+    /// nothing else sees. Absent from a log made before the command existed.
+    ConfigListed {
+        /// What the command lists: a setting a line, with where it came from.
+        text: String,
+    },
+    /// A choice `/set` made for this chat ([`crate::Effect::Set`]), after the [`UiEvent::ShowIs`] that carries it: the UI
+    /// says it in one row. Absent from a log made before the command existed.
+    SetDone {
+        /// What was changed and that it holds for this chat only.
+        text: String,
+    },
+    /// `/set` could not make the choice it was asked for: the UI draws the reason and the next step as it draws every
+    /// refusal of a command. Absent from a log made before the command existed.
+    SetRefused {
+        /// What the line asked for that cannot be done, by name.
+        reason: String,
+        /// What the person can do instead.
+        next_step: String,
     },
     /// The host's walk of the work folder ended, answering [`crate::Effect::ListFiles`]: the `@` mention offers these
     /// files. Without a walk out the event does nothing.

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use tongs_core::tools::RuleError;
 
 use super::file::{Name, Shape};
+use super::keys::{self, Kind};
 use super::path::{Named, NoPlace, VARIABLE};
 use super::resolve::{ENDPOINT_VAR, MOTION_WORDS, Pick, REDUCED_MOTION_VAR};
 use crate::exit::Exit;
@@ -80,13 +81,37 @@ pub(crate) enum Error {
     EndpointNotUnicode,
     /// `$TONGS_REDUCED_MOTION` holds a value that is none of the words it accepts.
     BadReducedMotion { value: OsString },
+    /// `tongs config get`, `set` or `unset` could not do what it was asked.
+    EditRefused(EditRefused),
+}
+
+/// Why `tongs config get|set|unset` did not read or change the file: each leaves the file as it was.
+#[derive(Debug)]
+pub(crate) enum EditRefused {
+    /// The key is not one the command takes.
+    Key { key: String, why: &'static str },
+    /// The value cannot be written as the key's value.
+    Value { key: String, why: &'static str },
+    /// The key is not in the file, or the file is not there.
+    NotSet {
+        key: String,
+        path: PathBuf,
+        absent: bool,
+    },
+    /// The text of the file cannot be changed by a splice that keeps the rest as it is.
+    Shape { path: PathBuf, why: &'static str },
+    /// The change would leave a file the typed parser refuses.
+    Result { key: String, error: String },
+    /// The file is a symbolic link.
+    Symlink { path: PathBuf },
 }
 
 impl Error {
     /// The exit code of this error.
     pub(crate) const fn exit(&self) -> Exit {
         match self {
-            Self::EndpointNotUnicode => Exit::Usage,
+            Self::EndpointNotUnicode
+            | Self::EditRefused(EditRefused::Key { .. } | EditRefused::Value { .. }) => Exit::Usage,
             Self::Write { .. } => Exit::CantCreate,
             Self::NoPlace(_)
             | Self::Unreadable { .. }
@@ -100,6 +125,7 @@ impl Error {
             | Self::UnknownEngine { .. }
             | Self::NoFile { .. }
             | Self::Exists { .. }
+            | Self::EditRefused(_)
             | Self::BadReducedMotion { .. } => Exit::Config,
         }
     }
@@ -241,6 +267,63 @@ impl fmt::Display for Error {
                 f,
                 "bad_reduced_motion: ${REDUCED_MOTION_VAR} is {}, which is not a word it accepts — use {MOTION_WORDS}, or unset it",
                 escaped(value)
+            ),
+            Self::EditRefused(refused) => fmt::Display::fmt(refused, f),
+        }
+    }
+}
+
+impl fmt::Display for EditRefused {
+    /// `<name>: <what> — <next step>` (R3, design §12).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Key { key, why } => {
+                let keys: Vec<&str> = keys::every_key()
+                    .into_iter()
+                    .filter(|(_, kind)| *kind != Kind::Structured)
+                    .map(|(name, _)| name)
+                    .collect();
+                write!(
+                    f,
+                    "config_edit_key: `{key}` {why} — the keys are {}",
+                    keys.join(", ")
+                )
+            }
+            Self::Value { key, why } => write!(
+                f,
+                "config_edit_value: the value for `{key}` {why} — write one word, a number, or true or false"
+            ),
+            Self::NotSet {
+                key,
+                path,
+                absent: true,
+            } => write!(
+                f,
+                "config_edit_not_set: `{key}` is not set: {} is not there — nothing to remove",
+                path.display()
+            ),
+            Self::NotSet {
+                key,
+                path,
+                absent: false,
+            } => write!(
+                f,
+                "config_edit_not_set: `{key}` is not set in {} — nothing to remove",
+                path.display()
+            ),
+            Self::Shape { path, why } => write!(
+                f,
+                "config_edit_unsafe: {} cannot be changed by a splice that keeps the rest as it is: {why} — edit it by hand",
+                path.display()
+            ),
+            Self::Result { key, error } => write!(
+                f,
+                "config_edit_refused: this change of `{key}` would leave a file tongs refuses: {error} — nothing was written"
+            ),
+            Self::Symlink { path } => write!(
+                f,
+                "config_edit_symlink: {} is a symbolic link, and a change would replace the link and not the file it points to — change that file, or name it with --config",
+                path.display()
             ),
         }
     }

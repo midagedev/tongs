@@ -307,8 +307,11 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
             Effect::Interrupt => ui.apply(Msg::Event(UiEvent::TurnEnded {
                 stop: Stop::Cancelled,
             })),
-            // The pacer wants a frame after every message it applies, a replayed tick included.
+            // The pacer wants a frame after every message it applies, a replayed tick included. The stand-in host has no
+            // settings to list or to change.
             Effect::Decide { .. }
+            | Effect::ListConfig
+            | Effect::Set { .. }
             | Effect::SwitchTo { .. }
             | Effect::Resume { .. }
             | Effect::Redraw => Vec::new(),

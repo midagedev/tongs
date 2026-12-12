@@ -8052,3 +8052,141 @@ fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_agai
     assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())
 }
+
+/// How many rows of `text` say the prompt rate (`· pp N tok/s`), and how many say the wait for the first token: the
+/// parts of the end-of-turn line (the status rule, until the next turn starts) that `show.speed` removes.
+fn speed_rows(text: &str) -> (usize, usize) {
+    let said = |part: &str| text.lines().filter(|line| line.contains(part)).count();
+    (said(" · pp "), said("first token"))
+}
+
+#[test]
+fn set_draws_a_show_choice_at_once_for_this_chat_alone_and_config_says_where_each_value_is_from()
+-> Res<()> {
+    // 2026-12-12: `/set show.speed off` changes the line the next turn ends with and nothing else: the file is as it was,
+    // `/stats` still holds every figure, and `/config` names this chat as the source of what `/set` changed.
+    let dir = Tmp::new("set-show")?;
+    let config = dir.0.join("config.json");
+    let written = "{\n  // kept as it is\n  \"show\": { \"splash\": false }\n}\n";
+    fs::write(&config, written)?;
+    let config = config.display().to_string();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let server = runtime.block_on(
+        FakeServer::builder(Profile::Bloomery)
+            .spoken(Spoken::Rates {
+                prompt_ms: 500,
+                predicted_ms: 250,
+            })
+            .replies([Reply::text("First."), Reply::text("Second.")])
+            .start(),
+    )?;
+    let how = Start {
+        more: &["--no-tools", "--config", &config],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    let start = chat.text();
+    let rows: Vec<&str> = start.lines().filter(|row| !row.trim().is_empty()).collect();
+    assert!(
+        rows.first()
+            .is_some_and(|row| row.starts_with("tongs  tongs-fake"))
+            && rows.get(1).is_some_and(|row| row.starts_with("› one")),
+        "`show.splash` false from the file: the chat opened on its one-row header and nothing else: {start}"
+    );
+    chat.until_turn_over("one")?;
+    chat.expect("tok/s · first token")?;
+    assert_eq!(
+        speed_rows(&chat.text()),
+        (1, 1),
+        "the control: the first turn's line says its speed"
+    );
+    chat.command("/set speed off")?;
+    chat.expect("in this chat only")?;
+    chat.until("the rule drawn again without the speed", |text| {
+        speed_rows(text) == (0, 0)
+    })?;
+    chat.command("/set eyes false")?;
+    chat.expect_n("in this chat only", 2)?;
+    chat.command("/config")?;
+    // The listing's last choice, not its first: a listing is read whole, and a long work-folder path wraps rows.
+    chat.expect("show.eyes false (this chat)")?;
+    let listed = chat.text();
+    assert!(
+        listed.contains("show.speed off (this chat)"),
+        "what `/set` changed names this chat as the source: {listed}"
+    );
+    assert!(
+        listed.contains("show.splash false (show.splash)"),
+        "a value the file holds names its key as the source: {listed}"
+    );
+    assert!(
+        listed.contains("show.meter true (default)"),
+        "a value nothing set is the default: {listed}"
+    );
+    chat.keys(b"two\r")?;
+    chat.expect("Second.")?;
+    chat.until_turn_over("two")?;
+    assert_eq!(
+        speed_rows(&chat.text()),
+        (0, 0),
+        "the second turn ends on a line that says none of the speed parts"
+    );
+    chat.command("/stats")?;
+    chat.expect("session 2 requests")?;
+    assert!(
+        stats_card(&chat.text()).contains(" · pp "),
+        "`/stats` still holds the figures the line leaves out: {}",
+        stats_card(&chat.text())
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    assert_eq!(
+        fs::read_to_string(dir.0.join("config.json"))?,
+        written,
+        "`/set` writes nothing"
+    );
+    Ok(())
+}
+
+#[test]
+fn set_refuses_by_name_what_it_does_not_change_and_a_value_that_is_none_of_the_choice_s() -> Res<()>
+{
+    let dir = Tmp::new("set-refused")?;
+    let (_runtime, server) = fake(vec![])?;
+    let how = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    let start = chat.text();
+    assert!(
+        start
+            .lines()
+            .find(|row| !row.trim().is_empty())
+            .is_some_and(|row| !row.starts_with("tongs  tongs-fake")),
+        "the control: with nothing chosen the chat opens on its splash, not on the one-row header: {start}"
+    );
+    for (line, said) in [
+        (
+            "/set max_turns 5",
+            "`max_turns` changes what the session sends or does",
+        ),
+        ("/set theme dark", "`theme` is read when the chat starts"),
+        ("/set engines x", "`engines` holds several values"),
+        ("/set colour red", "`colour` is not a setting /set takes"),
+        ("/set speed fast", "`fast` is not a value of `show.speed`"),
+    ] {
+        chat.command(line)?;
+        chat.expect(said)?;
+    }
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}

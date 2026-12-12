@@ -56,7 +56,7 @@ use tongs_core::tools::{ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_fi
 use tongs_core::wire::ReasoningRule;
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{
-    Config, Depth, HISTORY_LIMIT, Held, Keys, Mono, Motion, Notify, SandboxShown, Theme,
+    Config, Depth, HISTORY_LIMIT, Held, Keys, Mono, Motion, Notify, SandboxShown, Show, Theme,
 };
 
 use self::grace::{Graced, with_grace};
@@ -78,7 +78,7 @@ use super::tree::{Moved, Refreshed, elsewhere, refreshed, reopened_held};
 use super::{ChatError, Start};
 use crate::app::project::{self, Project};
 use crate::args::{ChatArgs, ProjectFile};
-use crate::config::{History, Resolved};
+use crate::config::{History, Listed, Resolved, listed};
 use crate::exit::Exit;
 use crate::mcp::{InSession, Servers, SessionTools};
 use crate::sessions::Admitted;
@@ -180,6 +180,10 @@ pub(crate) struct Fixed {
     pub(crate) history: History,
     /// The notes files, when memory is on: a new session's first message reads them into a note.
     pub(crate) memory: Option<Arc<Notebook>>,
+    /// What the chat shows: `show` of the file, or everything.
+    pub(crate) show: Show,
+    /// The settings in force as `/config` lists them, with where each came from.
+    pub(crate) entries: Vec<Listed>,
 }
 
 impl Fixed {
@@ -205,6 +209,8 @@ impl Fixed {
             reasoning: settings.reasoning,
             history: settings.history,
             memory,
+            show: settings.show,
+            entries: listed(settings),
         }
     }
 }
@@ -323,6 +329,8 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         reasoning,
         history: _,
         memory: _,
+        show: _,
+        entries: _,
     } = &saved.fixed;
     let (project, system, root, tools, reasoning) = (
         *project,
@@ -623,6 +631,7 @@ fn controller_for(
     controller.notify(look.notify);
     controller.context(saved.fixed.context);
     controller.history(saved.fixed.history);
+    controller.shown(saved.fixed.show, saved.fixed.entries.clone());
     if let Some(seat) = &saved.mode {
         controller.modes(Arc::clone(seat));
     }

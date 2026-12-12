@@ -1129,6 +1129,14 @@ impl Mode {
         Mode::Running(run)
     }
 
+    /// Reasoning the person chose not to see: output all the same, so the turn's stage moves as it does for a thought that is
+    /// shown, and no thinking row opens.
+    pub(crate) fn thought_unseen(self, now: Mono) -> Mode {
+        let mut run = self.into_run(now);
+        run.activity = mem::take(&mut run.activity).stage(Stage::output);
+        Mode::Running(run)
+    }
+
     /// A tool call starts: output too; its row runs.
     pub(crate) fn tool_started(self, tool: RunningTool, now: Mono) -> Mode {
         let mut run = self.into_run(now);

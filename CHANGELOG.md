@@ -76,6 +76,17 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 - An approval card takes `y`, `a`, `n` and Enter only 400 ms after it showed, so type-ahead never answers a card you had
   not seen.
 
+- Choose what is shown. `show` in the config file switches the figures and rows the chat and `tongs run` draw, one by
+  one: `speed` (all, off, or a list of `decode`, `prompt` and `first_token`; on the end-of-turn line and in the summary of
+  `tongs run`), `meter`, `thinking`, `notes`, `splash` and `eyes` (Gleed's eyes at the left of the status rule). Every default is what tongs drew before the key existed.
+  `/stats` and `--json` carry every figure whatever is chosen, and a refusal, a note that the sandbox is off and an
+  approval card are drawn whatever is chosen. `max_turns` and `timeout` in the file are the bounds `--max-turns` and
+  `--timeout` give `tongs run PROMPT` (a flag wins). `tongs config` says where each value came from (`flag`, `$VAR`, the
+  key of the file, or `-` when the default holds), `tongs config get KEY`, `set KEY VALUE` and `unset KEY` change one key
+  of the file and leave its comments and every other line as they were (a change that would leave a file tongs refuses is
+  not written), and `/config` and `/set KEY VALUE` do the same in a chat, `/set` for that chat alone. No key changes a
+  byte a request sends. `docs/config.md` lists every key, and a test holds every flag to a key or to a reason it has none.
+
 ### Engines
 
 - Any server with an OpenAI-compatible `/v1/chat/completions` endpoint (`--endpoint`, or an engine in the config file),
