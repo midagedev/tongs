@@ -25,11 +25,16 @@ there is.
   never in the system text, so the prefix a server has cached never moves. The `place` note, once per session when its
   first run starts: the work folder, the platform, commands run with `sh` (a session with no tool has no shell, so the
   note leaves that out), today's date in UTC (a timezone needs a dependency, so the note says UTC and the date is that
-  of the run that wrote it, never refreshed) and whether the folder is in a git repository. The `unattended` note at the
+  of the run that wrote it, never refreshed) and whether the folder is in a git repository; for a session with tools,
+  after a blank line, the work folder's top level: the lines `list` writes (folders marked with `/`, files with their
+  size), by the same walk and the same `.gitignore` rules, at most 40 lines and 1024 bytes of them, then how many more
+  there are; a name over 80 bytes or with a control character is counted, not shown. It is built once, with the note,
+  and never refreshed; an empty folder adds nothing, and `"overview": "off"` in the config file leaves it out. The `unattended` note at the
   start of a `tongs run` whose session's last attention note is not `unattended`: nobody can answer, decide and say what
   you assumed. The `attended` note at the start of a chat run when the last one was `unattended`: a person is back. The
   `memory` note, after the place note and before the unattended one, when a notes file holds a line (see "Memory"). The
-  `limit` note at the last turn. The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
+  `limit` note at the last turn. The `length` note after an answer the server's length limit cut: go on from where it
+  stopped, in smaller steps (at most two in a row). The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
   with the kind, the entry and the text. A message read from an `--inbox` is a note of its own kind, `message`, and its
   event is `received`. The `check` note, after an answer that ended a turn in which the session changed a page: what
   tongs saw when it opened the page in a headless browser; with findings, the model is asked to fix them or say why
@@ -65,3 +70,12 @@ you do not say again that the tests run with `just test`, or that replies are to
 - **Who can write them.** The model's commands cannot: the state directory is one of the places the sandbox keeps a
   command out of, and the file tools reach only the work folder and the folders `--add-dir` names. A line is only text the model reads: tongs
   runs nothing from it. Your own `!` commands and your editor are yours.
+
+## What a long run keeps
+
+- **Between turns,** a compaction (by hand with `/compact`, or by itself at `compact_at`) sends a summary in place of
+  the earlier turns and keeps the last one whole (`docs/commands.md`).
+- **Inside one turn,** a run compacts its own tool loop at the same line: the turn's opening (its notes and your prompt,
+  as they were sent) stays first, the summary of the rounds since takes their place, and the round the model has not read
+  yet follows whole. The task is never summarized away. The model's reasoning in the summarized rounds is gone with them;
+  before a compaction every answer is resent as it came, reasoning included, so the server's cached prefix holds.

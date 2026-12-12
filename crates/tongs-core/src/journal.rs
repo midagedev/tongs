@@ -498,7 +498,7 @@ impl Journal {
     /// [`Journal::check_room`] under a bound of `budget` bytes in place of [`HELD_BYTES`].
     fn room_within(&self, adding: &[&CheckedImage], budget: Bytes) -> Result<(), ImagesFull> {
         let path = self.tree.path();
-        let named = images_named_by(projected_from(&path));
+        let named = images_named_by(&projected_from(&path));
         if named.len().saturating_add(adding.len()) > IMAGES_PER_REQUEST {
             return Err(ImagesFull::Count {
                 carried: named.len(),
@@ -534,7 +534,7 @@ impl Journal {
     /// moves the head: the images of the path a head moved from are let go once it has moved.
     fn trim_within(&mut self, budget: Bytes) {
         let path = self.tree.path();
-        let keep = hashes_of(projected_from(&path));
+        let keep = hashes_of(&projected_from(&path));
         self.tree.images_mut().trim(&keep, budget);
     }
 
@@ -594,7 +594,7 @@ impl Journal {
         let blobs = self.blobs.clone();
         let mut keep = Vec::new();
         for entries in [projected_from(path), projected_from(&active)] {
-            let wanted = wanted_blobs(entries);
+            let wanted = wanted_blobs(&entries);
             let over = wanted
                 .iter()
                 .fold(0_u64, |all, (_, bytes)| all.saturating_add(bytes.get()))

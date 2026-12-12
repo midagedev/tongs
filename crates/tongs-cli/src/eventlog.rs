@@ -27,7 +27,7 @@ use crate::lines;
 use crate::speed;
 
 /// Every `event` value a line can have, with the fields it carries: the schema `--help` prints.
-pub(crate) const EVENTS: [(&str, &str); 29] = [
+pub(crate) const EVENTS: [(&str, &str); 30] = [
     (
         "session",
         "session (the id), journal (the directory its journal is in); the command's own first line",
@@ -38,7 +38,7 @@ pub(crate) const EVENTS: [(&str, &str); 29] = [
     ),
     (
         "noted",
-        "entry (the note entry), note (place, memory, unattended, attended, limit or empty; a check note comes as checked), text (the note, as stored and sent)",
+        "entry (the note entry), note (place, memory, unattended, attended, limit, empty or length; a check note comes as checked), text (the note, as stored and sent)",
     ),
     (
         "checked",
@@ -94,7 +94,11 @@ pub(crate) const EVENTS: [(&str, &str); 29] = [
     ("repeat_blocked", "call, tool"),
     (
         "compacted",
-        "entry (the compaction header), summarized (the turns the summary covers), kept (answered or unfinished: whether the turn kept after the summary had its answer), usage (as in turn_ended); the chat's /compact, never `tongs run`'s",
+        "entry (the compaction header), summarized (the turns the summary covers), kept (answered or unfinished: whether the turn kept after the summary had its answer; round: a run compacted its own tool loop and kept the turn's opening and its open round), usage (as in turn_ended); the chat's /compact, a run's own compaction between two rounds, and `tongs run PROMPT`'s after its answer",
+    ),
+    (
+        "compaction_stopped",
+        "refusal (the text after `tongs: `), name; a run stopped compacting its own tool loop (its summary could not be had, the window left it no room, or the next request was still at the line) and goes on",
     ),
     ("run_ended", "stop, turns"),
     ("run_failed", "refusal (the text after `tongs: `), name"),
@@ -140,6 +144,7 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
         Event::Compacted { .. } => "compacted",
         Event::RunEnded { .. } => "run_ended",
         Event::RunFailed { .. } => "run_failed",
+        Event::CompactionStopped { .. } => "compaction_stopped",
         Event::JournalRepaired { .. } => "journal_repaired",
         Event::Branched { .. } => "branched",
         Event::HeadSwitched { .. } => "head_switched",
@@ -545,7 +550,7 @@ fn fields(event: &Event) -> Value {
         Event::RunEnded { stop, turns } => {
             json!({"event": name, "stop": stop.name(), "turns": turns})
         }
-        Event::RunFailed { refusal } => {
+        Event::RunFailed { refusal } | Event::CompactionStopped { refusal } => {
             json!({"event": name, "refusal": refusal.text(), "name": refusal.name()})
         }
         Event::JournalRepaired {

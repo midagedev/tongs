@@ -5209,3 +5209,39 @@ async fn a_busy_server_and_a_refused_key_are_named_and_not_waited_for() -> Res<(
     );
     Ok(())
 }
+
+// ---- the work folder's overview in the first note --------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_new_session_is_shown_the_work_folders_top_level_once_and_the_key_turns_it_off() -> Res<()>
+{
+    let rig = Rig::new()?;
+    fs::write(rig.work().join("notes.txt"), "hello\n")?;
+    fs::create_dir_all(rig.work().join("src"))?;
+    let server = fake(vec![Reply::text("seen.")]).await?;
+    let ran = rig.run(&server.url(), &[], "look").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let first = first_body(&server)?;
+    assert!(
+        first.contains(
+            "(UTC); the work folder is not in a git repository.\\n\\nThe work folder's top level ("
+        ) && first.contains("\\nnotes.txt (6 bytes)\\n")
+            && first.contains("\\nsrc/"),
+        "the place note ends with the top level, as `list` shows it: {first}"
+    );
+
+    let config = rig.tmp.path().join("config.json");
+    fs::write(&config, json!({"overview": "off"}).to_string())?;
+    let config = config.display().to_string();
+    let server = fake(vec![Reply::text("seen.")]).await?;
+    let ran = rig
+        .run(&server.url(), &["--config", &config], "look")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let first = first_body(&server)?;
+    assert!(
+        first.contains("the work folder is") && !first.contains("top level"),
+        "`\"overview\": \"off\"` leaves it out: {first}"
+    );
+    Ok(())
+}

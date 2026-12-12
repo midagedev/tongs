@@ -251,18 +251,28 @@ fn last_compaction(path: &[Arc<Entry>]) -> Option<(usize, EntryId)> {
         })
 }
 
-/// The entries of `path` a request built from it renders: from the last compaction's kept tail onward, and all of it
-/// when there is no compaction. Those before the cut are in the journal and not in the request, so their images are
-/// neither sent nor held.
+/// The entries of `path` a request built from it renders: from the last compaction's kept tail onward (after the turn's
+/// opening, for a compaction that kept a round), and all of it when there is no compaction. Those before the cut are in
+/// the journal and not in the request, so their images are neither sent nor held.
 #[must_use]
-pub fn projected_from(path: &[Arc<Entry>]) -> &[Arc<Entry>] {
+pub fn projected_from(path: &[Arc<Entry>]) -> Vec<Arc<Entry>> {
     let Some((at, tail_start)) = last_compaction(path) else {
-        return path;
+        return path.to_vec();
     };
-    path.get(..at)
+    let Some(tail) = path
+        .get(..at)
         .and_then(|before| before.iter().position(|entry| entry.id == tail_start))
-        .and_then(|tail| path.get(tail..))
-        .unwrap_or(path)
+    else {
+        return path.to_vec();
+    };
+    let opening = crate::compaction::opening(path, tail)
+        .and_then(|range| path.get(range))
+        .unwrap_or_default();
+    opening
+        .iter()
+        .chain(path.get(tail..).unwrap_or_default())
+        .map(Arc::clone)
+        .collect()
 }
 
 /// The projection of one path: its header, its closed messages with their prefix chain, and the trailing user run
@@ -431,7 +441,8 @@ impl Projection {
         }
 
         let compaction = last_compaction(&path);
-        // With a compaction C: its summary opens the run, then the kept tail before C, then what follows C.
+        // With a compaction C: its summary opens the run, then the kept tail before C, then what follows C. A compaction
+        // a run made of its own tool loop keeps a round: the turn's opening goes first, then the summary.
         let (kept, rest): (&[Arc<Entry>], &[Arc<Entry>]) = if let Some((c, tail_start)) = compaction
         {
             let before = path.get(..c).unwrap_or_default();
@@ -439,11 +450,19 @@ impl Projection {
                 let header = path.get(c).map_or(tail_start, |entry| entry.id);
                 return Err(ProjectionError::TailStartOffPath { header, tail_start });
             };
+            let opening = crate::compaction::opening(before, tail);
+            for entry in opening
+                .clone()
+                .and_then(|range| before.get(range))
+                .unwrap_or_default()
+            {
+                projection.absorb(entry, images, unreadable)?;
+            }
             if let Some(summary) = path.get(c) {
                 projection.calls.observe(summary)?;
                 projection.open.push(Piece::Entry(Arc::clone(summary)));
             }
-            projection.told_from = tail;
+            projection.told_from = opening.map_or(tail, |range| range.start);
             (
                 before.get(tail..).unwrap_or_default(),
                 path.get(c + 1..).unwrap_or_default(),

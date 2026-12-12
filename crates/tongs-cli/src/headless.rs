@@ -65,7 +65,7 @@ use crate::chat::{
     self, Basis, Context, Finish, Mapper, Mcp, Now, Placed, Running, Served, Start, Tools,
     Unworked, Window, unlisted_row,
 };
-use crate::config::{self, Resolved};
+use crate::config::{self, Overview, Resolved};
 use crate::effort::{self, Settled};
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
@@ -101,6 +101,15 @@ fn prompt_of(said: &Said, input: Input<'_>) -> Result<Prompt, Failure> {
 fn deadline_of(settings: &Resolved) -> Option<(Instant, NonZeroU64)> {
     let seconds = settings.timeout.as_ref()?.value;
     Some((Instant::now() + Duration::from_secs(seconds.get()), seconds))
+}
+
+/// The window as the chat settles it (the file's `context`, else what the server declares at `/props`) and the file's
+/// `compact_at`: compaction between turns and the run's own between rounds both go by it.
+fn context_of(settings: &Resolved, engine: &OpenAi) -> Context {
+    Context::of(
+        Window::settle(settings.context, engine.context_window()).tokens(),
+        settings.compact_at,
+    )
 }
 
 /// The limits the run goes under: the harness's own, with the turn bound `--max-turns` or the file's `max_turns` gives.
@@ -238,6 +247,8 @@ pub(crate) fn run(
                 shell_names: shell_names.passed.clone(),
                 folders: chat::folders_text(&work),
             },
+            overview: (basis.settings.overview == Overview::On && !args.tooling.no_tools())
+                .then(|| work.clone()),
         },
         shell_row: shell_names.row(),
         mail,
@@ -546,6 +557,10 @@ impl Sink<'_> {
         if let Event::InboxRefused { refusal, .. } = event {
             return self.stderr_line(&mail::row("", refusal.text()));
         }
+        // The run goes on without compacting its tool loop again: said once, as a refusal row is.
+        if let Event::CompactionStopped { refusal } = event {
+            return self.stderr_line(refusal.text());
+        }
         if let Event::Posted { text, .. } = event {
             return self.stderr_line(&mail::row("told: ", text));
         }
@@ -790,6 +805,7 @@ impl Afloat<'_> {
     ) -> Result<Exit, Failure> {
         let agent = self.agent;
         let unlisted = self.unlisted_row(&engine);
+        let context = context_of(&self.basis.settings, &engine);
         let (harness, names, engine_id) = self.harness(tools, engine, servers)?;
         if let Some(unplaced) = self
             .basis
@@ -856,6 +872,7 @@ impl Afloat<'_> {
             // written sends nothing and ends the run as any run's journal failure does.
             async move {
                 placed.keep(&session).await?;
+                session.set_upkeep(context.upkeep())?;
                 // Nobody is there to answer: the notes the path is owed (the place of a new session, and that this run is
                 // unattended) go before the prompt.
                 let notes = situation::notes(&session, &place, Attention::Unattended).await?;
@@ -890,7 +907,7 @@ impl Afloat<'_> {
             && ended == Ended::Stopped(Stop::EndTurn)
             && whole.is_ok()
         {
-            compacted(&mut driver, &session, &self.basis.settings)
+            compacted(&mut driver, &session, context)
                 .await
                 .map_err(play)?
         } else {
@@ -973,9 +990,10 @@ async fn open_session(
     }
 }
 
-/// The compaction the policy asks for after a whole answer, as the chat's own: when the window is known, the policy is armed
-/// and the last request's prompt reached the share, between turns and never inside the tool loop. A compaction that gives no
-/// summary changes nothing and not the exit; it is said in the result.
+/// The compaction the policy asks for after a whole answer, as the chat's own: when the window is known (the file's, or the
+/// server's), the policy is armed and the last request's prompt reached the share, between turns. Inside the tool loop the
+/// run compacts on its own ([`Session::set_upkeep`]). A compaction that gives no summary changes nothing and not the exit;
+/// it is said in the result.
 ///
 /// # Errors
 ///
@@ -983,9 +1001,8 @@ async fn open_session(
 async fn compacted(
     driver: &mut Driver<'_>,
     session: &Session,
-    settings: &Resolved,
+    context: Context,
 ) -> Result<Compaction, PlayError> {
-    let context = Context::of(settings.context, settings.compact_at);
     if !driver
         .tally
         .last_prompt()

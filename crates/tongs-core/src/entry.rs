@@ -520,6 +520,9 @@ pub enum NoteKind {
     Message,
     /// The model's last answer held neither text nor a tool call, and it is asked again once.
     Empty,
+    /// The model's last answer was cut at the server's length limit, and it is asked to go on from where it stopped
+    /// (design §6.3): at most [`crate::run::Limits::cuts`] times in a row.
+    Length,
     /// The harness checked the turn's work before accepting its end (design §6.2, the stop check): what it opened and
     /// what that showed. Written when a check ran, whether it found something or not, so the journal says which pages
     /// were checked and when.
@@ -528,7 +531,7 @@ pub enum NoteKind {
 
 impl NoteKind {
     /// Every kind, in the order a run writes them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Place,
         Self::Memory,
         Self::Unattended,
@@ -536,6 +539,7 @@ impl NoteKind {
         Self::Limit,
         Self::Message,
         Self::Empty,
+        Self::Length,
         Self::Check,
     ];
 
@@ -550,6 +554,7 @@ impl NoteKind {
             Self::Limit => "limit",
             Self::Message => "message",
             Self::Empty => "empty",
+            Self::Length => "length",
             Self::Check => "check",
         }
     }
@@ -557,13 +562,13 @@ impl NoteKind {
 
 impl NoteKind {
     /// Whether the note is written before a prompt and belongs to the turn that prompt opens (`place`, `memory`,
-    /// `unattended`, `attended`), as against one written in the middle of a turn (`limit`, `empty`) or at its end
+    /// `unattended`, `attended`), as against one written in the middle of a turn (`limit`, `empty`, `length`) or at its end
     /// (`check`).
     #[must_use]
     pub const fn precedes_prompt(self) -> bool {
         match self {
             Self::Place | Self::Memory | Self::Unattended | Self::Attended => true,
-            Self::Limit | Self::Message | Self::Empty | Self::Check => false,
+            Self::Limit | Self::Message | Self::Empty | Self::Length | Self::Check => false,
         }
     }
 }

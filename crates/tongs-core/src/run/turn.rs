@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::attempts::Phase;
 use super::calls::{Answering, Halt, Open, TurnCalls};
+use super::compact::Summarized;
 use super::error::RunError;
 use super::input::{RunEnd, Stop, UserInput};
 use super::price;
@@ -23,7 +24,7 @@ use super::site::Made;
 use super::timer::Timer;
 use crate::BoxFuture;
 use crate::clock::Clock;
-use crate::compaction::Relief;
+use crate::compaction::{self, Line, Relief, Upkeep};
 use crate::engine::image_words::refuses_images;
 use crate::engine::{
     Answer, CallId, CancellationToken, Completion, Delta, EngineError, EngineId, ServerError, Sink,
@@ -34,7 +35,7 @@ use crate::entry::{
     NoteEntry, NoteKind, Origin, PartialEntry, PolicyEntry, PolicyEvent, Reask, RefusedEntry, Sent,
     UserEntry,
 };
-use crate::events::{Channel, Event, TurnEnd, Wait};
+use crate::events::{Channel, Event, Refusal, TurnEnd, Wait};
 use crate::facts::EngineFacts;
 use crate::ids::EntryId;
 use crate::journal::JournalError;
@@ -71,6 +72,16 @@ fn limit_note(turns: u32) -> String {
 fn empty_note() -> String {
     format!(
         "{NOTE_LEAD}your last answer held neither text nor a tool call. Call a tool, or answer in text."
+    )
+}
+
+/// The `length` note's text: the model's last answer was cut at the server's length limit, and it is asked to go on
+/// (design §6.3). Stored as sent.
+// PIN(2026-12-13): design value, design §6.3 (a cut answer).
+fn length_note() -> String {
+    format!(
+        "{NOTE_LEAD}your answer was cut at the server's length limit; continue from where it stopped, and prefer \
+         smaller steps."
     )
 }
 
@@ -214,6 +225,77 @@ impl Ask {
     }
 }
 
+/// Whether this run compacts its own tool loop, and where that stands (design §8, "Inside a run"): the session's
+/// [`Upkeep`] when the run starts, moved once a round by [`Rounds::after`] and by what the compaction came to.
+///
+/// ```text
+///   Armed ── the last prompt reached the line, a round to summarize ─▶ compaction ─ written ─▶ Compacted
+///     ▲                                                                    └ no summary ─▶ Off (CompactionStopped)
+///     └──────────── Compacted ── the next prompt under the line ─┘   Compacted ── still at the line ─▶ Off (CompactionStopped)
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rounds {
+    /// It does not, or no more in this run.
+    Off,
+    /// It compacts once the last request's prompt reaches the line.
+    Armed(Line),
+    /// It compacted after the last round: the prompt of the request that followed says whether that was enough.
+    Compacted(Line),
+}
+
+/// What a round's end asks of the run's own compaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Due {
+    /// Nothing: the run goes on in this state.
+    Nothing(Rounds),
+    /// A compaction, at this line.
+    Compact(Line),
+    /// The compaction made after the last round left the request that followed at the line, `prompt` tokens: the run
+    /// stops compacting, since another would summarize little more.
+    Short(Line, Tokens),
+}
+
+impl Rounds {
+    /// The state a run starts in, from the session's `upkeep`.
+    const fn of(upkeep: Upkeep) -> Self {
+        match upkeep {
+            Upkeep::Off => Self::Off,
+            Upkeep::Armed(line) => Self::Armed(line),
+        }
+    }
+
+    /// What is due once a round is answered whose request the engine counted as `prompt` (`None`: it reported none,
+    /// which reaches no line).
+    fn after(self, prompt: Option<Tokens>) -> Due {
+        match (self, prompt) {
+            (Self::Off, _) => Due::Nothing(Self::Off),
+            (Self::Armed(line), Some(prompt)) if line.due(prompt) => Due::Compact(line),
+            (Self::Compacted(line), Some(prompt)) if line.due(prompt) => Due::Short(line, prompt),
+            (Self::Armed(line) | Self::Compacted(line), _) => Due::Nothing(Self::Armed(line)),
+        }
+    }
+}
+
+/// The text of [`Event::CompactionStopped`] for a compaction that did not bring the next request under `line`.
+fn short_refusal(line: Line, prompt: Tokens) -> Refusal {
+    Refusal::of(&format!(
+        "compaction_short: the run compacted its tool loop, and the request after it still read {prompt} tokens, at or \
+         over {}% of the {}-token window — the run goes on without compacting again; a request too long for the \
+         context is refused by the engine",
+        line.share(),
+        line.window()
+    ))
+}
+
+/// The text of [`Event::CompactionStopped`] for a window that leaves a summary no room after a list of `prompt` tokens.
+fn no_room_refusal(line: Line, prompt: Tokens) -> Refusal {
+    Refusal::of(&format!(
+        "summary_no_room: the {}-token window leaves a summary no room after the {prompt} tokens of the request — the run \
+         goes on without compacting; a larger context, or a lower `compact_at`, leaves it room",
+        line.window()
+    ))
+}
+
 /// Turns in a row with no usable call where one was due (design §6.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Slips(u32);
@@ -234,6 +316,30 @@ impl Slips {
     /// Whether the count reached `limit`, which ends the run [`Stop::SlipLimit`].
     const fn reached(self, limit: u32) -> bool {
         self.0 >= limit
+    }
+}
+
+/// Answers in a row cut at the server's length limit (design §6.3): the run asks to go on after each, up to
+/// [`super::Limits::cuts`] in a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cuts(u32);
+
+impl Cuts {
+    /// The count the run starts with.
+    const NONE: Self = Self(0);
+
+    /// The count after an answer that leaves `then`: one more for a cut answer, none after any other, since an answer
+    /// that was not cut is the model working within the limit again.
+    const fn after(self, then: &Then) -> Self {
+        match then {
+            Then::Cut(_) => Self(self.0.saturating_add(1)),
+            Then::Stop(_) | Then::Calls(_) | Then::Empty(_) => Self::NONE,
+        }
+    }
+
+    /// Whether the count is past `limit`, the go-ons a run grants in a row: the cut answer ends the run [`Stop::Length`].
+    const fn spent(self, limit: u32) -> bool {
+        self.0 > limit
     }
 }
 
@@ -304,10 +410,13 @@ pub(super) enum Asking {
 
 /// What a journaled answer leaves the loop to do.
 enum Then {
-    /// It made no call: the run ends, [`Stop::Length`] when the answer hit its length limit, else [`Stop::EndTurn`].
+    /// It made no call and was not cut: its turn ends, [`Stop::EndTurn`].
     Stop(Stop),
     /// Its calls, to answer in order.
     Calls(TurnCalls),
+    /// It was cut at the server's length limit (finish `length`), with the calls it made, which none runs (design §6.3):
+    /// the run asks it to go on, or ends [`Stop::Length`].
+    Cut(Option<TurnCalls>),
     /// It held nothing ([`Answer::held_nothing`]): the `empty` entry says what the run does next.
     Empty(Reask),
 }
@@ -316,11 +425,53 @@ impl Then {
     /// What `answer`, to the request `asked` says, leaves to do.
     fn of(answer: &Answer, asked: Asked) -> Self {
         match TurnCalls::of(answer.calls.clone()) {
+            // A cut answer's calls never run, whether they read as whole or not: a server that builds the arguments from
+            // its own markup can close a cut call's JSON (design §6.3).
+            calls if answer.finish.as_deref() == Some(LENGTH) => Self::Cut(calls),
             Some(calls) => Self::Calls(calls),
-            None if answer.finish.as_deref() == Some(LENGTH) => Self::Stop(Stop::Length),
             None if answer.held_nothing() => Self::Empty(asked.ask.after_empty(asked.room)),
             None => Self::Stop(Stop::EndTurn),
         }
+    }
+}
+
+/// What the loop does after an answer, as [`Run::after_answer`] says.
+enum Next {
+    /// Runs the answer's calls; the next request is a fresh one.
+    Calls(TurnCalls),
+    /// Sends this request next, after what the path now ends with.
+    Ask(Ask),
+    /// Ends the run.
+    Stop(Stop),
+}
+
+/// What the run's own compaction left between two rounds.
+enum Upkept {
+    /// The run goes on in this state; with the compaction header, the path's new last entry, when one was written.
+    Goes(Rounds, Option<Arc<Entry>>),
+    /// The token fired during the summary request: nothing was written.
+    Cancelled,
+}
+
+/// The prompt count the engine reported for the request `entry`, an answer, was made by; `None` for one it did not.
+fn prompt_of(entry: &Entry) -> Option<Tokens> {
+    match &entry.body {
+        EntryBody::Assistant(assistant) => reported(assistant.usage.reused),
+        EntryBody::Header(_)
+        | EntryBody::User(_)
+        | EntryBody::Command(_)
+        | EntryBody::Note(_)
+        | EntryBody::Cut(_)
+        | EntryBody::Tool(_)
+        | EntryBody::Partial(_)
+        | EntryBody::Refused(_)
+        | EntryBody::Empty(_)
+        | EntryBody::Head(_)
+        | EntryBody::Started(_)
+        | EntryBody::Fact(_)
+        | EntryBody::Engine(_)
+        | EntryBody::Inbox(_)
+        | EntryBody::Policy(_) => None,
     }
 }
 
@@ -375,8 +526,10 @@ impl<'s, 'c> Run<'s, 'c> {
         let limits = &ctx.seats.limits;
         let mut turns: u32 = 0;
         let mut slips = Slips::NONE;
+        let mut cuts = Cuts::NONE;
         let mut repeats = Repeats::new(limits.repeats);
         let mut ask = Ask::Fresh;
+        let mut rounds = Rounds::of(self.state.upkeep);
         let stop = loop {
             if cancel.is_cancelled() {
                 break Stop::Cancelled;
@@ -436,39 +589,27 @@ impl<'s, 'c> Run<'s, 'c> {
                 Sending::Cancelled => break Stop::Cancelled,
             };
             last = Arc::clone(&decided.entry);
-            let calls = match decided.then {
-                // An answer that ended its turn by itself: the inbox, then the stop check, decide (`Run::ended`).
-                Then::Stop(Stop::EndTurn) => {
-                    let left = turns < limits.turns;
-                    if let Some(stop) = self.ended(&mut last, last_turn, left, cancel).await? {
-                        break stop;
-                    }
-                    ask = ask.after_readable();
-                    continue;
-                }
-                // The last turn's answer, whatever it is, ends the run at its limit, its text the run's last message.
-                Then::Stop(_) | Then::Empty(_) if last_turn => break Stop::TurnLimit,
-                Then::Stop(stop) => break stop,
-                // An answer that held nothing takes none of the inbox's looks (design §7.8): the re-ask is not a turn
-                // boundary, so what arrives meanwhile is read at the next boundary or at the end of the re-ask's own
-                // answer, and a run that ends on its empty answers leaves the rest of the file for the next run.
-                Then::Empty(reask) => {
-                    let Some((next, note)) = self.reask(reask).await? else {
-                        break Stop::EndTurn;
-                    };
-                    (ask, last) = (next, note);
-                    continue;
-                }
-                Then::Calls(calls) => {
+            cuts = cuts.after(&decided.then);
+            let calls = match self
+                .after_answer(decided.then, ask, turns, cuts, &mut last, cancel)
+                .await?
+            {
+                Next::Calls(calls) => {
                     ask = ask.after_readable();
                     calls
                 }
+                Next::Ask(next) => {
+                    ask = next;
+                    continue;
+                }
+                Next::Stop(stop) => break stop,
             };
             if last_turn {
                 // None of its calls runs: each is answered `turn_limit`, and the run ends.
                 last = self.limited(calls, limits.turns).await?;
                 break Stop::TurnLimit;
             }
+            let prompt = prompt_of(&decided.entry);
             let answered = self
                 .calls(&decided.entry, calls, cancel, &mut repeats)
                 .await?;
@@ -489,12 +630,122 @@ impl<'s, 'c> Run<'s, 'c> {
             if slips.reached(limits.slips) {
                 break Stop::SlipLimit;
             }
+            // Between two rounds: the run's own compaction, when the context fills (design §8, "Inside a run").
+            match self.upkeep(rounds.after(prompt), prompt, cancel).await? {
+                Upkept::Goes(next, tip) => {
+                    rounds = next;
+                    last = tip.unwrap_or(last);
+                }
+                Upkept::Cancelled => break Stop::Cancelled,
+            }
             // The limit is reached with the last turn's calls answered: one more request, to say where the run stands.
             if turns >= limits.turns {
                 ask = Ask::Limit;
             }
         };
         Ok(RunEnd { stop, turns, last })
+    }
+
+    /// What `then`, the answer to a request `ask` made in turn `turns` after `cuts` cut answers in a row, leaves the loop
+    /// to do besides running calls (design §6.2, §6.3): the stop check of an answer that ended its turn, the re-ask of an
+    /// empty one, the go-on of a cut one. `last`, the path's tip, moves with every entry written here.
+    async fn after_answer(
+        &mut self,
+        then: Then,
+        ask: Ask,
+        turns: u32,
+        cuts: Cuts,
+        last: &mut Arc<Entry>,
+        cancel: &CancellationToken,
+    ) -> Result<Next, RunError> {
+        let ctx = self.ctx;
+        let limits = &ctx.seats.limits;
+        let last_turn = ask == Ask::Limit;
+        Ok(match then {
+            // An answer that ended its turn by itself: the inbox, then the stop check, decide (`Run::ended`).
+            Then::Stop(Stop::EndTurn) => {
+                let left = turns < limits.turns;
+                match self.ended(last, last_turn, left, cancel).await? {
+                    Some(stop) => Next::Stop(stop),
+                    None => Next::Ask(ask.after_readable()),
+                }
+            }
+            // The last turn's answer, whatever it is, ends the run at its limit, its text the run's last message.
+            Then::Stop(_) | Then::Empty(_) if last_turn => Next::Stop(Stop::TurnLimit),
+            Then::Stop(stop) => Next::Stop(stop),
+            // An answer that held nothing takes none of the inbox's looks (design §7.8): the re-ask is not a turn
+            // boundary, so what arrives meanwhile is read at the next boundary or at the end of the re-ask's own
+            // answer, and a run that ends on its empty answers leaves the rest of the file for the next run.
+            Then::Empty(reask) => match self.reask(reask).await? {
+                Some((next, note)) => {
+                    *last = note;
+                    Next::Ask(next)
+                }
+                None => Next::Stop(Stop::EndTurn),
+            },
+            Then::Calls(calls) => Next::Calls(calls),
+            // A cut answer: its calls are answered and not run, then the run asks it to go on, while go-ons in a row
+            // and turns are left (design §6.3); the last turn's ends the run at its limit, as any answer of it does.
+            Then::Cut(calls) => {
+                if let Some(calls) = calls {
+                    *last = self.cut(calls).await?;
+                }
+                let room = Room::after(turns, limits.turns, cancel.is_cancelled());
+                if last_turn {
+                    Next::Stop(Stop::TurnLimit)
+                } else if cuts.spent(limits.cuts) || room == Room::Spent {
+                    Next::Stop(Stop::Length)
+                } else {
+                    *last = self
+                        .append_note(NoteEntry::of(NoteKind::Length, length_note()))
+                        .await?;
+                    Next::Ask(ask.after_readable())
+                }
+            }
+        })
+    }
+
+    /// Does what `due` asks between two rounds (design §8, "Inside a run"): nothing; a compaction of the tool loop, with
+    /// the open round, whose request the engine counted as `prompt`, kept; or stopping. A compaction that gives no
+    /// summary writes nothing and stops the run's compactions with [`Event::CompactionStopped`]; the run goes on either
+    /// way. The new state, and the compaction header when one was written.
+    async fn upkeep(
+        &mut self,
+        due: Due,
+        prompt: Option<Tokens>,
+        cancel: &CancellationToken,
+    ) -> Result<Upkept, RunError> {
+        let stopped = |run: &Self, refusal: Refusal| {
+            run.ctx.events.send(Event::CompactionStopped { refusal });
+            Ok(Upkept::Goes(Rounds::Off, None))
+        };
+        let line = match due {
+            Due::Nothing(rounds) => return Ok(Upkept::Goes(rounds, None)),
+            Due::Short(line, prompt) => return stopped(self, short_refusal(line, prompt)),
+            Due::Compact(line) => line,
+        };
+        // Nothing between the opening and the open round yet: the next round's end asks again.
+        let Ok(cut) = compaction::round_cut(self.state.projection.path()) else {
+            return Ok(Upkept::Goes(Rounds::Armed(line), None));
+        };
+        let prompt = prompt.unwrap_or_else(|| line.window());
+        let Some(limit) = line.room(prompt) else {
+            return stopped(self, no_room_refusal(line, prompt));
+        };
+        match self.summarized(cut, Some(limit), cancel).await {
+            Ok(Summarized::Written(header)) => {
+                Ok(Upkept::Goes(Rounds::Compacted(line), Some(header)))
+            }
+            Ok(Summarized::Cancelled) => Ok(Upkept::Cancelled),
+            Err(
+                error @ (RunError::SummaryFailed { .. }
+                | RunError::SummaryTooLong { .. }
+                | RunError::SummaryCalled { .. }
+                | RunError::SummaryEmpty
+                | RunError::SummaryCut),
+            ) => stopped(self, Refusal::of_run(&error)),
+            Err(error) => Err(error),
+        }
     }
 
     /// The end of a run whose request `sent` failed with `error`: a request the token cancelled keeps what arrived of its
@@ -945,7 +1196,7 @@ impl<'s, 'c> Run<'s, 'c> {
                     .await?;
                 (entry, TurnEnd::Empty { reask }, None)
             }
-            Then::Stop(_) | Then::Calls(_) => {
+            Then::Stop(_) | Then::Calls(_) | Then::Cut(_) => {
                 let entry = self
                     .append_path(EntryBody::Assistant(AssistantEntry {
                         answer,
@@ -1416,9 +1667,11 @@ mod tests {
                     finish: Some("length".to_owned()),
                     ..Answer::default()
                 }),
-                Then::Stop(Stop::Length)
+                // PIN(2026-12-13): a length finish is a cut the run asks to go on from (design §6.3), no longer the
+                // length stop at once (red before this re-pin: `Then::Stop(Stop::Length)` did not match).
+                Then::Cut(None)
             ),
-            "a length finish is the length stop, empty as it is"
+            "a length finish is a cut, empty as it is"
         );
     }
 

@@ -18,6 +18,22 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 
 ### Long unattended runs
 
+- A new session with tools is told the work folder's top level in its first context note: the lines `list` writes
+  (folders marked, files with their size), at most 40 and about 1 KB, then how many more there are. It is written once,
+  with the note, so the cached prefix never moves; an empty folder adds nothing, and `"overview": "off"` leaves it out.
+- An answer cut at the server's length limit no longer ends a run at once. The run adds a `length` note ("your answer
+  was cut at the server's length limit; continue from where it stopped, and prefer smaller steps") and asks again, up to
+  two times in a row, each a turn; a third cut in a row ends it as before (`tongs run PROMPT` exit 79). A script and
+  `-p` measure the server, so a cut still ends them at once. A cut answer's tool calls
+  are never run, whole as their arguments may read: each is answered `cut_call`. A journal with a `length` note is
+  refused by name by an older `tongs`.
+- A long tool loop no longer marches into the end of the context window. A run compacts its own loop between two rounds
+  once the last prompt is at `compact_at` percent of the window (the same line as between turns, 75 by default): the
+  rounds between the turn's opening and the one the model has not read yet become a summary, and the next request sends
+  the opening (the notes and the prompt as written), the summary and that round. It is the same summary request and
+  journal entry as `/compact`; a summary that cannot be had stops the run's compactions with one `compaction_stopped`
+  row and the run goes on. `tongs run PROMPT` now also reads the window from the server's `/props` when the config file
+  names none, as the chat does.
 - Four places where a state was worked out from other values now say it themselves. A restored turn whose edited
   message looks like a command (`/new topic`) keeps its text instead of gaining a second slash. The tree, the switch
   card, the edit's status line and the session list say the same thing (warm or cold) about the same price. `tongs

@@ -125,6 +125,10 @@ fn posted(turn: u32) -> Event {
 }
 
 /// One event of every variant of the core's [`Event`].
+#[expect(
+    clippy::too_many_lines,
+    reason = "one event of each variant, in the table's order: it grows with the enum (2026-12-13: `compaction_stopped`)"
+)]
 fn one_of_each() -> Vec<Event> {
     let engine = EngineId {
         backend: "llama.cpp".to_owned(),
@@ -223,6 +227,9 @@ fn one_of_each() -> Vec<Event> {
                 reused,
                 completion: Some(Tokens::new(12)),
             },
+        },
+        Event::CompactionStopped {
+            refusal: Refusal::of(&"summary_cut: the summary was cut — the run goes on"),
         },
         Event::RunEnded {
             stop: Stop::EndTurn,
@@ -360,7 +367,7 @@ fn keys_are_sorted_so_a_line_is_the_same_bytes_each_time() {
 #[test]
 fn the_documented_fields_are_the_fields_a_line_has() {
     // The schema in `EVENTS` is prose; this pins the keys of the lines a reader parses.
-    let expect: [(&str, &[&str]); 28] = [
+    let expect: [(&str, &[&str]); 29] = [
         ("run_started", &["engine", "event", "how"]),
         ("noted", &["entry", "event", "note", "text"]),
         ("checked", &["check", "entry", "event"]),
@@ -411,6 +418,7 @@ fn the_documented_fields_are_the_fields_a_line_has() {
             &["entry", "event", "kept", "summarized", "usage"],
         ),
         ("run_ended", &["event", "stop", "turns"]),
+        ("compaction_stopped", &["event", "name", "refusal"]),
         ("run_failed", &["event", "name", "refusal"]),
         (
             "journal_repaired",
@@ -479,6 +487,12 @@ fn values_are_the_events_values() {
     );
     assert_eq!(compacted["usage"]["prompt"], 80, "{compacted}");
     assert_eq!(compacted["usage"]["completion"], 12, "{compacted}");
+    let stopped = by("compaction_stopped");
+    assert_eq!(stopped["name"], "summary_cut");
+    assert_eq!(
+        stopped["refusal"],
+        "summary_cut: the summary was cut — the run goes on"
+    );
     let failed = by("run_failed");
     assert_eq!(failed["name"], "busy");
     assert_eq!(failed["refusal"], "busy: another run is open — wait for it");

@@ -44,8 +44,16 @@ pub(super) async fn drive(
     run.end(ended).await
 }
 
+/// What a summary request came to, when it did not fail.
+pub(super) enum Summarized {
+    /// The compaction `header` was written: the entry.
+    Written(Arc<Entry>),
+    /// The token fired: nothing was written.
+    Cancelled,
+}
+
 impl Run<'_, '_> {
-    /// The summary request, and on a summary the header.
+    /// The compaction run: the summary request, and on a summary the header, as a run's end.
     async fn compaction(
         &mut self,
         cut: Cut,
@@ -53,13 +61,30 @@ impl Run<'_, '_> {
         cancel: &CancellationToken,
     ) -> Result<RunEnd, RunError> {
         let last = self.tip_entry()?;
-        let cancelled = |last: Arc<Entry>| RunEnd {
-            stop: Stop::Cancelled,
-            turns: 0,
-            last,
-        };
+        Ok(match self.summarized(cut, limit, cancel).await? {
+            Summarized::Written(entry) => RunEnd {
+                stop: Stop::Compacted,
+                turns: 0,
+                last: entry,
+            },
+            Summarized::Cancelled => RunEnd {
+                stop: Stop::Cancelled,
+                turns: 0,
+                last,
+            },
+        })
+    }
+
+    /// The summary request of `cut`, and on a summary the header ([`Event::Compacted`]): the compaction run's, and a
+    /// run's own between two rounds of its tool loop. `limit` bounds the summary's `max_tokens` when set.
+    pub(super) async fn summarized(
+        &mut self,
+        cut: Cut,
+        limit: Option<Tokens>,
+        cancel: &CancellationToken,
+    ) -> Result<Summarized, RunError> {
         if cancel.is_cancelled() {
-            return Ok(cancelled(last));
+            return Ok(Summarized::Cancelled);
         }
         // The summary reads the path's images too: an engine that takes none cannot be asked to.
         self.sendable_to_engine()?;
@@ -77,9 +102,9 @@ impl Run<'_, '_> {
             )
             .map_err(JournalError::from)?;
         match self.complete(&request, cancel, Asking::Summary).await {
-            Sending::Answered(heard) => self.written(cut, heard.0).await,
+            Sending::Answered(heard) => self.written(cut, heard.0).await.map(Summarized::Written),
             Sending::Cancelled | Sending::Failed(EngineError::Cancelled { .. }) => {
-                Ok(cancelled(last))
+                Ok(Summarized::Cancelled)
             }
             Sending::Failed(error) => Err(RunError::SummaryFailed { said: said(&error) }),
             Sending::GaveUp { error, why } => Err(RunError::SummaryFailed {
@@ -93,7 +118,7 @@ impl Run<'_, '_> {
     }
 
     /// Writes the compaction header for the summary `completion` holds, or names why it is not one.
-    async fn written(&mut self, cut: Cut, completion: Completion) -> Result<RunEnd, RunError> {
+    async fn written(&mut self, cut: Cut, completion: Completion) -> Result<Arc<Entry>, RunError> {
         let Completion {
             answer,
             usage,
@@ -126,11 +151,7 @@ impl Run<'_, '_> {
             kept: cut.kept,
             usage,
         });
-        Ok(RunEnd {
-            stop: Stop::Compacted,
-            turns: 0,
-            last: entry,
-        })
+        Ok(entry)
     }
 
     /// The compaction header: the series' last header as it stands (its system text, tools, settings and wire profile,

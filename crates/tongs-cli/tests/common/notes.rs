@@ -60,9 +60,45 @@ pub(crate) enum Git {
     Outside,
 }
 
-/// The place note of a session with tools whose work folder is `work`, on `date`.
+/// The place note of a session with tools whose work folder is `work`, on `date`: with the folder's top level after it
+/// (2026-12-13: the `overview` key, on by default), as the folder stands when this is called.
 pub(crate) fn place(work: &Path, date: &str, git: Git) -> String {
-    place_saying(work, date, git, "commands run with sh; ")
+    let note = place_saying(work, date, git, "commands run with sh; ");
+    match top_level(work) {
+        Some(overview) => format!("{note}\n\n{overview}"),
+        None => note,
+    }
+}
+
+/// The top level as the note shows it, read here on its own and not by the code under test: names in order, folders
+/// marked with `/`, files with their size; `None` for an empty folder.
+fn top_level(work: &Path) -> Option<String> {
+    let mut found: Vec<(String, String)> = std::fs::read_dir(work)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let meta = entry.metadata().ok()?;
+            let line = if meta.is_dir() {
+                format!("{name}/")
+            } else {
+                format!("{name} ({} bytes)", meta.len())
+            };
+            Some((name, line))
+        })
+        .filter(|(name, _)| name != ".git")
+        .collect();
+    if found.is_empty() {
+        return None;
+    }
+    found.sort();
+    let lines: Vec<String> = found.into_iter().map(|(_, line)| line).collect();
+    let entries = if lines.len() == 1 { "entry" } else { "entries" };
+    Some(format!(
+        "The work folder's top level ({} {entries}, as `list` shows them):\n{}",
+        lines.len(),
+        lines.join("\n")
+    ))
 }
 
 /// The place note of a session with no tool: the same words without the clause about the shell, which the session does

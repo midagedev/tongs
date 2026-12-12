@@ -19,6 +19,8 @@ mod checks;
 mod command;
 #[path = "run_api/compaction.rs"]
 mod compaction;
+#[path = "run_api/cuts.rs"]
+mod cuts;
 #[path = "run_api/drop.rs"]
 mod dropped;
 #[path = "run_api/effort.rs"]
@@ -45,6 +47,8 @@ mod modes;
 mod reopen;
 #[path = "run_api/retry.rs"]
 mod retry;
+#[path = "run_api/rounds.rs"]
+mod rounds;
 #[path = "run_api/sight.rs"]
 mod sight;
 #[path = "run_api/speed.rs"]

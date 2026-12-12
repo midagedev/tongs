@@ -22,7 +22,7 @@ use super::told::PathNotes;
 use super::tools::SessionTools;
 use super::turn::{self, Ctx};
 use crate::clock::Clock;
-use crate::compaction::{self, NoCut};
+use crate::compaction::{self, NoCut, Upkeep};
 use crate::engine::{CancellationToken, Engine, EngineId};
 use crate::entry::{
     Entry, EntryBody, HeadEntry, HeadName, HeaderEntry, Kind, PolicyEntry, PolicyEvent,
@@ -103,6 +103,8 @@ pub(crate) struct State {
     pub(crate) recorded: Recorded,
     /// The inbox the host attached, and how far the journal says it was read.
     pub(crate) inbox: Wiring,
+    /// Whether a run compacts its own tool loop, as the host last said ([`Session::set_upkeep`]); not journaled.
+    pub(crate) upkeep: Upkeep,
 }
 
 impl State {
@@ -129,6 +131,7 @@ impl State {
             sight,
             recorded,
             inbox: Wiring::Off,
+            upkeep: Upkeep::Off,
         })
     }
 
@@ -762,6 +765,25 @@ impl Session {
             .hold()
             .map_err(|Busy| SessionError::Busy { session })?;
         state.fields = state.fields.clone().reasoning(reasoning);
+        Ok(())
+    }
+
+    /// Says whether the session's runs compact their own tool loop when the context fills (design §8, "Inside a run"),
+    /// from the next run on: [`Upkeep::Armed`] with the engine's window and the share at which a compaction is due, or
+    /// [`Upkeep::Off`], what a session starts with. A host that knows no window, or whose policy is off or stopped,
+    /// leaves it off. Nothing is written: a compaction a run makes is its `header` entry.
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::Busy`] while a call of the session is running: what a run started then would answer.
+    pub fn set_upkeep(&self, upkeep: Upkeep) -> Result<(), RunError> {
+        let session = self.inner.id;
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| RunError::Busy { session })?;
+        state.upkeep = upkeep;
         Ok(())
     }
 

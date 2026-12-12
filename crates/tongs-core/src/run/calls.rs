@@ -183,6 +183,19 @@ impl Named {
         })
     }
 
+    /// A cut answer's: the answer that made the call was cut at the server's length limit, so the call is not run
+    /// (design §6.3).
+    fn cut_call() -> Result<Self, NameError> {
+        Ok(Self {
+            name: ErrorName::new(CUT_CALL)?,
+            for_model: "your answer was cut at the server's length limit, so this call was not run: its arguments may be \
+                        cut too; make the call again, whole"
+                .to_owned(),
+            refusal: Refusal::of(&"cut_call: the answer was cut at the server's length limit, so this call was not run \
+                                  — the model can make it again, whole"),
+        })
+    }
+
     /// The last turn's: the run reached its limit of `turns` model turns, so no tool runs now (design §6.2).
     fn turn_limit(turns: u32) -> Result<Self, NameError> {
         Ok(Self {
@@ -203,6 +216,8 @@ impl Named {
 const REPEAT_BLOCKED: &str = "repeat_blocked";
 /// The name of a call the last turn of a run that reached its limit did not run.
 const TURN_LIMIT: &str = "turn_limit";
+/// The name of a call an answer cut at the server's length limit made, which was not run.
+const CUT_CALL: &str = "cut_call";
 
 /// A call the gate let through: the toolbox it runs in, its plan and how it was allowed.
 struct Admitted {
@@ -266,14 +281,26 @@ impl Run<'_, '_> {
         calls: TurnCalls,
         turns: u32,
     ) -> Result<Arc<Entry>, RunError> {
+        self.not_run(calls, || Named::turn_limit(turns)).await
+    }
+
+    /// Answers each of `calls`, which an answer cut at the server's length limit made, with the named refusal `cut_call`
+    /// (design §6.3): none runs, since the arguments of a call the cut reached may be cut too and still read as whole,
+    /// and none goes through the gate, the repeat rule or the slip count. The last `tool` entry.
+    pub(super) async fn cut(&mut self, calls: TurnCalls) -> Result<Arc<Entry>, RunError> {
+        self.not_run(calls, Named::cut_call).await
+    }
+
+    /// Answers each of `calls` with the refusal `named` gives, in order, running none. The last `tool` entry.
+    async fn not_run(
+        &mut self,
+        calls: TurnCalls,
+        named: impl Fn() -> Result<Named, NameError>,
+    ) -> Result<Arc<Entry>, RunError> {
         let TurnCalls { first, rest } = calls;
-        let mut last = self
-            .failed(&first, Named::turn_limit(turns)?, None, false)
-            .await?;
+        let mut last = self.failed(&first, named()?, None, false).await?;
         for call in rest {
-            last = self
-                .failed(&call, Named::turn_limit(turns)?, None, false)
-                .await?;
+            last = self.failed(&call, named()?, None, false).await?;
         }
         Ok(last)
     }

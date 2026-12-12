@@ -24,6 +24,17 @@
 //! applied to it.) A path with fewer than two turns in what the projection sends has nothing to compact ([`cut`] is
 //! [`NoCut`]), because the kept turn would be all of it.
 
+//!
+//! # Inside a run
+//!
+//! A run whose tool loop fills the context compacts between two of its rounds ([`round_cut`], [`Upkeep`]): a round is an
+//! answer that made calls and their results. The cut keeps the round whose results the model has not read yet (the
+//! open round) and the turn's opening (the notes and the prompt that opened it, [`opening`]) as they stand; the summary
+//! stands for everything the projection sends between the two. The projection then sends the opening, the summary and
+//! the open round, in that order ([`Kept::Round`]). The summary request is the list of the request the open round
+//! answered, plus the instruction: the engine read every message of it already.
+
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::entry::{Entry, EntryBody, Why};
@@ -31,7 +42,89 @@ use crate::ids::EntryId;
 use crate::image::ImageSource;
 use crate::projection::{Projection, ProjectionError};
 use crate::tree::opens_turn;
+use crate::units::Tokens;
 use crate::wire::{ChatRequest, RequestFields};
+
+/// The divisor of the window a summary may take at most: `window / 8`.
+// PIN(2026-12-11): design value; a summary of about 600 words is some 800 tokens, which an eighth of a window of 8192
+// tokens or more holds, and it leaves the default share's reserve (a quarter) a second eighth for the answer and growth.
+// A window under 6400 tokens cannot hold a summary of that size at an eighth: the engine names a longer one, or the
+// summary is cut (`summary_cut`). (Moved from tongs-cli's `chat::context` on 2026-12-13, unchanged: the run's own
+// compaction needs the same bound, and the arithmetic has one owner.)
+pub const SUMMARY_SHARE: u64 = 8;
+
+/// Where an engine's context fills: its window and the share of it at which a compaction is due (design §8). The one
+/// owner of that arithmetic, for a host's compaction between turns and a run's between rounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Line {
+    /// The window, in tokens; never zero.
+    window: Tokens,
+    /// The share in percent, 1 to 100.
+    share: u8,
+}
+
+impl Line {
+    /// The line at `share` percent of a window of `window` tokens; `None` for a window of zero or a share outside 1 to
+    /// 100, which is no line.
+    #[must_use]
+    pub const fn new(window: Tokens, share: u8) -> Option<Self> {
+        if window.get() == 0 || share == 0 || share > 100 {
+            return None;
+        }
+        Some(Self { window, share })
+    }
+
+    /// The window.
+    #[must_use]
+    pub const fn window(self) -> Tokens {
+        self.window
+    }
+
+    /// The share, in percent.
+    #[must_use]
+    pub const fn share(self) -> u8 {
+        self.share
+    }
+
+    /// Whether a request whose prompt the engine counted as `prompt` reached the line.
+    #[must_use]
+    pub fn due(self, prompt: Tokens) -> bool {
+        // Wide, so a count from the wire cannot overflow it.
+        u128::from(prompt.get()) * 100 >= u128::from(self.window.get()) * u128::from(self.share)
+    }
+
+    /// How many tokens a summary may take at most: an eighth of the window, at least one.
+    #[must_use]
+    pub fn limit(self) -> Tokens {
+        Tokens::new((self.window.get() / SUMMARY_SHARE).max(1))
+    }
+
+    /// The bound of the summary of a request whose list the engine counted as `prompt` before the instruction: the
+    /// [`Line::limit`], or what the window leaves after the list and [`INSTRUCTION`] (counted as its bytes, since a token
+    /// is at least a byte) when that is smaller. `None` when the window leaves nothing: no summary fits.
+    #[must_use]
+    pub fn room(self, prompt: Tokens) -> Option<Tokens> {
+        let instruction = u64::try_from(INSTRUCTION.len()).unwrap_or(u64::MAX);
+        let left = self
+            .window
+            .get()
+            .saturating_sub(prompt.get())
+            .saturating_sub(instruction);
+        let room = left.min(self.limit().get());
+        (room > 0).then(|| Tokens::new(room))
+    }
+}
+
+/// Whether a session's runs compact their own tool loop when the context fills (design §8, "Inside a run"). The host
+/// says it ([`crate::run::Session::set_upkeep`]): it knows the window and its policy; a session starts [`Upkeep::Off`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Upkeep {
+    /// A run never compacts on its own: no window is known, or the host's policy is off or stopped.
+    #[default]
+    Off,
+    /// A run compacts between two rounds of its tool loop once the last request's prompt reached the line.
+    Armed(Line),
+}
 
 /// The instruction a compaction's request ends with: one user message after the projection, so the request is a prefix
 /// hit on an engine that reuses (design §8). Fixed text: it is stored in the compaction header as sent, and the request
@@ -96,6 +189,9 @@ pub enum Kept {
     /// It has no answer yet: the path ends in the person's message or in a tool result, which is how a run the engine
     /// refused as too long, the person stopped or a limit cut leaves it. The compaction leaves it as it was.
     Unfinished,
+    /// A run compacted its own tool loop ([`round_cut`]): what is kept of the turn is its opening and its open round, the
+    /// rounds between them are in the summary, and the run goes on.
+    Round,
 }
 
 impl Kept {
@@ -105,6 +201,7 @@ impl Kept {
         match self {
             Self::Answered => "answered",
             Self::Unfinished => "unfinished",
+            Self::Round => "round",
         }
     }
 }
@@ -216,7 +313,8 @@ pub fn cut(path: &[Arc<Entry>]) -> Result<Cut, NoCut> {
     };
     if earlier.is_empty() {
         return Err(match kept {
-            Kept::Unfinished => NoCut::AloneUnfinished,
+            // `kept_by` reads an unfinished turn from the path; a round is only ever kept by `round_cut`.
+            Kept::Unfinished | Kept::Round => NoCut::AloneUnfinished,
             Kept::Answered => NoCut::Short,
         });
     }
@@ -228,6 +326,101 @@ pub fn cut(path: &[Arc<Entry>]) -> Result<Cut, NoCut> {
         summarized: u32::try_from(earlier.len()).unwrap_or(u32::MAX),
         kept,
     })
+}
+
+/// Where a run compacts its own tool loop (the module's "Inside a run"): `path` ends in the open round, the last answer,
+/// which made calls, and its results. The cut keeps that round and the turn's [`opening`]; the summary stands for what
+/// the projection sends between them: the earlier rounds of the turn, and the earlier turns the projection still sends.
+/// The summary request is the list of the request the open round answered, plus the instruction.
+///
+/// # Errors
+///
+/// [`NoCut::Short`] when the path does not end in an open round, or nothing stands between the opening and the open
+/// round (the turn's first round, or the first after the last compaction): there is nothing to summarize yet.
+pub fn round_cut(path: &[Arc<Entry>]) -> Result<Cut, NoCut> {
+    let open = path
+        .iter()
+        .rposition(|entry| matches!(entry.body, EntryBody::Assistant(_)))
+        .ok_or(NoCut::Short)?;
+    let open_round = path.get(open..).is_some_and(|round| {
+        round
+            .iter()
+            .enumerate()
+            .all(|(at, entry)| match &entry.body {
+                EntryBody::Assistant(answer) => at == 0 && !answer.answer.calls.is_empty(),
+                EntryBody::Tool(_) | EntryBody::Note(_) => true,
+                EntryBody::Header(_)
+                | EntryBody::User(_)
+                | EntryBody::Command(_)
+                | EntryBody::Cut(_)
+                | EntryBody::Partial(_)
+                | EntryBody::Refused(_)
+                | EntryBody::Empty(_)
+                | EntryBody::Head(_)
+                | EntryBody::Started(_)
+                | EntryBody::Fact(_)
+                | EntryBody::Engine(_)
+                | EntryBody::Inbox(_)
+                | EntryBody::Policy(_) => false,
+            })
+    });
+    if !open_round {
+        return Err(NoCut::Short);
+    }
+    let start = *turn_starts(path, 0, open).last().ok_or(NoCut::Short)?;
+    let from = floor(path);
+    // What the summary would stand for: the earlier turns the projection sends, or a round of this turn after the last
+    // compaction's kept tail.
+    let earlier_turns = !turn_starts(path, from, start).is_empty();
+    let rounds_from = last_tail(path).map_or(start, |tail| tail.max(start));
+    let rounds = path
+        .get(rounds_from..open)
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| matches!(entry.body, EntryBody::Assistant(_)))
+        .count();
+    if !earlier_turns && rounds == 0 {
+        return Err(NoCut::Short);
+    }
+    let tail_start = path.get(open).map(|entry| entry.id).ok_or(NoCut::Short)?;
+    Ok(Cut {
+        tail_start,
+        summarized: u32::try_from(turn_starts(path, from, open).len()).unwrap_or(u32::MAX),
+        kept: Kept::Round,
+    })
+}
+
+/// The turn's opening a compaction inside a run keeps (the module's "Inside a run"), for a kept tail that starts at
+/// `path[tail]`: the entries from the turn's start (its first note, or its prompt) up to its first answer. `None` when
+/// `path[tail]` is not an answer, which is a tail that starts a turn and is kept whole.
+#[must_use]
+pub fn opening(path: &[Arc<Entry>], tail: usize) -> Option<Range<usize>> {
+    if !matches!(path.get(tail)?.body, EntryBody::Assistant(_)) {
+        return None;
+    }
+    let start = *turn_starts(path, 0, tail).last()?;
+    let end = path
+        .get(start..tail)?
+        .iter()
+        .position(|entry| matches!(entry.body, EntryBody::Assistant(_)))
+        .map_or(tail, |at| start + at);
+    Some(start..end)
+}
+
+/// The index of the last compaction's kept tail on `path`, as its header names it; `None` without a compaction.
+fn last_tail(path: &[Arc<Entry>]) -> Option<usize> {
+    let (at, tail_start) = path.iter().enumerate().rev().find_map(|(at, entry)| {
+        let EntryBody::Header(header) = &entry.body else {
+            return None;
+        };
+        match &header.why {
+            Why::Compaction(compaction) => Some((at, compaction.tail_start)),
+            Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
+        }
+    })?;
+    path.get(..at)?
+        .iter()
+        .position(|earlier| earlier.id == tail_start)
 }
 
 /// The index in `path` of the first `tool` entry after the last answer (an `assistant` entry) at or after `from`: a
@@ -303,9 +496,14 @@ pub fn covered(path: &[Arc<Entry>], at: usize) -> Option<Covered> {
         .iter()
         .position(|earlier| earlier.id == compaction.tail_start)?;
     let from = floor(before);
+    let kept = if opening(before, tail).is_some() {
+        Kept::Round
+    } else {
+        kept_by(before)?
+    };
     Some(Covered {
         turns: u32::try_from(turn_starts(before, from, tail).len()).unwrap_or(u32::MAX),
-        kept: kept_by(before)?,
+        kept,
     })
 }
 
@@ -333,41 +531,12 @@ fn kept_by(path: &[Arc<Entry>]) -> Option<Kept> {
     })
 }
 
-/// The index in `path` the projection starts from: the last compaction's `tail_start`, else the root.
+/// The index in `path` the projection starts from: the last compaction's `tail_start`, or the start of its turn's
+/// [`opening`] when it kept a round, else the root.
 fn floor(path: &[Arc<Entry>]) -> usize {
-    path.iter()
-        .enumerate()
-        .rev()
-        .find_map(|(at, entry)| match &entry.body {
-            EntryBody::Header(header) => match &header.why {
-                Why::Compaction(compaction) => Some(
-                    path.get(..at)
-                        .and_then(|before| {
-                            before
-                                .iter()
-                                .position(|earlier| earlier.id == compaction.tail_start)
-                        })
-                        .unwrap_or(at),
-                ),
-                Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
-            },
-            EntryBody::User(_)
-            | EntryBody::Command(_)
-            | EntryBody::Note(_)
-            | EntryBody::Cut(_)
-            | EntryBody::Assistant(_)
-            | EntryBody::Tool(_)
-            | EntryBody::Partial(_)
-            | EntryBody::Refused(_)
-            | EntryBody::Empty(_)
-            | EntryBody::Head(_)
-            | EntryBody::Started(_)
-            | EntryBody::Fact(_)
-            | EntryBody::Engine(_)
-            | EntryBody::Inbox(_)
-            | EntryBody::Policy(_) => None,
-        })
-        .unwrap_or(0)
+    last_tail(path).map_or(0, |tail| {
+        opening(path, tail).map_or(tail, |opening| opening.start)
+    })
 }
 
 /// The indexes in `path[from..to]` of the entries that open a turn. A turn opens at its prompt, or at the first of the

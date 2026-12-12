@@ -42,7 +42,7 @@ pub use cx::{CallSite, FileLimits, HeldEnv, PersonEnv, ShellConfig, ShellEnv, To
 pub use error::{Near, ToolError};
 pub use files::{
     EditTool, GrepTool, ListTool, MoveTool, Reach, ReadTool, WalkBounds, WorkFiles, WriteTool,
-    list_work_files,
+    list_work_files, overview,
 };
 pub use guard::{Guard, Protected};
 pub use memory::{ForgetTool, RememberTool};

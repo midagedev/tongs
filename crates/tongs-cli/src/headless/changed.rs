@@ -272,6 +272,7 @@ impl Ledger {
             | Event::Compacted { .. }
             | Event::RunEnded { .. }
             | Event::RunFailed { .. }
+            | Event::CompactionStopped { .. }
             | Event::JournalRepaired { .. }
             | Event::Branched { .. }
             | Event::HeadSwitched { .. }

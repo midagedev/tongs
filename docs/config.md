@@ -56,6 +56,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `engines.NAME.effort_budgets` | with `reasoning_budget`: the tokens each level asks for, an object of `low`, `medium`, `high`, `xhigh` and `max` (a whole number or `-1` for no cap); the defaults are low 1024, medium 4096, high 16384, xhigh 32768, max -1 | session |
 | `system` | `default`, `none` or the path of a text file: the system text of a new session | session |
 | `memory` | `on` or `off`: whether a new session is told the notes earlier sessions saved | session |
+| `overview` | `on` or `off`: whether a new session with tools is shown the work folder's top level in its first note | session |
 | `page_check` | `on` or `off`: whether the pages a session changed are opened in a headless browser before a turn ends | session |
 | `browser` | the path of the Chrome, Chromium, Edge or Brave program pages open in | read at start |
 | `sandbox` | `work-folder` or `off`: what holds a command the model runs | session |
@@ -274,6 +275,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `notify` | `bell` (the default), `osc9` or `off`: how the chat calls you back to a window you left |
 | `history` | `on` (the default) or `off`: whether the chat keeps the prompts you send |
 | `memory` | `on` (the default) or `off`: whether a new session is told the notes earlier sessions saved and the model can save and remove notes (`tongs chat` and `tongs run PROMPT`; `--no-memory` wins) |
+| `overview` | `on` (the default) or `off`: whether the first context note of a new session with tools shows the work folder's top level (`tongs chat` and `tongs run PROMPT`; no flag) |
 | `page_check` | `on` (the default; experimental in 0.1.0: its default may change) or `off`: whether each page (`.html`, `.htm`) a session wrote or edited is opened in a headless browser before a turn ends, its findings handed back to the model at most twice in your turn (`tongs chat` and `tongs run PROMPT`; `--no-page-check` wins). It runs where opening a page runs without asking: mode `all`, or an allow rule `page` |
 | `browser` | the path of the Chrome, Chromium, Edge or Brave program the `page` tool and the page check open pages in (`$TONGS_BROWSER` wins); without either, tongs looks on `PATH` for `chromium`, `google-chrome`, `microsoft-edge`, `brave-browser` and the like, and on macOS in `Applications` |
 | `max_turns` | a whole number of 1 or more: the most model turns of `tongs run PROMPT` (`--max-turns` wins); the chat has no such bound |
@@ -304,7 +306,7 @@ No `show` key hides a refusal, an error, an approval, the warning that the sandb
 | `exclusive` | `true` when tongs is the server's only client, as `--exclusive` |
 | `key_env` | the name of the variable that holds the bearer key, as `--key-env`; never the key |
 | `context` | the server's context window in tokens (1 to 1000000000), for `tongs chat` and `tongs run PROMPT` |
-| `compact_at` | percent of `context` (1 to 99) or `"off"`: when the chat compacts by itself, and a `tongs run PROMPT` after its answer; 75 if absent |
+| `compact_at` | percent of `context` (1 to 99) or `"off"`: when the chat compacts by itself, a run compacts its own tool loop, and a `tongs run PROMPT` after its answer; 75 if absent |
 | `reasoning` | `send` (the default) or `drop`: whether the model's reasoning text goes back to the server, for sessions started on this engine |
 | `effort_levels` | a list of `low`, `medium`, `high`, `xhigh` and `max`: the `reasoning_effort` values this server is known to take (only you can say); with none listed `--effort` is refused by name |
 | `effort` | `off` or one of those levels: what this engine's requests ask for when `--effort` says none; wins over the file's `effort`, and must be a value the engine declares it takes |
@@ -344,12 +346,13 @@ No `show` key hides a refusal, an error, an approval, the warning that the sandb
   it is never guessed. A `context` in the file is your own word and wins: when the server declares another number the
   chat names both, uses the file's, and says how to settle it. The window lets the status line show the share of the
   window the last prompt took, and it is what makes automatic compaction possible. `compact_at` is the percent of that
-  window (1 to 99) at which the chat compacts by itself between turns, or `"off"`; with none written it is 75. A
-  `tongs run PROMPT` does the same once, after a whole answer, before it exits (`docs/commands.md`), and knows only a
-  `context` written in the file: a run does not read the server's. A percent with no `context` in the file is refused
+  window (1 to 99) at which the chat compacts by itself between turns, or `"off"`; with none written it is 75. A run, in
+  the chat and in `tongs run PROMPT`, also compacts its own tool loop between two rounds at the same line
+  (`docs/commands.md`). A `tongs run PROMPT` compacts once more after a whole answer, before it exits, and settles the
+  window as the chat does: the file's `context`, else the server's. A percent with no `context` in the file is refused
   by key path, since it would be a share of nothing the file names. With no window known at all, nothing compacts by
   itself; `/compact` and the server's own refusal (which names what can succeed) are left. `tongs config` prints both
-  as `context` and `compact_at` (what the file says: the server's number is read only by a chat, when it connects).
+  as `context` and `compact_at` (what the file says: the server's number is read when a chat or a run connects).
 - **`reuse` and `exclusive`**, in an engine's entry, are the flags of the same names written once. `"reuse":
   "live-append:1"` with `"exclusive": true` is the rule `tongs run --help` gives for `llama-server` and `bloomery-serve`,
   with tongs as their only client; a server that is shared reads `exclusive` off. With no `reuse`, a request that

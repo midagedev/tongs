@@ -278,6 +278,13 @@ pub enum Event {
         /// (the turns before the kept one: the kept turn is not in the request).
         usage: Usage,
     },
+    /// A run that compacts its own tool loop (design §8, "Inside a run") stopped doing so for the rest of the run: its
+    /// summary request gave no summary (nothing was written), or the compaction it made did not bring the next request
+    /// under the line. The run goes on; a request too long for the context is then refused by the engine, by name.
+    CompactionStopped {
+        /// Why, as a person reads it.
+        refusal: Refusal,
+    },
     /// The run ended by its own rule or by its token.
     RunEnded {
         /// Why it stopped.

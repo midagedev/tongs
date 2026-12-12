@@ -1,4 +1,5 @@
-//! `list`: the entries of a directory, to a depth.
+//! `list`: the entries of a directory, to a depth; and the work folder's overview the first context note carries
+//! ([`overview`]), the same walk and the same lines at the top level.
 
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
@@ -13,6 +14,7 @@ use crate::tools::registry::Tool;
 use crate::tools::seam::BoxFuture;
 use crate::tools::spec::ToolSpec;
 use crate::tools::support::{blocking, io_error, parse_args, push_fmt};
+use crate::workfolder::WorkFolder;
 
 const DESCRIPTION: &str = "List the files and folders in a folder, in name order, folders marked with a trailing /. Names that .gitignore hides are not listed, and the .git folder never is. depth 2 or more lists inside the folders too.";
 
@@ -105,13 +107,7 @@ impl Tool for ListTool {
                         more = true;
                         return Flow::Stop;
                     }
-                    lines.push(match found.kind {
-                        Kind::Dir => format!("{}/", found.rel),
-                        Kind::File(Size::Bytes(bytes)) => format!("{} ({bytes} bytes)", found.rel),
-                        // `list` reads every size, so this is not reached; the name alone says no size was read.
-                        Kind::File(Size::Unread) => found.rel,
-                        Kind::Link => format!("{} (symbolic link)", found.rel),
-                    });
+                    lines.push(line_of(found));
                     Flow::Continue
                 })?;
                 let mut out = format!(
@@ -148,4 +144,91 @@ impl Tool for ListTool {
             .await
         })
     }
+}
+
+/// The line `list` writes for `found`: folders marked with a trailing `/`, files with their size, links said.
+fn line_of(found: Found) -> String {
+    match found.kind {
+        Kind::Dir => format!("{}/", found.rel),
+        Kind::File(Size::Bytes(bytes)) => format!("{} ({bytes} bytes)", found.rel),
+        // `list` reads every size, so this is not reached; the name alone says no size was read.
+        Kind::File(Size::Unread) => found.rel,
+        Kind::Link => format!("{} (symbolic link)", found.rel),
+    }
+}
+
+/// The most entries the overview shows.
+// PIN(2026-12-13): design value: a few dozen lines, enough for the top level of most projects.
+const OVERVIEW_ENTRIES: usize = 40;
+/// The most bytes the overview's entry lines take, line breaks included.
+// PIN(2026-12-13): design value, about 1 KB, sent in every request of the session [d: some 250 tokens at 4 bytes a token].
+const OVERVIEW_BYTES: usize = 1024;
+/// The longest name the overview shows, in bytes; a longer one is counted, not cut, since a cut name names nothing.
+// PIN(2026-12-13): design value.
+const OVERVIEW_NAME: usize = 80;
+
+/// The work folder's top level for the first context note (design §7.6, the `place` row): the lines `list` writes, by
+/// the same walk with the same ignore rules, in name order, at most 40 lines and 1024 bytes of them, then how many
+/// entries are beyond that. A name with a control character, which could break the note's lines, or longer than 80
+/// bytes is not shown and is counted. `None` for a folder with nothing to show.
+///
+/// # Errors
+///
+/// The [`ToolError`] of a work folder that cannot be read, as `list`'s.
+pub async fn overview(work: &WorkFolder) -> Result<Option<String>, ToolError> {
+    let work = work.clone();
+    blocking(&CancellationToken::new(), move |stop| {
+        let dir = work.recheck(&work.resolve(".")?)?;
+        let held = dir
+            .open_dir()
+            .map_err(|error| io_error("list", &dir, &error))?;
+        let mut walker = Walker::new(&dir, stop);
+        let (mut lines, mut bytes, mut beyond, mut unshown) = (Vec::new(), 0_usize, 0_usize, 0_usize);
+        walker.walk(&held, 1, &mut |found: Found| {
+            if found.rel.len() > OVERVIEW_NAME || found.rel.chars().any(char::is_control) {
+                unshown += 1;
+                return Flow::Continue;
+            }
+            let line = line_of(found);
+            let after = bytes.saturating_add(line.len()).saturating_add(1);
+            if lines.len() >= OVERVIEW_ENTRIES || after > OVERVIEW_BYTES {
+                beyond += 1;
+            } else {
+                bytes = after;
+                lines.push(line);
+            }
+            Flow::Continue
+        })?;
+        if lines.is_empty() && beyond == 0 && unshown == 0 {
+            return Ok(None);
+        }
+        let entries = lines.len() + beyond + unshown;
+        let mut out = format!(
+            "The work folder's top level ({entries} {}, as `list` shows them):\n",
+            plural(entries, "entry", "entries")
+        );
+        for line in &lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+        if beyond > 0 {
+            push_fmt(&mut out, format_args!("[{beyond} more not shown; `list` shows them]\n"));
+        }
+        if unshown > 0 {
+            push_fmt(&mut out, format_args!(
+                "[{unshown} {} not shown: over {OVERVIEW_NAME} bytes or holding a control character]\n",
+                plural(unshown, "name", "names")
+            ));
+        }
+        if walker.left.ignored > 0 {
+            push_fmt(&mut out, format_args!(
+                "[hidden by .gitignore: {} {}]\n",
+                walker.left.ignored,
+                plural(walker.left.ignored, "name", "names")
+            ));
+        }
+        out.pop();
+        Ok(Some(out))
+    })
+    .await
 }

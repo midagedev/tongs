@@ -141,6 +141,8 @@ history on
 history_source -
 memory on
 memory_source -
+overview on
+overview_source -
 page_check on
 page_check_source -
 browser -
@@ -214,7 +216,7 @@ fn notify_is_the_files_word_and_the_bell_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "reduced_motion_source -\nnotify {shown_word}\nnotify_source {source}\nhistory on\nhistory_source -\nmemory on\nmemory_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nsandbox -"
+                "reduced_motion_source -\nnotify {shown_word}\nnotify_source {source}\nhistory on\nhistory_source -\nmemory on\nmemory_source -\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nsandbox -"
             )),
             "{text}: the line follows the motion's:\n{out}"
         );
@@ -231,7 +233,7 @@ fn history_is_the_files_word_and_on_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "notify bell\nnotify_source -\nhistory {shown_word}\nhistory_source {source}\nmemory on\nmemory_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nsandbox -"
+                "notify bell\nnotify_source -\nhistory {shown_word}\nhistory_source {source}\nmemory on\nmemory_source -\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nsandbox -"
             )),
             "{text}: the line follows notify's:\n{out}"
         );
@@ -250,7 +252,7 @@ fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "history_source -\nmemory {shown_word}\nmemory_source {source}\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nsandbox -"
+                "history_source -\nmemory {shown_word}\nmemory_source {source}\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nsandbox -"
             )),
             "{text}: the line follows history's:\n{out}"
         );
@@ -261,7 +263,7 @@ fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns
     };
     let out = shown(r#"{"memory": "on"}"#, &flagged, &[]);
     assert!(
-        out.contains("history_source -\nmemory off\nmemory_source flag\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nsandbox -"),
+        out.contains("history_source -\nmemory off\nmemory_source flag\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nsandbox -"),
         "--no-memory wins over the file, and the source says so:\n{out}"
     );
 }
@@ -391,6 +393,8 @@ history on
 history_source -
 memory on
 memory_source -
+overview on
+overview_source -
 page_check on
 page_check_source -
 browser -

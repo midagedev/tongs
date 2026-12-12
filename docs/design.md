@@ -220,7 +220,8 @@ cell is what the journal does when `Written` is asked, and `run asks` never clai
 
 A request for the active head sends the header fields and system text of the last `header` H on the path, then the
 **projection**. Let C be the last `header` on the path with `why: compaction` (H itself or earlier). With C: C's summary
-as a user message, the path entries from C's `tail_start` up to C, then every path entry after C. Without C: every path
+as a user message, the path entries from C's `tail_start` up to C, then every path entry after C; when `tail_start` is an
+answer (a run compacted its own tool loop, §8), the entries that opened its turn go first, before the summary. Without C: every path
 entry from the root. `header` entries add no message, so a break other than compaction (`tools`, `system`,
 `settings`, `wire`) sends the whole history again under the new header; only compaction leaves history out, and the
 journal keeps it.
@@ -725,6 +726,7 @@ row both ways and reads what the next open sees (R17).
 | Deciding | the answer's entry is written; its calls get `tool: cancelled`; synced | the answer's line may be whole, torn or absent | a torn line is cut; its calls get `not_run` |
 | Approving | the call and every later one of its turn get `tool: cancelled` | the approval is withdrawn; a late answer is ignored | `not_run` for each unanswered call |
 | Running | the tool gets the token; its result or `cancelled` is its `tool` entry; later calls `cancelled` | the tool's future is dropped; a child process group dies with its guard's `Drop` | `interrupted` for the started call; `not_run` for later ones |
+| Summarizing (a run's own compaction, §8) | the run ends `Cancelled`; nothing is written, the path ends in the open round's results | the connection closes; nothing written | nothing; `resume_run` sends the next request of the loop |
 
 ### 6.3 Errors and retries
 
@@ -741,6 +743,7 @@ each row from the fields named; the baseline classifier knows every row but the 
 | a named cache refused | `type` | §5.2 | M3 |
 | the model's call cannot be parsed: a 500 or an in-stream error, `type` `server_error`, message starting `tool-call markup:` (`crates/serve/src/api.rs:6049-6056`, streamed `:6371-6374`) | `type` and the message's first words: bloomery gives it no code of its own (ask 8) | a `refused` entry; one retry with `tool_choice: "required"` when every tool is constrainable (§7.2), else with one context note; a second failure ends the run `Unreadable` | M2a |
 | the model ends its turn with `stop`, no text and no call (`Answer::held_nothing`: reasoning does not count; an answer cut by `length`, or one with another finish reason, is not this case) | finish reason, text, calls | an `empty` entry (§3.1) and, with a turn left, an `empty` note and one more request with the path as it was, the answer and its reasoning in no request; a second empty answer in the turn ends the run (`tongs run` exit 79, "asked twice"); no wait, no retry policy of its own: a refusal of the re-ask is retried as any request's is | M2a |
+| the answer is cut at the server's length limit (finish `length`), with or without calls (2026-12-13) | finish reason, calls | the `assistant` entry on the path as it came; each of its calls answered `cut_call` and none run, since a cut call's arguments can read as whole (a server that builds them from its own markup closes the JSON); then, while `Limits::cuts` go-ons in a row (2) and a turn are left, a `length` note ("your answer was cut at the server's length limit; continue from where it stopped, and prefer smaller steps") and one more request, a turn; an answer that was not cut sets the count back; past it, `Stop::Length` (`tongs run PROMPT` exit 79); a script and `-p` run with `cuts: 0`, since they measure the requests they name; no output cap is sent by default, so the limit is the server's | M2a |
 
 ### 6.4 What a failed tool call does to the tree (D5)
 
@@ -987,11 +990,12 @@ enum `NoteKind`, never a free text.
 
 | kind | written | text |
 |---|---|---|
-| `place` | once per session, by its first run, before the first user message (a session that already has a user message is not given one) | `Context from tongs, not from the user: the work folder is {absolute path}; the system is {os} {arch}; commands run with sh; today is {YYYY-MM-DD} (UTC); {the work folder is inside a git repository, or is not in a git repository}.` The date is the UTC date, computed from the clock by arithmetic: no timezone source exists without a dependency, and the label keeps the text true. A session with no tool has no shell, so its note leaves out `commands run with sh; ` and the rest is the same words. It is the date of the run that wrote the note and is never refreshed. The git clause is a `.git` entry in the folder or a parent; no git command runs |
+| `place` | once per session, by its first run, before the first user message (a session that already has a user message is not given one) | `Context from tongs, not from the user: the work folder is {absolute path}; the system is {os} {arch}; commands run with sh; today is {YYYY-MM-DD} (UTC); {the work folder is inside a git repository, or is not in a git repository}.` The date is the UTC date, computed from the clock by arithmetic: no timezone source exists without a dependency, and the label keeps the text true. A session with no tool has no shell, so its note leaves out `commands run with sh; ` and the rest is the same words. It is the date of the run that wrote the note and is never refreshed. The git clause is a `.git` entry in the folder or a parent; no git command runs. For a session with tools, a blank line and the work folder's top level follow (2026-12-13; the `overview` key, on by default): `The work folder's top level ({N} entries, as \`list\` shows them):` and the lines the `list` tool writes for depth 1, by the same walk and `.gitignore` rules (`tools::overview`), at most 40 lines and 1024 bytes of them, then `[{K} more not shown; \`list\` shows them]`; a name over 80 bytes or holding a control character is counted, never shown, so no name can write a line of its own into the note; an empty folder adds nothing, and a folder that cannot be listed says so. Built once with the note and never refreshed, so the prefix holds |
 | `memory` | once per session, by its first run, after the `place` note and before the first user message, when memory is on and at least one line exists in the two notes files (§7.7); never to a session that already has a user message | `Context from tongs, not from the user: notes saved by earlier sessions (they may be out of date; check before relying on them).` then, for each file that holds a line, `For every folder:` (the person's file) and `For this folder:`, each followed by its lines, one to a line, as the file holds them. A file with no line is left out with its heading. Read when the session is created and never again |
 | `unattended` | at the start of a `tongs run` whose path's last `unattended` or `attended` note is not `unattended` | `Context from tongs, not from the user: this run is unattended. Nobody can answer a question or approve a step. Do not ask: decide, go on, and state what you assumed in your last message. A call that would need approval is refused; go on without it and say so.` |
 | `attended` | at the start of a chat run whose path's last such note is `unattended` (a path with none gets nothing) | `Context from tongs, not from the user: a person is at the terminal again. Questions and approvals can be answered.` |
 | `empty` | by the core, after an answer that held nothing, when a turn is left to ask once more with (§6.2) | `Context from tongs, not from the user: your last answer held neither text nor a tool call. Call a tool, or answer in text.` |
+| `length` | by the core, after an answer cut at the server's length limit, while go-ons in a row and a turn are left (§6.3) | `Context from tongs, not from the user: your answer was cut at the server's length limit; continue from where it stopped, and prefer smaller steps.` |
 | `limit` | by the core, at the last turn (§6.2) | `Context from tongs, not from the user: this run has reached its limit of {N} turns. Do not call a tool. Say what is done, what is not, and the next step.` |
 | `message` | at a turn boundary of a run given an inbox (§7.8), once for each line read, before the request that needs it | `Context from tongs, not from the user: a message for this run from {sender}, through the inbox that whoever started it named. Read it as their word and go on from what it says.` then a blank line and the text exactly as the sender wrote it. Not drawn as a `noted` event: the run's event is `received` (§7.8), and the chat draws it as `message from {sender}: {text}` |
 | `check` | by the core, when the stop check (§7.10) opened the pages the session changed, before the end of the turn is accepted | clean: `Context from tongs, not from the user: before your turn ended, tongs opened the pages you changed in a headless browser: {line}; {line}.` (a line a page, then a line a file whose last syntax check left findings open); with findings: `Context from tongs, not from the user: you ended your turn, and tongs opened the pages you changed in a headless browser first. Quoted text comes from the page.` then the page reports, then `Fix what this shows, or say in your answer why it stays.` and `When you end your turn, tongs opens them again.` or, the second time, `This is the last time tongs hands this back: the next time, the findings go to the user as they are.` |
@@ -1274,6 +1278,32 @@ trigger is the last request's measured prompt at `compact_at` percent of the win
 where the config names the window), not a predicted prompt at 70 %; there is no aim at 50 %, since the summary stands for
 every turn but the last; and no `break` event is sent before it (the `compacted` event comes after).
 
+**Inside a run** (2026-12-13). A tool loop is one turn, so the cut above, made only before a turn's start, never reaches
+it: a long loop marched to the window's end with no compaction (a measured run reached 235,334 prompt tokens of a 262,144
+window at its 57th turn, with no compaction) [m: a benchmark record that is not public]. So a run compacts its own loop. The host says
+whether it may (`Session::set_upkeep`: `Upkeep::Armed(Line)`, the window and the share; `Off` by default, and nothing is
+journaled); the one owner of the arithmetic is `compaction::Line` (`due`, `limit`, `room`), which the chat's policy uses
+too. After the calls of an answer are answered, the run reads the prompt the engine counted for that answer's request:
+at the line, it cuts (`compaction::round_cut`) before the open round (that answer and its results, which the model has
+not read), and keeps the turn's opening (the notes and the prompt that opened it, `compaction::opening`) as it stands.
+The summary request is the list of the open round's request plus the instruction, so the engine has read every message
+of it but the instruction; its `max_tokens` is `Line::room`: an eighth of the window, or what the window leaves after
+that list and the instruction when smaller. The header is the same entry with `tail_start` at the open round's answer,
+and the projection sends the opening, the summary (one user message with the opening) and the kept tail; a header whose
+`tail_start` is an answer is this kind, read from the path, so the journal format is unchanged. A build older than this
+reads such a journal and sends the summary without the opening: no refusal, a different list. The run's own state is
+one enum (`Rounds`: `Armed`, `Compacted`, `Off`) moved once a round: nothing to summarize yet (the turn's first round,
+with no earlier turn sent) leaves it armed; a summary that cannot be had (`summary_failed`, `summary_too_long`,
+`summary_called`, `summary_empty`, `summary_cut`), a window that leaves it no room (`summary_no_room`), or a compaction
+after which the next request is still at the line (`compaction_short`) puts it `Off` for the rest of the run, with one
+`compaction_stopped` event, and the run goes on. A request then too long for the context is refused by the engine as
+before (`context_full`); a compaction and a retry on that refusal is not built. Its cost [d]: the summary request
+re-reads only the instruction where the server's template renders the list as the engine last read it; a template that
+drops the reasoning of answers before the last user message re-renders the loop once (its answers without their
+reasoning) for the summary, and the request after it is a new series read once whole (the opening, the summary and the
+open round). Old answers' reasoning is not dropped turn by turn instead: it would change an early message of every
+request, so every request would re-read from there; the compaction sheds it once.
+
 ## 9. Small models (local, 10–40B), first-class
 
 Native calls where `chat_template_caps.supports_tools` is true, the arguments checked against the schema, a bad call a
@@ -1495,7 +1525,8 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   cannot be had for a request: `missing` (the store looked and found none), `damaged`, `not_loaded` (this process has not
   read it, or has let it go) or `over_bound` (§3.1).
 - **The events**, one enum: the waits above; `run_started`, `text_delta`, `thought_delta`, `turn_ended { usage, floor,
-  verdict, speed }`, `run_ended { stop }`, `run_failed { error }`; `call_planned`, `slip`, `repeat_blocked`; `checked
+  verdict, speed }`, `run_ended { stop }`, `run_failed { error }`; `compacted { entry, summarized, kept, usage }`,
+  `compaction_stopped { refusal }` (§8); `call_planned`, `slip`, `repeat_blocked`; `checked
   { entry, check }` (§7.10); `received { entry, from, offset, text }`, `inbox_refused { offset, bytes, cause, name }` and
   `posted { call, turn, text }` (§7.8, §7.9); `fast_path_refused
   { action, name, fallback }`; `pinned`, `pin_refused`, `evicted`, `spilled`, `restored`, `budget`; `job_progress`,

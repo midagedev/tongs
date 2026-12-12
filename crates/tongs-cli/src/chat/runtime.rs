@@ -42,6 +42,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::select;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
+use tongs_core::compaction::Upkeep;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::CommandEntry;
 use tongs_core::events::{EventStream, Refusal};
@@ -78,7 +79,7 @@ use super::tree::{Moved, Refreshed, elsewhere, refreshed, reopened_held};
 use super::{ChatError, Start};
 use crate::app::project::{self, Project};
 use crate::args::{ChatArgs, ProjectFile};
-use crate::config::{History, Listed, Resolved, listed};
+use crate::config::{History, Listed, Overview, Resolved, listed};
 use crate::effort::Settled;
 use crate::exit::Exit;
 use crate::mail::{Mail, ReadFrom};
@@ -184,6 +185,8 @@ pub(crate) struct Fixed {
     pub(crate) history: History,
     /// The notes files, when memory is on: a new session's first message reads them into a note.
     pub(crate) memory: Option<Arc<Notebook>>,
+    /// Whether a new session's place note shows the work folder's top level.
+    pub(crate) overview: Overview,
     /// What the chat shows: `show` of the file, or everything.
     pub(crate) show: Show,
     /// The settings in force as `/config` lists them, with where each came from.
@@ -218,6 +221,7 @@ impl Fixed {
             effort: Settled::default(),
             history: settings.history,
             memory,
+            overview: settings.overview,
             show: settings.show,
             entries: listed(settings),
             also: Also::default(),
@@ -236,6 +240,12 @@ impl Saved {
             listing: system::Listing::of(&self.fixed.tools),
             memory: self.fixed.memory.clone(),
             also: self.fixed.also.clone(),
+            overview: match (self.fixed.overview, system::Listing::of(&self.fixed.tools)) {
+                (Overview::On, system::Listing::Tools | system::Listing::Telling) => {
+                    Some(self.work.clone())
+                }
+                (Overview::On, system::Listing::NoTools) | (Overview::Off, _) => None,
+            },
         }
     }
 
@@ -369,6 +379,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         effort,
         history: _,
         memory: _,
+        overview: _,
         show: _,
         entries: _,
         also: _,
@@ -860,6 +871,13 @@ fn first_cause(ended: Result<Exit, ChatError>, tasks: &mut Tasks) -> Result<Exit
 }
 
 /// Carries out the controller's actions.
+/// Readies `session` for a run: on the engine the chat is on, and compacting its own tool loop as the chat's policy says
+/// when the run begins (design §8, "Inside a run").
+async fn ready(placed: &Placed, session: &Session, upkeep: Upkeep) -> Result<(), RunError> {
+    placed.keep(session).await?;
+    session.set_upkeep(upkeep)
+}
+
 fn act(
     controller: &mut Controller,
     terminal: &mut Terminal,
@@ -868,6 +886,7 @@ fn act(
     session: &Session,
     saved: &Saved,
 ) -> Result<(), ChatError> {
+    let upkeep = controller.upkeep();
     for action in controller.actions() {
         match action {
             // Every request is preceded by the one rule that keeps the journal's last `engine` entry true: the session is
@@ -878,7 +897,7 @@ fn act(
                 let here = saved.place();
                 tasks.spawn(async move {
                     let run = async {
-                        placed.keep(&session).await?;
+                        ready(&placed, &session, upkeep).await?;
                         // The notes the path is owed go before the message, written in the same run: the first message of
                         // a new session carries its place, and a message after an unattended run says a person is back.
                         let notes = situation::notes(&session, &here, Attention::Attended).await?;
@@ -896,7 +915,7 @@ fn act(
                 let (session, placed) = (session.clone(), saved.placed.clone());
                 tasks.spawn(async move {
                     let run = async {
-                        placed.keep(&session).await?;
+                        ready(&placed, &session, upkeep).await?;
                         session.resume_run(cancel.clone()).await
                     };
                     // As the prompt's: the run's state is 16 600 B at the 2026-12-12 merge of the turn limit, over the lint's

@@ -103,7 +103,8 @@ $ tongs config                                       # its last line says whethe
   none of `--script`, `-p` or a PROMPT, is an error that names all three. A script run never reads standard input. The
   exit code is 0 only when the model ended its turn by itself with an answer: an answer cut by the length limit, an
   empty one, or one that ended on another finish reason is exit 79 (`incomplete`), with what arrived on stdout and the
-  reason on stderr.
+  reason on stderr. A script and `-p` measure what the server does with the requests they name, so a cut answer ends
+  them as it always did; `tongs run PROMPT` asks a cut answer to go on (`docs/design.md`, §6.3).
 - **`tongs` typed alone** in a terminal is `tongs chat` with the defaults; with input or output piped it is refused
   (`no_command`, exit 64) and the text names `tongs run PROMPT` and `tongs chat`. **`tongs help COMMAND`** prints that
   command's help, as `tongs COMMAND --help` does.

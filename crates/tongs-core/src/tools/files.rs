@@ -19,7 +19,7 @@ use std::io::Read as _;
 
 pub use edit::EditTool;
 pub use grep::GrepTool;
-pub use list::ListTool;
+pub use list::{ListTool, overview};
 pub use mv::MoveTool;
 pub use read::ReadTool;
 pub use work_files::{Reach, WalkBounds, WorkFiles, list_work_files};

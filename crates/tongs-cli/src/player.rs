@@ -215,7 +215,9 @@ impl<'a> Printer<'a> {
             | Event::Branched { .. }
             | Event::HeadSwitched { .. }
             // A compaction is the chat's `/compact`: `tongs run` never starts one, so none comes.
-            | Event::Compacted { .. } => {}
+            | Event::Compacted { .. }
+            // A script's runs set no upkeep, so none compacts its own tool loop.
+            | Event::CompactionStopped { .. } => {}
         }
         Ok(())
     }

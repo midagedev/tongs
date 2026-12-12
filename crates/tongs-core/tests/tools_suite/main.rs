@@ -11,6 +11,7 @@ mod files;
 mod memory;
 mod modes;
 mod notebook;
+mod overview;
 mod protected;
 mod read_images;
 mod registry;

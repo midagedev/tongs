@@ -270,7 +270,7 @@ and owned there, and the chat adds nothing to it.
   more message and then run `/compact` (a compaction keeps the last turn whole, so it frees only the images of earlier turns: run
   on its own, right after the reads, it finds nothing to summarize), or to branch back before an earlier image.
 - **By itself.** With the window known for the chosen engine (`context` in the file, else the server's), the chat starts a compaction when a model turn ends on its
-  answer (never in the middle of a tool loop, never after a run that was stopped or cut) and the last prompt is at least
+  answer (never after a run that was stopped or cut; inside a tool loop the run compacts on its own, below) and the last prompt is at least
   `compact_at` percent of the window: 75 when the file says nothing, `"off"` for never; or the path holds 20 images, whatever the prompt's share (the same policy, a second input: off and stopped stay what they are). It is drawn as `/compact` is. The
   default leaves the summary request room: the request is at most the whole history plus the instruction (619 bytes, at
   most 619 tokens) plus up to an eighth of the window for the summary, which is the `limit` `tongs chat` passes, so at 75
@@ -288,7 +288,16 @@ and owned there, and the chat adds nothing to it.
     same way at the end of every turn. `/compact` still asks.
   Your own `/compact` failing changes none of this, and a new session starts armed. With no `context`, nothing compacts by
   itself.
-- **In `tongs run`.** A script has no compaction, and neither has `-p`. `tongs run PROMPT` does what the chat does by itself: after a whole answer, when the engine's `context` is named and the last prompt is at least `compact_at` percent of the window, it compacts before it exits. A compaction that gives no summary is in the `result`'s `compaction` field and does not change the exit.
+- **Inside a run.** A long tool loop is one turn, so the compaction between turns never reaches it. With the window known
+  and the policy armed, a run (the chat's and `tongs run PROMPT`'s) compacts its own tool loop between two rounds once the
+  last request's prompt is at `compact_at` percent of the window: the summary stands for the rounds between the turn's
+  opening (its notes and the prompt as you wrote it) and the round the model has not read yet, and the next request sends
+  the opening, the summary and that round, in that order. It is the same summary request, header and `compacted` event
+  (`kept: round`), and the run goes on. Nothing is summarized while the turn has only one round and no earlier turn is
+  sent. A summary that cannot be had, a window that leaves it no room, or a compaction after which the next request is
+  still at the line stops the run's compactions for the rest of the run, with one `compaction_stopped` row that says why;
+  a request that is then too long for the context is refused by the engine, by name, as before.
+- **In `tongs run`.** A script has no compaction, and neither has `-p`. `tongs run PROMPT` does what the chat does by itself: inside the run as above, and after a whole answer, when the window is known (the file's `context`, else what the server declares at `/props`) and the last prompt is at least `compact_at` percent of the window, it compacts before it exits. A compaction that gives no summary is in the `result`'s `compaction` field and does not change the exit.
 
 ## Context notes
 

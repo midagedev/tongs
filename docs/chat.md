@@ -108,7 +108,8 @@ is built.
   summary cannot be had (the engine failed, the answer was empty, a tool call or cut short, or you pressed `Esc`), or
   when nothing stands before the turn that did not fit: a row says which. With the window known (`context` in the
   file, else what the server declares at `/props`), the chat also compacts by itself between turns once the prompt is
-  at `compact_at` percent of the window (75 when the file says nothing); see `docs/config.md`, "The config file". Details are in
+  at `compact_at` percent of the window (75 when the file says nothing), and a run compacts its own long tool loop at the
+  same line; see `docs/config.md`, "The config file". Details are in
   `docs/commands.md`.
 - **Speed.** A turn ends with `done in 17s · 142 tok/s · pp 2.1k tok/s · first token 0.4s`. Each
   part is a figure with a named source, and a part that was not measured is left out, never shown as zero. A turn under

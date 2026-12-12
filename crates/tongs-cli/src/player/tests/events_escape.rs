@@ -490,6 +490,16 @@ fn session_cases() -> Vec<Case> {
             repaired,
         ),
         (
+            "compaction_stopped",
+            Event::CompactionStopped {
+                refusal: Refusal::of(&format!("summary_failed: {HAZARD} — the run goes on")),
+            },
+            vec![(
+                "/refusal",
+                format!("summary_failed: {HAZARD} — the run goes on"),
+            )],
+        ),
+        (
             "run_failed",
             Event::RunFailed {
                 refusal: Refusal::of(&format!("http: {HAZARD} — try again")),

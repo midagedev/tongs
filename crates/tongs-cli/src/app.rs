@@ -463,6 +463,12 @@ fn run(
             vision: settings.vision,
         };
         let (config, _store) = chat::engine_harness(served, &journal, holder)?;
+        // A script measures what the server does with the requests it names: an answer cut at the length limit is its
+        // outcome line, and no go-on request is added to it (design §6.3).
+        let config = config.limits(tongs_core::run::Limits {
+            cuts: 0,
+            ..tongs_core::run::Limits::default()
+        });
         let harness = Harness::new(config).map_err(Failure::Config)?;
         // No tools are listed, so the folder grants nothing: it is what the journal records the session as started in.
         let mut spec = SessionSpec::new().engine(id).wire(WireProfile {

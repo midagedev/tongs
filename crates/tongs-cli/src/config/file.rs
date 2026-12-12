@@ -47,6 +47,7 @@ use super::error::Error;
 use super::history::History;
 use super::json;
 use super::memory::Memory;
+use super::overview::Overview;
 use super::page_check::PageCheck;
 use super::percent::Percent;
 use super::resolve::Pick;
@@ -114,6 +115,10 @@ pub(crate) const TOP: Shape = Shape {
         (
             "memory",
             "on (the default) or off, for tongs chat and tongs run PROMPT: on tells a new session the notes earlier sessions saved (plain text files you can read and edit, `tongs memory` lists them) and lists the remember and forget tools; off writes no note into the session, lists no tool, and reads and writes no notes file; --no-memory turns it off for one command",
+        ),
+        (
+            "overview",
+            "on (the default) or off, for tongs chat and tongs run PROMPT: on shows a new session with tools the work folder's top level in its first context note (the entries `list` shows, at most 40 lines and about 1 KB, then how many more), once when its first run starts and never again; off leaves it out, and the model lists the folder itself",
         ),
         (
             "page_check",
@@ -444,6 +449,9 @@ pub(crate) struct File {
     pub(crate) history: Option<History>,
     /// Whether sessions read and save notes; `None` when the file says nothing, which is on.
     pub(crate) memory: Option<Memory>,
+    /// Whether a new session's place note shows the work folder's top level; `None` when the file says nothing, which is
+    /// on.
+    pub(crate) overview: Option<Overview>,
     /// Whether the harness opens changed pages before a turn ends; `None` when the file says nothing, which is on.
     pub(crate) page_check: Option<PageCheck>,
     /// The browser program pages open in, as the file wrote it; `None` when it says nothing, and tongs looks for one.
@@ -475,7 +483,7 @@ impl File {
     /// # Errors
     ///
     /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `theme`, `reduced_motion`, `notify`, `history`, `memory`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, `checks`, the first key that is unknown, of the wrong
+    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `theme`, `reduced_motion`, `notify`, `history`, `memory`, `overview`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, `checks`, the first key that is unknown, of the wrong
     /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         // A byte order mark is what some Windows editors put before UTF-8 text.
@@ -601,6 +609,22 @@ impl Reader<'_> {
     }
 
     /// The string at `name` of `map`, when there is one.
+    /// The top-level `name`, `on` or `off` as `word` reads it; `None` when the file says nothing. Another word is refused
+    /// by key path.
+    fn on_off<T>(
+        &self,
+        map: &Map<String, Value>,
+        name: &str,
+        parent: &Key,
+        word: fn(&str) -> Option<T>,
+    ) -> Result<Option<T>, Error> {
+        self.optional_text(map, name, parent)?
+            .map(|text| {
+                word(&text).ok_or_else(|| self.bad(&parent.child(name), "is not on or off"))
+            })
+            .transpose()
+    }
+
     fn optional_text(
         &self,
         map: &Map<String, Value>,
@@ -675,13 +699,8 @@ impl Reader<'_> {
                     .ok_or_else(|| self.bad(&root_key.child("history"), "is not on or off"))
             })
             .transpose()?;
-        let memory = self.optional_text(map, "memory", &root_key)?;
-        let memory = memory
-            .map(|word| {
-                Memory::word(&word)
-                    .ok_or_else(|| self.bad(&root_key.child("memory"), "is not on or off"))
-            })
-            .transpose()?;
+        let memory = self.on_off(map, "memory", &root_key, Memory::word)?;
+        let overview = self.on_off(map, "overview", &root_key, Overview::word)?;
         let (page_check, browser) = self.page(map, &root_key)?;
         let sandbox = self.optional_text(map, "sandbox", &root_key)?;
         let sandbox = sandbox
@@ -734,6 +753,7 @@ impl Reader<'_> {
             notify,
             history,
             memory,
+            overview,
             page_check,
             browser,
             sandbox,

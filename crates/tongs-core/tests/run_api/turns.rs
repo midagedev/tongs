@@ -307,7 +307,13 @@ async fn an_answer_that_ends_on_its_own_before_the_limit_writes_no_limit_note() 
 
 #[tokio::test]
 async fn a_length_finish_stops_length() {
-    let rig = rig().build(vec![Step::reply(&["It was a"]).finish("length")]);
+    // PIN(2026-12-13): a cut answer is asked to go on twice in a row (design §6.3), so the length stop is the third cut
+    // (red before this re-pin: the go-on request found no step). `run_api/cuts.rs` holds the go-on itself.
+    let rig = rig().build(vec![
+        Step::reply(&["It was a"]).finish("length"),
+        Step::reply(&[" dark and"]).finish("length"),
+        Step::reply(&[" stormy"]).finish("length"),
+    ]);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     let end = session
         .prompt(typed("Tell a story."), token())

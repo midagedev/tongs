@@ -29,6 +29,7 @@
 //! history before it past `W - I - L` in one go overflows the summary request itself: that compaction fails by name
 //! (`summary_too_long`) and the chat does not try again on its own until a `/compact` has worked.
 
+use tongs_core::compaction::{Line, Upkeep};
 use tongs_core::engine::ModelName;
 use tongs_core::engine::openai::NoList;
 use tongs_core::image::IMAGES_PER_REQUEST;
@@ -44,13 +45,6 @@ use crate::config::{CompactAt, Percent};
 // 20 or fewer image and document blocks"); a design value, not measured here, and a server that takes fewer says so by
 // refusing (`image_refused`).
 pub(crate) const IMAGES_ARM: usize = IMAGES_PER_REQUEST;
-
-/// The share of the window a summary may use at most, as its divisor: `window / 8`.
-// PIN(2026-12-11): design value; a summary of about 600 words is some 800 tokens, which an eighth of a window of 8192
-// tokens or more holds, and it leaves the default share's reserve (a quarter) a second eighth for the answer and growth.
-// A window under 6400 tokens cannot hold a summary of that size at an eighth: the engine names a longer one, or the
-// summary is cut (`summary_cut`).
-const SUMMARY_SHARE: u64 = 8;
 
 /// Where the engine's context window comes from: what the file says and what the server declares, settled by one rule.
 ///
@@ -277,30 +271,40 @@ impl Context {
         }
     }
 
-    /// How many tokens a summary may take at most: an eighth of the window, at least one. `None` when the window is
-    /// unknown: the session's own bound is all there is.
+    /// How many tokens a summary may take at most: an eighth of the window, at least one ([`Line::limit`], the core's
+    /// one owner of the arithmetic). `None` when the window is unknown: the session's own bound is all there is.
     pub(crate) fn limit(self) -> Option<Tokens> {
         self.window()
-            .map(|window| Tokens::new((window.get() / SUMMARY_SHARE).max(1)))
+            .and_then(|window| Line::new(window, 100))
+            .map(Line::limit)
     }
 
-    /// Whether the last request's `prompt` (as the engine counted it) calls for a compaction now: the window is known,
-    /// the policy is armed, and the prompt is at least the share of the window.
-    pub(crate) fn due(self, prompt: Tokens) -> bool {
+    /// The line an armed policy compacts at: the window and the share; `None` when the window is unknown or the policy
+    /// is off or stopped.
+    fn line(self) -> Option<Line> {
         match self {
             Self::Unknown
             | Self::Known {
                 policy: Policy::Off | Policy::Stopped(_),
                 ..
-            } => false,
+            } => None,
             Self::Known {
                 window,
                 policy: Policy::Armed(share),
-            } => {
-                // Wide, so a count from the wire cannot overflow it.
-                u128::from(prompt.get()) * 100 >= u128::from(window.get()) * u128::from(share.get())
-            }
+            } => Line::new(window, share.get()),
         }
+    }
+
+    /// Whether the last request's `prompt` (as the engine counted it) calls for a compaction now: the window is known,
+    /// the policy is armed, and the prompt is at least the share of the window ([`Line::due`]).
+    pub(crate) fn due(self, prompt: Tokens) -> bool {
+        self.line().is_some_and(|line| line.due(prompt))
+    }
+
+    /// Whether a run compacts its own tool loop (design §8, "Inside a run"): at the same line as the policy between turns,
+    /// and only while it is armed. The core holds the run's own state; this is what a run starts with.
+    pub(crate) fn upkeep(self) -> Upkeep {
+        self.line().map_or(Upkeep::Off, Upkeep::Armed)
     }
 
     /// Whether the images the next request carries call for a compaction now: the window is known, the policy is armed,

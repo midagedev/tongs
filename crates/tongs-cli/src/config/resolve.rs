@@ -26,6 +26,7 @@ use super::file::{CompactAt, Engine, File, McpServer, Name};
 use super::history::History;
 use super::load::Loaded;
 use super::memory::Memory;
+use super::overview::Overview;
 use super::page_check::PageCheck;
 use crate::adddir::{self, AddDir};
 use crate::app::Env;
@@ -237,6 +238,7 @@ impl Origins {
             ("notify", file.notify.is_some()),
             ("history", file.history.is_some()),
             ("memory", file.memory.is_some()),
+            ("overview", file.overview.is_some()),
             ("page_check", file.page_check.is_some()),
             ("max_turns", file.max_turns.is_some()),
             ("timeout", file.timeout.is_some()),
@@ -393,6 +395,9 @@ pub(crate) struct Resolved {
     pub(crate) history: History,
     /// Whether sessions read and save notes (design §7.7): off for `--no-memory`, else the file's `memory`, else on.
     pub(crate) memory: Memory,
+    /// Whether a new session's place note shows the work folder's top level: the file's `overview`, else on. No flag or
+    /// variable sets it.
+    pub(crate) overview: Overview,
     /// Whether the harness opens changed pages before a turn ends: off for `--no-page-check`, else the file's
     /// `page_check`, else on.
     pub(crate) page_check: PageCheck,
@@ -695,6 +700,14 @@ fn listed(loaded: &Loaded, flags: &Flags<'_>) -> (Vec<String>, Vec<AddDir>, Chec
     )
 }
 
+/// Whether a new session's place note shows the work folder's top level: the file's `overview`, else on.
+fn overview_of(loaded: &Loaded) -> Overview {
+    loaded
+        .found()
+        .and_then(|(_, file)| file.overview)
+        .unwrap_or_default()
+}
+
 /// Whether the page check is on: off for `--no-page-check`, else the file's `page_check`, else on.
 fn page_check_of(loaded: &Loaded, flags: &Flags<'_>) -> PageCheck {
     flags
@@ -836,6 +849,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         add_dirs,
         history,
         memory: if flags.no_memory { Memory::Off } else { memory },
+        overview: overview_of(loaded),
         page_check: page_check_of(loaded, flags),
         browser: browser_of(loaded, env),
         show,

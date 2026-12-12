@@ -360,19 +360,34 @@ async fn an_answer_that_ended_another_way_is_not_an_empty_answer_whatever_it_hol
         ]);
         let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
         let end = session.prompt(typed("Go."), go()).await.unwrap();
-        let wanted = if finish == "length" {
-            Stop::Length
-        } else {
-            Stop::EndTurn
-        };
-        assert_eq!((end.stop, end.turns), (wanted, 1), "finish {finish}");
-        assert_eq!(rig.engine.left(), 1, "finish {finish}: no second request");
         let entries = rig.entries(session.id()).await;
-        assert_eq!(
-            kinds(&entries),
-            ["header", "user", "assistant"],
-            "finish {finish}: an answer on the path, as before"
-        );
+        if finish == "length" {
+            // PIN(2026-12-13): a cut answer is asked to go on after a `length` note (design §6.3); before, the run
+            // stopped `Length` after one request (red before this re-pin: `(EndTurn, 2)` against `(Length, 1)`). It is
+            // still not the empty case: no `empty` entry and no `empty` note, the answer on the path.
+            assert_eq!((end.stop, end.turns), (Stop::EndTurn, 2), "finish {finish}");
+            assert_eq!(rig.engine.left(), 0, "finish {finish}: the go-on request");
+            assert_eq!(
+                kinds(&entries),
+                ["header", "user", "assistant", "note", "assistant"],
+                "finish {finish}: the cut answer on the path, then the go-on"
+            );
+            assert!(
+                entries.iter().any(|entry| matches!(
+                    &entry.body,
+                    EntryBody::Note(note) if note.note == NoteKind::Length
+                )),
+                "the note is the length note, not the empty one"
+            );
+        } else {
+            assert_eq!((end.stop, end.turns), (Stop::EndTurn, 1), "finish {finish}");
+            assert_eq!(rig.engine.left(), 1, "finish {finish}: no second request");
+            assert_eq!(
+                kinds(&entries),
+                ["header", "user", "assistant"],
+                "finish {finish}: an answer on the path, as before"
+            );
+        }
     }
 }
 

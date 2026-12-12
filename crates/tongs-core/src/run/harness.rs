@@ -83,6 +83,9 @@ pub struct Limits {
     pub events: EventCapacity,
     /// The retry rule.
     pub retries: Retries,
+    /// Answers cut at the server's length limit in a row that the run asks to go on from, after a `length` note, before
+    /// the next such answer ends it [`super::Stop::Length`] (design §6.3). Each go-on is a request, and a turn.
+    pub cuts: u32,
 }
 
 /// PIN(2026-12-12): 100 turns, design value (design §6.2); it was 24 before, a bound meant for a short job. At the limit
@@ -92,9 +95,12 @@ const TURNS: u32 = 100;
 const SLIPS: u32 = 2;
 /// PIN(2026-12-09): 2 repeats, design value (design §6.2).
 const REPEATS: u32 = 2;
+/// PIN(2026-12-13): 2 go-ons after a cut answer, design value (design §6.3): a second cut in a row is a model that writes
+/// more than the server's limit holds at once, and a third request the same way would most likely be cut again.
+const CUTS: u32 = 2;
 
 impl Default for Limits {
-    /// Design §6.2's limits (100 turns, 2 slips, 2 repeats), 4096 events and §6.3's retries.
+    /// Design §6.2's limits (100 turns, 2 slips, 2 repeats), 4096 events, §6.3's retries and 2 go-ons after a cut answer.
     fn default() -> Self {
         Self {
             turns: TURNS,
@@ -102,6 +108,7 @@ impl Default for Limits {
             repeats: REPEATS,
             events: EventCapacity::default(),
             retries: Retries::default(),
+            cuts: CUTS,
         }
     }
 }

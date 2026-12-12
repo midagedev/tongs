@@ -166,6 +166,7 @@ impl Tally {
             | Event::RepeatBlocked { .. }
             | Event::RunEnded { .. }
             | Event::RunFailed { .. }
+            | Event::CompactionStopped { .. }
             | Event::JournalRepaired { .. }
             | Event::Branched { .. }
             | Event::HeadSwitched { .. }

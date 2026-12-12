@@ -64,7 +64,8 @@ impl Incomplete {
                 | Stop::SlipLimit
                 | Stop::RepeatLimit
                 | Stop::Cancelled
-                // `tongs run` never compacts, so a run it plays does not end so; were it to, it is no answer.
+                // A run compacts between its rounds and goes on, so no run `tongs run` plays ends so; were it to, it is no
+                // answer.
                 | Stop::Compacted,
                 _,
             ) => Err(Self::Stopped(stop)),

@@ -34,6 +34,7 @@ pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("notify", Kind::Start),
     ("history", Kind::Start),
     ("memory", Kind::Session),
+    ("overview", Kind::Session),
     ("page_check", Kind::Session),
     ("browser", Kind::Start),
     ("sandbox", Kind::Session),
@@ -226,6 +227,8 @@ pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
         set("history"),
     );
     add("memory", resolved.memory.name().to_owned(), set("memory"));
+    let overview = resolved.overview.name().to_owned();
+    add("overview", overview, set("overview"));
     for (key, value, source) in page_rows(resolved) {
         add(key, value, source);
     }

@@ -490,8 +490,9 @@ fn of_run(error: &RunError) -> Exit {
         | RunError::ImageRefused { .. } => Exit::BadScript,
         RunError::Unreadable { .. } => Exit::Protocol,
         // `tongs run` has no approver, and a name the run writes breaking its rule is a build defect (the core's own
-        // words): none is the user's to fix. It never compacts either (the chat's `/compact` does), so no compaction's
-        // refusal reaches here.
+        // words): none is the user's to fix. A compaction's refusal does not reach here either: a run's own compaction
+        // that fails is a `compaction_stopped` event and the run goes on, and the one after a whole answer is the
+        // result's `compaction` field.
         RunError::Busy { .. }
         | RunError::ApprovalTransport { .. }
         | RunError::Name(_)

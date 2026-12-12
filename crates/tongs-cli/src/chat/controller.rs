@@ -90,6 +90,7 @@ use std::fmt::Display;
 use std::mem;
 use std::sync::Arc;
 
+use tongs_core::compaction::Upkeep;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{CommandEntry, HeadName};
 use tongs_core::events::{CallOutcome, Event, Refusal};
@@ -720,6 +721,11 @@ impl Controller {
     /// Tells the controller how the person wants to be called back to the window.
     pub(crate) fn notify(&mut self, notify: Notify) {
         self.notify = notify;
+    }
+
+    /// Whether a run begun now compacts its own tool loop: the policy as it stands ([`Context::upkeep`]).
+    pub(crate) fn upkeep(&self) -> Upkeep {
+        self.context.upkeep()
     }
 
     /// Tells the controller what the file says of the engine's context window: the meter's share, when the chat compacts

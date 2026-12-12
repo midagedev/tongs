@@ -29,6 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tongs_core::entry::{NOTE_LEAD, NoteEntry, NoteKind};
 use tongs_core::memory::{MemoryError, Notebook, Notes, Scope};
 use tongs_core::run::{PathNotes, RunError, Session};
+use tongs_core::workfolder::WorkFolder;
 
 use crate::civil::Date;
 use crate::config::Memory;
@@ -208,6 +209,22 @@ pub(crate) struct Where {
     pub(crate) memory: Option<Arc<Notebook>>,
     /// What the tools are given beyond the defaults, which the place note names.
     pub(crate) also: Also,
+    /// The folder whose top level the place note shows (the `overview` setting); `None` when it is off or the session
+    /// has no tool to act on what it shows.
+    pub(crate) overview: Option<WorkFolder>,
+}
+
+/// The work folder's top level as the place note carries it after its sentence: `list`'s lines, by the same walk
+/// ([`tongs_core::tools::overview`]), once when the note is written. A folder that cannot be listed says so in the note
+/// rather than leaving the model to think it empty; `None` for a folder with nothing to show.
+async fn overview_text(work: &WorkFolder) -> Option<String> {
+    match tongs_core::tools::overview(work).await {
+        Ok(text) => text,
+        Err(error) => Some(format!(
+            "The work folder's top level could not be listed: {}",
+            error.for_model()
+        )),
+    }
 }
 
 /// What both notes files hold, read on a blocking thread (R19).
@@ -254,15 +271,25 @@ pub(crate) async fn notes(
     let mut notes = Vec::with_capacity(kinds.len());
     for kind in kinds {
         let text = match kind {
-            NoteKind::Place => place_text(
-                &here.folder,
-                std::env::consts::OS,
-                std::env::consts::ARCH,
-                here.today.date(),
-                Git::look(Path::new(&here.folder)).await,
-                here.listing,
-                &here.also,
-            ),
+            NoteKind::Place => {
+                let place = place_text(
+                    &here.folder,
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                    here.today.date(),
+                    Git::look(Path::new(&here.folder)).await,
+                    here.listing,
+                    &here.also,
+                );
+                let overview = match &here.overview {
+                    Some(work) => overview_text(work).await,
+                    None => None,
+                };
+                match overview {
+                    Some(overview) => format!("{place}\n\n{overview}"),
+                    None => place,
+                }
+            }
             NoteKind::Memory => {
                 let Some(book) = here.memory.clone() else {
                     continue;
@@ -276,9 +303,13 @@ pub(crate) async fn notes(
             }
             NoteKind::Unattended => UNATTENDED.to_owned(),
             NoteKind::Attended => ATTENDED.to_owned(),
-            // The limit, message, empty and check notes are the run's own, written by the harness in the middle of a run,
-            // at a turn boundary or at a turn's end.
-            NoteKind::Limit | NoteKind::Message | NoteKind::Empty | NoteKind::Check => continue,
+            // The limit, message, empty, length and check notes are the run's own, written by the harness in the middle
+            // of a run, at a turn boundary or at a turn's end.
+            NoteKind::Limit
+            | NoteKind::Message
+            | NoteKind::Empty
+            | NoteKind::Length
+            | NoteKind::Check => continue,
         };
         notes.push(NoteEntry::of(kind, text));
     }

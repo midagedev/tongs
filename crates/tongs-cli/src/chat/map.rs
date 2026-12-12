@@ -336,6 +336,8 @@ impl Mapper {
                 }
                 out.push(Self::run_ended(running, *stop, *turns));
             }
+            // The run goes on: the refusal row says why it compacts no more, as the chat's own policy's would.
+            Event::CompactionStopped { refusal } => out.push(refusal_of(refusal)),
             Event::RunFailed { refusal } => {
                 self.calls.clear();
                 self.streaming.clear();
@@ -604,7 +606,9 @@ pub(crate) fn compacted_event(turns: u32, kept: Kept, usage: &Usage) -> UiEvent 
         turns,
         kept: match kept {
             Kept::Answered => KeptTurn::Answered,
-            Kept::Unfinished => KeptTurn::Unfinished,
+            // A run that compacted its own tool loop keeps its turn's opening and open round: the turn goes on unfinished,
+            // which is what the row says of it.
+            Kept::Unfinished | Kept::Round => KeptTurn::Unfinished,
         },
         summary: usage.completion.map(|tokens| Tokens(tokens.get())),
         read: match usage.reused {

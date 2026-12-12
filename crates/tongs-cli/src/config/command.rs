@@ -152,6 +152,14 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
         "flag, or the key of the file it came from; - when nothing set it",
     ),
     (
+        "overview",
+        "on or off, for tongs chat and tongs run PROMPT: whether a new session with tools is shown the work folder's top level in its first context note (the file's overview; on when it says nothing)",
+    ),
+    (
+        "overview_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
+    (
         "page_check",
         "on or off, for tongs chat and tongs run PROMPT: whether the pages a session wrote or edited are opened in a headless browser before a turn ends (--no-page-check, else the file's page_check; on when neither says)",
     ),
@@ -793,6 +801,8 @@ fn report(
     source_line(&mut out, &rows, "history");
     line(&mut out, "memory", resolved.memory.name());
     source_line(&mut out, &rows, "memory");
+    line(&mut out, "overview", resolved.overview.name());
+    source_line(&mut out, &rows, "overview");
     for key in ["page_check", "browser"] {
         pair_lines(&mut out, &rows, key);
     }
