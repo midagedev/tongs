@@ -1,6 +1,6 @@
 # The commands of AGENTS.md "Verification" (R2's grep with its self-test among them), the dependency policy (R35: licences,
-# advisories, bans, sources), the third-party notices, the release build with its smoke run, `install.sh` with its tests
-# and the lint of the shell scripts and workflows, on every pull request and every push to main. The toolchain is the one rust-toolchain.toml pins. The fake server runs in-process on loopback: no
+# advisories, bans, sources), the third-party notices, the release build with its size limit (R43) and smoke run,
+# `install.sh` with its tests and the lint of the shell scripts and workflows, on every pull request and every push to main. The toolchain is the one rust-toolchain.toml pins. The fake server runs in-process on loopback: no
 # engine and no network beyond crates.io (and, for the advisory database, GitHub). Every action is pinned by commit, the
 # release it is, in the comment.
 name: ci
@@ -117,7 +117,9 @@ jobs:
       - run: tools/third-party-licenses.sh --check
 
   # The release path is a different build from the test one (fat LTO, one codegen unit, overflow checks, a stripped
-  # binary): build it and play one script through it, so a break shows on the pull request and not at the tag.
+  # binary): build it, hold it to the size limit (R43: under 10,000,000 bytes) and play one script through it, so a break
+  # or an oversize binary shows on the pull request and not at the tag. This runner's glibc is not the release's 2.28, so
+  # its size is a few KB off the release archive's; the release workflow checks the archived binary of every target.
   release-build:
     runs-on: ubuntu-latest
     steps:
@@ -128,6 +130,8 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked -p tongs-cli
+      - name: The size limit (R43)
+        run: tools/check-size.sh target/release/tongs
       - name: Smoke run of the release binary
         env:
           TONGS_SMOKE_BIN: ${{ github.workspace }}/target/release/tongs
@@ -153,7 +157,8 @@ jobs:
         run: |
           command -v shellcheck > /dev/null || sudo apt-get install --yes --no-install-recommends shellcheck
           shellcheck --version
-          shellcheck install.sh tools/release/*.sh
+          shellcheck install.sh tools/check-size.sh tools/release/*.sh
+      - run: tools/check-size.sh --self-test
       - run: tools/release/test-install.sh sh dash bash
       - run: tools/release/test-sign.sh
       - run: tools/release/test-formula.sh

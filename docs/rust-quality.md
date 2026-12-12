@@ -151,6 +151,16 @@ pinned clippy has them). The output lints hold in every crate: the CLI's `main` 
   crate (the common ones pull MPL-2.0 `option-ext`), and `deny.toml`'s `[graph] targets` names the shipped targets
   (design §4.1, §11.2).
 
+- **R43** The `tongs` binary of every released target is under 10,000,000 bytes, now and for every feature after (the
+  owner's rule, 2026-12-13). The size is the unpacked file, measured by `tools/check-size.sh`, which fails a file of
+  10,000,000 bytes or more; CI runs it on the release build of every pull request and the release workflow on every
+  archive's binary and on the signed macOS binaries. A change that adds code or a dependency states the size before and
+  after in its description. A change that leaves too little room is not met by loosening the limit: the room comes back
+  from the cuts `docs/size.md` ranks by what they cost (code nobody waits on first, `opt-level` a package at a time, each
+  timed against a copy of itself), and a cut on a path a person waits for must show a cost under 3 % or say what it is.
+  Why: tongs is installed by a download and judged first by its size and its start; the harnesses it is compared with
+  are between 104 MB and 640 MB (`docs/size.md`), and a limit nobody checks is crossed one feature at a time.
+
 ## 8. Changes and review
 
 - **R36** A refactor proves unchanged behaviour with the suite and with the recorded request bodies: the goldens under
@@ -225,4 +235,4 @@ pinned clippy has them). The output lints hold in every crate: the CLI's `main` 
 | R39 (clones, string joins) | R31 | |
 | R40 (exhaustive enums) | R14 | a foreign `_` arm emits a named event |
 | R41 (poisoned locks, `catch_unwind`, nothing before `main`, no `#![feature]`) | R2, R18, R34 | the toolchain-pin clause is bloomery's |
-| — | R4, R8, R17–R24 | new: no silent fallback, validated newtypes, cancel safety, async state, design values, prefix discipline |
+| — | R4, R8, R17–R24, R43 | new: no silent fallback, validated newtypes, cancel safety, async state, design values, prefix discipline, the size limit |

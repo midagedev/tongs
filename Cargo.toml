@@ -71,8 +71,8 @@ overflow-checks = true
 # builds interleaved and each timed against a copy of itself (docs/size.md, "The cold dependencies, timed"): the binary
 # is 7,476,216 bytes, not 7,738,360 (−3.4 %); a `grep` over the cargo registry's sources takes at most 1.5 % longer; a
 # TLS handshake with its first request takes the same within the noise. A cost over +5 % on either, measured this way, is
-# the reason to take out the override that causes it. Only libraries carry an override: on the binary crate one drops
-# `strip`, and the binary comes out with its symbols (docs/size.md).
+# the reason to take out the override that causes it. An override on the binary crate drops the profile's `strip`
+# unless it carries `strip = "symbols"` itself (docs/size.md), which the next block does.
 [profile.release.package.rustls]
 opt-level = "s"
 
@@ -113,6 +113,27 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.similar]
+opt-level = "s"
+
+# The crate nobody waits on, built smallest (`opt-level = "z"`): `tongs-cli` is the argument parser, the help, the config
+# file, `doctor`, the chat's controller and the headless run's printing, whose work is one parse, one print or one
+# state step; the loop, the session tree and the file tools are `tongs-core`, and the view is `tongs-tui`, both at 3.
+# `ring` is at `"s"`: its C code is compiled with the package's level, and its work is one handshake a session.
+# PIN(2026-12-13): the binary had grown to 9,311,224 bytes (tree b32c9e1), and x86_64 Linux's archive was 10,724,056,
+# over the 10 MB limit (R43, docs/size.md "The gate"). Measured on a 20-core aarch64 Linux host (the ten Cortex-X925
+# cores, rustc 1.93.1), the release profile built as `tools/release/package.sh` builds it, against the same tree without
+# these two blocks, the builds interleaved and each timed against a copy of itself (`tools/bench/ab.py`, 60 rounds): the
+# binary is 8,000,504 bytes, not 9,311,224 (−14.1 %; the allocated sections −13.6 %); `--version` and `--help` start
+# 1.3 % to 1.9 % later (about 0.015 ms on 1.0 ms); a `grep` over the cargo registry's sources takes 0.9 % more CPU; a
+# prompt over `https` takes the same wall time (−0.4 %) and 3.3 % more CPU (0.16 ms on 4.8 ms, the handshake's); the
+# budget tests and the TUI's frame time are the same within the ruler (docs/size.md, "The gate": "What the taken set costs"). A cost over
+# +3 % on any of those, measured this way, is the reason to take out the override that causes it. `tongs-cli` carries
+# `strip` itself, because an override on the binary crate would otherwise leave its symbol table in the file.
+[profile.release.package.tongs-cli]
+opt-level = "z"
+strip = "symbols"
+
+[profile.release.package.ring]
 opt-level = "s"
 
 [workspace.lints.rust]

@@ -28,6 +28,11 @@
 #     goes through Rosetta. The signed binaries run the same smoke test again (`verify-mac`) before anything is attested.
 # No Windows asset: the `shell` tool and MCP servers are not supported there.
 #
+# The size limit (R43, docs/size.md "The gate"): the `tongs` binary of every target is under 10,000,000 bytes, and
+# `tools/check-size.sh` holds each build to it, so a release is never cut over it. It runs on the unpacked binary of every
+# archive right after the build (`linux`, `macos`) and again on the signed macOS binaries (`verify-mac`), because a
+# signature adds bytes to the file that ships.
+#
 # Permissions: the workflow starts with none, and each job names what it needs. A job that reads the repository has
 # `contents: read`. Two jobs ask for more and no job asks for both: `attest` the OIDC token and the attestation write
 # (it holds no write to the repository), `draft` `contents: write` (it holds no OIDC token). No job that builds holds a
@@ -137,6 +142,15 @@ jobs:
             --volume "$PWD:/tongs-build" --workdir /tongs-build \
             "$IMAGE" \
             bash tools/release/in-container.sh "$TARGET"
+      - name: The size limit (R43), on the binary of the archive
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          unpacked="$RUNNER_TEMP/size-$TARGET"
+          mkdir -p "$unpacked"
+          tar -xzf dist/tongs-*.tar.gz -C "$unpacked"
+          tools/check-size.sh "$unpacked"/tongs-*/tongs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tongs-${{ matrix.target }}
@@ -174,6 +188,15 @@ jobs:
           TONGS_EXPECT_VERSION: ${{ needs.plan.outputs.version }}
           TARGET: ${{ matrix.target }}
         run: tools/release/package.sh "$TARGET"
+      - name: The size limit (R43), on the binary of the archive
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          unpacked="$RUNNER_TEMP/size-$TARGET"
+          mkdir -p "$unpacked"
+          tar -xzf dist/tongs-*.tar.gz -C "$unpacked"
+          tools/check-size.sh "$unpacked"/tongs-*/tongs
       # Named `unsigned`: this archive is never a release asset. `sign` takes it, and a manual run without `sign` keeps it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -294,6 +317,7 @@ jobs:
           name="tongs-$VERSION-$TARGET"
           tar -C signed -xzf "signed/$name.tar.gz"
           binary="signed/$name/tongs"
+          tools/check-size.sh "$binary"
           codesign --verify --strict --verbose=2 "$binary"
           signature="$(codesign -dvv "$binary" 2>&1)"
           echo "$signature"

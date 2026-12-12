@@ -286,3 +286,151 @@ commit (12.5 MB, before the release profile; with the release profile the same t
 2026-12-11, as measured above, and is 9,377,728 bytes in the 0.1.0 build of 2026-12-13). Those rows, with each tool's
 version, how it was installed and what was counted, are in `tools/bench/results/`. The Linux result file's own sentence,
 "7.2–7.4 MB" for that target, is an older figure that this page does not support; the file is left as it was written.
+
+## The gate (2026-12-13)
+
+**The rule** (the owner's, 2026-12-13; `docs/rust-quality.md` R43, `AGENTS.md` "Never"): the unpacked `tongs` file of
+every released target is under 10,000,000 bytes, now and for every feature after. A file of exactly 10,000,000 bytes is
+over it. `tools/check-size.sh FILE...` prints each size and the room left, and exits 1 on a file at or over the limit; its
+self-test mode plants files at 0, 7,000,000, 9,999,999, 10,000,000, 10,000,001 and 12,000,000 bytes, a run of three
+with the middle one over, and the three misuses (missing path, a directory, no argument). It runs:
+
+- in `ci.yml`, on `target/release/tongs` of the `release-build` job of every pull request, and its self-test and
+  shellcheck in `release-scripts`;
+- in `release.yml`, on the unpacked binary of the archive of every target right after its build (`linux`, `macos`), and on
+  the signed macOS binaries (`verify-mac`), because a signature adds bytes to the file that ships. A release over the
+  limit stops before the archive is uploaded.
+
+A feature round states the size before and after in its description. The room comes back by the cuts below, in this
+order: code nobody waits on first (a crate at `"z"`, then `"s"`), a package at a time, each timed against a copy of
+itself with `tools/bench/ab.py` (and the budget tests of `tongs-core`, `tree_overhead`, `loop_overhead` and `overhead`,
+run with their ignored tests and their output shown, and the frame-time mode of the `tongs-tui` `demo` example). A cut that costs more than 3 % on a path a person waits for is not taken without saying so.
+
+### Where the bytes went
+
+Conditions: tree `b32c9e1`, target `aarch64-unknown-linux-gnu` on the same 20-core arm64 Linux machine as above, rustc
+1.93.1, the release profile built as `tools/release/package.sh` builds it (the same path remapping, `TONGS_BUILD_SHA`
+set), one target directory a variant. "File" is the unpacked binary; "alloc" is the sum of its allocated sections,
+which does not have the 64 KiB steps of this target's file size. Baseline: **9,311,224 bytes** (alloc 9,251,182). The
+release workflow's archive of the same tree has 9,377,728 on this target (manylinux userland, measured from that archive): 66,504
+more, one 64 KiB step and the other toolchain.
+
+The binary grew from 7,410,680 bytes (`dd810e6`, 2026-12-11) to this in 56 commits: `.text` from 4.97 to 6.38 MB, `.rodata`
+0.87 to 1.01, the unwind tables (`.eh_frame`, its header and the LSDA) 0.80 to 1.03, `.rela.dyn` 0.42 to 0.45 (an unstripped
+build of this tree, `size -A`; no new crate but `landlock` and `seccompiler` for the sandbox). The three largest terms,
+`.text` by crate (`cargo-bloat` 0.12.1, by crate with the standard library split out, an estimate from symbol names; 6.1 MiB in all):
+
+| Term | `.text` | Share | What it could give |
+|---|---|---|---|
+| `tongs_core` | 1.2 MiB | 19.8 % | the loop, the session tree, the file tools: `"s"` gives −478,092 and costs 13 % on the tree (below). Not taken |
+| `core`, `alloc`, `std` generics | 1.0 + 0.14 + 0.15 MiB | 21.8 % | instantiated by whichever crate uses them, so they shrink with that crate's level; no lever of their own |
+| `tongs` (the CLI) | 862.8 KiB | 13.8 % | arguments, help, config, `doctor`, the chat controller, the headless printing: nobody waits on it. `"z"` gives −1,174,392 |
+
+Then `tokio` 632 KiB (10.1 %; `"s"` gives only −29,668: its generics are instantiated in the crates that use them),
+`tongs_tui` 383 KiB (6.1 %), `rustls` 283 KiB (already at `"s"`), `regex_automata` 215 KiB, `ring` 149 KiB, `regex_syntax`
+119 KiB, `serde_json` 113 KiB, `pulldown_cmark` 106 KiB, `hyper` and `hyper_util` 84 and 83 KiB. Duplicate versions
+(`cargo tree -d`): `syn` 2 and 3 and `thiserror` 1 and 2 are macros only, `windows-sys` is not built here: nothing to take.
+
+### The levers
+
+Each row is one build against the baseline (alloc bytes; the "cost" column is from the runs of the next section, and
+"not timed" means the row was only sized). `z` and `s` are `opt-level`; "set" names the packages given the level.
+
+| Lever | File | Alloc | Cost |
+|---|---|---|---|
+| `tongs-cli` `s` | 8,459,256 (stripped by hand) | −843,236 (−9.1 %) | not timed |
+| `tongs-cli` `z` | 8,131,576 | −1,174,392 (−12.7 %) | start +1.5 % and +1.3 %, `grep` +0.3 % CPU, `https` ±0.4 % |
+| `tongs-cli` `z` and `ring` `s` (**taken**) | 8,000,504 | −1,257,520 (−13.6 %) | next section |
+| `ring` `s` alone, on top of `z` | | −83,128 | `https` CPU +3.3 %, wall ±0 |
+| the HTTP client's wire at `s` (11 packages) on top | 8,000,504 | −56,540 | `grep` +1.9 %, tree view +2.5 %: not taken |
+| the HTTP wire without `tokio`, `tokio-util`, `futures-util` | 8,000,504 | −27,768 | `grep` CPU +7.9 %: not taken (layout, see below) |
+| `serde`, `serde_json`, `serde_core` `s` | | −3,292 | nothing to gain |
+| `tongs-tui`, `pulldown-cmark`, the `unicode-*` crates `s`, on top of the HTTP row | 7,869,432 | −133,212 | view +10 %, frame +11 %, reduce +8.8 % (10 to 11 µs; measured with every TUI-side crate at `s`): the first lever to take if room is needed |
+| the same at `z`, with `crossterm`, `landlock`, `seccompiler` and the small crates, on top of the HTTP row | 7,738,360 | −221,188 | view 4.1×, frame 3.1×, reduce 2.0× (10 to 41 µs): not taken |
+| `tongs-tui` `s` alone | 9,114,616 | −146,896 | not timed |
+| `tokio` `s` alone | 9,245,688 | −29,668 | |
+| `tongs-core` `s` | 8,786,936 | −478,092 (−5.2 %) | tree open +13.5 %, view +13.0 %, switch +12.6 %; CLI paths ±1 %: not taken |
+| cli, tui, HTTP, cold crates `s`, `tongs-core` `s` | | −1,815,576 (−19.6 %) | the floor of this table |
+| linking with the toolchain's `lld` | | +5,345 | |
+| `lld` with identical-code folding set to all | | −69,588 (−0.85 %) | not taken: a linker change on a target where `bfd` is the default, and a per-target flag |
+| `panic = "abort"` | | about −1.0 MB (the 2026-12-11 row, not measured again) | not taken: the reason holds. A panic must unwind so the drop guards end the MCP server groups (`docs/mcp.md` "A panic") and the terminal hook gives the terminal back (`chat/term/hold.rs`, `chat/runtime/tasks.rs`) |
+
+`opt-level = "z"` on the binary crate beats `"s"` by 309,496 bytes (`tongs-cli` `s` with the same other levels: 8,246,618
+against 7,937,122). An override on the binary crate drops the profile's `strip` (the 2026-12-11 note): the override
+carries `strip = "symbols"` itself, and the file comes out stripped (cli `s` without it: 10,712,880 bytes; with it:
+8,328,184 for `tongs-cli` and `tongs-tui` at `s`).
+
+### What the taken set costs
+
+`tools/bench/ab.py`, 60 rounds (read, edit: 100) of base, taken and a third file that is a copy of the base, the first
+seat changing every round, on the ten Cortex-X925 cores (`taskset`), machine at CPU pressure about 1 %. Each run is one
+process; the table gives the median of the wall time and of the process's own CPU time in ms, and the ratio to the base.
+The last column is the ruler: the copy of the base against the base. Every arm runs from its own copy in one folder:
+with the base file in the build directory and the copy elsewhere the ruler read 0.89 on `--version` (two files of one
+build start at different speeds), and the first runs of this round were discarded for it. `grep`: `tongs run` with the
+chat's tools over the cargo registry's sources (30,322 files, 633 MB) against a scripted server (`ab.py` has one) that
+answers one `grep` call and then a text; `read`, `edit`: the same with an 8,000,000-byte file (the file tools refuse more
+than 8 MiB; the first version of this runner measured a refused call, and now stops unless the scripted call finished);
+`https`: `tongs run -p` against the same server behind TLS, the certificate given as `SSL_CERT_FILE`.
+
+| Measurement | Base | Taken | Taken / base | Ruler |
+|---|---|---|---|---|
+| `--version`, wall | 1.08 | 1.10 | 1.019 | 0.993 |
+| `--version`, CPU | 1.00 | 1.02 | 1.019 | 1.001 |
+| `--help`, wall | 0.97 | 0.98 | 1.013 | 0.998 |
+| `--help`, CPU | 0.90 | 0.91 | 1.013 | 0.998 |
+| `grep`, wall | 447.84 | 449.23 | 1.003 | 0.997 |
+| `grep`, CPU | 409.66 | 413.42 | 1.009 | 0.998 |
+| `read`, wall | 38.45 | 38.47 | 1.001 | 1.009 |
+| `read`, CPU | 11.67 | 11.87 | 1.017 | 0.997 |
+| `edit`, wall | 57.66 | 58.30 | 1.011 | 1.018 |
+| `edit`, CPU | 16.73 | 16.90 | 1.010 | 1.006 |
+| `https`, wall | 26.31 | 26.21 | 0.996 | 1.003 |
+| `https`, CPU | 4.78 | 4.94 | 1.033 | 0.999 |
+
+Nothing waited for is over 3 %. `--version` and `--help` start 0.01 to 0.02 ms later. The `https` CPU is 0.16 ms of a run
+that waits 26 ms, and is the handshake's C code at `-Os`; its wall time does not move, which is why `ring` stays in.
+`tools/bench/tui.py` (first screen, three runs each, base then taken): 23, 17, 22 ms and 21, 18, 17 ms; idle memory 10.4 and
+9.3 MB; idle CPU 0 ms both.
+
+The budget tests of `tongs-core` and the TUI's frame time, 20 rounds, the same interleaving, the test build of the taken
+set's `ring` override (`cli` is not in those binaries): loop run 0.4585 ms (ratio 0.918, ruler 0.819: the machine
+drifted under that run, and it reads as no difference), tree open 18.93 ms (0.980, ruler 0.984), view 13.70 (0.980,
+0.986), switch 8.459 (0.963, 0.980), `Session::tree` 1.644 (0.958, 0.969), `Session::prices` 52.01 (0.814, 0.998: faster,
+not explained: `ring` is the only change in that build). The TUI, with its crates at 3: view p50 10 µs (1.000), frame
+17 µs (1.000), reduce 7,893 ns (1.001), tree overlay 86 µs (1.000). The rows that price the levers not taken come from
+the same runner, in earlier runs of 20 rounds each: the TUI at `s` and at `z` (table above), `tongs-core` at `s` (tree
+open, view, switch +13 % against a ruler of +1 to +2 %, loop run +4.6 %, `Session::prices` +7.6 %).
+
+One result to read with care. The HTTP wire without `tokio` (`grep` +7.9 % CPU, ruler 0.998) measured worse than the same
+wire with `tokio` (`grep` +1.9 %), and neither package is on the path of a file search. The `grep` loop is tight
+`memchr` and automaton code, and a tight loop can move with where the linker puts it (a hypothesis, not tested): any change of the binary can draw
+±2 % there. So the set was chosen by the measured cost of the finished binary, not of a package, and a later cut is
+judged by the same runner on its own build.
+
+### Decision, and what is predicted for the other targets
+
+- **Taken:** `tongs-cli` at `"z"` (with `strip = "symbols"` in the same block) and `ring` at `"s"`, in `[profile.release.package]`:
+  the file goes from 9,311,224 to **8,000,504 bytes (−14.1 %)**, the allocated sections from 9,251,182 to 7,993,662
+  (−13.6 %). Built from `Cargo.toml` alone, the binary is byte-identical to the build made with the same overrides on the command line
+  and has no symbol table.
+- **Not taken, in the order to take them if more room is needed:** `tongs-tui` and its markdown and Unicode crates at `"s"`
+  (−133,212, view +10 % of 10 µs); the HTTP wire (−56,540, `grep` +1.9 %); `tongs-core` at `"s"` (−478,092, tree +13 %); the
+  TUI at `"z"` (4× on the view); `lld` with identical-code folding on the Linux targets (−0.85 %, where `lld` is already the linker on
+  x86_64 since rustc 1.90 `[derived]`); `panic = "abort"` (refused).
+- **Predicted for the other targets** `[derived]`, from the release workflow's archives of `b32c9e1` (x86_64 Linux 10,724,056;
+  aarch64 Linux 9,377,728; x86_64 macOS 9,651,396; aarch64 macOS 8,732,560 bytes). Two readings: the same share off
+  (×0.8592, the file ratio here) and the same bytes off (−1,310,720). The code is bigger on x86_64, so the bytes saved are
+  probably more than here, and the share is the likelier of the two for the text and the bytes for the tables:
+
+  | Target | Today | Same share | Same bytes |
+  |---|---|---|---|
+  | x86_64 Linux | 10,724,056 | 9,214,455 | 9,413,336 |
+  | aarch64 Linux | 9,377,728 | 8,057,646 | 8,067,008 |
+  | x86_64 macOS | 9,651,396 | 8,292,791 | 8,340,676 |
+  | aarch64 macOS | 8,732,560 | 7,503,297 | 7,421,840 |
+
+  The macOS rows are before the signature, which adds about 75 KB of page hashes (32 bytes for each 4 KiB page) and the
+  certificate chain `[derived]`.
+  The x86_64 Linux band, 9.21 to 9.41 MB, is for the release workflow to confirm, and the owner's 9.3 MB is inside
+  it. Its room under the limit, 0.59 to 0.79 MB, holds the 0.2 to 0.4 MB guessed for the features landing.

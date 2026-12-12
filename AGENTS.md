@@ -4,7 +4,7 @@ An agent harness in Rust: a library a desktop app links (`tongs-core`), the term
 command (`tongs-cli`) over both. It works with any OpenAI-compatible chat endpoint. This file is the working contract
 for everyone who changes the code, people and their agents alike. What the program does is in `README.md`, which maps the
 files of `docs/`; the design is `docs/design.md` (part of it is not built: `docs/features.md` says which); the code-shape
-rules are `docs/rust-quality.md` (R1–R42).
+rules are `docs/rust-quality.md` (R1–R43).
 
 ## Never
 
@@ -29,6 +29,9 @@ rules are `docs/rust-quality.md` (R1–R42).
 - **Never open a file tool's path by its name.** A path a tool got from the model is opened through `workfolder::beneath::Dir`
   (a descriptor of the granted folder, nothing followed), never with `std::fs` or `tokio::fs` on `WorkPath::as_path()`: a
   name checked is not the place used later (design §7.4).
+- **Never land a change that takes a released target's binary to 10 MB or more; a feature round states the size before
+  and after.** The limit is 10,000,000 bytes of the unpacked `tongs` file on every target; `tools/check-size.sh` holds it
+  in CI and in the release workflow (R43, `docs/size.md`).
 - **Never write a number you did not measure.** Mark it [m: source], [d], [r: source] or [u], as `docs/design.md` does.
 - **Never add global state.** No mutable statics, no `thread_local!`, no environment reads in `tongs-core` (R18).
 - **Never add a dependency without its licence and a one-line reason** in the change (MIT, Apache-2.0, BSD, ISC, Zlib or
@@ -44,10 +47,13 @@ Every change, before it is pushed (seconds to a few minutes):
     cargo test --workspace
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
     tools/check-asserts.sh                     # no `assert!` outside tests (R2)
+    tools/check-size.sh --self-test            # the size gate's own plants (R43)
 
-CI runs the same on every pull request, and `cargo deny` (R35). A change to `install.sh` or to `tools/release/` also
+A change that adds code or a dependency also builds the release binary (`cargo build --release --locked -p tongs-cli`),
+runs `tools/check-size.sh target/release/tongs`, and puts the size before and after in its description (R43).
+CI runs the same on every pull request, and `cargo deny` (R35). A change to `install.sh`, to `tools/check-size.sh` or to `tools/release/` also
 runs `tools/release/test-install.sh sh dash bash`, `tools/release/test-sign.sh`, `tools/release/test-formula.sh` and
-`shellcheck install.sh tools/release/*.sh`; CI runs all four, and `actionlint` on the workflows. Then a review round on
+`shellcheck install.sh tools/check-size.sh tools/release/*.sh`; CI runs all four, and `actionlint` on the workflows. Then a review round on
 the diff, by another agent or person, reported as `path:line — R-number — one line — size` (R39); a change is not merged
 with an open finding that has no disposition.
 
@@ -77,7 +83,7 @@ workspace's tests in a disposable guest.
     tests/golden/        the request bodies each script sends on the fake, compared byte for byte (design §15.2)
     tests/mcp/           the stand-in MCP server and the numbers its tests read
     tests/shapes/        real servers' response shapes, captured by `tools/live/capture.sh`
-    tools/               `check-asserts.sh`; `live/`, real servers for the live tests; `vm/`, the VM lane; `bench/`,
+    tools/               `check-asserts.sh`, `check-size.sh`; `live/`, real servers for the live tests; `vm/`, the VM lane; `bench/`,
                          the size and speed measurements; `release/`, the release archive, signing,
                          Homebrew-formula and install-script scripts
     docs/                what the program does, how it is built and what is planned, one file each
